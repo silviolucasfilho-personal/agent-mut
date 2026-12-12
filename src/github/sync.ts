@@ -1,0 +1,253 @@
+// Sharing through GitHub issues.
+//   spec   <-> an issue labelled `spec`; its column is the label `flow:<column id>`
+//   flow   <-> one issue labelled `agent-mut:flow` with the definition in a JSON block
+//   agent  <-> an issue labelled `agent-mut:agent` with the definition in a JSON block
+// A local change that has not been shared yet (dirty) wins over the remote copy.
+
+import { FLOW_LABEL_PREFIX, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
+import type { Flow } from '../core/flow.ts';
+import { AGENT_NAME } from '../core/store.ts';
+import type { AgentDef, Spec, Store } from '../core/store.ts';
+import type { GitHub, Issue } from './gh.ts';
+
+export const FLOW_ISSUE_LABEL = 'agent-mut:flow';
+export const AGENT_ISSUE_LABEL = 'agent-mut:agent';
+
+export interface SyncReport {
+  pulled: number;
+  pushed: number;
+  comments: number;
+  notes: string[];
+}
+
+export function jsonBlock(value: unknown): string {
+  return '```json\n' + JSON.stringify(value, null, 2) + '\n```';
+}
+
+export function extractJsonBlock(body: string): unknown {
+  const match = /```json[ \t]*\r?\n([\s\S]*?)\r?\n```/.exec(body);
+  if (!match) return undefined;
+  try {
+    return JSON.parse(match[1]!);
+  } catch {
+    return undefined;
+  }
+}
+
+const normalizeText = (text: string): string => text.replace(/\r\n/g, '\n');
+const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+function flowIssueBody(flow: Flow): string {
+  return [
+    'This issue shares the **agent-mut flow**: the board columns and the agent that works in each one.',
+    'It is written by agent-mut. Change the flow in agent-mut and sync, or edit the JSON below and sync to pull it.',
+    '',
+    jsonBlock(flow),
+  ].join('\n');
+}
+
+function agentIssueBody(agent: AgentDef): string {
+  const definition = { name: agent.name, description: agent.description, instructions: agent.instructions };
+  return [`This issue shares the agent-mut agent **${agent.name}**: ${agent.description}`, '', jsonBlock(definition)].join('\n');
+}
+
+/** The column an issue belongs to, from its state and `flow:` label. */
+export function columnOfIssue(issue: Issue, flow: Flow): string {
+  const closing = flow.columns.find((column) => column.closes);
+  if (issue.state === 'closed' && closing) return closing.id;
+  const labelled = flow.columns.find((column) => issue.labels.includes(columnLabel(column.id)));
+  if (labelled && !(labelled.closes && issue.state === 'open')) return labelled.id;
+  return fallbackColumn(flow);
+}
+
+async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promise<void> {
+  const remote = (await github.listIssues(FLOW_ISSUE_LABEL, 'open')).sort((a, b) => a.number - b.number)[0];
+  if (!remote) {
+    const created = await github.createIssue({ title: 'agent-mut flow', body: flowIssueBody(store.flow), labels: [FLOW_ISSUE_LABEL] });
+    store.setFlow(store.flow, { dirty: false, issue: created.number });
+    report.pushed++;
+    return;
+  }
+  if (store.flowDirty) {
+    await github.editIssue(remote.number, { body: flowIssueBody(store.flow) });
+    store.setFlow(store.flow, { dirty: false, issue: remote.number });
+    report.pushed++;
+    return;
+  }
+  try {
+    const remoteFlow = normalizeFlow(extractJsonBlock(remote.body));
+    if (JSON.stringify(remoteFlow) !== JSON.stringify(store.flow)) {
+      store.setFlow(remoteFlow, { dirty: false, issue: remote.number });
+      report.pulled++;
+    }
+  } catch (error) {
+    report.notes.push(`The flow in issue #${remote.number} was ignored: ${message(error)}`);
+  }
+}
+
+async function syncAgents(store: Store, github: GitHub, report: SyncReport): Promise<void> {
+  for (const issue of store.takeIssuesToClose()) {
+    try {
+      await github.setState(issue, 'closed');
+    } catch (error) {
+      report.notes.push(`Could not close agent issue #${issue}: ${message(error)}`);
+    }
+  }
+
+  const remoteByName = new Map<string, Issue>();
+  for (const issue of await github.listIssues(AGENT_ISSUE_LABEL, 'open')) {
+    const definition = extractJsonBlock(issue.body) as Record<string, unknown> | undefined;
+    const name = definition?.name;
+    if (typeof name !== 'string' || !AGENT_NAME.test(name) || typeof definition?.instructions !== 'string') {
+      report.notes.push(`Agent issue #${issue.number} has no valid definition and was ignored.`);
+      continue;
+    }
+    if (remoteByName.has(name)) continue;
+    remoteByName.set(name, issue);
+    const local = store.getAgent(name);
+    if (local?.dirty) continue;
+    const description = typeof definition.description === 'string' ? definition.description : '';
+    const instructions = normalizeText(definition.instructions);
+    if (!local || local.description !== description || local.instructions !== instructions || local.issue !== issue.number) {
+      store.saveAgent({ name, description, instructions, issue: issue.number, dirty: false });
+      report.pulled++;
+    }
+  }
+
+  for (const agent of store.agents()) {
+    if (!agent.dirty && agent.issue !== undefined) continue;
+    try {
+      const existing = agent.issue ?? remoteByName.get(agent.name)?.number;
+      let issue = existing;
+      if (existing === undefined) {
+        issue = (await github.createIssue({ title: `agent: ${agent.name}`, body: agentIssueBody(agent), labels: [AGENT_ISSUE_LABEL] })).number;
+      } else {
+        await github.editIssue(existing, { title: `agent: ${agent.name}`, body: agentIssueBody(agent) });
+      }
+      store.saveAgent({ ...agent, issue, dirty: false });
+      report.pushed++;
+    } catch (error) {
+      report.notes.push(`Agent ${agent.name} was not shared: ${message(error)}`);
+    }
+  }
+}
+
+async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue | undefined, report: SyncReport): Promise<void> {
+  const column = store.flow.columns.find((c) => c.id === spec.column) ?? store.flow.columns[0]!;
+  const label = columnLabel(column.id);
+  const state = column.closes ? 'closed' : 'open';
+  let issue = spec.issue;
+  let url = spec.url;
+
+  if (issue === undefined) {
+    const created = await github.createIssue({ title: spec.title, body: spec.body, labels: [SPEC_LABEL, label] });
+    issue = created.number;
+    url = created.url;
+    // Record the issue at once, so a failure below cannot lead to a second issue.
+    store.saveSpec({ ...spec, issue, url });
+    if (state === 'closed') await github.setState(issue, 'closed');
+  } else {
+    const current = remote?.labels ?? [];
+    await github.editIssue(issue, {
+      title: spec.title,
+      body: spec.body,
+      addLabels: [SPEC_LABEL, label].filter((l) => !current.includes(l)),
+      removeLabels: current.filter((l) => l.startsWith(FLOW_LABEL_PREFIX) && l !== label),
+    });
+    if (remote?.state !== state) await github.setState(issue, state);
+  }
+
+  const comments = [...spec.pendingComments];
+  while (comments.length > 0) {
+    try {
+      await github.comment(issue, comments[0]!);
+    } catch (error) {
+      // Keep what was not posted for the next sync.
+      store.saveSpec({ ...store.getSpec(spec.id)!, issue, url, pendingComments: comments });
+      throw error;
+    }
+    comments.shift();
+    report.comments++;
+  }
+
+  // A change made while the push was running stays dirty.
+  const latest = store.getSpec(spec.id)!;
+  const unchanged = latest.updatedAt === spec.updatedAt;
+  store.saveSpec({
+    ...latest,
+    issue,
+    url,
+    dirty: !unchanged,
+    remoteUpdatedAt: undefined,
+    pendingComments: latest.pendingComments.slice(spec.pendingComments.length),
+  });
+  report.pushed++;
+}
+
+async function syncSpecs(store: Store, github: GitHub, report: SyncReport): Promise<void> {
+  const flow = store.flow;
+  const hasClosingColumn = flow.columns.some((column) => column.closes);
+  const remotes = new Map<number, Issue>();
+
+  for (const remote of await github.listIssues(SPEC_LABEL, 'all')) {
+    remotes.set(remote.number, remote);
+    const local = store.specByIssue(remote.number);
+    const column = columnOfIssue(remote, flow);
+    const title = remote.title;
+    const body = normalizeText(remote.body);
+    // An issue whose labels do not say this column is relabelled on the push below.
+    const relabel = remote.state === 'open' && !remote.labels.includes(columnLabel(column));
+
+    if (!local) {
+      if (remote.state === 'closed' && !hasClosingColumn) continue;
+      const created = store.createSpec({ title, body, column, issue: remote.number });
+      store.saveSpec({ ...created, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt });
+      report.pulled++;
+    } else if (!local.dirty && local.remoteUpdatedAt !== remote.updatedAt) {
+      const changed = local.title !== title || local.body !== body || local.column !== column;
+      store.saveSpec({
+        ...local,
+        title,
+        body,
+        column,
+        url: remote.url,
+        dirty: relabel,
+        remoteUpdatedAt: remote.updatedAt,
+        updatedAt: changed ? new Date().toISOString() : local.updatedAt,
+      });
+      if (changed) report.pulled++;
+    }
+  }
+
+  for (const spec of store.specs()) {
+    if (!spec.dirty) continue;
+    try {
+      await pushSpec(store, github, spec, spec.issue === undefined ? undefined : remotes.get(spec.issue), report);
+    } catch (error) {
+      report.notes.push(`Spec "${spec.title}" was not shared: ${message(error)}`);
+    }
+  }
+}
+
+export async function syncAll(store: Store, github: GitHub): Promise<SyncReport> {
+  const report: SyncReport = { pulled: 0, pushed: 0, comments: 0, notes: [] };
+  await github.ensureLabels([
+    { name: SPEC_LABEL, color: '1d76db', description: 'A spec managed with agent-mut' },
+    { name: FLOW_ISSUE_LABEL, color: '5319e7', description: 'The agent-mut flow definition' },
+    { name: AGENT_ISSUE_LABEL, color: '5319e7', description: 'An agent-mut agent definition' },
+  ]);
+  await syncFlow(store, github, report);
+  await github.ensureLabels(
+    store.flow.columns.map((column) => ({ name: columnLabel(column.id), color: 'c5def5', description: `agent-mut column: ${column.title}` })),
+  );
+  await syncAgents(store, github, report);
+  await syncSpecs(store, github, report);
+  return report;
+}
+
+export function describeReport(report: SyncReport): string {
+  const parts = [`${report.pushed} shared`, `${report.pulled} pulled`];
+  if (report.comments > 0) parts.push(`${report.comments} comments posted`);
+  const summary = `Sync finished: ${parts.join(', ')}.`;
+  return report.notes.length > 0 ? `${summary} ${report.notes.join(' ')}` : summary;
+}

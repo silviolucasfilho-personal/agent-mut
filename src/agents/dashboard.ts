@@ -1,0 +1,385 @@
+// The dashboard agent generates the interface as A2UI: it turns the flow, the specs
+// and the agents into components and a data model, and keeps them up to date.
+
+import { Builder, bind, each, event } from '../a2ui/protocol.ts';
+import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
+import type { Surfaces } from '../a2ui/surfaces.ts';
+import type { ChangeKind, Spec, Store } from '../core/store.ts';
+
+export const APP_SURFACE = 'app';
+export const EDITOR_SURFACE = 'spec_editor';
+export const GENERATED_PREFIX = 'gen_';
+
+const specOrder = (a: Spec, b: Spec): number => Number(a.id.slice(1)) - Number(b.id.slice(1)) || a.id.localeCompare(b.id);
+
+export class Dashboard {
+  private readonly store: Store;
+  private readonly surfaces: Surfaces;
+  private readonly info: string;
+  private pending = new Set<ChangeKind>();
+  private editing: { id: string; updatedAt: string; running: boolean } | undefined;
+
+  constructor(store: Store, surfaces: Surfaces, info: string) {
+    this.store = store;
+    this.surfaces = surfaces;
+    this.info = info;
+  }
+
+  start(): void {
+    this.surfaces.create(APP_SURFACE, this.appComponents(), {
+      status: 'Ready.',
+      info: this.info,
+      prompt: '',
+      draft: { title: '' },
+      agentDraft: { name: '', description: '', instructions: '' },
+      board: this.boardData(),
+      counts: this.countData(),
+      flow: this.flowData(),
+      agents: this.agentData(),
+      log: this.logData(),
+    });
+    this.store.on('change', (kind: ChangeKind) => {
+      // Many changes in one turn (a sync, for example) become one refresh.
+      if (this.pending.size === 0) setImmediate(() => this.flush());
+      this.pending.add(kind);
+    });
+  }
+
+  status(text: string): void {
+    this.surfaces.setData(APP_SURFACE, '/status', text);
+  }
+
+  setAppData(path: string, value: Json): void {
+    this.surfaces.setData(APP_SURFACE, path, value);
+  }
+
+  // Spec editor
+
+  openSpec(id: string): void {
+    const spec = this.store.getSpec(id);
+    if (!spec) throw new Error('That spec no longer exists.');
+    this.surfaces.create(EDITOR_SURFACE, this.editorComponents(), { spec: this.editorData(spec) });
+    this.editing = { id, updatedAt: spec.updatedAt, running: this.store.running.has(id) };
+  }
+
+  closeSurface(surfaceId: string): void {
+    if (surfaceId === EDITOR_SURFACE) this.editing = undefined;
+    if (surfaceId === EDITOR_SURFACE || surfaceId.startsWith(GENERATED_PREFIX)) this.surfaces.delete(surfaceId);
+  }
+
+  /** Shows components written by the assistant in a surface of their own. */
+  showGenerated(components: Component[]): string {
+    const existing = this.surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
+    for (const id of existing.slice(0, Math.max(0, existing.length - 2))) this.surfaces.delete(id);
+    const surfaceId = `${GENERATED_PREFIX}${Date.now().toString(36)}`;
+    this.surfaces.create(surfaceId, components, this.generatedData());
+    return surfaceId;
+  }
+
+  /** The data model that generated surfaces can bind to. */
+  generatedData(): JsonObject {
+    const flow = this.store.flow;
+    const specs = this.store.specs().sort(specOrder);
+    return {
+      specs: specs.map((spec) => ({
+        id: spec.id,
+        title: spec.title,
+        body: spec.body,
+        column: spec.column,
+        columnTitle: flow.columns.find((c) => c.id === spec.column)?.title ?? spec.column,
+        issue: spec.issue === undefined ? 'local' : `#${spec.issue}`,
+        shared: !spec.dirty,
+      })),
+      columns: flow.columns.map((column) => ({
+        id: column.id,
+        title: column.title,
+        agent: column.agent ?? '',
+        count: specs.filter((spec) => spec.column === column.id).length,
+      })),
+    };
+  }
+
+  private flush(): void {
+    const kinds = this.pending;
+    this.pending = new Set();
+    const structure = kinds.has('flow') || kinds.has('agents');
+    if (structure) {
+      this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
+      this.surfaces.setData(APP_SURFACE, '/flow', this.flowData());
+      this.surfaces.setData(APP_SURFACE, '/agents', this.agentData());
+    }
+    if (structure || kinds.has('specs')) {
+      this.surfaces.setData(APP_SURFACE, '/board', this.boardData());
+      this.surfaces.setData(APP_SURFACE, '/counts', this.countData());
+      const generated = this.generatedData();
+      for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX))) {
+        this.surfaces.setData(id, '/specs', generated.specs!);
+        this.surfaces.setData(id, '/columns', generated.columns!);
+      }
+      this.refreshEditor(structure);
+    }
+    if (kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', this.logData());
+  }
+
+  private refreshEditor(structure: boolean): void {
+    if (!this.editing || !this.surfaces.has(EDITOR_SURFACE)) return;
+    const spec = this.store.getSpec(this.editing.id);
+    if (!spec) return this.closeSurface(EDITOR_SURFACE);
+    if (structure) this.surfaces.updateComponents(EDITOR_SURFACE, this.editorComponents());
+    const running = this.store.running.has(spec.id);
+    if (spec.updatedAt !== this.editing.updatedAt || running !== this.editing.running) {
+      this.editing = { id: spec.id, updatedAt: spec.updatedAt, running };
+      this.surfaces.setData(EDITOR_SURFACE, '/spec', this.editorData(spec));
+    }
+  }
+
+  // Data models
+
+  private boardData(): JsonObject {
+    const board: JsonObject = {};
+    for (const column of this.store.flow.columns) board[column.id] = [];
+    for (const spec of this.store.specs().sort(specOrder)) {
+      const cards = board[spec.column];
+      if (!Array.isArray(cards)) continue;
+      const running = this.store.running.has(spec.id);
+      cards.push({
+        id: spec.id,
+        title: spec.title,
+        ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
+        state: running ? 'agent working' : spec.dirty ? 'not shared' : 'shared',
+        tone: running ? 'busy' : spec.dirty ? 'warn' : 'ok',
+      });
+    }
+    return board;
+  }
+
+  private countData(): JsonObject {
+    const counts: JsonObject = {};
+    for (const column of this.store.flow.columns) {
+      const count = this.store.specs().filter((spec) => spec.column === column.id).length;
+      counts[column.id] = column.wipLimit ? `${count}/${column.wipLimit}` : String(count);
+    }
+    return counts;
+  }
+
+  private flowData(): JsonObject {
+    return {
+      newTitle: '',
+      columns: this.store.flow.columns.map((column) => ({
+        id: column.id,
+        title: column.title,
+        agentSel: [column.agent ?? 'none'],
+        wip: column.wipLimit ? String(column.wipLimit) : '',
+        closes: column.closes === true,
+      })),
+    };
+  }
+
+  private agentData(): Json {
+    return this.store.agents().map((agent) => ({
+      name: agent.name,
+      description: agent.description || 'No description.',
+      state: agent.dirty || agent.issue === undefined ? 'not shared' : `shared in #${agent.issue}`,
+      tone: agent.dirty || agent.issue === undefined ? 'warn' : 'ok',
+    }));
+  }
+
+  private logData(): Json {
+    return this.store
+      .activity()
+      .slice(-60)
+      .reverse()
+      .map((entry) => ({ line: `\`${new Date(entry.time).toLocaleTimeString('en-GB')}\` **${entry.agent}** ${entry.message}` }));
+  }
+
+  private editorData(spec: Spec): JsonObject {
+    const running = this.store.running.has(spec.id);
+    const where = spec.issue === undefined ? 'Not shared yet: sync to create its GitHub issue.' : `Issue [#${spec.issue}](${spec.url ?? ''})`;
+    const state = running ? ' An agent is working on it.' : spec.dirty && spec.issue !== undefined ? ' Has changes that are not shared yet.' : '';
+    return { id: spec.id, title: spec.title, body: spec.body, columnSel: [spec.column], info: where + state };
+  }
+
+  // Components
+
+  private appComponents(): Component[] {
+    const ui = new Builder('app');
+    const flow = this.store.flow;
+
+    const header = ui.row(
+      [
+        ui.text('agent-mut', 'h2'),
+        ui.add('Text', { text: bind('/info'), variant: 'caption', weight: 1 }),
+        ui.button('Sync with GitHub', event('sync.run'), 'primary'),
+      ],
+      { align: 'center' },
+    );
+    // What the agents last did, on a line of its own so that a long answer has room.
+    const status = ui.add('Card', { child: ui.add('Text', { text: bind('/status'), '@accessibility': { live: 'polite' } }, 'status_text') }, 'status_card');
+
+    const prompt = ui.row(
+      [
+        ui.add('TextField', {
+          label: 'Ask the agents',
+          placeholder: 'e.g. "Use the columns Ideas, Doing, Done" or "Show a table of the specs that are not shared"',
+          value: bind('/prompt'),
+          weight: 1,
+        }),
+        ui.button('Ask', event('assistant.prompt', { prompt: bind('/prompt') })),
+      ],
+      { align: 'end' },
+    );
+
+    // Board: one drop target per flow column; the cards come from the data model.
+    const cardBody = ui.column([
+      ui.text(bind('title')),
+      ui.row([ui.add('Badge', { text: bind('ref') }), ui.add('Badge', { text: bind('state'), tone: bind('tone') })]),
+    ]);
+    const card = ui.add('KanbanCard', { child: cardBody, dragData: bind('id'), action: event('spec.open', { id: bind('id') }) }, 'board_card');
+    const columns = flow.columns.map((column) =>
+      ui.add(
+        'KanbanColumn',
+        {
+          title: column.agent ? `${column.title} · ${column.agent}` : column.title,
+          count: bind(`/counts/${column.id}`),
+          children: each(`/board/${column.id}`, card),
+          dropAction: event('spec.move', { column: column.id }),
+          weight: 1,
+        },
+        `board_column_${column.id}`,
+      ),
+    );
+    const board = ui.column([
+      ui.row(
+        [
+          ui.add('TextField', { label: 'New spec', placeholder: 'What should be built?', value: bind('/draft/title'), weight: 1 }),
+          ui.button('Add spec', event('spec.create', { title: bind('/draft/title') })),
+        ],
+        { align: 'end' },
+      ),
+      ui.row(columns, { align: 'stretch' }, 'board_row'),
+    ]);
+
+    // Flow: the columns are edited in the data model and sent back whole.
+    const all = { columns: bind('/flow/columns') };
+    const agentOptions = [{ label: 'No agent', value: 'none' }, ...this.store.agents().map((a) => ({ label: a.name, value: a.name }))];
+    const flowRow = ui.add(
+      'Card',
+      {
+        child: ui.row(
+          [
+            ui.add('TextField', { label: 'Column', value: bind('title'), weight: 2 }),
+            ui.add('ChoicePicker', { label: 'Agent', options: agentOptions, value: bind('agentSel'), displayStyle: 'chips', weight: 3 }),
+            ui.add('TextField', { label: 'Limit', placeholder: 'none', value: bind('wip'), variant: 'number' }),
+            ui.add('CheckBox', { label: 'Closes the issue', value: bind('closes') }),
+            ui.button('↑', event('flow.up', { id: bind('id'), ...all }), 'borderless'),
+            ui.button('↓', event('flow.down', { id: bind('id'), ...all }), 'borderless'),
+            ui.button('Remove', event('flow.remove', { id: bind('id'), ...all }), 'borderless'),
+          ],
+          { align: 'end' },
+        ),
+      },
+      'flow_row',
+    );
+    const flowTab = ui.column([
+      ui.text(
+        'Each column is a step of the flow and a `flow:` label on GitHub. A spec that enters a column with an agent is handed to that agent.',
+        'caption',
+      ),
+      ui.add('List', { children: each('/flow/columns', flowRow) }),
+      ui.row(
+        [
+          ui.add('TextField', { label: 'New column', value: bind('/flow/newTitle'), weight: 1 }),
+          ui.button('Add column', event('flow.add', { title: bind('/flow/newTitle'), ...all })),
+          ui.button('Save flow', event('flow.save', all), 'primary'),
+        ],
+        { align: 'end' },
+      ),
+    ]);
+
+    // Agents: the list, and a form to build a new one by hand or with the model.
+    const agentRow = ui.add(
+      'Card',
+      {
+        child: ui.row(
+          [
+            ui.column([ui.text(bind('name'), 'h4'), ui.text(bind('description'))], { weight: 1 }),
+            ui.add('Badge', { text: bind('state'), tone: bind('tone') }),
+            ui.button('Edit', event('agent.edit', { name: bind('name') }), 'borderless'),
+            ui.button('Delete', event('agent.delete', { name: bind('name') }), 'borderless'),
+          ],
+          { align: 'center' },
+        ),
+      },
+      'agent_row',
+    );
+    const draft = {
+      name: bind('/agentDraft/name'),
+      description: bind('/agentDraft/description'),
+      instructions: bind('/agentDraft/instructions'),
+    };
+    const agentsTab = ui.column([
+      ui.add('List', { children: each('/agents', agentRow) }),
+      ui.add('Divider'),
+      ui.text('Build an agent', 'h4'),
+      ui.text('Describe what the agent should do and let the model draft its instructions, or write them yourself.', 'caption'),
+      ui.add('TextField', { label: 'Name', placeholder: 'e.g. test-designer', value: draft.name }),
+      ui.add('TextField', { label: 'What it does', value: draft.description }),
+      ui.add('TextField', { label: 'Instructions', value: draft.instructions, variant: 'longText' }),
+      ui.row([
+        ui.button('Draft with the model', event('agent.draft', { name: draft.name, description: draft.description })),
+        ui.button('Save agent', event('agent.save', draft), 'primary'),
+      ]),
+    ]);
+
+    const activityTab = ui.add('List', { children: each('/log', ui.text(bind('line'))) });
+
+    const tabs = ui.add(
+      'Tabs',
+      {
+        tabs: [
+          { title: 'Board', child: board },
+          { title: 'Flow', child: flowTab },
+          { title: 'Agents', child: agentsTab },
+          { title: 'Activity', child: activityTab },
+        ],
+      },
+      'main_tabs',
+    );
+
+    ui.column([header, status, prompt, tabs], {}, 'root');
+    return ui.components;
+  }
+
+  private editorComponents(): Component[] {
+    const ui = new Builder('editor');
+    const flow = this.store.flow;
+    const actions = [
+      ui.button(
+        'Save',
+        event('spec.save', { id: bind('/spec/id'), title: bind('/spec/title'), body: bind('/spec/body'), column: bind('/spec/columnSel') }),
+        'primary',
+      ),
+    ];
+    if (flow.columns.some((column) => column.agent)) {
+      actions.push(ui.button("Run the column's agent", event('spec.run', { id: bind('/spec/id') })));
+    }
+    ui.column(
+      [
+        ui.text('Spec', 'h3'),
+        ui.text(bind('/spec/info'), 'caption'),
+        ui.add('TextField', { label: 'Title', value: bind('/spec/title') }),
+        ui.add('ChoicePicker', {
+          label: 'Column',
+          options: flow.columns.map((column) => ({ label: column.title, value: column.id })),
+          value: bind('/spec/columnSel'),
+          displayStyle: 'chips',
+        }),
+        ui.add('TextField', { label: 'Spec (Markdown)', value: bind('/spec/body'), variant: 'longText' }),
+        ui.row(actions),
+      ],
+      {},
+      'root',
+    );
+    return ui.components;
+  }
+}

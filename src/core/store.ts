@@ -1,0 +1,347 @@
+// Local state, kept under `.agent-mut/` in the project. Nothing here is shared
+// through git: the sync agent shares it through GitHub issues.
+
+import { EventEmitter } from 'node:events';
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { defaultFlow, fallbackColumn, normalizeFlow } from './flow.ts';
+import type { Flow } from './flow.ts';
+
+export interface Spec {
+  id: string;
+  title: string;
+  body: string;
+  column: string;
+  issue?: number;
+  url?: string;
+  /** Changed locally since the last sync. */
+  dirty: boolean;
+  updatedAt: string;
+  /** The issue's updatedAt when it was last pulled. */
+  remoteUpdatedAt?: string;
+  /** Comments from agents, posted to the issue on the next sync. */
+  pendingComments: string[];
+}
+
+export interface AgentDef {
+  name: string;
+  description: string;
+  instructions: string;
+  issue?: number;
+  dirty: boolean;
+}
+
+export interface LogEntry {
+  time: string;
+  agent: string;
+  message: string;
+}
+
+export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log';
+
+interface Meta {
+  repo?: string;
+  flowIssue?: number;
+  flowDirty: boolean;
+  /** Issues of agents that were deleted locally and must be closed on the next sync. */
+  closeIssues: number[];
+  nextSpec: number;
+}
+
+export const AGENT_NAME = /^[a-z][a-z0-9-]{1,39}$/;
+const SAFE_ID = /^[a-z0-9_-]+$/i;
+const MAX_LOG = 200;
+
+// Documents are stored as Markdown with a header of `key: <JSON value>` lines.
+export function encodeDoc(meta: Record<string, unknown>, body: string): string {
+  const lines = Object.entries(meta)
+    .filter(([, value]) => value !== undefined)
+    .map(([key, value]) => `${key}: ${JSON.stringify(value)}`);
+  return `---\n${lines.join('\n')}\n---\n${body}`;
+}
+
+export function decodeDoc(text: string): { meta: Record<string, unknown>; body: string } {
+  const match = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text);
+  if (!match) return { meta: {}, body: text };
+  const meta: Record<string, unknown> = {};
+  for (const line of match[1]!.split('\n')) {
+    const colon = line.indexOf(': ');
+    if (colon < 1) continue;
+    try {
+      meta[line.slice(0, colon)] = JSON.parse(line.slice(colon + 2));
+    } catch {
+      // A hand-edited value that is not JSON is kept as plain text.
+      meta[line.slice(0, colon)] = line.slice(colon + 2);
+    }
+  }
+  return { meta, body: match[2]! };
+}
+
+function writeAtomic(path: string, content: string): void {
+  const temp = `${path}.tmp`;
+  writeFileSync(temp, content);
+  renameSync(temp, path);
+}
+
+function readJson(path: string): unknown {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return undefined;
+  }
+}
+
+const SEED_AGENTS: AgentDef[] = [
+  {
+    name: 'spec-writer',
+    description: 'Turns an idea into a spec with requirements and acceptance criteria.',
+    instructions: [
+      'You write software specifications. Rewrite the spec so that it has these sections:',
+      '## Problem - who needs this and why, in two or three sentences.',
+      '## Requirements - a numbered list of what the solution must do.',
+      '## Acceptance criteria - a checklist (`- [ ]`) of observable, testable outcomes.',
+      '## Out of scope - what is deliberately left out.',
+      '## Open questions - only what the author must decide; leave the section out if there is none.',
+      "Keep the author's intent and every decision already in the spec. Do not invent requirements that the idea does not imply.",
+    ].join('\n'),
+    dirty: false,
+  },
+  {
+    name: 'planner',
+    description: 'Adds an implementation plan and a task list to a spec.',
+    instructions: [
+      'You plan implementation work. Keep the existing spec text unchanged and add or replace these sections at the end:',
+      '## Plan - the approach in a few short paragraphs: the parts to build or change and how they fit together.',
+      '## Tasks - a checklist (`- [ ]`) of small tasks in the order they should be done, each one independently verifiable.',
+      '## Risks - what could go wrong and how to notice it; leave the section out if there is none.',
+      'Plan only what the acceptance criteria need.',
+    ].join('\n'),
+    dirty: false,
+  },
+];
+
+export class Store extends EventEmitter {
+  readonly dir: string;
+  private flowValue: Flow;
+  private meta: Meta;
+  private readonly specMap = new Map<string, Spec>();
+  private readonly agentMap = new Map<string, AgentDef>();
+  private logEntries: LogEntry[] = [];
+  /** Ids of specs that an agent is working on right now (not persisted). */
+  readonly running = new Set<string>();
+
+  constructor(projectDir: string) {
+    super();
+    this.dir = join(projectDir, '.agent-mut');
+    mkdirSync(join(this.dir, 'specs'), { recursive: true });
+    mkdirSync(join(this.dir, 'agents'), { recursive: true });
+
+    const firstRun = readJson(join(this.dir, 'meta.json')) === undefined;
+    const savedMeta = (readJson(join(this.dir, 'meta.json')) ?? {}) as Partial<Meta>;
+    this.meta = {
+      repo: typeof savedMeta.repo === 'string' ? savedMeta.repo : undefined,
+      flowIssue: typeof savedMeta.flowIssue === 'number' ? savedMeta.flowIssue : undefined,
+      // A new workspace starts with defaults, which must not overwrite what the team already shares.
+      flowDirty: savedMeta.flowDirty ?? false,
+      closeIssues: Array.isArray(savedMeta.closeIssues) ? savedMeta.closeIssues.filter((n) => typeof n === 'number') : [],
+      nextSpec: typeof savedMeta.nextSpec === 'number' ? savedMeta.nextSpec : 1,
+    };
+
+    try {
+      this.flowValue = normalizeFlow(readJson(join(this.dir, 'flow.json')));
+    } catch {
+      this.flowValue = defaultFlow();
+    }
+
+    for (const file of readdirSync(join(this.dir, 'specs'))) {
+      if (!file.endsWith('.md')) continue;
+      const { meta, body } = decodeDoc(readFileSync(join(this.dir, 'specs', file), 'utf8'));
+      const id = file.slice(0, -3);
+      if (!SAFE_ID.test(id)) continue;
+      this.specMap.set(id, {
+        id,
+        title: typeof meta.title === 'string' ? meta.title : id,
+        body,
+        column: typeof meta.column === 'string' ? meta.column : fallbackColumn(this.flowValue),
+        issue: typeof meta.issue === 'number' ? meta.issue : undefined,
+        url: typeof meta.url === 'string' ? meta.url : undefined,
+        dirty: meta.dirty === true,
+        updatedAt: typeof meta.updatedAt === 'string' ? meta.updatedAt : new Date().toISOString(),
+        remoteUpdatedAt: typeof meta.remoteUpdatedAt === 'string' ? meta.remoteUpdatedAt : undefined,
+        pendingComments: Array.isArray(meta.pendingComments) ? meta.pendingComments.filter((c) => typeof c === 'string') : [],
+      });
+    }
+
+    for (const file of readdirSync(join(this.dir, 'agents'))) {
+      if (!file.endsWith('.md')) continue;
+      const { meta, body } = decodeDoc(readFileSync(join(this.dir, 'agents', file), 'utf8'));
+      const name = file.slice(0, -3);
+      if (!AGENT_NAME.test(name)) continue;
+      this.agentMap.set(name, {
+        name,
+        description: typeof meta.description === 'string' ? meta.description : '',
+        instructions: body,
+        issue: typeof meta.issue === 'number' ? meta.issue : undefined,
+        dirty: meta.dirty === true,
+      });
+    }
+
+    try {
+      const lines = readFileSync(join(this.dir, 'activity.jsonl'), 'utf8').split('\n').filter(Boolean);
+      this.logEntries = lines.slice(-MAX_LOG).map((line) => JSON.parse(line) as LogEntry);
+    } catch {
+      this.logEntries = [];
+    }
+
+    if (firstRun) {
+      for (const agent of SEED_AGENTS) this.saveAgent({ ...agent });
+      this.writeFlow();
+      this.writeMeta();
+    }
+  }
+
+  // Flow
+
+  get flow(): Flow {
+    return this.flowValue;
+  }
+
+  get flowIssue(): number | undefined {
+    return this.meta.flowIssue;
+  }
+
+  get flowDirty(): boolean {
+    return this.meta.flowDirty;
+  }
+
+  /** Replaces the flow. Specs whose column disappeared move to the first column. */
+  setFlow(flow: Flow, options: { dirty: boolean; issue?: number }): void {
+    this.flowValue = normalizeFlow(flow);
+    this.meta.flowDirty = options.dirty;
+    if (options.issue !== undefined) this.meta.flowIssue = options.issue;
+    this.writeFlow();
+    this.writeMeta();
+    const columns = new Set(this.flowValue.columns.map((c) => c.id));
+    for (const spec of this.specMap.values()) {
+      if (!columns.has(spec.column)) this.saveSpec({ ...spec, column: fallbackColumn(this.flowValue), dirty: true });
+    }
+    this.emit('change', 'flow');
+  }
+
+  // Repository
+
+  get repo(): string | undefined {
+    return this.meta.repo;
+  }
+
+  setRepo(repo: string): void {
+    this.meta.repo = repo;
+    this.writeMeta();
+  }
+
+  // Specs
+
+  specs(): Spec[] {
+    return [...this.specMap.values()];
+  }
+
+  getSpec(id: string): Spec | undefined {
+    return this.specMap.get(id);
+  }
+
+  specByIssue(issue: number): Spec | undefined {
+    return this.specs().find((spec) => spec.issue === issue);
+  }
+
+  createSpec(input: { title: string; body?: string; column?: string; issue?: number }): Spec {
+    const spec: Spec = {
+      id: `s${this.meta.nextSpec++}`,
+      title: input.title,
+      body: input.body ?? '',
+      column: input.column ?? fallbackColumn(this.flowValue),
+      issue: input.issue,
+      dirty: true,
+      updatedAt: new Date().toISOString(),
+      pendingComments: [],
+    };
+    this.writeMeta();
+    this.saveSpec(spec);
+    return spec;
+  }
+
+  saveSpec(spec: Spec): void {
+    if (!SAFE_ID.test(spec.id)) throw new Error(`Invalid spec id: ${spec.id}`);
+    this.specMap.set(spec.id, spec);
+    const { id: _id, body, ...meta } = spec;
+    writeAtomic(join(this.dir, 'specs', `${spec.id}.md`), encodeDoc(meta, body));
+    this.emit('change', 'specs');
+  }
+
+  setRunning(specId: string, running: boolean): void {
+    if (running) this.running.add(specId);
+    else this.running.delete(specId);
+    this.emit('change', 'specs');
+  }
+
+  // Agents
+
+  agents(): AgentDef[] {
+    return [...this.agentMap.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  getAgent(name: string): AgentDef | undefined {
+    return this.agentMap.get(name);
+  }
+
+  saveAgent(agent: AgentDef): void {
+    if (!AGENT_NAME.test(agent.name)) {
+      throw new Error('An agent name is 2 to 40 lowercase letters, digits or hyphens, starting with a letter.');
+    }
+    this.agentMap.set(agent.name, agent);
+    const { name: _name, instructions, ...meta } = agent;
+    writeAtomic(join(this.dir, 'agents', `${agent.name}.md`), encodeDoc(meta, instructions));
+    this.emit('change', 'agents');
+  }
+
+  deleteAgent(name: string): void {
+    const agent = this.agentMap.get(name);
+    if (!agent) return;
+    this.agentMap.delete(name);
+    rmSync(join(this.dir, 'agents', `${name}.md`), { force: true });
+    if (agent.issue !== undefined) {
+      this.meta.closeIssues.push(agent.issue);
+      this.writeMeta();
+    }
+    this.emit('change', 'agents');
+  }
+
+  /** Issues waiting to be closed; the list is emptied once they are taken. */
+  takeIssuesToClose(): number[] {
+    const issues = this.meta.closeIssues;
+    this.meta.closeIssues = [];
+    this.writeMeta();
+    return issues;
+  }
+
+  // Activity log
+
+  log(agent: string, message: string): void {
+    const entry: LogEntry = { time: new Date().toISOString(), agent, message };
+    this.logEntries.push(entry);
+    if (this.logEntries.length > MAX_LOG) this.logEntries = this.logEntries.slice(-MAX_LOG);
+    writeAtomic(join(this.dir, 'activity.jsonl'), this.logEntries.map((e) => JSON.stringify(e)).join('\n') + '\n');
+    this.emit('change', 'log');
+  }
+
+  activity(): LogEntry[] {
+    return this.logEntries;
+  }
+
+  private writeFlow(): void {
+    writeAtomic(join(this.dir, 'flow.json'), JSON.stringify(this.flowValue, null, 2) + '\n');
+  }
+
+  private writeMeta(): void {
+    writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta, null, 2) + '\n');
+  }
+}
