@@ -3,6 +3,7 @@
 //   flow   <-> one issue labelled `agent-mut:flow` with the definition in a JSON block
 //   agent  <-> an issue labelled `agent-mut:agent` with the definition in a JSON block
 // A local change that has not been shared yet (dirty) wins over the remote copy.
+// The tools of an agent are not shared: each person grants them on their own machine.
 
 import { FLOW_LABEL_PREFIX, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
 import type { Flow } from '../core/flow.ts';
@@ -109,7 +110,12 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
     const description = typeof definition.description === 'string' ? definition.description : '';
     const instructions = normalizeText(definition.instructions);
     if (!local || local.description !== description || local.instructions !== instructions || local.issue !== issue.number) {
-      store.saveAgent({ name, description, instructions, issue: issue.number, dirty: false });
+      // Tools are granted locally. Instructions that changed elsewhere must be read before they act on the repository again.
+      const keepTools = local !== undefined && local.instructions === instructions;
+      if (local && local.tools.length > 0 && !keepTools) {
+        report.notes.push(`The instructions of "${name}" changed on GitHub, so its tools were switched off. Review it and enable them again.`);
+      }
+      store.saveAgent({ name, description, instructions, tools: keepTools ? local.tools : [], issue: issue.number, dirty: false });
       report.pulled++;
     }
   }
