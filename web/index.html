@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>agent-mut</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div id="connection" role="status" hidden>Connection lost. Reconnecting…</div>
+    <div id="layout">
+      <main id="app" aria-live="off"></main>
+      <div id="panels" aria-label="Panels"></div>
+    </div>
+    <noscript>agent-mut needs JavaScript to render its interface.</noscript>
+    <script type="module" src="/renderer.js"></script>
+  </body>
+</html>

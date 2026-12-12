@@ -1,0 +1,3 @@
+node_modules/
+# Local agent-mut state. It is shared through GitHub issues, not through git.
+.agent-mut/

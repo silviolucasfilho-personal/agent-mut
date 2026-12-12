@@ -1,0 +1,107 @@
+// A2UI v1.0 wire format (https://a2ui.org/specification/v1.0-a2ui/).
+// Server -> renderer: createSurface, updateComponents, updateDataModel, deleteSurface.
+// Renderer -> server: action, error.
+
+export const A2UI_VERSION = '1.0';
+
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+export type JsonObject = { [key: string]: Json };
+
+export interface Component {
+  id: string;
+  component: string;
+  [prop: string]: Json;
+}
+
+export type ServerMessage =
+  | { version: '1.0'; createSurface: { surfaceId: string; catalogId: string; components?: Component[]; dataModel?: Json } }
+  | { version: '1.0'; updateComponents: { surfaceId: string; components: Component[] } }
+  | { version: '1.0'; updateDataModel: { surfaceId: string; path?: string; value: Json } }
+  | { version: '1.0'; deleteSurface: { surfaceId: string } };
+
+export interface UserAction {
+  name: string;
+  surfaceId: string;
+  sourceComponentId: string;
+  timestamp: string;
+  context: JsonObject;
+}
+
+/** Data binding to a JSON Pointer. A pointer without a leading slash is relative to the template item. */
+export const bind = (pointer: string): JsonObject => ({ '@path': pointer });
+
+/** An action that is sent to the agent when the component is activated. */
+export const event = (name: string, context: JsonObject = {}): JsonObject => ({ event: { name, context } });
+
+/** Children generated from a list in the data model. */
+export const each = (pointer: string, componentId: string): JsonObject => ({ path: pointer, componentId });
+
+/** Collects a flat component list, giving every component a valid id. */
+export class Builder {
+  readonly components: Component[] = [];
+  private counter = 0;
+  private readonly prefix: string;
+
+  constructor(prefix = 'c') {
+    this.prefix = prefix;
+  }
+
+  add(component: string, props: JsonObject = {}, id?: string): string {
+    const componentId = id ?? `${this.prefix}_${component.toLowerCase()}_${++this.counter}`;
+    this.components.push({ ...props, id: componentId, component });
+    return componentId;
+  }
+
+  text(text: Json, variant?: string): string {
+    return this.add('Text', variant ? { text, variant } : { text });
+  }
+
+  button(label: string, action: JsonObject, variant?: string): string {
+    const child = this.text(label);
+    return this.add('Button', variant ? { child, action, variant } : { child, action });
+  }
+
+  row(children: Json, props: JsonObject = {}, id?: string): string {
+    return this.add('Row', { children, ...props }, id);
+  }
+
+  column(children: Json, props: JsonObject = {}, id?: string): string {
+    return this.add('Column', { children, ...props }, id);
+  }
+}
+
+// JSON Pointer (RFC 6901) helpers, shared by the surface state on the server.
+
+export function pointerSegments(pointer: string): string[] {
+  if (pointer === '' || pointer === '/') return [];
+  if (!pointer.startsWith('/')) throw new Error(`Not an absolute JSON Pointer: ${pointer}`);
+  return pointer
+    .slice(1)
+    .split('/')
+    .map((segment) => segment.replace(/~1/g, '/').replace(/~0/g, '~'));
+}
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** Returns the model with `value` written at `pointer`; a null value deletes the key. */
+export function setPointer(model: Json, pointer: string, value: Json): Json {
+  const segments = pointerSegments(pointer);
+  if (segments.length === 0) return value;
+  if (segments.some((segment) => FORBIDDEN_KEYS.has(segment))) throw new Error(`Forbidden JSON Pointer: ${pointer}`);
+  const root: Json = model !== null && typeof model === 'object' ? model : {};
+  let node = root as Record<string, Json> | Json[];
+  for (const segment of segments.slice(0, -1)) {
+    const container = node as Record<string, Json>;
+    const next = container[segment];
+    if (next === null || typeof next !== 'object') container[segment] = {};
+    node = container[segment] as Record<string, Json>;
+  }
+  const last = segments[segments.length - 1]!;
+  if (value === null) {
+    if (Array.isArray(node)) node.splice(Number(last), 1);
+    else delete node[last];
+  } else {
+    (node as Record<string, Json>)[last] = value;
+  }
+  return root;
+}

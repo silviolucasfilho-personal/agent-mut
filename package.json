@@ -1,0 +1,22 @@
+{
+  "name": "agent-mut",
+  "version": "0.1.0",
+  "description": "Local, self-building agent workspace: spec-driven flows on GitHub issues with A2UI-generated interfaces",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "agent-mut": "bin/agent-mut.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node bin/agent-mut.ts serve",
+    "test": "node --test 'test/*.test.ts'",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}
