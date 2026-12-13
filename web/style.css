@@ -227,7 +227,7 @@ a {
   white-space: nowrap;
 }
 
-.card .badge {
+.kanban-card .badge {
   max-width: 100%;
   box-sizing: border-box;
   white-space: normal;
