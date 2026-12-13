@@ -3,8 +3,7 @@
 
 import { parseArgs } from 'node:util';
 import { runController, runInProgress } from '../src/agents/builtin.ts';
-import { HarnessLlm } from '../src/agents/harness.ts';
-import { ClaudeCli } from '../src/agents/llm.ts';
+import { ClaudeCli, HarnessLlm } from '../src/agents/llm.ts';
 import { describeRun } from '../src/agents/run.ts';
 import { Store } from '../src/core/store.ts';
 import { GhCli } from '../src/github/gh.ts';

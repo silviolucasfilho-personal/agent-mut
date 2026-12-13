@@ -107,37 +107,25 @@ the folder into another project's `.claude/skills/` to use it there.
 Each agent runs on a coding harness, chosen in the *Agents* tab with an optional
 model (free text, passed to the harness as it is). The default is Claude Code.
 
-| Harness | Binary |
-| --- | --- |
-| Claude Code | `claude` |
-| Codex CLI | `codex` |
-| Google Antigravity | `agy` |
-| OpenCode | `opencode` |
-| Grok | `grok` |
-| Pi | `pi` |
-| Muse Code | `muse` |
-| Cursor CLI | `cursor-agent` |
+| Harness | Program | |
+| --- | --- | --- |
+| Claude Code | `claude` | offered (default) |
+| Pi | `pi` | offered, no tools |
+| Codex CLI, Google Antigravity, OpenCode, Grok, Muse Code, Cursor CLI | `codex`, `agy`, `opencode`, `grok`, `muse`, `cursor-agent` | not available yet: its tools cannot be switched off |
 
+- Only harnesses whose own tools can be switched off completely are offered. The other
+  six are listed in the *Agents* tab with the reason and cannot be chosen; saving an
+  agent with one is refused. An agent that arrives through sync on one of them (or on an
+  unknown id) keeps its local harness, with a note in the activity log.
+- Tools are Claude Code only for now. An agent on Pi has no tools and only rewrites
+  spec text: saving one with tools is refused, and one that arrives through sync loses
+  its tools. Pi runs in an empty temporary directory that agent-mut creates and removes,
+  with `--no-tools --no-extensions --no-skills --no-mcp --no-session`. It answers with a
+  fenced `json` block, which agent-mut reads from its last assistant message.
 - The harness and model are shared with the agent's issue, so everyone sees them.
-- A harness other than Claude Code must be installed on the machine that runs the agent.
-  When it is not, saving the agent and running it fail with a message that names the
-  harness; agent-mut never switches to another one. (Claude Code agents save as before.)
-- `read` and `edit` mean files inside the agent's checkout, and nothing else. Codex CLI
-  and OpenCode confine themselves with their own permission settings. The other harnesses
-  run in an operating system sandbox (`sandbox-exec` on macOS, `bwrap` on Linux) that only
-  lets them write in a scratch directory, their own config directories in the home
-  directory and, for `edit`, the checkout. Without a sandbox they are refused with a
-  message that names the harness. Reads are limited by each harness's own tool flags only.
-  After a run agent-mut also undoes and reports changes a read-only agent made. Refused
-  calls appear in the activity log.
-- The flags of the harnesses other than Claude Code follow agent-mux's description of
-  each CLI and could not be run against the real CLIs while writing them. The contract
-  test (`test/harness.test.ts`) fails when an installed harness returns no answer, another
-  shape, writes nothing in its checkout or writes outside it; run it on each harness
-  before relying on it. Antigravity, Grok and Muse Code only get their headless prompt flag
-  so far; if an edit run writes nothing, the flag that allows edits belongs in their adapter.
-- Every harness returns a structured answer and the list of refused calls. Harnesses
-  other than Claude Code answer in their final message, which agent-mut reads as JSON.
+- The program of the harness (`claude` or `pi`) must be on the `PATH`. Saving the agent
+  and running it fail with a message that names the harness; agent-mut never switches to
+  another one.
 - Agents saved before this setting existed keep running on Claude Code.
 
 ## Agents with tools
@@ -316,7 +304,7 @@ src/agents/runtime.ts              routes each action `<agent>.<verb>` to its ag
 src/agents/builtin.ts              flow · spec · agent (the builder) · sync · assistant
 src/agents/dashboard.ts            generates the interface from the flow, specs and agents
 src/agents/llm.ts                  the model, through `claude -p`; no tools unless the agent was granted them
-src/agents/harness.ts              the other harnesses (one adapter each), the installed check and checkout confinement
+src/agents/harness.ts              the harness registry, the installed check and Pi's output parser
 src/agents/repo.ts                 git worktree, commit and push for agents with tools
 src/agents/run.ts                  the autonomous run: loop, limits, stop and the run record
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing

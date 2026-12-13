@@ -7,7 +7,8 @@
 
 import { FLOW_LABEL_PREFIX, HUMAN_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
 import type { Flow } from '../core/flow.ts';
-import { AGENT_NAME, parseHarness } from '../core/store.ts';
+import { infoOf } from '../agents/harness.ts';
+import { AGENT_NAME, DEFAULT_HARNESS, parseHarness } from '../core/store.ts';
 import type { AgentDef, Spec, Store } from '../core/store.ts';
 import type { GitHub, Issue, IssueComment } from './gh.ts';
 
@@ -111,16 +112,26 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
     if (local?.dirty) continue;
     const description = typeof definition.description === 'string' ? definition.description : '';
     const instructions = normalizeText(definition.instructions);
-    // Stored whatever is installed here: a machine without the harness still shows it, and running it there fails by name.
-    const harness = parseHarness(definition.harness);
-    const model = typeof definition.model === 'string' && definition.model.trim() ? definition.model.trim() : undefined;
-    if (definition.harness !== undefined && harness === undefined) {
-      report.notes.push(`Agent "${name}" names a harness that agent-mut does not know (${JSON.stringify(definition.harness).slice(0, 40)}); it runs on Claude Code.`);
+    // An unknown or unavailable harness is ignored with a note: the agent keeps its local harness.
+    let harness = local?.harness;
+    const named = parseHarness(definition.harness);
+    if (definition.harness !== undefined && named === undefined) {
+      report.notes.push(`Agent "${name}" names a harness that agent-mut does not know (${JSON.stringify(definition.harness).slice(0, 40)}); it keeps its local harness.`);
+    } else if (named !== undefined && infoOf(named).unavailable) {
+      report.notes.push(`Agent "${name}" names the harness "${named}", which is not available yet: ${infoOf(named).unavailable}. It keeps its local harness.`);
+    } else if (named !== undefined) {
+      harness = named === DEFAULT_HARNESS ? undefined : named;
+    } else if (definition.harness === undefined) {
+      harness = undefined;
     }
+    const model = typeof definition.model === 'string' && definition.model.trim() ? definition.model.trim() : undefined;
     if (!local || local.description !== description || local.instructions !== instructions || local.issue !== issue.number || local.harness !== harness || local.model !== model) {
       // Tools are granted locally. Instructions that changed elsewhere must be read before they act on the repository again.
-      const keepTools = local !== undefined && local.instructions === instructions;
-      if (local && local.tools.length > 0 && !keepTools) {
+      // An agent on Pi has no tools.
+      const keepTools = local !== undefined && local.instructions === instructions && harness !== 'pi';
+      if (local && local.tools.length > 0 && harness === 'pi') {
+        report.notes.push(`"${name}" runs on Pi, which has no tools, so its tools were dropped.`);
+      } else if (local && local.tools.length > 0 && !keepTools) {
         report.notes.push(`The instructions of "${name}" changed on GitHub, so its tools were switched off. Review it and enable them again.`);
       }
       store.saveAgent({ name, description, instructions, tools: keepTools ? local.tools : [], harness, model, interface: local?.interface, issue: issue.number, dirty: false });

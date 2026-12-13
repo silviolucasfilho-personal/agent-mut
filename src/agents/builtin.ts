@@ -9,7 +9,7 @@ import { MAX_OPTIONS, MAX_QUESTIONS, questionsToAnswer, sanitizeQuestions } from
 import type { HumanQuestion } from '../core/questions.ts';
 import { AGENT_NAME, DEFAULT_HARNESS, HARNESS_IDS, normalizeTools, parseHarness } from '../core/store.ts';
 import type { AgentDef, HarnessId, Spec, Store, Tool } from '../core/store.ts';
-import { assertInstalled } from './harness.ts';
+import { PI_TOOLS_MESSAGE, assertAvailable, ensureInstalled } from './harness.ts';
 import type { GitHub, PullRequest } from '../github/gh.ts';
 import { describeReport, syncOnce } from '../github/sync.ts';
 import { ANSWER_SURFACE, ARCHIVE_SURFACE, agentSurfaceId } from './dashboard.ts';
@@ -785,8 +785,10 @@ function saveAgent(context: Context, input: unknown, tools: Tool[] = []): string
   // An input that does not mention the harness or model keeps the agent's own.
   const harness = isRecord(input) && 'harness' in input ? harnessFromInput(input.harness) : existing?.harness;
   const model = isRecord(input) && 'model' in input ? (typeof input.model === 'string' ? input.model.trim().slice(0, 100) || undefined : undefined) : existing?.model;
-  // Another harness that is not installed fails the save, by name. Saving a Claude Code agent is unchanged.
-  if (harness !== undefined && harness !== DEFAULT_HARNESS) assertInstalled(harness);
+  // Refused: a harness that is not available, tools on Pi, and a program that is not installed (checked once).
+  assertAvailable(harness ?? DEFAULT_HARNESS);
+  if (harness === 'pi' && tools.length > 0) throw new Error(PI_TOOLS_MESSAGE);
+  ensureInstalled(harness ?? DEFAULT_HARNESS);
   const screen = buildInterface(context, agent.name, declared);
   context.store.saveAgent({ ...agent, tools, harness, model, interface: screen, issue: existing?.issue, dirty: true });
   const granted = tools.length > 0 ? ` with the tools ${tools.join(', ')}` : '';

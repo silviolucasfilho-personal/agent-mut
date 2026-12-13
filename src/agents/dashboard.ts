@@ -5,7 +5,7 @@ import { validateComponents } from '../a2ui/catalog.ts';
 import { Builder, bind, each, event } from '../a2ui/protocol.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
-import { HARNESS_IDS } from '../core/store.ts';
+import { HARNESSES } from './harness.ts';
 import type { ChangeKind, Spec, Store } from '../core/store.ts';
 import { questionsToAnswer } from '../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../core/select.ts';
@@ -487,15 +487,21 @@ export class Dashboard {
       ui.add('TextField', { label: 'What it does', value: draft.description }),
       ui.add('TextField', { label: 'Instructions', value: draft.instructions, variant: 'longText' }),
       ui.add('ChoicePicker', {
-        label: 'Harness (shared with the agent; it must be installed on the machine that runs it)',
-        options: HARNESS_IDS.map((id) => ({ label: id, value: id })),
+        label: 'Harness (shared with the agent; its program must be installed on the machine that runs it)',
+        options: HARNESSES.filter((h) => !h.unavailable).map((h) => ({ label: h.name, value: h.id })),
         value: draft.harness,
         variant: 'mutuallyExclusive',
         displayStyle: 'chips',
       }),
+      ui.text(
+        HARNESSES.filter((h) => h.unavailable)
+          .map((h) => `${h.name}: not available yet, ${h.unavailable}`)
+          .join('; '),
+        'caption',
+      ),
       ui.add('TextField', { label: 'Model (optional, passed to the harness as it is)', placeholder: 'the default of the harness', value: draft.model }),
       ui.add('ChoicePicker', {
-        label: 'Tools (granted on this machine only; none by default)',
+        label: 'Tools (granted on this machine only; none by default; Claude Code only, so not with Pi: saving Pi with tools is refused)',
         options: [
           { label: 'Read the repository', value: 'read' },
           { label: 'Change files on a branch', value: 'edit' },

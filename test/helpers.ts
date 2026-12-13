@@ -4,13 +4,18 @@ import { join } from 'node:path';
 import { Surfaces } from '../src/a2ui/surfaces.ts';
 import { builtinAgents } from '../src/agents/builtin.ts';
 import { Dashboard } from '../src/agents/dashboard.ts';
+import { setProgramLookup } from '../src/agents/harness.ts';
 import type { Llm, LlmRequest, WorkRequest, WorkResult } from '../src/agents/llm.ts';
 import { Runtime } from '../src/agents/runtime.ts';
 import { Store } from '../src/core/store.ts';
 import { closesIssue } from '../src/github/gh.ts';
 import type { GitHub, Issue, IssueComment, Label, PullRequest, PullRequestStatus } from '../src/github/gh.ts';
 
-export const tempProject = (): string => mkdtempSync(join(tmpdir(), 'agent-mut-test-'));
+// Tests never depend on a harness program being installed: every program is found
+// unless a test sets its own lookup (test/harness.test.ts does).
+setProgramLookup(() => true);
+
+export const tempProject =(): string => mkdtempSync(join(tmpdir(), 'agent-mut-test-'));
 
 /** An in-memory GitHub with the behaviour that sync relies on. */
 export class FakeGitHub implements GitHub {

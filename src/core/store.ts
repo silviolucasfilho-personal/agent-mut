@@ -104,7 +104,7 @@ export function normalizeTools(input: unknown): Tool[] {
   return TOOLS.filter((tool) => asked.has(tool));
 }
 
-/** The coding harnesses an agent can run on, as agent-mux knows them. Claude Code is the default. */
+/** The coding harnesses agent-mut knows, as agent-mux does. Only some are offered (see harness.ts). Claude Code is the default. */
 export const HARNESS_IDS = ['claude', 'codex', 'agy', 'opencode', 'grok', 'pi', 'muse', 'cursor-agent'] as const;
 export type HarnessId = (typeof HARNESS_IDS)[number];
 export const DEFAULT_HARNESS: HarnessId = 'claude';
