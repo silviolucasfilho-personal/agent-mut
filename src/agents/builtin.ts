@@ -1088,6 +1088,9 @@ function buildInterface(context: Context, name: string, declared: unknown): Comp
   }
 }
 
+/** What the refusal says an admin is needed for: "Only an admin can change agents." */
+const AGENTS_RULE = 'change agents';
+
 const agentBuilder: Agent = {
   name: 'agent',
   description: 'Builds, edits and deletes the agents that work in the columns.',
@@ -1104,7 +1107,13 @@ const agentBuilder: Agent = {
       dashboard.setAppData('/agentDraft', { ...agentFromInput(answer), tools: [] });
       dashboard.status('The draft is in the form. Review it, then save the agent.');
     },
-    save: (input, context) => {
+    save: async (input, context) => {
+      // Tools stay on this machine, so a save that changes only them needs no admin. Every shared field is compared.
+      const wanted = agentFromInput(input);
+      const existing = context.store.getAgent(wanted.name);
+      const sameInterface = !('interface' in input) || JSON.stringify(input.interface) === JSON.stringify(existing?.interface);
+      const toolsOnly = existing !== undefined && existing.description === wanted.description && existing.instructions === wanted.instructions && sameInterface;
+      if (!toolsOnly) await requireAdmin(context.github, AGENTS_RULE);
       const name = saveAgent(context, input, normalizeTools(input.tools));
       context.dashboard.setAppData('/agentDraft', { name: '', description: '', instructions: '', tools: [] });
       context.dashboard.status(`Saved the agent "${name}". Assign it to a column in the Flow tab.`);
@@ -1115,9 +1124,10 @@ const agentBuilder: Agent = {
       dashboard.setAppData('/agentDraft', { name: agent.name, description: agent.description, instructions: agent.instructions, tools: agent.tools });
       dashboard.status(`Editing "${agent.name}" in the form below.`);
     },
-    delete: (input, { store, dashboard }) => {
+    delete: async (input, { store, dashboard, github }) => {
       const name = textOf(input, 'name', 60);
       if (!store.getAgent(name)) return;
+      await requireAdmin(github, AGENTS_RULE);
       if (store.flow.columns.some((c) => c.agent === name)) {
         const columns = store.flow.columns.map((c) => (c.agent === name ? { ...c, agent: undefined } : c));
         store.setFlow({ ...store.flow, columns }, { dirty: true });
@@ -1298,6 +1308,7 @@ const assistant: Agent = {
       for (const operation of operations.slice(0, 20)) {
         try {
           if (isRecord(operation) && operation.op === 'setFlow') await requireAdmin(context.github, 'change the board columns');
+          if (isRecord(operation) && operation.op === 'saveAgent') await requireAdmin(context.github, AGENTS_RULE);
           store.log('assistant', applyOperation(context, isRecord(operation) ? operation : {}));
         } catch (error) {
           failures.push(errorMessage(error));

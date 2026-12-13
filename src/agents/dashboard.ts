@@ -537,6 +537,7 @@ export class Dashboard {
       tools: bind('/agentDraft/tools'),
     };
     const agentsTab = ui.column([
+      ...(this.admin ? [] : [ui.text('Only an admin can change agents. You can still change the tools of an agent on this machine.', 'caption')]),
       ui.add('List', { children: each('/agents', agentRow) }),
       ui.add('Divider'),
       ui.text('Build an agent', 'h4'),
