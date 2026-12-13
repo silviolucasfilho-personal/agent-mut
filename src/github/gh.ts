@@ -81,6 +81,14 @@ export interface GitHub {
    * returned. The branch is kept: deleting it would close those pull requests.
    */
   mergePullRequest(pullRequest: Pick<PullRequest, 'number' | 'head' | 'base'>, headOid: string): Promise<number[]>;
+  /** The login of the signed-in user. */
+  currentLogin(): Promise<string>;
+  /** A login's permission on the repository: `admin`, `maintain`, `write`, `triage` or `read`. */
+  permissionOf(login: string): Promise<string>;
+  /** Who last edited the text of an issue; the author when it was never edited. Undefined when GitHub does not say. */
+  lastEditor(number: number): Promise<string | undefined>;
+  /** The logins of the collaborators with `admin` or `maintain` permission. */
+  listAdmins(): Promise<string[]>;
 }
 
 /** Whether a pull request description closes the issue, in the words GitHub itself acts on. */
@@ -296,6 +304,42 @@ export class GhCli implements GitHub {
       await this.gh(['pr', 'edit', String(number), '--base', pullRequest.base]).then(() => moved.push(number), () => {});
     }
     return moved;
+  }
+
+  /** `gh api` takes no -R, so the repository is part of the path. */
+  private async api(args: string[]): Promise<string> {
+    const result = await run('gh', ['api', ...args], { timeoutMs: 60_000 });
+    if (result.code !== 0) throw new Error(`gh api failed: ${result.stderr.trim() || `exit ${result.code}`}`);
+    return result.stdout.trim();
+  }
+
+  async currentLogin(): Promise<string> {
+    const login = await this.api(['user', '--jq', '.login']);
+    if (!login) throw new Error('gh did not say who is signed in');
+    return login;
+  }
+
+  async permissionOf(login: string): Promise<string> {
+    // `role_name` tells `maintain` apart; the older `permission` field shows it as `write`.
+    return (await this.api([`repos/${this.repo}/collaborators/${encodeURIComponent(login)}/permission`, '--jq', '.role_name // .permission'])).toLowerCase();
+  }
+
+  async lastEditor(number: number): Promise<string | undefined> {
+    const [owner, name] = this.repo.split('/') as [string, string];
+    const query = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){editor{login} author{login}}}}';
+    const login = await this.api([
+      'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`,
+      '--jq', '.data.repository.issue | (.editor.login // .author.login // "")',
+    ]);
+    return login || undefined;
+  }
+
+  async listAdmins(): Promise<string[]> {
+    const out = await this.api([
+      `repos/${this.repo}/collaborators?per_page=100`, '--paginate',
+      '--jq', '.[] | select(.role_name == "admin" or .role_name == "maintain") | .login',
+    ]);
+    return out.split('\n').map((l) => l.trim()).filter(Boolean);
   }
 
   async ensureLabels(labels: Label[]): Promise<void> {

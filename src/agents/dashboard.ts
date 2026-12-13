@@ -1,10 +1,13 @@
 // The dashboard agent generates the interface as A2UI: it turns the flow, the specs
 // and the agents into components and a data model, and keeps them up to date.
 
+import { validateComponents } from '../a2ui/catalog.ts';
 import { Builder, bind, each, event } from '../a2ui/protocol.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { ChangeKind, Spec, Store } from '../core/store.ts';
+import { describeSpecUsage } from '../core/budget.ts';
+import { effectiveBudgets } from '../core/flow.ts';
 import { questionsToAnswer } from '../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../core/select.ts';
 import { describeRun } from './run.ts';
@@ -14,6 +17,8 @@ export const EDITOR_SURFACE = 'spec_editor';
 export const ARCHIVE_SURFACE = 'archive_confirm';
 export const ANSWER_SURFACE = 'spec_answers';
 export const GENERATED_PREFIX = 'gen_';
+export const AGENT_PREFIX = 'agent_';
+export const agentSurfaceId = (agent: string): string => `${AGENT_PREFIX}${agent.replace(/-/g, '_')}`;
 
 const specOrder = (a: Spec, b: Spec): number => Number(a.id.slice(1)) - Number(b.id.slice(1)) || a.id.localeCompare(b.id);
 
@@ -27,6 +32,8 @@ export class Dashboard {
   private answering: string | undefined;
   /** Screen generations that are running now; the renderer shows one loader while this is above zero. */
   private generating = 0;
+  /** Whether the user is an admin; unknown counts as a member. */
+  private admin = false;
 
   constructor(store: Store, surfaces: Surfaces, info: string) {
     this.store = store;
@@ -40,6 +47,7 @@ export class Dashboard {
       generating: 0,
       autoSync: 'Automatic sync: off',
       info: this.info,
+      roles: 'Your role: reading from GitHub…',
       prompt: '',
       draft: { title: '' },
       agentDraft: { name: '', description: '', instructions: '', tools: [] },
@@ -59,8 +67,23 @@ export class Dashboard {
     });
   }
 
+  /** Shows the flow rules editor to admins only; the server refuses a member anyway. */
+  setAdmin(admin: boolean): void {
+    if (admin === this.admin) return;
+    this.admin = admin;
+    this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
+  }
+
   status(text: string): void {
     this.surfaces.setData(APP_SURFACE, '/status', text);
+  }
+
+  /**
+   * Redraws the board from the store. A dragged card may already sit in another column on the
+   * screen; after a refused move the store is unchanged, so this puts the card back.
+   */
+  redrawBoard(): void {
+    this.surfaces.setData(APP_SURFACE, '/board', this.boardData());
   }
 
   /** Runs a screen generation and keeps the count of pending ones, also when it fails. */
@@ -111,7 +134,7 @@ export class Dashboard {
   closeSurface(surfaceId: string): void {
     if (surfaceId === EDITOR_SURFACE) this.editing = undefined;
     if (surfaceId === ANSWER_SURFACE) this.answering = undefined;
-    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId.startsWith(GENERATED_PREFIX)) {
+    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
       this.surfaces.delete(surfaceId);
     }
   }
@@ -136,8 +159,20 @@ export class Dashboard {
     this.surfaces.create(ARCHIVE_SURFACE, ui.components, { spec: { id: spec.id } });
   }
 
-  /** Shows components written by the assistant in a surface of their own. */
-  showGenerated(components: Component[]): string {
+  /**
+   * Shows generated components in a surface of their own. This is the only way to the
+   * renderer for generated components: they are validated here, and a failure throws.
+   * Without `owner` the surface is the assistant's; with one it is the interface of
+   * that user-built agent, and its actions are delivered to that agent only.
+   */
+  showGenerated(components: Component[], owner?: string): string {
+    const problems = validateComponents(components, { requireRoot: true });
+    if (problems.length > 0) throw new Error(`the generated interface was rejected: ${problems.slice(0, 3).join('; ')}`);
+    if (owner !== undefined) {
+      const surfaceId = agentSurfaceId(owner);
+      this.surfaces.create(surfaceId, components, this.generatedData(), owner);
+      return surfaceId;
+    }
     const existing = this.surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
     for (const id of existing.slice(0, Math.max(0, existing.length - 2))) this.surfaces.delete(id);
     const surfaceId = `${GENERATED_PREFIX}${Date.now().toString(36)}`;
@@ -183,7 +218,7 @@ export class Dashboard {
       this.surfaces.setData(APP_SURFACE, '/graph', this.graphData());
       this.surfaces.setData(APP_SURFACE, '/counts', this.countData());
       const generated = this.generatedData();
-      for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX))) {
+      for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) {
         this.surfaces.setData(id, '/specs', generated.specs!);
         this.surfaces.setData(id, '/columns', generated.columns!);
       }
@@ -208,6 +243,9 @@ export class Dashboard {
     } else {
       // New comments must not overwrite what is being typed in the spec fields.
       const data = this.surfaces.data(EDITOR_SURFACE) as { spec?: JsonObject } | undefined;
+      // The use against the budget changes while an agent works; the info line is read-only text.
+      const info = this.editorData(spec).info!;
+      if (data?.spec?.info !== info) this.surfaces.setData(EDITOR_SURFACE, '/spec/info', info);
       const comments = this.commentData(spec.id);
       if (JSON.stringify(data?.spec?.comments) !== JSON.stringify(comments.comments)) {
         this.surfaces.setData(EDITOR_SURFACE, '/spec/commentsInfo', comments.commentsInfo!);
@@ -277,6 +315,16 @@ export class Dashboard {
   private flowData(): JsonObject {
     return {
       newTitle: '',
+      rules: this.store.flow.columns.map((column) => {
+        const rules = this.store.flow.rules;
+        return {
+          id: column.id,
+          title: column.title,
+          restrict: rules?.allowedMoves[column.id] !== undefined,
+          targets: rules?.allowedMoves[column.id] ?? [],
+          criteria: rules?.requiredConditions[column.id]?.includes('all_criteria_checked') === true,
+        };
+      }),
       columns: this.store.flow.columns.map((column) => ({
         id: column.id,
         title: column.title,
@@ -311,7 +359,8 @@ export class Dashboard {
     const where = spec.issue === undefined ? 'Not shared yet: sync to create its GitHub issue.' : `Issue [#${spec.issue}](${spec.url ?? ''})`;
     const state = running ? ' An agent is working on it.' : spec.dirty && spec.issue !== undefined ? ' Has changes that are not shared yet.' : '';
     const waiting = spec.humanNeeded === undefined ? '' : ` Human needed: ${spec.humanNeeded}. Clear the mark or move the card when it is answered.`;
-    return { id: spec.id, title: spec.title, body: spec.body, columnSel: [spec.column], depSel: spec.dependencies ?? [], info: where + state + waiting, ...this.commentData(spec.id) };
+    const used = ` ${describeSpecUsage(this.store.usage(spec.id), effectiveBudgets(this.store.flow).spec)}`;
+    return { id: spec.id, title: spec.title, body: spec.body, columnSel: [spec.column], depSel: spec.dependencies ?? [], info: where + state + waiting + used, ...this.commentData(spec.id) };
   }
 
   private commentData(specId: string): JsonObject {
@@ -419,7 +468,24 @@ export class Dashboard {
       },
       'flow_row',
     );
+    const targetOptions = this.store.flow.columns.map((c) => ({ label: c.title, value: c.id }));
+    const rulesRow = ui.add(
+      'Card',
+      {
+        child: ui.row(
+          [
+            ui.text(bind('title'), 'h4'),
+            ui.add('CheckBox', { label: 'Only allow moves to:', value: bind('restrict') }),
+            ui.add('ChoicePicker', { label: 'Allowed targets', options: targetOptions, value: bind('targets'), variant: 'multipleSelection', displayStyle: 'chips', weight: 3 }),
+            ui.add('CheckBox', { label: 'Entering needs all acceptance criteria checked', value: bind('criteria') }),
+          ],
+          { align: 'center' },
+        ),
+      },
+      'rules_row',
+    );
     const flowTab = ui.column([
+      ui.text(bind('/roles'), 'caption'),
       ui.text(
         'Each column is a step of the flow and a `flow:` label on GitHub. A spec that enters a column with an agent is handed to that agent.',
         'caption',
@@ -433,6 +499,18 @@ export class Dashboard {
         ],
         { align: 'end' },
       ),
+      // Rules: one row per column, for admins only. The server refuses a member as well.
+      ...(this.admin
+        ? [
+            ui.text('Flow rules (admins only)', 'h4'),
+            ui.text(
+              'A column that is not restricted lets a spec move to any column. A restricted column with no target allows no move. A move that breaks a rule is refused, and the message names the rule. A spec with no acceptance criteria meets "all criteria checked".',
+              'caption',
+            ),
+            ui.add('List', { children: each('/flow/rules', rulesRow) }),
+            ui.button('Save rules', event('rules.save', { rows: bind('/flow/rules') }), 'primary'),
+          ]
+        : []),
     ]);
 
     // Agents: the list, and a form to build a new one by hand or with the model.

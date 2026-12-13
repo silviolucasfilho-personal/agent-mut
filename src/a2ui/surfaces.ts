@@ -15,6 +15,7 @@ interface SurfaceState {
  */
 export class Surfaces extends EventEmitter {
   private readonly surfaces = new Map<string, SurfaceState>();
+  private readonly owners = new Map<string, string>();
 
   has(surfaceId: string): boolean {
     return this.surfaces.has(surfaceId);
@@ -24,10 +25,17 @@ export class Surfaces extends EventEmitter {
     return [...this.surfaces.keys()];
   }
 
-  create(surfaceId: string, components: Component[], dataModel: Json = {}): void {
+  /** The agent that declared a surface, or undefined for a surface of the workspace itself. */
+  ownerOf(surfaceId: string): string | undefined {
+    return this.owners.get(surfaceId);
+  }
+
+  /** `owner` comes from the registration of the surface, never from its content. */
+  create(surfaceId: string, components: Component[], dataModel: Json = {}, owner?: string): void {
     if (this.surfaces.has(surfaceId)) this.delete(surfaceId);
     const model = structuredClone(dataModel);
     this.surfaces.set(surfaceId, { components: new Map(components.map((c) => [c.id, c])), dataModel: model });
+    if (owner !== undefined) this.owners.set(surfaceId, owner);
     this.send({ version: '1.0', createSurface: { surfaceId, catalogId: CATALOG_ID, components, dataModel: model } });
   }
 
@@ -47,6 +55,7 @@ export class Surfaces extends EventEmitter {
 
   delete(surfaceId: string): void {
     if (!this.surfaces.delete(surfaceId)) return;
+    this.owners.delete(surfaceId);
     this.send({ version: '1.0', deleteSurface: { surfaceId } });
   }
 

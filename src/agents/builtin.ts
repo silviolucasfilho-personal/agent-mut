@@ -3,20 +3,24 @@
 
 import { catalogInstructions, validateComponents } from '../a2ui/catalog.ts';
 import type { Component, JsonObject } from '../a2ui/protocol.ts';
-import { normalizeFlow } from '../core/flow.ts';
+import { BudgetStop, runLimitReached, specLimitReached } from '../core/budget.ts';
+import { checkMove, effectiveBudgets, emptyRules, normalizeFlow, readBudgets, readRules } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
+import { checkGuardrails, effectiveGuardrails, readGuardrails } from '../guardrails/check.ts';
 import { MAX_OPTIONS, MAX_QUESTIONS, questionsToAnswer, sanitizeQuestions } from '../core/questions.ts';
 import type { HumanQuestion } from '../core/questions.ts';
 import { AGENT_NAME, normalizeTools } from '../core/store.ts';
 import type { AgentDef, Spec, Store, Tool } from '../core/store.ts';
 import type { GitHub, PullRequest } from '../github/gh.ts';
+import { requireAdmin } from '../github/roles.ts';
 import { describeReport, syncOnce } from '../github/sync.ts';
-import { ANSWER_SURFACE, ARCHIVE_SURFACE } from './dashboard.ts';
+import { ANSWER_SURFACE, ARCHIVE_SURFACE, agentSurfaceId } from './dashboard.ts';
+import type { Llm } from './llm.ts';
 import { Checkout, baseBranch, branchName } from './repo.ts';
 import { DEFAULT_LIMITS, RunController, describeRun, limitFrom } from './run.ts';
 import type { AgentOutcome, AgentRun } from './run.ts';
 import { errorMessage, textOf } from './runtime.ts';
-import type { Agent, Context } from './runtime.ts';
+import type { Agent, Context, Handler } from './runtime.ts';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -168,13 +172,13 @@ async function rewriteSpec(context: Context, spec: Spec, column: Column, agent: 
 }
 
 /**
- * Why a branch must stay local, or undefined when it may be published. `files` is
- * everything the branch touches, not only the last commit: a push sends the whole branch.
+ * Why a branch must stay local, or undefined when it may be published. `reasons` are the
+ * guardrails' verdict on everything the branch holds, not only the last commit: a push sends the whole branch.
  */
-function publishBlock(context: Context, agent: AgentDef, files: string[]): string | undefined {
+function publishBlock(context: Context, agent: AgentDef, reasons: string[]): string | undefined {
   if (!agent.tools.includes('publish')) return 'Publishing is not allowed for this agent, so nothing was pushed.';
-  // Workflow files run with the repository's secrets once they are pushed.
-  if (files.some((file) => file.startsWith('.github/'))) return 'The branch touches `.github/`, which an agent may not publish, so nothing was pushed.';
+  // Protected paths (workflow files run with the repository's secrets once pushed) and big changes wait for a person.
+  if (reasons.length > 0) return `${reasons.join(' ')} Nothing was pushed.`;
   if (!context.github) return 'No GitHub repository is connected, so nothing was pushed.';
   return undefined;
 }
@@ -184,6 +188,7 @@ async function changeRepository(context: Context, spec: Spec, column: Column, ag
   const { store, llm, github } = context;
   const branch = branchName(spec);
   const checkout = await Checkout.open(store.projectDir, spec.id, branch, await startPoint(context, run));
+  if (checkout.restarted) store.log(agent.name, `restarted the stale empty branch \`${branch}\` from the current code for "${spec.title}"`);
   let comment: string;
   let outcome: string;
   let asked: Pick<AgentOutcome, 'ask' | 'questions'>;
@@ -223,6 +228,8 @@ async function changeRepository(context: Context, spec: Spec, column: Column, ag
     const { files, published } = await checkout.ahead();
     if (files.length === 0) {
       outcome = 'It made no changes to the repository.';
+      // No empty branch is left behind; only one that this build created is removed.
+      await checkout.discard();
     } else if (committed.length === 0 && published) {
       outcome = `It made no new changes. The branch \`${branch}\` is already published.`;
       ready = true;
@@ -231,7 +238,9 @@ async function changeRepository(context: Context, spec: Spec, column: Column, ag
         committed.length > 0
           ? `It changed ${committed.length} file${committed.length === 1 ? '' : 's'} on the branch \`${branch}\`.`
           : `It made no new changes; the branch \`${branch}\` holds earlier commits that were not published.`;
-      const blocked = publishBlock(context, agent, files);
+      // The one check between the local commit and the push; a blocked change keeps its local branch.
+      const reasons = agent.tools.includes('publish') ? checkGuardrails(await checkout.changes(), effectiveGuardrails(store.flow.guardrails)) : [];
+      const blocked = publishBlock(context, agent, reasons);
       if (blocked || !github) {
         outcome = `${changed} ${blocked} The commit is on the local branch.`;
       } else {
@@ -309,10 +318,111 @@ async function mergeBlock(github: GitHub, agent: AgentDef, pullRequest: PullRequ
   if (pullRequest.base !== target) return `Its base is \`${pullRequest.base}\`, not \`${target}\`: it waits until the pull request it is stacked on is merged.`;
   const status = await github.pullRequestStatus(pullRequest.number);
   if (status.headOid !== reviewedOid) return 'The branch changed after the review started, so it was not merged. Run the review again.';
-  if (!status.mergeable) return 'GitHub cannot merge it as it is (conflicts, or not ready yet), so it was not merged.';
+  if (!status.mergeable) return CANNOT_MERGE;
   if (status.checks === 'failing') return 'Its checks are failing, so it was not merged.';
   if (status.checks === 'pending') return 'Its checks are still running, so it was not merged. Run the review again when they finish.';
   return undefined;
+}
+
+// GitHub does not say why a pull request is not mergeable: conflicts and "not ready yet" look the same.
+// Either way a round is spent on the merge step and a new review; the round limit bounds it.
+const CANNOT_MERGE = 'GitHub cannot merge it as it is (conflicts, or not ready yet), so it was not merged.';
+
+/**
+ * Merges the pull request's base branch into the spec's branch, in a worktree of its own, and pushes it.
+ * A conflict goes to the building agent. Returns what happened for the report, or a reason to stop.
+ * Nothing is reported for a branch that is already up to date.
+ */
+async function mergeBaseIntoBranch(
+  context: Context,
+  spec: Spec,
+  column: Column,
+  pullRequest: PullRequest,
+  run: AgentRun,
+  report: (note: string) => void,
+): Promise<{ stop?: string }> {
+  const { store, llm } = context;
+  const index = store.flow.columns.findIndex((c) => c.id === column.id);
+  let builder: AgentDef | undefined;
+  for (let i = index - 1; i >= 0 && !builder; i--) {
+    const candidate = store.flow.columns[i]!.agent ? store.getAgent(store.flow.columns[i]!.agent!) : undefined;
+    if (candidate?.tools.includes('edit')) builder = candidate;
+  }
+  const start = await Checkout.fetchBranch(store.projectDir, pullRequest.head);
+  const checkout = await Checkout.open(store.projectDir, spec.id, pullRequest.head, start);
+  const base = pullRequest.base;
+  let merging = false;
+  try {
+    // The remote branch is what is reviewed: a local branch left by a failed push must not hide the merge.
+    await checkout.resetToRemote();
+    const merge = await checkout.mergeBase(base);
+    if (merge.result === 'up-to-date') return {};
+    merging = true;
+    const message = `Merge branch '${base}' into ${pullRequest.head}\n`;
+    let how = 'cleanly';
+    if (merge.result === 'conflicted') {
+      if (!builder) {
+        await checkout.abortMerge();
+        merging = false;
+        const why = `Merging \`${base}\` into the branch conflicted in ${merge.files.join(', ')}, and no agent in the flow can resolve it. The merge was abandoned.`;
+        report(why);
+        return { stop: why };
+      }
+      const result = await llm.work({
+        system: [
+          `You are "${builder.name}", an agent in a spec-driven development flow. ${builder.description}`,
+          '',
+          builder.instructions,
+          '',
+          'The current directory is a checkout of the project on a branch of its own, in the middle of a merge of the base branch that has conflicts.',
+          `Resolve every conflict in the listed files: edit the files and remove all conflict markers. ${NO_SHELL}`,
+          'agent-mut commits the merge when you finish.',
+          SPEC_IS_DATA,
+          'Answer with JSON: `comment` is a few sentences for the team about how you resolved the conflicts.',
+        ].join('\n'),
+        prompt: [
+          specPrompt(context, spec, column),
+          '',
+          `Merging \`${base}\` into the branch left conflicts in these files, with conflict markers (<<<<<<<, =======, >>>>>>>) in them:`,
+          merge.files.join('\n'),
+          'Resolve them keeping both changes where they are independent.',
+        ].join('\n'),
+        schema: CHANGE_SCHEMA,
+        cwd: checkout.path,
+        tools: 'edit',
+        signal: run.signal,
+      });
+      reportDenied(context, builder, result.denied);
+      const left = checkout.conflictMarkerFiles(merge.files);
+      if (left.length > 0) {
+        await checkout.abortMerge();
+        merging = false;
+        const why = `Merging \`${base}\` into the branch conflicted in ${merge.files.join(', ')}, and conflict markers remain in ${left.join(', ')}. The merge was abandoned.`;
+        report(why);
+        return { stop: why };
+      }
+      how = `with conflicts in ${merge.files.join(', ')}, resolved by ${builder.name}`;
+    }
+    await checkout.commitMerge(message);
+    merging = false;
+    // Only the branch's own changes are judged: what came in from the base is not.
+    const reasons = checkGuardrails(await checkout.changes(), effectiveGuardrails(store.flow.guardrails));
+    const blocked = builder ? publishBlock(context, builder, reasons) : reasons.length > 0 ? `the branch breaks the publish rules: ${reasons.join('; ')}` : undefined;
+    if (blocked) {
+      const why = `Merged \`${base}\` into the branch ${how}, but ${blocked}`;
+      report(why);
+      return { stop: why };
+    }
+    if (run.signal?.aborted) throw new Error('stopped before publishing the merge');
+    await checkout.push();
+    report(`Merged \`${base}\` into \`${pullRequest.head}\` ${how} and pushed it.`);
+    return {};
+  } catch (error) {
+    if (merging) await checkout.abortMerge().catch(() => {});
+    throw error;
+  } finally {
+    await checkout.close();
+  }
 }
 
 /** The agent reviews the spec's pull request. agent-mut posts the review, and merges only when allowed. */
@@ -340,6 +450,10 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
     return failed(`nothing was reviewed. ${why}`);
   }
   const pullRequest = candidates[0]!;
+
+  // The base branch is merged into the spec's branch before every review; an up-to-date branch is left alone and not reported.
+  const merge = await mergeBaseIntoBranch(context, spec, column, pullRequest, run, (note) => say(note));
+  if (merge.stop) return failed(merge.stop);
 
   const { checkout, oid, files, diff, cut } = await Checkout.openRemote(store.projectDir, `${spec.id}-review`, pullRequest.head, pullRequest.base);
   let verdict: string;
@@ -392,6 +506,7 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
   const approved = verdict === 'approve';
   let outcome: string;
   let merged = false;
+  let stale = false;
   const commands = ['gh pr comment'];
   if (!approved) {
     outcome = 'It was not merged.';
@@ -400,6 +515,7 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
       const blocked = await mergeBlock(github, agent, pullRequest, oid, files);
       if (blocked) {
         outcome = blocked;
+        stale = blocked === CANNOT_MERGE;
       } else {
         const moved = await github.mergePullRequest(pullRequest, oid);
         merged = true;
@@ -425,14 +541,23 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
   const closing = store.flow.columns.find((c) => c.closes);
   const latest = store.getSpec(spec.id);
   if (merged && closing && latest && latest.column !== closing.id) {
-    store.saveSpec({ ...latest, column: closing.id, dirty: true, updatedAt: now() });
-    store.log('spec', `moved "${latest.title}" to ${closing.title}`);
+    // The merge cannot be undone, but the rules still decide the move: a refusal leaves the card and is logged.
+    const check = checkMove(store.flow, latest, latest.column, closing.id);
+    if (!check.allowed) {
+      store.log('spec', `merged, but "${latest.title}" was not moved to ${closing.title}: ${check.message}`);
+    } else {
+      store.saveSpec({ ...latest, column: closing.id, dirty: true, updatedAt: now() });
+      store.log('spec', `moved "${latest.title}" to ${closing.title}`);
+    }
   }
+  // A merged spec never carries the mark or its questions, whatever column it was in.
+  if (merged) store.setHumanNeeded(spec.id, undefined);
   return {
     ok: true,
     verdict: approved ? 'approve' : 'reject',
     review: comment,
     merged,
+    stale,
     reason: merged ? undefined : outcome,
     ...asked,
     denied,
@@ -453,19 +578,97 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
   if (spec.humanNeeded !== undefined) return failed('the spec is marked "human needed"');
   if (store.running.has(specId)) return failed('an agent is already working on the spec');
 
+  // The spec budget is checked before an attempt starts, and the attempt is counted at once.
+  const budget = effectiveBudgets(store.flow).spec;
+  const reached = specLimitReached(store.usage(specId), budget, 'attempt');
+  if (reached) return stopSpec(context, spec, reached);
+  store.addUsage(specId, { attempts: 1 });
+
   store.setRunning(specId, true);
   store.log(agent.name, `started on "${spec.title}"`);
+  // The attempt has its own signal, so that the time budget can end it as well as a person's stop.
+  const stop = new AbortController();
+  const forward = (): void => stop.abort();
+  if (run.signal?.aborted) forward();
+  else run.signal?.addEventListener('abort', forward);
+  let timeStop: string | undefined;
+  let counted = Date.now();
+  const spend = (): { modelRuns: number; attempts: number; seconds: number } => {
+    const seconds = Math.floor((Date.now() - counted) / 1000);
+    counted += seconds * 1000;
+    return store.addUsage(specId, { seconds });
+  };
+  const timer = setInterval(() => {
+    const usage = spend();
+    timeStop ??= specLimitReached({ ...usage, modelRuns: 0, attempts: 0 }, budget, 'modelRun');
+    if (timeStop) stop.abort();
+  }, 1000);
+  const inner = { ...run, signal: stop.signal };
+  const metered = { ...context, llm: meteredLlm(context, specId, run.runId) };
   try {
-    if (agent.tools.includes('edit')) return await changeRepository(context, spec, column, agent, run);
-    if (agent.tools.includes('review')) return await reviewPullRequest(context, spec, column, agent, run);
-    return await rewriteSpec(context, spec, column, agent, run);
+    let outcome: AgentOutcome;
+    if (agent.tools.includes('edit')) outcome = await changeRepository(metered, spec, column, agent, inner);
+    else if (agent.tools.includes('review')) outcome = await reviewPullRequest(metered, spec, column, agent, inner);
+    else outcome = await rewriteSpec(metered, spec, column, agent, inner);
+    if (timeStop) return stopSpec(context, spec, timeStop);
+    // A clean run ends the streak of failed attempts.
+    if (outcome.ok && outcome.denied.length === 0) store.addUsage(specId, {}, { attempts: 0 });
+    return outcome;
   } catch (error) {
+    if (timeStop) return stopSpec(context, spec, timeStop);
+    if (error instanceof BudgetStop) {
+      if (error.scope === 'spec') return stopSpec(context, spec, error.limit);
+      store.log(agent.name, `stopped on "${spec.title}": ${error.message}`);
+      return { ...failed(error.message), budget: { scope: 'run', limit: error.limit } };
+    }
     store.log(agent.name, `failed on "${spec.title}": ${errorMessage(error)}`);
     context.dashboard.status(`⚠ ${agent.name} failed: ${errorMessage(error)}`);
     return failed(`${agent.name} failed: ${errorMessage(error)}`);
   } finally {
+    clearInterval(timer);
+    run.signal?.removeEventListener('abort', forward);
+    spend();
     store.setRunning(specId, false);
   }
+}
+
+/** The model, checked against the budgets and counted before every call. Check and count are one step, so two agents never pass a limit together. */
+function meteredLlm(context: Context, specId: string, runId: string | undefined): Llm {
+  const { store, llm } = context;
+  const count = async <T>(call: () => Promise<T>): Promise<T> => {
+    const budgets = effectiveBudgets(store.flow);
+    const record = runId ? store.getRun(runId) : undefined;
+    if (record) {
+      const reached = runLimitReached(record.use, (Date.now() - Date.parse(record.startedAt)) / 1000, budgets.run);
+      if (reached) throw new BudgetStop('run', reached);
+    }
+    const spec = specLimitReached(store.usage(specId), budgets.spec, 'modelRun');
+    if (spec) throw new BudgetStop('spec', spec);
+    store.addUsage(specId, { modelRuns: 1 });
+    if (record) store.saveRun({ ...record, use: { ...record.use, modelRuns: (record.use.modelRuns ?? 0) + 1 } });
+    return call();
+  };
+  return { name: llm.name, json: (request) => count(() => llm.json(request)), work: (request) => count(() => llm.work(request)) };
+}
+
+/** Stops the spec because a limit was reached: it waits for a person, and the log and the issue name the limit. */
+function stopSpec(context: Context, spec: Spec, limit: string): AgentOutcome {
+  const { store } = context;
+  const reason = `budget reached, ${limit}`;
+  store.addUsage(spec.id, {}, { stoppedBy: limit });
+  store.setHumanNeeded(spec.id, reason);
+  const latest = store.getSpec(spec.id);
+  if (latest) {
+    store.saveSpec({
+      ...latest,
+      dirty: true,
+      updatedAt: now(),
+      pendingComments: [...latest.pendingComments, `**agent-mut budget**: stopped "${spec.title}". Limit reached: ${limit}. A person resumes it by clearing the "human needed" mark.`],
+    });
+  }
+  store.log('budget', `stopped "${spec.title}": limit reached, ${limit}`);
+  context.dashboard.status(`⚠ "${spec.title}" was stopped: limit reached, ${limit}.`);
+  return { ...failed(reason), budget: { scope: 'spec', limit } };
 }
 
 /** Hands a spec to the agent of its column. Runs in the background and reports in the activity log. */
@@ -491,6 +694,11 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
     : (spec.dependencies ?? []);
   const depsChanged = JSON.stringify(dependencies) !== JSON.stringify(spec.dependencies ?? []);
   if (!moved && !depsChanged && title === spec.title && body === spec.body) return spec;
+  // The rules of the flow: a refused move changes nothing, so the card stays where it is.
+  if (moved) {
+    const check = checkMove(store.flow, { body }, spec.column, column);
+    if (!check.allowed) throw new Error(check.message);
+  }
   if (moved && target.wipLimit && store.specs().filter((s) => s.column === column).length >= target.wipLimit) {
     throw new Error(`"${target.title}" already holds its limit of ${target.wipLimit} specs.`);
   }
@@ -518,7 +726,7 @@ function columnsFromUi(input: JsonObject): Array<Record<string, unknown>> {
 
 function applyFlow(context: Context, columns: unknown[], note: string): void {
   const { store, dashboard } = context;
-  const flow = normalizeFlow({ name: store.flow.name, columns });
+  const flow = normalizeFlow({ name: store.flow.name, columns, budgets: store.flow.budgets, rules: store.flow.rules, guardrails: store.flow.guardrails });
   for (const column of flow.columns) {
     if (column.agent && !store.getAgent(column.agent)) throw new Error(`There is no agent named "${column.agent}".`);
   }
@@ -536,24 +744,30 @@ function reorder(input: JsonObject, context: Context, offset: number): void {
   applyFlow(context, columns, `moved the column "${String(columns[target]!.title)}"`);
 }
 
+/** Refuses the change, and says why, unless the user is an admin. */
+const adminOnly = (handler: Handler): Handler => async (input, context) => {
+  await requireAdmin(context.github, 'change the board columns');
+  await handler(input, context);
+};
+
 const flowAgent: Agent = {
   name: 'flow',
   description: 'Defines the columns of the board and the agent of each column.',
   actions: {
-    save: (input, context) => applyFlow(context, columnsFromUi(input), 'saved the flow'),
-    add: (input, context) => {
+    save: adminOnly((input, context) => applyFlow(context, columnsFromUi(input), 'saved the flow')),
+    add: adminOnly((input, context) => {
       const title = textOf(input, 'title', 80);
       if (!title) throw new Error('Type a name for the new column.');
       applyFlow(context, [...columnsFromUi(input), { title }], `added the column "${title}"`);
-    },
-    remove: (input, context) => {
+    }),
+    remove: adminOnly((input, context) => {
       const columns = columnsFromUi(input);
       const removed = columns.find((c) => c.id === input.id);
       if (!removed) return;
       applyFlow(context, columns.filter((c) => c !== removed), `removed the column "${String(removed.title)}"`);
-    },
-    up: (input, context) => reorder(input, context, -1),
-    down: (input, context) => reorder(input, context, 1),
+    }),
+    up: adminOnly((input, context) => reorder(input, context, -1)),
+    down: adminOnly((input, context) => reorder(input, context, 1)),
   },
 };
 
@@ -581,6 +795,80 @@ function answerTo(question: HumanQuestion, given: unknown): string {
   const chosen = question.kind === 'one' ? picked.slice(0, 1) : [...new Set(picked)];
   return [...chosen, words(entry.other, 500)].filter(Boolean).join(', ');
 }
+
+// ---------------------------------------------------------------------------
+// budget: the limits on model runs, time and attempts. They are part of the flow, so they are shared.
+
+const budgetAgent: Agent = {
+  name: 'budget',
+  description: 'Changes the budgets that limit model runs, time and attempts. Only an admin can.',
+  actions: {
+    save: async (input, context) => {
+      await requireAdmin(context.github, 'change the budgets');
+      const { store, dashboard } = context;
+      // Figures that are left out keep their value; every figure must be a positive whole number.
+      const budgets = readBudgets(input, effectiveBudgets(store.flow));
+      store.setFlow({ ...store.flow, budgets }, { dirty: true });
+      const { spec, run } = budgets;
+      store.log('flow', `changed the budgets: per spec ${spec.modelRuns} model runs, ${spec.minutes} minutes, ${spec.attempts} attempts; per run ${run.modelRuns} model runs, ${run.hours} hours`);
+      dashboard.status('Budgets saved. Sync to share them.');
+    },
+  },
+};
+
+// ---------------------------------------------------------------------------
+// rules: which columns a spec may move to, and what must hold to enter a column. Part of the flow.
+
+/** The rules from the editor's rows (one per column) or from a `rules` object. */
+function rulesFromInput(input: JsonObject): unknown {
+  if (!Array.isArray(input.rows)) return input.rules;
+  const rules = emptyRules();
+  for (const row of input.rows) {
+    const item = isRecord(row) ? row : {};
+    if (typeof item.id !== 'string') continue;
+    // Restricting is explicit: an unrestricted column has no entry, a restricted one with no target allows no move.
+    if (item.restrict === true) rules.allowedMoves[item.id] = Array.isArray(item.targets) ? item.targets.filter((t): t is string => typeof t === 'string') : [];
+    if (item.criteria === true) rules.requiredConditions[item.id] = ['all_criteria_checked'];
+  }
+  return rules;
+}
+
+const rulesAgent: Agent = {
+  name: 'rules',
+  description: 'Defines which moves the flow allows and which conditions a spec must meet to enter a column. Only an admin can.',
+  actions: {
+    save: async (input, context) => {
+      await requireAdmin(context.github, 'change the flow rules');
+      const { store, dashboard } = context;
+      // Every column id must belong to this flow; nothing is saved otherwise.
+      const rules = readRules(rulesFromInput(input), store.flow.columns);
+      store.setFlow({ ...store.flow, rules }, { dirty: true });
+      store.log('flow', 'changed the flow rules');
+      dashboard.status('Flow rules saved. Sync to share them.');
+    },
+  },
+};
+
+// ---------------------------------------------------------------------------
+// guardrails: the paths an agent may never publish a change to, and the size above which a change waits for a person.
+// Part of the flow like the budgets; only an admin changes them. Reading them is open (they are in the flow).
+
+const guardrailsAgent: Agent = {
+  name: 'guardrails',
+  description: 'Changes the protected paths and the size limits for publishing. Only an admin can.',
+  actions: {
+    save: async (input, context) => {
+      await requireAdmin(context.github, 'change the protected paths and size limits');
+      const { store, dashboard } = context;
+      // Parts that are left out keep their value.
+      const guardrails = effectiveGuardrails(readGuardrails(input, effectiveGuardrails(store.flow.guardrails)));
+      store.setFlow({ ...store.flow, guardrails }, { dirty: true });
+      const { maxFiles, maxLines } = guardrails.sizeLimits;
+      store.log('flow', `changed the guardrails: protected paths ${guardrails.protectedPaths.join(', ')}; size limit ${maxFiles} files, ${maxLines} lines`);
+      dashboard.status('Guardrails saved. Sync to share them.');
+    },
+  },
+};
 
 const specAgent: Agent = {
   name: 'spec',
@@ -624,6 +912,7 @@ const specAgent: Agent = {
         dirty: true,
         updatedAt: now(),
       });
+      if (store.usage(spec.id).stoppedBy) store.resetUsage(spec.id);
       store.log('spec', `recorded the answers to "${spec.title}" and cleared the "human needed" mark`);
       dashboard.closeSurface(ANSWER_SURFACE);
       dashboard.status(`Recorded ${answers.filter(Boolean).length} of ${answers.length} answers for "${spec.title}". The column's agent looks at it again on the next run.`);
@@ -677,6 +966,8 @@ const specAgent: Agent = {
       if (!spec) throw new Error('That spec no longer exists.');
       if (spec.humanNeeded === undefined) return dashboard.status(`"${spec.title}" is not marked "human needed".`);
       store.setHumanNeeded(spec.id, undefined);
+      // A person resuming a spec that a limit stopped starts its count again.
+      if (store.usage(spec.id).stoppedBy) store.resetUsage(spec.id);
       store.log('spec', `cleared the "human needed" mark of "${spec.title}"`);
       dashboard.status(`Cleared the mark of "${spec.title}". A run takes it up again.`);
     },
@@ -705,13 +996,16 @@ const runAgent: Agent = {
   name: 'run',
   description: 'Works through the board on its own: picks the next spec, moves it through the columns and lets each column\'s agent work.',
   actions: {
-    start: (input, context) => {
+    start: async (input, context) => {
       const { store, dashboard } = context;
-      const run = runController(context).start({
+      const limits = {
         maxSpecs: limitFrom(input.maxSpecs, DEFAULT_LIMITS.maxSpecs, 100),
         maxRounds: limitFrom(input.maxRounds, DEFAULT_LIMITS.maxRounds, 10),
         maxParallelBuilds: limitFrom(input.maxParallelBuilds, DEFAULT_LIMITS.maxParallelBuilds, 16),
-      });
+      };
+      // Until there is a budget setting (spec 24), the budgets are these limits.
+      if (JSON.stringify(limits) !== JSON.stringify(DEFAULT_LIMITS)) await requireAdmin(context.github, 'start a run with other limits than the defaults');
+      const run = runController(context).start(limits);
       dashboard.status(`Run ${run.id} started: at most ${run.limits.maxSpecs} specs, ${run.limits.maxRounds} build-and-review rounds each, ${run.limits.maxParallelBuilds} at a time. Stop it at any moment.`);
       store.log('run', `${run.id} was started by a person`);
     },
@@ -764,10 +1058,34 @@ function agentFromInput(input: unknown): { name: string; description: string; in
 function saveAgent(context: Context, input: unknown, tools: Tool[] = []): string {
   const agent = agentFromInput(input);
   const existing = context.store.getAgent(agent.name);
-  context.store.saveAgent({ ...agent, tools, issue: existing?.issue, dirty: true });
+  // An input without an interface keeps the one the agent has.
+  const declared = isRecord(input) && 'interface' in input ? input.interface : existing?.interface;
+  const screen = buildInterface(context, agent.name, declared);
+  context.store.saveAgent({ ...agent, tools, interface: screen, issue: existing?.issue, dirty: true });
   const granted = tools.length > 0 ? ` with the tools ${tools.join(', ')}` : '';
-  context.store.log('agent', `${existing ? 'updated' : 'built'} the agent "${agent.name}"${granted}`);
+  context.store.log('agent', `${existing ? 'updated' : 'built'} the agent "${agent.name}"${granted}${screen ? ' and its screen' : ''}`);
   return agent.name;
+}
+
+/**
+ * Builds the screen an agent declared, through the same validated entry point as the
+ * assistant's panels. An invalid screen never fails the build: it is dropped, the
+ * failure is logged, and the agent is built without a screen.
+ */
+function buildInterface(context: Context, name: string, declared: unknown): Component[] | undefined {
+  const { store, dashboard } = context;
+  if (declared === undefined || declared === null) {
+    dashboard.closeSurface(agentSurfaceId(name));
+    return undefined;
+  }
+  try {
+    dashboard.showGenerated(declared as Component[], name);
+    return declared as Component[];
+  } catch (error) {
+    dashboard.closeSurface(agentSurfaceId(name));
+    store.log(name, `its interface was not shown: ${errorMessage(error)}`);
+    return undefined;
+  }
 }
 
 const agentBuilder: Agent = {
@@ -805,6 +1123,7 @@ const agentBuilder: Agent = {
         store.setFlow({ ...store.flow, columns }, { dirty: true });
       }
       store.deleteAgent(name);
+      dashboard.closeSurface(agentSurfaceId(name));
       store.log('agent', `deleted the agent "${name}"`);
       dashboard.status(`Deleted the agent "${name}".`);
     },
@@ -978,6 +1297,7 @@ const assistant: Agent = {
       const failures: string[] = [];
       for (const operation of operations.slice(0, 20)) {
         try {
+          if (isRecord(operation) && operation.op === 'setFlow') await requireAdmin(context.github, 'change the board columns');
           store.log('assistant', applyOperation(context, isRecord(operation) ? operation : {}));
         } catch (error) {
           failures.push(errorMessage(error));
@@ -1001,4 +1321,4 @@ const surfaceAgent: Agent = {
   },
 };
 
-export const builtinAgents: Agent[] = [flowAgent, specAgent, runAgent, agentBuilder, syncAgent, assistant, surfaceAgent];
+export const builtinAgents: Agent[] = [flowAgent, budgetAgent, rulesAgent, guardrailsAgent, specAgent, runAgent, agentBuilder, syncAgent, assistant, surfaceAgent];

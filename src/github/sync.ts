@@ -10,6 +10,7 @@ import type { Flow } from '../core/flow.ts';
 import { AGENT_NAME } from '../core/store.ts';
 import type { AgentDef, Spec, Store } from '../core/store.ts';
 import type { GitHub, Issue, IssueComment } from './gh.ts';
+import { refreshStanding, roleOfPermission } from './roles.ts';
 
 export const FLOW_ISSUE_LABEL = 'agent-mut:flow';
 export const AGENT_ISSUE_LABEL = 'agent-mut:agent';
@@ -62,6 +63,30 @@ export function columnOfIssue(issue: Issue, flow: Flow): string {
   return fallbackColumn(flow);
 }
 
+/** The edits of the flow issue that were already noted, so that each one is noted once. */
+const noted = new WeakMap<Store, Set<string>>();
+
+/** Whether an admin made the last edit of the flow issue. A refused edit gets one note in the activity log. */
+async function editedByAdmin(store: Store, github: GitHub, issue: Issue): Promise<boolean> {
+  let editor: string | undefined;
+  let problem: string | undefined;
+  try {
+    editor = await github.lastEditor(issue.number);
+    if (editor !== undefined && roleOfPermission(await github.permissionOf(editor)) === 'admin') return true;
+  } catch (error) {
+    problem = message(error);
+  }
+  const key = `${issue.number}@${issue.updatedAt}`;
+  const seen = noted.get(store) ?? new Set<string>();
+  noted.set(store, seen);
+  if (!seen.has(key)) {
+    seen.add(key);
+    const why = problem ? `its editor could not be checked (${problem})` : `${editor ?? 'its editor'} is not an admin`;
+    store.log('flow', `ignored an edit of the flow issue #${issue.number}: ${why}`);
+  }
+  return false;
+}
+
 async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promise<void> {
   const remote = (await github.listIssues(FLOW_ISSUE_LABEL, 'open')).sort((a, b) => a.number - b.number)[0];
   if (!remote) {
@@ -79,6 +104,7 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
   try {
     const remoteFlow = normalizeFlow(extractJsonBlock(remote.body));
     if (JSON.stringify(remoteFlow) !== JSON.stringify(store.flow)) {
+      if (!(await editedByAdmin(store, github, remote))) return;
       store.setFlow(remoteFlow, { dirty: false, issue: remote.number });
       report.pulled++;
     }
@@ -116,7 +142,7 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
       if (local && local.tools.length > 0 && !keepTools) {
         report.notes.push(`The instructions of "${name}" changed on GitHub, so its tools were switched off. Review it and enable them again.`);
       }
-      store.saveAgent({ name, description, instructions, tools: keepTools ? local.tools : [], issue: issue.number, dirty: false });
+      store.saveAgent({ name, description, instructions, tools: keepTools ? local.tools : [], interface: local?.interface, issue: issue.number, dirty: false });
       report.pulled++;
     }
   }
@@ -320,6 +346,8 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     { name: AGENT_ISSUE_LABEL, color: '5319e7', description: 'An agent-mut agent definition' },
     { name: HUMAN_LABEL, color: 'd93f0b', description: 'The spec waits for a person; agent-mut runs leave it alone' },
   ]);
+  const standing = await refreshStanding(github);
+  if (standing.problem) report.notes.push(standing.problem);
   await syncFlow(store, github, report);
   await github.ensureLabels(
     store.flow.columns.map((column) => ({ name: columnLabel(column.id), color: 'c5def5', description: `agent-mut column: ${column.title}` })),

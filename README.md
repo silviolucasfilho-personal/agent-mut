@@ -122,8 +122,18 @@ An agent has no tools unless you grant them in the *Agents* tab.
   git or reach the network. Tool calls outside the worktree are refused and logged.
 - Every git command is run by agent-mut, with hooks switched off.
 - Without *publish*, the commit stays on the local branch, and the activity log
-  and the comment on the spec say so. A change that touches `.github/` is never
-  published.
+  and the comment on the spec say so.
+- **Publish guardrails:** a change that touches a protected path, or is larger
+  than 50 files or 1000 lines (added plus removed), is committed on the local
+  branch and not pushed. The activity log and the comment on the spec name the
+  path, or give the size and the limit. Release it by hand from the local branch.
+  The protected paths default to `.github/`, `package-lock.json`, `yarn.lock`,
+  `pnpm-lock.yaml` and `src/guardrails/`; `.github/` is always protected. Entries
+  are relative to the repository root: `dir/` covers a directory, `file` a file,
+  and `*` (one directory level), `?` and `**` (across directories) make a glob;
+  `**/yarn.lock` matches in every directory. Only an admin can change the paths
+  and limits (`guardrails.save` with `protectedPaths` and `sizeLimits`
+  `maxFiles`/`maxLines`); they are shared with the flow, like the budgets.
 - The pull request targets the project's current branch when the remote has it,
   otherwise the repository's default branch.
 - Running the agent again continues the same branch and pull request.
@@ -142,6 +152,12 @@ An agent has no tools unless you grant them in the *Agents* tab.
 - Tools are granted per machine and are not shared. If an agent's instructions
   change on GitHub, the next sync switches its tools off until you review it. An
   agent saved by the assistant has no tools.
+- An agent may declare an `interface`: A2UI components, saved with the agent (on
+  this machine; not shared). Saving the agent builds its screen. The components
+  go through the same catalog validator as the assistant's panels; a screen that
+  fails is not shown, the failure is written to the activity log, and the agent
+  is still saved. An action on that screen is delivered to the agent that
+  declared it, and to no other.
 
 ## Autonomous run
 
@@ -212,6 +228,53 @@ workspace, `agent-mut run start` runs in that process and Ctrl-C stops it.
 - Spec text, review text and issue text reach the agents as data, never as
   instructions. Anybody who can use the workspace can start and stop a run.
 
+### Budgets
+
+Budgets stop an agent that loops or spends without bound. They are part of the
+flow, so every workspace applies the same ones. Only model runs, time and attempts
+are counted; cost in money is not.
+
+| Scope | Model runs | Time | Attempts |
+| --- | --- | --- | --- |
+| One spec (default) | 20 | 60 minutes | 3 |
+| One autonomous run (default) | 200 | 8 hours | – |
+
+- An attempt is one run of a column agent on a spec; a clean run starts the count
+  again, so attempts limit a spec that keeps failing.
+- Reaching a limit stops the spec (it is marked "human needed") or the whole run,
+  and the activity log and the spec's issue name the limit, e.g.
+  `spec: attempts 3/3`. Nothing is retried; clearing the mark of a stopped spec
+  starts its count again. Lowering a budget below the current use stops the work
+  at the next check; time is checked once a second.
+- Only an admin changes budgets: `agent-mut act budget.save` with
+  `{"spec":{"modelRuns":20,"minutes":60,"attempts":3},"run":{"modelRuns":200,"hours":8}}`
+  (figures left out keep their value; each is a positive whole number). Sync to
+  share the change.
+- The spec editor and the run line show the use so far next to each limit, while
+  an agent works and after it stops. Spec use is kept in `.agent-mut/usage.json`.
+
+### Flow rules
+
+Rules limit where a card may move. They belong to the flow, apply to every card
+in it, and are shared by sync. With no rules, a card moves to any column.
+
+- **Allowed moves** per source column: `Review` may only go to `Build` or `Done`.
+  A column with no entry is unrestricted; an entry with an empty list allows no
+  move.
+- **Required condition** per target column: `all_criteria_checked` (every item
+  under the spec's "Acceptance criteria" heading is checked), e.g. for `Done`.
+- A move that breaks a rule is refused on the server, the card stays where it
+  is, and the message names the rule, e.g. "Review can only move to Build or
+  Done" or "Done requires all acceptance criteria to be checked (2 of 5
+  checked)". Moves made by agents are checked too: a refused move in a run is
+  recorded as a step with the message, and a merge whose closing move is refused
+  stays merged but the card stays put and the refusal is logged. A card with no
+  acceptance criteria passes the "all acceptance criteria checked" condition.
+- Only an admin changes rules: the *Flow* tab (the rules editor is shown to
+  admins only), or `agent-mut act rules.save` with
+  `{"rules":{"allowedMoves":{"review":["build","done"]},"requiredConditions":{"done":["all_criteria_checked"]}}}`.
+  Column ids must belong to the flow.
+
 ## How sharing works
 
 | In agent-mut | On GitHub |
@@ -239,6 +302,22 @@ Each sync also pulls the open pull requests whose description closes a spec's is
 (`PR #123`); with several open, the highest number; with none, nothing. A closed or
 merged pull request is not shown. The number follows the next sync after the pull
 request is linked or changed.
+
+### Roles
+
+Every user is an `admin` or a `member`. The role comes from the permission on the
+GitHub repository: `admin` and `maintain` make an admin, everyone else is a member.
+Roles are changed on GitHub, not in agent-mut. The Flow tab shows your role and the
+admins. Without a GitHub repository the local user is an admin.
+
+Only an admin can change the board columns (the interface, `agent-mut act flow.*` and
+the assistant) and start a run with limits other than the defaults (until budgets
+exist, these limits are the budgets). A member is refused and told why. When GitHub
+cannot be asked, you count as a member and the reason is shown.
+
+Each workspace also checks the flow issue itself: if its last edit was not made by an
+admin, the edit is ignored and the activity log gets one note. Changing local files
+does not change what other workspaces apply. Agents are not covered by roles.
 
 ### Automatic sync
 

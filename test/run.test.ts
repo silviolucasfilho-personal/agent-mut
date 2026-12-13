@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { runColumnAgentOutcome, runController } from '../src/agents/builtin.ts';
 import { RunController } from '../src/agents/run.ts';
 import type { AgentOutcome, AgentRun } from '../src/agents/run.ts';
-import { defaultFlow } from '../src/core/flow.ts';
+import { defaultFlow, readRules } from '../src/core/flow.ts';
 import { dependencyCycles, nextSpec, parseDependencies, waitingFor } from '../src/core/select.ts';
 import { Store } from '../src/core/store.ts';
 import type { Spec } from '../src/core/store.ts';
@@ -274,6 +274,16 @@ test('without an agent that may merge, the run ends at Review and a person takes
   assert.equal(b.store.getRun(run.id)!.status, 'finished');
 });
 
+test('a run obeys the flow rules: a refused move leaves the card where it is and the step says why', async () => {
+  const b = board();
+  b.store.setFlow({ ...b.store.flow, rules: readRules({ allowedMoves: { plan: ['backlog'] } }, b.store.flow.columns) }, { dirty: true });
+  const spec = b.add('One');
+  const run = b.controller.start();
+  await b.controller.idle();
+  assert.equal(b.column(spec.id), 'plan');
+  assert.ok(b.store.getRun(run.id)!.steps.some((s) => /was not moved to Build: Plan can only move to Backlog/.test(s.message)));
+});
+
 test('a flow with no reviewing agent stops at the column before the one that closes the issue', async () => {
   const b = board();
   b.store.setFlow({ ...b.store.flow, columns: b.store.flow.columns.map((c) => (c.id === 'review' ? { ...c, agent: undefined } : c)) }, { dirty: true });
@@ -322,6 +332,17 @@ test('moving the card also clears the mark, and a run leaves a marked spec alone
   assert.equal(b.store.getSpec(spec.id)!.humanNeeded, undefined);
 });
 
+test('a merged spec that also asks a question is not marked again', async () => {
+  const b = board({ script: (call) => (call.column === 'review' ? { ask: 'Anything else?' } : undefined) });
+  const spec = b.add('Merged and asking');
+  b.controller.start();
+  await b.controller.idle();
+  assert.equal(b.column(spec.id), 'done');
+  assert.equal(b.store.getSpec(spec.id)!.humanNeeded, undefined);
+});
+
+// The script returns the same outcome (ok, with `denied`) that a real build with one refused call, a commit and a publish returns,
+// so it goes through the same mapping to a mark in the run. The real build is covered in tools.test.ts.
 test('a spec that an agent cannot finish is parked with the reason, and the run goes on', async () => {
   const b = board({
     script: (call) => {
@@ -334,8 +355,18 @@ test('a spec that an agent cannot finish is parked with the reason, and the run 
   b.controller.start();
   await b.controller.idle();
   assert.equal(b.store.getSpec(specs[0]!.id)!.humanNeeded, 'It made no changes to the repository.');
-  assert.match(b.store.getSpec(specs[1]!.id)!.humanNeeded!, /refused 1 tool call beyond its permissions: Write \/etc\/passwd/);
-  assert.deepEqual([b.column(specs[0]!.id), b.column(specs[1]!.id), b.column(specs[2]!.id)], ['build', 'build', 'done']);
+  // A refused call alone does not mark: the agent's own result decides.
+  assert.equal(b.store.getSpec(specs[1]!.id)!.humanNeeded, undefined);
+  assert.deepEqual([b.column(specs[0]!.id), b.column(specs[1]!.id), b.column(specs[2]!.id)], ['build', 'done', 'done']);
+});
+
+test('a refused call with no changes is marked because it made no changes', async () => {
+  const b = board({ script: (call) => (call.column === 'build' ? { ok: false, reason: 'It made no changes to the repository.', denied: ['Grep'] } : undefined) });
+  const spec = b.add('Refused and empty');
+  b.controller.start();
+  await b.controller.idle();
+  assert.equal(b.store.getSpec(spec.id)!.humanNeeded, 'It made no changes to the repository.');
+  assert.equal(b.column(spec.id), 'build');
 });
 
 test('a rejected review sends the spec back to Build with the review, up to the round limit', async () => {

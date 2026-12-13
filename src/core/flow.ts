@@ -1,6 +1,9 @@
 // The flow is the user's definition of the board: an ordered list of columns.
 // Each column maps to a GitHub label (`flow:<id>`) and may hand cards to an agent.
 
+import { readGuardrails } from '../guardrails/check.ts';
+import type { Guardrails } from '../guardrails/check.ts';
+
 export interface Column {
   id: string;
   title: string;
@@ -12,9 +15,148 @@ export interface Column {
   closes?: boolean;
 }
 
+/** Hard limits on what agents may use. Only model runs, time and attempts are counted; money is not. */
+export interface Budgets {
+  /** For one spec, across all its agent runs. */
+  spec: { modelRuns: number; minutes: number; attempts: number };
+  /** For one autonomous run. */
+  run: { modelRuns: number; hours: number };
+}
+
+/** The budgets that apply until an admin changes them. */
+export const DEFAULT_BUDGETS: Budgets = {
+  spec: { modelRuns: 20, minutes: 60, attempts: 3 },
+  run: { modelRuns: 200, hours: 8 },
+};
+
+/** The only condition type at launch: every item of the spec's acceptance criteria is checked. */
+export type Condition = 'all_criteria_checked';
+const CONDITIONS: Condition[] = ['all_criteria_checked'];
+
+/** Which moves a flow allows. Columns are referenced by id. Absent means no rules: any move is allowed. */
+export interface FlowRules {
+  /** Source column -> the columns it may move to. No entry: unrestricted. An empty list: no moves allowed. */
+  allowedMoves: Record<string, string[]>;
+  /** Target column -> the conditions a spec must meet to enter it. */
+  requiredConditions: Record<string, Condition[]>;
+}
+
 export interface Flow {
   name: string;
   columns: Column[];
+  /** Shared with the flow, so every workspace applies the same ones; absent means the defaults. */
+  budgets?: Budgets;
+  /** Shared with the flow; absent means no rules. */
+  rules?: FlowRules;
+  /** Protected paths and size limits for publishing; shared like the budgets. Absent means the defaults. */
+  guardrails?: Guardrails;
+}
+
+export const emptyRules = (): FlowRules => ({ allowedMoves: {}, requiredConditions: {} });
+
+/**
+ * Rules from untrusted input, checked against the columns of the flow. Throws an Error that says
+ * what is wrong; with `lenient`, ids that are not columns of the flow are dropped instead.
+ */
+export function readRules(input: unknown, columns: Column[], lenient = false): FlowRules {
+  const source = record(input) ?? {};
+  const ids = new Set(columns.map((c) => c.id));
+  const rules = emptyRules();
+  const known = (id: string, where: string): boolean => {
+    if (ids.has(id)) return true;
+    if (lenient) return false;
+    throw new Error(`The rules name "${id}" in ${where}, which is not a column of this flow.`);
+  };
+  for (const [from, targets] of Object.entries(record(source.allowedMoves) ?? {})) {
+    if (!known(from, 'allowed moves')) continue;
+    if (!Array.isArray(targets)) throw new Error(`The allowed moves of "${from}" must be a list of columns.`);
+    const list = targets.filter((t): t is string => typeof t === 'string' && known(t, 'allowed moves'));
+    if (list.length !== targets.length && !lenient) throw new Error(`The allowed moves of "${from}" must be a list of column ids.`);
+    rules.allowedMoves[from] = [...new Set(list)];
+  }
+  for (const [to, conditions] of Object.entries(record(source.requiredConditions) ?? {})) {
+    if (!known(to, 'required conditions')) continue;
+    if (!Array.isArray(conditions)) throw new Error(`The required conditions of "${to}" must be a list.`);
+    const list = conditions.filter((c): c is Condition => CONDITIONS.includes(c as Condition));
+    if (list.length !== conditions.length && !lenient) throw new Error(`The only supported condition is "${CONDITIONS[0]}".`);
+    if (list.length > 0) rules.requiredConditions[to] = [...new Set(list)];
+  }
+  return rules;
+}
+
+export type MoveCheck = { allowed: true } | { allowed: false; rule: 'allowed_moves' | Condition; message: string };
+
+/** The acceptance criteria of a spec body: the checklist items under its "Acceptance criteria" heading. */
+export function acceptanceCriteria(body: string): { checked: number; total: number } {
+  let inSection = false;
+  let checked = 0;
+  let total = 0;
+  for (const line of body.split('\n')) {
+    const heading = /^#{1,6}\s+(.*?)\s*$/.exec(line);
+    if (heading) {
+      inSection = /^acceptance criteria\b/i.test(heading[1]!);
+      continue;
+    }
+    const item = inSection ? /^\s*[-*]\s+\[([ xX])\]/.exec(line) : null;
+    if (item) {
+      total++;
+      if (item[1] !== ' ') checked++;
+    }
+  }
+  return { checked, total };
+}
+
+/**
+ * Checks a move against the rules of this flow: allowed moves first, then required conditions.
+ * Unknown column ids are ignored. A refusal names the broken rule.
+ */
+export function checkMove(flow: Flow, spec: { body: string }, fromColumn: string, toColumn: string): MoveCheck {
+  const rules = flow.rules;
+  if (!rules || fromColumn === toColumn) return { allowed: true };
+  const title = (id: string): string => flow.columns.find((c) => c.id === id)?.title ?? id;
+  const known = (id: string): boolean => flow.columns.some((c) => c.id === id);
+  const allowed = rules.allowedMoves[fromColumn];
+  if (allowed && known(fromColumn) && !allowed.includes(toColumn)) {
+    const targets = allowed.filter(known).map(title);
+    const only = targets.length === 0 ? 'cannot move anywhere' : `can only move to ${targets.join(' or ')}`;
+    return { allowed: false, rule: 'allowed_moves', message: `${title(fromColumn)} ${only}, not to ${title(toColumn)}.` };
+  }
+  if (known(toColumn) && rules.requiredConditions[toColumn]?.includes('all_criteria_checked')) {
+    const { checked, total } = acceptanceCriteria(spec.body);
+    if (checked < total) {
+      return {
+        allowed: false,
+        rule: 'all_criteria_checked',
+        message: `${title(toColumn)} requires all acceptance criteria to be checked (${checked} of ${total} checked).`,
+      };
+    }
+  }
+  return { allowed: true };
+}
+
+/** The budgets in force: the ones an admin set, else the defaults. */
+export const effectiveBudgets = (flow: Flow): Budgets => flow.budgets ?? DEFAULT_BUDGETS;
+
+/**
+ * Budgets from untrusted input: every figure must be a positive whole number, and a
+ * figure that is left out keeps its value in `base`. Throws an Error that says what is wrong.
+ */
+export function readBudgets(input: unknown, base: Budgets = DEFAULT_BUDGETS): Budgets {
+  const source = record(input) ?? {};
+  const figure = (scope: 'spec' | 'run', key: string): number => {
+    const raw = record(source[scope])?.[key];
+    const fallback = (base[scope] as Record<string, number>)[key]!;
+    if (raw === undefined) return fallback;
+    const value = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : raw;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 1_000_000) {
+      throw new Error(`The budget ${scope} ${key} must be a positive whole number.`);
+    }
+    return value;
+  };
+  return {
+    spec: { modelRuns: figure('spec', 'modelRuns'), minutes: figure('spec', 'minutes'), attempts: figure('spec', 'attempts') },
+    run: { modelRuns: figure('run', 'modelRuns'), hours: figure('run', 'hours') },
+  };
 }
 
 export const SPEC_LABEL = 'spec';
@@ -38,6 +180,7 @@ export function defaultFlow(): Flow {
       { id: 'review', title: 'Review' },
       { id: 'done', title: 'Done', closes: true },
     ],
+    budgets: structuredClone(DEFAULT_BUDGETS),
   };
 }
 
@@ -99,7 +242,28 @@ export function normalizeFlow(input: unknown): Flow {
   });
 
   const name = typeof source?.name === 'string' && source.name.trim() ? source.name.trim().slice(0, 80) : 'Flow';
-  return { name, columns };
+  // A budget that is not valid is ignored, so the defaults apply rather than no limit at all.
+  let budgets: Budgets | undefined;
+  if (source?.budgets !== undefined) {
+    try {
+      budgets = readBudgets(source.budgets);
+    } catch {
+      budgets = undefined;
+    }
+  }
+  // Rules that name a column that is gone are dropped, so a removed column never leaves a stale rule.
+  const rules = source?.rules !== undefined ? readRules(source.rules, columns, true) : undefined;
+  const hasRules = rules && (Object.keys(rules.allowedMoves).length > 0 || Object.keys(rules.requiredConditions).length > 0);
+  // Guardrails that are not valid are ignored too, so the defaults apply.
+  let guardrails: Guardrails | undefined;
+  if (source?.guardrails !== undefined) {
+    try {
+      guardrails = readGuardrails(source.guardrails);
+    } catch {
+      guardrails = undefined;
+    }
+  }
+  return { name, columns, ...(budgets ? { budgets } : {}), ...(hasRules ? { rules } : {}), ...(guardrails ? { guardrails } : {}) };
 }
 
 /** The column a spec belongs to when its own column no longer exists. */
