@@ -78,6 +78,14 @@ export class Dashboard {
     this.surfaces.setData(APP_SURFACE, '/status', text);
   }
 
+  /**
+   * Redraws the board from the store. A dragged card may already sit in another column on the
+   * screen; after a refused move the store is unchanged, so this puts the card back.
+   */
+  redrawBoard(): void {
+    this.surfaces.setData(APP_SURFACE, '/board', this.boardData());
+  }
+
   /** Runs a screen generation and keeps the count of pending ones, also when it fails. */
   async trackGeneration<T>(work: () => Promise<T>): Promise<T> {
     this.setGenerating(this.generating + 1);
