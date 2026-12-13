@@ -41,6 +41,72 @@ export interface FlowRules {
   requiredConditions: Record<string, Condition[]>;
 }
 
+/**
+ * The project's checks, run by agent-mut in a sandbox for an agent with the `run` tool. Every
+ * command is a list of arguments, program first; never a shell string.
+ */
+export interface Checks {
+  /** Run first, with network access for package registries, and no project code: e.g. `npm ci --ignore-scripts`. */
+  install: string[][];
+  /** Run after, without network: e.g. `npx tsc --noEmit`. */
+  commands: string[][];
+  /** The time limit of one command. */
+  timeoutSeconds: number;
+}
+
+export const DEFAULT_CHECK_TIMEOUT_SECONDS = 600;
+const MAX_COMMANDS = 20;
+
+/** The commands of one list from untrusted input: a list of argument lists, or text with one command per line. */
+function commandList(raw: unknown, name: string): string[][] {
+  let list: unknown[];
+  if (raw === undefined || raw === null) list = [];
+  else if (typeof raw === 'string') {
+    // A line is split at spaces; a line that starts with `[` is a JSON list of arguments.
+    list = raw
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        if (!line.startsWith('[')) return line.split(/\s+/);
+        try {
+          return JSON.parse(line) as unknown;
+        } catch {
+          throw new Error(`The ${name} command ${line} is not a valid list of arguments.`);
+        }
+      });
+  } else if (Array.isArray(raw)) list = raw;
+  else throw new Error(`The ${name} commands must be a list.`);
+  if (list.length > MAX_COMMANDS) throw new Error(`There can be at most ${MAX_COMMANDS} ${name} commands.`);
+  return list.map((command) => {
+    if (!Array.isArray(command) || command.length === 0 || command.some((arg) => typeof arg !== 'string' || arg === '')) {
+      throw new Error(`Every ${name} command must be a non-empty list of non-empty arguments.`);
+    }
+    return command as string[];
+  });
+}
+
+/**
+ * Checks from untrusted input; a part that is left out keeps its value in `base`. Throws an
+ * Error that says what is wrong.
+ */
+export function readChecks(input: unknown, base?: Checks): Checks {
+  const source = record(input) ?? {};
+  let timeoutSeconds = base?.timeoutSeconds ?? DEFAULT_CHECK_TIMEOUT_SECONDS;
+  if (source.timeoutSeconds !== undefined && source.timeoutSeconds !== '') {
+    const value = typeof source.timeoutSeconds === 'string' ? Number(source.timeoutSeconds) : source.timeoutSeconds;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 86_400) {
+      throw new Error('The time limit of a check must be a positive whole number of seconds.');
+    }
+    timeoutSeconds = value;
+  }
+  return {
+    install: source.install === undefined ? (base?.install ?? []) : commandList(source.install, 'install'),
+    commands: source.commands === undefined ? (base?.commands ?? []) : commandList(source.commands, 'check'),
+    timeoutSeconds,
+  };
+}
+
 export interface Flow {
   name: string;
   columns: Column[];
@@ -50,6 +116,8 @@ export interface Flow {
   rules?: FlowRules;
   /** Protected paths and size limits for publishing; shared like the budgets. Absent means the defaults. */
   guardrails?: Guardrails;
+  /** The commands agent-mut runs on an agent's change before it publishes; shared like the budgets. Absent means none. */
+  checks?: Checks;
 }
 
 export const emptyRules = (): FlowRules => ({ allowedMoves: {}, requiredConditions: {} });
@@ -265,7 +333,16 @@ export function normalizeFlow(input: unknown): Flow {
       guardrails = undefined;
     }
   }
-  return { name, columns, ...(budgets ? { budgets } : {}), ...(hasRules ? { rules } : {}), ...(guardrails ? { guardrails } : {}) };
+  // Checks that are not valid are dropped: nothing runs rather than something unexpected.
+  let checks: Checks | undefined;
+  if (source?.checks !== undefined) {
+    try {
+      checks = readChecks(source.checks);
+    } catch {
+      checks = undefined;
+    }
+  }
+  return { name, columns, ...(budgets ? { budgets } : {}), ...(hasRules ? { rules } : {}), ...(guardrails ? { guardrails } : {}), ...(checks ? { checks } : {}) };
 }
 
 /** The column a spec belongs to when its own column no longer exists. */

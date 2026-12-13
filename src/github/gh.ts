@@ -178,19 +178,35 @@ export interface RunResult {
   stderr: string;
 }
 
-/** Runs a program without a shell; `input` is written to its stdin. `signal` ends it early. */
+/**
+ * Runs a program without a shell; `input` is written to its stdin. `signal` ends it early.
+ * `env` is added to agent-mut's own environment, unless `cleanEnv` makes it the whole environment.
+ * `killGroup` starts the program as the leader of a process group, and a timeout or a stop
+ * then kills the whole group, so that nothing it started stays running.
+ */
 export function run(
   command: string,
   args: string[],
-  options: { input?: string; cwd?: string; timeoutMs?: number; env?: Record<string, string>; signal?: AbortSignal } = {},
+  options: { input?: string; cwd?: string; timeoutMs?: number; env?: Record<string, string>; cleanEnv?: boolean; killGroup?: boolean; signal?: AbortSignal } = {},
 ): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const env = options.env ? { ...process.env, ...options.env } : process.env;
-    const child = spawn(command, args, { cwd: options.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const env = options.env ? (options.cleanEnv ? options.env : { ...process.env, ...options.env }) : process.env;
+    const child = spawn(command, args, { cwd: options.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: options.killGroup === true });
     let stdout = '';
     let stderr = '';
-    const timer = options.timeoutMs ? setTimeout(() => child.kill('SIGTERM'), options.timeoutMs) : undefined;
-    const abort = (): void => void child.kill('SIGTERM');
+    const stop = (): void => {
+      if (options.killGroup && child.pid) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+          return;
+        } catch {
+          // The group is gone already; fall back to the child.
+        }
+      }
+      child.kill('SIGTERM');
+    };
+    const timer = options.timeoutMs ? setTimeout(stop, options.timeoutMs) : undefined;
+    const abort = (): void => stop();
     if (options.signal?.aborted) abort();
     else options.signal?.addEventListener('abort', abort, { once: true });
     child.stdout.on('data', (chunk) => (stdout += chunk));

@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import type { ChecksOptions } from '../src/agents/checks.ts';
 import { Checkout, branchName, pruneStaleWorktrees } from '../src/agents/repo.ts';
 import { Store, normalizeTools } from '../src/core/store.ts';
 import type { Tool } from '../src/core/store.ts';
@@ -29,11 +30,11 @@ function project(): { dir: string; origin: string } {
 }
 
 /** A workspace whose Build column has the agent `builder` with the given tools. */
-function building(tools: Tool[], options: { issue?: number } = {}) {
+function building(tools: Tool[], options: { issue?: number; checks?: ChecksOptions } = {}) {
   const { dir, origin } = project();
   const llm = new FakeLlm();
   const github = new FakeGitHub();
-  const space = workspace({ dir, llm, github });
+  const space = workspace({ dir, llm, github, checks: options.checks });
   space.store.saveAgent({ name: 'builder', description: 'Builds.', instructions: 'Implement the spec.', tools, dirty: true });
   space.store.setFlow({ ...space.store.flow, columns: space.store.flow.columns.map((c) => (c.id === 'build' ? { ...c, agent: 'builder' } : c)) }, { dirty: true });
   const created = space.store.createSpec({ title: 'Add a greeting', body: 'Say hello.' });
@@ -502,4 +503,103 @@ test('tools are not shared, the assistant cannot grant them, and changed instruc
   space.store.saveAgent({ name: 'builder', description: 'Builds.', instructions: 'Implement the spec.', tools: ['read', 'edit', 'publish'], dirty: false });
   await space.act('assistant.prompt', { prompt: 'replace builder' });
   assert.deepEqual([space.store.getAgent('builder')!.instructions, space.store.getAgent('builder')!.tools], ['Do anything.', []]);
+});
+
+// ---------------------------------------------------------------------------
+// The run tool: agent-mut runs the project's checks between the commit and the push.
+
+const BRANCH = 'agent-mut/7-add-a-greeting';
+const declared = { install: [['npm', 'ci', '--ignore-scripts']], commands: [['npm', 'test']], timeoutSeconds: 60 };
+
+/** A build whose checks end with the given exit codes, one per command in order; the last code repeats. */
+function checked(codes: number[], options: { lookup?: () => boolean; declare?: boolean } = {}) {
+  const calls: string[][] = [];
+  const execute: ChecksOptions['execute'] = async (_program, args) => {
+    const code = codes[Math.min(calls.length, codes.length - 1)]!;
+    calls.push(args);
+    return { code, stdout: code === 0 ? 'fine\n' : 'FAILED: expected 1\n', stderr: '' };
+  };
+  const w = building(['read', 'edit', 'run', 'publish'], { issue: 7, checks: { execute, lookup: options.lookup ?? (() => true) } });
+  if (options.declare !== false) w.store.setFlow({ ...w.store.flow, checks: declared }, { dirty: true });
+  let round = 0;
+  w.llm.worker = (request) => {
+    writeFileSync(join(request.cwd, 'greeting.txt'), `hello ${++round}\n`);
+    return { answer: { comment: `Round ${round}.` }, denied: [] };
+  };
+  return { ...w, calls };
+}
+
+test('an agent with run publishes when every command passes, and the results go into the spec', async () => {
+  const w = checked([0]);
+  await w.run();
+  assert.equal(w.calls.length, 2);
+  assert.equal(git(w.origin, 'show', `${BRANCH}:greeting.txt`), 'hello 1');
+  assert.equal(w.github.pullRequests.length, 1);
+  assert.match(w.spec().body, /## Check results\n\nCommit `[0-9a-f]{7}`: all checks passed\./);
+  assert.ok(w.spec().pendingComments.some((c) => /## Check results/.test(c)));
+  assert.match(w.log(), /ran the checks on "Add a greeting".*passed/);
+});
+
+test('failed checks are not published; the builder is run again with the output, and the limit marks the spec', async () => {
+  const w = checked([1]);
+  await w.run();
+  // Three attempts, the budget's default: the first run and two rounds.
+  assert.equal(w.llm.workRequests.length, 3);
+  assert.match(w.llm.workRequests[1]!.prompt, /<review_feedback>[\s\S]*`npm ci --ignore-scripts` failed[\s\S]*exit code 1[\s\S]*FAILED: expected 1/);
+  assert.equal(git(w.origin, 'branch', '--list', BRANCH), '');
+  assert.equal(w.github.pullRequests.length, 0);
+  assert.match(w.spec().humanNeeded ?? '', /the check `npm ci --ignore-scripts` failed/);
+  assert.match(w.spec().body, /- fail \(install\): `npm ci --ignore-scripts`, exit code 1/);
+  assert.equal(w.spec().body.match(/## Check results/g)!.length, 1);
+  assert.equal(w.store.usage(w.spec().id).attempts, 3);
+});
+
+test('a later round that passes publishes', async () => {
+  const w = checked([1, 0]);
+  await w.run();
+  assert.equal(w.llm.workRequests.length, 2);
+  assert.equal(git(w.origin, 'show', `${BRANCH}:greeting.txt`), 'hello 2');
+  assert.equal(w.spec().humanNeeded, undefined);
+  assert.match(w.spec().body, /all checks passed/);
+});
+
+test('without a sandbox nothing is pushed, and the log says why', async () => {
+  const w = checked([0], { lookup: () => false });
+  await w.run();
+  assert.equal(w.calls.length, 0);
+  assert.equal(git(w.origin, 'branch', '--list', BRANCH), '');
+  assert.equal(w.github.pullRequests.length, 0);
+  assert.match(w.log(), /did not publish.*Neither `sandbox-exec`/);
+});
+
+test('without declared checks nothing runs, the log says so, and the change is published', async () => {
+  const w = checked([1], { declare: false });
+  await w.run();
+  assert.equal(w.calls.length, 0);
+  assert.equal(w.github.pullRequests.length, 1);
+  assert.match(w.log(), /ran no checks on "Add a greeting": the flow declares none/);
+});
+
+test('an agent without run does not run the checks', async () => {
+  const w = checked([1]);
+  w.store.saveAgent({ ...w.store.getAgent('builder')!, tools: ['read', 'edit', 'publish'] });
+  await w.run();
+  assert.equal(w.calls.length, 0);
+  assert.equal(w.github.pullRequests.length, 1);
+});
+
+test('the copy of a real checkout holds the committed files and no .git', async () => {
+  const { dir } = project();
+  const checkout = await Checkout.open(dir, 's1', 'agent-mut/s1-copy');
+  const target = tempProject();
+  try {
+    writeFileSync(join(checkout.path, 'new.txt'), 'new\n');
+    await checkout.commit('add new');
+    const commit = await checkout.archiveTo(target);
+    assert.equal(commit, git(checkout.path, 'rev-parse', 'HEAD'));
+    assert.deepEqual(readdirSync(target).sort(), ['.gitignore', 'app.txt', 'new.txt']);
+    assert.equal(readFileSync(join(target, 'new.txt'), 'utf8'), 'new\n');
+  } finally {
+    await checkout.close();
+  }
 });

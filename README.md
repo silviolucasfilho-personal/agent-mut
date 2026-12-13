@@ -131,6 +131,7 @@ An agent has no tools unless you grant them in the *Agents* tab.
 | none | Rewrites the spec text. |
 | Read | Reads a checkout of the repository, then rewrites the spec text. |
 | Read + change files | Implements the spec on the branch `agent-mut/<issue>-<title>`. agent-mut commits the result. The spec text stays; the agent leaves a comment. |
+| … + run | agent-mut runs the project's checks in a sandbox before it publishes (see *Checks* below). |
 | … + publish | agent-mut also pushes the branch and opens a pull request that closes the spec's issue. |
 | Review | Reads the open pull request that closes the spec's issue, in a checkout of its branch, and answers approve or reject. agent-mut posts the review on the pull request and on the issue. |
 | Review + merge | agent-mut also merges a pull request the agent approved, and moves the spec to the closing column. |
@@ -154,6 +155,50 @@ An agent has no tools unless you grant them in the *Agents* tab.
   `**/yarn.lock` matches in every directory. Only an admin can change the paths
   and limits (`guardrails.save` with `protectedPaths` and `sizeLimits`
   `maxFiles`/`maxLines`); they are shared with the flow, like the budgets.
+- **Checks (the *run* tool):** the model still gets no shell. For an agent with
+  *run* (it needs *change files*), agent-mut runs the project's checks on the
+  committed change before it publishes, and publishes only when every command
+  ends with exit code 0. An admin declares the commands in the *Flow* tab
+  (`checks.save` with `install`, `commands` and `timeoutSeconds`); they are
+  shared with the flow, like the budgets, and everybody can read them. Each
+  command is a list of arguments, never a shell string (one per line; a line
+  that starts with `[` is a JSON list). Without declared checks nothing runs, the
+  log says so, and the change is published as before. The time limit is 10
+  minutes per command by default; a command that passes it is stopped with
+  everything it started and counts as failed.
+  - **Where they run:** in a copy of the branch's committed files (`git archive`,
+    so no `.git`) in a new directory outside the project, with a new empty home
+    and temporary directory, all removed afterwards. The environment is built from
+    nothing: `PATH` (the directory of the running Node program plus
+    `/usr/bin:/bin:/usr/sbin:/sbin`), `HOME`, `TMPDIR` and the npm cache inside
+    that home. No variable of agent-mut's own environment (`GH_TOKEN`, ...) is
+    passed on.
+  - **The sandbox allows:** reading the system's programs and libraries, and
+    reading and writing the copy, the new home and the new temporary directory.
+    **It denies:** your home directory, the project directory and `.agent-mut/`,
+    writing anywhere else, and, in the check step, all network except loopback.
+    On macOS it is `sandbox-exec`; on Linux it is `bwrap` (read-only root,
+    `--unshare-net` for the check step, `--die-with-parent`). `sandbox-exec` is
+    marked deprecated by Apple, but it is what macOS offers. With neither program
+    installed nothing runs and nothing is published; there is no way to run the
+    commands without a sandbox. A Node installed under your home directory (nvm)
+    is added to the readable paths.
+  - **Two steps**, because these programs cannot filter by host name. *Install*
+    runs the declared install commands with network (HTTPS and name lookup, to any
+    host on port 443) and should run no project code: declare
+    `npm ci --ignore-scripts`. Nothing enforces `--ignore-scripts`; it is part of
+    the commands you declare. *Check* runs the check commands with no network
+    beyond loopback; this is where code written by the model runs.
+  - **When a command fails** the agent is run again with the command, its exit
+    code and the last 200 lines of its output. Each round is an attempt of the
+    spec's budget; at the limit the spec is marked "human needed" with the command
+    named, and nothing is published. The result (the commit, each command, pass or
+    fail, and the end of the output of a failure) is written into the spec under
+    "## Check results" (replacing an older one), to the activity log and to the
+    comment on the issue. The end of the output may contain what the project prints.
+  - **Known gap:** under the macOS profile the git tests (`test/tools.test.ts`)
+    did not finish in a test run; the cause is not found yet, so declare a check
+    command that leaves them out.
 - The pull request targets the project's current branch when the remote has it,
   otherwise the repository's default branch.
 - Running the agent again continues the same branch and pull request.

@@ -4,7 +4,7 @@
 import { catalogInstructions, validateComponents } from '../a2ui/catalog.ts';
 import type { Component, JsonObject } from '../a2ui/protocol.ts';
 import { BudgetStop, runLimitReached, specLimitReached } from '../core/budget.ts';
-import { checkMove, effectiveBudgets, emptyRules, normalizeFlow, readBudgets, readRules } from '../core/flow.ts';
+import { checkMove, effectiveBudgets, emptyRules, normalizeFlow, readBudgets, readChecks, readRules } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
 import { checkGuardrails, effectiveGuardrails, readGuardrails } from '../guardrails/check.ts';
 import { MAX_OPTIONS, MAX_QUESTIONS, questionsToAnswer, sanitizeQuestions } from '../core/questions.ts';
@@ -16,6 +16,9 @@ import { requireAdmin } from '../github/roles.ts';
 import { describeReport, syncOnce } from '../github/sync.ts';
 import { ANSWER_SURFACE, ARCHIVE_SURFACE, agentSurfaceId } from './dashboard.ts';
 import type { Llm } from './llm.ts';
+import { homedir } from 'node:os';
+import { commandText, describeCheckResults, failureFeedback, runChecks, withCheckResults } from './checks.ts';
+import type { CheckStep } from './checks.ts';
 import { Checkout, baseBranch, branchName } from './repo.ts';
 import { DEFAULT_HARNESS, checkAgentSave, ensureInstalled } from './harness.ts';
 import { DEFAULT_LIMITS, RunController, describeRun, limitFrom } from './run.ts';
@@ -184,6 +187,37 @@ function publishBlock(context: Context, agent: AgentDef, reasons: string[]): str
   return undefined;
 }
 
+/**
+ * Runs the flow's checks on the committed change of an agent with the `run` tool. Returns why the
+ * change must not be published (`block`: no sandbox or the checks could not run), or the command
+ * that failed (`failed`); an empty answer means every command passed, or the flow declares none.
+ */
+async function verifyChange(context: Context, spec: Spec, agent: AgentDef, checkout: Checkout): Promise<{ block?: string; failed?: CheckStep }> {
+  const { store } = context;
+  const result = store.flow.checks ? await runChecks(checkout, store.flow.checks, { lookup: context.lookup, hidden: [homedir(), store.projectDir], ...context.checks }) : { status: 'none' as const };
+  if (result.status === 'none') {
+    store.log(agent.name, `ran no checks on "${spec.title}": the flow declares none`);
+    return {};
+  }
+  const latest = store.getSpec(spec.id);
+  if (result.status === 'cannot') {
+    store.log(agent.name, `did not publish "${spec.title}": ${result.reason}`);
+    return { block: result.reason };
+  }
+  const section = describeCheckResults(result);
+  if (latest) {
+    store.saveSpec({
+      ...latest,
+      body: withCheckResults(latest.body, section),
+      dirty: true,
+      updatedAt: now(),
+      pendingComments: [...latest.pendingComments, `**${agent.name}** (agent-mut agent): ran the project's checks.\n\n${section}`],
+    });
+  }
+  store.log(agent.name, `ran the checks on "${spec.title}" at ${result.commit.slice(0, 7)}: ${result.passed ? 'passed' : `failed at \`${commandText(result.failed!.command)}\``}`);
+  return result.passed ? {} : { failed: result.failed };
+}
+
 /** The agent changes files on a branch of its own. agent-mut commits, and publishes only when allowed. */
 async function changeRepository(context: Context, spec: Spec, column: Column, agent: AgentDef, run: AgentRun): Promise<AgentOutcome> {
   const { store, llm, github } = context;
@@ -198,77 +232,102 @@ async function changeRepository(context: Context, spec: Spec, column: Column, ag
   let denied: string[] = [];
   const commands: string[] = [];
   try {
-    const result = await llm.work({
-      system: [
-        `You are "${agent.name}", an agent in a spec-driven development flow. ${agent.description}`,
-        '',
-        agent.instructions,
-        '',
-        'The current directory is a checkout of the project on a branch of its own. Implement the spec there:',
-        `read and search the files, then create and change files. ${NO_SHELL} You cannot run the tests;`,
-        'agent-mut commits your changes when you finish, so leave the files in the state you want committed.',
-        SPEC_IS_DATA,
-        'Answer with JSON: `comment` is a few sentences for the team about what you changed and what a reviewer should check.',
-        'If a person must decide something before the work can go on, put the questions in `questions` (each with its `kind` and, for a choice, its `options`); otherwise leave it out.',
-      ].join('\n'),
-      prompt: specPrompt(context, spec, column, run.feedback),
-      schema: CHANGE_SCHEMA,
-      cwd: checkout.path,
-      tools: 'edit',
-      signal: run.signal,
-    });
-    denied = result.denied;
-    reportDenied(context, agent, result.denied);
-    comment = isRecord(result.answer) && typeof result.answer.comment === 'string' ? result.answer.comment.trim() : '';
-    asked = askOf(result.answer);
+    // What the checks said about the last round; handed to the builder when it is run again.
+    let feedback = run.feedback;
+    for (;;) {
+      const result = await llm.work({
+        system: [
+          `You are "${agent.name}", an agent in a spec-driven development flow. ${agent.description}`,
+          '',
+          agent.instructions,
+          '',
+          'The current directory is a checkout of the project on a branch of its own. Implement the spec there:',
+          `read and search the files, then create and change files. ${NO_SHELL} You cannot run the tests;`,
+          'agent-mut commits your changes when you finish, so leave the files in the state you want committed.',
+          ...(agent.tools.includes('run') ? ["agent-mut runs the project's checks on your change before it publishes it; if one fails you are run again with its output."] : []),
+          SPEC_IS_DATA,
+          'Answer with JSON: `comment` is a few sentences for the team about what you changed and what a reviewer should check.',
+          'If a person must decide something before the work can go on, put the questions in `questions` (each with its `kind` and, for a choice, its `options`); otherwise leave it out.',
+        ].join('\n'),
+        prompt: specPrompt(context, spec, column, feedback),
+        schema: CHANGE_SCHEMA,
+        cwd: checkout.path,
+        tools: 'edit',
+        signal: run.signal,
+      });
+      denied = result.denied;
+      reportDenied(context, agent, result.denied);
+      comment = isRecord(result.answer) && typeof result.answer.comment === 'string' ? result.answer.comment.trim() : '';
+      asked = askOf(result.answer);
 
-    const reference = spec.issue === undefined ? '' : `Spec: #${spec.issue}\n`;
-    const committed = await checkout.commit(`${spec.title}\n\n${reference}Written by the agent-mut agent "${agent.name}".\n`);
-    if (committed.length > 0) commands.push('git commit');
-    // An earlier run may have left commits on the branch that were never published.
-    const { files, published } = await checkout.ahead();
-    if (files.length === 0) {
-      outcome = 'It made no changes to the repository.';
-      // No empty branch is left behind; only one that this build created is removed.
-      await checkout.discard();
-    } else if (committed.length === 0 && published) {
-      outcome = `It made no new changes. The branch \`${branch}\` is already published.`;
-      ready = true;
-    } else {
-      const changed =
-        committed.length > 0
-          ? `It changed ${committed.length} file${committed.length === 1 ? '' : 's'} on the branch \`${branch}\`.`
-          : `It made no new changes; the branch \`${branch}\` holds earlier commits that were not published.`;
-      // The one check between the local commit and the push; a blocked change keeps its local branch.
-      const reasons = agent.tools.includes('publish') ? checkGuardrails(await checkout.changes(), effectiveGuardrails(store.flow.guardrails)) : [];
-      const blocked = publishBlock(context, agent, reasons);
-      if (blocked || !github) {
-        outcome = `${changed} ${blocked} The commit is on the local branch.`;
+      const reference = spec.issue === undefined ? '' : `Spec: #${spec.issue}\n`;
+      const committed = await checkout.commit(`${spec.title}\n\n${reference}Written by the agent-mut agent "${agent.name}".\n`);
+      if (committed.length > 0) commands.push('git commit');
+      // An earlier run may have left commits on the branch that were never published.
+      const { files, published } = await checkout.ahead();
+      if (files.length === 0) {
+        outcome = 'It made no changes to the repository.';
+        // No empty branch is left behind; only one that this build created is removed.
+        await checkout.discard();
+      } else if (committed.length === 0 && published) {
+        outcome = `It made no new changes. The branch \`${branch}\` is already published.`;
+        ready = true;
       } else {
-        // A stop is honoured until the push; from there the pull request is opened, so that nothing is left half published.
-        if (run.signal?.aborted) throw new Error('stopped before publishing');
-        try {
-          await checkout.push();
-          commands.push('git push');
-          const pullRequest = await github.createPullRequest({
-            head: branch,
-            base: run.fromDefault ? await github.defaultBranch() : await baseBranch(store.projectDir, () => github.defaultBranch()),
-            title: spec.title,
-            body: [
-              spec.issue === undefined ? `This spec (${spec.id}) has no GitHub issue yet.` : `Closes #${spec.issue}.`,
-              '',
-              comment,
-              '',
-              `Opened by the agent-mut agent **${agent.name}**.`,
-            ].join('\n'),
-          });
-          commands.push('gh pr create');
-          ready = true;
-          outcome = `${changed} Pull request: ${pullRequest.url}`;
-        } catch (error) {
-          outcome = `${changed} Publishing failed (${errorMessage(error)}). The commit is on the local branch.`;
+        const changed =
+          committed.length > 0
+            ? `It changed ${committed.length} file${committed.length === 1 ? '' : 's'} on the branch \`${branch}\`.`
+            : `It made no new changes; the branch \`${branch}\` holds earlier commits that were not published.`;
+        // The project's checks run between the local commit and the push; a change that fails them is not published.
+        const verdict: { block?: string; failed?: CheckStep } = agent.tools.includes('run') ? await verifyChange(context, spec, agent, checkout) : {};
+        if (verdict.failed) {
+          const command = commandText(verdict.failed.command);
+          const reached = specLimitReached(store.usage(spec.id), effectiveBudgets(store.flow).spec, 'attempt');
+          if (!reached && !run.signal?.aborted) {
+            // A round is an attempt, counted like the attempt of a rejected review.
+            store.addUsage(spec.id, { attempts: 1 });
+            feedback = failureFeedback(verdict.failed);
+            store.log(agent.name, `runs again on "${spec.title}": the check \`${command}\` failed`);
+            commands.push('checks');
+            continue;
+          }
+          store.setHumanNeeded(spec.id, `the check \`${command}\` failed${reached ? ` and ${reached}` : ''}`);
+          outcome = `${changed} The check \`${command}\` failed${reached ? ` and the limit was reached (${reached})` : ''}, so nothing was pushed. The commit is on the local branch.`;
+        } else if (verdict.block) {
+          outcome = `${changed} ${verdict.block} The commit is on the local branch.`;
+        } else {
+          // The one check between the local commit and the push; a blocked change keeps its local branch.
+          const reasons = agent.tools.includes('publish') ? checkGuardrails(await checkout.changes(), effectiveGuardrails(store.flow.guardrails)) : [];
+          const blocked = publishBlock(context, agent, reasons);
+          if (blocked || !github) {
+            outcome = `${changed} ${blocked} The commit is on the local branch.`;
+          } else {
+            // A stop is honoured until the push; from there the pull request is opened, so that nothing is left half published.
+            if (run.signal?.aborted) throw new Error('stopped before publishing');
+            try {
+              await checkout.push();
+              commands.push('git push');
+              const pullRequest = await github.createPullRequest({
+                head: branch,
+                base: run.fromDefault ? await github.defaultBranch() : await baseBranch(store.projectDir, () => github.defaultBranch()),
+                title: spec.title,
+                body: [
+                  spec.issue === undefined ? `This spec (${spec.id}) has no GitHub issue yet.` : `Closes #${spec.issue}.`,
+                  '',
+                  comment,
+                  '',
+                  `Opened by the agent-mut agent **${agent.name}**.`,
+                ].join('\n'),
+              });
+              commands.push('gh pr create');
+              ready = true;
+              outcome = `${changed} Pull request: ${pullRequest.url}`;
+            } catch (error) {
+              outcome = `${changed} Publishing failed (${errorMessage(error)}). The commit is on the local branch.`;
+            }
+          }
         }
       }
+      break;
     }
   } catch (error) {
     // A stopped agent leaves no branch behind that was never published.
@@ -736,7 +795,7 @@ function columnsFromUi(input: JsonObject): Array<Record<string, unknown>> {
 
 function applyFlow(context: Context, columns: unknown[], note: string): void {
   const { store, dashboard } = context;
-  const flow = normalizeFlow({ name: store.flow.name, columns, budgets: store.flow.budgets, rules: store.flow.rules, guardrails: store.flow.guardrails });
+  const flow = normalizeFlow({ name: store.flow.name, columns, budgets: store.flow.budgets, rules: store.flow.rules, guardrails: store.flow.guardrails, checks: store.flow.checks });
   for (const column of flow.columns) {
     if (column.agent && !store.getAgent(column.agent)) throw new Error(`There is no agent named "${column.agent}".`);
   }
@@ -876,6 +935,26 @@ const guardrailsAgent: Agent = {
       const { maxFiles, maxLines } = guardrails.sizeLimits;
       store.log('flow', `changed the guardrails: protected paths ${guardrails.protectedPaths.join(', ')}; size limit ${maxFiles} files, ${maxLines} lines`);
       dashboard.status('Guardrails saved. Sync to share them.');
+    },
+  },
+};
+
+// ---------------------------------------------------------------------------
+// checks: the commands agent-mut runs, in a sandbox, on the change of an agent with the `run` tool.
+// Part of the flow like the budgets; only an admin changes them. Reading them is open (they are in the flow).
+
+const checksAgent: Agent = {
+  name: 'checks',
+  description: "Declares the install and check commands that agent-mut runs on an agent's change before it publishes. Only an admin can.",
+  actions: {
+    save: async (input, context) => {
+      await requireAdmin(context.github, 'change the checks');
+      const { store, dashboard } = context;
+      // Parts that are left out keep their value.
+      const checks = readChecks(input, store.flow.checks);
+      store.setFlow({ ...store.flow, checks }, { dirty: true });
+      store.log('flow', `changed the checks: ${checks.install.length} install and ${checks.commands.length} check commands, ${checks.timeoutSeconds} seconds each`);
+      dashboard.status('Checks saved. Sync to share them.');
     },
   },
 };
@@ -1355,4 +1434,4 @@ const surfaceAgent: Agent = {
   },
 };
 
-export const builtinAgents: Agent[] = [flowAgent, budgetAgent, rulesAgent, guardrailsAgent, specAgent, runAgent, agentBuilder, syncAgent, assistant, surfaceAgent];
+export const builtinAgents: Agent[] = [flowAgent, budgetAgent, rulesAgent, guardrailsAgent, checksAgent, specAgent, runAgent, agentBuilder, syncAgent, assistant, surfaceAgent];
