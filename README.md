@@ -182,6 +182,17 @@ workspace, `agent-mut run start` runs in that process and Ctrl-C stops it.
   (`maxParallelBuilds` in `act run.start '{...}'`, 1 to 16) up to n specs without a
   dependency between them are worked on at once, each in its own worktree and
   branch. A failure parks that spec only; its dependents stay blocked.
+- **Several users:** a run claims a spec by assigning its issue to the GitHub
+  login `gh` is signed in with, before any agent works on it, and skips specs
+  assigned to somebody else. If two runs assign at the same time, the earliest
+  assignment wins and the other gives the spec back (its activity log says so). A
+  claim is stale after 24 hours without a comment, a change to the issue or a
+  commit on the spec's branch; another run then takes it over and comments on the
+  issue. Marking a spec "human needed" releases the claim; a merged spec keeps
+  its assignee. The card shows who has claimed the spec. A person who moves a card
+  is not stopped by a claim. Issues already assigned to people for other reasons
+  are skipped by runs. If GitHub cannot be asked, the spec is not worked on and
+  the log says why; without a GitHub repository there are no claims.
 - **Limits:** at most 10 specs per run and 3 build-and-review rounds per spec;
   change them with `--max-specs` and `--max-rounds` (or `maxSpecs`/`maxRounds` in
   `act run.start '{...}'`). The reason a run ended says which limit fired.

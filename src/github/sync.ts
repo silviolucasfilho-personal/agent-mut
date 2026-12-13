@@ -246,7 +246,7 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
       if (remote.state === 'closed' && !hasClosingColumn && !archived) continue;
       const created = store.createSpec({ title, body, column, issue: remote.number });
       const humanNeeded = remote.labels.includes(HUMAN_LABEL) ? MARKED_ON_GITHUB : undefined;
-      store.saveSpec({ ...created, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt, humanNeeded, archived });
+      store.saveSpec({ ...created, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt, humanNeeded, archived, assignees: remote.assignees.length > 0 ? remote.assignees : undefined });
       report.pulled++;
     } else if (!local.dirty && local.remoteUpdatedAt !== remote.updatedAt && !keep(local.id)) {
       // The label is the mark: added on GitHub it marks the spec, removed there it clears the mark.
@@ -268,6 +268,10 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
       });
       if (changed) report.pulled++;
     }
+    // Who claimed the spec is read from GitHub even when the local text is kept.
+    const current = store.specByIssue(remote.number);
+    const assignees = remote.assignees.length > 0 ? remote.assignees : undefined;
+    if (current && JSON.stringify(current.assignees) !== JSON.stringify(assignees)) store.saveSpec({ ...current, assignees });
   }
 
   for (const spec of store.allSpecs()) {

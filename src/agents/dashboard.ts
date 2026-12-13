@@ -274,6 +274,8 @@ export class Dashboard {
         ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
         // A Markdown link, empty when there is no open pull request.
         pr: pullRequest ? `PR [#${pullRequest.number}](${pullRequest.url})` : '',
+        // Who has claimed the spec; empty when nobody.
+        claim: spec.assignees && spec.assignees.length > 0 ? `claimed by ${spec.assignees.join(', ')}` : '',
         state: running ? 'agent working' : waiting ? `human needed · ${waitingText}` : spec.dirty ? 'not shared' : 'shared',
         tone: running ? 'busy' : waiting || spec.dirty ? 'warn' : 'ok',
       });
@@ -411,6 +413,7 @@ export class Dashboard {
       ui.text(bind('title')),
       ui.row([ui.add('Badge', { text: bind('ref') }), ui.add('Badge', { text: bind('state'), tone: bind('tone') })]),
       ui.text(bind('pr')),
+      ui.text(bind('claim')),
     ]);
     const card = ui.add('KanbanCard', { child: cardBody, dragData: bind('id'), action: event('spec.open', { id: bind('id') }) }, 'board_card');
     const columns = flow.columns.map((column) =>

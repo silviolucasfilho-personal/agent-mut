@@ -12,6 +12,16 @@ export interface Issue {
   stateReason?: string;
   updatedAt: string;
   url: string;
+  /** The logins the issue is assigned to. */
+  assignees: string[];
+}
+
+/** Who holds an issue, and when the issue last showed life. */
+export interface Assignments {
+  /** The current assignees, each with the time of the assignment (ISO). */
+  assignees: Array<{ login: string; assignedAt: string }>;
+  /** The time of the latest event of the issue that is not an assignment (a comment, an edit, a label ...); undefined when there is none. */
+  lastActivity?: string;
 }
 
 /** A comment of an issue, as GitHub returns it. */
@@ -61,6 +71,10 @@ export interface GitHub {
   /** Closes or reopens an issue; `notPlanned` closes it as "not planned" instead of completed. */
   setState(number: number, state: 'open' | 'closed', options?: { notPlanned?: boolean }): Promise<void>;
   comment(number: number, body: string): Promise<void>;
+  /** The assignees of an issue with the time of each assignment, and the time of its last activity. */
+  assignments(number: number): Promise<Assignments>;
+  assign(number: number, login: string): Promise<void>;
+  unassign(number: number, login: string): Promise<void>;
   /** Every comment of an issue, oldest first, across all pages. */
   listComments(number: number): Promise<IssueComment[]>;
   ensureLabels(labels: Label[]): Promise<void>;
@@ -109,6 +123,53 @@ export function parseComments(raw: unknown): IssueComment[] {
       createdAt: String(row.created_at ?? ''),
       updatedAt: String(row.updated_at ?? row.created_at ?? ''),
     }));
+}
+
+/** Events that say nothing about whether somebody is working on the issue. */
+const QUIET_EVENTS = new Set(['assigned', 'unassigned', 'subscribed', 'unsubscribed', 'mentioned']);
+
+/**
+ * The timeline of an issue from the REST API (a list of events, or a list of pages of them):
+ * who is assigned now and since when, and the latest event that is not an assignment.
+ * Assignments are left out of the activity, so that taking and giving back a claim does not keep a dead claim alive.
+ */
+export function parseTimeline(raw: unknown): Assignments {
+  const events = (Array.isArray(raw) ? raw : []).flat() as Array<Record<string, any>>;
+  const held = new Map<string, string>();
+  let lastActivity: string | undefined;
+  for (const event of events) {
+    const kind = event?.event;
+    const at = typeof event?.created_at === 'string' ? event.created_at : undefined;
+    if (typeof kind !== 'string' || at === undefined) continue;
+    const login = typeof event.assignee?.login === 'string' ? event.assignee.login : undefined;
+    if (kind === 'assigned' && login) held.set(login, at);
+    else if (kind === 'unassigned' && login) held.delete(login);
+    else if (!QUIET_EVENTS.has(kind) && (lastActivity === undefined || Date.parse(at) > Date.parse(lastActivity))) lastActivity = at;
+  }
+  return { assignees: [...held].map(([login, assignedAt]) => ({ login, assignedAt })), lastActivity };
+}
+
+/** The issues of `gh issue list --json`. */
+export function parseIssues(out: string): Issue[] {
+  const rows = JSON.parse(out) as Array<
+    Omit<Issue, 'labels' | 'state' | 'stateReason' | 'assignees'> & {
+      labels: Array<{ name: string }>;
+      state: string;
+      stateReason?: string | null;
+      assignees?: Array<{ login: string }>;
+    }
+  >;
+  return rows.map((row) => ({
+    number: row.number,
+    title: row.title,
+    body: row.body ?? '',
+    labels: row.labels.map((l) => l.name),
+    state: row.state.toLowerCase() === 'closed' ? 'closed' : 'open',
+    stateReason: row.stateReason ? row.stateReason.toLowerCase() : undefined,
+    updatedAt: row.updatedAt,
+    url: row.url,
+    assignees: (row.assignees ?? []).map((a) => a.login),
+  }));
 }
 
 export interface RunResult {
@@ -181,19 +242,22 @@ export class GhCli implements GitHub {
   async listIssues(label: string, state: 'open' | 'all'): Promise<Issue[]> {
     const out = await this.gh([
       'issue', 'list', '--label', label, '--state', state, '--limit', '500',
-      '--json', 'number,title,body,labels,state,stateReason,updatedAt,url',
+      '--json', 'number,title,body,labels,state,stateReason,updatedAt,url,assignees',
     ]);
-    const rows = JSON.parse(out) as Array<Omit<Issue, 'labels' | 'state' | 'stateReason'> & { labels: Array<{ name: string }>; state: string; stateReason?: string | null }>;
-    return rows.map((row) => ({
-      number: row.number,
-      title: row.title,
-      body: row.body ?? '',
-      labels: row.labels.map((l) => l.name),
-      state: row.state.toLowerCase() === 'closed' ? 'closed' : 'open',
-      stateReason: row.stateReason ? row.stateReason.toLowerCase() : undefined,
-      updatedAt: row.updatedAt,
-      url: row.url,
-    }));
+    return parseIssues(out);
+  }
+
+  async assignments(number: number): Promise<Assignments> {
+    const out = await this.api([`repos/${this.repo}/issues/${number}/timeline?per_page=100`, '--paginate', '--slurp']);
+    return parseTimeline(JSON.parse(out || '[]'));
+  }
+
+  async assign(number: number, login: string): Promise<void> {
+    await this.gh(['issue', 'edit', String(number), '--add-assignee', login]);
+  }
+
+  async unassign(number: number, login: string): Promise<void> {
+    await this.gh(['issue', 'edit', String(number), '--remove-assignee', login]);
   }
 
   async createIssue(input: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string }> {

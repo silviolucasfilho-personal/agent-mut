@@ -167,16 +167,57 @@ export function dependencyGraph(specs: Spec[], flow: Flow): { nodes: GraphNode[]
 
 const idNumber = (spec: Spec): number => Number(spec.id.slice(1));
 
+/** A claim ends after this long without activity. */
+export const CLAIM_HOURS = 24;
+
+/**
+ * Whether a claim is stale: the latest of the issue's last activity and the spec branch's
+ * last commit (both in ms) is more than 24 hours before `now`. With neither known, nothing says it is stale.
+ */
+export function isStale(now: number, lastActivity: number | undefined, lastCommit: number | undefined): boolean {
+  const latest = Math.max(lastActivity ?? -Infinity, lastCommit ?? -Infinity);
+  return latest !== -Infinity && now - latest > CLAIM_HOURS * 3_600_000;
+}
+
+/**
+ * The latest sign of life of the claim held by `holders` (ms): the issue's last activity or the
+ * time a holder was assigned. Assignments of anybody else do not count.
+ */
+export function claimActivity(
+  seen: { assignees: Array<{ login: string; assignedAt: string }>; lastActivity?: string },
+  holders: string[],
+): number | undefined {
+  const times = [seen.lastActivity, ...seen.assignees.filter((a) => holders.includes(a.login)).map((a) => a.assignedAt)]
+    .map((time) => (time === undefined ? NaN : Date.parse(time)))
+    .filter((time) => !Number.isNaN(time));
+  return times.length > 0 ? Math.max(...times) : undefined;
+}
+
 export interface Selection {
   flow: Flow;
   specs: Spec[];
   /** Ids to leave out: the run has handled them already, or an agent is working on them. */
   skip?: ReadonlySet<string>;
+  /** The signed-in GitHub login. Without it (no GitHub repository) claims are not looked at. */
+  login?: string;
+  /** The current time in ms, for the stale check; defaults to the clock. */
+  now?: number;
+  /** For each claimed spec: the issue's last activity and the branch's last commit (ms). Without an entry the claim is not stale. */
+  activity?: ReadonlyMap<string, { activity?: number; commit?: number }>;
+}
+
+/** Whether somebody else holds a claim on the spec that is not stale. */
+export function claimedByOther(spec: Spec, selection: Pick<Selection, 'login' | 'now' | 'activity'>): boolean {
+  const { login, now = Date.now(), activity } = selection;
+  if (login === undefined || !(spec.assignees ?? []).some((assignee) => assignee !== login)) return false;
+  const seen = activity?.get(spec.id);
+  return !(seen && isStale(now, seen.activity, seen.commit));
 }
 
 /**
  * The next spec a run may work on, or undefined. A spec is left out when it is done,
- * marked "human needed", skipped, waiting for a dependency, or when the column it
+ * marked "human needed", skipped, claimed by another user (unless the claim is stale),
+ * waiting for a dependency, or when the column it
  * would move to (other than the one that closes the issue) is full. The furthest
  * along the flow comes first, so started work is finished before new work begins;
  * then board order.
@@ -188,6 +229,7 @@ export function nextSpec(selection: Selection): Spec | undefined {
     const index = columns.findIndex((column) => column.id === spec.column);
     if (index < 0 || columns[index]!.closes) return false;
     if (spec.humanNeeded !== undefined || skip?.has(spec.id)) return false;
+    if (claimedByOther(spec, selection)) return false;
     if (waitingFor(spec, specs, flow).length > 0) return false;
     const next = columns[index + 1];
     if (next && !next.closes && next.wipLimit && specs.filter((other) => other.column === next.id).length >= next.wipLimit) return false;

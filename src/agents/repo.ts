@@ -68,6 +68,16 @@ export function branchName(spec: { id: string; issue?: number; title: string }):
   return `agent-mut/${spec.issue ?? spec.id}-${slug || 'spec'}`;
 }
 
+/** The commit time (ms) of the local branch's last commit, or undefined when the branch does not exist. */
+export async function branchLastCommit(projectDir: string, branch: string): Promise<number | undefined> {
+  try {
+    const time = Date.parse((await git(projectDir, ['log', '-1', '--format=%cI', `refs/heads/${branch}`])).trim());
+    return Number.isNaN(time) ? undefined : time;
+  } catch {
+    return undefined;
+  }
+}
+
 export class Checkout {
   readonly path: string;
   readonly branch: string | undefined;

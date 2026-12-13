@@ -7,8 +7,8 @@ import { Dashboard } from '../src/agents/dashboard.ts';
 import type { Llm, LlmRequest, WorkRequest, WorkResult } from '../src/agents/llm.ts';
 import { Runtime } from '../src/agents/runtime.ts';
 import { Store } from '../src/core/store.ts';
-import { closesIssue } from '../src/github/gh.ts';
-import type { GitHub, Issue, IssueComment, Label, PullRequest, PullRequestStatus } from '../src/github/gh.ts';
+import { closesIssue, parseTimeline } from '../src/github/gh.ts';
+import type { Assignments, GitHub, Issue, IssueComment, Label, PullRequest, PullRequestStatus } from '../src/github/gh.ts';
 
 export const tempProject = (): string => mkdtempSync(join(tmpdir(), 'agent-mut-test-'));
 
@@ -18,16 +18,47 @@ export class FakeGitHub implements GitHub {
   readonly issues: Issue[] = [];
   readonly comments: Array<{ number: number; body: string }> = [];
   readonly labels = new Set<string>();
-  private clock = 0;
+  // One second passes with every change. The counter is an object, so that the views made by `as` share it.
+  private readonly clock = { seconds: 0 };
+  /** The issue events as the GitHub timeline reports them; assignments are read from here. */
+  readonly timeline: Array<Record<string, unknown>> = [];
 
   private tick(): string {
-    return new Date(Date.UTC(2026, 0, 1, 0, 0, ++this.clock)).toISOString();
+    return new Date(Date.UTC(2026, 0, 1, 0, 0, ++this.clock.seconds)).toISOString();
   }
+
+  /** The time of the fake GitHub, in ms. */
+  now(): number {
+    return Date.UTC(2026, 0, 1) + this.clock.seconds * 1000;
+  }
+
+  /** Lets time pass, e.g. to make a claim stale. */
+  advance(ms: number): void {
+    this.clock.seconds += Math.round(ms / 1000);
+  }
+
+  /** The same GitHub, with the same issues and clock, for another signed-in user. */
+  as(user: string): this {
+    const view = Object.create(this) as this;
+    view.user = user;
+    return view;
+  }
+
+  /** Makes the assignment calls fail, as when GitHub cannot be reached. */
+  assignFails = false;
+  /** Runs at the start of `assign`, before the assignment is made: lets a test have somebody else assign first. */
+  onAssign: ((number: number, login: string) => Promise<void>) | undefined;
 
   private get(number: number): Issue {
     const issue = this.issues.find((i) => i.number === number);
     if (!issue) throw new Error(`no issue #${number}`);
     return issue;
+  }
+
+  /** Records an event of the issue and moves its `updatedAt` to it. */
+  private touch(issue: Issue, event: string, extra: Record<string, unknown> = {}): void {
+    issue.updatedAt = this.tick();
+    this.timeline.push({ number: issue.number, event, created_at: issue.updatedAt, ...extra });
   }
 
   async listIssues(label: string, state: 'open' | 'all'): Promise<Issue[]> {
@@ -37,7 +68,9 @@ export class FakeGitHub implements GitHub {
   async createIssue(input: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string }> {
     const number = this.issues.length + 1;
     const url = `https://github.com/${this.repo}/issues/${number}`;
-    this.issues.push({ number, title: input.title, body: input.body, labels: [...input.labels], state: 'open', updatedAt: this.tick(), url });
+    const issue: Issue = { number, title: input.title, body: input.body, labels: [...input.labels], state: 'open', updatedAt: '', url, assignees: [] };
+    this.issues.push(issue);
+    this.touch(issue, 'labeled');
     return { number, url };
   }
 
@@ -46,19 +79,40 @@ export class FakeGitHub implements GitHub {
     if (input.title !== undefined) issue.title = input.title;
     if (input.body !== undefined) issue.body = input.body;
     issue.labels = [...new Set([...issue.labels, ...(input.addLabels ?? [])])].filter((l) => !(input.removeLabels ?? []).includes(l));
-    issue.updatedAt = this.tick();
+    this.touch(issue, 'labeled');
   }
 
   async setState(number: number, state: 'open' | 'closed', options: { notPlanned?: boolean } = {}): Promise<void> {
     const issue = this.get(number);
     issue.state = state;
     issue.stateReason = state === 'closed' ? (options.notPlanned ? 'not_planned' : 'completed') : undefined;
-    issue.updatedAt = this.tick();
+    this.touch(issue, state === 'closed' ? 'closed' : 'reopened');
   }
 
   async comment(number: number, body: string): Promise<void> {
-    this.get(number).updatedAt = this.tick();
+    this.touch(this.get(number), 'commented');
     this.comments.push({ number, body });
+  }
+
+  async assignments(number: number): Promise<Assignments> {
+    if (this.assignFails) throw new Error('gh api failed: HTTP 502');
+    this.get(number);
+    return parseTimeline(this.timeline.filter((event) => event.number === number));
+  }
+
+  async assign(number: number, login: string): Promise<void> {
+    if (this.assignFails) throw new Error('gh issue failed: HTTP 502');
+    await this.onAssign?.(number, login);
+    const issue = this.get(number);
+    if (!issue.assignees.includes(login)) issue.assignees.push(login);
+    this.touch(issue, 'assigned', { assignee: { login } });
+  }
+
+  async unassign(number: number, login: string): Promise<void> {
+    if (this.assignFails) throw new Error('gh issue failed: HTTP 502');
+    const issue = this.get(number);
+    issue.assignees = issue.assignees.filter((a) => a !== login);
+    this.touch(issue, 'unassigned', { assignee: { login } });
   }
 
   /** Comments as people or bots wrote them on GitHub; set up by tests. */

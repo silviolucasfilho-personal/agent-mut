@@ -3,10 +3,10 @@ import { test } from 'node:test';
 import { normalizeFlow } from '../src/core/flow.ts';
 import { pullRequestToShow } from '../src/core/select.ts';
 import { Store } from '../src/core/store.ts';
-import { parseComments } from '../src/github/gh.ts';
+import { parseComments, parseIssues, parseTimeline } from '../src/github/gh.ts';
 import type { PullRequest } from '../src/github/gh.ts';
 import { AGENT_ISSUE_LABEL, FLOW_ISSUE_LABEL, columnOfIssue, extractJsonBlock, isAgentComment, jsonBlock, syncAll } from '../src/github/sync.ts';
-import { FakeGitHub, ReviewGitHub, tempProject } from './helpers.ts';
+import { FakeGitHub, ReviewGitHub, settle, tempProject, workspace } from './helpers.ts';
 
 test('a JSON block survives awkward content', () => {
   const value = { instructions: 'Use ```code``` fences\nand "quotes"' };
@@ -60,6 +60,99 @@ test('sync keeps the linked pull request of a spec up to date, and the board sho
   github.open.length = 0;
   await syncAll(store, github);
   assert.equal(shown(), undefined);
+});
+
+test('issues are read with their assignees', () => {
+  const out = JSON.stringify([
+    { number: 3, title: 'A', body: null, labels: [{ name: 'spec' }], state: 'OPEN', updatedAt: 't', url: 'u', assignees: [{ login: 'alice' }, { login: 'bob' }] },
+    { number: 4, title: 'B', body: 'x', labels: [], state: 'CLOSED', stateReason: 'COMPLETED', updatedAt: 't', url: 'u' },
+  ]);
+  const [first, second] = parseIssues(out);
+  assert.deepEqual(first!.assignees, ['alice', 'bob']);
+  assert.equal(first!.body, '');
+  assert.deepEqual(second!.assignees, []);
+  assert.equal(second!.state, 'closed');
+});
+
+test('the timeline tells who is assigned since when, and the last activity that is not an assignment', () => {
+  const event = (kind: string, at: string, login?: string) => ({ event: kind, created_at: at, ...(login ? { assignee: { login } } : {}) });
+  const page1 = [
+    event('labeled', '2026-03-01T08:00:00Z'),
+    event('assigned', '2026-03-01T09:00:00Z', 'alice'),
+    event('assigned', '2026-03-01T09:00:05Z', 'bob'),
+    event('unassigned', '2026-03-01T09:10:00Z', 'bob'),
+  ];
+  const page2 = [event('commented', '2026-03-01T10:00:00Z'), event('subscribed', '2026-03-01T11:00:00Z'), event('assigned', '2026-03-01T12:00:00Z', 'carol')];
+  // The REST answer is a list of events, or a list of pages of them.
+  for (const raw of [[...page1, ...page2], [page1, page2]]) {
+    const seen = parseTimeline(raw);
+    assert.deepEqual(seen.assignees, [
+      { login: 'alice', assignedAt: '2026-03-01T09:00:00Z' },
+      { login: 'carol', assignedAt: '2026-03-01T12:00:00Z' },
+    ]);
+    assert.equal(seen.lastActivity, '2026-03-01T10:00:00Z');
+  }
+  assert.deepEqual(parseTimeline(undefined), { assignees: [], lastActivity: undefined });
+});
+
+test('the fake GitHub plays two users on one set of issues, with a clock', async () => {
+  const github = new FakeGitHub();
+  const { number } = await github.createIssue({ title: 'A', body: '', labels: ['spec'] });
+  const alice = github.as('alice');
+  const bob = github.as('bob');
+  assert.equal(await alice.currentLogin(), 'alice');
+  assert.equal(await bob.currentLogin(), 'bob');
+  await alice.assign(number, 'alice');
+  await bob.assign(number, 'bob');
+  let seen = await bob.assignments(number);
+  assert.deepEqual(seen.assignees.map((a) => a.login), ['alice', 'bob']);
+  assert.ok(seen.assignees[0]!.assignedAt < seen.assignees[1]!.assignedAt);
+  await bob.unassign(number, 'alice');
+  assert.deepEqual((await github.listIssues('spec', 'all'))[0]!.assignees, ['bob']);
+  const before = github.now();
+  github.advance(25 * 3_600_000);
+  assert.equal(github.now() - before, 25 * 3_600_000);
+  // A comment is activity; assigning is not.
+  await github.comment(number, 'hello');
+  seen = await github.assignments(number);
+  assert.ok(Date.parse(seen.lastActivity!) >= before + 25 * 3_600_000);
+});
+
+test('sync carries the assignees onto the spec, and the board card shows the claimant', async () => {
+  const github = new FakeGitHub();
+  const ws = workspace({ github });
+  const spec = ws.store.createSpec({ title: 'Login', body: 'Users sign in.' });
+  await syncAll(ws.store, github);
+  const issue = ws.store.getSpec(spec.id)!.issue!;
+  const card = (): { claim: string } | undefined => (ws.surfaces.data('app') as { board: Record<string, Array<{ id: string; claim: string }>> }).board.backlog?.find((c) => c.id === spec.id);
+  // The board is published asynchronously: wait until the card shows the expected claim.
+  const claimIs = async (expected: string): Promise<void> => {
+    for (let i = 0; i < 200 && card()?.claim !== expected; i++) await settle();
+    assert.equal(card()?.claim, expected);
+  };
+
+  await claimIs('');
+  assert.equal(ws.store.getSpec(spec.id)!.assignees, undefined);
+
+  await github.assign(issue, 'bob');
+  await syncAll(ws.store, github);
+  assert.deepEqual(ws.store.getSpec(spec.id)!.assignees, ['bob']);
+  await claimIs('claimed by bob');
+  // The claim is not a local change.
+  assert.equal(ws.store.getSpec(spec.id)!.dirty, false);
+
+  // Given up on GitHub: the card clears, even while a local edit waits to be shared.
+  await github.unassign(issue, 'bob');
+  ws.store.saveSpec({ ...ws.store.getSpec(spec.id)!, dirty: true, updatedAt: new Date(github.now()).toISOString() });
+  await syncAll(ws.store, github);
+  assert.equal(ws.store.getSpec(spec.id)!.assignees, undefined);
+  await claimIs('');
+
+  // A spec first pulled from GitHub arrives with its claimant.
+  const other = workspace({ github });
+  await github.assign(issue, 'carol');
+  await syncAll(other.store, github);
+  assert.deepEqual(other.store.specs().find((s) => s.issue === issue)!.assignees, ['carol']);
 });
 
 test('the first sync shares the flow, the agents and the specs as issues', async () => {

@@ -55,6 +55,8 @@ function reviewing(tools: Tool[], options: { base?: string; file?: string; body?
   space.store.setFlow({ ...space.store.flow, columns: space.store.flow.columns.map((c) => (c.id === 'review' ? { ...c, agent: 'reviewer' } : c)) }, { dirty: true });
   const created = space.store.createSpec({ title: 'Add a greeting', body: 'Say hello.', column: 'build' });
   space.store.saveSpec({ ...created, issue: 1, pendingComments: [] });
+  // Issue #1 exists on the fake GitHub, so that a run can claim it by assigning it.
+  github.issues.push({ number: 1, title: 'Add a greeting', body: 'Say hello.', labels: [], state: 'open', updatedAt: '', url: 'https://github.com/owner/project/issues/1', assignees: [] });
   github.open.push({
     number: 7,
     url: 'https://github.com/owner/project/pull/7',
