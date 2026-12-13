@@ -70,6 +70,35 @@ export class Checkout {
     return new Checkout(projectDir, path, branch, gitDir);
   }
 
+  /**
+   * A detached worktree of a branch as it is on the remote, for reviewing a pull
+   * request. Returns the checkout with the files the branch changes against `base`
+   * and the diff, cut at `maxDiff` characters.
+   */
+  static async openRemote(
+    projectDir: string,
+    name: string,
+    head: string,
+    base: string,
+    maxDiff = 80_000,
+  ): Promise<{ checkout: Checkout; oid: string; files: string[]; diff: string; cut: boolean }> {
+    for (const branch of [head, base]) {
+      // The names come from GitHub; they must not be read as options or as other refs.
+      if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(branch) || branch.includes('..')) throw new Error(`unusual branch name: ${branch.slice(0, 80)}`);
+      await git(projectDir, ['fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+    }
+    const path = join(projectDir, '.agent-mut', 'worktrees', name);
+    if (existsSync(path)) await git(projectDir, ['worktree', 'remove', '--force', path]);
+    await git(projectDir, ['worktree', 'prune']);
+    await git(projectDir, ['worktree', 'add', '--detach', path, `refs/remotes/origin/${head}`]);
+    const gitDir = (await git(path, ['rev-parse', '--absolute-git-dir'])).trim();
+    const range = `refs/remotes/origin/${base}...refs/remotes/origin/${head}`;
+    const oid = (await git(projectDir, ['rev-parse', `refs/remotes/origin/${head}`])).trim();
+    const files = (await git(projectDir, ['diff', '--name-only', '-z', range])).split('\0').filter(Boolean);
+    const diff = await git(projectDir, ['diff', '--no-color', '--no-ext-diff', range]);
+    return { checkout: new Checkout(projectDir, path, undefined, gitDir), oid, files, diff: diff.slice(0, maxDiff), cut: diff.length > maxDiff };
+  }
+
   /** Commits everything the agent changed. Returns the changed files; none means nothing was committed. */
   async commit(message: string): Promise<string[]> {
     await git(this.path, ['add', '-A'], { env: this.env });

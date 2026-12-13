@@ -28,13 +28,14 @@ export interface Spec {
  * and are never shared: `read` reads the repository, `edit` changes files in it,
  * `publish` lets agent-mut push the agent's branch and open a pull request.
  */
-export type Tool = 'read' | 'edit' | 'publish';
-export const TOOLS: Tool[] = ['read', 'edit', 'publish'];
+export type Tool = 'read' | 'edit' | 'publish' | 'review' | 'merge';
+export const TOOLS: Tool[] = ['read', 'edit', 'publish', 'review', 'merge'];
 
-/** A valid tool list from untrusted input. Changing files needs reading them. */
+/** A valid tool list from untrusted input. Changing files or reviewing needs reading; merging needs a review. */
 export function normalizeTools(input: unknown): Tool[] {
   const asked = new Set(Array.isArray(input) ? input : []);
-  if (asked.has('edit')) asked.add('read');
+  if (asked.has('merge')) asked.add('review');
+  if (asked.has('edit') || asked.has('review')) asked.add('read');
   return TOOLS.filter((tool) => asked.has(tool));
 }
 

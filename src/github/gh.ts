@@ -18,6 +18,28 @@ export interface Label {
   description: string;
 }
 
+export interface PullRequest {
+  number: number;
+  url: string;
+  title: string;
+  body: string;
+  head: string;
+  base: string;
+  /** The commit at the tip of `head`. */
+  headOid: string;
+  draft: boolean;
+  /** The head branch lives in another repository (a fork). */
+  fork: boolean;
+}
+
+export interface PullRequestStatus {
+  headOid: string;
+  /** Whether GitHub can merge it without conflicts. */
+  mergeable: boolean;
+  /** `none` when the repository runs no checks on it. */
+  checks: 'passing' | 'failing' | 'pending' | 'none';
+}
+
 export interface GitHub {
   readonly repo: string;
   listIssues(label: string, state: 'open' | 'all'): Promise<Issue[]>;
@@ -29,6 +51,17 @@ export interface GitHub {
   defaultBranch(): Promise<string>;
   /** Opens a pull request, or returns the open one that already exists for `head`. */
   createPullRequest(input: { head: string; base: string; title: string; body: string }): Promise<{ url: string }>;
+  /** Open pull requests whose description says they close the issue ("Closes #12"). */
+  pullRequestsClosing(issue: number): Promise<PullRequest[]>;
+  commentPullRequest(number: number, body: string): Promise<void>;
+  pullRequestStatus(number: number): Promise<PullRequestStatus>;
+  /** Merges with a merge commit, only if the head is still `headOid`, and deletes the head branch on GitHub. */
+  mergePullRequest(number: number, headOid: string): Promise<void>;
+}
+
+/** Whether a pull request description closes the issue, in the words GitHub itself acts on. */
+export function closesIssue(body: string, issue: number): boolean {
+  return new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s*:?\\s+#${issue}\\b`, 'i').test(body);
 }
 
 export interface RunResult {
@@ -146,6 +179,48 @@ export class GhCli implements GitHub {
     if (open[0]) return { url: open[0].url };
     const out = await this.gh(['pr', 'create', '--head', input.head, '--base', input.base, '--title', input.title, '--body-file', '-'], input.body);
     return { url: out.trim().split('\n').pop() ?? '' };
+  }
+
+  async pullRequestsClosing(issue: number): Promise<PullRequest[]> {
+    const fields = 'number,url,title,body,headRefName,baseRefName,headRefOid,isDraft,isCrossRepository';
+    const rows = JSON.parse(await this.gh(['pr', 'list', '--state', 'open', '--limit', '200', '--json', fields])) as Array<Record<string, unknown>>;
+    return rows
+      .filter((row) => closesIssue(String(row.body ?? ''), issue))
+      .map((row) => ({
+        number: Number(row.number),
+        url: String(row.url),
+        title: String(row.title ?? ''),
+        body: String(row.body ?? ''),
+        head: String(row.headRefName),
+        base: String(row.baseRefName),
+        headOid: String(row.headRefOid),
+        draft: row.isDraft === true,
+        fork: row.isCrossRepository === true,
+      }));
+  }
+
+  async commentPullRequest(number: number, body: string): Promise<void> {
+    await this.gh(['pr', 'comment', String(number), '--body-file', '-'], body);
+  }
+
+  async pullRequestStatus(number: number): Promise<PullRequestStatus> {
+    const row = JSON.parse(await this.gh(['pr', 'view', String(number), '--json', 'headRefOid,mergeable,statusCheckRollup'])) as {
+      headRefOid: string;
+      mergeable: string;
+      statusCheckRollup?: Array<{ status?: string; conclusion?: string; state?: string }>;
+    };
+    // A check run has status and conclusion; a commit status has state.
+    const results = (row.statusCheckRollup ?? []).map((check) => {
+      const result = (check.state ?? (check.status === 'COMPLETED' ? check.conclusion : 'PENDING') ?? '').toUpperCase();
+      return ['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(result) ? 'passing' : ['PENDING', 'EXPECTED', 'QUEUED', 'IN_PROGRESS'].includes(result) ? 'pending' : 'failing';
+    });
+    const checks = results.length === 0 ? 'none' : results.includes('failing') ? 'failing' : results.includes('pending') ? 'pending' : 'passing';
+    return { headOid: row.headRefOid, mergeable: row.mergeable === 'MERGEABLE', checks };
+  }
+
+  async mergePullRequest(number: number, headOid: string): Promise<void> {
+    // With -R, gh works on GitHub only: it does not switch or delete local branches.
+    await this.gh(['pr', 'merge', String(number), '--merge', '--match-head-commit', headOid, '--delete-branch']);
   }
 
   async ensureLabels(labels: Label[]): Promise<void> {

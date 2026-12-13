@@ -186,7 +186,7 @@ export class Dashboard {
       name: agent.name,
       description: agent.description || 'No description.',
       tools: agent.tools.length > 0 ? `tools: ${agent.tools.join(', ')}` : 'no tools',
-      toolsTone: agent.tools.includes('publish') ? 'warn' : agent.tools.length > 0 ? 'busy' : '',
+      toolsTone: agent.tools.includes('publish') || agent.tools.includes('merge') ? 'warn' : agent.tools.length > 0 ? 'busy' : '',
       state: agent.dirty || agent.issue === undefined ? 'not shared' : `shared in #${agent.issue}`,
       tone: agent.dirty || agent.issue === undefined ? 'warn' : 'ok',
     }));
@@ -343,13 +343,15 @@ export class Dashboard {
           { label: 'Read the repository', value: 'read' },
           { label: 'Change files on a branch', value: 'edit' },
           { label: 'Push the branch and open a pull request', value: 'publish' },
+          { label: "Review the spec's pull request", value: 'review' },
+          { label: 'Merge a pull request it approved', value: 'merge' },
         ],
         value: draft.tools,
         variant: 'multipleSelection',
         displayStyle: 'chips',
       }),
       ui.text(
-        'Without tools an agent only rewrites the spec. With tools it works in a separate checkout and never runs commands; agent-mut makes the commit, and pushes only for an agent that may publish.',
+        'Without tools an agent only rewrites the spec. With tools it works in a separate checkout and never runs commands; agent-mut makes the commit, pushes only for an agent that may publish, and merges only for an agent that may merge.',
         'caption',
       ),
       ui.row([

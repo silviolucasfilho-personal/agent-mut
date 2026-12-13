@@ -7,7 +7,8 @@ import { Dashboard } from '../src/agents/dashboard.ts';
 import type { Llm, LlmRequest, WorkRequest, WorkResult } from '../src/agents/llm.ts';
 import { Runtime } from '../src/agents/runtime.ts';
 import { Store } from '../src/core/store.ts';
-import type { GitHub, Issue, Label } from '../src/github/gh.ts';
+import { closesIssue } from '../src/github/gh.ts';
+import type { GitHub, Issue, Label, PullRequest, PullRequestStatus } from '../src/github/gh.ts';
 
 export const tempProject = (): string => mkdtempSync(join(tmpdir(), 'agent-mut-test-'));
 
@@ -73,6 +74,46 @@ export class FakeGitHub implements GitHub {
     const existing = this.pullRequests.findIndex((pr) => pr.head === input.head);
     if (existing < 0) this.pullRequests.push(input);
     return { url: `https://github.com/${this.repo}/pull/${existing < 0 ? this.pullRequests.length : existing + 1}` };
+  }
+
+  async pullRequestsClosing(_issue: number): Promise<PullRequest[]> {
+    return [];
+  }
+
+  async commentPullRequest(_number: number, _body: string): Promise<void> {}
+
+  async pullRequestStatus(_number: number): Promise<PullRequestStatus> {
+    throw new Error('no pull requests here');
+  }
+
+  async mergePullRequest(_number: number, _headOid: string): Promise<void> {
+    throw new Error('no pull requests here');
+  }
+}
+
+/** Adds the pull request side that a reviewing agent uses. */
+export class ReviewGitHub extends FakeGitHub {
+  /** Open pull requests, as a test sets them up. */
+  readonly open: PullRequest[] = [];
+  readonly statuses = new Map<number, Partial<PullRequestStatus>>();
+  readonly reviews: Array<{ number: number; body: string }> = [];
+  readonly merged: Array<{ number: number; headOid: string }> = [];
+
+  override async pullRequestsClosing(issue: number): Promise<PullRequest[]> {
+    return this.open.filter((pullRequest) => closesIssue(pullRequest.body, issue));
+  }
+
+  override async commentPullRequest(number: number, body: string): Promise<void> {
+    this.reviews.push({ number, body });
+  }
+
+  override async pullRequestStatus(number: number): Promise<PullRequestStatus> {
+    const pullRequest = this.open.find((p) => p.number === number)!;
+    return { headOid: pullRequest.headOid, mergeable: true, checks: 'none', ...this.statuses.get(number) };
+  }
+
+  override async mergePullRequest(number: number, headOid: string): Promise<void> {
+    this.merged.push({ number, headOid });
   }
 }
 
