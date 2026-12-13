@@ -81,6 +81,16 @@ export function pointerSegments(pointer: string): string[] {
     .map((segment) => segment.replace(/~1/g, '/').replace(/~0/g, '~'));
 }
 
+/** The value at `pointer`, or undefined when there is none. */
+export function getPointer(model: Json, pointer: string): Json | undefined {
+  let node: Json | undefined = model;
+  for (const segment of pointerSegments(pointer)) {
+    if (node === null || typeof node !== 'object') return undefined;
+    node = Array.isArray(node) ? node[Number(segment)] : Object.hasOwn(node, segment) ? node[segment] : undefined;
+  }
+  return node;
+}
+
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /** Returns the model with `value` written at `pointer`; a null value deletes the key. */

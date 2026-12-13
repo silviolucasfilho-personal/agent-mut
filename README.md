@@ -35,11 +35,42 @@ agent-mut [serve]            start the workspace
 agent-mut sync               share and pull through GitHub issues
 agent-mut spec new <title>   create a spec (the body is read from stdin when piped)
 agent-mut status             print the board
+agent-mut render             print the interface as Markdown
+agent-mut act <action> [json]  send an action, as a button of the interface would
   --port <n>  --repo <owner/name>  --no-github  --model <name>
 ```
 
-The command line and a running workspace each load the state once: after
-`spec new`, restart the workspace (or sync both) to see the new spec there.
+`sync`, `spec new` and `status` load the state from the files once, and so does a
+running workspace: after `spec new`, restart the workspace (or sync both) to see
+the new spec there. `render` and `act` talk to the running workspace when there is
+one for the project on `--port`, and work on the files when there is not.
+
+## Without a browser
+
+The interface is A2UI, so the browser is only one way to draw it. `agent-mut
+render` is a second renderer that writes Markdown, for a terminal or for the
+conversation of a coding agent:
+
+```sh
+agent-mut render                  # everything: header, status, the four tabs, open panels
+agent-mut render --tab board      # one tab: board, flow, agents or activity
+agent-mut render --spec 6         # one spec, by issue number or by card id (s3)
+agent-mut render --actions        # also what every button, card and column sends
+agent-mut render --data /flow/columns   # a part of the interface's data, as JSON
+
+agent-mut act spec.create '{"title": "Password reset"}'
+agent-mut act spec.move '{"card": "s3", "column": "plan"}'
+agent-mut act flow.add '{"title": "QA", "columns": {"@path": "/flow/columns"}}'
+```
+
+`act` prints the status line the agents answer with and exits with 1 when they
+refuse. `{"@path": "/pointer"}` in a context is replaced by the current value at
+that place of the interface's data, as a button does.
+
+The repository carries a Claude Code skill, `.claude/skills/agent-mut/SKILL.md`,
+that uses these two commands: ask Claude Code to "show the board" or "move 6 to
+Plan", or type `/agent-mut`, and the interface is drawn in the conversation. Copy
+the folder into another project's `.claude/skills/` to use it there.
 
 ## The flow
 
@@ -113,6 +144,7 @@ src/agents/dashboard.ts            generates the interface from the flow, specs 
 src/agents/llm.ts                  the model, through `claude -p`; no tools unless the agent was granted them
 src/agents/repo.ts                 git worktree, commit and push for agents with tools
 src/a2ui/                          protocol types, the catalog and its validator, surface state
+src/a2ui/markdown.ts               the Markdown renderer behind `agent-mut render`
 src/core/                          the flow model and the local store
 src/github/                        `gh` wrapper and the issue sync
 ```
