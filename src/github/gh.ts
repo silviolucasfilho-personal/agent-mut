@@ -70,6 +70,10 @@ export interface GitHub {
   /** Open pull requests whose description says they close the issue ("Closes #12"). */
   pullRequestsClosing(issue: number): Promise<PullRequest[]>;
   commentPullRequest(number: number, body: string): Promise<void>;
+  /** Creates a label with GitHub's default color and no description; fails with "already exists" when there is one. */
+  createLabel(name: string): Promise<void>;
+  /** Adds a label to a pull request; one it already has stays as it is. */
+  addPullRequestLabel(number: number, label: string): Promise<void>;
   pullRequestStatus(number: number): Promise<PullRequestStatus>;
   /**
    * Merges with a merge commit, only if the head is still `headOid`. Open pull requests
@@ -254,6 +258,14 @@ export class GhCli implements GitHub {
 
   async commentPullRequest(number: number, body: string): Promise<void> {
     await this.gh(['pr', 'comment', String(number), '--body-file', '-'], body);
+  }
+
+  async createLabel(name: string): Promise<void> {
+    await this.gh(['label', 'create', name]);
+  }
+
+  async addPullRequestLabel(number: number, label: string): Promise<void> {
+    await this.gh(['pr', 'edit', String(number), '--add-label', label]);
   }
 
   async pullRequestStatus(number: number): Promise<PullRequestStatus> {
