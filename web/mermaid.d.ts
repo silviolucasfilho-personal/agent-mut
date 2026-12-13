@@ -5,6 +5,14 @@ export interface MermaidLibrary {
   render(id: string, source: string): Promise<{ svg: string }>;
 }
 
+export function mermaidTheme(prefersDark: boolean): 'light' | 'dark';
+
+export function buildMermaidNode(
+  doc: { createElement(tag: string): any },
+  result: MermaidResult,
+  options: { source: string; label: string },
+): any;
+
 export function createMermaidEngine(options: {
   load: () => Promise<MermaidLibrary>;
   cleanup?: (id: string) => void;

@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { validateComponents } from '../src/a2ui/catalog.ts';
-import { createMermaidEngine } from '../web/mermaid.js';
-import type { MermaidLibrary } from '../web/mermaid.js';
+import { ClaudeCli } from '../src/agents/llm.ts';
+import { Store } from '../src/core/store.ts';
+import { createApp } from '../src/server.ts';
+import { buildMermaidNode, createMermaidEngine, mermaidTheme } from '../web/mermaid.js';
+import type { MermaidLibrary, MermaidResult } from '../web/mermaid.js';
+import { tempProject } from './helpers.ts';
 
 /** A stand-in for the mermaid library: it records its calls and answers with a small SVG. */
 function fakeLibrary(render: (source: string) => Promise<string> | string = (source) => `<svg data-source="x">${source.length}</svg>`) {
@@ -151,13 +156,98 @@ test('the cache is bounded', async () => {
   assert.equal(engine.size(), 3);
 });
 
-test('the renderer draws a diagram with a label, a placeholder, a text-only error and the dark theme', async () => {
+/** A minimal DOM: elements that record attributes, text, markup and children. */
+class FakeNode {
+  attrs: Record<string, string> = {};
+  children: FakeNode[] = [];
+  className = '';
+  innerHTML = '';
+  textContent = '';
+  constructor(readonly tag: string) {}
+  setAttribute(name: string, value: string) {
+    this.attrs[name] = value;
+  }
+  append(...nodes: FakeNode[]) {
+    this.children.push(...nodes);
+  }
+}
+const fakeDocument = { createElement: (tag: string) => new FakeNode(tag) };
+const build = (result: MermaidResult, source: string, label = 'Diagram') => buildMermaidNode(fakeDocument, result, { source, label }) as FakeNode;
+
+test('the placeholder is shown while the diagram renders', () => {
+  const node = build({ state: 'loading' }, 'flowchart TD\n  A --> B');
+  assert.equal(node.className, 'mermaid mermaid-loading');
+  assert.equal(node.textContent, 'Rendering diagram…');
+  assert.equal(node.attrs.role, 'status');
+});
+
+test('a ready diagram is an image with the title as its label, or a default label', () => {
+  const titled = build({ state: 'ready', svg: '<svg></svg>' }, 'x', 'Login flow');
+  assert.equal(titled.attrs.role, 'img');
+  assert.equal(titled.attrs['aria-label'], 'Login flow');
+  assert.equal(titled.innerHTML, '<svg></svg>');
+  assert.equal(build({ state: 'ready', svg: '<svg></svg>' }, 'x').attrs['aria-label'], 'Diagram');
+});
+
+test('an error shows the message and the raw source as text, and a sibling still renders', () => {
+  const source = 'flowchart TD\n  A --> <script>alert(1)</script>';
+  const error = build({ state: 'error', error: 'Parse error on line 2' }, source);
+  const [message, pre] = error.children;
+  assert.equal(message.textContent, 'Could not draw the diagram: Parse error on line 2');
+  assert.equal(pre.tag, 'pre');
+  assert.equal(pre.children[0].tag, 'code');
+  assert.equal(pre.children[0].textContent, source);
+  // The source is never markup.
+  assert.equal(error.innerHTML, '');
+  assert.equal(pre.innerHTML, '');
+  assert.equal(pre.children[0].innerHTML, '');
+  assert.equal(build({ state: 'ready', svg: '<svg>ok</svg>' }, 'x').innerHTML, '<svg>ok</svg>');
+});
+
+test('the theme follows the host colour scheme', async () => {
+  assert.equal(mermaidTheme(true), 'dark');
+  assert.equal(mermaidTheme(false), 'light');
+  const { library, configs } = fakeLibrary();
+  const { engine } = engineFor(library);
+  engine.get('x', mermaidTheme(true));
+  await settle();
+  assert.equal(configs[0].theme, 'dark');
+});
+
+test('the renderer uses the extracted builder and the colour scheme query', async () => {
   const renderer = await readFile(new URL('../web/renderer.js', import.meta.url), 'utf8');
-  assert.match(renderer, /role: 'img', 'aria-label': label/);
-  assert.match(renderer, /textOf\(resolve\(component\.title, scope, surface\)\) \|\| 'Diagram'/);
-  assert.match(renderer, /Rendering diagram/);
-  assert.match(renderer, /code\.textContent = source/);
+  assert.match(renderer, /buildMermaidNode\(document, result, \{ source, label \}\)/);
   assert.match(renderer, /prefers-color-scheme: dark/);
+});
+
+test('the README example renders through the engine into a diagram node', async () => {
+  const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
+  const block = /```json\n(\[\n  \{ "id": "root", "component": "Card", "child": "diagram" \}[\s\S]*?)```/.exec(readme)!;
+  const components = JSON.parse(block[1]);
+  const source = components[1].source as string;
+  const { library } = fakeLibrary((text) => `<svg>${text.length}</svg>`);
+  const { engine } = engineFor(library);
+  engine.get(source, 'light');
+  await settle();
+  const node = build(engine.get(source, 'light'), source, components[1].title);
+  assert.equal(node.innerHTML, `<svg>${source.length}</svg>`);
+});
+
+test('the server serves vendored files and refuses paths outside the library directory', async (t) => {
+  const app = createApp({ store: new Store(tempProject()), llm: new ClaudeCli(), github: undefined });
+  await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => app.server.close());
+  const address = app.server.address();
+  const base = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
+  assert.equal((await fetch(`${base}/vendor/mermaid/..%2f..%2f..%2fpackage.json`)).status, 404);
+  assert.equal((await fetch(`${base}/vendor/mermaid/../../package.json`)).status, 404);
+  assert.equal((await fetch(`${base}/vendor/mermaid/missing.mjs`)).status, 404);
+  const entry = new URL('../node_modules/mermaid/dist/mermaid.esm.min.mjs', import.meta.url);
+  if (!existsSync(entry)) return t.skip('mermaid is not installed');
+  const response = await fetch(`${base}/vendor/mermaid/mermaid.esm.min.mjs`);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type') ?? '', /^text\/javascript/);
+  await response.body?.cancel();
 });
 
 test('the README example is a valid surface that uses Mermaid', async () => {

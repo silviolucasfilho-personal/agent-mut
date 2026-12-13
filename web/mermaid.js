@@ -2,6 +2,41 @@
 // `load` returns the mermaid library, `cleanup(id)` removes what mermaid leaves in the page,
 // `onChange()` asks for a redraw once a diagram is ready or has failed.
 
+/** The theme name for the host's colour scheme. */
+export const mermaidTheme = (prefersDark) => (prefersDark ? 'dark' : 'light');
+
+/**
+ * Builds the node for a diagram state with `doc` (the page's document). The SVG is the only markup;
+ * it comes from mermaid's strict mode. The source and the error are only ever set as text.
+ */
+export function buildMermaidNode(doc, result, { source, label }) {
+  const make = (tag, className, text) => {
+    const node = doc.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  if (result.state === 'loading') {
+    const node = make('div', 'mermaid mermaid-loading', 'Rendering diagram…');
+    node.setAttribute('role', 'status');
+    node.setAttribute('aria-label', label);
+    return node;
+  }
+  if (result.state === 'error') {
+    const node = make('div', 'mermaid mermaid-error');
+    const code = make('code', '', source);
+    const pre = make('pre');
+    pre.append(code);
+    node.append(make('p', 'render-error', `Could not draw the diagram: ${result.error}`), pre);
+    return node;
+  }
+  const node = make('div', 'mermaid');
+  node.setAttribute('role', 'img');
+  node.setAttribute('aria-label', label);
+  node.innerHTML = result.svg;
+  return node;
+}
+
 export function createMermaidEngine({ load, cleanup = () => {}, onChange = () => {}, maxEntries = 50 }) {
   const results = new Map(); // `${theme}|${source}` -> { state: 'ready', svg } | { state: 'error', error }
   const pending = new Set();

@@ -2,7 +2,7 @@
 // It keeps no application logic: everything on screen comes from the agents as
 // createSurface / updateComponents / updateDataModel / deleteSurface messages.
 
-import { createMermaidEngine } from './mermaid.js';
+import { buildMermaidNode, createMermaidEngine, mermaidTheme } from './mermaid.js';
 
 const APP_SURFACE = 'app';
 const DRAG_TYPE = 'application/x-agent-mut-card';
@@ -190,20 +190,8 @@ const renderers = {
   Mermaid(component, scope, surface) {
     const source = textOf(resolve(component.source, scope, surface));
     const label = textOf(resolve(component.title, scope, surface)) || 'Diagram';
-    const theme = darkQuery.matches ? 'dark' : 'light';
-    const result = mermaidEngine.get(source, theme);
-    if (result.state === 'loading') {
-      return el('div', { class: 'mermaid mermaid-loading', role: 'status', 'aria-label': label }, 'Rendering diagram…');
-    }
-    if (result.state === 'error') {
-      const code = el('code');
-      code.textContent = source;
-      return el('div', { class: 'mermaid mermaid-error' }, el('p', { class: 'render-error' }, `Could not draw the diagram: ${result.error}`), el('pre', {}, code));
-    }
-    const node = el('div', { class: 'mermaid', role: 'img', 'aria-label': label });
-    // Mermaid's strict security level sanitises this SVG; no other text is ever used as markup.
-    node.innerHTML = result.svg;
-    return node;
+    const result = mermaidEngine.get(source, mermaidTheme(darkQuery.matches));
+    return buildMermaidNode(document, result, { source, label });
   },
 
   Text(component, scope, surface) {
