@@ -109,6 +109,7 @@ export function createApp(options: { store: Store; llm: Llm; github: GitHub | un
   let shownRoles = '';
   const showRoles = (): void => {
     void currentStanding(github).then((standing) => {
+      dashboard.setAdmin(standing.role === 'admin');
       const text = describeStanding(standing);
       if (text === shownRoles) return;
       shownRoles = text;

@@ -4,7 +4,7 @@
 // in `.agent-mut/runs/`, and its steps go to the activity log and to each spec's issue.
 
 import { runLimitReached } from '../core/budget.ts';
-import { effectiveBudgets } from '../core/flow.ts';
+import { checkMove, effectiveBudgets } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
 import { sanitizeQuestions } from '../core/questions.ts';
 import type { HumanQuestion, HumanQuestions } from '../core/questions.ts';
@@ -363,6 +363,12 @@ export class RunController {
     const full = target.wipLimit && store.specs().filter((s) => s.column === target.id).length >= target.wipLimit;
     if (!latest || latest.humanNeeded !== undefined || latest.column !== fromColumn || full) {
       this.step(runId, `was not moved to ${target.title}: a person changed it, or the column is full`, specId);
+      return false;
+    }
+    // The rules of the flow apply to a run too: a refused move leaves the card where it is and says why.
+    const check = checkMove(store.flow, latest, fromColumn, target.id);
+    if (!check.allowed) {
+      this.step(runId, `was not moved to ${target.title}: ${check.message}`, specId, undefined, true);
       return false;
     }
     store.saveSpec({ ...latest, column: target.id, dirty: true, updatedAt: now() });

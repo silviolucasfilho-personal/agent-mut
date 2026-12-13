@@ -32,6 +32,8 @@ export class Dashboard {
   private answering: string | undefined;
   /** Screen generations that are running now; the renderer shows one loader while this is above zero. */
   private generating = 0;
+  /** Whether the user is an admin; unknown counts as a member. */
+  private admin = false;
 
   constructor(store: Store, surfaces: Surfaces, info: string) {
     this.store = store;
@@ -63,6 +65,13 @@ export class Dashboard {
       if (this.pending.size === 0) setImmediate(() => this.flush());
       this.pending.add(kind);
     });
+  }
+
+  /** Shows the flow rules editor to admins only; the server refuses a member anyway. */
+  setAdmin(admin: boolean): void {
+    if (admin === this.admin) return;
+    this.admin = admin;
+    this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
   }
 
   status(text: string): void {
@@ -482,14 +491,18 @@ export class Dashboard {
         ],
         { align: 'end' },
       ),
-      // Rules: one row per column. The server refuses a member, who sees the refusal in the status line.
-      ui.text('Flow rules (admins only)', 'h4'),
-      ui.text(
-        'A column that is not restricted lets a spec move to any column. A restricted column with no target allows no move. A move that breaks a rule is refused, and the message names the rule.',
-        'caption',
-      ),
-      ui.add('List', { children: each('/flow/rules', rulesRow) }),
-      ui.button('Save rules', event('rules.save', { rows: bind('/flow/rules') }), 'primary'),
+      // Rules: one row per column, for admins only. The server refuses a member as well.
+      ...(this.admin
+        ? [
+            ui.text('Flow rules (admins only)', 'h4'),
+            ui.text(
+              'A column that is not restricted lets a spec move to any column. A restricted column with no target allows no move. A move that breaks a rule is refused, and the message names the rule. A spec with no acceptance criteria meets "all criteria checked".',
+              'caption',
+            ),
+            ui.add('List', { children: each('/flow/rules', rulesRow) }),
+            ui.button('Save rules', event('rules.save', { rows: bind('/flow/rules') }), 'primary'),
+          ]
+        : []),
     ]);
 
     // Agents: the list, and a form to build a new one by hand or with the model.

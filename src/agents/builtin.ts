@@ -428,8 +428,14 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
   const closing = store.flow.columns.find((c) => c.closes);
   const latest = store.getSpec(spec.id);
   if (merged && closing && latest && latest.column !== closing.id) {
-    store.saveSpec({ ...latest, column: closing.id, dirty: true, updatedAt: now() });
-    store.log('spec', `moved "${latest.title}" to ${closing.title}`);
+    // The merge cannot be undone, but the rules still decide the move: a refusal leaves the card and is logged.
+    const check = checkMove(store.flow, latest, latest.column, closing.id);
+    if (!check.allowed) {
+      store.log('spec', `merged, but "${latest.title}" was not moved to ${closing.title}: ${check.message}`);
+    } else {
+      store.saveSpec({ ...latest, column: closing.id, dirty: true, updatedAt: now() });
+      store.log('spec', `moved "${latest.title}" to ${closing.title}`);
+    }
   }
   return {
     ok: true,
