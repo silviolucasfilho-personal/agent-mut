@@ -63,7 +63,7 @@ export interface ActionReport {
 }
 
 /** Runs an action and tells what the agents answered. */
-export async function runAndReport(runtime: Runtime, action: Pick<UserAction, 'name' | 'context'>): Promise<ActionReport> {
+export async function runAndReport(runtime: Runtime, action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string }): Promise<ActionReport> {
   const { surfaces, dashboard, store } = runtime.context;
   const read = (): string => {
     const status = (surfaces.data(APP_SURFACE) as { status?: unknown } | undefined)?.status;
@@ -147,7 +147,7 @@ export function createApp(options: { store: Store; llm: Llm; github: GitHub | un
         if (!(request.headers['content-type'] ?? '').startsWith('application/json')) {
           return send(response, 415, '{"error":"content-type must be application/json"}');
         }
-        let message: { action?: { name?: unknown; context?: unknown }; error?: { message?: unknown } };
+        let message: { action?: { name?: unknown; context?: unknown; surfaceId?: unknown }; error?: { message?: unknown } };
         try {
           message = JSON.parse(await readBody(request));
         } catch {
@@ -160,15 +160,18 @@ export function createApp(options: { store: Store; llm: Llm; github: GitHub | un
         const action = message?.action;
         if (!action || typeof action.name !== 'string') return send(response, 400, '{"error":"expected an A2UI action"}');
         const context = action.context !== null && typeof action.context === 'object' && !Array.isArray(action.context) ? action.context : {};
+        const surfaceId = typeof action.surfaceId === 'string' ? action.surfaceId : undefined;
         // `?wait=1` is for a caller with no stream to watch (`agent-mut act`): it gets
         // the status line once the action has run.
         if (url.searchParams.get('wait') === '1') {
-          if (!runtime.has(action.name)) return send(response, 404, JSON.stringify({ error: `unknown action: ${action.name.slice(0, 80)}` }));
-          return send(response, 200, JSON.stringify(await runAndReport(runtime, { name: action.name, context: context as never })));
+          if (!runtime.has(action.name) && (surfaceId === undefined || surfaces.ownerOf(surfaceId) === undefined)) {
+            return send(response, 404, JSON.stringify({ error: `unknown action: ${action.name.slice(0, 80)}` }));
+          }
+          return send(response, 200, JSON.stringify(await runAndReport(runtime, { name: action.name, context: context as never, surfaceId })));
         }
         // Answer at once; the agents report through the surfaces.
         send(response, 202, '{}');
-        void runtime.dispatch({ name: action.name, context: context as never });
+        void runtime.dispatch({ name: action.name, context: context as never, surfaceId });
         return;
       }
 

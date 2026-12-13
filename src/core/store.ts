@@ -4,6 +4,7 @@
 import { EventEmitter } from 'node:events';
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { Component } from '../a2ui/protocol.ts';
 import { defaultFlow, fallbackColumn, normalizeFlow } from './flow.ts';
 import type { Flow } from './flow.ts';
 import { readStoredQuestions } from './questions.ts';
@@ -108,6 +109,8 @@ export interface AgentDef {
   description: string;
   instructions: string;
   tools: Tool[];
+  /** The agent's own screen: A2UI components, kept only when they passed the catalog validator. */
+  interface?: Component[];
   issue?: number;
   dirty: boolean;
 }
@@ -299,6 +302,8 @@ export class Store extends EventEmitter {
         description: typeof meta.description === 'string' ? meta.description : '',
         instructions: body,
         tools: normalizeTools(meta.tools),
+        // Not trusted: it is validated again before it is ever shown.
+        interface: Array.isArray(meta.interface) ? (meta.interface as Component[]) : undefined,
         issue: typeof meta.issue === 'number' ? meta.issue : undefined,
         dirty: meta.dirty === true,
       });
