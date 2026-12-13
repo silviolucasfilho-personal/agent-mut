@@ -95,6 +95,10 @@ the folder into another project's `.claude/skills/` to use it there.
    board. The *Archived* tab lists archived specs; *Restore* reopens the issue and
    puts the card back in the first column (Backlog). Only issues closed as "not
    planned" count as archived, so issues closed as completed stay in Done.
+   **See how specs depend on each other.** In a spec's editor, pick the specs it
+   *Depends on*. The read-only *Dependencies* tab draws the specs in the Plan column
+   as a graph: an arrow points from a spec to the spec it depends on, and selecting
+   a spec opens it. Dependencies on specs outside Plan are not drawn.
 7. **Sync.** The workspace shares everything and pulls what others changed on its
    own; *Sync with GitHub* does it at once.
 

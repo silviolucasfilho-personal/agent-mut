@@ -77,6 +77,13 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
     required: ['text'],
     optional: ['tone'],
   },
+  DependencyGraph: {
+    description:
+      'A read-only directed graph. nodes is [{id, title, state}], edges is [{from, to}] drawn with an arrowhead at `to`. ' +
+      "When a node is selected, action is sent with the node's id added to its context under the key `id`. emptyText is shown without nodes.",
+    required: ['nodes', 'edges'],
+    optional: ['action', 'emptyText'],
+  },
   KanbanColumn: {
     description:
       'A board column that accepts dropped KanbanCards. When a card is dropped, dropAction is sent with the ' +

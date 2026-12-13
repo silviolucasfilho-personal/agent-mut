@@ -289,6 +289,48 @@ a {
   outline-offset: 2px;
 }
 
+.dep-graph-wrap {
+  overflow: auto;
+}
+
+.dep-node {
+  cursor: pointer;
+}
+
+.dep-node rect {
+  fill: var(--surface);
+  stroke: var(--border);
+}
+
+.dep-node:hover rect,
+.dep-node:focus-visible rect {
+  stroke: var(--accent);
+}
+
+.dep-node:focus-visible {
+  outline: none;
+}
+
+.dep-title {
+  fill: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.dep-state {
+  fill: var(--muted);
+  font-size: 12px;
+}
+
+.dep-edge {
+  stroke: var(--muted);
+  stroke-width: 1.5;
+}
+
+.dep-arrowhead {
+  fill: var(--muted);
+}
+
 .field {
   display: flex;
   flex-direction: column;

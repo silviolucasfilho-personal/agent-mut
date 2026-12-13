@@ -128,6 +128,41 @@ export function pullRequestToShow(pullRequests: LinkedPullRequest[] | undefined)
   return (pullRequests ?? []).filter((pr) => pr.open).sort((a, b) => b.number - a.number)[0];
 }
 
+export interface GraphNode {
+  id: string;
+  title: string;
+  /** The title of the spec's column. */
+  state: string;
+}
+
+export interface GraphEdge {
+  /** The spec that depends on `to`. */
+  from: string;
+  to: string;
+}
+
+/** The id of the column whose specs are ready to build. */
+export const READY_COLUMN = 'plan';
+
+/**
+ * The dependency graph of the specs that are ready to build (in the Plan column):
+ * a node for each, and an edge dependent -> dependency for each stored dependency
+ * between two of them. Unknown ids and specs in other columns are dropped.
+ */
+export function dependencyGraph(specs: Spec[], flow: Flow): { nodes: GraphNode[]; edges: GraphEdge[] } {
+  const ready = specs.filter((spec) => !spec.archived && spec.column === READY_COLUMN);
+  const ids = new Set(ready.map((spec) => spec.id));
+  const state = flow.columns.find((column) => column.id === READY_COLUMN)?.title ?? 'Plan';
+  const nodes = ready.map((spec) => ({ id: spec.id, title: spec.title, state }));
+  const edges: GraphEdge[] = [];
+  for (const spec of ready) {
+    for (const to of new Set(spec.dependencies ?? [])) {
+      if (to !== spec.id && ids.has(to)) edges.push({ from: spec.id, to });
+    }
+  }
+  return { nodes, edges };
+}
+
 const idNumber = (spec: Spec): number => Number(spec.id.slice(1));
 
 export interface Selection {

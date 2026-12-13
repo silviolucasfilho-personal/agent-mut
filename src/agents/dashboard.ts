@@ -5,7 +5,7 @@ import { Builder, bind, each, event } from '../a2ui/protocol.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { ChangeKind, Spec, Store } from '../core/store.ts';
-import { pullRequestToShow } from '../core/select.ts';
+import { dependencyGraph, pullRequestToShow } from '../core/select.ts';
 import { describeRun } from './run.ts';
 
 export const APP_SURFACE = 'app';
@@ -38,6 +38,7 @@ export class Dashboard {
       agentDraft: { name: '', description: '', instructions: '', tools: [] },
       board: this.boardData(),
       archived: this.archivedData(),
+      graph: this.graphData(),
       counts: this.countData(),
       flow: this.flowData(),
       agents: this.agentData(),
@@ -69,7 +70,7 @@ export class Dashboard {
   openSpec(id: string): void {
     const spec = this.store.getSpec(id);
     if (!spec) throw new Error('That spec no longer exists.');
-    this.surfaces.create(EDITOR_SURFACE, this.editorComponents(), { spec: this.editorData(spec) });
+    this.surfaces.create(EDITOR_SURFACE, this.editorComponents(id), { spec: this.editorData(spec) });
     this.editing = { id, updatedAt: spec.updatedAt, running: this.store.running.has(id) };
   }
 
@@ -142,6 +143,7 @@ export class Dashboard {
     if (structure || kinds.has('specs')) {
       this.surfaces.setData(APP_SURFACE, '/board', this.boardData());
       this.surfaces.setData(APP_SURFACE, '/archived', this.archivedData());
+      this.surfaces.setData(APP_SURFACE, '/graph', this.graphData());
       this.surfaces.setData(APP_SURFACE, '/counts', this.countData());
       const generated = this.generatedData();
       for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX))) {
@@ -158,7 +160,8 @@ export class Dashboard {
     if (!this.editing || !this.surfaces.has(EDITOR_SURFACE)) return;
     const spec = this.store.getSpec(this.editing.id);
     if (!spec || spec.archived) return this.closeSurface(EDITOR_SURFACE);
-    if (structure) this.surfaces.updateComponents(EDITOR_SURFACE, this.editorComponents());
+    // Also on spec changes: the dependency options list the other specs.
+    this.surfaces.updateComponents(EDITOR_SURFACE, this.editorComponents(spec.id));
     const running = this.store.running.has(spec.id);
     if (spec.updatedAt !== this.editing.updatedAt || running !== this.editing.running) {
       this.editing = { id: spec.id, updatedAt: spec.updatedAt, running };
@@ -212,6 +215,11 @@ export class Dashboard {
       }));
   }
 
+  private graphData(): JsonObject {
+    const { nodes, edges } = dependencyGraph(this.store.specs().sort(specOrder), this.store.flow);
+    return { nodes, edges };
+  }
+
   private runData(): JsonObject {
     return { summary: describeRun(this.store.runs().at(-1), this.store) };
   }
@@ -262,7 +270,7 @@ export class Dashboard {
     const where = spec.issue === undefined ? 'Not shared yet: sync to create its GitHub issue.' : `Issue [#${spec.issue}](${spec.url ?? ''})`;
     const state = running ? ' An agent is working on it.' : spec.dirty && spec.issue !== undefined ? ' Has changes that are not shared yet.' : '';
     const waiting = spec.humanNeeded === undefined ? '' : ` Human needed: ${spec.humanNeeded}. Clear the mark or move the card when it is answered.`;
-    return { id: spec.id, title: spec.title, body: spec.body, columnSel: [spec.column], info: where + state + waiting, ...this.commentData(spec.id) };
+    return { id: spec.id, title: spec.title, body: spec.body, columnSel: [spec.column], depSel: spec.dependencies ?? [], info: where + state + waiting, ...this.commentData(spec.id) };
   }
 
   private commentData(specId: string): JsonObject {
@@ -463,11 +471,23 @@ export class Dashboard {
       ui.add('List', { children: each('/archived', archivedRow) }),
     ]);
 
+    // Dependencies: read-only; they are set in each spec's metadata.
+    const dependenciesTab = ui.column([
+      ui.text('The specs that are ready to build (in the Plan column). An arrow points from a spec to the spec it depends on. Select a spec to open it.', 'caption'),
+      ui.add('DependencyGraph', {
+        nodes: bind('/graph/nodes'),
+        edges: bind('/graph/edges'),
+        action: event('spec.open'),
+        emptyText: 'No specs are ready to build. Move a spec to the Plan column to see it here.',
+      }),
+    ]);
+
     const tabs = ui.add(
       'Tabs',
       {
         tabs: [
           { title: 'Board', child: board },
+          { title: 'Dependencies', child: dependenciesTab },
           { title: 'Archived', child: archivedTab },
           { title: 'Flow', child: flowTab },
           { title: 'Agents', child: agentsTab },
@@ -481,13 +501,23 @@ export class Dashboard {
     return ui.components;
   }
 
-  private editorComponents(): Component[] {
+  private editorComponents(specId: string): Component[] {
     const ui = new Builder('editor');
     const flow = this.store.flow;
+    const others = this.store
+      .specs()
+      .filter((spec) => spec.id !== specId)
+      .sort(specOrder);
     const actions = [
       ui.button(
         'Save',
-        event('spec.save', { id: bind('/spec/id'), title: bind('/spec/title'), body: bind('/spec/body'), column: bind('/spec/columnSel') }),
+        event('spec.save', {
+          id: bind('/spec/id'),
+          title: bind('/spec/title'),
+          body: bind('/spec/body'),
+          column: bind('/spec/columnSel'),
+          dependencies: bind('/spec/depSel'),
+        }),
         'primary',
       ),
       ui.button('Clear "human needed"', event('spec.clear', { id: bind('/spec/id') })),
@@ -507,6 +537,17 @@ export class Dashboard {
           value: bind('/spec/columnSel'),
           displayStyle: 'chips',
         }),
+        ...(others.length > 0
+          ? [
+              ui.add('ChoicePicker', {
+                label: 'Depends on (shown in the Dependencies tab for specs in Plan)',
+                options: others.map((other) => ({ label: `${other.id}: ${other.title}`, value: other.id })),
+                value: bind('/spec/depSel'),
+                variant: 'multipleSelection',
+                displayStyle: 'chips',
+              }),
+            ]
+          : []),
         ui.add('TextField', { label: 'Spec (Markdown)', value: bind('/spec/body'), variant: 'longText' }),
         ui.row(actions),
         // The discussion of the issue: shown as pulled from GitHub, with nothing to type into or press.
