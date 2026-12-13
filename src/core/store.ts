@@ -4,6 +4,7 @@
 import { EventEmitter } from 'node:events';
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { Component } from '../a2ui/protocol.ts';
 import { defaultFlow, fallbackColumn, normalizeFlow } from './flow.ts';
 import type { Flow } from './flow.ts';
 
@@ -89,6 +90,8 @@ export interface AgentDef {
   description: string;
   instructions: string;
   tools: Tool[];
+  /** An interface the agent declares as A2UI components. It is validated before it is shown; kept on this machine. */
+  interface?: Component[];
   issue?: number;
   dirty: boolean;
 }
@@ -269,6 +272,7 @@ export class Store extends EventEmitter {
         description: typeof meta.description === 'string' ? meta.description : '',
         instructions: body,
         tools: normalizeTools(meta.tools),
+        interface: Array.isArray(meta.interface) ? (meta.interface as Component[]) : undefined,
         issue: typeof meta.issue === 'number' ? meta.issue : undefined,
         dirty: meta.dirty === true,
       });

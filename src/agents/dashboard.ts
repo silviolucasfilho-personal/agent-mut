@@ -1,6 +1,7 @@
 // The dashboard agent generates the interface as A2UI: it turns the flow, the specs
 // and the agents into components and a data model, and keeps them up to date.
 
+import { validateComponents } from '../a2ui/catalog.ts';
 import { Builder, bind, each, event } from '../a2ui/protocol.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
@@ -10,6 +11,7 @@ import { describeRun } from './run.ts';
 export const APP_SURFACE = 'app';
 export const EDITOR_SURFACE = 'spec_editor';
 export const GENERATED_PREFIX = 'gen_';
+export const AGENT_PREFIX = 'agent_';
 
 const specOrder = (a: Spec, b: Spec): number => Number(a.id.slice(1)) - Number(b.id.slice(1)) || a.id.localeCompare(b.id);
 
@@ -17,6 +19,7 @@ export class Dashboard {
   private readonly store: Store;
   private readonly surfaces: Surfaces;
   private readonly info: string;
+  private readonly owners = new Map<string, string>();
   private pending = new Set<ChangeKind>();
   private editing: { id: string; updatedAt: string; running: boolean } | undefined;
 
@@ -72,15 +75,32 @@ export class Dashboard {
 
   closeSurface(surfaceId: string): void {
     if (surfaceId === EDITOR_SURFACE) this.editing = undefined;
-    if (surfaceId === EDITOR_SURFACE || surfaceId.startsWith(GENERATED_PREFIX)) this.surfaces.delete(surfaceId);
+    if (surfaceId === EDITOR_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
+      this.surfaces.delete(surfaceId);
+      this.owners.delete(surfaceId);
+    }
   }
 
-  /** Shows components written by the assistant in a surface of their own. */
-  showGenerated(components: Component[]): string {
+  /** The agent that declared a surface, or undefined for every other surface. Set at registration, never read from the surface. */
+  ownerOf(surfaceId: string): string | undefined {
+    return this.owners.get(surfaceId);
+  }
+
+  /**
+   * The only way a generated surface reaches the renderer: the components go through
+   * the catalog validator first, and a failure throws without rendering anything.
+   * The assistant's panels and the interfaces of user-built agents both come here.
+   */
+  showGenerated(components: Component[], owner?: string): string {
+    const problems = validateComponents(components, { requireRoot: true });
+    if (problems.length > 0) throw new Error(`the generated interface was rejected: ${problems.slice(0, 3).join('; ')}`);
     const existing = this.surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
     for (const id of existing.slice(0, Math.max(0, existing.length - 2))) this.surfaces.delete(id);
-    const surfaceId = `${GENERATED_PREFIX}${Date.now().toString(36)}`;
+    // An agent has one screen: building it again replaces the old one.
+    const surfaceId = owner === undefined ? `${GENERATED_PREFIX}${Date.now().toString(36)}` : `${AGENT_PREFIX}${owner}`;
     this.surfaces.create(surfaceId, components, this.generatedData());
+    if (owner === undefined) this.owners.delete(surfaceId);
+    else this.owners.set(surfaceId, owner);
     return surfaceId;
   }
 

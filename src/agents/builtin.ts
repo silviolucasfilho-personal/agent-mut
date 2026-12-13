@@ -1,7 +1,7 @@
 // The built-in agents. Each one owns a part of the workspace and reacts to the
 // actions that the interface sends.
 
-import { catalogInstructions, validateComponents } from '../a2ui/catalog.ts';
+import { catalogInstructions } from '../a2ui/catalog.ts';
 import type { Component, JsonObject } from '../a2ui/protocol.ts';
 import { normalizeFlow } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
@@ -9,6 +9,7 @@ import { AGENT_NAME, normalizeTools } from '../core/store.ts';
 import type { AgentDef, Spec, Store, Tool } from '../core/store.ts';
 import type { GitHub, PullRequest } from '../github/gh.ts';
 import { describeReport, syncOnce } from '../github/sync.ts';
+import { AGENT_PREFIX } from './dashboard.ts';
 import { Checkout, baseBranch, branchName } from './repo.ts';
 import { DEFAULT_LIMITS, RunController, describeRun, limitFrom } from './run.ts';
 import type { AgentOutcome, AgentRun } from './run.ts';
@@ -646,13 +647,31 @@ function agentFromInput(input: unknown): { name: string; description: string; in
 }
 
 /** Saves an agent. Only the user grants tools: anything else that saves an agent leaves it with none. */
-function saveAgent(context: Context, input: unknown, tools: Tool[] = []): string {
+function saveAgent(context: Context, input: unknown, tools: Tool[] = [], declared?: unknown): string {
   const agent = agentFromInput(input);
   const existing = context.store.getAgent(agent.name);
-  context.store.saveAgent({ ...agent, tools, issue: existing?.issue, dirty: true });
+  // An agent keeps the interface it has unless the person who builds it declares another.
+  let screen: Component[] | undefined = existing?.interface;
+  if (declared !== undefined) {
+    screen = undefined;
+    try {
+      // The same entry point as the assistant's panels: it validates, then renders. The owner is this agent.
+      dashboardShow(context, agent.name, declared);
+      screen = declared as Component[];
+    } catch (error) {
+      // An invalid surface does not fail the build: the agent is built without a screen.
+      context.store.log(agent.name, `its interface was not shown: ${errorMessage(error)}`);
+      context.dashboard.status(`⚠ The interface of "${agent.name}" was not shown: ${errorMessage(error)}`);
+    }
+  }
+  context.store.saveAgent({ ...agent, tools, interface: screen, issue: existing?.issue, dirty: true });
   const granted = tools.length > 0 ? ` with the tools ${tools.join(', ')}` : '';
   context.store.log('agent', `${existing ? 'updated' : 'built'} the agent "${agent.name}"${granted}`);
   return agent.name;
+}
+
+function dashboardShow(context: Context, owner: string, components: unknown): void {
+  context.dashboard.showGenerated(components as Component[], owner);
 }
 
 const agentBuilder: Agent = {
@@ -672,7 +691,8 @@ const agentBuilder: Agent = {
       dashboard.status('The draft is in the form. Review it, then save the agent.');
     },
     save: (input, context) => {
-      const name = saveAgent(context, input, normalizeTools(input.tools));
+      // Only a person building the agent can declare its interface; the assistant's saveAgent cannot.
+      const name = saveAgent(context, input, normalizeTools(input.tools), input.interface);
       context.dashboard.setAppData('/agentDraft', { name: '', description: '', instructions: '', tools: [] });
       context.dashboard.status(`Saved the agent "${name}". Assign it to a column in the Flow tab.`);
     },
@@ -690,6 +710,7 @@ const agentBuilder: Agent = {
         store.setFlow({ ...store.flow, columns }, { dirty: true });
       }
       store.deleteAgent(name);
+      dashboard.closeSurface(`${AGENT_PREFIX}${name}`);
       store.log('agent', `deleted the agent "${name}"`);
       dashboard.status(`Deleted the agent "${name}".`);
     },
@@ -830,8 +851,7 @@ function applyOperation(context: Context, operation: Record<string, unknown>): s
     case 'saveAgent':
       return `saved the agent "${saveAgent(context, operation)}"`;
     case 'showSurface': {
-      const problems = validateComponents(operation.components, { requireRoot: true });
-      if (problems.length > 0) throw new Error(`the generated interface was rejected: ${problems.slice(0, 3).join('; ')}`);
+      // showGenerated runs the catalog validator and throws when the components fail it.
       dashboard.showGenerated(operation.components as Component[]);
       return 'opened a generated panel';
     }

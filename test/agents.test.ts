@@ -132,6 +132,45 @@ test('the assistant applies operations and shows only valid generated interfaces
   assert.match(log, /generated interface was rejected: "root": unknown component "Html"/);
 });
 
+const agentScreen = (action: string) => [
+  { id: 'root', component: 'Column', children: ['title', 'go'] },
+  { id: 'title', component: 'Text', text: 'Hello' },
+  { id: 'label', component: 'Text', text: 'Go' },
+  { id: 'go', component: 'Button', child: 'label', action: { event: { name: action, context: {} } } },
+];
+const agentSurfaces = (surfaces: { snapshot(): ServerMessage[] }) =>
+  surfaces.snapshot().flatMap((m) => ('createSurface' in m && m.createSurface.surfaceId.startsWith('agent_') ? [m.createSurface.surfaceId] : []));
+
+test('an agent with a valid interface is built and its surface renders', async () => {
+  const { store, surfaces, dashboard, act } = workspace();
+  await act('agent.save', { name: 'helper', description: 'Helps.', instructions: 'Help.', interface: agentScreen('helper.go') });
+  assert.deepEqual(agentSurfaces(surfaces), ['agent_helper']);
+  assert.equal(dashboard.ownerOf('agent_helper'), 'helper');
+  assert.equal(store.getAgent('helper')?.interface?.length, 4);
+});
+
+test('an agent with an invalid interface is built without a screen and the failure is reported', async () => {
+  const { store, surfaces, act } = workspace();
+  await act('agent.save', { name: 'helper', description: 'Helps.', instructions: 'Help.', interface: [{ id: 'root', component: 'Html', html: '<script>' }] });
+  assert.deepEqual(agentSurfaces(surfaces), []);
+  assert.ok(store.getAgent('helper'));
+  assert.equal(store.getAgent('helper')?.interface, undefined);
+  assert.match(store.activity().map((e) => e.message).join('\n'), /its interface was not shown: .*unknown component "Html"/);
+});
+
+test('an action on an agent surface reaches only the agent that declared it', async () => {
+  const { runtime, act } = workspace();
+  await act('agent.save', { name: 'alpha', description: 'A.', instructions: 'A.', interface: agentScreen('beta.go') });
+  await act('agent.save', { name: 'beta', description: 'B.', instructions: 'B.', interface: agentScreen('go') });
+  const received: Array<[string, string]> = [];
+  runtime.on('agent-action', (agent: string, action: { name: string }) => received.push([agent, action.name]));
+
+  // The action names another agent, but the surface's owner is what counts.
+  await runtime.dispatch({ name: 'beta.go', context: {}, surfaceId: 'agent_alpha' });
+  await runtime.dispatch({ name: 'go', context: {}, surfaceId: 'agent_beta' });
+  assert.deepEqual(received, [['alpha', 'beta.go'], ['beta', 'go']]);
+});
+
 test('the sync agent shares through GitHub and says so', async () => {
   const github = new FakeGitHub();
   const { store, act } = workspace({ github });

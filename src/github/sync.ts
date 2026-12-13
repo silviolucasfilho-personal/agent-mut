@@ -116,7 +116,7 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
       if (local && local.tools.length > 0 && !keepTools) {
         report.notes.push(`The instructions of "${name}" changed on GitHub, so its tools were switched off. Review it and enable them again.`);
       }
-      store.saveAgent({ name, description, instructions, tools: keepTools ? local.tools : [], issue: issue.number, dirty: false });
+      store.saveAgent({ name, description, instructions, tools: keepTools ? local.tools : [], interface: local?.interface, issue: issue.number, dirty: false });
       report.pulled++;
     }
   }

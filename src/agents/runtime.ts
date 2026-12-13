@@ -1,6 +1,7 @@
 // The agent runtime: every user action from the interface is routed to the agent
 // that owns it. Action names are `<agent>.<verb>`.
 
+import { EventEmitter } from 'node:events';
 import type { JsonObject, UserAction } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { Store } from '../core/store.ts';
@@ -36,11 +37,13 @@ export function textOf(input: JsonObject, key: string, max = 20_000): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
 }
 
-export class Runtime {
+/** Emits 'agent-action' (agent name, { name, context }) for an action on the surface of a user-built agent. */
+export class Runtime extends EventEmitter {
   private readonly handlers = new Map<string, { agent: Agent; handler: Handler }>();
   readonly context: Context;
 
   constructor(context: Context, agents: Agent[]) {
+    super();
     this.context = context;
     for (const agent of agents) {
       for (const [verb, handler] of Object.entries(agent.actions)) {
@@ -53,10 +56,19 @@ export class Runtime {
     return this.handlers.has(name);
   }
 
-  /** Runs an action. Failures are reported in the interface and the activity log, never thrown. */
-  async dispatch(action: Pick<UserAction, 'name' | 'context'>): Promise<void> {
-    const entry = this.handlers.get(action.name);
+  /**
+   * Runs an action. Failures are reported in the interface and the activity log, never thrown.
+   * An action from a surface that a user-built agent declared goes to that agent only, whatever its name.
+   */
+  async dispatch(action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string }): Promise<void> {
     const { store, dashboard } = this.context;
+    const owner = action.surfaceId === undefined ? undefined : dashboard.ownerOf(action.surfaceId);
+    if (owner !== undefined) {
+      store.log(owner, `received the action \`${action.name}\` from its interface`);
+      this.emit('agent-action', owner, { name: action.name, context: action.context ?? {} });
+      return;
+    }
+    const entry = this.handlers.get(action.name);
     if (!entry) {
       store.log('runtime', `ignored the unknown action \`${action.name}\``);
       return;
