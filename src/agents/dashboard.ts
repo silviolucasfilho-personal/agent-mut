@@ -208,10 +208,9 @@ export class Dashboard {
       if (!Array.isArray(cards)) continue;
       const running = this.store.running.has(spec.id);
       const waiting = spec.humanNeeded !== undefined;
-      const reason = (spec.humanNeeded ?? '').length > 70 ? `${spec.humanNeeded!.slice(0, 69)}…` : (spec.humanNeeded ?? '');
       // A mark without questions still asks one: what should happen next.
       const asked = questionsToAnswer(spec.humanQuestions).length;
-      const waitingText = `${asked} question${asked === 1 ? '' : 's'} waiting`;
+      const waitingText = `${asked} question${asked === 1 ? '' : 's'}`;
       const pullRequest = pullRequestToShow(spec.pullRequests);
       cards.push({
         id: spec.id,
@@ -219,7 +218,7 @@ export class Dashboard {
         ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
         // A Markdown link, empty when there is no open pull request.
         pr: pullRequest ? `PR [#${pullRequest.number}](${pullRequest.url})` : '',
-        state: running ? 'agent working' : waiting ? `human needed · ${waitingText}: ${reason}` : spec.dirty ? 'not shared' : 'shared',
+        state: running ? 'agent working' : waiting ? `human needed · ${waitingText}` : spec.dirty ? 'not shared' : 'shared',
         tone: running ? 'busy' : waiting || spec.dirty ? 'warn' : 'ok',
       });
     }

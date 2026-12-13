@@ -163,8 +163,8 @@ test('the board card says how many questions wait', async () => {
   space.store.setHumanNeeded(noQuestions.id, 'a rule blocked it');
   await settle();
   const board = (space.surfaces.data('app') as { board: { spec: Array<{ state: string }> } }).board.spec;
-  assert.match(board[0]!.state, /3 questions waiting/);
-  assert.match(board[1]!.state, /1 question waiting/);
+  assert.match(board[0]!.state, /^human needed · 3 questions$/);
+  assert.match(board[1]!.state, /^human needed · 1 question$/);
 });
 
 test('sending answers records them, queues the comment, clears the mark and re-arms the agent', async () => {
