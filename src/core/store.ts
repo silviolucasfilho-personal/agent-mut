@@ -34,6 +34,8 @@ export interface Spec {
   pullRequests?: LinkedPullRequest[];
   /** Archived: the issue is closed as "not planned" and the card is off the board. */
   archived?: boolean;
+  /** Ids of the specs this one depends on; undefined when none. Set in the spec's metadata. */
+  dependencies?: string[];
 }
 
 /** A comment of a spec's GitHub issue, pulled by sync. Read-only in agent-mut; `id` is the GitHub comment id. */
@@ -262,6 +264,10 @@ export class Store extends EventEmitter {
               .map((p) => ({ number: p.number as number, url: p.url as string, open: p.open === true }))
           : undefined,
         archived: meta.archived === true ? true : undefined,
+        dependencies:
+          Array.isArray(meta.dependencies) && meta.dependencies.some((d) => typeof d === 'string')
+            ? meta.dependencies.filter((d): d is string => typeof d === 'string')
+            : undefined,
       });
     }
 

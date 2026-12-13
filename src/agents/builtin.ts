@@ -455,7 +455,7 @@ export async function runColumnAgent(context: Context, specId: string): Promise<
 }
 
 /** Changes a spec and applies the rules of the flow: column limits and column agents. */
-export function changeSpec(context: Context, id: string, patch: { title?: string; body?: string; column?: string }): Spec {
+export function changeSpec(context: Context, id: string, patch: { title?: string; body?: string; column?: string; dependencies?: string[] }): Spec {
   const { store } = context;
   const spec = store.getSpec(id);
   if (!spec) throw new Error('That spec no longer exists.');
@@ -466,12 +466,17 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
   const target = store.flow.columns.find((c) => c.id === column);
   if (!target) throw new Error(`There is no column "${column}".`);
   const moved = column !== spec.column;
-  if (!moved && title === spec.title && body === spec.body) return spec;
+  // Unknown ids and the spec itself are dropped; the stored order is kept.
+  const dependencies = patch.dependencies
+    ? [...new Set(patch.dependencies)].filter((d) => d !== id && store.getSpec(d))
+    : (spec.dependencies ?? []);
+  const depsChanged = JSON.stringify(dependencies) !== JSON.stringify(spec.dependencies ?? []);
+  if (!moved && !depsChanged && title === spec.title && body === spec.body) return spec;
   if (moved && target.wipLimit && store.specs().filter((s) => s.column === column).length >= target.wipLimit) {
     throw new Error(`"${target.title}" already holds its limit of ${target.wipLimit} specs.`);
   }
   // Moving the card is one of the ways a person clears the "human needed" mark.
-  const next: Spec = { ...spec, title, body, column, dirty: true, updatedAt: now(), ...(moved ? { humanNeeded: undefined } : {}) };
+  const next: Spec = { ...spec, title, body, column, dependencies: dependencies.length > 0 ? dependencies : undefined, dirty: true, updatedAt: now(), ...(moved ? { humanNeeded: undefined } : {}) };
   store.saveSpec(next);
   if (moved) {
     store.log('spec', `moved "${title}" to ${target.title}`);
@@ -574,6 +579,8 @@ const specAgent: Agent = {
         title: textOf(input, 'title', 200),
         body,
         column: typeof selected === 'string' ? selected : undefined,
+        // Absent from the action: the stored dependencies stay as they are.
+        dependencies: Array.isArray(input.dependencies) ? input.dependencies.filter((d): d is string => typeof d === 'string') : undefined,
       });
       context.dashboard.status(`Saved "${spec.title}".`);
     },
