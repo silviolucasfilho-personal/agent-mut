@@ -1,6 +1,9 @@
 // The flow is the user's definition of the board: an ordered list of columns.
 // Each column maps to a GitHub label (`flow:<id>`) and may hand cards to an agent.
 
+import { readGuardrails } from '../guardrails/check.ts';
+import type { Guardrails } from '../guardrails/check.ts';
+
 export interface Column {
   id: string;
   title: string;
@@ -31,6 +34,8 @@ export interface Flow {
   columns: Column[];
   /** Shared with the flow, so every workspace applies the same ones; absent means the defaults. */
   budgets?: Budgets;
+  /** Protected paths and size limits for publishing; shared like the budgets. Absent means the defaults. */
+  guardrails?: Guardrails;
 }
 
 /** The budgets in force: the ones an admin set, else the defaults. */
@@ -150,7 +155,16 @@ export function normalizeFlow(input: unknown): Flow {
       budgets = undefined;
     }
   }
-  return { name, columns, ...(budgets ? { budgets } : {}) };
+  // Guardrails that are not valid are ignored too, so the defaults apply.
+  let guardrails: Guardrails | undefined;
+  if (source?.guardrails !== undefined) {
+    try {
+      guardrails = readGuardrails(source.guardrails);
+    } catch {
+      guardrails = undefined;
+    }
+  }
+  return { name, columns, ...(budgets ? { budgets } : {}), ...(guardrails ? { guardrails } : {}) };
 }
 
 /** The column a spec belongs to when its own column no longer exists. */

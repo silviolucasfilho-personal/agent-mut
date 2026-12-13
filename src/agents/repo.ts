@@ -6,6 +6,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { run } from '../github/gh.ts';
+import type { ChangedFile } from '../guardrails/check.ts';
 
 async function git(cwd: string, args: string[], options: { input?: string; env?: Record<string, string> } = {}): Promise<string> {
   // Hooks are switched off: they could run project scripts that an agent has just changed.
@@ -175,6 +176,25 @@ export class Checkout {
     const local = (await git(this.projectDir, ['rev-parse', ref])).trim();
     const remote = await git(this.projectDir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${this.branch}`]).catch(() => '');
     return { files, published: remote.trim() === local };
+  }
+
+  /**
+   * The files the branch changes against where it started, with the lines each adds and
+   * removes, for the publish guardrails. A binary file counts as a file with 0 lines. A
+   * file that a later commit undid is listed too, with 0 lines, as `ahead` lists it.
+   */
+  async changes(): Promise<ChangedFile[]> {
+    if (!this.branch) throw new Error('a detached checkout has no branch');
+    const ref = `refs/heads/${this.branch}`;
+    // Without rename detection, so that a file moved away is listed under its old path too.
+    const stat = await git(this.projectDir, ['diff', '--numstat', '--no-renames', '-z', `${this.startPoint}...${ref}`]);
+    const changed = new Map<string, ChangedFile>();
+    for (const entry of stat.split('\0')) {
+      const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(entry);
+      if (match) changed.set(match[3]!, { path: match[3]!, added: Number(match[1]) || 0, removed: Number(match[2]) || 0 });
+    }
+    for (const path of (await this.ahead()).files) if (!changed.has(path)) changed.set(path, { path, added: 0, removed: 0 });
+    return [...changed.values()];
   }
 
   async push(): Promise<void> {

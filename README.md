@@ -122,8 +122,18 @@ An agent has no tools unless you grant them in the *Agents* tab.
   git or reach the network. Tool calls outside the worktree are refused and logged.
 - Every git command is run by agent-mut, with hooks switched off.
 - Without *publish*, the commit stays on the local branch, and the activity log
-  and the comment on the spec say so. A change that touches `.github/` is never
-  published.
+  and the comment on the spec say so.
+- **Publish guardrails:** a change that touches a protected path, or is larger
+  than 50 files or 1000 lines (added plus removed), is committed on the local
+  branch and not pushed. The activity log and the comment on the spec name the
+  path, or give the size and the limit. Release it by hand from the local branch.
+  The protected paths default to `.github/`, `package-lock.json`, `yarn.lock`,
+  `pnpm-lock.yaml` and `src/guardrails/`; `.github/` is always protected. Entries
+  are relative to the repository root: `dir/` covers a directory, `file` a file,
+  and `*` (one directory level), `?` and `**` (across directories) make a glob;
+  `**/yarn.lock` matches in every directory. Only an admin can change the paths
+  and limits (`guardrails.save` with `protectedPaths` and `sizeLimits`
+  `maxFiles`/`maxLines`); they are shared with the flow, like the budgets.
 - The pull request targets the project's current branch when the remote has it,
   otherwise the repository's default branch.
 - Running the agent again continues the same branch and pull request.

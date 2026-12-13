@@ -6,6 +6,7 @@ import type { Component, JsonObject } from '../a2ui/protocol.ts';
 import { BudgetStop, runLimitReached, specLimitReached } from '../core/budget.ts';
 import { effectiveBudgets, normalizeFlow, readBudgets } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
+import { checkGuardrails, effectiveGuardrails, readGuardrails } from '../guardrails/check.ts';
 import { MAX_OPTIONS, MAX_QUESTIONS, questionsToAnswer, sanitizeQuestions } from '../core/questions.ts';
 import type { HumanQuestion } from '../core/questions.ts';
 import { AGENT_NAME, normalizeTools } from '../core/store.ts';
@@ -171,13 +172,13 @@ async function rewriteSpec(context: Context, spec: Spec, column: Column, agent: 
 }
 
 /**
- * Why a branch must stay local, or undefined when it may be published. `files` is
- * everything the branch touches, not only the last commit: a push sends the whole branch.
+ * Why a branch must stay local, or undefined when it may be published. `reasons` are the
+ * guardrails' verdict on everything the branch holds, not only the last commit: a push sends the whole branch.
  */
-function publishBlock(context: Context, agent: AgentDef, files: string[]): string | undefined {
+function publishBlock(context: Context, agent: AgentDef, reasons: string[]): string | undefined {
   if (!agent.tools.includes('publish')) return 'Publishing is not allowed for this agent, so nothing was pushed.';
-  // Workflow files run with the repository's secrets once they are pushed.
-  if (files.some((file) => file.startsWith('.github/'))) return 'The branch touches `.github/`, which an agent may not publish, so nothing was pushed.';
+  // Protected paths (workflow files run with the repository's secrets once pushed) and big changes wait for a person.
+  if (reasons.length > 0) return `${reasons.join(' ')} Nothing was pushed.`;
   if (!context.github) return 'No GitHub repository is connected, so nothing was pushed.';
   return undefined;
 }
@@ -234,7 +235,9 @@ async function changeRepository(context: Context, spec: Spec, column: Column, ag
         committed.length > 0
           ? `It changed ${committed.length} file${committed.length === 1 ? '' : 's'} on the branch \`${branch}\`.`
           : `It made no new changes; the branch \`${branch}\` holds earlier commits that were not published.`;
-      const blocked = publishBlock(context, agent, files);
+      // The one check between the local commit and the push; a blocked change keeps its local branch.
+      const reasons = agent.tools.includes('publish') ? checkGuardrails(await checkout.changes(), effectiveGuardrails(store.flow.guardrails)) : [];
+      const blocked = publishBlock(context, agent, reasons);
       if (blocked || !github) {
         outcome = `${changed} ${blocked} The commit is on the local branch.`;
       } else {
@@ -599,7 +602,7 @@ function columnsFromUi(input: JsonObject): Array<Record<string, unknown>> {
 
 function applyFlow(context: Context, columns: unknown[], note: string): void {
   const { store, dashboard } = context;
-  const flow = normalizeFlow({ name: store.flow.name, columns, budgets: store.flow.budgets });
+  const flow = normalizeFlow({ name: store.flow.name, columns, budgets: store.flow.budgets, guardrails: store.flow.guardrails });
   for (const column of flow.columns) {
     if (column.agent && !store.getAgent(column.agent)) throw new Error(`There is no agent named "${column.agent}".`);
   }
@@ -685,6 +688,26 @@ const budgetAgent: Agent = {
       const { spec, run } = budgets;
       store.log('flow', `changed the budgets: per spec ${spec.modelRuns} model runs, ${spec.minutes} minutes, ${spec.attempts} attempts; per run ${run.modelRuns} model runs, ${run.hours} hours`);
       dashboard.status('Budgets saved. Sync to share them.');
+    },
+  },
+};
+
+// guardrails: the paths an agent may never publish a change to, and the size above which a change waits for a person.
+// Part of the flow like the budgets; only an admin changes them. Reading them is open (they are in the flow).
+
+const guardrailsAgent: Agent = {
+  name: 'guardrails',
+  description: 'Changes the protected paths and the size limits for publishing. Only an admin can.',
+  actions: {
+    save: async (input, context) => {
+      await requireAdmin(context.github, 'change the protected paths and size limits');
+      const { store, dashboard } = context;
+      // Parts that are left out keep their value.
+      const guardrails = effectiveGuardrails(readGuardrails(input, effectiveGuardrails(store.flow.guardrails)));
+      store.setFlow({ ...store.flow, guardrails }, { dirty: true });
+      const { maxFiles, maxLines } = guardrails.sizeLimits;
+      store.log('flow', `changed the guardrails: protected paths ${guardrails.protectedPaths.join(', ')}; size limit ${maxFiles} files, ${maxLines} lines`);
+      dashboard.status('Guardrails saved. Sync to share them.');
     },
   },
 };
@@ -1140,4 +1163,4 @@ const surfaceAgent: Agent = {
   },
 };
 
-export const builtinAgents: Agent[] = [flowAgent, budgetAgent, specAgent, runAgent, agentBuilder, syncAgent, assistant, surfaceAgent];
+export const builtinAgents: Agent[] = [flowAgent, budgetAgent, guardrailsAgent, specAgent, runAgent, agentBuilder, syncAgent, assistant, surfaceAgent];

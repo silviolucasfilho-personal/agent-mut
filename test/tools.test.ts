@@ -227,7 +227,10 @@ test('a change to .github/ is never published', async () => {
   await w.run();
   assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
   assert.deepEqual(w.github.pullRequests, []);
-  assert.match(w.spec().pendingComments[0]!, /touches `\.github\/`, which an agent may not publish/);
+  assert.match(w.spec().pendingComments[0]!, /touches the protected path `\.github\/workflows\/ci\.yml`, which an agent may not publish/);
+  assert.match(w.log(), /protected path `\.github\/workflows\/ci\.yml`/);
+  // The commit is on the local branch.
+  assert.equal(git(w.dir, 'show', 'agent-mut/7-add-a-greeting:.github/workflows/ci.yml'), 'on: push');
 });
 
 test('a .github/ commit from an earlier run keeps the whole branch unpublished', async () => {
@@ -251,7 +254,7 @@ test('a .github/ commit from an earlier run keeps the whole branch unpublished',
   await again();
   assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
   assert.deepEqual(w.github.pullRequests, []);
-  assert.match(w.spec().pendingComments[1]!, /It changed 1 file .* The branch touches `\.github\/`, which an agent may not publish/);
+  assert.match(w.spec().pendingComments[1]!, /It changed 1 file .* The change touches the protected path `\.github\/workflows\/ci\.yml`, which an agent may not publish/);
 
   // Removing the workflow file again does not help: its commit is still in the branch.
   w.llm.worker = (request) => {
@@ -277,7 +280,51 @@ test('a workflow file renamed out of .github/ is not published either', async ()
   await w.run();
   assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
   assert.deepEqual(w.github.pullRequests, []);
-  assert.match(w.spec().pendingComments[0]!, /The branch touches `\.github\/`, which an agent may not publish/);
+  assert.match(w.spec().pendingComments[0]!, /The change touches the protected path `\.github\/workflows\/ci\.yml`, which an agent may not publish/);
+});
+
+test('a change to a lock file is not published, and the path is named', async () => {
+  const w = building(['edit', 'publish'], { issue: 7 });
+  w.llm.worker = (request) => {
+    writeFileSync(join(request.cwd, 'package-lock.json'), '{}\n');
+    writeFileSync(join(request.cwd, 'greeting.txt'), 'hello\n');
+    return { answer: { comment: 'Added the greeting.' }, denied: [] };
+  };
+  await w.run();
+  assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
+  assert.deepEqual(w.github.pullRequests, []);
+  assert.equal(git(w.dir, 'show', 'agent-mut/7-add-a-greeting:greeting.txt'), 'hello');
+  assert.match(w.spec().pendingComments[0]!, /protected path `package-lock\.json`.*Nothing was pushed\. The commit is on the local branch\./);
+  assert.match(w.log(), /protected path `package-lock\.json`/);
+});
+
+test('a change over the size limit is not published; the size and the limit are reported', async () => {
+  const w = building(['edit', 'publish'], { issue: 7 });
+  await w.act('guardrails.save', { sizeLimits: { maxFiles: 2, maxLines: 1000 } });
+  w.llm.worker = (request) => {
+    for (const name of ['a', 'b', 'c']) writeFileSync(join(request.cwd, `${name}.txt`), 'x\n');
+    return { answer: { comment: 'Added files.' }, denied: [] };
+  };
+  await w.run();
+  assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
+  assert.deepEqual(w.github.pullRequests, []);
+  assert.ok(git(w.dir, 'branch', '--list', 'agent-mut/7-add-a-greeting'));
+  const told = /The change is too large: 3 files and 3 lines \(added plus removed\); the limit is 2 files and 1000 lines/;
+  assert.match(w.spec().pendingComments[0]!, told);
+  assert.match(w.log(), told);
+});
+
+test('a change within the rules is published as before, and a binary file counts as a file with no lines', async () => {
+  const w = building(['edit', 'publish'], { issue: 7 });
+  await w.act('guardrails.save', { sizeLimits: { maxFiles: 2, maxLines: 2 } });
+  w.llm.worker = (request) => {
+    writeFileSync(join(request.cwd, 'image.bin'), Buffer.from([0, 1, 2, 0, 255, 0]));
+    writeFileSync(join(request.cwd, 'greeting.txt'), 'hello\nworld\n');
+    return { answer: { comment: 'Added.' }, denied: [] };
+  };
+  await w.run();
+  assert.equal(w.github.pullRequests.length, 1);
+  assert.equal(git(w.origin, 'show', 'agent-mut/7-add-a-greeting:greeting.txt'), 'hello\nworld');
 });
 
 test('commits left local by an earlier run are published once publishing is allowed', async () => {
