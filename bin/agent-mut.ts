@@ -63,6 +63,60 @@ async function liveSnapshot(port: number, projectDir: string): Promise<ServerMes
   }
 }
 
+/** Posts an action to the workspace on `port` and waits for its report; `error` is set when the workspace refuses it. */
+async function postAction(port: number, surfaceId: string, name: string, context: Json): Promise<{ report?: ActionReport; error?: string }> {
+  let response: Response;
+  try {
+    response = await fetch(`http://127.0.0.1:${port}/a2ui/message?wait=1`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ version: '1.0', action: { name, surfaceId, context } }),
+    });
+  } catch (error) {
+    return { error: `The workspace on port ${port} stopped answering (${error instanceof Error ? error.message : String(error)}). Nothing was changed.` };
+  }
+  const answer = (await response.json().catch(() => ({}))) as ActionReport & { error?: string };
+  if (!response.ok) return { error: answer.error ?? `The workspace answered ${response.status}` };
+  return { report: answer };
+}
+
+interface BoardLine {
+  column: string;
+  agent?: string;
+  specs: Array<{ ref: string; title: string; dirty: boolean }>;
+}
+
+function printBoard(lines: BoardLine[]): void {
+  for (const line of lines) {
+    process.stdout.write(`${line.column}${line.agent ? ` (${line.agent})` : ''}: ${line.specs.length}\n`);
+    for (const spec of line.specs) process.stdout.write(`  ${spec.ref}  ${spec.title}${spec.dirty ? '  [not shared]' : ''}\n`);
+  }
+}
+
+/** The board as the running workspace shows it. */
+function liveBoard(live: ServerMessage[]): BoardLine[] {
+  const data = surfacesOf(live).find((view) => view.surfaceId === APP_SURFACE)?.dataModel ?? {};
+  const columns = getPointer(data, '/flow/columns');
+  const board = getPointer(data, '/board');
+  const cardsOf = (id: string): Json[] => {
+    const cards = board && typeof board === 'object' && !Array.isArray(board) ? board[id] : undefined;
+    return Array.isArray(cards) ? cards : [];
+  };
+  const text = (value: Json | undefined): string => (typeof value === 'string' ? value : '');
+  return (Array.isArray(columns) ? columns : []).map((column) => {
+    const c = column as { [key: string]: Json };
+    const selected = Array.isArray(c.agentSel) ? text(c.agentSel[0]) : '';
+    return {
+      column: text(c.title),
+      agent: selected && selected !== 'none' ? selected : undefined,
+      specs: cardsOf(text(c.id)).map((card) => {
+        const k = card as { [key: string]: Json };
+        return { ref: text(k.ref), title: text(k.title), dirty: k.state === 'not shared' };
+      }),
+    };
+  });
+}
+
 async function stdinText(): Promise<string> {
   if (process.stdin.isTTY) return '';
   let text = '';
@@ -141,6 +195,15 @@ async function main(): Promise<number> {
       return await new Promise<number>(() => {});
     }
     case 'sync': {
+      if (await liveSnapshot(port, store.projectDir)) {
+        const { report, error } = await postAction(port, APP_SURFACE, 'sync.run', {});
+        if (!report) {
+          process.stderr.write(`${error}\n`);
+          return 1;
+        }
+        process.stdout.write(`${report.status ?? 'Done.'}\n`);
+        return report.status?.startsWith('⚠') ? 1 : 0;
+      }
       if (!github) {
         process.stderr.write('No GitHub repository was found. Run inside a repository that `gh` can reach, or pass --repo.\n');
         return 1;
@@ -155,7 +218,18 @@ async function main(): Promise<number> {
         process.stderr.write('Usage: agent-mut spec new <title>\n');
         return 2;
       }
-      const spec = store.createSpec({ title, body: await stdinText() });
+      const body = await stdinText();
+      if (await liveSnapshot(port, store.projectDir)) {
+        // The running workspace owns the state: it creates the spec, saves it and shows it.
+        const { report, error } = await postAction(port, APP_SURFACE, 'spec.create', { title, body, open: false });
+        if (!report || report.status?.startsWith('⚠')) {
+          process.stderr.write(`${error ?? report?.status}\n`);
+          return 1;
+        }
+        process.stdout.write(`${report.status ?? 'Done.'}\n`);
+        return 0;
+      }
+      const spec = store.createSpec({ title, body });
       process.stdout.write(`Created ${spec.id} "${spec.title}" in ${store.flow.columns[0]!.title}.\n`);
       const shared = await shareNow();
       process.stdout.write(shared ? `${shared}\n` : 'Run `agent-mut sync` to share it.\n');
@@ -234,17 +308,12 @@ async function main(): Promise<number> {
       let report: ActionReport;
       let shared: string | undefined;
       if (live) {
-        const response = await fetch(`http://127.0.0.1:${port}/a2ui/message?wait=1`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ version: '1.0', action: { name, surfaceId, context: resolveRefs(context, dataOf(surfacesOf(live))) } }),
-        });
-        const answer = (await response.json()) as ActionReport & { error?: string };
-        if (!response.ok) {
-          process.stderr.write(`${answer.error ?? `The workspace answered ${response.status}`}\n`);
+        const posted = await postAction(port, surfaceId, name, resolveRefs(context, dataOf(surfacesOf(live))));
+        if (!posted.report) {
+          process.stderr.write(`${posted.error}\n`);
           return 1;
         }
-        report = answer;
+        report = posted.report;
       } else {
         const app = createApp({ store, llm: new ClaudeCli(values.model), github });
         if (!app.runtime.has(name)) {
@@ -264,13 +333,21 @@ async function main(): Promise<number> {
       return report.status?.startsWith('⚠') ? 1 : 0;
     }
     case 'status': {
-      for (const column of store.flow.columns) {
-        const specs = store.specs().filter((spec) => spec.column === column.id);
-        process.stdout.write(`${column.title}${column.agent ? ` (${column.agent})` : ''}: ${specs.length}\n`);
-        for (const spec of specs) {
-          process.stdout.write(`  ${spec.issue === undefined ? 'local' : `#${spec.issue}`}  ${spec.title}${spec.dirty ? '  [not shared]' : ''}\n`);
-        }
+      const live = await liveSnapshot(port, store.projectDir);
+      if (live) {
+        printBoard(liveBoard(live));
+        return 0;
       }
+      printBoard(
+        store.flow.columns.map((column) => ({
+          column: column.title,
+          agent: column.agent,
+          specs: store
+            .specs()
+            .filter((spec) => spec.column === column.id)
+            .map((spec) => ({ ref: spec.issue === undefined ? 'local' : `#${spec.issue}`, title: spec.title, dirty: spec.dirty === true })),
+        })),
+      );
       return 0;
     }
     default:
