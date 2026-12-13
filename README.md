@@ -243,6 +243,24 @@ are counted; cost in money is not.
 - The spec editor and the run line show the use so far next to each limit, while
   an agent works and after it stops. Spec use is kept in `.agent-mut/usage.json`.
 
+### Flow rules
+
+Rules limit where a card may move. They belong to the flow, apply to every card
+in it, and are shared by sync. With no rules, a card moves to any column.
+
+- **Allowed moves** per source column: `Review` may only go to `Build` or `Done`.
+  A column with no entry is unrestricted; an entry with an empty list allows no
+  move.
+- **Required condition** per target column: `all_criteria_checked` (every item
+  under the spec's "Acceptance criteria" heading is checked), e.g. for `Done`.
+- A move that breaks a rule is refused on the server, the card stays where it
+  is, and the message names the rule, e.g. "Review can only move to Build or
+  Done" or "Done requires all acceptance criteria to be checked (2 of 5
+  checked)". Moves made by agents in a run are not checked.
+- Only an admin changes rules: the *Flow* tab, or `agent-mut act rules.save` with
+  `{"rules":{"allowedMoves":{"review":["build","done"]},"requiredConditions":{"done":["all_criteria_checked"]}}}`.
+  Column ids must belong to the flow.
+
 ## How sharing works
 
 | In agent-mut | On GitHub |

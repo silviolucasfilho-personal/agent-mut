@@ -298,6 +298,16 @@ export class Dashboard {
   private flowData(): JsonObject {
     return {
       newTitle: '',
+      rules: this.store.flow.columns.map((column) => {
+        const rules = this.store.flow.rules;
+        return {
+          id: column.id,
+          title: column.title,
+          restrict: rules?.allowedMoves[column.id] !== undefined,
+          targets: rules?.allowedMoves[column.id] ?? [],
+          criteria: rules?.requiredConditions[column.id]?.includes('all_criteria_checked') === true,
+        };
+      }),
       columns: this.store.flow.columns.map((column) => ({
         id: column.id,
         title: column.title,
@@ -441,6 +451,22 @@ export class Dashboard {
       },
       'flow_row',
     );
+    const targetOptions = this.store.flow.columns.map((c) => ({ label: c.title, value: c.id }));
+    const rulesRow = ui.add(
+      'Card',
+      {
+        child: ui.row(
+          [
+            ui.text(bind('title'), 'h4'),
+            ui.add('CheckBox', { label: 'Only allow moves to:', value: bind('restrict') }),
+            ui.add('ChoicePicker', { label: 'Allowed targets', options: targetOptions, value: bind('targets'), variant: 'multipleSelection', displayStyle: 'chips', weight: 3 }),
+            ui.add('CheckBox', { label: 'Entering needs all acceptance criteria checked', value: bind('criteria') }),
+          ],
+          { align: 'center' },
+        ),
+      },
+      'rules_row',
+    );
     const flowTab = ui.column([
       ui.text(bind('/roles'), 'caption'),
       ui.text(
@@ -456,6 +482,14 @@ export class Dashboard {
         ],
         { align: 'end' },
       ),
+      // Rules: one row per column. The server refuses a member, who sees the refusal in the status line.
+      ui.text('Flow rules (admins only)', 'h4'),
+      ui.text(
+        'A column that is not restricted lets a spec move to any column. A restricted column with no target allows no move. A move that breaks a rule is refused, and the message names the rule.',
+        'caption',
+      ),
+      ui.add('List', { children: each('/flow/rules', rulesRow) }),
+      ui.button('Save rules', event('rules.save', { rows: bind('/flow/rules') }), 'primary'),
     ]);
 
     // Agents: the list, and a form to build a new one by hand or with the model.
