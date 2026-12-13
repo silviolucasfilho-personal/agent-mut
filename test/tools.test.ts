@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { branchName } from '../src/agents/repo.ts';
+import { Checkout, branchName, pruneStaleWorktrees } from '../src/agents/repo.ts';
 import { Store, normalizeTools } from '../src/core/store.ts';
 import type { Tool } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
@@ -60,6 +60,68 @@ test('branch names come from the issue number, or the spec id, and the title', (
   assert.equal(branchName({ id: 's3', title: 'Ação rápida' }), 'agent-mut/s3-acao-rapida');
   assert.equal(branchName({ id: 's3', title: '???' }), 'agent-mut/s3-spec');
   assert.ok(branchName({ id: 's3', title: 'x'.repeat(200) }).length <= 'agent-mut/s3-'.length + 40);
+});
+
+test('parallel builds get worktrees of their own: isolated, one branch each, removed when closed', async () => {
+  const { dir } = project();
+  const main = git(dir, 'rev-parse', 'HEAD');
+  // Opened together: the create calls are serialized, so none fails on a git lock.
+  const [a, b, c] = await Promise.all(['s1', 's2', 's3'].map((id) => Checkout.open(dir, id, `agent-mut/${id}`)));
+  assert.notEqual(a!.path, b!.path);
+  writeFileSync(join(a!.path, 'a.txt'), 'only in a\n');
+  assert.equal(existsSync(join(b!.path, 'a.txt')), false);
+  assert.equal(existsSync(join(dir, 'a.txt')), false);
+  assert.equal(git(dir, 'status', '--porcelain'), '');
+  writeFileSync(join(b!.path, 'b.txt'), 'only in b\n');
+  assert.deepEqual(await a!.commit('a'), ['a.txt']);
+  assert.deepEqual(await b!.commit('b'), ['b.txt']);
+  // Each completed build leaves its own branch, and the main branch is unchanged.
+  assert.equal(git(dir, 'show', 'agent-mut/s1:a.txt'), 'only in a');
+  assert.equal(git(dir, 'show', 'agent-mut/s2:b.txt'), 'only in b');
+  assert.equal(git(dir, 'rev-parse', 'HEAD'), main);
+  assert.equal(git(dir, 'rev-parse', 'agent-mut/s3'), main);
+  // Closing removes the worktree and keeps the branch; discarding also drops an unpublished new branch.
+  await Promise.all([a!.close(), b!.close()]);
+  await c!.discard();
+  assert.equal(existsSync(a!.path), false);
+  assert.equal(existsSync(b!.path), false);
+  assert.equal(existsSync(c!.path), false);
+  assert.ok(git(dir, 'branch', '--list', 'agent-mut/s1'));
+  assert.equal(git(dir, 'branch', '--list', 'agent-mut/s3'), '');
+  assert.equal(git(dir, 'worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).length, 1);
+});
+
+test('a worktree is removed also when the work in it fails or is abandoned', async () => {
+  const { dir } = project();
+  const failing = await Checkout.open(dir, 's1', 'agent-mut/s1');
+  await assert.rejects(async () => {
+    try {
+      throw new Error('the agent broke');
+    } finally {
+      await failing.close();
+    }
+  });
+  assert.equal(existsSync(failing.path), false);
+  const abandoned = await Checkout.open(dir, 's2', 'agent-mut/s2');
+  writeFileSync(join(abandoned.path, 'x.txt'), 'never committed\n');
+  await abandoned.discard();
+  assert.equal(existsSync(abandoned.path), false);
+  assert.equal(git(dir, 'branch', '--list', 'agent-mut/s2'), '');
+});
+
+test('worktrees left by a crashed run are removed on startup', async () => {
+  const { dir } = project();
+  const left = await Checkout.open(dir, 's1', 'agent-mut/s1');
+  const gone = await Checkout.open(dir, 's2', 'agent-mut/s2');
+  // A worktree whose directory vanished leaves a stale record.
+  rmSync(gone.path, { recursive: true, force: true });
+  const real = realpathSync(left.path);
+  const removed = await pruneStaleWorktrees(dir);
+  assert.ok(removed.includes(real) || removed.includes(left.path));
+  assert.equal(existsSync(left.path), false);
+  assert.equal(git(dir, 'worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).length, 1);
+  // The branches stay.
+  assert.ok(git(dir, 'branch', '--list', 'agent-mut/s1'));
 });
 
 test('agents have no tools unless the user grants them, and grants are kept on disk', async () => {

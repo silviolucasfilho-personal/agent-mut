@@ -6,6 +6,7 @@
 import type { Column } from '../core/flow.ts';
 import { dependencyCycles, nextSpec } from '../core/select.ts';
 import type { RunLimits, RunRecord, Store } from '../core/store.ts';
+import { pruneStaleWorktrees } from './repo.ts';
 import type { Context } from './runtime.ts';
 import { errorMessage } from './runtime.ts';
 
@@ -65,6 +66,8 @@ export class RunController {
   private readonly context: Context;
   private readonly execute: Execute;
   private active: { id: string; abort: AbortController; done: Promise<void> } | undefined;
+  /** Ends when the non-Build agent that holds the turn is done. */
+  private turn: Promise<void> = Promise.resolve();
 
   constructor(context: Context, execute: Execute) {
     this.context = context;
@@ -141,6 +144,8 @@ export class RunController {
     let status: RunRecord['status'] = 'finished';
     // The specs being worked on right now, at most `maxParallelBuilds` of them. Each has a worktree of its own.
     const inflight = new Map<string, Promise<void>>();
+    // Worktrees that an earlier, crashed run left behind are removed before any agent starts.
+    await pruneStaleWorktrees(store.projectDir).catch(() => []);
     for (;;) {
       if (signal.aborted) break;
       const run = store.getRun(runId)!;
@@ -214,7 +219,14 @@ export class RunController {
         const run = store.getRun(runId)!;
         store.saveRun({ ...run, use: { ...run.use, agentRuns: run.use.agentRuns + 1 } });
         this.step(runId, `${column.agent} works on "${spec.title}" in ${column.title}`, specId);
-        outcome = await this.execute(specId, { signal, fromDefault: true, feedback });
+        // Only agents that edit files (the Build stage) run in parallel; the other stages take turns.
+        const parallelStage = store.getAgent(column.agent)!.tools.includes('edit');
+        const release = parallelStage ? undefined : await this.takeTurn();
+        try {
+          outcome = await this.execute(specId, { signal, fromDefault: true, feedback });
+        } finally {
+          release?.();
+        }
         feedback = undefined;
         if (signal.aborted) {
           // An agent that had finished by the time of the stop keeps its work; otherwise the card goes back.
@@ -262,6 +274,17 @@ export class RunController {
       origin = column.id;
       expected = next.id;
     }
+  }
+
+  /** Waits until no other non-Build agent is working; the returned function ends the turn. */
+  private async takeTurn(): Promise<() => void> {
+    const before = this.turn;
+    let release!: () => void;
+    this.turn = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await before;
+    return release;
   }
 
   /** A reason to park the spec when the agent did not do a clean job, or undefined. */

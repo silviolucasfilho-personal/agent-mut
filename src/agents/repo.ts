@@ -3,8 +3,8 @@
 // The model only reads and edits files there: every git command is run by
 // agent-mut, never by the model.
 
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import { run } from '../github/gh.ts';
 
 async function git(cwd: string, args: string[], options: { input?: string; env?: Record<string, string> } = {}): Promise<string> {
@@ -21,6 +21,34 @@ async function gitOk(cwd: string, args: string[]): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+// Git worktree add/remove/prune of parallel builds run one at a time: they all lock the same repository.
+let worktreeQueue: Promise<unknown> = Promise.resolve();
+function serialized<T>(task: () => Promise<T>): Promise<T> {
+  const result = worktreeQueue.then(task, task);
+  worktreeQueue = result.catch(() => {});
+  return result;
+}
+
+/** Removes the worktrees under `.agent-mut/worktrees/` that a crashed run left behind, and prunes the stale records. */
+export function pruneStaleWorktrees(projectDir: string): Promise<string[]> {
+  return serialized(async () => {
+    const root = join(projectDir, '.agent-mut', 'worktrees');
+    // Git lists real paths, which differ from `root` when the project is reached through a symlink.
+    const roots = [root, existsSync(root) ? realpathSync(root) : root].map((r) => r + sep);
+    const listed = await git(projectDir, ['worktree', 'list', '--porcelain']);
+    const removed: string[] = [];
+    for (const line of listed.split('\n')) {
+      if (!line.startsWith('worktree ')) continue;
+      const path = line.slice('worktree '.length);
+      if (!roots.some((r) => path.startsWith(r))) continue;
+      await git(projectDir, ['worktree', 'remove', '--force', path]).catch(() => {});
+      removed.push(path);
+    }
+    await git(projectDir, ['worktree', 'prune']);
+    return removed;
+  });
 }
 
 /** The branch an agent works on for a spec: `agent-mut/<issue number or spec id>-<slug of the title>`. */
@@ -68,15 +96,17 @@ export class Checkout {
       throw new Error('agents with tools need a git repository with at least one commit');
     }
     const path = join(projectDir, '.agent-mut', 'worktrees', name);
-    if (existsSync(path)) await git(projectDir, ['worktree', 'remove', '--force', path]);
-    await git(projectDir, ['worktree', 'prune']);
-    let created = false;
-    if (branch === undefined) await git(projectDir, ['worktree', 'add', '--detach', path, startPoint]);
-    else if (await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])) await git(projectDir, ['worktree', 'add', path, branch]);
-    else {
-      await git(projectDir, ['worktree', 'add', '-b', branch, path, startPoint]);
-      created = true;
-    }
+    const created = await serialized(async () => {
+      if (existsSync(path)) await git(projectDir, ['worktree', 'remove', '--force', path]);
+      await git(projectDir, ['worktree', 'prune']);
+      if (branch === undefined) await git(projectDir, ['worktree', 'add', '--detach', path, startPoint]);
+      else if (await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])) await git(projectDir, ['worktree', 'add', path, branch]);
+      else {
+        await git(projectDir, ['worktree', 'add', '-b', branch, path, startPoint]);
+        return true;
+      }
+      return false;
+    });
     const gitDir = (await git(path, ['rev-parse', '--absolute-git-dir'])).trim();
     return new Checkout(projectDir, path, branch, gitDir, startPoint, created);
   }
@@ -106,9 +136,11 @@ export class Checkout {
       await git(projectDir, ['fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
     }
     const path = join(projectDir, '.agent-mut', 'worktrees', name);
-    if (existsSync(path)) await git(projectDir, ['worktree', 'remove', '--force', path]);
-    await git(projectDir, ['worktree', 'prune']);
-    await git(projectDir, ['worktree', 'add', '--detach', path, `refs/remotes/origin/${head}`]);
+    await serialized(async () => {
+      if (existsSync(path)) await git(projectDir, ['worktree', 'remove', '--force', path]);
+      await git(projectDir, ['worktree', 'prune']);
+      await git(projectDir, ['worktree', 'add', '--detach', path, `refs/remotes/origin/${head}`]);
+    });
     const gitDir = (await git(path, ['rev-parse', '--absolute-git-dir'])).trim();
     const range = `refs/remotes/origin/${base}...refs/remotes/origin/${head}`;
     const oid = (await git(projectDir, ['rev-parse', `refs/remotes/origin/${head}`])).trim();
@@ -149,7 +181,7 @@ export class Checkout {
 
   /** Removes the worktree. The branch and its commits stay. */
   async close(): Promise<void> {
-    await git(this.projectDir, ['worktree', 'remove', '--force', this.path]).catch(() => {});
+    await serialized(() => git(this.projectDir, ['worktree', 'remove', '--force', this.path])).catch(() => {});
   }
 
   /** Removes the worktree and a branch that this checkout made and that was never published. */

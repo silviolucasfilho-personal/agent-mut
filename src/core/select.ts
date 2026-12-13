@@ -91,14 +91,6 @@ export function waitingFor(spec: Spec, specs: Spec[], flow: Flow): string[] {
   return [...waiting];
 }
 
-/**
- * The issues a spec waits for: those it depends on whose spec is not in the column
- * that closes the issue yet (an issue that is not on the board counts as not merged).
- */
-export function unmetDependencies(spec: Spec, specs: Spec[], flow: Flow): string[] {
-  return waitingFor(spec, specs, flow);
-}
-
 /** Groups of specs that wait for each other and so can never start; each group lists spec ids. */
 export function dependencyCycles(specs: Spec[]): string[][] {
   const edges = new Map<string, string[]>();
@@ -159,7 +151,7 @@ export function nextSpec(selection: Selection): Spec | undefined {
     const index = columns.findIndex((column) => column.id === spec.column);
     if (index < 0 || columns[index]!.closes) return false;
     if (spec.humanNeeded !== undefined || skip?.has(spec.id)) return false;
-    if (unmetDependencies(spec, specs, flow).length > 0) return false;
+    if (waitingFor(spec, specs, flow).length > 0) return false;
     const next = columns[index + 1];
     if (next && !next.closes && next.wipLimit && specs.filter((other) => other.column === next.id).length >= next.wipLimit) return false;
     return true;
