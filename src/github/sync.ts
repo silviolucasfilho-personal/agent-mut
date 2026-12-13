@@ -67,7 +67,7 @@ export function columnOfIssue(issue: Issue, flow: Flow): string {
 const noted = new WeakMap<Store, Set<string>>();
 
 /** Whether an admin made the last edit of the flow issue. A refused edit gets one note in the activity log. */
-async function editedByAdmin(store: Store, github: GitHub, issue: Issue): Promise<boolean> {
+async function editedByAdmin(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent' = 'flow'): Promise<boolean> {
   let editor: string | undefined;
   let problem: string | undefined;
   try {
@@ -82,7 +82,7 @@ async function editedByAdmin(store: Store, github: GitHub, issue: Issue): Promis
   if (!seen.has(key)) {
     seen.add(key);
     const why = problem ? `its editor could not be checked (${problem})` : `${editor ?? 'its editor'} is not an admin`;
-    store.log('flow', `ignored an edit of the flow issue #${issue.number}: ${why}`);
+    store.log(kind, `ignored an edit of the ${kind} issue #${issue.number}: ${why}`);
   }
   return false;
 }
@@ -137,6 +137,8 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
     const description = typeof definition.description === 'string' ? definition.description : '';
     const instructions = normalizeText(definition.instructions);
     if (!local || local.description !== description || local.instructions !== instructions || local.issue !== issue.number) {
+      // Only an admin's edit changes an agent; otherwise the local agent stays and a new one is not created.
+      if (!(await editedByAdmin(store, github, issue, 'agent'))) continue;
       // Tools are granted locally. Instructions that changed elsewhere must be read before they act on the repository again.
       const keepTools = local !== undefined && local.instructions === instructions;
       if (local && local.tools.length > 0 && !keepTools) {
