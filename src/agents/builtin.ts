@@ -965,11 +965,14 @@ const assistant: Agent = {
       if (!request) throw new Error('Type what you want the agents to do.');
       dashboard.status('The assistant is working…');
       store.log('assistant', `was asked: ${request}`);
-      const answer = await llm.json({
-        system: assistantSystem(),
-        prompt: `<workspace>\n${workspaceState(context)}\n</workspace>\n\n<request>\n${request}\n</request>`,
-        schema: ASSISTANT_SCHEMA,
-      });
+      // The loader shows while the model writes the answer, which can hold a generated screen.
+      const answer = await dashboard.trackGeneration(() =>
+        llm.json({
+          system: assistantSystem(),
+          prompt: `<workspace>\n${workspaceState(context)}\n</workspace>\n\n<request>\n${request}\n</request>`,
+          schema: ASSISTANT_SCHEMA,
+        }),
+      );
       const operations = isRecord(answer) && Array.isArray(answer.operations) ? answer.operations : [];
       const reply = isRecord(answer) && typeof answer.reply === 'string' ? answer.reply.trim() : '';
       const failures: string[] = [];

@@ -25,6 +25,8 @@ export class Dashboard {
   private editing: { id: string; updatedAt: string; running: boolean } | undefined;
   /** The spec whose answer form is open. */
   private answering: string | undefined;
+  /** Screen generations that are running now; the renderer shows one loader while this is above zero. */
+  private generating = 0;
 
   constructor(store: Store, surfaces: Surfaces, info: string) {
     this.store = store;
@@ -35,6 +37,7 @@ export class Dashboard {
   start(): void {
     this.surfaces.create(APP_SURFACE, this.appComponents(), {
       status: 'Ready.',
+      generating: 0,
       autoSync: 'Automatic sync: off',
       info: this.info,
       prompt: '',
@@ -58,6 +61,21 @@ export class Dashboard {
 
   status(text: string): void {
     this.surfaces.setData(APP_SURFACE, '/status', text);
+  }
+
+  /** Runs a screen generation and keeps the count of pending ones, also when it fails. */
+  async trackGeneration<T>(work: () => Promise<T>): Promise<T> {
+    this.setGenerating(this.generating + 1);
+    try {
+      return await work();
+    } finally {
+      this.setGenerating(this.generating - 1);
+    }
+  }
+
+  private setGenerating(count: number): void {
+    this.generating = count;
+    this.surfaces.setData(APP_SURFACE, '/generating', count);
   }
 
   /** The spec that is open in the editor. */

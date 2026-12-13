@@ -10,6 +10,10 @@
     <div id="connection" role="status" hidden>Connection lost. Reconnecting…</div>
     <div id="layout">
       <main id="app" aria-live="off"></main>
+      <div id="generating" role="status" aria-label="Generating screen" hidden>
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Generating screen…</span>
+      </div>
       <div id="panels" aria-label="Panels"></div>
     </div>
     <noscript>agent-mut needs JavaScript to render its interface.</noscript>
