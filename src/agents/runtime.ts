@@ -102,6 +102,7 @@ export class Runtime {
       await entry.handler(action.context ?? {}, this.context);
     } catch (error) {
       dashboard.status(`⚠ ${errorMessage(error)}`);
+      dashboard.redrawBoard();
       store.log(entry.agent.name, `failed: ${errorMessage(error)}`);
     }
   }

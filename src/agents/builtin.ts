@@ -4,7 +4,7 @@
 import { catalogInstructions, validateComponents } from '../a2ui/catalog.ts';
 import type { Component, JsonObject } from '../a2ui/protocol.ts';
 import { BudgetStop, runLimitReached, specLimitReached } from '../core/budget.ts';
-import { effectiveBudgets, normalizeFlow, readBudgets } from '../core/flow.ts';
+import { checkMove, effectiveBudgets, emptyRules, normalizeFlow, readBudgets, readRules } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
 import { checkGuardrails, effectiveGuardrails, readGuardrails } from '../guardrails/check.ts';
 import { MAX_OPTIONS, MAX_QUESTIONS, questionsToAnswer, sanitizeQuestions } from '../core/questions.ts';
@@ -434,8 +434,14 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
   const closing = store.flow.columns.find((c) => c.closes);
   const latest = store.getSpec(spec.id);
   if (merged && closing && latest && latest.column !== closing.id) {
-    store.saveSpec({ ...latest, column: closing.id, dirty: true, updatedAt: now() });
-    store.log('spec', `moved "${latest.title}" to ${closing.title}`);
+    // The merge cannot be undone, but the rules still decide the move: a refusal leaves the card and is logged.
+    const check = checkMove(store.flow, latest, latest.column, closing.id);
+    if (!check.allowed) {
+      store.log('spec', `merged, but "${latest.title}" was not moved to ${closing.title}: ${check.message}`);
+    } else {
+      store.saveSpec({ ...latest, column: closing.id, dirty: true, updatedAt: now() });
+      store.log('spec', `moved "${latest.title}" to ${closing.title}`);
+    }
   }
   // A merged spec never carries the mark or its questions, whatever column it was in.
   if (merged) store.setHumanNeeded(spec.id, undefined);
@@ -580,6 +586,11 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
     : (spec.dependencies ?? []);
   const depsChanged = JSON.stringify(dependencies) !== JSON.stringify(spec.dependencies ?? []);
   if (!moved && !depsChanged && title === spec.title && body === spec.body) return spec;
+  // The rules of the flow: a refused move changes nothing, so the card stays where it is.
+  if (moved) {
+    const check = checkMove(store.flow, { body }, spec.column, column);
+    if (!check.allowed) throw new Error(check.message);
+  }
   if (moved && target.wipLimit && store.specs().filter((s) => s.column === column).length >= target.wipLimit) {
     throw new Error(`"${target.title}" already holds its limit of ${target.wipLimit} specs.`);
   }
@@ -607,7 +618,7 @@ function columnsFromUi(input: JsonObject): Array<Record<string, unknown>> {
 
 function applyFlow(context: Context, columns: unknown[], note: string): void {
   const { store, dashboard } = context;
-  const flow = normalizeFlow({ name: store.flow.name, columns, budgets: store.flow.budgets, guardrails: store.flow.guardrails });
+  const flow = normalizeFlow({ name: store.flow.name, columns, budgets: store.flow.budgets, rules: store.flow.rules, guardrails: store.flow.guardrails });
   for (const column of flow.columns) {
     if (column.agent && !store.getAgent(column.agent)) throw new Error(`There is no agent named "${column.agent}".`);
   }
@@ -697,6 +708,40 @@ const budgetAgent: Agent = {
   },
 };
 
+// ---------------------------------------------------------------------------
+// rules: which columns a spec may move to, and what must hold to enter a column. Part of the flow.
+
+/** The rules from the editor's rows (one per column) or from a `rules` object. */
+function rulesFromInput(input: JsonObject): unknown {
+  if (!Array.isArray(input.rows)) return input.rules;
+  const rules = emptyRules();
+  for (const row of input.rows) {
+    const item = isRecord(row) ? row : {};
+    if (typeof item.id !== 'string') continue;
+    // Restricting is explicit: an unrestricted column has no entry, a restricted one with no target allows no move.
+    if (item.restrict === true) rules.allowedMoves[item.id] = Array.isArray(item.targets) ? item.targets.filter((t): t is string => typeof t === 'string') : [];
+    if (item.criteria === true) rules.requiredConditions[item.id] = ['all_criteria_checked'];
+  }
+  return rules;
+}
+
+const rulesAgent: Agent = {
+  name: 'rules',
+  description: 'Defines which moves the flow allows and which conditions a spec must meet to enter a column. Only an admin can.',
+  actions: {
+    save: async (input, context) => {
+      await requireAdmin(context.github, 'change the flow rules');
+      const { store, dashboard } = context;
+      // Every column id must belong to this flow; nothing is saved otherwise.
+      const rules = readRules(rulesFromInput(input), store.flow.columns);
+      store.setFlow({ ...store.flow, rules }, { dirty: true });
+      store.log('flow', 'changed the flow rules');
+      dashboard.status('Flow rules saved. Sync to share them.');
+    },
+  },
+};
+
+// ---------------------------------------------------------------------------
 // guardrails: the paths an agent may never publish a change to, and the size above which a change waits for a person.
 // Part of the flow like the budgets; only an admin changes them. Reading them is open (they are in the flow).
 
@@ -1168,4 +1213,4 @@ const surfaceAgent: Agent = {
   },
 };
 
-export const builtinAgents: Agent[] = [flowAgent, budgetAgent, guardrailsAgent, specAgent, runAgent, agentBuilder, syncAgent, assistant, surfaceAgent];
+export const builtinAgents: Agent[] = [flowAgent, budgetAgent, rulesAgent, guardrailsAgent, specAgent, runAgent, agentBuilder, syncAgent, assistant, surfaceAgent];

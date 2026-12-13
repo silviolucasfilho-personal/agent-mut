@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { runColumnAgentOutcome, runController } from '../src/agents/builtin.ts';
 import { RunController } from '../src/agents/run.ts';
 import type { AgentOutcome, AgentRun } from '../src/agents/run.ts';
-import { defaultFlow } from '../src/core/flow.ts';
+import { defaultFlow, readRules } from '../src/core/flow.ts';
 import { dependencyCycles, nextSpec, parseDependencies, waitingFor } from '../src/core/select.ts';
 import { Store } from '../src/core/store.ts';
 import type { Spec } from '../src/core/store.ts';
@@ -272,6 +272,16 @@ test('without an agent that may merge, the run ends at Review and a person takes
     assert.match(b.store.getSpec(spec.id)!.humanNeeded!, /^approved but not merged: Merging is not allowed/);
   }
   assert.equal(b.store.getRun(run.id)!.status, 'finished');
+});
+
+test('a run obeys the flow rules: a refused move leaves the card where it is and the step says why', async () => {
+  const b = board();
+  b.store.setFlow({ ...b.store.flow, rules: readRules({ allowedMoves: { plan: ['backlog'] } }, b.store.flow.columns) }, { dirty: true });
+  const spec = b.add('One');
+  const run = b.controller.start();
+  await b.controller.idle();
+  assert.equal(b.column(spec.id), 'plan');
+  assert.ok(b.store.getRun(run.id)!.steps.some((s) => /was not moved to Build: Plan can only move to Backlog/.test(s.message)));
 });
 
 test('a flow with no reviewing agent stops at the column before the one that closes the issue', async () => {
