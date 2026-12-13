@@ -1,6 +1,9 @@
 // The flow is the user's definition of the board: an ordered list of columns.
 // Each column maps to a GitHub label (`flow:<id>`) and may hand cards to an agent.
 
+import { readGuardrails } from '../guardrails/check.ts';
+import type { Guardrails } from '../guardrails/check.ts';
+
 export interface Column {
   id: string;
   title: string;
@@ -45,6 +48,8 @@ export interface Flow {
   budgets?: Budgets;
   /** Shared with the flow; absent means no rules. */
   rules?: FlowRules;
+  /** Protected paths and size limits for publishing; shared like the budgets. Absent means the defaults. */
+  guardrails?: Guardrails;
 }
 
 export const emptyRules = (): FlowRules => ({ allowedMoves: {}, requiredConditions: {} });
@@ -249,7 +254,16 @@ export function normalizeFlow(input: unknown): Flow {
   // Rules that name a column that is gone are dropped, so a removed column never leaves a stale rule.
   const rules = source?.rules !== undefined ? readRules(source.rules, columns, true) : undefined;
   const hasRules = rules && (Object.keys(rules.allowedMoves).length > 0 || Object.keys(rules.requiredConditions).length > 0);
-  return { name, columns, ...(budgets ? { budgets } : {}), ...(hasRules ? { rules } : {}) };
+  // Guardrails that are not valid are ignored too, so the defaults apply.
+  let guardrails: Guardrails | undefined;
+  if (source?.guardrails !== undefined) {
+    try {
+      guardrails = readGuardrails(source.guardrails);
+    } catch {
+      guardrails = undefined;
+    }
+  }
+  return { name, columns, ...(budgets ? { budgets } : {}), ...(hasRules ? { rules } : {}), ...(guardrails ? { guardrails } : {}) };
 }
 
 /** The column a spec belongs to when its own column no longer exists. */

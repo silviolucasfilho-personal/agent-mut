@@ -227,7 +227,10 @@ test('a change to .github/ is never published', async () => {
   await w.run();
   assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
   assert.deepEqual(w.github.pullRequests, []);
-  assert.match(w.spec().pendingComments[0]!, /touches `\.github\/`, which an agent may not publish/);
+  assert.match(w.spec().pendingComments[0]!, /touches the protected path `\.github\/workflows\/ci\.yml`, which an agent may not publish/);
+  assert.match(w.log(), /protected path `\.github\/workflows\/ci\.yml`/);
+  // The commit is on the local branch.
+  assert.equal(git(w.dir, 'show', 'agent-mut/7-add-a-greeting:.github/workflows/ci.yml'), 'on: push');
 });
 
 test('a .github/ commit from an earlier run keeps the whole branch unpublished', async () => {
@@ -251,7 +254,7 @@ test('a .github/ commit from an earlier run keeps the whole branch unpublished',
   await again();
   assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
   assert.deepEqual(w.github.pullRequests, []);
-  assert.match(w.spec().pendingComments[1]!, /It changed 1 file .* The branch touches `\.github\/`, which an agent may not publish/);
+  assert.match(w.spec().pendingComments[1]!, /It changed 1 file .* The change touches the protected path `\.github\/workflows\/ci\.yml`, which an agent may not publish/);
 
   // Removing the workflow file again does not help: its commit is still in the branch.
   w.llm.worker = (request) => {
@@ -277,7 +280,51 @@ test('a workflow file renamed out of .github/ is not published either', async ()
   await w.run();
   assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
   assert.deepEqual(w.github.pullRequests, []);
-  assert.match(w.spec().pendingComments[0]!, /The branch touches `\.github\/`, which an agent may not publish/);
+  assert.match(w.spec().pendingComments[0]!, /The change touches the protected path `\.github\/workflows\/ci\.yml`, which an agent may not publish/);
+});
+
+test('a change to a lock file is not published, and the path is named', async () => {
+  const w = building(['edit', 'publish'], { issue: 7 });
+  w.llm.worker = (request) => {
+    writeFileSync(join(request.cwd, 'package-lock.json'), '{}\n');
+    writeFileSync(join(request.cwd, 'greeting.txt'), 'hello\n');
+    return { answer: { comment: 'Added the greeting.' }, denied: [] };
+  };
+  await w.run();
+  assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
+  assert.deepEqual(w.github.pullRequests, []);
+  assert.equal(git(w.dir, 'show', 'agent-mut/7-add-a-greeting:greeting.txt'), 'hello');
+  assert.match(w.spec().pendingComments[0]!, /protected path `package-lock\.json`.*Nothing was pushed\. The commit is on the local branch\./);
+  assert.match(w.log(), /protected path `package-lock\.json`/);
+});
+
+test('a change over the size limit is not published; the size and the limit are reported', async () => {
+  const w = building(['edit', 'publish'], { issue: 7 });
+  await w.act('guardrails.save', { sizeLimits: { maxFiles: 2, maxLines: 1000 } });
+  w.llm.worker = (request) => {
+    for (const name of ['a', 'b', 'c']) writeFileSync(join(request.cwd, `${name}.txt`), 'x\n');
+    return { answer: { comment: 'Added files.' }, denied: [] };
+  };
+  await w.run();
+  assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
+  assert.deepEqual(w.github.pullRequests, []);
+  assert.ok(git(w.dir, 'branch', '--list', 'agent-mut/7-add-a-greeting'));
+  const told = /The change is too large: 3 files and 3 lines \(added plus removed\); the limit is 2 files and 1000 lines/;
+  assert.match(w.spec().pendingComments[0]!, told);
+  assert.match(w.log(), told);
+});
+
+test('a change within the rules is published as before, and a binary file counts as a file with no lines', async () => {
+  const w = building(['edit', 'publish'], { issue: 7 });
+  await w.act('guardrails.save', { sizeLimits: { maxFiles: 2, maxLines: 2 } });
+  w.llm.worker = (request) => {
+    writeFileSync(join(request.cwd, 'image.bin'), Buffer.from([0, 1, 2, 0, 255, 0]));
+    writeFileSync(join(request.cwd, 'greeting.txt'), 'hello\nworld\n');
+    return { answer: { comment: 'Added.' }, denied: [] };
+  };
+  await w.run();
+  assert.equal(w.github.pullRequests.length, 1);
+  assert.equal(git(w.origin, 'show', 'agent-mut/7-add-a-greeting:greeting.txt'), 'hello\nworld');
 });
 
 test('commits left local by an earlier run are published once publishing is allowed', async () => {
@@ -323,14 +370,87 @@ test('an agent cannot redirect git by rewriting the .git file of its checkout', 
   assert.doesNotMatch(w.log(), /failed/);
 });
 
+test('a build with one refused call that commits and publishes is not marked, and the log has the refusal', async () => {
+  const w = building(['read', 'edit', 'publish']);
+  w.llm.worker = (request) => {
+    writeFileSync(join(request.cwd, 'greeting.txt'), 'hello\n');
+    return { answer: { comment: 'Added the greeting.' }, denied: ['Grep'] };
+  };
+  await w.run();
+  assert.match(w.log(), /builder: was refused 1 tool call beyond its permissions: Grep/);
+  assert.equal(w.github.pullRequests.length, 1);
+  assert.equal(w.spec().humanNeeded, undefined);
+});
+
 test('refused tool calls and an agent that changes nothing are reported', async () => {
   const w = building(['edit', 'publish']);
   w.llm.worker = () => ({ answer: { comment: 'Nothing to do.' }, denied: ['Read /etc/passwd'] });
   await w.run();
   assert.match(w.log(), /builder: was refused 1 tool call beyond its permissions: Read \/etc\/passwd/);
   assert.match(w.spec().pendingComments[0]!, /Nothing to do\. It made no changes to the repository\./);
-  assert.equal(git(w.dir, 'branch', '--list', 'agent-mut/*').includes('add-a-greeting'), true);
+  assert.equal(git(w.dir, 'branch', '--list', 'agent-mut/*'), '');
   assert.deepEqual(w.github.pullRequests, []);
+});
+
+test('an empty local branch at an old commit restarts at the start commit, and the log says so', async () => {
+  const w = building(['edit']);
+  const real = branchName({ id: w.spec().id, title: 'Add a greeting' });
+  git(w.dir, 'branch', real);
+  writeFileSync(join(w.dir, 'roles.txt'), 'roles\n');
+  git(w.dir, 'add', '-A');
+  git(w.dir, 'commit', '-q', '-m', 'roles');
+  let seen = '';
+  w.llm.worker = (request) => {
+    seen = existsSync(join(request.cwd, 'roles.txt')) ? 'yes' : 'no';
+    return { answer: { comment: 'Nothing.' }, denied: [] };
+  };
+  await w.run();
+  assert.equal(seen, 'yes');
+  assert.match(w.log(), /builder: restarted the stale empty branch/);
+});
+
+test('a build that changes nothing leaves no branch, and a continued branch is never removed', async () => {
+  const w = building(['edit']);
+  w.llm.worker = () => ({ answer: { comment: 'Nothing.' }, denied: [] });
+  await w.run();
+  assert.equal(git(w.dir, 'branch', '--list', 'agent-mut/*'), '');
+  assert.doesNotMatch(w.log(), /restarted/);
+});
+
+test('a local branch with a commit of its own is continued and keeps the commit', async () => {
+  const w = building(['edit']);
+  const branch = branchName({ id: w.spec().id, title: 'Add a greeting' });
+  git(w.dir, 'switch', '-q', '-c', branch);
+  writeFileSync(join(w.dir, 'mine.txt'), 'mine\n');
+  git(w.dir, 'add', '-A');
+  git(w.dir, 'commit', '-q', '-m', 'mine');
+  const mine = git(w.dir, 'rev-parse', 'HEAD');
+  git(w.dir, 'switch', '-q', 'main');
+  let seen = '';
+  w.llm.worker = (request) => {
+    seen = existsSync(join(request.cwd, 'mine.txt')) ? 'yes' : 'no';
+    return { answer: { comment: 'Nothing.' }, denied: [] };
+  };
+  await w.run();
+  assert.equal(seen, 'yes');
+  assert.equal(git(w.dir, 'rev-parse', branch), mine);
+  assert.doesNotMatch(w.log(), /restarted/);
+});
+
+test('an empty branch that is on the remote is continued, not moved', async () => {
+  const { dir } = project();
+  const old = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'push', '-q', 'origin', 'main:refs/heads/agent-mut/s1');
+  git(dir, 'fetch', '-q', 'origin');
+  git(dir, 'branch', 'agent-mut/s1', old);
+  writeFileSync(join(dir, 'later.txt'), 'later\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'later');
+  const checkout = await Checkout.open(dir, 's1', 'agent-mut/s1', 'HEAD');
+  assert.equal(checkout.restarted, false);
+  assert.ok(!existsSync(join(checkout.path, 'later.txt')));
+  assert.equal(git(dir, 'rev-parse', 'agent-mut/s1'), old);
+  await checkout.close();
 });
 
 test('an agent with only the read tool reads a checkout and rewrites the spec', async () => {

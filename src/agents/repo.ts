@@ -6,6 +6,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { run } from '../github/gh.ts';
+import type { ChangedFile } from '../guardrails/check.ts';
 
 async function git(cwd: string, args: string[], options: { input?: string; env?: Record<string, string> } = {}): Promise<string> {
   // Hooks are switched off: they could run project scripts that an agent has just changed.
@@ -76,6 +77,8 @@ export class Checkout {
   private readonly startPoint: string;
   /** The branch did not exist before this checkout made it. */
   private readonly created: boolean;
+  /** The branch existed with no commits of its own and was moved to the start point. */
+  restarted = false;
 
   private constructor(projectDir: string, path: string, branch: string | undefined, gitDir: string, startPoint = 'HEAD', created = false) {
     this.projectDir = projectDir;
@@ -99,19 +102,30 @@ export class Checkout {
       throw new Error('agents with tools need a git repository with at least one commit');
     }
     const path = join(projectDir, '.agent-mut', 'worktrees', name);
+    let restarted = false;
     const created = await serialized(async () => {
       if (existsSync(path)) await git(projectDir, ['worktree', 'remove', '--force', path]);
       await git(projectDir, ['worktree', 'prune']);
       if (branch === undefined) await git(projectDir, ['worktree', 'add', '--detach', path, startPoint]);
-      else if (await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])) await git(projectDir, ['worktree', 'add', path, branch]);
-      else {
+      else if (await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])) {
+        // A branch with no commits of its own that is not on the remote holds no work: it restarts at the current code.
+        const own = (await git(projectDir, ['rev-list', '--count', `${startPoint}..refs/heads/${branch}`])).trim();
+        const remote = await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`]);
+        if (own === '0' && !remote) {
+          await git(projectDir, ['branch', '-f', branch, startPoint]);
+          restarted = true;
+        }
+        await git(projectDir, ['worktree', 'add', path, branch]);
+      } else {
         await git(projectDir, ['worktree', 'add', '-b', branch, path, startPoint]);
         return true;
       }
       return false;
     });
     const gitDir = (await git(path, ['rev-parse', '--absolute-git-dir'])).trim();
-    return new Checkout(projectDir, path, branch, gitDir, startPoint, created);
+    const checkout = new Checkout(projectDir, path, branch, gitDir, startPoint, created);
+    checkout.restarted = restarted;
+    return checkout;
   }
 
   /** Fetches the branch as it is on GitHub and returns the ref to start from. */
@@ -175,6 +189,25 @@ export class Checkout {
     const local = (await git(this.projectDir, ['rev-parse', ref])).trim();
     const remote = await git(this.projectDir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${this.branch}`]).catch(() => '');
     return { files, published: remote.trim() === local };
+  }
+
+  /**
+   * The files the branch changes against where it started, with the lines each adds and
+   * removes, for the publish guardrails. A binary file counts as a file with 0 lines. A
+   * file that a later commit undid is listed too, with 0 lines, as `ahead` lists it.
+   */
+  async changes(): Promise<ChangedFile[]> {
+    if (!this.branch) throw new Error('a detached checkout has no branch');
+    const ref = `refs/heads/${this.branch}`;
+    // Without rename detection, so that a file moved away is listed under its old path too.
+    const stat = await git(this.projectDir, ['diff', '--numstat', '--no-renames', '-z', `${this.startPoint}...${ref}`]);
+    const changed = new Map<string, ChangedFile>();
+    for (const entry of stat.split('\0')) {
+      const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(entry);
+      if (match) changed.set(match[3]!, { path: match[3]!, added: Number(match[1]) || 0, removed: Number(match[2]) || 0 });
+    }
+    for (const path of (await this.ahead()).files) if (!changed.has(path)) changed.set(path, { path, added: 0, removed: 0 });
+    return [...changed.values()];
   }
 
   async push(): Promise<void> {
