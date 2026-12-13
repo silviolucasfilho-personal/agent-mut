@@ -30,6 +30,8 @@ Options:
   --port <number>    Port for serve (default 4747)
   --repo <owner/name>  GitHub repository (default: the repository of the current directory)
   --no-github        Work without GitHub
+  --no-auto-sync     Do not sync on its own in this run (serve, act, spec new)
+  --sync-interval <seconds>  serve: time between automatic syncs (default 60, at least 15)
   --model <name>     Model for the agents (default: sonnet, or $AGENT_MUT_MODEL)
   --tab <title>      render: only this tab (Board, Flow, Agents, Activity)
   --spec <id|issue>  render: only this spec, opened in the editor
@@ -75,6 +77,8 @@ async function main(): Promise<number> {
       port: { type: 'string', default: '4747' },
       repo: { type: 'string' },
       'no-github': { type: 'boolean', default: false },
+      'no-auto-sync': { type: 'boolean', default: false },
+      'sync-interval': { type: 'string', default: '60' },
       model: { type: 'string' },
       tab: { type: 'string' },
       spec: { type: 'string' },
@@ -94,13 +98,34 @@ async function main(): Promise<number> {
   const store = new Store(process.cwd());
   const github = await connect(store, values.repo, !values['no-github']);
 
+  /** Shares local changes when automatic sync is on; returns what to tell the user. */
+  const shareNow = async (): Promise<string | undefined> => {
+    if (!github || values['no-auto-sync'] || !store.autoSync || !store.unshared()) return undefined;
+    try {
+      return describeReport(await syncAll(store, github));
+    } catch (error) {
+      return `Not shared yet, GitHub could not be reached: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  };
+
   switch (command) {
     case 'serve': {
       if (!Number.isInteger(port) || port < 1 || port > 65535) {
         process.stderr.write(`Invalid port: ${values.port}\n`);
         return 2;
       }
-      const app = createApp({ store, llm: new ClaudeCli(values.model), github });
+      const interval = Number(values['sync-interval']);
+      if (!Number.isFinite(interval) || interval < 15) {
+        process.stderr.write(`Invalid --sync-interval: ${values['sync-interval']} (seconds, at least 15)\n`);
+        return 2;
+      }
+      const app = createApp({
+        store,
+        llm: new ClaudeCli(values.model),
+        github,
+        // The flag switches it off for this run only; the saved choice stays as it is.
+        autoSync: { intervalMs: interval * 1000, ...(values['no-auto-sync'] ? { enabled: false } : {}) },
+      });
       app.server.on('error', (error: NodeJS.ErrnoException) => {
         const reason = error.code === 'EADDRINUSE' ? `port ${port} is already in use; choose another with --port` : error.message;
         process.stderr.write(`agent-mut could not start: ${reason}\n`);
@@ -109,7 +134,9 @@ async function main(): Promise<number> {
       // Loopback only: the workspace is for this machine.
       app.server.listen(port, '127.0.0.1', () => {
         process.stdout.write(`agent-mut is running at http://127.0.0.1:${port}\n`);
-        process.stdout.write(github ? `Sharing through issues of ${github.repo}\n` : 'No GitHub repository found: working locally\n');
+        const auto = app.autoSync?.on ? `, syncing on its own every ${interval} seconds` : ', syncing only when asked';
+        process.stdout.write(github ? `Sharing through issues of ${github.repo}${auto}\n` : 'No GitHub repository found: working locally\n');
+        app.autoSync?.start();
       });
       return await new Promise<number>(() => {});
     }
@@ -129,7 +156,9 @@ async function main(): Promise<number> {
         return 2;
       }
       const spec = store.createSpec({ title, body: await stdinText() });
-      process.stdout.write(`Created ${spec.id} "${spec.title}" in ${store.flow.columns[0]!.title}. Run \`agent-mut sync\` to share it.\n`);
+      process.stdout.write(`Created ${spec.id} "${spec.title}" in ${store.flow.columns[0]!.title}.\n`);
+      const shared = await shareNow();
+      process.stdout.write(shared ? `${shared}\n` : 'Run `agent-mut sync` to share it.\n');
       return 0;
     }
     case 'render': {
@@ -203,6 +232,7 @@ async function main(): Promise<number> {
       const dataOf = (views: SurfaceView[]): Json => views.find((view) => view.surfaceId === surfaceId)?.dataModel ?? {};
       const live = await liveSnapshot(port, store.projectDir);
       let report: ActionReport;
+      let shared: string | undefined;
       if (live) {
         const response = await fetch(`http://127.0.0.1:${port}/a2ui/message?wait=1`, {
           method: 'POST',
@@ -226,9 +256,11 @@ async function main(): Promise<number> {
         // Nobody is left to finish the work once this process ends, so wait for the agents.
         while (store.running.size > 0) await new Promise((resolve) => setTimeout(resolve, 200));
         report.running = 0;
+        // A running workspace would share the change on its own; here it is done at once.
+        if (name !== 'sync.run' && !report.status?.startsWith('⚠')) shared = await shareNow();
       }
       const working = report.running > 0 ? ` An agent is still working on ${report.running} spec${report.running === 1 ? '' : 's'}; render again to see the result.` : '';
-      process.stdout.write(`${report.status ?? 'Done.'}${working}\n`);
+      process.stdout.write(`${report.status ?? 'Done.'}${working}${shared ? `\n${shared}` : ''}\n`);
       return report.status?.startsWith('⚠') ? 1 : 0;
     }
     case 'status': {

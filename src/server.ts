@@ -13,6 +13,8 @@ import { APP_SURFACE, Dashboard } from './agents/dashboard.ts';
 import type { Llm } from './agents/llm.ts';
 import { Runtime } from './agents/runtime.ts';
 import type { Store } from './core/store.ts';
+import { AutoSync } from './github/autosync.ts';
+import type { AutoSyncOptions } from './github/autosync.ts';
 import type { GitHub } from './github/gh.ts';
 
 const WEB_DIR = join(import.meta.dirname, '..', 'web');
@@ -25,6 +27,8 @@ const TYPES: Record<string, string> = {
 const MAX_BODY = 1_000_000;
 
 export interface App {
+  /** Automatic sync; call start() once the workspace is serving. Undefined without a GitHub repository. */
+  autoSync: AutoSync | undefined;
   server: Server;
   runtime: Runtime;
   surfaces: Surfaces;
@@ -74,15 +78,33 @@ export async function runAndReport(runtime: Runtime, action: Pick<UserAction, 'n
   return { status: status || null, running: store.running.size };
 }
 
-export function createApp(options: { store: Store; llm: Llm; github: GitHub | undefined }): App {
+export function createApp(options: { store: Store; llm: Llm; github: GitHub | undefined; autoSync?: Partial<AutoSyncOptions> }): App {
   const { store, llm, github } = options;
   const surfaces = new Surfaces();
   const info = `${github ? github.repo : 'local only (no GitHub repository)'} · model: ${llm.name}`;
   const dashboard = new Dashboard(store, surfaces, info);
-  const runtime = new Runtime({ store, surfaces, dashboard, llm, github }, builtinAgents);
-  dashboard.start();
-
   const clients = new Set<ServerResponse>();
+  const showAutoSync = (): void => {
+    if (!autoSync) return;
+    dashboard.setAppData('/autoSync', `Automatic sync: ${!autoSync.on ? 'off' : autoSync.failing ? 'on, GitHub not reachable' : 'on'}`);
+  };
+  const autoSync: AutoSync | undefined = github
+    ? new AutoSync(
+        store,
+        github,
+        {
+          // Somebody can only be typing in the editor while a renderer is connected.
+          editing: () => (clients.size > 0 ? dashboard.editingSpec : undefined),
+          changed: showAutoSync,
+          problem: (text) => dashboard.status(`⚠ ${text}`),
+        },
+        options.autoSync,
+      )
+    : undefined;
+  const runtime = new Runtime({ store, surfaces, dashboard, llm, github, autoSync }, builtinAgents);
+  dashboard.start();
+  showAutoSync();
+
   const write = (response: ServerResponse, message: ServerMessage): void => {
     response.write(`data: ${JSON.stringify(message)}\n\n`);
   };
@@ -168,8 +190,9 @@ export function createApp(options: { store: Store; llm: Llm; github: GitHub | un
   });
 
   server.on('close', () => {
+    autoSync?.stop();
     for (const client of clients) client.end();
   });
 
-  return { server, runtime, surfaces };
+  return { autoSync, server, runtime, surfaces };
 }

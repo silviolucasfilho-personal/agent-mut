@@ -38,6 +38,7 @@ agent-mut status             print the board
 agent-mut render             print the interface as Markdown
 agent-mut act <action> [json]  send an action, as a button of the interface would
   --port <n>  --repo <owner/name>  --no-github  --model <name>
+  --no-auto-sync  --sync-interval <seconds>
 ```
 
 `sync`, `spec new` and `status` load the state from the files once, and so does a
@@ -88,7 +89,8 @@ the folder into another project's `.claude/skills/` to use it there.
 5. **Ask for an interface.** *"Show a panel with the specs that are not shared
    yet."* The assistant answers with A2UI components, which are checked against the
    catalog before they reach the screen.
-6. **Sync.** *Sync with GitHub* shares everything and pulls what others changed.
+6. **Sync.** The workspace shares everything and pulls what others changed on its
+   own; *Sync with GitHub* does it at once.
 
 ## Agents with tools
 
@@ -131,6 +133,27 @@ Any issue you label `spec` on GitHub appears on the board at the next sync. Movi
 it there is changing its `flow:` label. A local change that has not been shared yet
 wins over the remote copy; otherwise the remote copy wins.
 
+### Automatic sync
+
+A running workspace syncs on its own: when it starts, every 60 seconds
+(`--sync-interval <seconds>`, 15 at least), and 3 seconds after the last local
+change. Everything you create or move is therefore shared without asking, as
+public as the repository's issues are.
+
+- **Turning it off:** the *Automatic sync: on* button in the header switches it
+  off and on; the choice is kept for this machine in `.agent-mut/meta.json`.
+  `--no-auto-sync` switches it off for one run. *Sync with GitHub* always works.
+- **When GitHub cannot be reached:** the wait doubles after each failure, up to
+  15 minutes, and the failure is reported once. A manual sync that works ends
+  the wait.
+- **While you type:** a spec that is open in the editor of a connected browser is
+  not replaced by an automatic sync; a change made on GitHub arrives after you
+  close the panel. What you save is still pushed.
+- **Quiet:** an automatic sync that moved nothing leaves no status line and no
+  activity entry. Only one sync runs at a time.
+- **Without a running workspace,** `agent-mut act` and `agent-mut spec new` sync
+  right after the change they make, unless automatic sync is off.
+
 ## Architecture
 
 ```
@@ -146,7 +169,7 @@ src/agents/repo.ts                 git worktree, commit and push for agents with
 src/a2ui/                          protocol types, the catalog and its validator, surface state
 src/a2ui/markdown.ts               the Markdown renderer behind `agent-mut render`
 src/core/                          the flow model and the local store
-src/github/                        `gh` wrapper and the issue sync
+src/github/                        `gh` wrapper, the issue sync and its automatic schedule
 ```
 
 The catalog (`GET /a2ui/catalog.json`) is a subset of the A2UI basic catalog —
@@ -175,7 +198,6 @@ npm run typecheck
 
 - Agents that run commands (tests, builds). That needs a sandbox.
 - Showing an issue's discussion inside agent-mut.
-- Syncing on its own; sync runs when you ask.
 - Rules about which column a spec may move to.
 - Deleting a spec from the interface.
 - A2UI capability negotiation: the bundled renderer and the server share one catalog.

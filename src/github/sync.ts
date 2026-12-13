@@ -190,7 +190,7 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
   report.pushed++;
 }
 
-async function syncSpecs(store: Store, github: GitHub, report: SyncReport): Promise<void> {
+async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep: (specId: string) => boolean): Promise<void> {
   const flow = store.flow;
   const hasClosingColumn = flow.columns.some((column) => column.closes);
   const remotes = new Map<number, Issue>();
@@ -209,7 +209,7 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport): Prom
       const created = store.createSpec({ title, body, column, issue: remote.number });
       store.saveSpec({ ...created, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt });
       report.pulled++;
-    } else if (!local.dirty && local.remoteUpdatedAt !== remote.updatedAt) {
+    } else if (!local.dirty && local.remoteUpdatedAt !== remote.updatedAt && !keep(local.id)) {
       const changed = local.title !== title || local.body !== body || local.column !== column;
       store.saveSpec({
         ...local,
@@ -235,7 +235,27 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport): Prom
   }
 }
 
-export async function syncAll(store: Store, github: GitHub): Promise<SyncReport> {
+export interface SyncOptions {
+  /**
+   * Says whether a spec's local text is kept even when the issue changed (it is pulled
+   * by a later sync). Asked at the moment the spec would be replaced, not when the sync
+   * starts: the answer can change while the sync waits for GitHub.
+   */
+  keep?: (specId: string) => boolean;
+}
+
+const active = new WeakMap<Store, Promise<SyncReport>>();
+
+/** Syncs unless a sync of this store is already running; then it waits for that one and returns its report. */
+export function syncOnce(store: Store, github: GitHub, options: SyncOptions = {}): Promise<SyncReport> {
+  const current = active.get(store);
+  if (current) return current;
+  const next = syncAll(store, github, options).finally(() => active.delete(store));
+  active.set(store, next);
+  return next;
+}
+
+export async function syncAll(store: Store, github: GitHub, options: SyncOptions = {}): Promise<SyncReport> {
   const report: SyncReport = { pulled: 0, pushed: 0, comments: 0, notes: [] };
   await github.ensureLabels([
     { name: SPEC_LABEL, color: '1d76db', description: 'A spec managed with agent-mut' },
@@ -247,7 +267,7 @@ export async function syncAll(store: Store, github: GitHub): Promise<SyncReport>
     store.flow.columns.map((column) => ({ name: columnLabel(column.id), color: 'c5def5', description: `agent-mut column: ${column.title}` })),
   );
   await syncAgents(store, github, report);
-  await syncSpecs(store, github, report);
+  await syncSpecs(store, github, report, options.keep ?? (() => false));
   return report;
 }
 

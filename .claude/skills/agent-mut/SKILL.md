@@ -57,7 +57,8 @@ render the part that changed and show it.
 | Delete an agent | `agent.delete {"name": "…"}` |
 | Ask in plain language | `assistant.prompt {"prompt": "…"}` |
 | Close a panel | `surface.close {"surfaceId": "gen_…"}` |
-| Share and pull through GitHub | `sync.run {}` |
+| Share and pull through GitHub now | `sync.run {}` |
+| Turn automatic sync on or off | `sync.auto {"on": true}` or `{"on": false}` |
 
 `{"@path": "/pointer"}` stands for the current value at that place of the interface's
 data; `act` fills it in. For a button that is not in this table (a generated panel, a
@@ -70,7 +71,8 @@ Pass a long context on stdin instead of the command line:
 ## Before you act
 
 - **Only on the user's request.** Rendering is free; an action changes the workspace.
-- **`sync.run` writes to GitHub issues**, which other people see. Run it when the user asks for a sync, not as a follow-up to another action.
+- **Sync is automatic by default.** The header shows `[Automatic sync: on]`. While it is on, every action that changes a spec, the flow or an agent is written to the repository's GitHub issues a few seconds later, where other people see it; with no workspace running, `act` syncs right after the change and prints the result. Nothing has to be synced by hand then, and a card that still says `local` or `not shared` right after an action will change by itself.
+- **When it is off**, `sync.run` is the only thing that writes to GitHub. Run it when the user asks for a sync, not as a follow-up to another action.
 - **Moving a card into a column with an agent starts a model run** (the column title shows the agent, as in "Spec · spec-writer"). Say so when the user may not expect it. `act` returns while the agent is still working when the workspace is running; render again later to see the result.
 - **Tools in `agent.save` are permissions** (`read`, `edit`, `publish`). Send only the ones the user named in this conversation; when they named none, send `[]`.
 - **`agent.delete` and `flow.remove` cannot be undone** from the interface. Confirm the name first when the request was not explicit.

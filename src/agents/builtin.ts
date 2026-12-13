@@ -7,7 +7,7 @@ import { normalizeFlow } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
 import { AGENT_NAME, normalizeTools } from '../core/store.ts';
 import type { AgentDef, Spec, Tool } from '../core/store.ts';
-import { describeReport, syncAll } from '../github/sync.ts';
+import { describeReport, syncOnce } from '../github/sync.ts';
 import { Checkout, baseBranch, branchName } from './repo.ts';
 import { errorMessage, textOf } from './runtime.ts';
 import type { Agent, Context } from './runtime.ts';
@@ -422,24 +422,24 @@ const agentBuilder: Agent = {
 // ---------------------------------------------------------------------------
 // sync: shares everything through GitHub issues.
 
-let syncing = false;
-
 const syncAgent: Agent = {
   name: 'sync',
   description: 'Shares specs, the flow and the agents through GitHub issues.',
   actions: {
-    run: async (_input, { store, dashboard, github }) => {
+    run: async (_input, { store, dashboard, github, autoSync }) => {
       if (!github) throw new Error('No GitHub repository was found. Run agent-mut inside a repository that `gh` can reach.');
-      if (syncing) return;
-      syncing = true;
       dashboard.status(`Syncing with ${github.repo}…`);
-      try {
-        const summary = describeReport(await syncAll(store, github));
-        store.log('sync', summary);
-        dashboard.status(summary);
-      } finally {
-        syncing = false;
-      }
+      const summary = describeReport(await syncOnce(store, github));
+      store.log('sync', summary);
+      dashboard.status(summary);
+      autoSync?.succeeded();
+    },
+    // Turns automatic sync on or off; the choice is kept for this machine.
+    auto: (input, { dashboard, autoSync }) => {
+      if (!autoSync) throw new Error('No GitHub repository was found, so there is nothing to sync with.');
+      const on = typeof input.on === 'boolean' ? input.on : !autoSync.on;
+      autoSync.setOn(on);
+      dashboard.status(on ? 'Automatic sync is on.' : 'Automatic sync is off. Use "Sync with GitHub" to share and pull.');
     },
   },
 };

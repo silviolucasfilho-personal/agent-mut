@@ -53,7 +53,7 @@ export interface LogEntry {
   message: string;
 }
 
-export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log';
+export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings';
 
 interface Meta {
   repo?: string;
@@ -62,6 +62,8 @@ interface Meta {
   /** Issues of agents that were deleted locally and must be closed on the next sync. */
   closeIssues: number[];
   nextSpec: number;
+  /** Whether a running workspace syncs on its own. A choice of this machine; not shared. */
+  autoSync: boolean;
 }
 
 export const AGENT_NAME = /^[a-z][a-z0-9-]{1,39}$/;
@@ -165,6 +167,7 @@ export class Store extends EventEmitter {
       flowDirty: savedMeta.flowDirty ?? false,
       closeIssues: Array.isArray(savedMeta.closeIssues) ? savedMeta.closeIssues.filter((n) => typeof n === 'number') : [],
       nextSpec: typeof savedMeta.nextSpec === 'number' ? savedMeta.nextSpec : 1,
+      autoSync: savedMeta.autoSync !== false,
     };
 
     try {
@@ -342,6 +345,32 @@ export class Store extends EventEmitter {
     this.meta.closeIssues = [];
     this.writeMeta();
     return issues;
+  }
+
+  // Sync
+
+  get autoSync(): boolean {
+    return this.meta.autoSync;
+  }
+
+  setAutoSync(on: boolean): void {
+    this.meta.autoSync = on;
+    this.writeMeta();
+    this.emit('change', 'settings');
+  }
+
+  /** Describes everything that GitHub does not have yet; empty when all is shared. */
+  unshared(): string {
+    const parts: string[] = [];
+    if (this.meta.flowDirty) parts.push(`flow:${JSON.stringify(this.flowValue)}`);
+    if (this.meta.closeIssues.length > 0) parts.push(`close:${this.meta.closeIssues.join(',')}`);
+    for (const agent of this.agents()) {
+      if (agent.dirty || agent.issue === undefined) parts.push(`agent:${JSON.stringify([agent.name, agent.description, agent.instructions])}`);
+    }
+    for (const spec of this.specMap.values()) {
+      if (spec.dirty) parts.push(`spec:${spec.id}:${spec.updatedAt}:${spec.pendingComments.length}`);
+    }
+    return parts.join('\n');
   }
 
   // Activity log

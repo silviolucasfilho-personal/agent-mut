@@ -4,6 +4,7 @@
 import type { JsonObject, UserAction } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { Store } from '../core/store.ts';
+import type { AutoSync } from '../github/autosync.ts';
 import type { GitHub } from '../github/gh.ts';
 import type { Dashboard } from './dashboard.ts';
 import type { Llm } from './llm.ts';
@@ -15,6 +16,8 @@ export interface Context {
   llm: Llm;
   /** Undefined when the project has no GitHub repository that `gh` can reach. */
   github: GitHub | undefined;
+  /** Set by a workspace that has a GitHub repository. */
+  autoSync?: AutoSync;
 }
 
 export type Handler = (input: JsonObject, context: Context) => Promise<void> | void;
