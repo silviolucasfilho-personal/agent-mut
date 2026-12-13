@@ -2,7 +2,7 @@
 // that the rules can be tested without agents or GitHub.
 
 import type { Flow } from './flow.ts';
-import type { Spec } from './store.ts';
+import type { LinkedPullRequest, Spec } from './store.ts';
 
 const ISSUE_REF = /#(\d+)\b|\/issues\/(\d+)\b/g;
 
@@ -61,6 +61,15 @@ export function unmetDependencies(spec: Spec, specs: Spec[], flow: Flow): number
     const dependency = specs.find((other) => other.issue === issue);
     return !dependency || !closing.has(dependency.column);
   });
+}
+
+/**
+ * The pull request a card shows: the open one, or undefined when none is open (this
+ * includes no pull requests). When several are open, the highest number, which is
+ * the most recently opened, is shown.
+ */
+export function pullRequestToShow(pullRequests: LinkedPullRequest[] | undefined): LinkedPullRequest | undefined {
+  return (pullRequests ?? []).filter((pr) => pr.open).sort((a, b) => b.number - a.number)[0];
 }
 
 const idNumber = (spec: Spec): number => Number(spec.id.slice(1));

@@ -201,6 +201,12 @@ spec in the editor, oldest first, with an *agent* mark on comments written by ag
 edit on GitHub is pulled, a deletion is not. If the comments cannot be fetched, the
 sync reports it and the rest of the sync still completes.
 
+Each sync also pulls the open pull requests whose description closes a spec's issue
+("Closes #12"). A card on the board shows the number of the open one as a link to it
+(`PR #123`); with several open, the highest number; with none, nothing. A closed or
+merged pull request is not shown. The number follows the next sync after the pull
+request is linked or changed.
+
 ### Automatic sync
 
 A running workspace syncs on its own: when it starts, every 60 seconds

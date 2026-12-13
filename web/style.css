@@ -447,6 +447,11 @@ textarea.input {
   gap: 6px;
 }
 
+/* A card without a pull request has an empty line for it: show nothing. */
+.kanban-card .text:empty {
+  display: none;
+}
+
 .kanban-dragging {
   opacity: 0.45;
 }

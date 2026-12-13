@@ -1,16 +1,65 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { normalizeFlow } from '../src/core/flow.ts';
+import { pullRequestToShow } from '../src/core/select.ts';
 import { Store } from '../src/core/store.ts';
 import { parseComments } from '../src/github/gh.ts';
+import type { PullRequest } from '../src/github/gh.ts';
 import { AGENT_ISSUE_LABEL, FLOW_ISSUE_LABEL, columnOfIssue, extractJsonBlock, isAgentComment, jsonBlock, syncAll } from '../src/github/sync.ts';
-import { FakeGitHub, tempProject } from './helpers.ts';
+import { FakeGitHub, ReviewGitHub, tempProject } from './helpers.ts';
 
 test('a JSON block survives awkward content', () => {
   const value = { instructions: 'Use ```code``` fences\nand "quotes"' };
   assert.deepEqual(extractJsonBlock(`intro\n\n${jsonBlock(value)}\n\noutro`), value);
   assert.equal(extractJsonBlock('no block'), undefined);
   assert.equal(extractJsonBlock('```json\n{broken\n```'), undefined);
+});
+
+test('the card shows the open pull request, or nothing', () => {
+  const pr = (number: number, open: boolean) => ({ number, url: `https://github.com/owner/project/pull/${number}`, open });
+  assert.equal(pullRequestToShow(undefined), undefined);
+  assert.equal(pullRequestToShow([]), undefined);
+  assert.equal(pullRequestToShow([pr(4, true)])?.number, 4);
+  assert.equal(pullRequestToShow([pr(4, false), pr(5, true)])?.number, 5);
+  assert.equal(pullRequestToShow([pr(4, false), pr(5, false)]), undefined);
+  // Several open ones: the most recent (highest number).
+  assert.equal(pullRequestToShow([pr(6, true), pr(5, true)])?.number, 6);
+});
+
+test('sync keeps the linked pull request of a spec up to date, and the board shows it', async () => {
+  const store = new Store(tempProject());
+  const github = new ReviewGitHub();
+  const spec = store.createSpec({ title: 'Login', body: 'Users sign in.' });
+  await syncAll(store, github);
+  const issue = store.getSpec(spec.id)!.issue!;
+  const shown = () => pullRequestToShow(store.getSpec(spec.id)!.pullRequests);
+
+  assert.equal(shown(), undefined);
+
+  const open = (number: number): PullRequest => ({
+    number,
+    url: `https://github.com/owner/project/pull/${number}`,
+    title: 'Work',
+    body: `Closes #${issue}`,
+    head: `b${number}`,
+    base: 'main',
+    headOid: 'a'.repeat(40),
+    draft: false,
+    fork: false,
+  });
+  github.open.push(open(7));
+  await syncAll(store, github);
+  assert.equal(shown()?.number, 7);
+  assert.equal(store.getSpec(spec.id)!.dirty, false);
+
+  // The linked pull request changes: the card follows without an edit.
+  github.open.splice(0, 1, open(9));
+  await syncAll(store, github);
+  assert.equal(shown()?.number, 9);
+
+  github.open.length = 0;
+  await syncAll(store, github);
+  assert.equal(shown(), undefined);
 });
 
 test('the first sync shares the flow, the agents and the specs as issues', async () => {

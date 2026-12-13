@@ -353,8 +353,12 @@ const renderers = {
         tabIndex: 0,
         role: 'button',
         dataset: { key: keyOf(component, scope) },
-        onclick: open,
+        // A click on a link inside the card (the pull request) follows the link and does not open the spec.
+        onclick: (event) => {
+          if (!event.target.closest?.('a')) open();
+        },
         onkeydown: (event) => {
+          if (event.target.closest?.('a')) return;
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
             open();
