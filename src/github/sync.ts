@@ -5,7 +5,7 @@
 // A local change that has not been shared yet (dirty) wins over the remote copy.
 // The tools of an agent are not shared: each person grants them on their own machine.
 
-import { FLOW_LABEL_PREFIX, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
+import { FLOW_LABEL_PREFIX, HUMAN_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
 import type { Flow } from '../core/flow.ts';
 import { AGENT_NAME } from '../core/store.ts';
 import type { AgentDef, Spec, Store } from '../core/store.ts';
@@ -35,6 +35,7 @@ export function extractJsonBlock(body: string): unknown {
   }
 }
 
+const MARKED_ON_GITHUB = 'marked "human needed" on GitHub';
 const normalizeText = (text: string): string => text.replace(/\r\n/g, '\n');
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -146,7 +147,7 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
   let url = spec.url;
 
   if (issue === undefined) {
-    const created = await github.createIssue({ title: spec.title, body: spec.body, labels: [SPEC_LABEL, label] });
+    const created = await github.createIssue({ title: spec.title, body: spec.body, labels: [SPEC_LABEL, label, ...(spec.humanNeeded === undefined ? [] : [HUMAN_LABEL])] });
     issue = created.number;
     url = created.url;
     // Record the issue at once, so a failure below cannot lead to a second issue.
@@ -157,8 +158,8 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
     await github.editIssue(issue, {
       title: spec.title,
       body: spec.body,
-      addLabels: [SPEC_LABEL, label].filter((l) => !current.includes(l)),
-      removeLabels: current.filter((l) => l.startsWith(FLOW_LABEL_PREFIX) && l !== label),
+      addLabels: [SPEC_LABEL, label, ...(spec.humanNeeded === undefined ? [] : [HUMAN_LABEL])].filter((l) => !current.includes(l)),
+      removeLabels: current.filter((l) => (l.startsWith(FLOW_LABEL_PREFIX) && l !== label) || (l === HUMAN_LABEL && spec.humanNeeded === undefined)),
     });
     if (remote?.state !== state) await github.setState(issue, state);
   }
@@ -207,15 +208,19 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
     if (!local) {
       if (remote.state === 'closed' && !hasClosingColumn) continue;
       const created = store.createSpec({ title, body, column, issue: remote.number });
-      store.saveSpec({ ...created, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt });
+      const humanNeeded = remote.labels.includes(HUMAN_LABEL) ? MARKED_ON_GITHUB : undefined;
+      store.saveSpec({ ...created, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt, humanNeeded });
       report.pulled++;
     } else if (!local.dirty && local.remoteUpdatedAt !== remote.updatedAt && !keep(local.id)) {
-      const changed = local.title !== title || local.body !== body || local.column !== column;
+      // The label is the mark: added on GitHub it marks the spec, removed there it clears the mark.
+      const humanNeeded = remote.labels.includes(HUMAN_LABEL) ? (local.humanNeeded ?? MARKED_ON_GITHUB) : undefined;
+      const changed = local.title !== title || local.body !== body || local.column !== column || local.humanNeeded !== humanNeeded;
       store.saveSpec({
         ...local,
         title,
         body,
         column,
+        humanNeeded,
         url: remote.url,
         dirty: relabel,
         remoteUpdatedAt: remote.updatedAt,
@@ -261,6 +266,7 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     { name: SPEC_LABEL, color: '1d76db', description: 'A spec managed with agent-mut' },
     { name: FLOW_ISSUE_LABEL, color: '5319e7', description: 'The agent-mut flow definition' },
     { name: AGENT_ISSUE_LABEL, color: '5319e7', description: 'An agent-mut agent definition' },
+    { name: HUMAN_LABEL, color: 'd93f0b', description: 'The spec waits for a person; agent-mut runs leave it alone' },
   ]);
   await syncFlow(store, github, report);
   await github.ensureLabels(

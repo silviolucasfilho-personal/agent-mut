@@ -1,0 +1,96 @@
+// Which spec an autonomous run works on next. Pure functions over the board, so
+// that the rules can be tested without agents or GitHub.
+
+import type { Flow } from './flow.ts';
+import type { Spec } from './store.ts';
+
+const ISSUE_REF = /#(\d+)\b|\/issues\/(\d+)\b/g;
+
+function referencesIn(text: string): number[] {
+  return [...text.matchAll(ISSUE_REF)].map((match) => Number(match[1] ?? match[2]));
+}
+
+/**
+ * The issue numbers a spec says it depends on: the references in a "Depends on"
+ * section (a heading) or on a "Depends on" line, and in the list under such a line.
+ * Free text elsewhere is never read, so "see #12" does not make a dependency.
+ */
+export function parseDependencies(body: string): number[] {
+  const found = new Set<number>();
+  let mode: 'none' | 'section' | 'list' = 'none';
+  let fenced = false;
+  for (const raw of body.replace(/\r\n/g, '\n').split('\n')) {
+    const line = raw.trim();
+    if (/^(```|~~~)/.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced) continue;
+    const heading = /^#{1,6}\s+(.*)$/.exec(line);
+    if (heading) {
+      const title = /^[*_`]*depends on\b[*_`:]*\s*(.*)$/i.exec(heading[1]!);
+      mode = title ? 'section' : 'none';
+      if (title) referencesIn(title[1]!).forEach((n) => found.add(n));
+      continue;
+    }
+    const inline = /^(?:[-*>]\s+)?[*_`]*depends on\b[*_`:]*\s*(.*)$/i.exec(line);
+    if (inline) {
+      const refs = referencesIn(inline[1]!);
+      refs.forEach((n) => found.add(n));
+      mode = refs.length === 0 ? 'list' : 'none';
+      continue;
+    }
+    if (mode === 'none' || line === '') continue;
+    if (mode === 'list' && !/^([-*]|\d+[.)])\s/.test(line)) {
+      mode = 'none';
+      continue;
+    }
+    referencesIn(line).forEach((n) => found.add(n));
+  }
+  return [...found].sort((a, b) => a - b);
+}
+
+/**
+ * The issues a spec waits for: those it depends on whose spec is not in the column
+ * that closes the issue yet (an issue that is not on the board counts as not merged).
+ */
+export function unmetDependencies(spec: Spec, specs: Spec[], flow: Flow): number[] {
+  const closing = new Set(flow.columns.filter((column) => column.closes).map((column) => column.id));
+  return parseDependencies(spec.body).filter((issue) => {
+    if (issue === spec.issue) return false;
+    const dependency = specs.find((other) => other.issue === issue);
+    return !dependency || !closing.has(dependency.column);
+  });
+}
+
+const idNumber = (spec: Spec): number => Number(spec.id.slice(1));
+
+export interface Selection {
+  flow: Flow;
+  specs: Spec[];
+  /** Ids to leave out: the run has handled them already, or an agent is working on them. */
+  skip?: ReadonlySet<string>;
+}
+
+/**
+ * The next spec a run may work on, or undefined. A spec is left out when it is done,
+ * marked "human needed", skipped, waiting for a dependency, or when the column it
+ * would move to (other than the one that closes the issue) is full. The furthest
+ * along the flow comes first, so started work is finished before new work begins;
+ * then board order.
+ */
+export function nextSpec(selection: Selection): Spec | undefined {
+  const { flow, specs, skip } = selection;
+  const columns = flow.columns;
+  const eligible = specs.filter((spec) => {
+    const index = columns.findIndex((column) => column.id === spec.column);
+    if (index < 0 || columns[index]!.closes) return false;
+    if (spec.humanNeeded !== undefined || skip?.has(spec.id)) return false;
+    if (unmetDependencies(spec, specs, flow).length > 0) return false;
+    const next = columns[index + 1];
+    if (next && !next.closes && next.wipLimit && specs.filter((other) => other.column === next.id).length >= next.wipLimit) return false;
+    return true;
+  });
+  const position = (spec: Spec): number => columns.findIndex((column) => column.id === spec.column);
+  return eligible.sort((a, b) => position(b) - position(a) || idNumber(a) - idNumber(b))[0];
+}

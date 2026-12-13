@@ -11,6 +11,8 @@ export interface LlmRequest {
   prompt: string;
   /** JSON Schema of the answer. */
   schema: Record<string, unknown>;
+  /** Ends the request early: the model process is stopped and the call fails. */
+  signal?: AbortSignal;
 }
 
 export interface WorkRequest extends LlmRequest {
@@ -80,7 +82,7 @@ export class ClaudeCli implements Llm {
     let result;
     try {
       // The prompt goes through stdin.
-      result = await run('claude', args, { input: request.prompt, cwd, timeoutMs });
+      result = await run('claude', args, { input: request.prompt, cwd, timeoutMs, signal: request.signal });
     } catch (error) {
       const reason = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'the `claude` CLI is not installed' : (error as Error).message;
       throw new Error(`The language model is not available: ${reason}`);

@@ -21,6 +21,40 @@ export interface Spec {
   remoteUpdatedAt?: string;
   /** Comments from agents, posted to the issue on the next sync. */
   pendingComments: string[];
+  /** Why the spec waits for a person ("human needed"); undefined when it does not. */
+  humanNeeded?: string;
+}
+
+export interface RunLimits {
+  /** At most this many specs are started in one run. */
+  maxSpecs: number;
+  /** At most this many build-and-review rounds per spec. */
+  maxRounds: number;
+}
+
+export interface RunStep {
+  time: string;
+  spec?: string;
+  message: string;
+  /** What agent-mut ran for this step, e.g. `git push`. */
+  commands?: string[];
+}
+
+/** One autonomous run, kept in `.agent-mut/runs/<id>.json`. */
+export interface RunRecord {
+  id: string;
+  status: 'running' | 'finished' | 'stopped';
+  startedAt: string;
+  endedAt?: string;
+  limits: RunLimits;
+  /** The spec being worked on right now. */
+  current?: string;
+  /** The specs this run started, in order. */
+  specs: string[];
+  steps: RunStep[];
+  use: { agentRuns: number; seconds: number };
+  /** Why the run ended. */
+  stopReason?: string;
 }
 
 /**
@@ -54,7 +88,7 @@ export interface LogEntry {
   message: string;
 }
 
-export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings';
+export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings' | 'runs';
 
 interface Meta {
   repo?: string;
@@ -148,6 +182,7 @@ export class Store extends EventEmitter {
   private meta: Meta;
   private readonly specMap = new Map<string, Spec>();
   private readonly agentMap = new Map<string, AgentDef>();
+  private readonly runMap = new Map<string, RunRecord>();
   private logEntries: LogEntry[] = [];
   /** Ids of specs that an agent is working on right now (not persisted). */
   readonly running = new Set<string>();
@@ -158,6 +193,7 @@ export class Store extends EventEmitter {
     this.dir = join(projectDir, '.agent-mut');
     mkdirSync(join(this.dir, 'specs'), { recursive: true });
     mkdirSync(join(this.dir, 'agents'), { recursive: true });
+    mkdirSync(join(this.dir, 'runs'), { recursive: true });
 
     const firstRun = readJson(join(this.dir, 'meta.json')) === undefined;
     const savedMeta = (readJson(join(this.dir, 'meta.json')) ?? {}) as Partial<Meta>;
@@ -193,7 +229,14 @@ export class Store extends EventEmitter {
         updatedAt: typeof meta.updatedAt === 'string' ? meta.updatedAt : new Date().toISOString(),
         remoteUpdatedAt: typeof meta.remoteUpdatedAt === 'string' ? meta.remoteUpdatedAt : undefined,
         pendingComments: Array.isArray(meta.pendingComments) ? meta.pendingComments.filter((c) => typeof c === 'string') : [],
+        humanNeeded: typeof meta.humanNeeded === 'string' ? meta.humanNeeded : undefined,
       });
+    }
+
+    for (const file of readdirSync(join(this.dir, 'runs'))) {
+      if (!file.endsWith('.json')) continue;
+      const run = readJson(join(this.dir, 'runs', file)) as RunRecord | undefined;
+      if (run && typeof run.id === 'string' && SAFE_ID.test(run.id) && Array.isArray(run.steps) && Array.isArray(run.specs)) this.runMap.set(run.id, run);
     }
 
     for (const file of readdirSync(join(this.dir, 'agents'))) {
@@ -300,6 +343,31 @@ export class Store extends EventEmitter {
     const { id: _id, body, ...meta } = spec;
     writeAtomic(join(this.dir, 'specs', `${spec.id}.md`), encodeDoc(meta, body));
     this.emit('change', 'specs');
+  }
+
+  /** Marks a spec as waiting for a person, with the reason; `undefined` clears the mark. */
+  setHumanNeeded(id: string, reason: string | undefined): void {
+    const spec = this.specMap.get(id);
+    if (!spec || spec.humanNeeded === reason) return;
+    this.saveSpec({ ...spec, humanNeeded: reason, dirty: true, updatedAt: new Date().toISOString() });
+  }
+
+  // Runs
+
+  /** Every run, the oldest first. */
+  runs(): RunRecord[] {
+    return [...this.runMap.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  }
+
+  getRun(id: string): RunRecord | undefined {
+    return this.runMap.get(id);
+  }
+
+  saveRun(run: RunRecord): void {
+    if (!SAFE_ID.test(run.id)) throw new Error(`Invalid run id: ${run.id}`);
+    this.runMap.set(run.id, run);
+    writeAtomic(join(this.dir, 'runs', `${run.id}.json`), JSON.stringify(run, null, 2) + '\n');
+    this.emit('change', 'runs');
   }
 
   setRunning(specId: string, running: boolean): void {

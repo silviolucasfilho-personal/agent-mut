@@ -5,6 +5,7 @@ import { Builder, bind, each, event } from '../a2ui/protocol.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { ChangeKind, Spec, Store } from '../core/store.ts';
+import { describeRun } from './run.ts';
 
 export const APP_SURFACE = 'app';
 export const EDITOR_SURFACE = 'spec_editor';
@@ -38,6 +39,7 @@ export class Dashboard {
       flow: this.flowData(),
       agents: this.agentData(),
       log: this.logData(),
+      run: this.runData(),
     });
     this.store.on('change', (kind: ChangeKind) => {
       // Many changes in one turn (a sync, for example) become one refresh.
@@ -125,6 +127,7 @@ export class Dashboard {
       this.refreshEditor(structure);
     }
     if (kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', this.logData());
+    if (kinds.has('runs') || kinds.has('specs')) this.surfaces.setData(APP_SURFACE, '/run', this.runData());
   }
 
   private refreshEditor(structure: boolean): void {
@@ -148,15 +151,21 @@ export class Dashboard {
       const cards = board[spec.column];
       if (!Array.isArray(cards)) continue;
       const running = this.store.running.has(spec.id);
+      const waiting = spec.humanNeeded !== undefined;
+      const reason = (spec.humanNeeded ?? '').length > 70 ? `${spec.humanNeeded!.slice(0, 69)}…` : (spec.humanNeeded ?? '');
       cards.push({
         id: spec.id,
         title: spec.title,
         ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
-        state: running ? 'agent working' : spec.dirty ? 'not shared' : 'shared',
-        tone: running ? 'busy' : spec.dirty ? 'warn' : 'ok',
+        state: running ? 'agent working' : waiting ? `human needed: ${reason}` : spec.dirty ? 'not shared' : 'shared',
+        tone: running ? 'busy' : waiting || spec.dirty ? 'warn' : 'ok',
       });
     }
     return board;
+  }
+
+  private runData(): JsonObject {
+    return { summary: describeRun(this.store.runs().at(-1), this.store) };
   }
 
   private countData(): JsonObject {
@@ -204,7 +213,8 @@ export class Dashboard {
     const running = this.store.running.has(spec.id);
     const where = spec.issue === undefined ? 'Not shared yet: sync to create its GitHub issue.' : `Issue [#${spec.issue}](${spec.url ?? ''})`;
     const state = running ? ' An agent is working on it.' : spec.dirty && spec.issue !== undefined ? ' Has changes that are not shared yet.' : '';
-    return { id: spec.id, title: spec.title, body: spec.body, columnSel: [spec.column], info: where + state };
+    const waiting = spec.humanNeeded === undefined ? '' : ` Human needed: ${spec.humanNeeded}. Clear the mark or move the card when it is answered.`;
+    return { id: spec.id, title: spec.title, body: spec.body, columnSel: [spec.column], info: where + state + waiting };
   }
 
   // Components
@@ -259,6 +269,16 @@ export class Dashboard {
       ),
     );
     const board = ui.column([
+      // The autonomous run: one button starts it, one stops it, and the line shows where it is.
+      ui.row(
+        [
+          ui.add('Text', { text: bind('/run/summary'), weight: 1 }, 'run_summary'),
+          ui.button('Start run', event('run.start'), 'primary'),
+          ui.button('Stop run', event('run.stop')),
+        ],
+        { align: 'center' },
+        'run_row',
+      ),
       ui.row(
         [
           ui.add('TextField', { label: 'New spec', placeholder: 'What should be built?', value: bind('/draft/title'), weight: 1 }),
@@ -388,6 +408,7 @@ export class Dashboard {
         event('spec.save', { id: bind('/spec/id'), title: bind('/spec/title'), body: bind('/spec/body'), column: bind('/spec/columnSel') }),
         'primary',
       ),
+      ui.button('Clear "human needed"', event('spec.clear', { id: bind('/spec/id') })),
     ];
     if (flow.columns.some((column) => column.agent)) {
       actions.push(ui.button("Run the column's agent", event('spec.run', { id: bind('/spec/id') })));
