@@ -219,7 +219,7 @@ function board(
     return { ...base, ...override };
   };
   const controller = new RunController(space.runtime.context, execute, options.clock);
-  const add =(title: string, extra: { issue?: number; body?: string; column?: string } = {}): Spec => {
+  const add = (title: string, extra: { issue?: number; body?: string; column?: string } = {}): Spec => {
     const created = store.createSpec({ title, body: extra.body ?? '', column: extra.column });
     const spec = { ...created, issue: extra.issue };
     store.saveSpec(spec);

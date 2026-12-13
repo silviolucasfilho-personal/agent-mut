@@ -99,6 +99,24 @@ test('when two runs assign the same issue, the later one gives it back and start
   assert.equal(s.b.store.specs().find((spec) => spec.title === 'One')!.column, 'backlog');
 });
 
+test('when both assignments carry the same second, the tie goes to the earlier login', async () => {
+  const s = await twoUsers();
+  s.bob.onAssign = async (number) => {
+    s.bob.onAssign = undefined;
+    await s.alice.assign(number, 'alice');
+  };
+  const read = s.bob.assignments.bind(s.bob);
+  s.bob.assignments = async (number) => {
+    const events = s.fake.timeline.filter((e) => e.number === number && e.event === 'assigned');
+    for (const e of events) e.created_at = events[0]!.created_at;
+    return read(number);
+  };
+  await s.b.run();
+  assert.deepEqual(s.b.worked(), ['Two']);
+  assert.deepEqual(s.assignees('One'), ['alice']);
+  assert.ok(s.b.logged('gave it back: alice claimed it first'));
+});
+
 test('a claim without activity for 24 hours is taken over, with a comment on the issue', async () => {
   const s = await twoUsers();
   const one = s.issueOf('One');

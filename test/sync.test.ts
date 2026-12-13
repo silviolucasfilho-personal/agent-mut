@@ -124,27 +124,29 @@ test('sync carries the assignees onto the spec, and the board card shows the cla
   const spec = ws.store.createSpec({ title: 'Login', body: 'Users sign in.' });
   await syncAll(ws.store, github);
   const issue = ws.store.getSpec(spec.id)!.issue!;
-  const card = (): { claim: string } => (ws.surfaces.data('app') as { board: Record<string, Array<{ id: string; claim: string }>> }).board.backlog!.find((c) => c.id === spec.id)!;
+  const card = (): { claim: string } | undefined => (ws.surfaces.data('app') as { board: Record<string, Array<{ id: string; claim: string }>> }).board.backlog?.find((c) => c.id === spec.id);
+  // The board is published asynchronously: wait until the card shows the expected claim.
+  const claimIs = async (expected: string): Promise<void> => {
+    for (let i = 0; i < 200 && card()?.claim !== expected; i++) await settle();
+    assert.equal(card()?.claim, expected);
+  };
 
-  await settle();
-  assert.equal(card().claim, '');
+  await claimIs('');
   assert.equal(ws.store.getSpec(spec.id)!.assignees, undefined);
 
   await github.assign(issue, 'bob');
   await syncAll(ws.store, github);
-  await settle();
   assert.deepEqual(ws.store.getSpec(spec.id)!.assignees, ['bob']);
-  assert.equal(card().claim, 'claimed by bob');
+  await claimIs('claimed by bob');
   // The claim is not a local change.
   assert.equal(ws.store.getSpec(spec.id)!.dirty, false);
 
   // Given up on GitHub: the card clears, even while a local edit waits to be shared.
   await github.unassign(issue, 'bob');
-  ws.store.saveSpec({ ...ws.store.getSpec(spec.id)!, dirty: true, updatedAt: new Date().toISOString() });
+  ws.store.saveSpec({ ...ws.store.getSpec(spec.id)!, dirty: true, updatedAt: new Date(github.now()).toISOString() });
   await syncAll(ws.store, github);
-  await settle();
   assert.equal(ws.store.getSpec(spec.id)!.assignees, undefined);
-  assert.equal(card().claim, '');
+  await claimIs('');
 
   // A spec first pulled from GitHub arrives with its claimant.
   const other = workspace({ github });
