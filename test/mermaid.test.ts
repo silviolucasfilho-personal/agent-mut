@@ -220,10 +220,10 @@ test('the renderer uses the extracted builder and the colour scheme query', asyn
   assert.match(renderer, /prefers-color-scheme: dark/);
 });
 
-test('the README example renders through the engine into a diagram node', async () => {
-  const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
-  const block = /```json\n(\[\n  \{ "id": "root", "component": "Card", "child": "diagram" \}[\s\S]*?)```/.exec(readme)!;
-  const components = JSON.parse(block[1]);
+const fixture = async () => readFile(new URL('./fixtures/mermaid-example.json', import.meta.url), 'utf8');
+
+test('the example fixture renders through the engine into a diagram node', async () => {
+  const components = JSON.parse(await fixture());
   const source = components[1].source as string;
   const { library } = fakeLibrary((text) => `<svg>${text.length}</svg>`);
   const { engine } = engineFor(library);
@@ -250,12 +250,23 @@ test('the server serves vendored files and refuses paths outside the library dir
   await response.body?.cancel();
 });
 
-test('the README example is a valid surface that uses Mermaid', async () => {
-  const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
-  const block = /```json\n(\[\n  \{ "id": "root", "component": "Card", "child": "diagram" \}[\s\S]*?)```/.exec(readme);
-  assert.ok(block, 'the Mermaid example is in the README');
-  const components = JSON.parse(block[1]);
+test('the example fixture is a valid surface that uses Mermaid, and the README shows it', async () => {
+  const text = await fixture();
+  const components = JSON.parse(text);
   assert.deepEqual(validateComponents(components, { requireRoot: true }), []);
   assert.equal(components[1].component, 'Mermaid');
   assert.match(components[1].source, /^flowchart TD/);
+  const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
+  assert.ok(readme.includes(text.trim()), 'the README example matches the fixture');
+});
+
+test('mermaid is only loaded lazily: the one reference in the web files is a dynamic import', async () => {
+  for (const file of ['renderer.js', 'mermaid.js']) {
+    const code = await readFile(new URL(`../web/${file}`, import.meta.url), 'utf8');
+    assert.doesNotMatch(code, /^\s*import\s[^(]*from\s*['"][^'"]*vendor\/mermaid/m, `${file} has no static mermaid import`);
+  }
+  const renderer = await readFile(new URL('../web/renderer.js', import.meta.url), 'utf8');
+  assert.equal(renderer.match(/import\(\s*['"]\/vendor\/mermaid\//g)?.length, 1);
+  const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /mermaid\.esm/);
 });

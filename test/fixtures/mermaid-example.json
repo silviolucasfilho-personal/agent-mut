@@ -1,0 +1,4 @@
+[
+  { "id": "root", "component": "Card", "child": "diagram" },
+  { "id": "diagram", "component": "Mermaid", "title": "Login flow", "source": "flowchart TD\n  A[Start] --> B{Valid?}\n  B -->|yes| C[Done]\n  B -->|no| A" }
+]
