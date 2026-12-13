@@ -128,7 +128,7 @@ test('a merged spec that carried a mark and questions ends in Done with neither'
     t.store.setHumanNeeded(t.spec().id, 'the agent was refused 1 tool call beyond its permissions', {
       askedBy: 'builder',
       askedAt: new Date().toISOString(),
-      questions: [{ text: 'Which greeting?', kind: 'text' }],
+      questions: [{ id: 'q1', text: 'Which greeting?', kind: 'text' }],
     });
     return { answer: { verdict: 'approve', comment: 'It does what the spec asks.' }, denied: [] };
   };

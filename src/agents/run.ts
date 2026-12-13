@@ -266,7 +266,8 @@ export class RunController {
         this.step(runId, `${column.agent} finished in ${Math.round((Date.now() - began) / 1000)}s`, specId, outcome.commands);
         const problem = this.problem(outcome);
         if (problem) return this.park(runId, specId, problem);
-        if (outcome.ask) {
+        // A merged spec is done: a question asked alongside the merge does not mark it again.
+        if (outcome.ask && !outcome.merged) {
           const questions = outcome.questions ?? sanitizeQuestions({ question: outcome.ask });
           return this.park(runId, specId, `a person is asked: ${outcome.ask}`, questions.length > 0 ? { askedBy: column.agent, askedAt: now(), questions } : undefined);
         }

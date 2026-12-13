@@ -433,8 +433,9 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
   if (merged && closing && latest && latest.column !== closing.id) {
     store.saveSpec({ ...latest, column: closing.id, dirty: true, updatedAt: now() });
     store.log('spec', `moved "${latest.title}" to ${closing.title}`);
-    store.setHumanNeeded(spec.id, undefined);
   }
+  // A merged spec never carries the mark or its questions, whatever column it was in.
+  if (merged) store.setHumanNeeded(spec.id, undefined);
   return {
     ok: true,
     verdict: approved ? 'approve' : 'reject',

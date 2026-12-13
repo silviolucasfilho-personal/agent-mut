@@ -322,6 +322,17 @@ test('moving the card also clears the mark, and a run leaves a marked spec alone
   assert.equal(b.store.getSpec(spec.id)!.humanNeeded, undefined);
 });
 
+test('a merged spec that also asks a question is not marked again', async () => {
+  const b = board({ script: (call) => (call.column === 'review' ? { ask: 'Anything else?' } : undefined) });
+  const spec = b.add('Merged and asking');
+  b.controller.start();
+  await b.controller.idle();
+  assert.equal(b.column(spec.id), 'done');
+  assert.equal(b.store.getSpec(spec.id)!.humanNeeded, undefined);
+});
+
+// The script returns the same outcome (ok, with `denied`) that a real build with one refused call, a commit and a publish returns,
+// so it goes through the same mapping to a mark in the run. The real build is covered in tools.test.ts.
 test('a spec that an agent cannot finish is parked with the reason, and the run goes on', async () => {
   const b = board({
     script: (call) => {
