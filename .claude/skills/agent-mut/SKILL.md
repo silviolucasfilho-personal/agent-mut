@@ -68,6 +68,24 @@ shows the action and context it sends.
 Pass a long context on stdin instead of the command line:
 `agent-mut act spec.save < context.json`.
 
+## Track work done outside the board
+
+Work that goes through a card is tracked by the card and its issue. A change made
+without a card, for example one the user asks for directly in this conversation, is an
+**iteration**, and it gets an issue of its own:
+
+| When | Command |
+| --- | --- |
+| Before you change project files without a card | `agent-mut iteration start "<what the work is>"` |
+| When that work is done, or abandoned | `agent-mut iteration end --outcome "<one paragraph: what changed and what was not done>"` |
+| To see whether one is open | `agent-mut iteration status` |
+
+`start` opens a GitHub issue labelled `iteration`, which other people see, and `end`
+lists the commits made since the start and closes it. Only one iteration is open at a
+time: when `start` is refused because one is still open from an earlier session, end
+that one first with an outcome that says it was left open. Iteration issues never
+become cards. Do not start one for reading, rendering or answering questions.
+
 ## Before you act
 
 - **Only on the user's request.** Rendering is free; an action changes the workspace.
