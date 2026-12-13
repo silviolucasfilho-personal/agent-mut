@@ -81,8 +81,14 @@ function reviewing(tools: Tool[], options: { base?: string; file?: string; body?
     for (let i = 0; i < 400 && (space.store.running.size > 0 || i < 2); i++) await new Promise((r) => setTimeout(r, 10));
   };
   const spec = () => space.store.getSpec(created.id)!;
+  // Moving a card runs its column's agent once. Rounds, and the "human needed" mark of a stop, belong to a run of the board.
+  const runBoard = async (): Promise<void> => {
+    space.store.saveSpec({ ...spec(), column: 'review' });
+    await space.act('run.start');
+    for (let i = 0; i < 1000 && (space.store.runs().length === 0 || space.store.runs().some((r) => r.status === 'running')); i++) await new Promise((r) => setTimeout(r, 10));
+  };
   const log = () => space.store.activity().map((e) => `${e.agent}: ${e.message}`).join('\n');
-  return { ...space, dir, github, llm, headOid, requests, answer, run, spec, log };
+  return { ...space, dir, github, llm, headOid, requests, answer, run, runBoard, spec, log };
 }
 
 test('reviewing needs reading, merging needs reviewing, and both are tools the user grants', () => {
@@ -303,7 +309,7 @@ test('a conflict goes to the building agent, which sees the markers; the resolve
 
 test('conflict markers that remain abort the merge, push nothing and mark the spec "human needed" with the files named', async () => {
   const t = withMovedBase({ conflict: true });
-  await t.run();
+  await t.runBoard();
   assert.equal(t.builds.length, 1);
   assert.equal(git(t.dir, 'rev-parse', 'origin/feature'), t.headOid);
   assert.equal(t.reviews.length, 0);
@@ -326,7 +332,7 @@ test('an approved pull request that GitHub cannot merge is updated and reviewed 
       git(t.dir, 'push', '-q', 'origin', 'main');
     } else t.github.statuses.delete(7);
   });
-  await t.run();
+  await t.runBoard();
   assert.equal(t.reviews.length, 2);
   assert.equal(t.github.merged.length, 1);
   assert.equal(t.spec().column, 'done');
@@ -336,7 +342,7 @@ test('an approved pull request that GitHub cannot merge is updated and reviewed 
 test('a pull request that stays unmergeable stops at the round limit and waits for a person', async () => {
   const t = withMovedBase({ conflict: false });
   t.github.statuses.set(7, { mergeable: false });
-  await t.run();
+  await t.runBoard();
   assert.equal(t.reviews.length, 3);
   assert.deepEqual(t.github.merged, []);
   assert.equal(t.spec().column, 'review');
@@ -366,7 +372,7 @@ test('a clean merge needs no builder in the flow; a conflict without one marks t
 
   const conflicted = withMovedBase({ conflict: true });
   conflicted.store.setFlow({ ...conflicted.store.flow, columns: conflicted.store.flow.columns.map((c) => (c.id === 'build' ? { ...c, agent: undefined } : c)) }, { dirty: true });
-  await conflicted.run();
+  await conflicted.runBoard();
   assert.equal(conflicted.builds.length, 0);
   assert.equal(conflicted.reviews.length, 0);
   assert.deepEqual(conflicted.github.merged, []);
