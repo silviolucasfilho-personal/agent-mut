@@ -59,6 +59,25 @@ export class Runtime {
     this.agentListeners.add(listener);
   }
 
+  /** Runs the model with the owning agent's instructions and the action as input. No other agent runs. */
+  private async runOwner(owner: string, action: Pick<UserAction, 'name' | 'context'>): Promise<void> {
+    const { store, dashboard, llm } = this.context;
+    const agent = store.getAgent(owner);
+    if (!agent) return;
+    try {
+      const answer = await llm.json({
+        system: agent.instructions,
+        prompt: `The user triggered the action "${action.name.slice(0, 80)}" on your interface.\nContext (JSON): ${JSON.stringify(action.context).slice(0, 20_000)}`,
+        schema: { type: 'object', properties: { reply: { type: 'string' } }, required: ['reply'] },
+      });
+      const reply = (answer as { reply?: unknown } | null)?.reply;
+      if (typeof reply === 'string' && reply.trim()) store.log(owner, reply.trim().slice(0, 500));
+    } catch (error) {
+      dashboard.status(`⚠ ${errorMessage(error)}`);
+      store.log(owner, `failed: ${errorMessage(error)}`);
+    }
+  }
+
   /**
    * Runs an action. Failures are reported in the interface and the activity log, never thrown.
    * An action from a surface that a user-built agent declared goes to that agent only: the
@@ -69,7 +88,9 @@ export class Runtime {
     const owner = action.surfaceId === undefined ? undefined : surfaces.ownerOf(action.surfaceId);
     if (owner !== undefined) {
       store.log(owner, `received the action \`${action.name.slice(0, 80)}\` from its interface`);
-      for (const listener of this.agentListeners) listener(owner, { name: action.name, context: action.context ?? {} });
+      const received = { name: action.name, context: action.context ?? {} };
+      for (const listener of this.agentListeners) listener(owner, received);
+      await this.runOwner(owner, received);
       return;
     }
     const entry = this.handlers.get(action.name);

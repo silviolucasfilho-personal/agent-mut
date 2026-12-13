@@ -30,16 +30,23 @@ test('an agent with an invalid interface is built without a screen and the failu
 });
 
 test('an action on an agent surface reaches only that agent, whatever the surface names', async () => {
-  const { surfaces, runtime, act } = workspace({ llm: new FakeLlm() });
-  await build(act, 'alpha', screen('beta.go'));
-  await build(act, 'beta', screen('beta.go'));
+  const llm = new FakeLlm([{ reply: 'alpha did it' }, { reply: 'beta did it' }]);
+  const { store, surfaces, runtime, act } = workspace({ llm });
+  await act('agent.save', { name: 'alpha', description: 'A.', instructions: 'You are alpha.', interface: screen('beta.go') });
+  await act('agent.save', { name: 'beta', description: 'B.', instructions: 'You are beta.', interface: screen('beta.go') });
   const received: string[] = [];
   runtime.onAgentAction((agent, action) => received.push(`${agent}:${action.name}`));
 
-  await runtime.dispatch({ name: 'beta.go', context: {}, surfaceId: agentSurfaceId('alpha') });
+  await runtime.dispatch({ name: 'beta.go', context: { x: 1 }, surfaceId: agentSurfaceId('alpha') });
   assert.deepEqual(received, ['alpha:beta.go']);
+  assert.equal(llm.requests.length, 1);
+  assert.equal(llm.requests[0]?.system, 'You are alpha.');
+  assert.match(llm.requests[0]?.prompt ?? '', /beta\.go/);
+  assert.ok(store.activity().some((e) => e.agent === 'alpha' && e.message === 'alpha did it'));
   await runtime.dispatch({ name: 'beta.go', context: {}, surfaceId: agentSurfaceId('beta') });
   assert.deepEqual(received, ['alpha:beta.go', 'beta:beta.go']);
+  assert.equal(llm.requests.length, 2);
+  assert.equal(llm.requests[1]?.system, 'You are beta.');
   assert.equal(surfaces.ownerOf('app'), undefined);
 });
 
