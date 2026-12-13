@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { normalizeTools } from '../src/core/store.ts';
@@ -16,7 +16,7 @@ const git = (cwd: string, ...args: string[]): string => execFileSync('git', args
  * in for GitHub, a spec in Build that is issue #1, and an open pull request #7 for it.
  * The Review column has the agent `reviewer` with the given tools.
  */
-function reviewing(tools: Tool[], options: { base?: string; file?: string; body?: string } = {}) {
+function reviewing(tools: Tool[], options: { base?: string; file?: string; body?: string; moveFrom?: string } = {}) {
   const origin = tempProject();
   git(origin, 'init', '-q', '--bare', '-b', 'main');
   const dir = tempProject();
@@ -25,6 +25,10 @@ function reviewing(tools: Tool[], options: { base?: string; file?: string; body?
   git(dir, 'config', 'user.name', 'Dev');
   writeFileSync(join(dir, 'app.txt'), 'version 1\n');
   writeFileSync(join(dir, '.gitignore'), '.agent-mut/\n');
+  if (options.moveFrom) {
+    mkdirSync(join(dir, options.moveFrom, '..'), { recursive: true });
+    writeFileSync(join(dir, options.moveFrom), 'hello\n');
+  }
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'first');
   git(dir, 'remote', 'add', 'origin', origin);
@@ -34,7 +38,9 @@ function reviewing(tools: Tool[], options: { base?: string; file?: string; body?
   git(dir, 'checkout', '-q', '-b', 'feature');
   const file = options.file ?? 'greeting.txt';
   mkdirSync(join(dir, file, '..'), { recursive: true });
-  writeFileSync(join(dir, file), 'hello\n');
+  // With moveFrom, the branch moves that file to `file` without changing it: a pure rename.
+  if (options.moveFrom) renameSync(join(dir, options.moveFrom), join(dir, file));
+  else writeFileSync(join(dir, file), 'hello\n');
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'greeting');
   git(dir, 'push', '-q', 'origin', 'feature');
@@ -166,6 +172,15 @@ test('an approved pull request is still not merged when a rule says no', async (
     assert.equal(t.spec().column, 'review', name);
     assert.match(t.github.reviews[0]!.body, reason, name);
   }
+});
+
+test('a file renamed out of .github/ still counts as touching it', async () => {
+  const t = reviewing(['review', 'merge'], { moveFrom: '.github/workflows/ci.yml', file: 'docs/ci.yml' });
+  await t.run();
+  assert.deepEqual(t.github.merged, []);
+  assert.equal(t.spec().column, 'review');
+  assert.match(t.github.reviews[0]!.body, /touches `\.github\/`/);
+  assert.match(t.requests[0]!.prompt, /<changed_files>\n\.github\/workflows\/ci\.yml\ndocs\/ci\.yml\n<\/changed_files>/);
 });
 
 test('a pull request from a fork, several candidates, or none at all are not reviewed', async () => {

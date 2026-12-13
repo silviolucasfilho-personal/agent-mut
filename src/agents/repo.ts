@@ -94,7 +94,8 @@ export class Checkout {
     const gitDir = (await git(path, ['rev-parse', '--absolute-git-dir'])).trim();
     const range = `refs/remotes/origin/${base}...refs/remotes/origin/${head}`;
     const oid = (await git(projectDir, ['rev-parse', `refs/remotes/origin/${head}`])).trim();
-    const files = (await git(projectDir, ['diff', '--name-only', '-z', range])).split('\0').filter(Boolean);
+    // Without rename detection, so that a file moved away is listed under its old path too.
+    const files = (await git(projectDir, ['diff', '--name-only', '--no-renames', '-z', range])).split('\0').filter(Boolean);
     const diff = await git(projectDir, ['diff', '--no-color', '--no-ext-diff', range]);
     return { checkout: new Checkout(projectDir, path, undefined, gitDir), oid, files, diff: diff.slice(0, maxDiff), cut: diff.length > maxDiff };
   }
@@ -115,7 +116,8 @@ export class Checkout {
   async ahead(): Promise<{ files: string[]; published: boolean }> {
     if (!this.branch) throw new Error('a detached checkout has no branch');
     const ref = `refs/heads/${this.branch}`;
-    const touched = await git(this.projectDir, ['log', '--format=', '--name-only', '-z', `HEAD..${ref}`]);
+    // Without rename detection, so that a file moved away is listed under its old path too.
+    const touched = await git(this.projectDir, ['log', '--format=', '--name-only', '--no-renames', '-z', `HEAD..${ref}`]);
     const files = [...new Set(touched.split(/[\0\n]/).filter(Boolean))];
     const local = (await git(this.projectDir, ['rev-parse', ref])).trim();
     const remote = await git(this.projectDir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${this.branch}`]).catch(() => '');
