@@ -43,6 +43,7 @@ export class Dashboard {
       generating: 0,
       autoSync: 'Automatic sync: off',
       info: this.info,
+      roles: 'Your role: reading from GitHub…',
       prompt: '',
       draft: { title: '' },
       agentDraft: { name: '', description: '', instructions: '', tools: [] },
@@ -435,6 +436,7 @@ export class Dashboard {
       'flow_row',
     );
     const flowTab = ui.column([
+      ui.text(bind('/roles'), 'caption'),
       ui.text(
         'Each column is a step of the flow and a `flow:` label on GitHub. A spec that enters a column with an agent is handed to that agent.',
         'caption',

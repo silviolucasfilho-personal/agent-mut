@@ -16,6 +16,7 @@ import type { Store } from './core/store.ts';
 import { AutoSync } from './github/autosync.ts';
 import type { AutoSyncOptions } from './github/autosync.ts';
 import type { GitHub } from './github/gh.ts';
+import { currentStanding, describeStanding } from './github/roles.ts';
 
 const WEB_DIR = join(import.meta.dirname, '..', 'web');
 const TYPES: Record<string, string> = {
@@ -104,6 +105,18 @@ export function createApp(options: { store: Store; llm: Llm; github: GitHub | un
   const runtime = new Runtime({ store, surfaces, dashboard, llm, github, autoSync }, builtinAgents);
   dashboard.start();
   showAutoSync();
+  // The role is read once and read again at each sync; a change of the store shows the cached one.
+  let shownRoles = '';
+  const showRoles = (): void => {
+    void currentStanding(github).then((standing) => {
+      const text = describeStanding(standing);
+      if (text === shownRoles) return;
+      shownRoles = text;
+      dashboard.setAppData('/roles', text);
+    });
+  };
+  store.on('change', showRoles);
+  showRoles();
 
   const write = (response: ServerResponse, message: ServerMessage): void => {
     response.write(`data: ${JSON.stringify(message)}\n\n`);
