@@ -423,24 +423,31 @@ const renderers = {
       const start = edgePoint(from, to);
       const end = edgePoint(to, from);
       // The arrowhead is at the dependency: the line runs from the dependent spec to the spec it depends on.
-      svg.append(svgEl('line', { class: 'dep-edge', x1: start.x, y1: start.y, x2: end.x, y2: end.y, 'marker-end': 'url(#dep-arrow)' }));
+      svg.append(svgEl('line', { class: link.cycle ? 'dep-edge dep-cycle' : 'dep-edge', x1: start.x, y1: start.y, x2: end.x, y2: end.y, 'marker-end': 'url(#dep-arrow)' }));
     }
     const open = (node) => fire(component.action, component, scope, surface, { id: node.id });
     const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
     for (const node of nodes) {
       const { x, y } = place.get(node.id);
-      const group = svgEl('g', { class: 'dep-node', tabindex: '0', role: 'button', 'aria-label': `${node.title} (${node.state})`, transform: `translate(${x} ${y})` });
+      const classes = ['dep-node', node.missing ? 'dep-missing' : '', node.cycle ? 'dep-cycle' : ''].filter(Boolean).join(' ');
+      const label = `${node.title} (${node.state}${node.cycle ? ', in a cycle' : ''})`;
+      const group = svgEl('g', node.missing
+        ? { class: classes, role: 'img', 'aria-label': label, transform: `translate(${x} ${y})` }
+        : { class: classes, tabindex: '0', role: 'button', 'aria-label': label, transform: `translate(${x} ${y})` });
       group.dataset.key = `${keyOf(component, scope)}|${node.id}`;
       group.append(svgEl('rect', { width: W, height: H, rx: 8 }));
       group.append(svgEl('text', { x: 12, y: 24, class: 'dep-title' }, clip(textOf(node.title), 26)));
-      group.append(svgEl('text', { x: 12, y: 43, class: 'dep-state' }, `${node.id} · ${textOf(node.state)}`));
-      group.addEventListener('click', () => open(node));
-      group.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          open(node);
-        }
-      });
+      const state = node.missing ? 'missing' : `${node.id} · ${textOf(node.state)}${node.cycle ? ' · cycle' : ''}`;
+      group.append(svgEl('text', { x: 12, y: 43, class: 'dep-state' }, state));
+      if (!node.missing) {
+        group.addEventListener('click', () => open(node));
+        group.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            open(node);
+          }
+        });
+      }
       svg.append(group);
     }
     return el('div', { class: 'dep-graph-wrap' }, svg);

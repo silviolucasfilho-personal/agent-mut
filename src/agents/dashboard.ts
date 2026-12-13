@@ -642,12 +642,12 @@ export class Dashboard {
 
     // Dependencies: read-only; they are set in each spec's metadata.
     const dependenciesTab = ui.column([
-      ui.text('The specs that are ready to build (in the Plan column). An arrow points from a spec to the spec it depends on. Select a spec to open it.', 'caption'),
+      ui.text('Every spec, in every column. An arrow points from a spec to the spec it depends on. Specs in a dependency cycle are marked in red; a dependency on a deleted spec is shown as "missing". Select a spec to open it.', 'caption'),
       ui.add('DependencyGraph', {
         nodes: bind('/graph/nodes'),
         edges: bind('/graph/edges'),
         action: event('spec.open'),
-        emptyText: 'No specs are ready to build. Move a spec to the Plan column to see it here.',
+        emptyText: 'There are no specs yet.',
       }),
     ]);
 
@@ -734,6 +734,12 @@ export class Dashboard {
       .specs()
       .filter((spec) => spec.id !== specId)
       .sort(specOrder);
+    // References to deleted specs are listed too, so they can be removed.
+    const missing = (this.store.getSpec(specId)?.dependencies ?? []).filter((d) => d !== specId && !this.store.getSpec(d));
+    const options = [
+      ...others.map((other) => ({ label: `${other.id}: ${other.title}`, value: other.id })),
+      ...missing.map((d) => ({ label: `${d}: missing`, value: d })),
+    ];
     const actions = [
       ui.button(
         'Save',
@@ -763,11 +769,11 @@ export class Dashboard {
           value: bind('/spec/columnSel'),
           displayStyle: 'chips',
         }),
-        ...(others.length > 0
+        ...(options.length > 0
           ? [
               ui.add('ChoicePicker', {
-                label: 'Depends on (shown in the Dependencies tab for specs in Plan)',
-                options: others.map((other) => ({ label: `${other.id}: ${other.title}`, value: other.id })),
+                label: 'Depends on (shown in the Dependencies tab)',
+                options,
                 value: bind('/spec/depSel'),
                 variant: 'multipleSelection',
                 displayStyle: 'chips',

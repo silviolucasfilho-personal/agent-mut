@@ -98,9 +98,11 @@ the folder into another project's `.claude/skills/` to use it there.
    puts the card back in the first column (Backlog). Only issues closed as "not
    planned" count as archived, so issues closed as completed stay in Done.
    **See how specs depend on each other.** In a spec's editor, pick the specs it
-   *Depends on*. The read-only *Dependencies* tab draws the specs in the Plan column
-   as a graph: an arrow points from a spec to the spec it depends on, and selecting
-   a spec opens it. Dependencies on specs outside Plan are not drawn.
+   *Depends on*. The read-only *Dependencies* tab draws every spec, in every column,
+   as a graph with its title and column: an arrow points from a spec to the spec it
+   depends on, and selecting a spec opens it. Specs in a dependency cycle are
+   marked in red. A dependency on a deleted spec shows as "missing" (it cannot be
+   opened) and stays in the editor's list until you remove it.
 7. **Sync.** The workspace shares everything and pulls what others changed on its
    own; *Sync with GitHub* does it at once.
 

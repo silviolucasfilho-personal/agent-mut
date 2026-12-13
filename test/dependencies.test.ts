@@ -17,31 +17,44 @@ const spec = (id: string, column: string, dependencies?: string[]): Spec => ({
   dependencies,
 });
 
-test('the graph has a node for every Plan spec, with its title and state, and none for other stages', () => {
-  const { nodes, edges } = dependencyGraph([spec('s1', 'plan'), spec('s2', 'build'), spec('s3', 'backlog')], defaultFlow());
-  assert.deepEqual(nodes, [{ id: 's1', title: 'Spec s1', state: 'Plan' }]);
+const flow = defaultFlow();
+const cycleIds = (specs: Spec[]) => dependencyGraph(specs, flow).nodes.filter((n) => n.cycle).map((n) => n.id);
+
+test('the graph has a node for every spec in every column, with its title and state', () => {
+  const { nodes, edges } = dependencyGraph([spec('s1', 'plan'), spec('s2', 'done'), spec('s3', 'backlog')], flow);
+  assert.deepEqual(nodes.map((n) => [n.id, n.title, n.state]), [
+    ['s1', 'Spec s1', 'Plan'],
+    ['s2', 'Spec s2', 'Done'],
+    ['s3', 'Spec s3', 'Backlog'],
+  ]);
   assert.deepEqual(edges, []);
 });
 
-test('an edge points from the dependent spec to the spec it depends on', () => {
-  const { edges } = dependencyGraph([spec('s1', 'plan', ['s2']), spec('s2', 'plan')], defaultFlow());
-  assert.deepEqual(edges, [{ from: 's1', to: 's2' }]);
+test('an edge points from the dependent spec to the spec it depends on, across columns', () => {
+  const { edges } = dependencyGraph([spec('s1', 'backlog', ['s2']), spec('s2', 'done')], flow);
+  assert.deepEqual(edges, [{ from: 's1', to: 's2', cycle: false }]);
 });
 
-test('a spec without dependencies still appears', () => {
-  const { nodes } = dependencyGraph([spec('s1', 'plan'), spec('s2', 'plan', ['s1'])], defaultFlow());
-  assert.deepEqual(nodes.map((n) => n.id), ['s1', 's2']);
+test('a dependency on an unknown id gives a missing node and does not throw', () => {
+  const { nodes, edges } = dependencyGraph([spec('s1', 'plan', ['s9'])], flow);
+  assert.deepEqual(nodes.find((n) => n.id === 's9'), { id: 's9', title: 's9', state: 'missing', missing: true, cycle: false });
+  assert.deepEqual(edges, [{ from: 's1', to: 's9', cycle: false }]);
 });
 
-test('a dependency on a spec outside Plan, or on an unknown id, gives no edge and no node', () => {
-  const { nodes, edges } = dependencyGraph([spec('s1', 'plan', ['s2', 's9', 's1']), spec('s2', 'build')], defaultFlow());
-  assert.deepEqual(nodes.map((n) => n.id), ['s1']);
-  assert.deepEqual(edges, []);
+test('the graph is empty without specs', () => {
+  assert.deepEqual(dependencyGraph([], flow), { nodes: [], edges: [] });
 });
 
-test('the graph is empty when no spec is in Plan', () => {
-  assert.deepEqual(dependencyGraph([spec('s1', 'spec')], defaultFlow()), { nodes: [], edges: [] });
-  assert.deepEqual(dependencyGraph([], defaultFlow()), { nodes: [], edges: [] });
+test('a 2-node cycle, a longer cycle and a self-loop are marked, and other specs are not', () => {
+  assert.deepEqual(cycleIds([spec('s1', 'plan', ['s2']), spec('s2', 'plan', ['s1']), spec('s3', 'plan', ['s1'])]), ['s1', 's2']);
+  assert.deepEqual(cycleIds([spec('s1', 'plan', ['s2']), spec('s2', 'plan', ['s3']), spec('s3', 'plan', ['s1']), spec('s4', 'plan')]), ['s1', 's2', 's3']);
+  assert.deepEqual(cycleIds([spec('s1', 'plan', ['s1']), spec('s2', 'plan', ['s1'])]), ['s1']);
+  assert.deepEqual(cycleIds([spec('s1', 'plan', ['s2', 's3']), spec('s2', 'plan', ['s1']), spec('s3', 'plan', ['s4']), spec('s4', 'plan', ['s3'])]), ['s1', 's2', 's3', 's4']);
+});
+
+test('only the edges inside a cycle are marked', () => {
+  const { edges } = dependencyGraph([spec('s1', 'plan', ['s2']), spec('s2', 'plan', ['s1']), spec('s3', 'plan', ['s1']), spec('s4', 'plan', ['s4'])], flow);
+  assert.deepEqual(edges.filter((e) => e.cycle).map((e) => `${e.from}>${e.to}`), ['s1>s2', 's2>s1', 's4>s4']);
 });
 
 test('dependencies persist, and specs saved without them still load', () => {

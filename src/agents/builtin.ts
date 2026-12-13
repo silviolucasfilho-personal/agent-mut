@@ -757,9 +757,9 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
   const target = store.flow.columns.find((c) => c.id === column);
   if (!target) throw new Error(`There is no column "${column}".`);
   const moved = column !== spec.column;
-  // Unknown ids and the spec itself are dropped; the stored order is kept.
+  // The spec itself and new unknown ids are dropped. A stored reference to a deleted spec stays until it is removed.
   const dependencies = patch.dependencies
-    ? [...new Set(patch.dependencies)].filter((d) => d !== id && store.getSpec(d))
+    ? [...new Set(patch.dependencies)].filter((d) => d !== id && (store.getSpec(d) || spec.dependencies?.includes(d)))
     : (spec.dependencies ?? []);
   const depsChanged = JSON.stringify(dependencies) !== JSON.stringify(spec.dependencies ?? []);
   if (!moved && !depsChanged && title === spec.title && body === spec.body) return spec;
