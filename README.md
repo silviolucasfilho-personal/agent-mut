@@ -171,8 +171,9 @@ An agent has no tools unless you grant them in the *Agents* tab.
     and temporary directory, all removed afterwards. The environment is built from
     nothing: `PATH` (the directory of the running Node program plus
     `/usr/bin:/bin:/usr/sbin:/sbin`), `HOME`, `TMPDIR` and the npm cache inside
-    that home. No variable of agent-mut's own environment (`GH_TOKEN`, ...) is
-    passed on.
+    that home, and `AGENT_MUT_SANDBOX=1` (a test that needs its own sandbox skips
+    itself when it is set, because `sandbox-exec` cannot be nested). No variable
+    of agent-mut's own environment (`GH_TOKEN`, ...) is passed on.
   - **The sandbox allows:** reading the system's programs and libraries, and
     reading and writing the copy, the new home and the new temporary directory.
     **It denies:** your home directory, the project directory and `.agent-mut/`,
@@ -182,7 +183,9 @@ An agent has no tools unless you grant them in the *Agents* tab.
     marked deprecated by Apple, but it is what macOS offers. With neither program
     installed nothing runs and nothing is published; there is no way to run the
     commands without a sandbox. A Node installed under your home directory (nvm)
-    is added to the readable paths.
+    is added to the readable paths, and so is the active developer directory
+    (`xcode-select -p`; the `.app` bundle when it lies under `/Applications`),
+    because `/usr/bin/git` loads the real git from there.
   - **Two steps**, because these programs cannot filter by host name. *Install*
     runs the declared install commands with network (HTTPS and name lookup, to any
     host on port 443) and should run no project code: declare

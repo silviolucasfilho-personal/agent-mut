@@ -7,6 +7,7 @@
 //            should not run project code (e.g. `npm ci --ignore-scripts`)
 //   check    without any network beyond loopback; this is where code written by the model runs
 
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -39,6 +40,8 @@ export function validatePath(path: string): string {
 /** The environment of a command, built from nothing: no variable of agent-mut's own environment is passed on. */
 export function buildEnv(paths: Pick<SandboxPaths, 'home' | 'tmp'>, nodePath: string = process.execPath): Record<string, string> {
   return {
+    // Tells a test that it runs inside the sandbox, where `sandbox-exec` cannot be nested.
+    AGENT_MUT_SANDBOX: '1',
     PATH: [dirname(nodePath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
     HOME: paths.home,
     TMPDIR: paths.tmp,
@@ -53,12 +56,19 @@ const READABLE_ROOTS = ['/usr', '/bin', '/sbin', '/System', '/Library', '/opt', 
  * The sandbox-exec profile (verified on macOS). A Node program outside the readable roots (nvm,
  * for example) is added as a readable path, after the same check as every other path.
  */
-export function macProfile(paths: SandboxPaths, step: Step, nodePath: string = process.execPath): string {
+export function macProfile(paths: SandboxPaths, step: Step, nodePath: string = process.execPath, developerDir?: string): string {
   const checkout = validatePath(paths.checkout);
   const home = validatePath(paths.home);
   const tmp = validatePath(paths.tmp);
   const nodeRoot = validatePath(dirname(dirname(nodePath)));
-  const extra = READABLE_ROOTS.some((root) => nodeRoot === root || nodeRoot.startsWith(`${root}/`)) ? [] : [nodeRoot];
+  const inRoots = (path: string): boolean => READABLE_ROOTS.some((root) => path === root || path.startsWith(`${root}/`));
+  const extra = inRoots(nodeRoot) ? [] : [nodeRoot];
+  // /usr/bin/git loads the real git from the developer directory: make it readable.
+  if (developerDir) {
+    const bundle = /^\/Applications\/[^/]+\.app(?=\/|$)/.exec(developerDir)?.[0];
+    const readable = validatePath(bundle ?? developerDir);
+    if (!inRoots(readable) && !extra.includes(readable)) extra.push(readable);
+  }
   const lines = [
     '(version 1)',
     '(deny default)',
@@ -116,8 +126,8 @@ export function detectSandbox(lookup: ProgramLookup = onPath): Sandbox | { reaso
 }
 
 /** The program and arguments that run `command` inside the sandbox. */
-export function sandboxed(sandbox: Sandbox, paths: SandboxPaths, step: Step, command: string[], nodePath: string, hidden?: string[]): { program: string; args: string[] } {
-  if (sandbox.kind === 'sandbox-exec') return { program: '/usr/bin/sandbox-exec', args: ['-p', macProfile(paths, step, nodePath), ...command] };
+export function sandboxed(sandbox: Sandbox, paths: SandboxPaths, step: Step, command: string[], nodePath: string, hidden?: string[], developerDir?: string): { program: string; args: string[] } {
+  if (sandbox.kind === 'sandbox-exec') return { program: '/usr/bin/sandbox-exec', args: ['-p', macProfile(paths, step, nodePath, developerDir), ...command] };
   return { program: 'bwrap', args: bwrapArgs(paths, step, command, hidden) };
 }
 
@@ -153,6 +163,18 @@ export interface ChecksOptions {
   hidden?: string[];
   /** Where the copy, the home and the temporary directory are made; outside the project. */
   baseDir?: string;
+  /** The active developer directory (`xcode-select -p`); read once when not given. macOS only. */
+  developerDir?: string | null;
+}
+
+/** The output of `xcode-select -p`, or undefined when the command fails. */
+export function readDeveloperDir(): string | undefined {
+  try {
+    const text = execFileSync('/usr/bin/xcode-select', ['-p'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return text || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The last `lines` lines of text. */
@@ -180,7 +202,9 @@ export async function runChecks(source: ArchiveSource, checks: Checks, options: 
     for (const dir of Object.values(paths)) mkdirSync(dir);
     const env = buildEnv(paths, nodePath);
     // Refused before anything runs, whatever the step.
-    macProfile(paths, 'check', nodePath);
+    const developerDir =
+      options.developerDir !== undefined ? options.developerDir ?? undefined : sandbox.kind === 'sandbox-exec' ? readDeveloperDir() : undefined;
+    macProfile(paths, 'check', nodePath, developerDir);
     const commit = await source.archiveTo(paths.checkout);
 
     const steps: CheckStep[] = [];
@@ -189,7 +213,7 @@ export async function runChecks(source: ArchiveSource, checks: Checks, options: 
       ...checks.commands.map((command) => ({ step: 'check' as const, command })),
     ];
     for (const { step, command } of queue) {
-      const wrapped = sandboxed(sandbox, paths, step, command, nodePath, options.hidden);
+      const wrapped = sandboxed(sandbox, paths, step, command, nodePath, options.hidden, developerDir);
       const result: CheckStep = { step, command, status: 'passed', output: '' };
       try {
         const done = await exec(wrapped.program, wrapped.args, { cwd: paths.checkout, env, timeoutMs: checks.timeoutSeconds * 1000 });

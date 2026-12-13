@@ -100,11 +100,11 @@ test('a path with a quote, a backslash, a line break or a relative path is refus
   assert.throws(() => bwrapArgs({ ...paths, tmp: 'tmp' }, 'check', ['true']), /sandbox profile/);
 });
 
-test('the environment holds only PATH, HOME, TMPDIR and the cache setting', () => {
+test('the environment holds only PATH, HOME, TMPDIR, the cache setting and AGENT_MUT_SANDBOX', () => {
   process.env.GH_TOKEN = 'secret-token';
   try {
     const env = buildEnv({ home: '/h', tmp: '/t' }, '/opt/homebrew/bin/node');
-    assert.deepEqual(env, { PATH: '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin', HOME: '/h', TMPDIR: '/t', npm_config_cache: '/h/.npm' });
+    assert.deepEqual(env, { AGENT_MUT_SANDBOX: '1', PATH: '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin', HOME: '/h', TMPDIR: '/t', npm_config_cache: '/h/.npm' });
     assert.ok(!JSON.stringify(env).includes('secret-token'));
   } finally {
     delete process.env.GH_TOKEN;
@@ -129,6 +129,17 @@ test('the macOS profile: install adds the registry network, the check step has l
 test('a Node program outside the readable roots is added as a readable path', () => {
   const nvm = macProfile(paths, 'check', '/Users/dev/.nvm/versions/node/v22/bin/node');
   assert.ok(nvm.includes('(allow file-read* (subpath "/Users/dev/.nvm/versions/node/v22"))'));
+});
+
+test('the macOS profile makes the developer directory readable: the .app bundle under /Applications, else the directory', () => {
+  const xcode = macProfile(paths, 'check', '/opt/homebrew/bin/node', '/Applications/Xcode.app/Contents/Developer');
+  assert.ok(xcode.includes('(allow file-read* (subpath "/Applications/Xcode.app"))'));
+  assert.ok(!xcode.includes('(subpath "/Applications")'));
+  const other = macProfile(paths, 'check', '/opt/homebrew/bin/node', '/Users/dev/dev-tools/Developer');
+  assert.ok(other.includes('(allow file-read* (subpath "/Users/dev/dev-tools/Developer"))'));
+  // The command line tools lie under a readable root: no extra rule.
+  assert.equal(macProfile(paths, 'check', '/opt/homebrew/bin/node', '/Library/Developer/CommandLineTools'), macProfile(paths, 'check', '/opt/homebrew/bin/node'));
+  assert.throws(() => macProfile(paths, 'check', '/opt/homebrew/bin/node', '/Applications/X"y.app/Contents/Developer'), /sandbox profile/);
 });
 
 test('the bwrap arguments: read-only root, three writable directories, no real home, no network in the check step', () => {
@@ -175,7 +186,7 @@ test('install runs before the checks, in the copy, with the clean environment; t
   for (const call of seen) {
     assert.equal(call.timeoutMs, 7000);
     assert.deepEqual(call.files, ['app.txt']);
-    assert.deepEqual(Object.keys(call.env).sort(), ['HOME', 'PATH', 'TMPDIR', 'npm_config_cache']);
+    assert.deepEqual(Object.keys(call.env).sort(), ['AGENT_MUT_SANDBOX', 'HOME', 'PATH', 'TMPDIR', 'npm_config_cache']);
     assert.ok(call.cwd.startsWith(realpathSync(tmpdir())));
     assert.ok(!call.cwd.startsWith(process.cwd()));
   }
@@ -259,13 +270,13 @@ test('the environment of a real command holds no variable of agent-mut', { skip:
     const env = buildEnv({ home: tmpdir(), tmp: tmpdir() });
     const result = await run('/usr/bin/env', [], { env, cleanEnv: true });
     assert.ok(!result.stdout.includes('GH_TOKEN') && !result.stdout.includes('secret-token'));
-    assert.deepEqual(result.stdout.trim().split('\n').map((line) => line.split('=')[0]).sort(), ['HOME', 'PATH', 'TMPDIR', 'npm_config_cache']);
+    assert.deepEqual(result.stdout.trim().split('\n').map((line) => line.split('=')[0]).sort(), ['AGENT_MUT_SANDBOX', 'HOME', 'PATH', 'TMPDIR', 'npm_config_cache']);
   } finally {
     delete process.env.GH_TOKEN;
   }
 });
 
-test('inside the macOS sandbox the real home is unreadable, writes stay in three directories, and the check step has no network', { skip: process.platform !== 'darwin' || !existsSync('/usr/bin/sandbox-exec') }, async () => {
+test('inside the macOS sandbox the real home is unreadable, writes stay in three directories, and the check step has no network', { skip: process.platform !== 'darwin' || !existsSync('/usr/bin/sandbox-exec') || process.env.AGENT_MUT_SANDBOX === '1' }, async () => {
   const outside = join('/private/tmp', `agent-mut-sandbox-${process.pid}`);
   const result = (await runChecks(
     source(),
@@ -274,6 +285,8 @@ test('inside the macOS sandbox the real home is unreadable, writes stay in three
       commands: [
         // A control: the copy and the home directory are writable.
         ['sh', '-c', 'touch app.copy && touch "$HOME/ok" && touch "$TMPDIR/ok"'],
+        // git works inside the profile (it loads the real git from the developer directory).
+        ['sh', '-c', 'git init -q && git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m x'],
       ],
       timeoutSeconds: 30,
     },
