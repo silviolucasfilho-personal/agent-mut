@@ -243,6 +243,24 @@ a {
   font-size: 0.87rem;
 }
 
+.mermaid {
+  max-width: 100%;
+  overflow: auto;
+}
+
+.mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.mermaid-loading {
+  opacity: 0.6;
+}
+
+.mermaid pre {
+  overflow: auto;
+}
+
 .render-error {
   color: var(--danger);
   font-size: 0.85rem;

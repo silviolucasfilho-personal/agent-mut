@@ -15,6 +15,9 @@
     "test": "node --test 'test/*.test.ts'",
     "typecheck": "tsc --noEmit"
   },
+  "dependencies": {
+    "mermaid": "^11.4.0"
+  },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "typescript": "^5.9.0"

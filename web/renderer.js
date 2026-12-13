@@ -2,6 +2,8 @@
 // It keeps no application logic: everything on screen comes from the agents as
 // createSurface / updateComponents / updateDataModel / deleteSurface messages.
 
+import { buildMermaidNode, createMermaidEngine, mermaidTheme } from './mermaid.js';
+
 const APP_SURFACE = 'app';
 const DRAG_TYPE = 'application/x-agent-mut-card';
 const MAX_DEPTH = 40;
@@ -155,7 +157,43 @@ function writeBinding(component, scope, surface, value, rerender = false) {
   if (rerender) render(surface);
 }
 
+// --- Mermaid ----------------------------------------------------------------
+
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+let mermaidLoad;
+
+/** Loads the library on first use only. */
+function loadMermaid() {
+  mermaidLoad ??= import('/vendor/mermaid/mermaid.esm.min.mjs').then((module) => module.default);
+  mermaidLoad.catch(() => {
+    mermaidLoad = undefined;
+  });
+  return mermaidLoad;
+}
+
+const mermaidEngine = createMermaidEngine({
+  load: loadMermaid,
+  cleanup: (id) => {
+    document.getElementById(id)?.remove();
+    document.getElementById(`d${id}`)?.remove();
+  },
+  onChange: () => {
+    for (const surface of surfaces.values()) render(surface);
+  },
+});
+
+darkQuery.addEventListener?.('change', () => {
+  for (const surface of surfaces.values()) render(surface);
+});
+
 const renderers = {
+  Mermaid(component, scope, surface) {
+    const source = textOf(resolve(component.source, scope, surface));
+    const label = textOf(resolve(component.title, scope, surface)) || 'Diagram';
+    const result = mermaidEngine.get(source, mermaidTheme(darkQuery.matches));
+    return buildMermaidNode(document, result, { source, label });
+  },
+
   Text(component, scope, surface) {
     const text = textOf(resolve(component.text, scope, surface));
     const variant = /^h[1-5]$/.test(component.variant) ? component.variant : component.variant === 'caption' ? 'caption' : 'body';

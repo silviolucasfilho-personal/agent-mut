@@ -19,9 +19,11 @@ import type { GitHub } from './github/gh.ts';
 import { currentStanding, describeStanding } from './github/roles.ts';
 
 const WEB_DIR = join(import.meta.dirname, '..', 'web');
+const MERMAID_DIR = join(import.meta.dirname, '..', 'node_modules', 'mermaid', 'dist');
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
 };
@@ -190,9 +192,12 @@ export function createApp(options: { store: Store; llm: Llm; github: GitHub | un
       }
 
       if (request.method === 'GET') {
-        const relative = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
-        const file = normalize(join(WEB_DIR, relative));
-        if (!file.startsWith(WEB_DIR + sep)) return send(response, 404, 'Not found', 'text/plain');
+        // The mermaid library is served from node_modules; the renderer imports it on first use.
+        const vendored = url.pathname.startsWith('/vendor/mermaid/');
+        const root = vendored ? MERMAID_DIR : WEB_DIR;
+        const relative = vendored ? url.pathname.slice('/vendor/mermaid/'.length) : url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+        const file = normalize(join(root, relative));
+        if (!file.startsWith(root + sep)) return send(response, 404, 'Not found', 'text/plain');
         try {
           return send(response, 200, await readFile(file, 'utf8'), TYPES[extname(file)] ?? 'application/octet-stream');
         } catch {
