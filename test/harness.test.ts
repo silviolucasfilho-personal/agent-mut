@@ -113,8 +113,10 @@ test('the harness and model travel through the agent issue', async () => {
   const alice = new Store(tempProject());
   alice.saveAgent({ name: 'writer', description: 'Writes.', instructions: 'Write the spec.', tools: [], harness: 'pi', model: 'm1', dirty: true });
   await syncAll(alice, github);
-  assert.match(github.issues[0]!.body, /"harness": "pi"/);
-  assert.match(github.issues[0]!.body, /"model": "m1"/);
+  const issue = github.issues.find((i) => i.labels.includes('agent-mut:agent') && i.title.includes('writer'));
+  assert.ok(issue);
+  assert.match(issue.body, /"harness": "pi"/);
+  assert.match(issue.body, /"model": "m1"/);
   const bob = new Store(tempProject());
   await syncAll(bob, github);
   assert.equal(bob.getAgent('writer')!.harness, 'pi');

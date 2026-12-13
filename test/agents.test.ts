@@ -84,7 +84,7 @@ test('the agent builder drafts with the model and saves the agent', async () => 
   surfaces.on('message', (m: ServerMessage) => messages.push(m));
   await act('agent.draft', { description: 'designs test cases' });
   const draft = messages.flatMap((m) => ('updateDataModel' in m && m.updateDataModel.path === '/agentDraft' ? [m.updateDataModel.value] : [])).at(-1);
-  assert.deepEqual(draft, { name: 'test-designer', description: 'Designs tests.', instructions: 'Add a ## Tests section.', tools: [] });
+  assert.deepEqual(draft, { name: 'test-designer', description: 'Designs tests.', instructions: 'Add a ## Tests section.', tools: [], harness: ['claude'], model: '' });
 
   await act('agent.save', draft as Record<string, unknown>);
   assert.equal(store.getAgent('test-designer')?.dirty, true);
