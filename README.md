@@ -122,9 +122,16 @@ model (free text, passed to the harness as it is). The default is Claude Code.
 - The harness must be installed on the machine that runs the agent. When it is not,
   saving the agent and running it fail with a message that names the harness; agent-mut
   never switches to another one.
-- `read` and `edit` mean the same everywhere: files inside the agent's checkout. A
-  harness that cannot enforce that itself runs in the checkout, and agent-mut undoes
-  and reports changes it should not have made. Refused calls appear in the activity log.
+- `read` and `edit` mean files inside the agent's checkout, and nothing else. agent-mut
+  only runs a harness with a tool setting (also "no tools") when its flags confine it
+  that way, and otherwise refuses with a message that names the harness. Today that is:
+  Claude Code, Codex CLI and OpenCode for every setting; Pi and the Cursor CLI for agents
+  without tools; Antigravity, Grok and Muse Code for none yet. After a run agent-mut
+  also undoes and reports changes a read-only agent made. Refused calls appear in the
+  activity log.
+- The flags of the harnesses other than Claude Code follow agent-mux's description of
+  each CLI and are checked by the contract test (`test/harness.test.ts`) against the
+  installed CLIs; run it on each harness before relying on it.
 - Every harness returns a structured answer and the list of refused calls. Harnesses
   other than Claude Code answer in their final message, which agent-mut reads as JSON.
 - Agents saved before this setting existed keep running on Claude Code.

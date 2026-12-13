@@ -177,6 +177,17 @@ interface CliSpec {
   /** Whether the harness reads the prompt from stdin; otherwise it is an argument. */
   stdin: boolean;
   env?(request: HarnessRequest): Record<string, string>;
+  /**
+   * The tool settings this adapter can guarantee with the flags it passes: `none` is an
+   * agent without tools. A setting that is not listed is refused, never run unconfined.
+   */
+  guarantees: ReadonlyArray<'none' | 'read' | 'edit'>;
+}
+
+/** The message for a tool setting a harness cannot confine. It names the harness. */
+export function unconfinedMessage(id: HarnessId, tools: 'read' | 'edit' | undefined): string {
+  const what = tools === undefined ? 'an agent without tools' : `the tool "${tools}"`;
+  return `The harness "${id}" cannot guarantee ${what} (files inside the checkout only), so agent-mut will not run it that way. Use another harness for this agent.`;
 }
 
 const model = (request: HarnessRequest, flag = '--model'): string[] => (request.model ? [flag, request.model] : []);
@@ -187,6 +198,8 @@ const SPECS: CliSpec[] = [
   {
     id: 'codex',
     stdin: true,
+    // Its sandbox confines writes to the working directory, and is read-only otherwise.
+    guarantees: ['none', 'read', 'edit'],
     args: (r) => [
       'exec', '--skip-git-repo-check', '--ephemeral',
       '--sandbox', r.tools === 'edit' ? 'workspace-write' : 'read-only',
@@ -197,23 +210,41 @@ const SPECS: CliSpec[] = [
     id: 'opencode',
     stdin: false,
     args: (r, text) => ['run', ...model(r), text],
-    // File permissions go through its config; there is no shell and no network.
-    env: (r) => ({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission: { edit: r.tools === 'edit' ? 'allow' : 'deny', bash: 'deny', webfetch: 'deny' } }) }),
+    // File permissions go through its config: no shell, no network, and nothing outside
+    // the working directory. An agent without tools may not read either.
+    guarantees: ['none', 'read', 'edit'],
+    env: (r) => ({
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({
+        permission: {
+          edit: r.tools === 'edit' ? 'allow' : 'deny',
+          read: r.tools === undefined ? 'deny' : 'allow',
+          bash: 'deny',
+          webfetch: 'deny',
+          external_directory: 'deny',
+        },
+      }),
+    }),
   },
   {
     id: 'cursor-agent',
     stdin: false,
-    // Without `--force` the CLI proposes changes and does not write them.
-    args: (r, text) => ['-p', '--output-format', 'text', ...model(r), ...(r.tools === 'edit' ? ['--force'] : []), text],
+    // Without `--force` the CLI proposes changes and does not write them. It has no flag
+    // that confines reads or writes to the checkout, so only an agent without tools runs.
+    guarantees: ['none'],
+    args: (r, text) => ['-p', '--output-format', 'text', ...model(r), text],
   },
-  { id: 'agy', stdin: false, args: (r, text) => ['-p', ...model(r), text] },
-  { id: 'grok', stdin: false, args: (r, text) => ['-p', text, ...model(r)] },
+  // No flag set of these harnesses is known to confine them, so they refuse every setting
+  // until one is added here and covered by the contract test.
+  { id: 'agy', stdin: false, guarantees: [], args: (r, text) => ['-p', ...model(r), text] },
+  { id: 'grok', stdin: false, guarantees: [], args: (r, text) => ['-p', text, ...model(r)] },
   {
     id: 'pi',
     stdin: false,
-    args: (r, text) => ['-p', '--tools', r.tools === 'edit' ? 'read,grep,find,ls,edit,write' : r.tools === 'read' ? 'read,grep,find,ls' : '', ...model(r), text],
+    // Its tools can reach any path, so only an agent without tools runs.
+    guarantees: ['none'],
+    args: (r, text) => ['-p', '--no-tools', ...model(r), text],
   },
-  { id: 'muse', stdin: false, args: (r, text) => ['-p', ...model(r), text] },
+  { id: 'muse', stdin: false, guarantees: [], args: (r, text) => ['-p', ...model(r), text] },
 ];
 
 /** The prompt for a harness that has no system prompt flag or schema flag: both go into the text. */
@@ -233,6 +264,7 @@ function cliHarness(spec: CliSpec): Harness {
     id: spec.id,
     async run(request) {
       assertInstalled(spec.id);
+      if (!spec.guarantees.includes(request.tools ?? 'none')) throw new Error(unconfinedMessage(spec.id, request.tools));
       const text = textPrompt(request);
       let result;
       try {

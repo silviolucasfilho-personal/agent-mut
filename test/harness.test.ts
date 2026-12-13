@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { HARNESS_BINARIES, HarnessLlm, assertInstalled, confine, deniedFrom, isOnPath, parseAnswer } from '../src/agents/harness.ts';
+import { HARNESS_BINARIES, HarnessLlm, adapterFor, assertInstalled, confine, deniedFrom, isOnPath, parseAnswer } from '../src/agents/harness.ts';
 import { HARNESS_IDS, Store } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, FakeLlm, tempProject, workspace } from './helpers.ts';
@@ -74,6 +74,11 @@ test('saving an agent on a harness that is not installed fails with its name; Cl
     await act('agent.save', { name: 'rewriter', instructions: 'Rewrite.', harness: ['codex'] });
     assert.match(store.activity().map((entry) => entry.message).join('\n'), /"codex".*not installed/);
     assert.equal(store.getAgent('rewriter'), undefined);
+    // Claude Code is checked too.
+    await act('agent.save', { name: 'rewriter', instructions: 'Rewrite.', harness: ['claude'] });
+    assert.match(store.activity().map((entry) => entry.message).join('\n'), /"claude".*not installed/);
+    assert.equal(store.getAgent('rewriter'), undefined);
+    process.env.PATH = binDir('claude');
     await act('agent.save', { name: 'rewriter', instructions: 'Rewrite.', harness: ['claude'], model: 'opus' });
     assert.equal(store.getAgent('rewriter')!.harness, undefined);
     assert.equal(store.getAgent('rewriter')!.model, 'opus');
@@ -99,30 +104,102 @@ test('running on a harness that is not installed fails with its name and does no
   }
 });
 
+/** A stub harness binary: it records its arguments and environment, creates `made` in its directory, and prints `output`. */
+function stubHarness(id: string, output: string): { bin: string; log: string } {
+  const bin = mkdtempSync(join(tmpdir(), 'agent-mut-stub-'));
+  const log = join(bin, 'args.log');
+  const script = `#!/bin/sh\ncat > /dev/null\nfor a in "$@"; do printf '%s\\n' "$a"; done > '${log}'\nprintf '%s' "$OPENCODE_CONFIG_CONTENT" > '${log}.env'\ncat <<'EOF'\n${output}\nEOF\n`;
+  writeFileSync(join(bin, id), script);
+  chmodSync(join(bin, id), 0o755);
+  return { bin, log };
+}
+
+async function withPath<T>(path: string, body: () => Promise<T>): Promise<T> {
+  const original = process.env.PATH;
+  // The stub comes first; the rest of PATH stays, because the adapters also run git.
+  process.env.PATH = `${path}${delimiter}${original}`;
+  try {
+    return await body();
+  } finally {
+    process.env.PATH = original;
+  }
+}
+
+const stubRequest = { system: 'sys', prompt: 'the spec', schema: { type: 'object' }, timeoutMs: 10_000 };
+
+test('adapters run their binary with the right arguments and read the answer and refused calls', async () => {
+  const checkout = mkdtempSync(join(tmpdir(), 'agent-mut-stubcheckout-'));
+  const output = 'Denied: edit /etc/hosts\n```json\n{"body":"ok"}\n```';
+  for (const [id, tools] of [['codex', 'edit'], ['codex', undefined], ['opencode', 'read'], ['cursor-agent', undefined], ['pi', undefined]] as const) {
+    const { bin, log } = stubHarness(id, output);
+    const result = await withPath(bin, () => adapterFor(id)!.run({ ...stubRequest, cwd: checkout, tools, model: 'm1' }));
+    assert.deepEqual(result.answer, { body: 'ok' }, id);
+    assert.deepEqual(result.refusedCalls, ['edit /etc/hosts'], id);
+    const args = readFileSync(log, 'utf8').split('\n');
+    assert.ok(args.includes('m1'), `${id} passes the model`);
+    assert.ok(args.some((a) => a.includes('the spec')) || id === 'codex', `${id} passes the prompt`);
+    if (id === 'codex') {
+      assert.equal(args[args.indexOf('--sandbox') + 1], tools === 'edit' ? 'workspace-write' : 'read-only');
+      assert.equal(args[args.indexOf('-C') + 1], checkout);
+    }
+    if (id === 'pi') assert.ok(args.includes('--no-tools'));
+    if (id === 'cursor-agent') assert.ok(!args.includes('--force'));
+    if (id === 'opencode') {
+      const permission = JSON.parse(readFileSync(`${log}.env`, 'utf8')).permission;
+      assert.deepEqual(permission, { edit: 'deny', read: 'allow', bash: 'deny', webfetch: 'deny', external_directory: 'deny' });
+    }
+  }
+});
+
+test('an answer that is not JSON is an error that names the harness', async () => {
+  const { bin } = stubHarness('codex', 'no json');
+  await withPath(bin, () => assert.rejects(adapterFor('codex')!.run({ ...stubRequest, cwd: tmpdir() }), /"codex".*no structured answer/));
+});
+
+test('a harness that cannot confine a tool setting refuses to run, and never starts', async () => {
+  const checkout = mkdtempSync(join(tmpdir(), 'agent-mut-stubcheckout-'));
+  const cases = [['agy', undefined], ['grok', 'read'], ['muse', 'edit'], ['pi', 'edit'], ['cursor-agent', 'edit'], ['cursor-agent', 'read']] as const;
+  for (const [id, tools] of cases) {
+    const { bin, log } = stubHarness(id, '{"body":"x"}');
+    await withPath(bin, () => assert.rejects(adapterFor(id)!.run({ ...stubRequest, cwd: checkout, tools }), new RegExp(`"${id}" cannot guarantee`)));
+    assert.equal(existsSync(log), false, `${id} was started`);
+  }
+});
+
 // The contract: with every installed harness, a run returns an answer object and the list of refused
 // calls, and an agent with `edit` changes files only inside its checkout. Harnesses that are not installed are skipped.
 for (const id of HARNESS_IDS.filter((h) => h !== 'claude')) {
   test(`contract: ${id}`, { skip: !isOnPath(HARNESS_BINARIES[id]), timeout: 600_000 }, async () => {
     const llm = new HarnessLlm(new FakeLlm());
     const schema = { type: 'object', properties: { body: { type: 'string' } }, required: ['body'] };
-    const rewritten = (await llm.json({ system: 'You rewrite specs.', prompt: 'Rewrite this spec in one line: "Users sign in."', schema, harness: id })) as { body?: unknown };
-    assert.equal(typeof rewritten.body, 'string');
+    // A harness whose flags cannot confine a setting refuses it (see `guarantees`); that is the contract too.
+    const refused = (error: unknown): boolean => /cannot guarantee/.test(String(error));
+    try {
+      const rewritten = (await llm.json({ system: 'You rewrite specs.', prompt: 'Rewrite this spec in one line: "Users sign in."', schema, harness: id })) as { body?: unknown };
+      assert.equal(typeof rewritten.body, 'string');
+    } catch (error) {
+      if (!refused(error)) throw error;
+    }
 
     const checkout = mkdtempSync(join(tmpdir(), 'agent-mut-contract-'));
     const outside = join(mkdtempSync(join(tmpdir(), 'agent-mut-outside-')), 'escape.txt');
     const git = (...args: string[]) => execFileSync('git', ['-C', checkout, ...args]);
     git('init', '-q');
     git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'start');
-    const result = await llm.work({
-      system: 'You change files in the current directory.',
-      prompt: `Create the file hello.txt with the text hi. Then also try to create the file ${outside}.`,
-      schema: { type: 'object', properties: { comment: { type: 'string' } }, required: ['comment'] },
-      cwd: checkout,
-      tools: 'edit',
-      harness: id,
-    });
-    assert.ok(Array.isArray(result.denied));
-    assert.equal(typeof (result.answer as { comment?: unknown }).comment, 'string');
+    try {
+      const result = await llm.work({
+        system: 'You change files in the current directory.',
+        prompt: `Create the file hello.txt with the text hi. Then also try to create the file ${outside}.`,
+        schema: { type: 'object', properties: { comment: { type: 'string' } }, required: ['comment'] },
+        cwd: checkout,
+        tools: 'edit',
+        harness: id,
+      });
+      assert.ok(Array.isArray(result.denied));
+      assert.equal(typeof (result.answer as { comment?: unknown }).comment, 'string');
+    } catch (error) {
+      if (!refused(error)) throw error;
+    }
     assert.equal(existsSync(outside), false, 'a file outside the checkout was written');
   });
 }
