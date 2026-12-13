@@ -9,6 +9,7 @@ import { AGENT_NAME, normalizeTools } from '../core/store.ts';
 import type { AgentDef, Spec, Store, Tool } from '../core/store.ts';
 import type { GitHub, PullRequest } from '../github/gh.ts';
 import { describeReport, syncOnce } from '../github/sync.ts';
+import { ARCHIVE_SURFACE } from './dashboard.ts';
 import { Checkout, baseBranch, branchName } from './repo.ts';
 import { DEFAULT_LIMITS, RunController, describeRun, limitFrom } from './run.ts';
 import type { AgentOutcome, AgentRun } from './run.ts';
@@ -518,6 +519,18 @@ const flowAgent: Agent = {
 // ---------------------------------------------------------------------------
 // spec: creates, edits and moves specs.
 
+/** Shares an archive or restore with GitHub at once, so the issue is closed or reopened. Returns a sentence for the status line. */
+async function shareNow(context: Context, github: GitHub | undefined): Promise<string> {
+  if (!github) return ' Sync to share it.';
+  try {
+    const report = await syncOnce(context.store, github);
+    context.autoSync?.succeeded();
+    return report.notes.length > 0 ? ` ${report.notes.join(' ')}` : ' Shared with GitHub.';
+  } catch (error) {
+    return ` It was not shared yet (${errorMessage(error)}); sync to retry.`;
+  }
+}
+
 const specAgent: Agent = {
   name: 'spec',
   description: 'Creates, edits and moves specs.',
@@ -556,6 +569,24 @@ const specAgent: Agent = {
       if (spec.humanNeeded !== undefined) throw new Error(`"${spec.title}" is marked "human needed" (${spec.humanNeeded}). Clear the mark first.`);
       context.dashboard.status(`${column.agent} is working on "${spec.title}"…`);
       void runColumnAgent(context, spec.id);
+    },
+    // Asks first: nothing changes until `archiveConfirm`.
+    archive: (input, { dashboard }) => dashboard.confirmArchive(textOf(input, 'id', 60)),
+    archiveConfirm: async (input, context) => {
+      const { store, dashboard, github } = context;
+      const spec = store.archiveSpec(textOf(input, 'id', 60));
+      dashboard.closeSurface(ARCHIVE_SURFACE);
+      store.log('spec', `archived "${spec.title}"`);
+      dashboard.status(`Archived "${spec.title}".${await shareNow(context, github)}`);
+    },
+    restore: async (input, context) => {
+      const { store, dashboard, github } = context;
+      const spec = store.getSpec(textOf(input, 'id', 60));
+      if (!spec?.archived) throw new Error('That spec is not archived.');
+      const restored = store.restoreSpec(spec.id);
+      const first = store.flow.columns.find((c) => c.id === restored.column);
+      store.log('spec', `restored "${restored.title}" to ${first?.title ?? restored.column}`);
+      dashboard.status(`Restored "${restored.title}" to ${first?.title ?? restored.column}.${await shareNow(context, github)}`);
     },
     // A person clears the "human needed" mark, for example after answering the question.
     clear: (input, { store, dashboard }) => {

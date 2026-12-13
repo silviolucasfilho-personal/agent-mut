@@ -32,6 +32,8 @@ export interface Spec {
   humanNeeded?: string;
   /** Pull requests that close the issue, pulled by sync. */
   pullRequests?: LinkedPullRequest[];
+  /** Archived: the issue is closed as "not planned" and the card is off the board. */
+  archived?: boolean;
 }
 
 /** A comment of a spec's GitHub issue, pulled by sync. Read-only in agent-mut; `id` is the GitHub comment id. */
@@ -259,6 +261,7 @@ export class Store extends EventEmitter {
               .filter((p) => typeof p?.number === 'number' && typeof p.url === 'string')
               .map((p) => ({ number: p.number as number, url: p.url as string, open: p.open === true }))
           : undefined,
+        archived: meta.archived === true ? true : undefined,
       });
     }
 
@@ -345,7 +348,18 @@ export class Store extends EventEmitter {
 
   // Specs
 
+  /** The specs on the board: archived specs are left out. */
   specs(): Spec[] {
+    return [...this.specMap.values()].filter((spec) => !spec.archived);
+  }
+
+  /** The archived specs. */
+  archivedSpecs(): Spec[] {
+    return [...this.specMap.values()].filter((spec) => spec.archived);
+  }
+
+  /** Every spec, archived or not: what sync has to look at. */
+  allSpecs(): Spec[] {
     return [...this.specMap.values()];
   }
 
@@ -354,7 +368,7 @@ export class Store extends EventEmitter {
   }
 
   specByIssue(issue: number): Spec | undefined {
-    return this.specs().find((spec) => spec.issue === issue);
+    return this.allSpecs().find((spec) => spec.issue === issue);
   }
 
   createSpec(input: { title: string; body?: string; column?: string; issue?: number }): Spec {
@@ -379,6 +393,24 @@ export class Store extends EventEmitter {
     const { id: _id, body, ...meta } = spec;
     writeAtomic(join(this.dir, 'specs', `${spec.id}.md`), encodeDoc(meta, body));
     this.emit('change', 'specs');
+  }
+
+  /** Archives a spec: its issue is closed as "not planned" on the next sync. */
+  archiveSpec(id: string): Spec {
+    const spec = this.specMap.get(id);
+    if (!spec) throw new Error('That spec no longer exists.');
+    const next: Spec = { ...spec, archived: true, humanNeeded: undefined, dirty: true, updatedAt: new Date().toISOString() };
+    this.saveSpec(next);
+    return next;
+  }
+
+  /** Restores an archived spec to the first column, replacing whatever column it had; its issue is reopened on the next sync. */
+  restoreSpec(id: string): Spec {
+    const spec = this.specMap.get(id);
+    if (!spec) throw new Error('That spec no longer exists.');
+    const next: Spec = { ...spec, archived: undefined, column: fallbackColumn(this.flowValue), dirty: true, updatedAt: new Date().toISOString() };
+    this.saveSpec(next);
+    return next;
   }
 
   /** Marks a spec as waiting for a person, with the reason; `undefined` clears the mark. */

@@ -49,9 +49,10 @@ export class FakeGitHub implements GitHub {
     issue.updatedAt = this.tick();
   }
 
-  async setState(number: number, state: 'open' | 'closed'): Promise<void> {
+  async setState(number: number, state: 'open' | 'closed', options: { notPlanned?: boolean } = {}): Promise<void> {
     const issue = this.get(number);
     issue.state = state;
+    issue.stateReason = state === 'closed' ? (options.notPlanned ? 'not_planned' : 'completed') : undefined;
     issue.updatedAt = this.tick();
   }
 
