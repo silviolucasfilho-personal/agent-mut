@@ -329,8 +329,69 @@ test('refused tool calls and an agent that changes nothing are reported', async 
   await w.run();
   assert.match(w.log(), /builder: was refused 1 tool call beyond its permissions: Read \/etc\/passwd/);
   assert.match(w.spec().pendingComments[0]!, /Nothing to do\. It made no changes to the repository\./);
-  assert.equal(git(w.dir, 'branch', '--list', 'agent-mut/*').includes('add-a-greeting'), true);
+  assert.equal(git(w.dir, 'branch', '--list', 'agent-mut/*'), '');
   assert.deepEqual(w.github.pullRequests, []);
+});
+
+test('an empty local branch at an old commit restarts at the start commit, and the log says so', async () => {
+  const w = building(['edit']);
+  const real = branchName({ id: w.spec().id, title: 'Add a greeting' });
+  git(w.dir, 'branch', real);
+  writeFileSync(join(w.dir, 'roles.txt'), 'roles\n');
+  git(w.dir, 'add', '-A');
+  git(w.dir, 'commit', '-q', '-m', 'roles');
+  let seen = '';
+  w.llm.worker = (request) => {
+    seen = existsSync(join(request.cwd, 'roles.txt')) ? 'yes' : 'no';
+    return { answer: { comment: 'Nothing.' }, denied: [] };
+  };
+  await w.run();
+  assert.equal(seen, 'yes');
+  assert.match(w.log(), /builder: restarted the stale empty branch/);
+});
+
+test('a build that changes nothing leaves no branch, and a continued branch is never removed', async () => {
+  const w = building(['edit']);
+  w.llm.worker = () => ({ answer: { comment: 'Nothing.' }, denied: [] });
+  await w.run();
+  assert.equal(git(w.dir, 'branch', '--list', 'agent-mut/*'), '');
+  assert.doesNotMatch(w.log(), /restarted/);
+});
+
+test('a local branch with a commit of its own is continued and keeps the commit', async () => {
+  const w = building(['edit']);
+  const branch = branchName({ id: w.spec().id, title: 'Add a greeting' });
+  git(w.dir, 'switch', '-q', '-c', branch);
+  writeFileSync(join(w.dir, 'mine.txt'), 'mine\n');
+  git(w.dir, 'add', '-A');
+  git(w.dir, 'commit', '-q', '-m', 'mine');
+  const mine = git(w.dir, 'rev-parse', 'HEAD');
+  git(w.dir, 'switch', '-q', 'main');
+  let seen = '';
+  w.llm.worker = (request) => {
+    seen = existsSync(join(request.cwd, 'mine.txt')) ? 'yes' : 'no';
+    return { answer: { comment: 'Nothing.' }, denied: [] };
+  };
+  await w.run();
+  assert.equal(seen, 'yes');
+  assert.equal(git(w.dir, 'rev-parse', branch), mine);
+  assert.doesNotMatch(w.log(), /restarted/);
+});
+
+test('an empty branch that is on the remote is continued, not moved', async () => {
+  const { dir } = project();
+  const old = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'push', '-q', 'origin', 'main:refs/heads/agent-mut/s1');
+  git(dir, 'fetch', '-q', 'origin');
+  git(dir, 'branch', 'agent-mut/s1', old);
+  writeFileSync(join(dir, 'later.txt'), 'later\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'later');
+  const checkout = await Checkout.open(dir, 's1', 'agent-mut/s1', 'HEAD');
+  assert.equal(checkout.restarted, false);
+  assert.ok(!existsSync(join(checkout.path, 'later.txt')));
+  assert.equal(git(dir, 'rev-parse', 'agent-mut/s1'), old);
+  await checkout.close();
 });
 
 test('an agent with only the read tool reads a checkout and rewrites the spec', async () => {

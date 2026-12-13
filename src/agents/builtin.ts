@@ -187,6 +187,7 @@ async function changeRepository(context: Context, spec: Spec, column: Column, ag
   const { store, llm, github } = context;
   const branch = branchName(spec);
   const checkout = await Checkout.open(store.projectDir, spec.id, branch, await startPoint(context, run));
+  if (checkout.restarted) store.log(agent.name, `restarted the stale empty branch \`${branch}\` from the current code for "${spec.title}"`);
   let comment: string;
   let outcome: string;
   let asked: Pick<AgentOutcome, 'ask' | 'questions'>;
@@ -226,6 +227,8 @@ async function changeRepository(context: Context, spec: Spec, column: Column, ag
     const { files, published } = await checkout.ahead();
     if (files.length === 0) {
       outcome = 'It made no changes to the repository.';
+      // No empty branch is left behind; only one that this build created is removed.
+      await checkout.discard();
     } else if (committed.length === 0 && published) {
       outcome = `It made no new changes. The branch \`${branch}\` is already published.`;
       ready = true;
