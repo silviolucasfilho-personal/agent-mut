@@ -4,6 +4,8 @@
 // in `.agent-mut/runs/`, and its steps go to the activity log and to each spec's issue.
 
 import type { Column } from '../core/flow.ts';
+import { sanitizeQuestions } from '../core/questions.ts';
+import type { HumanQuestion, HumanQuestions } from '../core/questions.ts';
 import { dependencyCycles, nextSpec } from '../core/select.ts';
 import type { RunLimits, RunRecord, Store } from '../core/store.ts';
 import { pruneStaleWorktrees } from './repo.ts';
@@ -29,6 +31,8 @@ export interface AgentOutcome {
   reason?: string;
   /** The question for a person, when the agent judged that one is needed. */
   ask?: string;
+  /** The questions behind `ask`, already sanitized. Without them `ask` becomes one free-text question. */
+  questions?: HumanQuestion[];
   /** A reviewing agent's answer, and the review text. */
   verdict?: 'approve' | 'reject';
   review?: string;
@@ -240,7 +244,10 @@ export class RunController {
         this.step(runId, `${column.agent} finished in ${Math.round((Date.now() - began) / 1000)}s`, specId, outcome.commands);
         const problem = this.problem(outcome);
         if (problem) return this.park(runId, specId, problem);
-        if (outcome.ask) return this.park(runId, specId, `a person is asked: ${outcome.ask}`);
+        if (outcome.ask) {
+          const questions = outcome.questions ?? sanitizeQuestions({ question: outcome.ask });
+          return this.park(runId, specId, `a person is asked: ${outcome.ask}`, questions.length > 0 ? { askedBy: column.agent, askedAt: now(), questions } : undefined);
+        }
       }
 
       if (outcome?.verdict === 'reject') {
@@ -338,9 +345,9 @@ export class RunController {
   }
 
   /** Marks the spec "human needed" with the reason and goes on with the next spec. */
-  private park(runId: string, specId: string, reason: string): void {
+  private park(runId: string, specId: string, reason: string, questions?: HumanQuestions): void {
     const { store } = this.context;
-    store.setHumanNeeded(specId, reason);
+    store.setHumanNeeded(specId, reason, questions);
     this.step(runId, `marked "human needed": ${reason}`, specId, undefined, true);
   }
 

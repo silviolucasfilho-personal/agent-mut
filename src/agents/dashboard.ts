@@ -5,12 +5,14 @@ import { Builder, bind, each, event } from '../a2ui/protocol.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { ChangeKind, Spec, Store } from '../core/store.ts';
+import { questionsToAnswer } from '../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../core/select.ts';
 import { describeRun } from './run.ts';
 
 export const APP_SURFACE = 'app';
 export const EDITOR_SURFACE = 'spec_editor';
 export const ARCHIVE_SURFACE = 'archive_confirm';
+export const ANSWER_SURFACE = 'spec_answers';
 export const GENERATED_PREFIX = 'gen_';
 
 const specOrder = (a: Spec, b: Spec): number => Number(a.id.slice(1)) - Number(b.id.slice(1)) || a.id.localeCompare(b.id);
@@ -21,6 +23,8 @@ export class Dashboard {
   private readonly info: string;
   private pending = new Set<ChangeKind>();
   private editing: { id: string; updatedAt: string; running: boolean } | undefined;
+  /** The spec whose answer form is open. */
+  private answering: string | undefined;
 
   constructor(store: Store, surfaces: Surfaces, info: string) {
     this.store = store;
@@ -67,16 +71,31 @@ export class Dashboard {
 
   // Spec editor
 
+  /** Opens a spec: the answer form when it waits for a person, otherwise the editor. */
   openSpec(id: string): void {
     const spec = this.store.getSpec(id);
     if (!spec) throw new Error('That spec no longer exists.');
+    if (spec.humanNeeded === undefined) return this.openEditor(id);
+    this.closeSurface(EDITOR_SURFACE);
+    this.surfaces.create(ANSWER_SURFACE, this.answerComponents(spec), this.answerData(spec));
+    this.answering = spec.id;
+  }
+
+  /** Opens the plain spec editor, also for a spec that waits for a person. */
+  openEditor(id: string): void {
+    const spec = this.store.getSpec(id);
+    if (!spec) throw new Error('That spec no longer exists.');
+    this.closeSurface(ANSWER_SURFACE);
     this.surfaces.create(EDITOR_SURFACE, this.editorComponents(id), { spec: this.editorData(spec) });
     this.editing = { id, updatedAt: spec.updatedAt, running: this.store.running.has(id) };
   }
 
   closeSurface(surfaceId: string): void {
     if (surfaceId === EDITOR_SURFACE) this.editing = undefined;
-    if (surfaceId === EDITOR_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId.startsWith(GENERATED_PREFIX)) this.surfaces.delete(surfaceId);
+    if (surfaceId === ANSWER_SURFACE) this.answering = undefined;
+    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId.startsWith(GENERATED_PREFIX)) {
+      this.surfaces.delete(surfaceId);
+    }
   }
 
   /** Asks the user to confirm archiving a spec. Nothing changes until the confirm button is pressed. */
@@ -151,6 +170,8 @@ export class Dashboard {
         this.surfaces.setData(id, '/columns', generated.columns!);
       }
       this.refreshEditor(structure);
+      // The form goes away once the mark is gone (answered, cleared, or the card moved); what is typed is never overwritten.
+      if (this.answering && this.surfaces.has(ANSWER_SURFACE) && this.store.getSpec(this.answering)?.humanNeeded === undefined) this.closeSurface(ANSWER_SURFACE);
     }
     if (kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', this.logData());
     if (kinds.has('runs') || kinds.has('specs')) this.surfaces.setData(APP_SURFACE, '/run', this.runData());
@@ -188,6 +209,9 @@ export class Dashboard {
       const running = this.store.running.has(spec.id);
       const waiting = spec.humanNeeded !== undefined;
       const reason = (spec.humanNeeded ?? '').length > 70 ? `${spec.humanNeeded!.slice(0, 69)}…` : (spec.humanNeeded ?? '');
+      // A mark without questions still asks one: what should happen next.
+      const asked = questionsToAnswer(spec.humanQuestions).length;
+      const waitingText = `${asked} question${asked === 1 ? '' : 's'} waiting`;
       const pullRequest = pullRequestToShow(spec.pullRequests);
       cards.push({
         id: spec.id,
@@ -195,7 +219,7 @@ export class Dashboard {
         ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
         // A Markdown link, empty when there is no open pull request.
         pr: pullRequest ? `PR [#${pullRequest.number}](${pullRequest.url})` : '',
-        state: running ? 'agent working' : waiting ? `human needed: ${reason}` : spec.dirty ? 'not shared' : 'shared',
+        state: running ? 'agent working' : waiting ? `human needed · ${waitingText}: ${reason}` : spec.dirty ? 'not shared' : 'shared',
         tone: running ? 'busy' : waiting || spec.dirty ? 'warn' : 'ok',
       });
     }
@@ -498,6 +522,63 @@ export class Dashboard {
     );
 
     ui.column([header, status, prompt, tabs], {}, 'root');
+    return ui.components;
+  }
+
+  /** The values of the answer form: one empty answer per question. */
+  private answerData(spec: Spec): JsonObject {
+    const answers: JsonObject = {};
+    for (const question of questionsToAnswer(spec.humanQuestions)) answers[question.id] = { text: '', pick: [], other: '' };
+    return { spec: { id: spec.id }, answers };
+  }
+
+  /**
+   * The answer form: what the person decides, then one box per question. Everything
+   * that a model wrote is a Text with `plain`, a label or an option: never Markdown or markup.
+   */
+  private answerComponents(spec: Spec): Component[] {
+    const ui = new Builder('answers');
+    const column = this.store.flow.columns.find((c) => c.id === spec.column)?.title ?? spec.column;
+    const asked = spec.humanQuestions;
+    const who = asked ? `Asked by ${asked.askedBy} on ${asked.askedAt.slice(0, 10)}` : 'Asked by: not recorded';
+    const plain = (text: string, variant?: string): string => ui.add('Text', { text, plain: true, ...(variant ? { variant } : {}) });
+
+    const boxes = questionsToAnswer(asked).map((question, index) => {
+      const path = `/answers/${question.id}`;
+      const inputs: string[] = [plain(`${index + 1}. ${question.text}`, 'h4')];
+      if (question.kind === 'text') {
+        inputs.push(ui.add('TextField', { label: 'Your answer', value: bind(`${path}/text`), variant: 'longText' }));
+      } else {
+        inputs.push(
+          ui.add('ChoicePicker', {
+            label: question.kind === 'one' ? 'Pick one' : 'Pick any',
+            options: (question.options ?? []).map((option) => ({ label: option, value: option })),
+            value: bind(`${path}/pick`),
+            variant: question.kind === 'one' ? 'mutuallyExclusive' : 'multipleSelection',
+            displayStyle: 'checkbox',
+          }),
+          ui.add('TextField', { label: 'Other (an answer that is not in the list)', value: bind(`${path}/other`), variant: 'shortText' }),
+        );
+      }
+      return ui.add('Card', { child: ui.column(inputs) });
+    });
+
+    ui.column(
+      [
+        ui.text('Answer needed', 'h3'),
+        plain(spec.title, 'h4'),
+        plain(`${spec.id} · ${column} · ${who}`, 'caption'),
+        plain(`Why: ${spec.humanNeeded ?? ''}`),
+        ...boxes,
+        ui.row([
+          ui.button('Send answers', event('spec.answer', { id: bind('/spec/id'), answers: bind('/answers') }), 'primary'),
+          ui.button('Open the full spec', event('spec.edit', { id: bind('/spec/id') })),
+          ui.button('Clear the mark without answering', event('spec.clear', { id: bind('/spec/id') })),
+        ]),
+      ],
+      {},
+      'root',
+    );
     return ui.components;
   }
 

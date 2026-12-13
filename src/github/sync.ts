@@ -232,6 +232,7 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
         column,
         archived,
         humanNeeded,
+        humanQuestions: humanNeeded === undefined ? undefined : local.humanQuestions,
         url: remote.url,
         dirty: relabel,
         remoteUpdatedAt: remote.updatedAt,
