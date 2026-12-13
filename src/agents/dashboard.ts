@@ -7,7 +7,7 @@ import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { ChangeKind, Spec, Store } from '../core/store.ts';
 import { describeSpecUsage } from '../core/budget.ts';
-import { effectiveBudgets } from '../core/flow.ts';
+import { DEFAULT_CHECK_TIMEOUT_SECONDS, effectiveBudgets } from '../core/flow.ts';
 import { questionsToAnswer } from '../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../core/select.ts';
 import { DEFAULT_HARNESS, HARNESSES, harnessById } from './harness.ts';
@@ -316,8 +316,19 @@ export class Dashboard {
   }
 
   private flowData(): JsonObject {
+    const checks = this.store.flow.checks;
+    // One command per line; a command with an argument that holds a space is written as a JSON list.
+    const lines = (commands: string[][] = []): string => commands.map((c) => (c.some((arg) => /\s/.test(arg)) ? JSON.stringify(c) : c.join(' '))).join('\n');
     return {
       newTitle: '',
+      checks: {
+        install: lines(checks?.install),
+        commands: lines(checks?.commands),
+        timeoutSeconds: String(checks?.timeoutSeconds ?? DEFAULT_CHECK_TIMEOUT_SECONDS),
+        summary: checks
+          ? `Install: ${lines(checks.install).split('\n').filter(Boolean).join('; ') || 'none'}. Checks: ${lines(checks.commands).split('\n').filter(Boolean).join('; ') || 'none'}. Time limit ${checks.timeoutSeconds} seconds per command.`
+          : 'No checks are declared: an agent with the run tool publishes without any check.',
+      },
       rules: this.store.flow.columns.map((column) => {
         const rules = this.store.flow.rules;
         return {
@@ -504,6 +515,21 @@ export class Dashboard {
         ],
         { align: 'end' },
       ),
+      // Checks: everybody sees them; only an admin edits them (the server refuses a member as well).
+      ui.text('Checks', 'h4'),
+      ui.text(bind('/flow/checks/summary'), 'caption'),
+      ...(this.admin
+        ? [
+            ui.add('TextField', { label: 'Install commands (with network, one per line, e.g. npm ci --ignore-scripts)', value: bind('/flow/checks/install'), variant: 'longText' }),
+            ui.add('TextField', { label: 'Check commands (no network, one per line, e.g. npx tsc --noEmit)', value: bind('/flow/checks/commands'), variant: 'longText' }),
+            ui.add('TextField', { label: 'Time limit per command (seconds)', value: bind('/flow/checks/timeoutSeconds'), variant: 'number' }),
+            ui.button(
+              'Save checks',
+              event('checks.save', { install: bind('/flow/checks/install'), commands: bind('/flow/checks/commands'), timeoutSeconds: bind('/flow/checks/timeoutSeconds') }),
+              'primary',
+            ),
+          ]
+        : []),
       // Rules: one row per column, for admins only. The server refuses a member as well.
       ...(this.admin
         ? [
@@ -571,6 +597,7 @@ export class Dashboard {
         options: [
           { label: 'Read the repository', value: 'read' },
           { label: 'Change files on a branch', value: 'edit' },
+          { label: "Have agent-mut run the project's checks before it publishes", value: 'run' },
           { label: 'Push the branch and open a pull request', value: 'publish' },
           { label: "Review the spec's pull request", value: 'review' },
           { label: 'Merge a pull request it approved', value: 'merge' },

@@ -6,6 +6,7 @@ import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { Store } from '../core/store.ts';
 import type { AutoSync } from '../github/autosync.ts';
 import type { GitHub } from '../github/gh.ts';
+import type { ChecksOptions } from './checks.ts';
 import type { Dashboard } from './dashboard.ts';
 import type { ProgramLookup } from './harness.ts';
 import type { Llm } from './llm.ts';
@@ -21,6 +22,8 @@ export interface Context {
   autoSync?: AutoSync;
   /** Finds a harness's program on the PATH. Tests set a fake one; the default looks at the real PATH. */
   lookup?: ProgramLookup;
+  /** Replaces how the checks run (the program lookup, the executor); tests set it so that no real sandbox is needed. */
+  checks?: ChecksOptions;
 }
 
 export type Handler = (input: JsonObject, context: Context) => Promise<void> | void;

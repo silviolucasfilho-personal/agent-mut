@@ -3,6 +3,7 @@
 // The model only reads and edits files there: every git command is run by
 // agent-mut, never by the model.
 
+import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { run } from '../github/gh.ts';
@@ -185,6 +186,38 @@ export class Checkout {
     const files = (await git(this.path, ['diff', '--cached', '--name-only', '-z'], { env: this.env })).split('\0').filter(Boolean);
     if (files.length > 0) await git(this.path, ['commit', '--no-verify', '-q', '-F', '-'], { env: this.env, input: message });
     return files;
+  }
+
+  /**
+   * Copies the committed files of the branch's tip (as `git archive` gives them, so without
+   * `.git`) into `dir`, which must exist and be empty. Returns the commit.
+   */
+  async archiveTo(dir: string): Promise<string> {
+    const commit = (await git(this.path, ['rev-parse', 'HEAD'], { env: this.env })).trim();
+    await new Promise<void>((resolve, reject) => {
+      const archive = spawn('git', ['-c', 'core.hooksPath=/dev/null', 'archive', '--format=tar', commit], {
+        cwd: this.path,
+        env: { ...process.env, ...this.env },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const tar = spawn('tar', ['-x', '-C', dir], { stdio: ['pipe', 'ignore', 'pipe'] });
+      let errors = '';
+      let pending = 2;
+      let failure: string | undefined;
+      const done = (name: string, code: number | null): void => {
+        if (code !== 0) failure ??= `${name} failed: ${errors.trim() || `exit ${code}`}`;
+        if (--pending === 0) failure ? reject(new Error(failure)) : resolve();
+      };
+      archive.stderr.on('data', (chunk) => (errors += chunk));
+      tar.stderr.on('data', (chunk) => (errors += chunk));
+      archive.on('error', (error) => reject(error));
+      tar.on('error', (error) => reject(error));
+      tar.stdin.on('error', () => {});
+      archive.stdout.pipe(tar.stdin);
+      archive.on('close', (code) => done('git archive', code));
+      tar.on('close', (code) => done('tar', code));
+    });
+    return commit;
   }
 
   /**
