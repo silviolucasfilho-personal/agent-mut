@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { readRules } from '../src/core/flow.ts';
@@ -228,6 +228,132 @@ test('an approved pull request is still not merged when a rule says no', async (
     assert.equal(t.spec().column, 'review', name);
     assert.match(t.github.reviews[0]!.body, reason, name);
   }
+});
+
+/** Adds a builder to the Build column, moves `main` on by a commit, and keeps the fake pull request's head in step with pushes. */
+function withMovedBase(options: { conflict: boolean }) {
+  const t = reviewing(['review', 'merge'], options.conflict ? { file: 'app.txt' } : {});
+  t.store.saveAgent({ name: 'builder', description: 'Builds.', instructions: 'Build.', tools: ['read', 'edit', 'publish'], dirty: true });
+  t.store.setFlow({ ...t.store.flow, columns: t.store.flow.columns.map((c) => (c.id === 'build' ? { ...c, agent: 'builder' } : c)) }, { dirty: true });
+  writeFileSync(join(t.dir, options.conflict ? 'app.txt' : 'other.txt'), 'from main\n');
+  git(t.dir, 'add', '-A');
+  git(t.dir, 'commit', '-q', '-m', 'main moves');
+  git(t.dir, 'push', '-q', 'origin', 'main');
+  const builds: WorkRequest[] = [];
+  const reviews: WorkRequest[] = [];
+  const reviewed: string[] = [];
+  const onBuild: { current: (request: WorkRequest) => void } = { current: () => {} };
+  let onReview: (count: number) => void = () => {};
+  t.llm.worker = (request) => {
+    if (request.tools === 'edit') {
+      builds.push(request);
+      onBuild.current(request);
+      return { answer: { comment: 'Resolved.' }, denied: [] };
+    }
+    reviews.push(request);
+    // The head the review saw is the one on the remote now, as GitHub would report it.
+    t.github.open[0]!.headOid = git(t.dir, 'rev-parse', 'origin/feature');
+    reviewed.push(git(t.dir, 'ls-remote', 'origin', 'feature').split('\t')[0]!);
+    onReview(reviews.length);
+    return { answer: { verdict: 'approve', comment: 'Fine.' }, denied: [] };
+  };
+  return { ...t, builds, reviews, reviewed, onBuild, setOnReview: (fn: (count: number) => void) => (onReview = fn) };
+}
+
+test('a clean merge of a moved base is committed and pushed before the review, with no agent run', async () => {
+  const t = withMovedBase({ conflict: false });
+  await t.run();
+  assert.equal(t.builds.length, 0);
+  assert.equal(git(t.dir, 'rev-list', '--parents', '-n', '1', 'origin/feature').split(' ').length, 3);
+  // The review saw the merged branch, and the merge was reviewed before the pull request was merged.
+  assert.equal(t.reviewed[0], git(t.dir, 'rev-parse', 'origin/feature'));
+  assert.equal(t.github.merged.length, 1);
+  assert.match(t.log(), /Merged `main` into `feature` cleanly and pushed it\./);
+  assert.match(t.spec().pendingComments.join('\n'), /Merged `main` into `feature` cleanly and pushed it\./);
+});
+
+test('a branch that is up to date with its base gets no merge and no report', async () => {
+  const t = reviewing(['review', 'merge']);
+  t.store.saveAgent({ name: 'builder', description: 'Builds.', instructions: 'Build.', tools: ['read', 'edit', 'publish'], dirty: true });
+  t.store.setFlow({ ...t.store.flow, columns: t.store.flow.columns.map((c) => (c.id === 'build' ? { ...c, agent: 'builder' } : c)) }, { dirty: true });
+  await t.run();
+  assert.equal(git(t.dir, 'rev-parse', 'origin/feature'), t.headOid);
+  assert.doesNotMatch(t.log(), /Merged `main`/);
+  assert.equal(t.github.merged.length, 1);
+});
+
+test('a conflict goes to the building agent, which sees the markers; the resolved merge is committed, pushed and reviewed', async () => {
+  const t = withMovedBase({ conflict: true });
+  let seen = '';
+  t.onBuild.current = (request) => {
+    seen = readFileSync(join(request.cwd, 'app.txt'), 'utf8');
+    writeFileSync(join(request.cwd, 'app.txt'), 'hello\nfrom main\n');
+  };
+  await t.run();
+  assert.equal(t.builds.length, 1);
+  assert.match(seen, /^<<<<<<< /m);
+  assert.match(t.builds[0]!.prompt, /app\.txt/);
+  assert.match(t.builds[0]!.prompt, /keeping both changes where they are independent/);
+  assert.equal(git(t.dir, 'rev-list', '--parents', '-n', '1', 'origin/feature').split(' ').length, 3);
+  assert.equal(t.reviews.length, 1);
+  assert.equal(t.github.merged.length, 1);
+  assert.match(t.log(), /Merged `main` into `feature` with conflicts in app\.txt, resolved by builder and pushed it\./);
+  assert.match(t.spec().pendingComments.join('\n'), /with conflicts in app\.txt/);
+});
+
+test('conflict markers that remain abort the merge, push nothing and mark the spec "human needed" with the files named', async () => {
+  const t = withMovedBase({ conflict: true });
+  await t.run();
+  assert.equal(t.builds.length, 1);
+  assert.equal(git(t.dir, 'rev-parse', 'origin/feature'), t.headOid);
+  assert.equal(t.reviews.length, 0);
+  assert.deepEqual(t.github.merged, []);
+  assert.match(t.spec().humanNeeded ?? '', /app\.txt/);
+  assert.match(t.log(), /conflict markers remain in app\.txt\. The merge was abandoned\./);
+  // The worktree is gone and the user's tree is clean.
+  assert.equal(git(t.dir, 'status', '--porcelain'), '');
+});
+
+test('an approved pull request that GitHub cannot merge is updated and reviewed again in the same run, up to the round limit', async () => {
+  const t = withMovedBase({ conflict: false });
+  t.github.statuses.set(7, { mergeable: false });
+  // The base moves again while the first review is going on; the second round merges it in.
+  t.setOnReview((count) => {
+    if (count === 1) {
+      writeFileSync(join(t.dir, 'later.txt'), 'later\n');
+      git(t.dir, 'add', '-A');
+      git(t.dir, 'commit', '-q', '-m', 'main moves again');
+      git(t.dir, 'push', '-q', 'origin', 'main');
+    } else t.github.statuses.delete(7);
+  });
+  await t.run();
+  assert.equal(t.reviews.length, 2);
+  assert.equal(t.github.merged.length, 1);
+  assert.equal(t.spec().column, 'done');
+  assert.match(git(t.dir, 'ls-tree', '-r', '--name-only', 'origin/feature'), /later\.txt/);
+});
+
+test('a pull request that stays unmergeable stops at the round limit and waits for a person', async () => {
+  const t = withMovedBase({ conflict: false });
+  t.github.statuses.set(7, { mergeable: false });
+  await t.run();
+  assert.equal(t.reviews.length, 3);
+  assert.deepEqual(t.github.merged, []);
+  assert.equal(t.spec().column, 'review');
+  assert.match(t.spec().humanNeeded ?? '', /approved but not merged after 3 rounds/);
+});
+
+test('a failed push of the merge leaves no merge in progress', async () => {
+  const t = withMovedBase({ conflict: false });
+  // A hook on the remote refuses the push.
+  const origin = git(t.dir, 'remote', 'get-url', 'origin');
+  writeFileSync(join(origin, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  await t.run();
+  assert.equal(t.reviews.length, 0);
+  assert.deepEqual(t.github.merged, []);
+  assert.equal(git(t.dir, 'rev-parse', 'origin/feature'), t.headOid);
+  assert.equal(git(t.dir, 'status', '--porcelain'), '');
+  assert.equal(existsSync(join(t.dir, '.agent-mut', 'worktrees', `${t.spec().id}`)), false);
 });
 
 test('a file renamed out of .github/ still counts as touching it', async () => {
