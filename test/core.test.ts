@@ -103,6 +103,35 @@ test('validateComponents accepts valid trees and explains invalid ones', () => {
   assert.deepEqual(validateComponents('nope'), ['components must be a non-empty array']);
 });
 
+test('the editor lists the comments read-only, and copes with none', () => {
+  const { surfaces, store, dashboard } = workspace();
+  const spec = store.createSpec({ title: 'Login' });
+  dashboard.openSpec(spec.id);
+  assert.deepEqual((surfaces.data('spec_editor') as any).spec.comments, []);
+
+  store.saveComments(spec.id, [
+    { id: 1, author: 'alice', agent: false, body: 'Hi', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+    { id: 2, author: 'bot', agent: true, body: 'Done', createdAt: '2026-01-02T00:00:00Z', updatedAt: '2026-01-02T00:00:00Z' },
+  ]);
+  dashboard.closeSurface('spec_editor');
+  dashboard.openSpec(spec.id);
+  const model = surfaces.data('spec_editor') as any;
+  assert.deepEqual(model.spec.comments.map((c: any) => c.header), ['**alice** · 2026-01-01T00:00:00Z', '**bot** · agent · 2026-01-02T00:00:00Z']);
+
+  const editor = (surfaces.snapshot().find((m: any) => m.createSurface.surfaceId === 'spec_editor') as any).createSurface.components as Component[];
+  // The comment card holds only text: no field and no button to add, edit or delete.
+  const card = editor.find((c) => c.id === 'comment_card')!;
+  const inside = new Set<string>();
+  const collect = (id: string): void => {
+    inside.add(id);
+    const found = editor.find((c) => c.id === id)!;
+    for (const child of Array.isArray(found.children) ? (found.children as string[]) : []) collect(child);
+    if (typeof found.child === 'string') collect(found.child);
+  };
+  collect(card.id);
+  assert.deepEqual([...inside].map((id) => editor.find((c) => c.id === id)!.component).filter((k) => k !== 'Text' && k !== 'Card' && k !== 'Column'), []);
+});
+
 test('the dashboard generates valid A2UI for the app and the editor', () => {
   const { surfaces, store, dashboard } = workspace();
   const spec = store.createSpec({ title: 'Login' });

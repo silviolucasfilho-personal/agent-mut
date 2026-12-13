@@ -8,7 +8,7 @@ import type { Llm, LlmRequest, WorkRequest, WorkResult } from '../src/agents/llm
 import { Runtime } from '../src/agents/runtime.ts';
 import { Store } from '../src/core/store.ts';
 import { closesIssue } from '../src/github/gh.ts';
-import type { GitHub, Issue, Label, PullRequest, PullRequestStatus } from '../src/github/gh.ts';
+import type { GitHub, Issue, IssueComment, Label, PullRequest, PullRequestStatus } from '../src/github/gh.ts';
 
 export const tempProject = (): string => mkdtempSync(join(tmpdir(), 'agent-mut-test-'));
 
@@ -58,6 +58,13 @@ export class FakeGitHub implements GitHub {
   async comment(number: number, body: string): Promise<void> {
     this.get(number).updatedAt = this.tick();
     this.comments.push({ number, body });
+  }
+
+  /** Comments as people or bots wrote them on GitHub; set up by tests. */
+  readonly remoteComments: Array<{ number: number } & IssueComment> = [];
+
+  async listComments(number: number): Promise<IssueComment[]> {
+    return this.remoteComments.filter((c) => c.number === number).map(({ number: _number, ...comment }) => structuredClone(comment));
   }
 
   async ensureLabels(labels: Label[]): Promise<void> {

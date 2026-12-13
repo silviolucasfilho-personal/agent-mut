@@ -9,7 +9,7 @@ import { FLOW_LABEL_PREFIX, HUMAN_LABEL, SPEC_LABEL, columnLabel, fallbackColumn
 import type { Flow } from '../core/flow.ts';
 import { AGENT_NAME } from '../core/store.ts';
 import type { AgentDef, Spec, Store } from '../core/store.ts';
-import type { GitHub, Issue } from './gh.ts';
+import type { GitHub, Issue, IssueComment } from './gh.ts';
 
 export const FLOW_ISSUE_LABEL = 'agent-mut:flow';
 export const AGENT_ISSUE_LABEL = 'agent-mut:agent';
@@ -240,6 +240,30 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
   }
 }
 
+// agent-mut posts its agents' comments through the user's own account, so they are told apart by what they begin with.
+const AGENT_COMMENT = /^\*\*[^*\n]+\*\* \(agent-mut agent\):|^\*\*agent-mut run /;
+
+/** Whether a comment was written by an agent: a bot account, or a comment that agent-mut posted for an agent. */
+export function isAgentComment(comment: Pick<IssueComment, 'bot' | 'body'>): boolean {
+  return comment.bot || AGENT_COMMENT.test(comment.body);
+}
+
+/** Pulls the comments of every shared spec. A failure for one spec is noted and does not stop the sync. */
+async function syncComments(store: Store, github: GitHub, report: SyncReport): Promise<void> {
+  for (const spec of store.specs()) {
+    if (spec.issue === undefined) continue;
+    try {
+      const pulled = await github.listComments(spec.issue);
+      store.saveComments(
+        spec.id,
+        pulled.map((c) => ({ id: c.id, author: c.author, agent: isAgentComment(c), body: normalizeText(c.body), createdAt: c.createdAt, updatedAt: c.updatedAt })),
+      );
+    } catch (error) {
+      report.notes.push(`Comments of issue #${spec.issue} were not pulled: ${message(error)}`);
+    }
+  }
+}
+
 export interface SyncOptions {
   /**
    * Says whether a spec's local text is kept even when the issue changed (it is pulled
@@ -274,6 +298,7 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
   );
   await syncAgents(store, github, report);
   await syncSpecs(store, github, report, options.keep ?? (() => false));
+  await syncComments(store, github, report);
   return report;
 }
 

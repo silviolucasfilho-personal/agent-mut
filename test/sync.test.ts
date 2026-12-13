@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { normalizeFlow } from '../src/core/flow.ts';
 import { Store } from '../src/core/store.ts';
-import { AGENT_ISSUE_LABEL, FLOW_ISSUE_LABEL, columnOfIssue, extractJsonBlock, jsonBlock, syncAll } from '../src/github/sync.ts';
+import { parseComments } from '../src/github/gh.ts';
+import { AGENT_ISSUE_LABEL, FLOW_ISSUE_LABEL, columnOfIssue, extractJsonBlock, isAgentComment, jsonBlock, syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, tempProject } from './helpers.ts';
 
 test('a JSON block survives awkward content', () => {
@@ -117,6 +118,63 @@ test('issues without a usable column land in the first one and are relabelled', 
   assert.equal(columnOfIssue({ ...issue, state: 'closed' }, flow), 'done');
   // Reopened on GitHub while still labelled with the closing column: back to the start.
   assert.equal(columnOfIssue({ ...issue, state: 'open' }, flow), 'backlog');
+});
+
+const remote = (number: number, id: number, author: string, body: string, bot = false) => ({
+  number,
+  id,
+  author,
+  bot,
+  body,
+  createdAt: `2026-02-01T00:00:0${id}Z`,
+  updatedAt: `2026-02-01T00:00:0${id}Z`,
+});
+
+test('sync pulls the comments of an issue once, from people and agents', async () => {
+  const store = new Store(tempProject());
+  const github = new FakeGitHub();
+  const spec = store.createSpec({ title: 'Login' });
+  await syncAll(store, github);
+  const number = store.getSpec(spec.id)!.issue!;
+  // An issue without comments is fine.
+  assert.deepEqual(store.comments(spec.id), []);
+
+  github.remoteComments.push(
+    remote(number, 1, 'alice', 'Looks good.'),
+    remote(number, 2, 'alice', '**planner** (agent-mut agent): Added a plan.'),
+    remote(number, 3, 'ci-bot', 'Checks passed.', true),
+  );
+  const report = await syncAll(store, github);
+  assert.deepEqual(report.notes, []);
+  assert.deepEqual(store.comments(spec.id).map((c) => [c.id, c.author, c.agent]), [[1, 'alice', false], [2, 'alice', true], [3, 'ci-bot', true]]);
+
+  // A later sync does not show a pulled comment twice; a new one is added and an edit is applied.
+  github.remoteComments[0]!.body = 'Looks good, edited.';
+  github.remoteComments.push(remote(number, 4, 'bob', 'One more thing.'));
+  await syncAll(store, github);
+  assert.deepEqual(store.comments(spec.id).map((c) => c.id), [1, 2, 3, 4]);
+  assert.equal(store.comments(spec.id)[0]!.body, 'Looks good, edited.');
+  assert.deepEqual(new Store(store.projectDir).comments(spec.id).map((c) => c.id), [1, 2, 3, 4]);
+});
+
+test('a failure while pulling comments is reported and the sync still completes', async () => {
+  const store = new Store(tempProject());
+  const github = new FakeGitHub();
+  store.createSpec({ title: 'Login' });
+  github.listComments = async () => {
+    throw new Error('rate limited');
+  };
+  const report = await syncAll(store, github);
+  assert.equal(report.pushed, 4);
+  assert.match(report.notes.join(), /Comments of issue #\d+ were not pulled: rate limited/);
+});
+
+test('comments are read from the REST answer, also across pages', () => {
+  const row = { id: 9, user: { login: 'dependabot[bot]', type: 'Bot' }, body: null, created_at: 'a', updated_at: 'b' };
+  assert.deepEqual(parseComments([[row], []]), [{ id: 9, author: 'dependabot[bot]', bot: true, body: '', createdAt: 'a', updatedAt: 'b' }]);
+  assert.deepEqual(parseComments([]), []);
+  assert.equal(isAgentComment({ bot: false, body: '**agent-mut run r1** finished: done' }), true);
+  assert.equal(isAgentComment({ bot: false, body: 'I think so too' }), false);
 });
 
 test('a deleted agent has its issue closed; a broken flow issue is reported, not applied', async () => {
