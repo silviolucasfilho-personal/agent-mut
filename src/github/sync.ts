@@ -7,7 +7,7 @@
 
 import { FLOW_LABEL_PREFIX, HUMAN_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
 import type { Flow } from '../core/flow.ts';
-import { AGENT_NAME } from '../core/store.ts';
+import { AGENT_NAME, parseHarness } from '../core/store.ts';
 import type { AgentDef, Spec, Store } from '../core/store.ts';
 import type { GitHub, Issue, IssueComment } from './gh.ts';
 
@@ -49,7 +49,8 @@ function flowIssueBody(flow: Flow): string {
 }
 
 function agentIssueBody(agent: AgentDef): string {
-  const definition = { name: agent.name, description: agent.description, instructions: agent.instructions };
+  // The harness and model are part of what the agent is, so they are shared; undefined values are left out.
+  const definition = { name: agent.name, description: agent.description, instructions: agent.instructions, harness: agent.harness, model: agent.model };
   return [`This issue shares the agent-mut agent **${agent.name}**: ${agent.description}`, '', jsonBlock(definition)].join('\n');
 }
 
@@ -110,13 +111,19 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
     if (local?.dirty) continue;
     const description = typeof definition.description === 'string' ? definition.description : '';
     const instructions = normalizeText(definition.instructions);
-    if (!local || local.description !== description || local.instructions !== instructions || local.issue !== issue.number) {
+    // Stored whatever is installed here: a machine without the harness still shows it, and running it there fails by name.
+    const harness = parseHarness(definition.harness);
+    const model = typeof definition.model === 'string' && definition.model.trim() ? definition.model.trim() : undefined;
+    if (definition.harness !== undefined && harness === undefined) {
+      report.notes.push(`Agent "${name}" names a harness that agent-mut does not know (${JSON.stringify(definition.harness).slice(0, 40)}); it runs on Claude Code.`);
+    }
+    if (!local || local.description !== description || local.instructions !== instructions || local.issue !== issue.number || local.harness !== harness || local.model !== model) {
       // Tools are granted locally. Instructions that changed elsewhere must be read before they act on the repository again.
       const keepTools = local !== undefined && local.instructions === instructions;
       if (local && local.tools.length > 0 && !keepTools) {
         report.notes.push(`The instructions of "${name}" changed on GitHub, so its tools were switched off. Review it and enable them again.`);
       }
-      store.saveAgent({ name, description, instructions, tools: keepTools ? local.tools : [], interface: local?.interface, issue: issue.number, dirty: false });
+      store.saveAgent({ name, description, instructions, tools: keepTools ? local.tools : [], harness, model, interface: local?.interface, issue: issue.number, dirty: false });
       report.pulled++;
     }
   }

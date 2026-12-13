@@ -102,6 +102,33 @@ the folder into another project's `.claude/skills/` to use it there.
 7. **Sync.** The workspace shares everything and pulls what others changed on its
    own; *Sync with GitHub* does it at once.
 
+## Harnesses
+
+Each agent runs on a coding harness, chosen in the *Agents* tab with an optional
+model (free text, passed to the harness as it is). The default is Claude Code.
+
+| Harness | Binary |
+| --- | --- |
+| Claude Code | `claude` |
+| Codex CLI | `codex` |
+| Google Antigravity | `agy` |
+| OpenCode | `opencode` |
+| Grok | `grok` |
+| Pi | `pi` |
+| Muse Code | `muse` |
+| Cursor CLI | `cursor-agent` |
+
+- The harness and model are shared with the agent's issue, so everyone sees them.
+- The harness must be installed on the machine that runs the agent. When it is not,
+  saving the agent and running it fail with a message that names the harness; agent-mut
+  never switches to another one.
+- `read` and `edit` mean the same everywhere: files inside the agent's checkout. A
+  harness that cannot enforce that itself runs in the checkout, and agent-mut undoes
+  and reports changes it should not have made. Refused calls appear in the activity log.
+- Every harness returns a structured answer and the list of refused calls. Harnesses
+  other than Claude Code answer in their final message, which agent-mut reads as JSON.
+- Agents saved before this setting existed keep running on Claude Code.
+
 ## Agents with tools
 
 An agent has no tools unless you grant them in the *Agents* tab.
@@ -278,6 +305,7 @@ src/agents/runtime.ts              routes each action `<agent>.<verb>` to its ag
 src/agents/builtin.ts              flow · spec · agent (the builder) · sync · assistant
 src/agents/dashboard.ts            generates the interface from the flow, specs and agents
 src/agents/llm.ts                  the model, through `claude -p`; no tools unless the agent was granted them
+src/agents/harness.ts              the other harnesses (one adapter each), the installed check and checkout confinement
 src/agents/repo.ts                 git worktree, commit and push for agents with tools
 src/agents/run.ts                  the autonomous run: loop, limits, stop and the run record
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing

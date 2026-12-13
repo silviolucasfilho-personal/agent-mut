@@ -1,16 +1,22 @@
 // The language model behind the agents. It runs through the local `claude` CLI in
-// headless mode. By default every tool is switched off: an agent can only return
+// headless mode; this is the Claude Code adapter, and harness.ts routes an agent
+// that runs on another harness to its own adapter. By default every tool is switched off: an agent can only return
 // JSON, and agent-mut decides what to do with it. An agent that was granted tools
 // gets file tools inside one directory, and nothing else.
 
 import { tmpdir } from 'node:os';
 import { run } from '../github/gh.ts';
+import type { HarnessId } from '../core/store.ts';
 
 export interface LlmRequest {
   system: string;
   prompt: string;
   /** JSON Schema of the answer. */
   schema: Record<string, unknown>;
+  /** The harness the agent runs on; unset means Claude Code. Used by HarnessLlm. */
+  harness?: HarnessId;
+  /** The model the agent asks for; unset means the default of the harness. */
+  model?: string;
   /** Ends the request early: the model process is stopped and the call fails. */
   signal?: AbortSignal;
 }
@@ -72,7 +78,7 @@ export class ClaudeCli implements Llm {
     const args = [
       '-p',
       '--output-format', 'json',
-      '--model', this.model,
+      '--model', request.model ?? this.model,
       '--system-prompt', request.system,
       '--json-schema', JSON.stringify(request.schema),
       ...toolArgs,

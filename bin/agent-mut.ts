@@ -3,6 +3,7 @@
 
 import { parseArgs } from 'node:util';
 import { runController, runInProgress } from '../src/agents/builtin.ts';
+import { HarnessLlm } from '../src/agents/harness.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import { describeRun } from '../src/agents/run.ts';
 import { Store } from '../src/core/store.ts';
@@ -185,7 +186,7 @@ async function main(): Promise<number> {
       }
       const app = createApp({
         store,
-        llm: new ClaudeCli(values.model),
+        llm: new HarnessLlm(new ClaudeCli(values.model)),
         github,
         // The flag switches it off for this run only; the saved choice stays as it is.
         autoSync: { intervalMs: interval * 1000, ...(values['no-auto-sync'] ? { enabled: false } : {}) },
@@ -246,7 +247,7 @@ async function main(): Promise<number> {
       return 0;
     }
     case 'render': {
-      const local = (): App => createApp({ store, llm: new ClaudeCli(values.model), github });
+      const local = (): App => createApp({ store, llm: new HarnessLlm(new ClaudeCli(values.model)), github });
       let views: SurfaceView[];
       let source: string;
       if (values.spec !== undefined) {
@@ -325,7 +326,7 @@ async function main(): Promise<number> {
         }
         report = posted.report;
       } else {
-        const app = createApp({ store, llm: new ClaudeCli(values.model), github });
+        const app = createApp({ store, llm: new HarnessLlm(new ClaudeCli(values.model)), github });
         if (!app.runtime.has(name)) {
           process.stderr.write(`unknown action: ${name}\n`);
           return 1;
@@ -364,7 +365,7 @@ async function main(): Promise<number> {
         process.stdout.write(`${report.status ?? 'Done.'}\n`);
         return report.status?.startsWith('⚠') ? 1 : 0;
       }
-      const app = createApp({ store, llm: new ClaudeCli(values.model), github });
+      const app = createApp({ store, llm: new HarnessLlm(new ClaudeCli(values.model)), github });
       const report = await runAndReport(app.runtime, { name: `run.${verb}`, context });
       process.stdout.write(`${report.status ?? 'Done.'}\n`);
       if (report.status?.startsWith('⚠')) return 1;

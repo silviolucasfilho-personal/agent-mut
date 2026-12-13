@@ -5,6 +5,7 @@ import { validateComponents } from '../a2ui/catalog.ts';
 import { Builder, bind, each, event } from '../a2ui/protocol.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
+import { HARNESS_IDS } from '../core/store.ts';
 import type { ChangeKind, Spec, Store } from '../core/store.ts';
 import { questionsToAnswer } from '../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../core/select.ts';
@@ -45,7 +46,7 @@ export class Dashboard {
       info: this.info,
       prompt: '',
       draft: { title: '' },
-      agentDraft: { name: '', description: '', instructions: '', tools: [] },
+      agentDraft: { name: '', description: '', instructions: '', tools: [], harness: ['claude'], model: '' },
       board: this.boardData(),
       archived: this.archivedData(),
       graph: this.graphData(),
@@ -306,6 +307,7 @@ export class Dashboard {
     return this.store.agents().map((agent) => ({
       name: agent.name,
       description: agent.description || 'No description.',
+      harness: `${agent.harness ?? 'claude'}${agent.model ? ` · ${agent.model}` : ''}`,
       tools: agent.tools.length > 0 ? `tools: ${agent.tools.join(', ')}` : 'no tools',
       toolsTone: agent.tools.includes('publish') || agent.tools.includes('merge') ? 'warn' : agent.tools.length > 0 ? 'busy' : '',
       state: agent.dirty || agent.issue === undefined ? 'not shared' : `shared in #${agent.issue}`,
@@ -457,6 +459,7 @@ export class Dashboard {
         child: ui.row(
           [
             ui.column([ui.text(bind('name'), 'h4'), ui.text(bind('description'))], { weight: 1 }),
+            ui.add('Badge', { text: bind('harness') }),
             ui.add('Badge', { text: bind('tools'), tone: bind('toolsTone') }),
             ui.add('Badge', { text: bind('state'), tone: bind('tone') }),
             ui.button('Edit', event('agent.edit', { name: bind('name') }), 'borderless'),
@@ -472,6 +475,8 @@ export class Dashboard {
       description: bind('/agentDraft/description'),
       instructions: bind('/agentDraft/instructions'),
       tools: bind('/agentDraft/tools'),
+      harness: bind('/agentDraft/harness'),
+      model: bind('/agentDraft/model'),
     };
     const agentsTab = ui.column([
       ui.add('List', { children: each('/agents', agentRow) }),
@@ -481,6 +486,14 @@ export class Dashboard {
       ui.add('TextField', { label: 'Name', placeholder: 'e.g. test-designer', value: draft.name }),
       ui.add('TextField', { label: 'What it does', value: draft.description }),
       ui.add('TextField', { label: 'Instructions', value: draft.instructions, variant: 'longText' }),
+      ui.add('ChoicePicker', {
+        label: 'Harness (shared with the agent; it must be installed on the machine that runs it)',
+        options: HARNESS_IDS.map((id) => ({ label: id, value: id })),
+        value: draft.harness,
+        variant: 'mutuallyExclusive',
+        displayStyle: 'chips',
+      }),
+      ui.add('TextField', { label: 'Model (optional, passed to the harness as it is)', placeholder: 'the default of the harness', value: draft.model }),
       ui.add('ChoicePicker', {
         label: 'Tools (granted on this machine only; none by default)',
         options: [

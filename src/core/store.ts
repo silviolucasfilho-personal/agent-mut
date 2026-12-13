@@ -104,11 +104,25 @@ export function normalizeTools(input: unknown): Tool[] {
   return TOOLS.filter((tool) => asked.has(tool));
 }
 
+/** The coding harnesses an agent can run on, as agent-mux knows them. Claude Code is the default. */
+export const HARNESS_IDS = ['claude', 'codex', 'agy', 'opencode', 'grok', 'pi', 'muse', 'cursor-agent'] as const;
+export type HarnessId = (typeof HARNESS_IDS)[number];
+export const DEFAULT_HARNESS: HarnessId = 'claude';
+
+/** A harness id from untrusted input, or undefined when it is not one of the eight. */
+export function parseHarness(input: unknown): HarnessId | undefined {
+  return HARNESS_IDS.find((id) => id === input);
+}
+
 export interface AgentDef {
   name: string;
   description: string;
   instructions: string;
   tools: Tool[];
+  /** The harness the agent runs on; unset means Claude Code. Shared through the agent's issue. */
+  harness?: HarnessId;
+  /** The model, free text passed to the harness; unset means the harness's default. Shared too. */
+  model?: string;
   /** The agent's own screen: A2UI components, kept only when they passed the catalog validator. */
   interface?: Component[];
   issue?: number;
@@ -302,6 +316,8 @@ export class Store extends EventEmitter {
         description: typeof meta.description === 'string' ? meta.description : '',
         instructions: body,
         tools: normalizeTools(meta.tools),
+        harness: parseHarness(meta.harness),
+        model: typeof meta.model === 'string' && meta.model.trim() ? meta.model.trim() : undefined,
         // Not trusted: it is validated again before it is ever shown.
         interface: Array.isArray(meta.interface) ? (meta.interface as Component[]) : undefined,
         issue: typeof meta.issue === 'number' ? meta.issue : undefined,
