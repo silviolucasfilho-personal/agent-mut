@@ -1,0 +1,329 @@
+// The autonomous run: one loop that picks the next spec, moves its card through the
+// columns and lets each column's agent work, until the board is done, a limit is
+// reached or somebody stops it. One run at a time; the record of every run is kept
+// in `.agent-mut/runs/`, and its steps go to the activity log and to each spec's issue.
+
+import type { Column } from '../core/flow.ts';
+import { nextSpec } from '../core/select.ts';
+import type { RunLimits, RunRecord, Store } from '../core/store.ts';
+import type { Context } from './runtime.ts';
+import { errorMessage } from './runtime.ts';
+
+export const DEFAULT_LIMITS: RunLimits = { maxSpecs: 10, maxRounds: 3 };
+
+/** What a column agent gets besides the spec. */
+export interface AgentRun {
+  /** Stops the agent: the call fails, and nothing it started is published. */
+  signal?: AbortSignal;
+  /** Work from the default branch as it is on GitHub, not from the user's checkout. */
+  fromDefault?: boolean;
+  /** What a reviewer asked to change. It is data written from untrusted text. */
+  feedback?: string;
+}
+
+/** What a column agent did, as far as the run needs to know. */
+export interface AgentOutcome {
+  ok: boolean;
+  /** Why the agent could not finish; set when `ok` is false or an approved pull request was not merged. */
+  reason?: string;
+  /** The question for a person, when the agent judged that one is needed. */
+  ask?: string;
+  /** A reviewing agent's answer, and the review text. */
+  verdict?: 'approve' | 'reject';
+  review?: string;
+  merged?: boolean;
+  denied: string[];
+  /** What agent-mut ran for the agent, e.g. `git push`. */
+  commands: string[];
+}
+
+export type Execute = (specId: string, run: AgentRun) => Promise<AgentOutcome>;
+
+const now = (): string => new Date().toISOString();
+const short = (text: string, max = 300): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+/** A bounded whole number from untrusted input, or the fallback. */
+export function limitFrom(value: unknown, fallback: number, max: number): number {
+  const number = typeof value === 'string' ? Number(value) : value;
+  return typeof number === 'number' && Number.isInteger(number) && number >= 1 ? Math.min(number, max) : fallback;
+}
+
+/** The run as text for the status line and the command line; `steps` is how many of the last steps to show. */
+export function describeRun(run: RunRecord | undefined, store: Store, steps = 0): string {
+  if (!run) return 'No run yet. Start one to let the agents work through the board.';
+  const title = (id: string | undefined): string => (id ? `"${store.getSpec(id)?.title ?? id}"` : '');
+  const state =
+    run.status === 'running'
+      ? `running${run.current ? ` on ${title(run.current)}` : ''}`
+      : `${run.status}: ${run.stopReason ?? 'no reason recorded'}`;
+  const head = `Run ${run.id} ${state} · ${run.specs.length}/${run.limits.maxSpecs} specs · ${run.use.agentRuns} agent runs · ${run.use.seconds}s`;
+  const last = run.steps.slice(-steps).map((step) => `  ${step.time.slice(11, 19)} ${step.message}`);
+  return [head, ...(steps > 0 ? last : [])].join('\n');
+}
+
+export class RunController {
+  private readonly context: Context;
+  private readonly execute: Execute;
+  private active: { id: string; abort: AbortController; done: Promise<void> } | undefined;
+
+  constructor(context: Context, execute: Execute) {
+    this.context = context;
+    this.execute = execute;
+  }
+
+  get running(): boolean {
+    return this.active !== undefined;
+  }
+
+  /** The run in progress, or the last one. */
+  get current(): RunRecord | undefined {
+    const { store } = this.context;
+    return (this.active && store.getRun(this.active.id)) || store.runs().at(-1);
+  }
+
+  /** Resolves when the run in progress has ended (at once when there is none). */
+  async idle(): Promise<void> {
+    await this.active?.done;
+  }
+
+  /** Starts a run in the background. Only one run goes at a time. */
+  start(limits: Partial<RunLimits> = {}): RunRecord {
+    const { store } = this.context;
+    if (this.active) throw new Error(`Run ${this.active.id} is still going. Stop it first.`);
+    // A record that says "running" but belongs to no live run was cut off when agent-mut closed.
+    for (const old of store.runs().filter((r) => r.status === 'running')) {
+      store.saveRun({ ...old, status: 'stopped', endedAt: now(), current: undefined, stopReason: 'agent-mut was closed while the run was going' });
+    }
+    const base = `r${Date.now().toString(36)}`;
+    let id = base;
+    for (let n = 2; store.getRun(id); n++) id = `${base}-${n}`;
+    const record: RunRecord = {
+      id,
+      status: 'running',
+      startedAt: now(),
+      limits: { maxSpecs: limits.maxSpecs ?? DEFAULT_LIMITS.maxSpecs, maxRounds: limits.maxRounds ?? DEFAULT_LIMITS.maxRounds },
+      specs: [],
+      steps: [],
+      use: { agentRuns: 0, seconds: 0 },
+    };
+    store.saveRun(record);
+    this.step(record.id, `started (at most ${record.limits.maxSpecs} specs, ${record.limits.maxRounds} rounds each)`);
+    const abort = new AbortController();
+    const done = this.loop(record.id, abort.signal)
+      .catch((error) => this.finish(record.id, 'finished', `the run failed: ${errorMessage(error)}`, Date.parse(record.startedAt)))
+      .finally(() => {
+        this.active = undefined;
+      });
+    this.active = { id: record.id, abort, done };
+    return store.getRun(record.id)!;
+  }
+
+  /** Stops the run: ends the working agent, discards what it did not publish and puts the card where it really is. */
+  async stop(): Promise<boolean> {
+    if (!this.active) return false;
+    this.step(this.active.id, 'stop requested');
+    this.active.abort.abort();
+    await this.active.done;
+    return true;
+  }
+
+  // The loop
+
+  private async loop(runId: string, signal: AbortSignal): Promise<void> {
+    const { store } = this.context;
+    const started = Date.now();
+    const handled = new Set<string>();
+    let reason = '';
+    let status: RunRecord['status'] = 'finished';
+    for (;;) {
+      if (signal.aborted) break;
+      const run = store.getRun(runId)!;
+      const next = nextSpec({ flow: store.flow, specs: store.specs(), skip: new Set([...handled, ...store.running]) });
+      if (!next) break;
+      if (!run.specs.includes(next.id)) {
+        if (run.specs.length >= run.limits.maxSpecs) {
+          reason = `the limit of ${run.limits.maxSpecs} specs per run was reached`;
+          break;
+        }
+        store.saveRun({ ...run, specs: [...run.specs, next.id] });
+      }
+      handled.add(next.id);
+      store.saveRun({ ...store.getRun(runId)!, current: next.id });
+      this.step(runId, `picked "${next.title}"`, next.id);
+      await this.work(runId, next.id, signal);
+    }
+    if (signal.aborted) {
+      status = 'stopped';
+      reason = 'stopped by a person';
+    } else if (!reason) {
+      const left = store.specs().filter((spec) => !store.flow.columns.find((c) => c.id === spec.column)?.closes).length;
+      reason = left === 0 ? 'the board is done' : `no spec is left that a run may start: ${left} not done (waiting for a person, a dependency or room in a column)`;
+    }
+    this.finish(runId, status, reason, started);
+  }
+
+  /** Takes one spec through the columns until it is done, parked or waiting. */
+  private async work(runId: string, specId: string, signal: AbortSignal): Promise<void> {
+    const { store } = this.context;
+    const flow = store.flow;
+    let rounds = 0;
+    let feedback: string | undefined;
+    // Where the card was before this run moved it, and where the run expects it to be.
+    let origin: string | undefined;
+    let expected: string | undefined;
+    for (;;) {
+      const spec = store.getSpec(specId);
+      if (!spec) return;
+      const index = flow.columns.findIndex((c) => c.id === spec.column);
+      const column = flow.columns[index];
+      if (!column) return;
+      if (spec.humanNeeded !== undefined) return this.step(runId, 'marked "human needed" meanwhile; left alone', specId);
+      if (expected !== undefined && spec.column !== expected) return this.step(runId, `was moved to ${column.title} by a person; left there`, specId);
+      if (column.closes) return this.step(runId, `is in ${column.title}: done`, specId);
+
+      let outcome: AgentOutcome | undefined;
+      if (column.agent && store.getAgent(column.agent)) {
+        const began = Date.now();
+        const run = store.getRun(runId)!;
+        store.saveRun({ ...run, use: { ...run.use, agentRuns: run.use.agentRuns + 1 } });
+        this.step(runId, `${column.agent} works on "${spec.title}" in ${column.title}`, specId);
+        outcome = await this.execute(specId, { signal, fromDefault: true, feedback });
+        feedback = undefined;
+        if (signal.aborted) {
+          // An agent that had finished by the time of the stop keeps its work; otherwise the card goes back.
+          if (outcome.ok) return this.step(runId, `stopped after ${column.agent} finished; the spec stays in ${column.title}`, specId, outcome.commands, true);
+          return this.rewind(runId, specId, expected, origin);
+        }
+        this.step(runId, `${column.agent} finished in ${Math.round((Date.now() - began) / 1000)}s`, specId, outcome.commands);
+        const problem = this.problem(outcome);
+        if (problem) return this.park(runId, specId, problem);
+        if (outcome.ask) return this.park(runId, specId, `a person is asked: ${outcome.ask}`);
+      }
+
+      if (outcome?.verdict === 'reject') {
+        const limits = store.getRun(runId)!.limits;
+        rounds++;
+        const building = this.buildingColumn(index);
+        if (rounds >= limits.maxRounds || !building) {
+          return this.park(runId, specId, `the review rejected the change${rounds > 1 ? ` ${rounds} times` : ''}; the last review: ${short(outcome.review ?? '')}`);
+        }
+        if (!this.move(runId, specId, column.id, building)) return;
+        feedback = outcome.review;
+        origin = column.id;
+        expected = building.id;
+        continue;
+      }
+      if (outcome?.verdict === 'approve' && !outcome.merged) {
+        // Without a reviewer that may merge, or when a rule stops it, a person takes over at Review.
+        return this.park(runId, specId, `approved but not merged: ${short(outcome.reason ?? 'merging is not allowed')}`);
+      }
+      if (outcome?.merged) {
+        // The reviewing agent moved the card to the column that closes the issue.
+        const closing = flow.columns.find((c) => c.closes);
+        if (!closing) return this.step(runId, 'was merged; the flow has no column that closes the issue', specId, undefined, true);
+        expected = closing.id;
+        continue;
+      }
+
+      const next = flow.columns[index + 1];
+      if (!next) return;
+      if (next.closes) return this.park(runId, specId, `ready in ${column.title}: a person reviews and merges it`);
+      if (next.wipLimit && store.specs().filter((s) => s.column === next.id).length >= next.wipLimit) {
+        return this.step(runId, `stays in ${column.title}: ${next.title} holds its limit of ${next.wipLimit}`, specId);
+      }
+      if (!this.move(runId, specId, column.id, next)) return;
+      origin = column.id;
+      expected = next.id;
+    }
+  }
+
+  /** A reason to park the spec when the agent did not do a clean job, or undefined. */
+  private problem(outcome: AgentOutcome): string | undefined {
+    if (outcome.denied.length > 0) return `the agent was refused ${outcome.denied.length} tool call${outcome.denied.length === 1 ? '' : 's'} beyond its permissions: ${short(outcome.denied.slice(0, 3).join(', '))}`;
+    if (!outcome.ok) return short(outcome.reason ?? 'the agent could not finish');
+    return undefined;
+  }
+
+  /** The column to send a rejected change back to: the closest earlier one whose agent changes files. */
+  private buildingColumn(reviewIndex: number): Column | undefined {
+    const { store } = this.context;
+    for (let i = reviewIndex - 1; i >= 0; i--) {
+      const column = store.flow.columns[i]!;
+      if (column.agent && store.getAgent(column.agent)?.tools.includes('edit')) return column;
+    }
+    return undefined;
+  }
+
+  /** Moves the card, unless a person changed it since the run last looked or the target is full. */
+  private move(runId: string, specId: string, fromColumn: string, target: Column): boolean {
+    const { store } = this.context;
+    const latest = store.getSpec(specId);
+    const full = target.wipLimit && store.specs().filter((s) => s.column === target.id).length >= target.wipLimit;
+    if (!latest || latest.humanNeeded !== undefined || latest.column !== fromColumn || full) {
+      this.step(runId, `was not moved to ${target.title}: a person changed it, or the column is full`, specId);
+      return false;
+    }
+    store.saveSpec({ ...latest, column: target.id, dirty: true, updatedAt: now() });
+    store.log('spec', `moved "${latest.title}" to ${target.title}`);
+    this.step(runId, `moved to ${target.title}`, specId, undefined, true);
+    return true;
+  }
+
+  /** After a stop: the work of the column the card entered was not finished, so the card goes back. */
+  private rewind(runId: string, specId: string, expected: string | undefined, origin: string | undefined): void {
+    const { store } = this.context;
+    const latest = store.getSpec(specId);
+    const target = store.flow.columns.find((c) => c.id === origin);
+    if (latest && target && expected !== undefined && latest.column === expected && latest.humanNeeded === undefined) {
+      store.saveSpec({ ...latest, column: target.id, dirty: true, updatedAt: now() });
+      store.log('spec', `moved "${latest.title}" back to ${target.title}`);
+      this.step(runId, `stopped before ${store.flow.columns.find((c) => c.id === expected)?.title ?? expected} was done; moved back to ${target.title}`, specId, undefined, true);
+    } else {
+      this.step(runId, 'stopped while the agent was working; its unpublished work was discarded', specId, undefined, true);
+    }
+  }
+
+  /** Marks the spec "human needed" with the reason and goes on with the next spec. */
+  private park(runId: string, specId: string, reason: string): void {
+    const { store } = this.context;
+    store.setHumanNeeded(specId, reason);
+    this.step(runId, `marked "human needed": ${reason}`, specId, undefined, true);
+  }
+
+  // The record
+
+  /** Adds a step to the record and the activity log; with `comment`, also to the spec's issue. */
+  private step(runId: string, message: string, specId?: string, commands?: string[], comment = false): void {
+    const { store } = this.context;
+    const run = store.getRun(runId);
+    if (!run) return;
+    const entry = { time: now(), ...(specId ? { spec: specId } : {}), message, ...(commands && commands.length > 0 ? { commands } : {}) };
+    store.saveRun({ ...run, steps: [...run.steps, entry] });
+    const title = specId ? ` "${store.getSpec(specId)?.title ?? specId}"` : '';
+    store.log('run', `${runId}${title}: ${message}${commands && commands.length > 0 ? ` (ran ${commands.join(', ')})` : ''}`);
+    if (comment && specId) this.comment(specId, `**agent-mut run ${runId}**: ${message}`);
+  }
+
+  private comment(specId: string, text: string): void {
+    const { store } = this.context;
+    const latest = store.getSpec(specId);
+    if (latest) store.saveSpec({ ...latest, dirty: true, updatedAt: now(), pendingComments: [...latest.pendingComments, text] });
+  }
+
+  private finish(runId: string, status: RunRecord['status'], reason: string, started: number): void {
+    const { store, dashboard } = this.context;
+    const run = store.getRun(runId);
+    if (!run) return;
+    const seconds = Math.round((Date.now() - started) / 1000);
+    const ended: RunRecord = { ...run, status, endedAt: now(), current: undefined, stopReason: reason, use: { ...run.use, seconds } };
+    store.saveRun(ended);
+    store.log('run', `${runId} ${status}: ${reason} (${ended.specs.length} specs, ${ended.use.agentRuns} agent runs, ${seconds}s)`);
+    for (const id of ended.specs) {
+      const spec = store.getSpec(id);
+      const column = store.flow.columns.find((c) => c.id === spec?.column)?.title ?? '?';
+      const mark = spec?.humanNeeded ? ` It waits for a person: ${spec.humanNeeded}` : '';
+      this.comment(id, `**agent-mut run ${runId}** ${status}: ${reason}. This run used ${ended.use.agentRuns} agent runs in ${seconds}s. The spec is in ${column}.${mark}`);
+    }
+    dashboard.status(describeRun(ended, store));
+  }
+}

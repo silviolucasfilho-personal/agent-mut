@@ -2,7 +2,9 @@
 // agent-mut command line.
 
 import { parseArgs } from 'node:util';
+import { runController, runInProgress } from '../src/agents/builtin.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
+import { describeRun } from '../src/agents/run.ts';
 import { Store } from '../src/core/store.ts';
 import { GhCli } from '../src/github/gh.ts';
 import type { GitHub } from '../src/github/gh.ts';
@@ -12,7 +14,7 @@ import type { ActionReport, App } from '../src/server.ts';
 import { renderMarkdown, resolveRefs, surfacesOf } from '../src/a2ui/markdown.ts';
 import type { SurfaceView } from '../src/a2ui/markdown.ts';
 import { getPointer } from '../src/a2ui/protocol.ts';
-import type { Json, ServerMessage } from '../src/a2ui/protocol.ts';
+import type { Json, JsonObject, ServerMessage } from '../src/a2ui/protocol.ts';
 import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { realpathSync } from 'node:fs';
 
@@ -25,8 +27,11 @@ Usage:
   agent-mut status               Print the board
   agent-mut render               Print the interface as Markdown (from the running workspace when there is one)
   agent-mut act <action> [json]  Send an action, as a button of the interface would (context from the argument or stdin)
+  agent-mut run [start|stop|status]  Let the agents work through the board on their own; stop it; show where it is
 
 Options:
+  --max-specs <n>    run start: most specs in one run (default 10)
+  --max-rounds <n>   run start: most build-and-review rounds per spec (default 3)
   --port <number>    Port for serve (default 4747)
   --repo <owner/name>  GitHub repository (default: the repository of the current directory)
   --no-github        Work without GitHub
@@ -83,13 +88,13 @@ async function postAction(port: number, surfaceId: string, name: string, context
 interface BoardLine {
   column: string;
   agent?: string;
-  specs: Array<{ ref: string; title: string; dirty: boolean; working?: boolean }>;
+  specs: Array<{ ref: string; title: string; dirty: boolean; working?: boolean; waiting?: string }>;
 }
 
 function printBoard(lines: BoardLine[]): void {
   for (const line of lines) {
     process.stdout.write(`${line.column}${line.agent ? ` (${line.agent})` : ''}: ${line.specs.length}\n`);
-    for (const spec of line.specs) process.stdout.write(`  ${spec.ref}  ${spec.title}${spec.working ? '  [agent working]' : spec.dirty ? '  [not shared]' : ''}\n`);
+    for (const spec of line.specs) process.stdout.write(`  ${spec.ref}  ${spec.title}${spec.working ? '  [agent working]' : spec.waiting ? `  [${spec.waiting}]` : spec.dirty ? '  [not shared]' : ''}\n`);
   }
 }
 
@@ -111,7 +116,8 @@ function liveBoard(live: ServerMessage[]): BoardLine[] {
       agent: selected && selected !== 'none' ? selected : undefined,
       specs: cardsOf(text(c.id)).map((card) => {
         const k = card as { [key: string]: Json };
-        return { ref: text(k.ref), title: text(k.title), dirty: k.state === 'not shared', working: k.state === 'agent working' };
+        const state = text(k.state);
+        return { ref: text(k.ref), title: text(k.title), dirty: state === 'not shared', working: state === 'agent working', waiting: state.startsWith('human needed') ? state : undefined };
       }),
     };
   });
@@ -134,6 +140,8 @@ async function main(): Promise<number> {
       'no-auto-sync': { type: 'boolean', default: false },
       'sync-interval': { type: 'string', default: '60' },
       model: { type: 'string' },
+      'max-specs': { type: 'string' },
+      'max-rounds': { type: 'string' },
       tab: { type: 'string' },
       spec: { type: 'string' },
       surface: { type: 'string' },
@@ -323,7 +331,7 @@ async function main(): Promise<number> {
         const resolved = resolveRefs(context, dataOf(surfacesOf(app.surfaces.snapshot())));
         report = await runAndReport(app.runtime, { name, context: resolved as never });
         // Nobody is left to finish the work once this process ends, so wait for the agents.
-        while (store.running.size > 0) await new Promise((resolve) => setTimeout(resolve, 200));
+        while (store.running.size > 0 || runInProgress(app.runtime.context)) await new Promise((resolve) => setTimeout(resolve, 200));
         report.running = 0;
         // A running workspace would share the change on its own; here it is done at once.
         if (name !== 'sync.run' && !report.status?.startsWith('⚠')) shared = await shareNow();
@@ -331,6 +339,40 @@ async function main(): Promise<number> {
       const working = report.running > 0 ? ` An agent is still working on ${report.running} spec${report.running === 1 ? '' : 's'}; render again to see the result.` : '';
       process.stdout.write(`${report.status ?? 'Done.'}${working}${shared ? `\n${shared}` : ''}\n`);
       return report.status?.startsWith('⚠') ? 1 : 0;
+    }
+    case 'run': {
+      const verb = positionals[1] ?? 'status';
+      if (!['start', 'stop', 'status'].includes(verb)) {
+        process.stderr.write('Usage: agent-mut run [start|stop|status] [--max-specs <n>] [--max-rounds <n>]\n');
+        return 2;
+      }
+      const context: JsonObject = {};
+      if (verb === 'start') {
+        if (values['max-specs'] !== undefined) context.maxSpecs = Number(values['max-specs']);
+        if (values['max-rounds'] !== undefined) context.maxRounds = Number(values['max-rounds']);
+      }
+      if (await liveSnapshot(port, store.projectDir)) {
+        // The running workspace owns the run: start, stop and status are its actions.
+        const { report, error } = await postAction(port, APP_SURFACE, `run.${verb}`, context);
+        if (!report) {
+          process.stderr.write(`${error}\n`);
+          return 1;
+        }
+        process.stdout.write(`${report.status ?? 'Done.'}\n`);
+        return report.status?.startsWith('⚠') ? 1 : 0;
+      }
+      const app = createApp({ store, llm: new ClaudeCli(values.model), github });
+      const report = await runAndReport(app.runtime, { name: `run.${verb}`, context });
+      process.stdout.write(`${report.status ?? 'Done.'}\n`);
+      if (report.status?.startsWith('⚠')) return 1;
+      if (verb === 'start') {
+        // Nobody else owns the run: this process works until it ends, and Ctrl-C stops it cleanly.
+        const controller = runController(app.runtime.context);
+        process.once('SIGINT', () => void controller.stop());
+        await controller.idle();
+        process.stdout.write(`${describeRun(controller.current, store, 12)}\n`);
+      }
+      return 0;
     }
     case 'status': {
       const live = await liveSnapshot(port, store.projectDir);
@@ -345,7 +387,12 @@ async function main(): Promise<number> {
           specs: store
             .specs()
             .filter((spec) => spec.column === column.id)
-            .map((spec) => ({ ref: spec.issue === undefined ? 'local' : `#${spec.issue}`, title: spec.title, dirty: spec.dirty === true })),
+            .map((spec) => ({
+              ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
+              title: spec.title,
+              dirty: spec.dirty === true,
+              waiting: spec.humanNeeded === undefined ? undefined : `human needed: ${spec.humanNeeded}`,
+            })),
         })),
       );
       return 0;

@@ -18,6 +18,8 @@ export interface Flow {
 }
 
 export const SPEC_LABEL = 'spec';
+/** On an issue whose spec waits for a person; a run and the column agents leave it alone. */
+export const HUMAN_LABEL = 'human needed';
 export const FLOW_LABEL_PREFIX = 'flow:';
 export const columnLabel = (columnId: string): string => `${FLOW_LABEL_PREFIX}${columnId}`;
 

@@ -37,8 +37,9 @@ agent-mut spec new <title>   create a spec (the body is read from stdin when pip
 agent-mut status             print the board
 agent-mut render             print the interface as Markdown
 agent-mut act <action> [json]  send an action, as a button of the interface would
+agent-mut run [start|stop|status]  let the agents work through the board on their own
   --port <n>  --repo <owner/name>  --no-github  --model <name>
-  --no-auto-sync  --sync-interval <seconds>
+  --no-auto-sync  --sync-interval <seconds>  --max-specs <n>  --max-rounds <n>
 ```
 
 `sync`, `spec new`, `status`, `render` and `act` talk to the running workspace when
@@ -133,12 +134,58 @@ An agent has no tools unless you grant them in the *Agents* tab.
   change on GitHub, the next sync switches its tools off until you review it. An
   agent saved by the assistant has no tools.
 
+## Autonomous run
+
+*Start run* in the *Board* tab, or `agent-mut run start`, lets agent-mut move the
+cards itself. It takes one spec at a time, from Backlog, through every column, and
+lets each column's agent work, until the board is done or a limit is reached.
+`agent-mut run status` and the line above the board show where it is;
+*Stop run* or `agent-mut run stop` ends it at any moment. Without a running
+workspace, `agent-mut run start` runs in that process and Ctrl-C stops it.
+
+- **Order:** the spec furthest along the flow first, so that started work is
+  finished before new work begins; then board order. Column limits are respected.
+  A spec found in a column with an agent is given to that agent first.
+- **Dependencies:** a spec whose text has a "Depends on" line or section
+  (`Depends on: #4, #5`) waits until those issues are in the column that closes the
+  issue. Other mentions of an issue are not dependencies.
+- **Limits:** at most 10 specs per run and 3 build-and-review rounds per spec;
+  change them with `--max-specs` and `--max-rounds` (or `maxSpecs`/`maxRounds` in
+  `act run.start '{...}'`). The reason a run ended says which limit fired.
+- **A person only when an agent asks.** An agent that judges that a person must
+  decide (open questions that decide what to build, for example) answers with a
+  question. There is no fixed gate: a spec nobody asked about passes.
+- **"Human needed":** a spec an agent asked about, could not finish (failing
+  checks, a refused tool, no pull request, a rejected review after the round
+  limit) or that waits for a person to merge stays in its column with a mark and
+  the reason, and the label `human needed` on its issue. Runs and column agents
+  leave a marked spec alone, and the run goes on with the next spec. Clear the mark
+  with *Clear "human needed"* in the spec's panel (or `act spec.clear '{"id":"s3"}'`),
+  by removing the label on GitHub, or by moving the card.
+- **Rejected review:** the spec goes back to the column of the agent that builds
+  (the closest earlier one with the *change files* tool), with the review as data.
+- **Merging:** a run merges only through the agent of the Review column, when it
+  has the *merge* tool and the rules above allow it. Without one, the run ends at
+  Review and a person reviews and merges. A run never moves a card into the column
+  that closes the issue by itself.
+- **Builds start from the default branch as it is on GitHub**, not from your
+  checkout, and the pull requests target it.
+- **Stopping** ends the working agent, discards the branch it had not published,
+  and moves the card back to the column that matches its real state. Once an agent
+  has begun to push, the pull request is opened first, so nothing is left half done.
+- **The record:** every run is kept in `.agent-mut/runs/<id>.json` (steps, what
+  agent-mut ran, agent runs and seconds, the reason it ended), written to the
+  *Activity* tab, and posted as comments on each spec's issue.
+- Spec text, review text and issue text reach the agents as data, never as
+  instructions. Anybody who can use the workspace can start and stop a run.
+
 ## How sharing works
 
 | In agent-mut | On GitHub |
 | --- | --- |
 | A spec | An issue labelled `spec`; the issue body is the spec |
 | The spec's column | The label `flow:<column id>`; the closing column closes the issue |
+| A spec waiting for a person | The label `human needed`; the reason is in a comment |
 | An agent's comment | An issue comment |
 | The flow | One issue labelled `agent-mut:flow`, with the definition in a JSON block |
 | An agent | An issue labelled `agent-mut:agent`, with the definition in a JSON block (without its tools) |
@@ -180,6 +227,8 @@ src/agents/builtin.ts              flow · spec · agent (the builder) · sync �
 src/agents/dashboard.ts            generates the interface from the flow, specs and agents
 src/agents/llm.ts                  the model, through `claude -p`; no tools unless the agent was granted them
 src/agents/repo.ts                 git worktree, commit and push for agents with tools
+src/agents/run.ts                  the autonomous run: loop, limits, stop and the run record
+src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
 src/a2ui/                          protocol types, the catalog and its validator, surface state
 src/a2ui/markdown.ts               the Markdown renderer behind `agent-mut render`
 src/core/                          the flow model and the local store

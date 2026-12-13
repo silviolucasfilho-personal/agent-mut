@@ -41,11 +41,17 @@ export class Checkout {
   readonly branch: string | undefined;
   private readonly projectDir: string;
   private readonly env: Record<string, string>;
+  /** Where new work starts: the project's current commit, or the ref that `open` was given. */
+  private readonly startPoint: string;
+  /** The branch did not exist before this checkout made it. */
+  private readonly created: boolean;
 
-  private constructor(projectDir: string, path: string, branch: string | undefined, gitDir: string) {
+  private constructor(projectDir: string, path: string, branch: string | undefined, gitDir: string, startPoint = 'HEAD', created = false) {
     this.projectDir = projectDir;
     this.path = path;
     this.branch = branch;
+    this.startPoint = startPoint;
+    this.created = created;
     // The repository is named explicitly from here on. The `.git` file inside the
     // worktree is a file the agent can edit, and it must not decide where git looks.
     this.env = { GIT_DIR: gitDir, GIT_WORK_TREE: path };
@@ -55,19 +61,31 @@ export class Checkout {
    * Creates a worktree of the project's current commit. With a branch, the worktree
    * is on that branch: an existing one is continued, a new one starts at the current
    * commit. Without a branch the worktree is detached, for agents that only read.
+   * `startPoint` replaces the project's current commit as where new work starts.
    */
-  static async open(projectDir: string, name: string, branch?: string): Promise<Checkout> {
+  static async open(projectDir: string, name: string, branch?: string, startPoint = 'HEAD'): Promise<Checkout> {
     if (!(await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', 'HEAD']))) {
       throw new Error('agents with tools need a git repository with at least one commit');
     }
     const path = join(projectDir, '.agent-mut', 'worktrees', name);
     if (existsSync(path)) await git(projectDir, ['worktree', 'remove', '--force', path]);
     await git(projectDir, ['worktree', 'prune']);
-    if (branch === undefined) await git(projectDir, ['worktree', 'add', '--detach', path, 'HEAD']);
+    let created = false;
+    if (branch === undefined) await git(projectDir, ['worktree', 'add', '--detach', path, startPoint]);
     else if (await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])) await git(projectDir, ['worktree', 'add', path, branch]);
-    else await git(projectDir, ['worktree', 'add', '-b', branch, path, 'HEAD']);
+    else {
+      await git(projectDir, ['worktree', 'add', '-b', branch, path, startPoint]);
+      created = true;
+    }
     const gitDir = (await git(path, ['rev-parse', '--absolute-git-dir'])).trim();
-    return new Checkout(projectDir, path, branch, gitDir);
+    return new Checkout(projectDir, path, branch, gitDir, startPoint, created);
+  }
+
+  /** Fetches the branch as it is on GitHub and returns the ref to start from. */
+  static async fetchBranch(projectDir: string, branch: string): Promise<string> {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(branch) || branch.includes('..')) throw new Error(`unusual branch name: ${branch.slice(0, 80)}`);
+    await git(projectDir, ['fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+    return `refs/remotes/origin/${branch}`;
   }
 
   /**
@@ -117,7 +135,7 @@ export class Checkout {
     if (!this.branch) throw new Error('a detached checkout has no branch');
     const ref = `refs/heads/${this.branch}`;
     // Without rename detection, so that a file moved away is listed under its old path too.
-    const touched = await git(this.projectDir, ['log', '--format=', '--name-only', '--no-renames', '-z', `HEAD..${ref}`]);
+    const touched = await git(this.projectDir, ['log', '--format=', '--name-only', '--no-renames', '-z', `${this.startPoint}..${ref}`]);
     const files = [...new Set(touched.split(/[\0\n]/).filter(Boolean))];
     const local = (await git(this.projectDir, ['rev-parse', ref])).trim();
     const remote = await git(this.projectDir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${this.branch}`]).catch(() => '');
@@ -132,6 +150,14 @@ export class Checkout {
   /** Removes the worktree. The branch and its commits stay. */
   async close(): Promise<void> {
     await git(this.projectDir, ['worktree', 'remove', '--force', this.path]).catch(() => {});
+  }
+
+  /** Removes the worktree and a branch that this checkout made and that was never published. */
+  async discard(): Promise<void> {
+    await this.close();
+    if (!this.branch || !this.created) return;
+    const remote = await git(this.projectDir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${this.branch}`]).catch(() => '');
+    if (remote.trim() === '') await git(this.projectDir, ['branch', '-D', this.branch]).catch(() => {});
   }
 }
 

@@ -74,8 +74,11 @@ export interface RunResult {
   stderr: string;
 }
 
-/** Runs a program without a shell; `input` is written to its stdin. */
-export function run(command: string, args: string[], options: { input?: string; cwd?: string; timeoutMs?: number; env?: Record<string, string> } = {},
+/** Runs a program without a shell; `input` is written to its stdin. `signal` ends it early. */
+export function run(
+  command: string,
+  args: string[],
+  options: { input?: string; cwd?: string; timeoutMs?: number; env?: Record<string, string>; signal?: AbortSignal } = {},
 ): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const env = options.env ? { ...process.env, ...options.env } : process.env;
@@ -83,6 +86,9 @@ export function run(command: string, args: string[], options: { input?: string; 
     let stdout = '';
     let stderr = '';
     const timer = options.timeoutMs ? setTimeout(() => child.kill('SIGTERM'), options.timeoutMs) : undefined;
+    const abort = (): void => void child.kill('SIGTERM');
+    if (options.signal?.aborted) abort();
+    else options.signal?.addEventListener('abort', abort, { once: true });
     child.stdout.on('data', (chunk) => (stdout += chunk));
     child.stderr.on('data', (chunk) => (stderr += chunk));
     child.on('error', (error) => {
@@ -91,7 +97,9 @@ export function run(command: string, args: string[], options: { input?: string; 
     });
     child.on('close', (code, signal) => {
       clearTimeout(timer);
-      if (signal) reject(new Error(`${command} was stopped (${signal}) after ${options.timeoutMs} ms`));
+      options.signal?.removeEventListener('abort', abort);
+      if (options.signal?.aborted) reject(new Error(`${command} was stopped`));
+      else if (signal) reject(new Error(`${command} was stopped (${signal}) after ${options.timeoutMs} ms`));
       else resolve({ code: code ?? 1, stdout, stderr });
     });
     child.stdin.on('error', () => {});
