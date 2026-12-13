@@ -785,8 +785,8 @@ function saveAgent(context: Context, input: unknown, tools: Tool[] = []): string
   // An input that does not mention the harness or model keeps the agent's own.
   const harness = isRecord(input) && 'harness' in input ? harnessFromInput(input.harness) : existing?.harness;
   const model = isRecord(input) && 'model' in input ? (typeof input.model === 'string' ? input.model.trim().slice(0, 100) || undefined : undefined) : existing?.model;
-  // A harness that is not installed fails the save, by name. Claude Code is checked like the others.
-  assertInstalled(harness ?? DEFAULT_HARNESS);
+  // Another harness that is not installed fails the save, by name. Saving a Claude Code agent is unchanged.
+  if (harness !== undefined && harness !== DEFAULT_HARNESS) assertInstalled(harness);
   const screen = buildInterface(context, agent.name, declared);
   context.store.saveAgent({ ...agent, tools, harness, model, interface: screen, issue: existing?.issue, dirty: true });
   const granted = tools.length > 0 ? ` with the tools ${tools.join(', ')}` : '';

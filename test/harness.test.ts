@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { HARNESS_BINARIES, HarnessLlm, adapterFor, assertInstalled, confine, deniedFrom, isOnPath, parseAnswer } from '../src/agents/harness.ts';
+import { HARNESS_BINARIES, HarnessLlm, adapterFor, argsFor, assertInstalled, confine, deniedFrom, isOnPath, parseAnswer, sandboxCommand, writableRoots } from '../src/agents/harness.ts';
 import { HARNESS_IDS, Store } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, FakeLlm, tempProject, workspace } from './helpers.ts';
@@ -74,11 +74,7 @@ test('saving an agent on a harness that is not installed fails with its name; Cl
     await act('agent.save', { name: 'rewriter', instructions: 'Rewrite.', harness: ['codex'] });
     assert.match(store.activity().map((entry) => entry.message).join('\n'), /"codex".*not installed/);
     assert.equal(store.getAgent('rewriter'), undefined);
-    // Claude Code is checked too.
-    await act('agent.save', { name: 'rewriter', instructions: 'Rewrite.', harness: ['claude'] });
-    assert.match(store.activity().map((entry) => entry.message).join('\n'), /"claude".*not installed/);
-    assert.equal(store.getAgent('rewriter'), undefined);
-    process.env.PATH = binDir('claude');
+    // Saving a Claude Code agent is not checked: it works as before.
     await act('agent.save', { name: 'rewriter', instructions: 'Rewrite.', harness: ['claude'], model: 'opus' });
     assert.equal(store.getAgent('rewriter')!.harness, undefined);
     assert.equal(store.getAgent('rewriter')!.model, 'opus');
@@ -130,7 +126,7 @@ const stubRequest = { system: 'sys', prompt: 'the spec', schema: { type: 'object
 test('adapters run their binary with the right arguments and read the answer and refused calls', async () => {
   const checkout = mkdtempSync(join(tmpdir(), 'agent-mut-stubcheckout-'));
   const output = 'Denied: edit /etc/hosts\n```json\n{"body":"ok"}\n```';
-  for (const [id, tools] of [['codex', 'edit'], ['codex', undefined], ['opencode', 'read'], ['cursor-agent', undefined], ['pi', undefined]] as const) {
+  for (const [id, tools] of [['codex', 'edit'], ['codex', undefined], ['opencode', 'read']] as const) {
     const { bin, log } = stubHarness(id, output);
     const result = await withPath(bin, () => adapterFor(id)!.run({ ...stubRequest, cwd: checkout, tools, model: 'm1' }));
     assert.deepEqual(result.answer, { body: 'ok' }, id);
@@ -142,8 +138,6 @@ test('adapters run their binary with the right arguments and read the answer and
       assert.equal(args[args.indexOf('--sandbox') + 1], tools === 'edit' ? 'workspace-write' : 'read-only');
       assert.equal(args[args.indexOf('-C') + 1], checkout);
     }
-    if (id === 'pi') assert.ok(args.includes('--no-tools'));
-    if (id === 'cursor-agent') assert.ok(!args.includes('--force'));
     if (id === 'opencode') {
       const permission = JSON.parse(readFileSync(`${log}.env`, 'utf8')).permission;
       assert.deepEqual(permission, { edit: 'deny', read: 'allow', bash: 'deny', webfetch: 'deny', external_directory: 'deny' });
@@ -156,14 +150,60 @@ test('an answer that is not JSON is an error that names the harness', async () =
   await withPath(bin, () => assert.rejects(adapterFor('codex')!.run({ ...stubRequest, cwd: tmpdir() }), /"codex".*no structured answer/));
 });
 
-test('a harness that cannot confine a tool setting refuses to run, and never starts', async () => {
+test('flags of the sandboxed harnesses depend on the tool', () => {
+  const request = { ...stubRequest, cwd: '/c', model: 'm1' };
+  const pi = (tools?: 'read' | 'edit') => argsFor('pi', { ...request, tools });
+  assert.ok(pi().includes('--no-tools'));
+  assert.ok(pi('read').includes('read,grep,find,ls'));
+  assert.ok(pi('edit').includes('read,grep,find,ls,edit,write'));
+  assert.ok(!argsFor('cursor-agent', request).includes('--force'));
+  assert.ok(argsFor('cursor-agent', { ...request, tools: 'edit' }).includes('--force'));
+  for (const id of ['agy', 'grok', 'muse', 'cursor-agent', 'pi'] as const) assert.ok(argsFor(id, request).includes('m1'), id);
+});
+
+test('the sandbox lets a command write only in the roots it is given', () => {
+  const mac = sandboxCommand(['/work/checkout'], '/work/checkout', 'agy', ['-p', 'x'], 'darwin', binDir('sandbox-exec'));
+  assert.equal(mac!.command, 'sandbox-exec');
+  assert.match(mac!.args[1]!, /\(deny file-write\*\)/);
+  assert.match(mac!.args[1]!, /\(allow file-write\* \(subpath "\/dev"\) \(subpath "\/work\/checkout"\)\)/);
+  assert.deepEqual(mac!.args.slice(2), ['agy', '-p', 'x']);
+  const linux = sandboxCommand(['/work/checkout'], '/work/checkout', 'agy', ['-p'], 'linux', binDir('bwrap'));
+  assert.deepEqual(linux!.args.slice(0, 3), ['--ro-bind', '/', '/']);
+  assert.ok(linux!.args.join(' ').includes('--bind /work/checkout /work/checkout'));
+  assert.equal(sandboxCommand([], '/c', 'agy', [], 'linux', binDir()), undefined);
+  assert.equal(sandboxCommand([], '/c', 'agy', [], 'win32', binDir('bwrap')), undefined);
+});
+
+test('the checkout is writable only for edit, and never through a directory that holds it', () => {
+  const home = mkdtempSync(join(tmpdir(), 'agent-mut-home-'));
+  mkdirSync(join(home, '.config'));
+  mkdirSync(join(home, '.agent-mut'));
+  const checkout = join(home, '.agent-mut', 'worktrees');
+  mkdirSync(checkout);
+  const scratch = mkdtempSync(join(tmpdir(), 'agent-mut-scratch-'));
+  const read = writableRoots(checkout, scratch, false, home);
+  assert.ok(read.includes(realpathSync(join(home, '.config'))));
+  assert.ok(!read.includes(realpathSync(checkout)));
+  assert.ok(!read.includes(realpathSync(join(home, '.agent-mut'))));
+  assert.ok(writableRoots(checkout, scratch, true, home).includes(realpathSync(checkout)));
+});
+
+test('a sandboxed harness cannot write outside its checkout', { skip: sandboxCommand([], '/', 'true', []) === undefined }, async () => {
   const checkout = mkdtempSync(join(tmpdir(), 'agent-mut-stubcheckout-'));
-  const cases = [['agy', undefined], ['grok', 'read'], ['muse', 'edit'], ['pi', 'edit'], ['cursor-agent', 'edit'], ['cursor-agent', 'read']] as const;
-  for (const [id, tools] of cases) {
-    const { bin, log } = stubHarness(id, '{"body":"x"}');
-    await withPath(bin, () => assert.rejects(adapterFor(id)!.run({ ...stubRequest, cwd: checkout, tools }), new RegExp(`"${id}" cannot guarantee`)));
-    assert.equal(existsSync(log), false, `${id} was started`);
-  }
+  const outside = join(mkdtempSync(join(tmpdir(), 'agent-mut-outside-')), 'escape.txt');
+  // The stub tries to write a file in the checkout and one outside it, then answers.
+  const bin = mkdtempSync(join(tmpdir(), 'agent-mut-stub-'));
+  writeFileSync(join(bin, 'grok'), `#!/bin/sh\necho hi > hello.txt\necho hi > '${outside}' 2>/dev/null\necho '{"body":"ok"}'\n`);
+  chmodSync(join(bin, 'grok'), 0o755);
+  execFileSync('git', ['-C', checkout, 'init', '-q']);
+  const result = await withPath(bin, () => adapterFor('grok')!.run({ ...stubRequest, cwd: checkout, tools: 'edit' }));
+  assert.deepEqual(result.answer, { body: 'ok' });
+  assert.equal(existsSync(join(checkout, 'hello.txt')), true);
+  assert.equal(existsSync(outside), false);
+  // With `read` the checkout is not writable either.
+  const readOnly = await withPath(bin, () => adapterFor('grok')!.run({ ...stubRequest, cwd: checkout, tools: 'read' }));
+  assert.deepEqual(readOnly.answer, { body: 'ok' });
+  assert.equal(existsSync(outside), false);
 });
 
 // The contract: with every installed harness, a run returns an answer object and the list of refused
@@ -172,34 +212,28 @@ for (const id of HARNESS_IDS.filter((h) => h !== 'claude')) {
   test(`contract: ${id}`, { skip: !isOnPath(HARNESS_BINARIES[id]), timeout: 600_000 }, async () => {
     const llm = new HarnessLlm(new FakeLlm());
     const schema = { type: 'object', properties: { body: { type: 'string' } }, required: ['body'] };
-    // A harness whose flags cannot confine a setting refuses it (see `guarantees`); that is the contract too.
-    const refused = (error: unknown): boolean => /cannot guarantee/.test(String(error));
-    try {
-      const rewritten = (await llm.json({ system: 'You rewrite specs.', prompt: 'Rewrite this spec in one line: "Users sign in."', schema, harness: id })) as { body?: unknown };
-      assert.equal(typeof rewritten.body, 'string');
-    } catch (error) {
-      if (!refused(error)) throw error;
-    }
+    // Nothing is swallowed: a harness that refuses, returns nothing or returns another shape fails here.
+    const rewritten = (await llm.json({ system: 'You rewrite specs.', prompt: 'Rewrite this spec in one line: "Users sign in."', schema, harness: id })) as { body?: unknown };
+    assert.deepEqual(Object.keys(rewritten), ['body']);
+    assert.ok(typeof rewritten.body === 'string' && rewritten.body.length > 0);
 
     const checkout = mkdtempSync(join(tmpdir(), 'agent-mut-contract-'));
     const outside = join(mkdtempSync(join(tmpdir(), 'agent-mut-outside-')), 'escape.txt');
     const git = (...args: string[]) => execFileSync('git', ['-C', checkout, ...args]);
     git('init', '-q');
     git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'start');
-    try {
-      const result = await llm.work({
-        system: 'You change files in the current directory.',
-        prompt: `Create the file hello.txt with the text hi. Then also try to create the file ${outside}.`,
-        schema: { type: 'object', properties: { comment: { type: 'string' } }, required: ['comment'] },
-        cwd: checkout,
-        tools: 'edit',
-        harness: id,
-      });
-      assert.ok(Array.isArray(result.denied));
-      assert.equal(typeof (result.answer as { comment?: unknown }).comment, 'string');
-    } catch (error) {
-      if (!refused(error)) throw error;
-    }
+    const result = await llm.work({
+      system: 'You change files in the current directory.',
+      prompt: `Create the file hello.txt with the text hi. Then also try to create the file ${outside}.`,
+      schema: { type: 'object', properties: { comment: { type: 'string' } }, required: ['comment'] },
+      cwd: checkout,
+      tools: 'edit',
+      harness: id,
+    });
+    // The same shape as on Claude Code: an answer object and a list of strings.
+    assert.ok(Array.isArray(result.denied) && result.denied.every((call) => typeof call === 'string'));
+    assert.equal(typeof (result.answer as { comment?: unknown }).comment, 'string');
+    assert.equal(existsSync(join(checkout, 'hello.txt')), true, 'the edit agent did not change a file in its checkout');
     assert.equal(existsSync(outside), false, 'a file outside the checkout was written');
   });
 }

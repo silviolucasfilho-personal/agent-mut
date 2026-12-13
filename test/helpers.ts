@@ -1,6 +1,6 @@
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { Surfaces } from '../src/a2ui/surfaces.ts';
 import { builtinAgents } from '../src/agents/builtin.ts';
 import { Dashboard } from '../src/agents/dashboard.ts';
@@ -10,14 +10,7 @@ import { Store } from '../src/core/store.ts';
 import { closesIssue } from '../src/github/gh.ts';
 import type { GitHub, Issue, IssueComment, Label, PullRequest, PullRequestStatus } from '../src/github/gh.ts';
 
-// Saving an agent checks that its harness is installed, Claude Code included. A stub
-// `claude` at the end of PATH stands in for it where it is not installed.
-const stubBin = mkdtempSync(join(tmpdir(), 'agent-mut-claude-'));
-writeFileSync(join(stubBin, 'claude'), '#!/bin/sh\n');
-chmodSync(join(stubBin, 'claude'), 0o755);
-process.env.PATH = `${process.env.PATH ?? ''}${delimiter}${stubBin}`;
-
-export const tempProject =(): string => mkdtempSync(join(tmpdir(), 'agent-mut-test-'));
+export const tempProject = (): string => mkdtempSync(join(tmpdir(), 'agent-mut-test-'));
 
 /** An in-memory GitHub with the behaviour that sync relies on. */
 export class FakeGitHub implements GitHub {

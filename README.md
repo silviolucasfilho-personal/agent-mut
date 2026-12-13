@@ -119,19 +119,23 @@ model (free text, passed to the harness as it is). The default is Claude Code.
 | Cursor CLI | `cursor-agent` |
 
 - The harness and model are shared with the agent's issue, so everyone sees them.
-- The harness must be installed on the machine that runs the agent. When it is not,
-  saving the agent and running it fail with a message that names the harness; agent-mut
-  never switches to another one.
-- `read` and `edit` mean files inside the agent's checkout, and nothing else. agent-mut
-  only runs a harness with a tool setting (also "no tools") when its flags confine it
-  that way, and otherwise refuses with a message that names the harness. Today that is:
-  Claude Code, Codex CLI and OpenCode for every setting; Pi and the Cursor CLI for agents
-  without tools; Antigravity, Grok and Muse Code for none yet. After a run agent-mut
-  also undoes and reports changes a read-only agent made. Refused calls appear in the
-  activity log.
+- A harness other than Claude Code must be installed on the machine that runs the agent.
+  When it is not, saving the agent and running it fail with a message that names the
+  harness; agent-mut never switches to another one. (Claude Code agents save as before.)
+- `read` and `edit` mean files inside the agent's checkout, and nothing else. Codex CLI
+  and OpenCode confine themselves with their own permission settings. The other harnesses
+  run in an operating system sandbox (`sandbox-exec` on macOS, `bwrap` on Linux) that only
+  lets them write in a scratch directory, their own config directories in the home
+  directory and, for `edit`, the checkout. Without a sandbox they are refused with a
+  message that names the harness. Reads are limited by each harness's own tool flags only.
+  After a run agent-mut also undoes and reports changes a read-only agent made. Refused
+  calls appear in the activity log.
 - The flags of the harnesses other than Claude Code follow agent-mux's description of
-  each CLI and are checked by the contract test (`test/harness.test.ts`) against the
-  installed CLIs; run it on each harness before relying on it.
+  each CLI and could not be run against the real CLIs while writing them. The contract
+  test (`test/harness.test.ts`) fails when an installed harness returns no answer, another
+  shape, writes nothing in its checkout or writes outside it; run it on each harness
+  before relying on it. Antigravity, Grok and Muse Code only get their headless prompt flag
+  so far; if an edit run writes nothing, the flag that allows edits belongs in their adapter.
 - Every harness returns a structured answer and the list of refused calls. Harnesses
   other than Claude Code answer in their final message, which agent-mut reads as JSON.
 - Agents saved before this setting existed keep running on Claude Code.

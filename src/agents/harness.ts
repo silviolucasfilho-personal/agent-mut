@@ -8,8 +8,8 @@
 // checks the changed files afterwards and refuses the ones it should not have touched.
 // A harness that is not installed is an error that names it; nothing replaces it.
 
-import { accessSync, constants, realpathSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { accessSync, constants, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { run } from '../github/gh.ts';
 import { DEFAULT_HARNESS } from '../core/store.ts';
@@ -178,16 +178,62 @@ interface CliSpec {
   stdin: boolean;
   env?(request: HarnessRequest): Record<string, string>;
   /**
-   * The tool settings this adapter can guarantee with the flags it passes: `none` is an
-   * agent without tools. A setting that is not listed is refused, never run unconfined.
+   * Whether the harness confines its own file access to the checkout with the flags it
+   * gets. When it does not, agent-mut runs it in an operating system sandbox that only
+   * lets it write in the checkout (and only for `edit`), and refuses to run it without one.
    */
-  guarantees: ReadonlyArray<'none' | 'read' | 'edit'>;
+  native: boolean;
 }
 
-/** The message for a tool setting a harness cannot confine. It names the harness. */
-export function unconfinedMessage(id: HarnessId, tools: 'read' | 'edit' | undefined): string {
-  const what = tools === undefined ? 'an agent without tools' : `the tool "${tools}"`;
-  return `The harness "${id}" cannot guarantee ${what} (files inside the checkout only), so agent-mut will not run it that way. Use another harness for this agent.`;
+/** The message for a harness that cannot be confined to its checkout here. It names the harness. */
+export function unconfinedMessage(id: HarnessId): string {
+  return `The harness "${id}" cannot confine file access to the checkout by itself, and no sandbox (\`sandbox-exec\` on macOS, \`bwrap\` on Linux) was found, so agent-mut will not run it. Install the sandbox, or use another harness for this agent.`;
+}
+
+/** The directories a sandboxed harness may write: its own scratch, its config directories in the home directory, and the checkout for `edit`. */
+export function writableRoots(cwd: string, scratch: string, writeCheckout: boolean, home = homedir()): string[] {
+  const checkout = realpathSync(cwd);
+  const roots = new Set<string>([realpathSync(scratch)]);
+  const candidates = [join(home, 'Library', 'Caches'), join(home, 'Library', 'Application Support'), join(home, 'Library', 'Logs')];
+  try {
+    for (const name of readdirSync(home)) if (name.startsWith('.')) candidates.push(join(home, name));
+  } catch {
+    // No readable home directory: only the scratch directory is writable.
+  }
+  for (const candidate of candidates) {
+    let real: string;
+    try {
+      real = realpathSync(candidate);
+    } catch {
+      continue;
+    }
+    // A directory that holds the checkout (such as ~/.agent-mut) would open other checkouts.
+    if (checkout === real || checkout.startsWith(`${real}${sep}`)) continue;
+    roots.add(real);
+  }
+  if (writeCheckout) roots.add(checkout);
+  return [...roots];
+}
+
+/** Wraps a command so that it can write only in `roots`. Undefined when this machine has no sandbox. */
+export function sandboxCommand(
+  roots: string[],
+  cwd: string,
+  command: string,
+  args: string[],
+  platform: string = process.platform,
+  pathEnv: string | undefined = process.env.PATH,
+): { command: string; args: string[] } | undefined {
+  if (platform === 'darwin' && isOnPath('sandbox-exec', pathEnv)) {
+    const allowed = ['/dev', ...roots].map((root) => `(subpath ${JSON.stringify(root)})`).join(' ');
+    const profile = `(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write* ${allowed})\n`;
+    return { command: 'sandbox-exec', args: ['-p', profile, command, ...args] };
+  }
+  if (platform === 'linux' && isOnPath('bwrap', pathEnv)) {
+    const binds = roots.flatMap((root) => ['--bind', root, root]);
+    return { command: 'bwrap', args: ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', ...binds, '--chdir', cwd, '--', command, ...args] };
+  }
+  return undefined;
 }
 
 const model = (request: HarnessRequest, flag = '--model'): string[] => (request.model ? [flag, request.model] : []);
@@ -199,7 +245,7 @@ const SPECS: CliSpec[] = [
     id: 'codex',
     stdin: true,
     // Its sandbox confines writes to the working directory, and is read-only otherwise.
-    guarantees: ['none', 'read', 'edit'],
+    native: true,
     args: (r) => [
       'exec', '--skip-git-repo-check', '--ephemeral',
       '--sandbox', r.tools === 'edit' ? 'workspace-write' : 'read-only',
@@ -212,7 +258,7 @@ const SPECS: CliSpec[] = [
     args: (r, text) => ['run', ...model(r), text],
     // File permissions go through its config: no shell, no network, and nothing outside
     // the working directory. An agent without tools may not read either.
-    guarantees: ['none', 'read', 'edit'],
+    native: true,
     env: (r) => ({
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
         permission: {
@@ -228,23 +274,28 @@ const SPECS: CliSpec[] = [
   {
     id: 'cursor-agent',
     stdin: false,
-    // Without `--force` the CLI proposes changes and does not write them. It has no flag
-    // that confines reads or writes to the checkout, so only an agent without tools runs.
-    guarantees: ['none'],
-    args: (r, text) => ['-p', '--output-format', 'text', ...model(r), text],
+    // Without `--force` the CLI proposes changes and does not write them; only `edit` gets it.
+    // It cannot confine paths itself, so the sandbox does.
+    native: false,
+    args: (r, text) => ['-p', '--output-format', 'text', ...(r.tools === 'edit' ? ['--force'] : []), ...model(r), text],
   },
-  // No flag set of these harnesses is known to confine them, so they refuse every setting
-  // until one is added here and covered by the contract test.
-  { id: 'agy', stdin: false, guarantees: [], args: (r, text) => ['-p', ...model(r), text] },
-  { id: 'grok', stdin: false, guarantees: [], args: (r, text) => ['-p', text, ...model(r)] },
+  // The flags of agy, grok and muse are only the headless prompt flag: none of them has a
+  // known way to confine paths, so the sandbox does. The contract test shows whether an
+  // edit run really writes with these flags; add the flag that allows it here when it does not.
+  { id: 'agy', stdin: false, native: false, args: (r, text) => ['-p', ...model(r), text] },
+  { id: 'grok', stdin: false, native: false, args: (r, text) => ['-p', text, ...model(r)] },
   {
     id: 'pi',
     stdin: false,
-    // Its tools can reach any path, so only an agent without tools runs.
-    guarantees: ['none'],
-    args: (r, text) => ['-p', '--no-tools', ...model(r), text],
+    native: false,
+    args: (r, text) => [
+      '-p',
+      ...(r.tools === undefined ? ['--no-tools'] : ['--tools', r.tools === 'edit' ? 'read,grep,find,ls,edit,write' : 'read,grep,find,ls']),
+      ...model(r),
+      text,
+    ],
   },
-  { id: 'muse', stdin: false, guarantees: [], args: (r, text) => ['-p', ...model(r), text] },
+  { id: 'muse', stdin: false, native: false, args: (r, text) => ['-p', ...model(r), text] },
 ];
 
 /** The prompt for a harness that has no system prompt flag or schema flag: both go into the text. */
@@ -264,20 +315,33 @@ function cliHarness(spec: CliSpec): Harness {
     id: spec.id,
     async run(request) {
       assertInstalled(spec.id);
-      if (!spec.guarantees.includes(request.tools ?? 'none')) throw new Error(unconfinedMessage(spec.id, request.tools));
       const text = textPrompt(request);
+      let command = HARNESS_BINARIES[spec.id];
+      let args = spec.args(request, text);
+      const env: Record<string, string> = { ...spec.env?.(request) };
+      const scratch = mkdtempSync(join(tmpdir(), 'agent-mut-scratch-'));
       let result;
       try {
-        result = await run(HARNESS_BINARIES[spec.id], spec.args(request, text), {
+        if (!spec.native) {
+          // Writes are confined by the operating system, not by the harness's own flags.
+          const roots = writableRoots(request.cwd, scratch, request.tools === 'edit');
+          const wrapped = sandboxCommand(roots, request.cwd, command, args);
+          if (!wrapped) throw new Error(unconfinedMessage(spec.id));
+          ({ command, args } = wrapped);
+          env.TMPDIR = scratch;
+        }
+        result = await run(command, args, {
           input: spec.stdin ? text : '',
           cwd: request.cwd,
           timeoutMs: request.timeoutMs,
           signal: request.signal,
-          env: spec.env?.(request),
+          env,
         });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(missingHarnessMessage(spec.id));
         throw error;
+      } finally {
+        rmSync(scratch, { force: true, recursive: true });
       }
       const answer = parseAnswer(result.stdout);
       const refusedCalls = deniedFrom(`${result.stdout}\n${result.stderr}`);
@@ -292,6 +356,13 @@ function cliHarness(spec: CliSpec): Harness {
 }
 
 const CLI_HARNESSES = new Map<HarnessId, Harness>(SPECS.map((spec) => [spec.id, cliHarness(spec)]));
+
+/** The command line arguments an adapter builds for a request (`text` is the whole prompt). */
+export function argsFor(id: HarnessId, request: HarnessRequest): string[] {
+  const spec = SPECS.find((s) => s.id === id);
+  if (!spec) throw new Error(`The harness "${id}" has no adapter here.`);
+  return spec.args(request, textPrompt(request));
+}
 
 /** The adapter of a harness other than Claude Code. */
 export function adapterFor(id: HarnessId): Harness | undefined {
