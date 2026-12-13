@@ -132,6 +132,33 @@ test('the assistant applies operations and shows only valid generated interfaces
   assert.match(log, /generated interface was rejected: "root": unknown component "Html"/);
 });
 
+test('the generating count goes 0 → 1 → 2 → 1 → 0 and also drops when a generation fails', async () => {
+  const { surfaces, dashboard } = workspace();
+  const counts: unknown[] = [];
+  surfaces.on('message', (m: ServerMessage) => {
+    if ('updateDataModel' in m && m.updateDataModel.path === '/generating') counts.push(m.updateDataModel.value);
+  });
+  const gates: Array<() => void> = [];
+  const slow = () => new Promise<void>((resolve) => gates.push(resolve));
+  const first = dashboard.trackGeneration(slow);
+  const second = dashboard.trackGeneration(slow);
+  gates[0]!();
+  await first;
+  gates[1]!();
+  await second;
+  await assert.rejects(dashboard.trackGeneration(() => Promise.reject(new Error('boom'))), /boom/);
+  assert.deepEqual(counts, [1, 2, 1, 0, 1, 0]);
+  assert.equal((surfaces.data('app') as { generating: number }).generating, 0);
+});
+
+test('a failed assistant generation drops the loader and reports the error', async () => {
+  const { surfaces, act } = workspace({ llm: new FakeLlm([]) });
+  await act('assistant.prompt', { prompt: 'a screen' });
+  const data = surfaces.data('app') as { generating: number; status: string };
+  assert.equal(data.generating, 0);
+  assert.match(data.status, /^⚠/);
+});
+
 test('the sync agent shares through GitHub and says so', async () => {
   const github = new FakeGitHub();
   const { store, act } = workspace({ github });

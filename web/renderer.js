@@ -11,6 +11,7 @@ const surfaces = new Map();
 const appHost = document.getElementById('app');
 const panelsHost = document.getElementById('panels');
 const connection = document.getElementById('connection');
+const generating = document.getElementById('generating');
 
 // --- JSON Pointer -----------------------------------------------------------
 
@@ -554,7 +555,10 @@ function deleteSurface(surfaceId) {
 }
 
 function handle(message) {
-  if (message.createSurface) return createSurface(message.createSurface);
+  if (message.createSurface) {
+    createSurface(message.createSurface);
+    return syncLoader();
+  }
   if (message.deleteSurface) return deleteSurface(message.deleteSurface.surfaceId);
   const update = message.updateComponents ?? message.updateDataModel;
   const surface = update && surfaces.get(update.surfaceId);
@@ -565,6 +569,13 @@ function handle(message) {
     surface.data = setPointer(surface.data, update.path ?? '/', update.value);
   }
   render(surface);
+  syncLoader();
+}
+
+/** One loader, shown while the app's data model counts generations that are still running. */
+function syncLoader() {
+  const count = Number(surfaces.get(APP_SURFACE)?.data?.generating);
+  generating.hidden = !(count > 0);
 }
 
 const stream = new EventSource('/a2ui/stream');
