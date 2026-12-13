@@ -187,6 +187,43 @@ test('the spec open in the editor keeps its text; the remote change arrives afte
   assert.equal(store.getSpec(spec.id)!.body, 'second remote text');
 });
 
+test('a spec opened in the editor while a sync is already running keeps its text', async (t) => {
+  const { store, auto, github, state } = setup(t);
+  const spec = store.createSpec({ title: 'Login', body: 'local text' });
+  await syncAll(store, github);
+  const issue = store.getSpec(spec.id)!.issue!;
+  await github.editIssue(issue, { body: 'text from GitHub' });
+
+  // The sync stops while it reads the spec issues, as it does while GitHub answers.
+  let release = (): void => {};
+  let reached = (): void => {};
+  const waiting = new Promise<void>((resolve) => (reached = resolve));
+  const list = github.listIssues.bind(github);
+  github.listIssues = async (label, issueState) => {
+    const issues = await list(label, issueState);
+    if (label === 'spec') {
+      reached();
+      await new Promise<void>((resolve) => (release = resolve));
+    }
+    return issues;
+  };
+
+  auto.start();
+  await waiting;
+  assert.equal(auto.runs, 1);
+  // Only now does the user open the spec and start typing.
+  state.editing = spec.id;
+  release();
+  await wait(30);
+  assert.equal(store.getSpec(spec.id)!.body, 'local text');
+
+  // After the panel is closed, a later sync brings the remote text.
+  state.editing = undefined;
+  github.listIssues = list;
+  await syncAll(store, github);
+  assert.equal(store.getSpec(spec.id)!.body, 'text from GitHub');
+});
+
 test('the workspace shows the state and the button switches it', async (t) => {
   const store = new Store(tempProject());
   const github = new FakeGitHub();

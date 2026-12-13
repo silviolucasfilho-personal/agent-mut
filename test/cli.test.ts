@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import { EDITOR_SURFACE } from '../src/agents/dashboard.ts';
+import { createApp } from '../src/server.ts';
+import { Store } from '../src/core/store.ts';
+import { FakeLlm, settle, tempProject, workspace } from './helpers.ts';
+
+const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
+
+function cli(cwd: string, port: number, args: string[], input = ''): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = execFile('node', [bin, ...args, '--port', String(port), '--no-github'], { cwd }, (error, stdout, stderr) => {
+      resolve({ code: error ? Number((error as { code?: number }).code ?? 1) : 0, stdout, stderr });
+    });
+    child.stdin?.end(input);
+  });
+}
+
+async function start(dir: string) {
+  const store = new Store(dir);
+  const app = createApp({ store, llm: new FakeLlm(), github: undefined });
+  await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  const address = app.server.address();
+  assert.ok(address && typeof address === 'object');
+  return { app, store, port: address.port };
+}
+
+test('spec new through a running workspace shows in its board and on disk, without opening the editor', async (t) => {
+  const dir = tempProject();
+  const { app, store, port } = await start(dir);
+  t.after(() => app.server.close());
+
+  const result = await cli(dir, port, ['spec', 'new', 'Login'], 'Nobody can sign in.');
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(store.specs().length, 1);
+  assert.equal(store.specs()[0]!.body, 'Nobody can sign in.');
+  assert.equal(new Store(dir).specs()[0]!.title, 'Login');
+  assert.equal(app.surfaces.has(EDITOR_SURFACE), false);
+
+  const status = await cli(dir, port, ['status']);
+  assert.match(status.stdout, /local {2}Login/);
+});
+
+test('status prints the same through the workspace as from the files', async (t) => {
+  const dir = tempProject();
+  const { app, store, port } = await start(dir);
+  t.after(() => app.server.close());
+  store.createSpec({ title: 'Login' });
+  store.createSpec({ title: 'Logout', column: 'build' });
+  await settle();
+
+  const live = await cli(dir, port, ['status']);
+  const files = await cli(dir, 1, ['status']);
+  assert.equal(live.code, 0, live.stderr);
+  assert.equal(live.stdout, files.stdout);
+
+  // Only the running workspace knows that an agent is working on a spec.
+  store.setRunning(store.specs()[0]!.id, true);
+  await settle();
+  assert.match((await cli(dir, port, ['status'])).stdout, /local {2}Login {2}\[agent working\]/);
+});
+
+test('act through a running workspace changes its state and reports refusals', async (t) => {
+  const dir = tempProject();
+  const { app, store, port } = await start(dir);
+  t.after(() => app.server.close());
+
+  const created = await cli(dir, port, ['act', 'spec.create', '{"title":"Login"}']);
+  assert.equal(created.code, 0, created.stderr);
+  assert.match(created.stdout, /^Created "Login"/);
+  assert.equal(store.specs().length, 1);
+
+  // The context can come from stdin, and a reference is filled in from the workspace's data.
+  const added = await cli(dir, port, ['act', 'flow.add'], '{"title":"QA","columns":{"@path":"/flow/columns"}}');
+  assert.equal(added.code, 0, added.stderr);
+  assert.equal(store.flow.columns.at(-1)!.title, 'QA');
+
+  const refused = await cli(dir, port, ['act', 'spec.move', '{"card":"s9","column":"build"}']);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stdout, /^⚠ That spec no longer exists/);
+
+  const unknown = await cli(dir, port, ['act', 'nope.run']);
+  assert.equal(unknown.code, 1);
+  assert.match(unknown.stderr, /unknown action: nope\.run/);
+});
+
+test('sync through the workspace prints its summary and exits 1 on a problem', async (t) => {
+  const dir = tempProject();
+  const { app, port } = await start(dir);
+  t.after(() => app.server.close());
+  const result = await cli(dir, port, ['sync']);
+  assert.equal(result.code, 1);
+  assert.ok(result.stdout.startsWith('⚠'), result.stdout);
+});
+
+test('without a workspace spec new writes the file, and a workspace started later shows it', async (t) => {
+  const dir = tempProject();
+  const result = await cli(dir, 1, ['spec', 'new', 'Offline']);
+  assert.equal(result.code, 0, result.stderr);
+  assert.ok(readdirSync(dir).includes('.agent-mut'));
+
+  const { app, store } = await start(dir);
+  t.after(() => app.server.close());
+  assert.deepEqual(store.specs().map((spec) => spec.title), ['Offline']);
+});
+
+test('a workspace of another project on the port is not used', async (t) => {
+  const { app, store, port } = await start(tempProject());
+  t.after(() => app.server.close());
+  const dir = tempProject();
+  const result = await cli(dir, port, ['spec', 'new', 'Mine']);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(store.specs().length, 0);
+  assert.equal(new Store(dir).specs()[0]!.title, 'Mine');
+});
+
+test('spec.create keeps the editor by default and takes a body and open: false', async () => {
+  const { store, surfaces, act } = workspace();
+  await act('spec.create', { title: 'Plain' });
+  assert.equal(surfaces.has(EDITOR_SURFACE), true);
+  assert.equal(store.getSpec('s1')!.body, '');
+
+  const other = workspace();
+  await other.act('spec.create', { title: 'Quiet', body: 'Text', open: false });
+  assert.equal(other.surfaces.has(EDITOR_SURFACE), false);
+  assert.equal(other.store.getSpec('s1')!.body, 'Text');
+});

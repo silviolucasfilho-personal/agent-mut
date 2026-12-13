@@ -107,6 +107,21 @@ export class Checkout {
     return files;
   }
 
+  /**
+   * What the branch holds beyond the project's current history: every file that any
+   * of its commits touches (also one that a later commit removed again), and whether
+   * the remote already has all of it.
+   */
+  async ahead(): Promise<{ files: string[]; published: boolean }> {
+    if (!this.branch) throw new Error('a detached checkout has no branch');
+    const ref = `refs/heads/${this.branch}`;
+    const touched = await git(this.projectDir, ['log', '--format=', '--name-only', '-z', `HEAD..${ref}`]);
+    const files = [...new Set(touched.split(/[\0\n]/).filter(Boolean))];
+    const local = (await git(this.projectDir, ['rev-parse', ref])).trim();
+    const remote = await git(this.projectDir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${this.branch}`]).catch(() => '');
+    return { files, published: remote.trim() === local };
+  }
+
   async push(): Promise<void> {
     if (!this.branch) throw new Error('a detached checkout has no branch to push');
     await git(this.projectDir, ['push', '--no-verify', '-q', '-u', 'origin', this.branch]);

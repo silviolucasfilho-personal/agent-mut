@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { branchName } from '../src/agents/repo.ts';
@@ -154,6 +154,67 @@ test('a change to .github/ is never published', async () => {
   assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
   assert.deepEqual(w.github.pullRequests, []);
   assert.match(w.spec().pendingComments[0]!, /touches `\.github\/`, which an agent may not publish/);
+});
+
+test('a .github/ commit from an earlier run keeps the whole branch unpublished', async () => {
+  const w = building(['edit', 'publish'], { issue: 7 });
+  const again = async (): Promise<void> => {
+    await w.act('spec.run', { id: w.spec().id });
+    for (let i = 0; i < 400 && (w.store.running.size > 0 || i < 2); i++) await new Promise((r) => setTimeout(r, 10));
+  };
+  w.llm.worker = (request) => {
+    mkdirSync(join(request.cwd, '.github', 'workflows'), { recursive: true });
+    writeFileSync(join(request.cwd, '.github', 'workflows', 'ci.yml'), 'on: push\n');
+    return { answer: { comment: 'Added CI.' }, denied: [] };
+  };
+  await w.run();
+
+  // The second run changes an ordinary file only; the push would still carry the workflow commit.
+  w.llm.worker = (request) => {
+    writeFileSync(join(request.cwd, 'greeting.txt'), 'hello\n');
+    return { answer: { comment: 'Added the greeting.' }, denied: [] };
+  };
+  await again();
+  assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
+  assert.deepEqual(w.github.pullRequests, []);
+  assert.match(w.spec().pendingComments[1]!, /It changed 1 file .* The branch touches `\.github\/`, which an agent may not publish/);
+
+  // Removing the workflow file again does not help: its commit is still in the branch.
+  w.llm.worker = (request) => {
+    rmSync(join(request.cwd, '.github'), { recursive: true });
+    return { answer: { comment: 'Removed CI.' }, denied: [] };
+  };
+  await again();
+  assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
+  assert.deepEqual(w.github.pullRequests, []);
+});
+
+test('commits left local by an earlier run are published once publishing is allowed', async () => {
+  const w = building(['read', 'edit'], { issue: 7 });
+  const again = async (): Promise<void> => {
+    await w.act('spec.run', { id: w.spec().id });
+    for (let i = 0; i < 400 && (w.store.running.size > 0 || i < 2); i++) await new Promise((r) => setTimeout(r, 10));
+  };
+  w.llm.worker = (request) => {
+    writeFileSync(join(request.cwd, 'greeting.txt'), 'hello\n');
+    return { answer: { comment: 'Added the greeting.' }, denied: [] };
+  };
+  await w.run();
+  assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
+
+  // The user grants publish; the next run has nothing new to change.
+  w.store.saveAgent({ ...w.store.getAgent('builder')!, tools: ['read', 'edit', 'publish'] });
+  w.llm.worker = () => ({ answer: { comment: 'Nothing left to do.' }, denied: [] });
+  await again();
+  const branch = 'agent-mut/7-add-a-greeting';
+  assert.equal(git(w.origin, 'show', `${branch}:greeting.txt`), 'hello');
+  assert.equal(w.github.pullRequests.length, 1);
+  assert.match(w.spec().pendingComments[1]!, /It made no new changes; the branch `agent-mut\/7-add-a-greeting` holds earlier commits that were not published\. Pull request: /);
+
+  // Once everything is published, a run without changes says so and opens nothing new.
+  await again();
+  assert.equal(w.github.pullRequests.length, 1);
+  assert.match(w.spec().pendingComments[2]!, /It made no new changes\. The branch `agent-mut\/7-add-a-greeting` is already published\./);
 });
 
 test('an agent cannot redirect git by rewriting the .git file of its checkout', async () => {

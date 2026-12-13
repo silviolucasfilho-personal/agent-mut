@@ -109,11 +109,14 @@ async function rewriteSpec(context: Context, spec: Spec, column: Column, agent: 
   store.log(agent.name, `updated "${latest.title}": ${comment}`);
 }
 
-/** Why a change must stay on the local branch, or undefined when it may be published. */
+/**
+ * Why a branch must stay local, or undefined when it may be published. `files` is
+ * everything the branch touches, not only the last commit: a push sends the whole branch.
+ */
 function publishBlock(context: Context, agent: AgentDef, files: string[]): string | undefined {
   if (!agent.tools.includes('publish')) return 'Publishing is not allowed for this agent, so nothing was pushed.';
   // Workflow files run with the repository's secrets once they are pushed.
-  if (files.some((file) => file.startsWith('.github/'))) return 'The change touches `.github/`, which an agent may not publish, so nothing was pushed.';
+  if (files.some((file) => file.startsWith('.github/'))) return 'The branch touches `.github/`, which an agent may not publish, so nothing was pushed.';
   if (!context.github) return 'No GitHub repository is connected, so nothing was pushed.';
   return undefined;
 }
@@ -147,11 +150,18 @@ async function changeRepository(context: Context, spec: Spec, column: Column, ag
     comment = isRecord(result.answer) && typeof result.answer.comment === 'string' ? result.answer.comment.trim() : '';
 
     const reference = spec.issue === undefined ? '' : `Spec: #${spec.issue}\n`;
-    const files = await checkout.commit(`${spec.title}\n\n${reference}Written by the agent-mut agent "${agent.name}".\n`);
+    const committed = await checkout.commit(`${spec.title}\n\n${reference}Written by the agent-mut agent "${agent.name}".\n`);
+    // An earlier run may have left commits on the branch that were never published.
+    const { files, published } = await checkout.ahead();
     if (files.length === 0) {
       outcome = 'It made no changes to the repository.';
+    } else if (committed.length === 0 && published) {
+      outcome = `It made no new changes. The branch \`${branch}\` is already published.`;
     } else {
-      const changed = `It changed ${files.length} file${files.length === 1 ? '' : 's'} on the branch \`${branch}\`.`;
+      const changed =
+        committed.length > 0
+          ? `It changed ${committed.length} file${committed.length === 1 ? '' : 's'} on the branch \`${branch}\`.`
+          : `It made no new changes; the branch \`${branch}\` holds earlier commits that were not published.`;
       const blocked = publishBlock(context, agent, files);
       if (blocked || !github) {
         outcome = `${changed} ${blocked} The commit is on the local branch.`;
@@ -422,10 +432,12 @@ const specAgent: Agent = {
     create: (input, { store, dashboard }) => {
       const title = textOf(input, 'title', 200);
       if (!title) throw new Error('Type a title for the new spec.');
-      const spec = store.createSpec({ title });
+      const body = typeof input.body === 'string' ? input.body.slice(0, 60_000) : undefined;
+      const spec = store.createSpec({ title, body });
       store.log('spec', `created "${title}"`);
       dashboard.setAppData('/draft/title', '');
-      dashboard.openSpec(spec.id);
+      // The command line asks not to open the editor in somebody's browser.
+      if (input.open !== false) dashboard.openSpec(spec.id);
       dashboard.status(`Created "${title}". Write the spec, then sync to share it as an issue.`);
     },
     open: (input, { dashboard }) => dashboard.openSpec(textOf(input, 'id', 60)),

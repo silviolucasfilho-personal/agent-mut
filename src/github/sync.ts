@@ -190,7 +190,7 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
   report.pushed++;
 }
 
-async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep: Set<string>): Promise<void> {
+async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep: (specId: string) => boolean): Promise<void> {
   const flow = store.flow;
   const hasClosingColumn = flow.columns.some((column) => column.closes);
   const remotes = new Map<number, Issue>();
@@ -209,7 +209,7 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
       const created = store.createSpec({ title, body, column, issue: remote.number });
       store.saveSpec({ ...created, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt });
       report.pulled++;
-    } else if (!local.dirty && local.remoteUpdatedAt !== remote.updatedAt && !keep.has(local.id)) {
+    } else if (!local.dirty && local.remoteUpdatedAt !== remote.updatedAt && !keep(local.id)) {
       const changed = local.title !== title || local.body !== body || local.column !== column;
       store.saveSpec({
         ...local,
@@ -236,8 +236,12 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
 }
 
 export interface SyncOptions {
-  /** Ids of specs whose local text is kept even when the issue changed (they are pulled by a later sync). */
-  keep?: Set<string>;
+  /**
+   * Says whether a spec's local text is kept even when the issue changed (it is pulled
+   * by a later sync). Asked at the moment the spec would be replaced, not when the sync
+   * starts: the answer can change while the sync waits for GitHub.
+   */
+  keep?: (specId: string) => boolean;
 }
 
 const active = new WeakMap<Store, Promise<SyncReport>>();
@@ -263,7 +267,7 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     store.flow.columns.map((column) => ({ name: columnLabel(column.id), color: 'c5def5', description: `agent-mut column: ${column.title}` })),
   );
   await syncAgents(store, github, report);
-  await syncSpecs(store, github, report, options.keep ?? new Set());
+  await syncSpecs(store, github, report, options.keep ?? (() => false));
   return report;
 }
 
