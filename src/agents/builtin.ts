@@ -3,7 +3,8 @@
 
 import { catalogInstructions, validateComponents } from '../a2ui/catalog.ts';
 import type { Component, JsonObject } from '../a2ui/protocol.ts';
-import { normalizeFlow } from '../core/flow.ts';
+import { BudgetStop, runLimitReached, specLimitReached } from '../core/budget.ts';
+import { effectiveBudgets, normalizeFlow, readBudgets } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
 import { MAX_OPTIONS, MAX_QUESTIONS, questionsToAnswer, sanitizeQuestions } from '../core/questions.ts';
 import type { HumanQuestion } from '../core/questions.ts';
@@ -13,6 +14,7 @@ import type { GitHub, PullRequest } from '../github/gh.ts';
 import { requireAdmin } from '../github/roles.ts';
 import { describeReport, syncOnce } from '../github/sync.ts';
 import { ANSWER_SURFACE, ARCHIVE_SURFACE, agentSurfaceId } from './dashboard.ts';
+import type { Llm } from './llm.ts';
 import { Checkout, baseBranch, branchName } from './repo.ts';
 import { DEFAULT_LIMITS, RunController, describeRun, limitFrom } from './run.ts';
 import type { AgentOutcome, AgentRun } from './run.ts';
@@ -454,19 +456,97 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
   if (spec.humanNeeded !== undefined) return failed('the spec is marked "human needed"');
   if (store.running.has(specId)) return failed('an agent is already working on the spec');
 
+  // The spec budget is checked before an attempt starts, and the attempt is counted at once.
+  const budget = effectiveBudgets(store.flow).spec;
+  const reached = specLimitReached(store.usage(specId), budget, 'attempt');
+  if (reached) return stopSpec(context, spec, reached);
+  store.addUsage(specId, { attempts: 1 });
+
   store.setRunning(specId, true);
   store.log(agent.name, `started on "${spec.title}"`);
+  // The attempt has its own signal, so that the time budget can end it as well as a person's stop.
+  const stop = new AbortController();
+  const forward = (): void => stop.abort();
+  if (run.signal?.aborted) forward();
+  else run.signal?.addEventListener('abort', forward);
+  let timeStop: string | undefined;
+  let counted = Date.now();
+  const spend = (): { modelRuns: number; attempts: number; seconds: number } => {
+    const seconds = Math.floor((Date.now() - counted) / 1000);
+    counted += seconds * 1000;
+    return store.addUsage(specId, { seconds });
+  };
+  const timer = setInterval(() => {
+    const usage = spend();
+    timeStop ??= specLimitReached({ ...usage, modelRuns: 0, attempts: 0 }, budget, 'modelRun');
+    if (timeStop) stop.abort();
+  }, 1000);
+  const inner = { ...run, signal: stop.signal };
+  const metered = { ...context, llm: meteredLlm(context, specId, run.runId) };
   try {
-    if (agent.tools.includes('edit')) return await changeRepository(context, spec, column, agent, run);
-    if (agent.tools.includes('review')) return await reviewPullRequest(context, spec, column, agent, run);
-    return await rewriteSpec(context, spec, column, agent, run);
+    let outcome: AgentOutcome;
+    if (agent.tools.includes('edit')) outcome = await changeRepository(metered, spec, column, agent, inner);
+    else if (agent.tools.includes('review')) outcome = await reviewPullRequest(metered, spec, column, agent, inner);
+    else outcome = await rewriteSpec(metered, spec, column, agent, inner);
+    if (timeStop) return stopSpec(context, spec, timeStop);
+    // A clean run ends the streak of failed attempts.
+    if (outcome.ok && outcome.denied.length === 0) store.addUsage(specId, {}, { attempts: 0 });
+    return outcome;
   } catch (error) {
+    if (timeStop) return stopSpec(context, spec, timeStop);
+    if (error instanceof BudgetStop) {
+      if (error.scope === 'spec') return stopSpec(context, spec, error.limit);
+      store.log(agent.name, `stopped on "${spec.title}": ${error.message}`);
+      return { ...failed(error.message), budget: { scope: 'run', limit: error.limit } };
+    }
     store.log(agent.name, `failed on "${spec.title}": ${errorMessage(error)}`);
     context.dashboard.status(`⚠ ${agent.name} failed: ${errorMessage(error)}`);
     return failed(`${agent.name} failed: ${errorMessage(error)}`);
   } finally {
+    clearInterval(timer);
+    run.signal?.removeEventListener('abort', forward);
+    spend();
     store.setRunning(specId, false);
   }
+}
+
+/** The model, checked against the budgets and counted before every call. Check and count are one step, so two agents never pass a limit together. */
+function meteredLlm(context: Context, specId: string, runId: string | undefined): Llm {
+  const { store, llm } = context;
+  const count = async <T>(call: () => Promise<T>): Promise<T> => {
+    const budgets = effectiveBudgets(store.flow);
+    const record = runId ? store.getRun(runId) : undefined;
+    if (record) {
+      const reached = runLimitReached(record.use, (Date.now() - Date.parse(record.startedAt)) / 1000, budgets.run);
+      if (reached) throw new BudgetStop('run', reached);
+    }
+    const spec = specLimitReached(store.usage(specId), budgets.spec, 'modelRun');
+    if (spec) throw new BudgetStop('spec', spec);
+    store.addUsage(specId, { modelRuns: 1 });
+    if (record) store.saveRun({ ...record, use: { ...record.use, modelRuns: (record.use.modelRuns ?? 0) + 1 } });
+    return call();
+  };
+  return { name: llm.name, json: (request) => count(() => llm.json(request)), work: (request) => count(() => llm.work(request)) };
+}
+
+/** Stops the spec because a limit was reached: it waits for a person, and the log and the issue name the limit. */
+function stopSpec(context: Context, spec: Spec, limit: string): AgentOutcome {
+  const { store } = context;
+  const reason = `budget reached, ${limit}`;
+  store.addUsage(spec.id, {}, { stoppedBy: limit });
+  store.setHumanNeeded(spec.id, reason);
+  const latest = store.getSpec(spec.id);
+  if (latest) {
+    store.saveSpec({
+      ...latest,
+      dirty: true,
+      updatedAt: now(),
+      pendingComments: [...latest.pendingComments, `**agent-mut budget**: stopped "${spec.title}". Limit reached: ${limit}. A person resumes it by clearing the "human needed" mark.`],
+    });
+  }
+  store.log('budget', `stopped "${spec.title}": limit reached, ${limit}`);
+  context.dashboard.status(`⚠ "${spec.title}" was stopped: limit reached, ${limit}.`);
+  return { ...failed(reason), budget: { scope: 'spec', limit } };
 }
 
 /** Hands a spec to the agent of its column. Runs in the background and reports in the activity log. */
@@ -519,7 +599,7 @@ function columnsFromUi(input: JsonObject): Array<Record<string, unknown>> {
 
 function applyFlow(context: Context, columns: unknown[], note: string): void {
   const { store, dashboard } = context;
-  const flow = normalizeFlow({ name: store.flow.name, columns });
+  const flow = normalizeFlow({ name: store.flow.name, columns, budgets: store.flow.budgets });
   for (const column of flow.columns) {
     if (column.agent && !store.getAgent(column.agent)) throw new Error(`There is no agent named "${column.agent}".`);
   }
@@ -589,6 +669,26 @@ function answerTo(question: HumanQuestion, given: unknown): string {
   return [...chosen, words(entry.other, 500)].filter(Boolean).join(', ');
 }
 
+// ---------------------------------------------------------------------------
+// budget: the limits on model runs, time and attempts. They are part of the flow, so they are shared.
+
+const budgetAgent: Agent = {
+  name: 'budget',
+  description: 'Changes the budgets that limit model runs, time and attempts. Only an admin can.',
+  actions: {
+    save: async (input, context) => {
+      await requireAdmin(context.github, 'change the budgets');
+      const { store, dashboard } = context;
+      // Figures that are left out keep their value; every figure must be a positive whole number.
+      const budgets = readBudgets(input, effectiveBudgets(store.flow));
+      store.setFlow({ ...store.flow, budgets }, { dirty: true });
+      const { spec, run } = budgets;
+      store.log('flow', `changed the budgets: per spec ${spec.modelRuns} model runs, ${spec.minutes} minutes, ${spec.attempts} attempts; per run ${run.modelRuns} model runs, ${run.hours} hours`);
+      dashboard.status('Budgets saved. Sync to share them.');
+    },
+  },
+};
+
 const specAgent: Agent = {
   name: 'spec',
   description: 'Creates, edits and moves specs.',
@@ -631,6 +731,7 @@ const specAgent: Agent = {
         dirty: true,
         updatedAt: now(),
       });
+      if (store.usage(spec.id).stoppedBy) store.resetUsage(spec.id);
       store.log('spec', `recorded the answers to "${spec.title}" and cleared the "human needed" mark`);
       dashboard.closeSurface(ANSWER_SURFACE);
       dashboard.status(`Recorded ${answers.filter(Boolean).length} of ${answers.length} answers for "${spec.title}". The column's agent looks at it again on the next run.`);
@@ -684,6 +785,8 @@ const specAgent: Agent = {
       if (!spec) throw new Error('That spec no longer exists.');
       if (spec.humanNeeded === undefined) return dashboard.status(`"${spec.title}" is not marked "human needed".`);
       store.setHumanNeeded(spec.id, undefined);
+      // A person resuming a spec that a limit stopped starts its count again.
+      if (store.usage(spec.id).stoppedBy) store.resetUsage(spec.id);
       store.log('spec', `cleared the "human needed" mark of "${spec.title}"`);
       dashboard.status(`Cleared the mark of "${spec.title}". A run takes it up again.`);
     },
@@ -1037,4 +1140,4 @@ const surfaceAgent: Agent = {
   },
 };
 
-export const builtinAgents: Agent[] = [flowAgent, specAgent, runAgent, agentBuilder, syncAgent, assistant, surfaceAgent];
+export const builtinAgents: Agent[] = [flowAgent, budgetAgent, specAgent, runAgent, agentBuilder, syncAgent, assistant, surfaceAgent];
