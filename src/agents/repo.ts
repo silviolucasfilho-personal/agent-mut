@@ -244,6 +244,13 @@ export class Checkout {
     }
   }
 
+  /** Moves the branch to the remote's copy of it, when the remote has one; a merge left only locally by a failed push is dropped. */
+  async resetToRemote(): Promise<void> {
+    if (!this.branch) throw new Error('a detached checkout has no branch');
+    const remote = `refs/remotes/origin/${this.branch}`;
+    if (await gitOk(this.path, ['rev-parse', '--verify', '--quiet', remote])) await git(this.path, ['reset', '--hard', '-q', remote], { env: this.env });
+  }
+
   private async conflictedFiles(): Promise<string[]> {
     return (await git(this.path, ['diff', '--name-only', '--diff-filter=U', '-z'], { env: this.env })).split('\0').filter(Boolean);
   }

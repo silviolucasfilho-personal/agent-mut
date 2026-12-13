@@ -356,6 +356,24 @@ test('a failed push of the merge leaves no merge in progress', async () => {
   assert.equal(existsSync(join(t.dir, '.agent-mut', 'worktrees', `${t.spec().id}`)), false);
 });
 
+test('a clean merge needs no builder in the flow; a conflict without one marks the spec "human needed" with the files named', async () => {
+  const clean = withMovedBase({ conflict: false });
+  clean.store.setFlow({ ...clean.store.flow, columns: clean.store.flow.columns.map((c) => (c.id === 'build' ? { ...c, agent: undefined } : c)) }, { dirty: true });
+  await clean.run();
+  assert.equal(clean.builds.length, 0);
+  assert.equal(git(clean.dir, 'rev-list', '--parents', '-n', '1', 'origin/feature').split(' ').length, 3);
+  assert.equal(clean.github.merged.length, 1);
+
+  const conflicted = withMovedBase({ conflict: true });
+  conflicted.store.setFlow({ ...conflicted.store.flow, columns: conflicted.store.flow.columns.map((c) => (c.id === 'build' ? { ...c, agent: undefined } : c)) }, { dirty: true });
+  await conflicted.run();
+  assert.equal(conflicted.builds.length, 0);
+  assert.equal(conflicted.reviews.length, 0);
+  assert.deepEqual(conflicted.github.merged, []);
+  assert.match(conflicted.spec().humanNeeded ?? '', /app\.txt/);
+  assert.equal(git(conflicted.dir, 'rev-parse', 'origin/feature'), conflicted.headOid);
+});
+
 test('a file renamed out of .github/ still counts as touching it', async () => {
   const t = reviewing(['review', 'merge'], { moveFrom: '.github/workflows/ci.yml', file: 'docs/ci.yml' });
   await t.run();

@@ -88,3 +88,23 @@ test('an abandoned merge restores the branch', async () => {
   assert.equal(readFileSync(join(checkout.path, 'app.txt'), 'utf8'), 'version feat\n');
   await checkout.close();
 });
+
+test('a merge committed locally but never pushed is dropped on the next round, so the merge is redone and can be pushed', async () => {
+  const { dir } = diverged({ conflict: false });
+  const first = await open(dir);
+  await first.mergeBase('main');
+  await first.commitMerge('Merge\n');
+  // The push failed: the local branch is ahead of the remote.
+  await first.close();
+  assert.notEqual(git(dir, 'rev-parse', 'feat'), git(dir, 'rev-parse', 'origin/feat'));
+
+  const second = await open(dir);
+  await second.resetToRemote();
+  assert.equal(git(dir, 'rev-parse', 'feat'), git(dir, 'rev-parse', 'origin/feat'));
+  assert.deepEqual(await second.mergeBase('main'), { result: 'clean' });
+  await second.commitMerge('Merge\n');
+  await second.push();
+  assert.equal(git(dir, 'rev-parse', 'feat'), git(dir, 'rev-parse', 'origin/feat'));
+  assert.equal(git(dir, 'rev-list', '--parents', '-n', '1', 'origin/feat').split(' ').length, 3);
+  await second.close();
+});
