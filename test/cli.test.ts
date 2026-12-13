@@ -117,6 +117,25 @@ test('a workspace of another project on the port is not used', async (t) => {
   assert.equal(new Store(dir).specs()[0]!.title, 'Mine');
 });
 
+test('an iteration started in one process is ended in another', async () => {
+  const dir = tempProject();
+  const started = await cli(dir, 1, ['iteration', 'start', 'Quick', 'fix']);
+  assert.equal(started.code, 0, started.stderr);
+  assert.match(started.stdout, /activity log only/);
+
+  const status = await cli(dir, 1, ['iteration', 'status']);
+  assert.match(status.stdout, /Open iteration: "Quick fix"/);
+
+  const second = await cli(dir, 1, ['iteration', 'start', 'Again']);
+  assert.equal(second.code, 1);
+  assert.match(second.stdout, /already open: "Quick fix"/);
+
+  const ended = await cli(dir, 1, ['iteration', 'end', '--outcome', 'It "works"\nnow.']);
+  assert.equal(ended.code, 0, ended.stderr);
+  assert.equal(new Store(dir).iteration, undefined);
+  assert.equal((await cli(dir, 1, ['iteration', 'end'])).code, 1);
+});
+
 test('spec.create keeps the editor by default and takes a body and open: false', async () => {
   const { store, surfaces, act } = workspace();
   await act('spec.create', { title: 'Plain' });

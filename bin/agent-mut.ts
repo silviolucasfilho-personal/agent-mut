@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { runController, runInProgress } from '../src/agents/builtin.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import { describeRun } from '../src/agents/run.ts';
+import { endIteration, iterationStatus, startIteration } from '../src/core/iteration.ts';
 import { Store } from '../src/core/store.ts';
 import { GhCli } from '../src/github/gh.ts';
 import type { GitHub } from '../src/github/gh.ts';
@@ -27,6 +28,7 @@ Usage:
   agent-mut status               Print the board
   agent-mut render               Print the interface as Markdown (from the running workspace when there is one)
   agent-mut act <action> [json]  Send an action, as a button of the interface would (context from the argument or stdin)
+  agent-mut iteration start <title> | end | status  Track work done outside the board as an issue labelled "iteration"
   agent-mut run [start|stop|status]  Let the agents work through the board on their own; stop it; show where it is
 
 Options:
@@ -44,6 +46,7 @@ Options:
   --surface <id>     render: only this surface; act: the surface whose data {"@path": …} refers to (default app)
   --actions          render: show the action behind every button, card and column
   --data <pointer>   render: print the data at this JSON Pointer instead, as JSON
+  --outcome <text>   iteration end: what the work achieved, one paragraph
   -h, --help         Show this help
 `;
 
@@ -149,6 +152,7 @@ async function main(): Promise<number> {
       surface: { type: 'string' },
       actions: { type: 'boolean', default: false },
       data: { type: 'string' },
+      outcome: { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -376,6 +380,26 @@ async function main(): Promise<number> {
         process.stdout.write(`${describeRun(controller.current, store, 12)}\n`);
       }
       return 0;
+    }
+    case 'iteration': {
+      const verb = positionals[1];
+      if (verb === 'status') {
+        process.stdout.write(`${iterationStatus(store)}\n`);
+        return 0;
+      }
+      const title = positionals.slice(2).join(' ').trim();
+      if (verb === 'start' && title) {
+        const result = await startIteration(store, github, title);
+        process.stdout.write(`${result.message}\n`);
+        return result.ok ? 0 : 1;
+      }
+      if (verb === 'end') {
+        const result = await endIteration(store, github, values.outcome);
+        process.stdout.write(`${result.message}\n`);
+        return result.ok ? 0 : 1;
+      }
+      process.stderr.write('Usage: agent-mut iteration start <title> | end [--outcome <text>] | status\n');
+      return 2;
     }
     case 'status': {
       const live = await liveSnapshot(port, store.projectDir);

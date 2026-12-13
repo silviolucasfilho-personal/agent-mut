@@ -132,6 +132,18 @@ export interface LogEntry {
 
 export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings' | 'runs';
 
+/** The iteration that is open in this workspace: work done outside the board. */
+export interface OpenIteration {
+  title: string;
+  startedAt: string;
+  /** The commit at the start; empty when the repository had none. */
+  commit: string;
+  branch: string;
+  /** Absent when there is no GitHub repository: the iteration is in the activity log only. */
+  issue?: number;
+  url?: string;
+}
+
 interface Meta {
   repo?: string;
   flowIssue?: number;
@@ -141,6 +153,8 @@ interface Meta {
   nextSpec: number;
   /** Whether a running workspace syncs on its own. A choice of this machine; not shared. */
   autoSync: boolean;
+  /** The open iteration, if any. Kept on this machine so that a later process can end it. */
+  iteration?: OpenIteration;
 }
 
 export const AGENT_NAME = /^[a-z][a-z0-9-]{1,39}$/;
@@ -184,6 +198,20 @@ function readJson(path: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+function readIteration(raw: unknown): OpenIteration | undefined {
+  if (raw === null || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.title !== 'string' || typeof r.startedAt !== 'string') return undefined;
+  return {
+    title: r.title,
+    startedAt: r.startedAt,
+    commit: typeof r.commit === 'string' ? r.commit : '',
+    branch: typeof r.branch === 'string' ? r.branch : '',
+    issue: typeof r.issue === 'number' ? r.issue : undefined,
+    url: typeof r.url === 'string' ? r.url : undefined,
+  };
 }
 
 const SEED_AGENTS: AgentDef[] = [
@@ -250,6 +278,7 @@ export class Store extends EventEmitter {
       closeIssues: Array.isArray(savedMeta.closeIssues) ? savedMeta.closeIssues.filter((n) => typeof n === 'number') : [],
       nextSpec: typeof savedMeta.nextSpec === 'number' ? savedMeta.nextSpec : 1,
       autoSync: savedMeta.autoSync !== false,
+      iteration: readIteration(savedMeta.iteration),
     };
 
     try {
@@ -584,6 +613,18 @@ export class Store extends EventEmitter {
     this.meta.autoSync = on;
     this.writeMeta();
     this.emit('change', 'settings');
+  }
+
+  // Iteration
+
+  get iteration(): OpenIteration | undefined {
+    return this.meta.iteration;
+  }
+
+  /** Remembers the open iteration; `undefined` clears it. */
+  setIteration(iteration: OpenIteration | undefined): void {
+    this.meta.iteration = iteration;
+    this.writeMeta();
   }
 
   /** Describes everything that GitHub does not have yet; empty when all is shared. */

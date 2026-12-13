@@ -38,6 +38,7 @@ agent-mut status             print the board
 agent-mut render             print the interface as Markdown
 agent-mut act <action> [json]  send an action, as a button of the interface would
 agent-mut run [start|stop|status]  let the agents work through the board on their own
+agent-mut iteration start <title> | end [--outcome <text>] | status  track work done outside the board as an issue labelled `iteration`
   --port <n>  --repo <owner/name>  --no-github  --model <name>
   --no-auto-sync  --sync-interval <seconds>  --max-specs <n>  --max-rounds <n>  --max-parallel <n>
 ```

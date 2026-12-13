@@ -5,7 +5,7 @@
 // A local change that has not been shared yet (dirty) wins over the remote copy.
 // The tools of an agent are not shared: each person grants them on their own machine.
 
-import { FLOW_LABEL_PREFIX, HUMAN_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
+import { FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
 import type { Flow } from '../core/flow.ts';
 import { AGENT_NAME } from '../core/store.ts';
 import type { AgentDef, Spec, Store } from '../core/store.ts';
@@ -347,6 +347,7 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     { name: FLOW_ISSUE_LABEL, color: '5319e7', description: 'The agent-mut flow definition' },
     { name: AGENT_ISSUE_LABEL, color: '5319e7', description: 'An agent-mut agent definition' },
     { name: HUMAN_LABEL, color: 'd93f0b', description: 'The spec waits for a person; agent-mut runs leave it alone' },
+    { name: ITERATION_LABEL, color: 'fbca04', description: 'Work done outside the board, tracked by agent-mut iteration' },
   ]);
   const standing = await refreshStanding(github);
   if (standing.problem) report.notes.push(standing.problem);
