@@ -155,7 +155,71 @@ function writeBinding(component, scope, surface, value, rerender = false) {
   if (rerender) render(surface);
 }
 
+// --- Mermaid ----------------------------------------------------------------
+
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+const mermaidResults = new Map(); // `${theme}|${source}` -> { svg } | { error }
+const mermaidPending = new Set();
+let mermaidLoad;
+let mermaidCount = 0;
+
+/** Loads the library on first use only. */
+function loadMermaid() {
+  mermaidLoad ??= import('/vendor/mermaid/mermaid.esm.min.mjs').then((module) => module.default);
+  mermaidLoad.catch(() => {
+    mermaidLoad = undefined;
+  });
+  return mermaidLoad;
+}
+
+/** Renders a diagram in the background. The result is kept by theme and source, so a stale answer is never shown for a newer source. */
+function startMermaid(key, theme, source, surface) {
+  if (mermaidPending.has(key)) return;
+  mermaidPending.add(key);
+  const id = `agent-mut-mermaid-${++mermaidCount}`;
+  loadMermaid()
+    .then((mermaid) => {
+      mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: theme === 'dark' ? 'dark' : 'default', suppressErrorRendering: true });
+      return mermaid.render(id, source);
+    })
+    .then(
+      ({ svg }) => mermaidResults.set(key, { svg }),
+      (error) => mermaidResults.set(key, { error: String(error?.message ?? error).split('\n')[0].slice(0, 200) }),
+    )
+    .finally(() => {
+      document.getElementById(id)?.remove();
+      document.getElementById(`d${id}`)?.remove();
+      mermaidPending.delete(key);
+      if (surfaces.get(surface.id) === surface) render(surface);
+    });
+}
+
+darkQuery.addEventListener?.('change', () => {
+  for (const surface of surfaces.values()) render(surface);
+});
+
 const renderers = {
+  Mermaid(component, scope, surface) {
+    const source = textOf(resolve(component.source, scope, surface));
+    const label = textOf(resolve(component.title, scope, surface)) || 'Diagram';
+    const theme = darkQuery.matches ? 'dark' : 'light';
+    const key = `${theme}|${source}`;
+    const result = mermaidResults.get(key);
+    if (!result) {
+      startMermaid(key, theme, source, surface);
+      return el('div', { class: 'mermaid mermaid-loading', role: 'status', 'aria-label': label }, 'Rendering diagram…');
+    }
+    if (result.error !== undefined) {
+      const code = el('code');
+      code.textContent = source;
+      return el('div', { class: 'mermaid mermaid-error' }, el('p', { class: 'render-error' }, `Could not draw the diagram: ${result.error}`), el('pre', {}, code));
+    }
+    const node = el('div', { class: 'mermaid', role: 'img', 'aria-label': label });
+    // Mermaid's strict security level sanitises this SVG; no other text is ever used as markup.
+    node.innerHTML = result.svg;
+    return node;
+  },
+
   Text(component, scope, surface) {
     const text = textOf(resolve(component.text, scope, surface));
     const variant = /^h[1-5]$/.test(component.variant) ? component.variant : component.variant === 'caption' ? 'caption' : 'body';

@@ -283,7 +283,20 @@ src/github/                        `gh` wrapper, the issue sync and its automati
 
 The catalog (`GET /a2ui/catalog.json`) is a subset of the A2UI basic catalog —
 Text, Image, Row, Column, List, Card, Tabs, Divider, Button, TextField, CheckBox,
-ChoicePicker — plus `Badge`, `KanbanColumn` and `KanbanCard`.
+ChoicePicker — plus `Badge`, `Mermaid`, `KanbanColumn` and `KanbanCard`.
+
+`Mermaid` draws a diagram from Mermaid text. `source` is required (a literal or a
+data binding) and `title` is the optional accessible label. The renderer loads the
+`mermaid` library on first use, in strict security mode, and follows the light or
+dark colour scheme of the browser. An invalid source is shown as text with an error
+message. Example:
+
+```json
+[
+  { "id": "root", "component": "Card", "child": "diagram" },
+  { "id": "diagram", "component": "Mermaid", "title": "Login flow", "source": "flowchart TD\n  A[Start] --> B{Valid?}\n  B -->|yes| C[Done]\n  B -->|no| A" }
+]
+```
 
 ### Safety
 

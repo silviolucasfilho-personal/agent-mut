@@ -77,6 +77,13 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
     required: ['text'],
     optional: ['tone'],
   },
+  Mermaid: {
+    description:
+      'A diagram drawn from Mermaid text (flowchart, sequence, class diagram and so on). source is the Mermaid text, ' +
+      'for example "flowchart TD\\n  A --> B". title is the accessible label. If the source is invalid, it is shown as text.',
+    required: ['source'],
+    optional: ['title'],
+  },
   DependencyGraph: {
     description:
       'A read-only directed graph. nodes is [{id, title, state}], edges is [{from, to}] drawn with an arrowhead at `to`. ' +

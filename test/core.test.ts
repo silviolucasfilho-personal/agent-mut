@@ -103,6 +103,14 @@ test('validateComponents accepts valid trees and explains invalid ones', () => {
   assert.deepEqual(validateComponents('nope'), ['components must be a non-empty array']);
 });
 
+test('Mermaid needs a source and takes an optional title', () => {
+  const diagram = { id: 'root', component: 'Mermaid', source: 'flowchart TD\n  A --> B', title: 'Flow' };
+  assert.deepEqual(validateComponents([diagram], { requireRoot: true }), []);
+  assert.deepEqual(validateComponents([{ id: 'root', component: 'Mermaid', source: { '@path': '/diagram' } }], { requireRoot: true }), []);
+  assert.match(validateComponents([{ id: 'root', component: 'Mermaid' }], { requireRoot: true }).join(), /Mermaid requires `source`/);
+  assert.match(validateComponents([{ ...diagram, theme: 'dark' }], { requireRoot: true }).join(), /no property `theme`/);
+});
+
 test('the editor lists the comments read-only, and copes with none', () => {
   const { surfaces, store, dashboard } = workspace();
   const spec = store.createSpec({ title: 'Login' });
