@@ -204,11 +204,14 @@ export class GhCli implements GitHub {
   }
 
   async pullRequestStatus(number: number): Promise<PullRequestStatus> {
-    const row = JSON.parse(await this.gh(['pr', 'view', String(number), '--json', 'headRefOid,mergeable,statusCheckRollup'])) as {
-      headRefOid: string;
-      mergeable: string;
-      statusCheckRollup?: Array<{ status?: string; conclusion?: string; state?: string }>;
-    };
+    type Row = { headRefOid: string; mergeable: string; statusCheckRollup?: Array<{ status?: string; conclusion?: string; state?: string }> };
+    const read = async (): Promise<Row> => JSON.parse(await this.gh(['pr', 'view', String(number), '--json', 'headRefOid,mergeable,statusCheckRollup'])) as Row;
+    let row = await read();
+    // GitHub works out mergeability in the background; right after a push it answers UNKNOWN for a few seconds.
+    for (let attempt = 0; attempt < 8 && row.mergeable === 'UNKNOWN'; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      row = await read();
+    }
     // A check run has status and conclusion; a commit status has state.
     const results = (row.statusCheckRollup ?? []).map((check) => {
       const result = (check.state ?? (check.status === 'COMPLETED' ? check.conclusion : 'PENDING') ?? '').toUpperCase();
