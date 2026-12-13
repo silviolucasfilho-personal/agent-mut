@@ -246,6 +246,22 @@ Each sync also pulls the open pull requests whose description closes a spec's is
 merged pull request is not shown. The number follows the next sync after the pull
 request is linked or changed.
 
+### Roles
+
+Every user is an `admin` or a `member`. The role comes from the permission on the
+GitHub repository: `admin` and `maintain` make an admin, everyone else is a member.
+Roles are changed on GitHub, not in agent-mut. The Flow tab shows your role and the
+admins. Without a GitHub repository the local user is an admin.
+
+Only an admin can change the board columns (the interface, `agent-mut act flow.*` and
+the assistant) and start a run with limits other than the defaults (until budgets
+exist, these limits are the budgets). A member is refused and told why. When GitHub
+cannot be asked, you count as a member and the reason is shown.
+
+Each workspace also checks the flow issue itself: if its last edit was not made by an
+admin, the edit is ignored and the activity log gets one note. Changing local files
+does not change what other workspaces apply. Agents are not covered by roles.
+
 ### Automatic sync
 
 A running workspace syncs on its own: when it starts, every 60 seconds

@@ -112,6 +112,38 @@ export class FakeGitHub implements GitHub {
   async mergePullRequest(_pullRequest: Pick<PullRequest, 'number' | 'head' | 'base'>, _headOid: string): Promise<number[]> {
     throw new Error('no pull requests here');
   }
+
+  /** Who is signed in, what each login may do, and who last edited each issue; set up by tests. */
+  user = 'alice';
+  readonly permissions = new Map<string, string>([['alice', 'admin']]);
+  readonly editors = new Map<number, string>();
+  /** Makes the role calls fail, as when the token lacks rights. */
+  rolesFail = false;
+
+  private checkRoles(): void {
+    if (this.rolesFail) throw new Error('gh api failed: HTTP 403');
+  }
+
+  async currentLogin(): Promise<string> {
+    this.checkRoles();
+    return this.user;
+  }
+
+  async permissionOf(login: string): Promise<string> {
+    this.checkRoles();
+    return this.permissions.get(login) ?? 'read';
+  }
+
+  /** The editor a test set, else nobody (the issue was made by the signed-in user). */
+  async lastEditor(number: number): Promise<string | undefined> {
+    this.checkRoles();
+    return this.editors.get(number) ?? this.user;
+  }
+
+  async listAdmins(): Promise<string[]> {
+    this.checkRoles();
+    return [...this.permissions].filter(([, permission]) => permission === 'admin' || permission === 'maintain').map(([login]) => login);
+  }
 }
 
 /** Adds the pull request side that a reviewing agent uses. */

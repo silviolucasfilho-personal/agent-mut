@@ -10,13 +10,14 @@ import type { HumanQuestion } from '../core/questions.ts';
 import { AGENT_NAME, normalizeTools } from '../core/store.ts';
 import type { AgentDef, Spec, Store, Tool } from '../core/store.ts';
 import type { GitHub, PullRequest } from '../github/gh.ts';
+import { requireAdmin } from '../github/roles.ts';
 import { describeReport, syncOnce } from '../github/sync.ts';
 import { ANSWER_SURFACE, ARCHIVE_SURFACE, agentSurfaceId } from './dashboard.ts';
 import { Checkout, baseBranch, branchName } from './repo.ts';
 import { DEFAULT_LIMITS, RunController, describeRun, limitFrom } from './run.ts';
 import type { AgentOutcome, AgentRun } from './run.ts';
 import { errorMessage, textOf } from './runtime.ts';
-import type { Agent, Context } from './runtime.ts';
+import type { Agent, Context, Handler } from './runtime.ts';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -536,24 +537,30 @@ function reorder(input: JsonObject, context: Context, offset: number): void {
   applyFlow(context, columns, `moved the column "${String(columns[target]!.title)}"`);
 }
 
+/** Refuses the change, and says why, unless the user is an admin. */
+const adminOnly = (handler: Handler): Handler => async (input, context) => {
+  await requireAdmin(context.github, 'change the board columns');
+  await handler(input, context);
+};
+
 const flowAgent: Agent = {
   name: 'flow',
   description: 'Defines the columns of the board and the agent of each column.',
   actions: {
-    save: (input, context) => applyFlow(context, columnsFromUi(input), 'saved the flow'),
-    add: (input, context) => {
+    save: adminOnly((input, context) => applyFlow(context, columnsFromUi(input), 'saved the flow')),
+    add: adminOnly((input, context) => {
       const title = textOf(input, 'title', 80);
       if (!title) throw new Error('Type a name for the new column.');
       applyFlow(context, [...columnsFromUi(input), { title }], `added the column "${title}"`);
-    },
-    remove: (input, context) => {
+    }),
+    remove: adminOnly((input, context) => {
       const columns = columnsFromUi(input);
       const removed = columns.find((c) => c.id === input.id);
       if (!removed) return;
       applyFlow(context, columns.filter((c) => c !== removed), `removed the column "${String(removed.title)}"`);
-    },
-    up: (input, context) => reorder(input, context, -1),
-    down: (input, context) => reorder(input, context, 1),
+    }),
+    up: adminOnly((input, context) => reorder(input, context, -1)),
+    down: adminOnly((input, context) => reorder(input, context, 1)),
   },
 };
 
@@ -705,13 +712,16 @@ const runAgent: Agent = {
   name: 'run',
   description: 'Works through the board on its own: picks the next spec, moves it through the columns and lets each column\'s agent work.',
   actions: {
-    start: (input, context) => {
+    start: async (input, context) => {
       const { store, dashboard } = context;
-      const run = runController(context).start({
+      const limits = {
         maxSpecs: limitFrom(input.maxSpecs, DEFAULT_LIMITS.maxSpecs, 100),
         maxRounds: limitFrom(input.maxRounds, DEFAULT_LIMITS.maxRounds, 10),
         maxParallelBuilds: limitFrom(input.maxParallelBuilds, DEFAULT_LIMITS.maxParallelBuilds, 16),
-      });
+      };
+      // Until there is a budget setting (spec 24), the budgets are these limits.
+      if (JSON.stringify(limits) !== JSON.stringify(DEFAULT_LIMITS)) await requireAdmin(context.github, 'start a run with other limits than the defaults');
+      const run = runController(context).start(limits);
       dashboard.status(`Run ${run.id} started: at most ${run.limits.maxSpecs} specs, ${run.limits.maxRounds} build-and-review rounds each, ${run.limits.maxParallelBuilds} at a time. Stop it at any moment.`);
       store.log('run', `${run.id} was started by a person`);
     },
@@ -1003,6 +1013,7 @@ const assistant: Agent = {
       const failures: string[] = [];
       for (const operation of operations.slice(0, 20)) {
         try {
+          if (isRecord(operation) && operation.op === 'setFlow') await requireAdmin(context.github, 'change the board columns');
           store.log('assistant', applyOperation(context, isRecord(operation) ? operation : {}));
         } catch (error) {
           failures.push(errorMessage(error));
