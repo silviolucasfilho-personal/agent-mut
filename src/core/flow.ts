@@ -160,6 +160,8 @@ export function readBudgets(input: unknown, base: Budgets = DEFAULT_BUDGETS): Bu
 }
 
 export const SPEC_LABEL = 'spec';
+/** On the issue of an iteration (work done outside the board); such an issue is never a card. */
+export const ITERATION_LABEL = 'iteration';
 /** On an issue whose spec waits for a person; a run and the column agents leave it alone. */
 export const HUMAN_LABEL = 'human needed';
 export const FLOW_LABEL_PREFIX = 'flow:';
