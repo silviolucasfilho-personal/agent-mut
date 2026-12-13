@@ -124,6 +124,18 @@ test('worktrees left by a crashed run are removed on startup', async () => {
   assert.ok(git(dir, 'branch', '--list', 'agent-mut/s1'));
 });
 
+test('startup pruning leaves worktrees of specs that are in use', async () => {
+  const { dir } = project();
+  const busy = await Checkout.open(dir, 's1', 'agent-mut/s1');
+  const review = await Checkout.open(dir, 's1-review');
+  const idle = await Checkout.open(dir, 's2', 'agent-mut/s2');
+  writeFileSync(join(busy.path, 'work.txt'), 'uncommitted\n');
+  await pruneStaleWorktrees(dir, ['s1']);
+  assert.equal(readFileSync(join(busy.path, 'work.txt'), 'utf8'), 'uncommitted\n');
+  assert.equal(existsSync(review.path), true);
+  assert.equal(existsSync(idle.path), false);
+});
+
 test('agents have no tools unless the user grants them, and grants are kept on disk', async () => {
   const { store, act } = workspace();
   assert.deepEqual(store.agents().map((a) => a.tools), [[], []]);

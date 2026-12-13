@@ -32,7 +32,9 @@ function serialized<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /** Removes the worktrees under `.agent-mut/worktrees/` that a crashed run left behind, and prunes the stale records. */
-export function pruneStaleWorktrees(projectDir: string): Promise<string[]> {
+export function pruneStaleWorktrees(projectDir: string, inUse: Iterable<string> = []): Promise<string[]> {
+  // A worktree is named after its spec (`<id>`) or its review (`<id>-review`); those of specs in use are left alone.
+  const keep = new Set([...inUse].flatMap((id) => [id, `${id}-review`]));
   return serialized(async () => {
     const root = join(projectDir, '.agent-mut', 'worktrees');
     // Git lists real paths, which differ from `root` when the project is reached through a symlink.
@@ -42,7 +44,8 @@ export function pruneStaleWorktrees(projectDir: string): Promise<string[]> {
     for (const line of listed.split('\n')) {
       if (!line.startsWith('worktree ')) continue;
       const path = line.slice('worktree '.length);
-      if (!roots.some((r) => path.startsWith(r))) continue;
+      const under = roots.find((r) => path.startsWith(r));
+      if (!under || keep.has(path.slice(under.length).split(sep)[0]!)) continue;
       await git(projectDir, ['worktree', 'remove', '--force', path]).catch(() => {});
       removed.push(path);
     }

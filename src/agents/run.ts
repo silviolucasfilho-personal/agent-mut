@@ -68,6 +68,7 @@ export class RunController {
   private active: { id: string; abort: AbortController; done: Promise<void> } | undefined;
   /** Ends when the non-Build agent that holds the turn is done. */
   private turn: Promise<void> = Promise.resolve();
+  private pruned = false;
 
   constructor(context: Context, execute: Execute) {
     this.context = context;
@@ -144,8 +145,11 @@ export class RunController {
     let status: RunRecord['status'] = 'finished';
     // The specs being worked on right now, at most `maxParallelBuilds` of them. Each has a worktree of its own.
     const inflight = new Map<string, Promise<void>>();
-    // Worktrees that an earlier, crashed run left behind are removed before any agent starts.
-    await pruneStaleWorktrees(store.projectDir).catch(() => []);
+    // Worktrees that an earlier, crashed run left behind are removed, once per process and never those of specs that an agent is working on.
+    if (!this.pruned) {
+      this.pruned = true;
+      await pruneStaleWorktrees(store.projectDir, store.running).catch(() => []);
+    }
     for (;;) {
       if (signal.aborted) break;
       const run = store.getRun(runId)!;
@@ -219,8 +223,8 @@ export class RunController {
         const run = store.getRun(runId)!;
         store.saveRun({ ...run, use: { ...run.use, agentRuns: run.use.agentRuns + 1 } });
         this.step(runId, `${column.agent} works on "${spec.title}" in ${column.title}`, specId);
-        // Only agents that edit files (the Build stage) run in parallel; the other stages take turns.
-        const parallelStage = store.getAgent(column.agent)!.tools.includes('edit');
+        // Only the Build column (id `build`) runs in parallel, whatever tools its agent has; the other stages take turns.
+        const parallelStage = column.id === 'build';
         const release = parallelStage ? undefined : await this.takeTurn();
         try {
           outcome = await this.execute(specId, { signal, fromDefault: true, feedback });

@@ -115,14 +115,17 @@ function board(options: { merge?: boolean; delay?: number; script?: (call: Call,
   store.setFlow({ ...store.flow, columns }, { dirty: true });
   const calls: Call[] = [];
   const base = { ok: true, denied: [], commands: [] };
-  const concurrency = { active: 0, most: 0 };
+  const concurrency = { active: 0, most: 0, otherActive: 0, otherMost: 0 };
   const execute = async (id: string, run: AgentRun): Promise<AgentOutcome> => {
+    const other = store.getSpec(id)!.column !== 'build';
     concurrency.most = Math.max(concurrency.most, ++concurrency.active);
+    if (other) concurrency.otherMost = Math.max(concurrency.otherMost, ++concurrency.otherActive);
     try {
       if (options.delay) await new Promise((resolve) => setTimeout(resolve, options.delay));
       return await answer(id, run);
     } finally {
       concurrency.active--;
+      if (other) concurrency.otherActive--;
     }
   };
   const answer = async (id: string, run: AgentRun): Promise<AgentOutcome> => {
@@ -207,6 +210,33 @@ test('independent specs are worked on together, never more than the limit, and d
   assert.equal(b.concurrency.most, 2);
   assert.deepEqual(['s1', 's2', 's3', 's4'].map((id) => b.column(id)), ['done', 'done', 'done', 'done']);
   assert.ok(b.calls.findIndex((c) => c.id === dependent.id) > b.calls.findIndex((c) => c.id === first.id && c.column === 'review'));
+});
+
+test('only the Build column runs in parallel: the other stages never overlap, even for an agent with edit', async () => {
+  const b = board({ delay: 5 });
+  // A reviewer that may edit is still not a Build agent.
+  b.store.saveAgent({ name: 'reviewer', description: 'Reviews.', instructions: 'Review.', tools: ['read', 'edit', 'review', 'merge'], dirty: true });
+  b.add('First', { issue: 1 });
+  b.add('Second', { issue: 2 });
+  b.add('Third', { issue: 3 });
+  b.controller.start({ maxParallelBuilds: 3 });
+  await b.controller.idle();
+  assert.equal(b.concurrency.otherMost, 1);
+  assert.ok(b.concurrency.most >= 2);
+  assert.deepEqual(['s1', 's2', 's3'].map((id) => b.column(id)), ['done', 'done', 'done']);
+});
+
+test('an invalid number of parallel builds falls back to 1', async () => {
+  for (const bad of [0, -2, 1.5, Number.NaN, 'many']) {
+    const b = board();
+    const run = b.controller.start({ maxParallelBuilds: bad as number });
+    await b.controller.idle();
+    assert.equal(b.store.getRun(run.id)!.limits.maxParallelBuilds, 1);
+  }
+  const b = board();
+  const run = b.controller.start({ maxParallelBuilds: 99 });
+  await b.controller.idle();
+  assert.equal(b.store.getRun(run.id)!.limits.maxParallelBuilds, 16);
 });
 
 test('one failing spec leaves the others running and its dependents blocked', async () => {
