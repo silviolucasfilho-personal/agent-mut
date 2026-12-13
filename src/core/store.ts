@@ -25,6 +25,17 @@ export interface Spec {
   humanNeeded?: string;
 }
 
+/** A comment of a spec's GitHub issue, pulled by sync. Read-only in agent-mut; `id` is the GitHub comment id. */
+export interface SpecComment {
+  id: number;
+  author: string;
+  /** Written by an agent rather than a person. */
+  agent: boolean;
+  body: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface RunLimits {
   /** At most this many specs are started in one run. */
   maxSpecs: number;
@@ -183,6 +194,7 @@ export class Store extends EventEmitter {
   private readonly specMap = new Map<string, Spec>();
   private readonly agentMap = new Map<string, AgentDef>();
   private readonly runMap = new Map<string, RunRecord>();
+  private readonly commentMap = new Map<string, SpecComment[]>();
   private logEntries: LogEntry[] = [];
   /** Ids of specs that an agent is working on right now (not persisted). */
   readonly running = new Set<string>();
@@ -194,6 +206,7 @@ export class Store extends EventEmitter {
     mkdirSync(join(this.dir, 'specs'), { recursive: true });
     mkdirSync(join(this.dir, 'agents'), { recursive: true });
     mkdirSync(join(this.dir, 'runs'), { recursive: true });
+    mkdirSync(join(this.dir, 'comments'), { recursive: true });
 
     const firstRun = readJson(join(this.dir, 'meta.json')) === undefined;
     const savedMeta = (readJson(join(this.dir, 'meta.json')) ?? {}) as Partial<Meta>;
@@ -231,6 +244,13 @@ export class Store extends EventEmitter {
         pendingComments: Array.isArray(meta.pendingComments) ? meta.pendingComments.filter((c) => typeof c === 'string') : [],
         humanNeeded: typeof meta.humanNeeded === 'string' ? meta.humanNeeded : undefined,
       });
+    }
+
+    for (const file of readdirSync(join(this.dir, 'comments'))) {
+      const id = file.slice(0, -5);
+      if (!file.endsWith('.json') || !SAFE_ID.test(id)) continue;
+      const saved = readJson(join(this.dir, 'comments', file));
+      if (Array.isArray(saved)) this.commentMap.set(id, saved as SpecComment[]);
     }
 
     for (const file of readdirSync(join(this.dir, 'runs'))) {
@@ -350,6 +370,25 @@ export class Store extends EventEmitter {
     const spec = this.specMap.get(id);
     if (!spec || spec.humanNeeded === reason) return;
     this.saveSpec({ ...spec, humanNeeded: reason, dirty: true, updatedAt: new Date().toISOString() });
+  }
+
+  // Comments of the spec's issue (pulled from GitHub; there is no way to write them from the interface)
+
+  /** The comments of a spec, oldest first. */
+  comments(specId: string): SpecComment[] {
+    return this.commentMap.get(specId) ?? [];
+  }
+
+  /** Adds new comments and updates known ones by GitHub comment id; a comment is never stored twice. */
+  saveComments(specId: string, pulled: SpecComment[]): void {
+    if (!SAFE_ID.test(specId)) throw new Error(`Invalid spec id: ${specId}`);
+    const byId = new Map(this.comments(specId).map((c) => [c.id, c]));
+    for (const comment of pulled) byId.set(comment.id, comment);
+    const merged = [...byId.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id);
+    if (JSON.stringify(merged) === JSON.stringify(this.comments(specId))) return;
+    this.commentMap.set(specId, merged);
+    writeAtomic(join(this.dir, 'comments', `${specId}.json`), JSON.stringify(merged, null, 2) + '\n');
+    this.emit('change', 'specs');
   }
 
   // Runs

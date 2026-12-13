@@ -12,6 +12,17 @@ export interface Issue {
   url: string;
 }
 
+/** A comment of an issue, as GitHub returns it. */
+export interface IssueComment {
+  id: number;
+  author: string;
+  /** GitHub says the author is a bot account. */
+  bot: boolean;
+  body: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Label {
   name: string;
   color: string;
@@ -47,6 +58,8 @@ export interface GitHub {
   editIssue(number: number, input: { title?: string; body?: string; addLabels?: string[]; removeLabels?: string[] }): Promise<void>;
   setState(number: number, state: 'open' | 'closed'): Promise<void>;
   comment(number: number, body: string): Promise<void>;
+  /** Every comment of an issue, oldest first, across all pages. */
+  listComments(number: number): Promise<IssueComment[]>;
   ensureLabels(labels: Label[]): Promise<void>;
   defaultBranch(): Promise<string>;
   /** Opens a pull request, or returns the open one that already exists for `head`. */
@@ -66,6 +79,21 @@ export interface GitHub {
 /** Whether a pull request description closes the issue, in the words GitHub itself acts on. */
 export function closesIssue(body: string, issue: number): boolean {
   return new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s*:?\\s+#${issue}\\b`, 'i').test(body);
+}
+
+/** Comments from the REST API: a list of comments, or a list of pages of them. */
+export function parseComments(raw: unknown): IssueComment[] {
+  const rows = (Array.isArray(raw) ? raw : []).flat() as Array<Record<string, any>>;
+  return rows
+    .filter((row) => typeof row?.id === 'number')
+    .map((row) => ({
+      id: row.id as number,
+      author: String(row.user?.login ?? 'unknown'),
+      bot: row.user?.type === 'Bot',
+      body: String(row.body ?? ''),
+      createdAt: String(row.created_at ?? ''),
+      updatedAt: String(row.updated_at ?? row.created_at ?? ''),
+    }));
 }
 
 export interface RunResult {
@@ -177,6 +205,13 @@ export class GhCli implements GitHub {
 
   async comment(number: number, body: string): Promise<void> {
     await this.gh(['issue', 'comment', String(number), '--body-file', '-'], body);
+  }
+
+  async listComments(number: number): Promise<IssueComment[]> {
+    // `gh api` takes no -R; --paginate follows every page and --slurp joins the pages into one array.
+    const result = await run('gh', ['api', `repos/${this.repo}/issues/${number}/comments?per_page=100`, '--paginate', '--slurp'], { timeoutMs: 60_000 });
+    if (result.code !== 0) throw new Error(`gh api failed: ${result.stderr.trim() || `exit ${result.code}`}`);
+    return parseComments(JSON.parse(result.stdout || '[]'));
   }
 
   async defaultBranch(): Promise<string> {

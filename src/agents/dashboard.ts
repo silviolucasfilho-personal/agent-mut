@@ -139,6 +139,14 @@ export class Dashboard {
     if (spec.updatedAt !== this.editing.updatedAt || running !== this.editing.running) {
       this.editing = { id: spec.id, updatedAt: spec.updatedAt, running };
       this.surfaces.setData(EDITOR_SURFACE, '/spec', this.editorData(spec));
+    } else {
+      // New comments must not overwrite what is being typed in the spec fields.
+      const data = this.surfaces.data(EDITOR_SURFACE) as { spec?: JsonObject } | undefined;
+      const comments = this.commentData(spec.id);
+      if (JSON.stringify(data?.spec?.comments) !== JSON.stringify(comments.comments)) {
+        this.surfaces.setData(EDITOR_SURFACE, '/spec/commentsInfo', comments.commentsInfo!);
+        this.surfaces.setData(EDITOR_SURFACE, '/spec/comments', comments.comments!);
+      }
     }
   }
 
@@ -214,7 +222,18 @@ export class Dashboard {
     const where = spec.issue === undefined ? 'Not shared yet: sync to create its GitHub issue.' : `Issue [#${spec.issue}](${spec.url ?? ''})`;
     const state = running ? ' An agent is working on it.' : spec.dirty && spec.issue !== undefined ? ' Has changes that are not shared yet.' : '';
     const waiting = spec.humanNeeded === undefined ? '' : ` Human needed: ${spec.humanNeeded}. Clear the mark or move the card when it is answered.`;
-    return { id: spec.id, title: spec.title, body: spec.body, columnSel: [spec.column], info: where + state + waiting };
+    return { id: spec.id, title: spec.title, body: spec.body, columnSel: [spec.column], info: where + state + waiting, ...this.commentData(spec.id) };
+  }
+
+  private commentData(specId: string): JsonObject {
+    const comments = this.store.comments(specId);
+    return {
+      commentsInfo: comments.length === 0 ? 'No comments on the issue yet. They are pulled when you sync.' : 'Read-only: comments are pulled from the issue when you sync.',
+      comments: comments.map((c) => ({
+        header: `**${c.author}**${c.agent ? ' · agent' : ''} · ${c.createdAt}`,
+        body: c.body,
+      })),
+    };
   }
 
   // Components
@@ -426,6 +445,16 @@ export class Dashboard {
         }),
         ui.add('TextField', { label: 'Spec (Markdown)', value: bind('/spec/body'), variant: 'longText' }),
         ui.row(actions),
+        // The discussion of the issue: shown as pulled from GitHub, with nothing to type into or press.
+        ui.add('Divider'),
+        ui.text('Discussion on GitHub', 'h4'),
+        ui.text(bind('/spec/commentsInfo'), 'caption'),
+        ui.add('List', {
+          children: each(
+            '/spec/comments',
+            ui.add('Card', { child: ui.column([ui.text(bind('header'), 'caption'), ui.text(bind('body'))]) }, 'comment_card'),
+          ),
+        }),
       ],
       {},
       'root',

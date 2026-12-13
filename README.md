@@ -194,6 +194,13 @@ Any issue you label `spec` on GitHub appears on the board at the next sync. Movi
 it there is changing its `flow:` label. A local change that has not been shared yet
 wins over the remote copy; otherwise the remote copy wins.
 
+The comments on a spec's issue are pulled at each sync and shown read-only under the
+spec in the editor, oldest first, with an *agent* mark on comments written by agents
+(bot accounts, and comments agent-mut posted for its agents). They are kept in
+`.agent-mut/comments/<spec id>.json`. A comment is stored once, by its GitHub id; an
+edit on GitHub is pulled, a deletion is not. If the comments cannot be fetched, the
+sync reports it and the rest of the sync still completes.
+
 ### Automatic sync
 
 A running workspace syncs on its own: when it starts, every 60 seconds
