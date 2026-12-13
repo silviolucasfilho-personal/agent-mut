@@ -142,7 +142,8 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
 async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue | undefined, report: SyncReport): Promise<void> {
   const column = store.flow.columns.find((c) => c.id === spec.column) ?? store.flow.columns[0]!;
   const label = columnLabel(column.id);
-  const state = column.closes ? 'closed' : 'open';
+  const archived = spec.archived === true;
+  const state = column.closes || archived ? 'closed' : 'open';
   let issue = spec.issue;
   let url = spec.url;
 
@@ -152,7 +153,7 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
     url = created.url;
     // Record the issue at once, so a failure below cannot lead to a second issue.
     store.saveSpec({ ...spec, issue, url });
-    if (state === 'closed') await github.setState(issue, 'closed');
+    if (state === 'closed') await github.setState(issue, 'closed', { notPlanned: archived });
   } else {
     const current = remote?.labels ?? [];
     await github.editIssue(issue, {
@@ -161,7 +162,13 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
       addLabels: [SPEC_LABEL, label, ...(spec.humanNeeded === undefined ? [] : [HUMAN_LABEL])].filter((l) => !current.includes(l)),
       removeLabels: current.filter((l) => (l.startsWith(FLOW_LABEL_PREFIX) && l !== label) || (l === HUMAN_LABEL && spec.humanNeeded === undefined)),
     });
-    if (remote?.state !== state) await github.setState(issue, state);
+    if (archived && remote?.state === 'closed' && remote.stateReason !== 'not_planned') {
+      // Closed as completed: reopen, then close again with the right reason.
+      await github.setState(issue, 'open');
+      await github.setState(issue, 'closed', { notPlanned: true });
+    } else if (remote?.state !== state) {
+      await github.setState(issue, state, { notPlanned: archived });
+    }
   }
 
   const comments = [...spec.pendingComments];
@@ -204,22 +211,26 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
     const body = normalizeText(remote.body);
     // An issue whose labels do not say this column is relabelled on the push below.
     const relabel = remote.state === 'open' && !remote.labels.includes(columnLabel(column));
+    // An issue closed as "not planned" is an archived spec.
+    const archived = remote.state === 'closed' && remote.stateReason === 'not_planned' ? true : undefined;
 
     if (!local) {
-      if (remote.state === 'closed' && !hasClosingColumn) continue;
+      if (remote.state === 'closed' && !hasClosingColumn && !archived) continue;
       const created = store.createSpec({ title, body, column, issue: remote.number });
       const humanNeeded = remote.labels.includes(HUMAN_LABEL) ? MARKED_ON_GITHUB : undefined;
-      store.saveSpec({ ...created, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt, humanNeeded });
+      store.saveSpec({ ...created, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt, humanNeeded, archived });
       report.pulled++;
     } else if (!local.dirty && local.remoteUpdatedAt !== remote.updatedAt && !keep(local.id)) {
       // The label is the mark: added on GitHub it marks the spec, removed there it clears the mark.
       const humanNeeded = remote.labels.includes(HUMAN_LABEL) ? (local.humanNeeded ?? MARKED_ON_GITHUB) : undefined;
-      const changed = local.title !== title || local.body !== body || local.column !== column || local.humanNeeded !== humanNeeded;
+      const changed =
+        local.title !== title || local.body !== body || local.column !== column || local.humanNeeded !== humanNeeded || local.archived !== archived;
       store.saveSpec({
         ...local,
         title,
         body,
         column,
+        archived,
         humanNeeded,
         url: remote.url,
         dirty: relabel,
@@ -230,7 +241,7 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
     }
   }
 
-  for (const spec of store.specs()) {
+  for (const spec of store.allSpecs()) {
     if (!spec.dirty) continue;
     try {
       await pushSpec(store, github, spec, spec.issue === undefined ? undefined : remotes.get(spec.issue), report);

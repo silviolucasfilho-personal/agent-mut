@@ -10,6 +10,7 @@ import { describeRun } from './run.ts';
 
 export const APP_SURFACE = 'app';
 export const EDITOR_SURFACE = 'spec_editor';
+export const ARCHIVE_SURFACE = 'archive_confirm';
 export const GENERATED_PREFIX = 'gen_';
 
 const specOrder = (a: Spec, b: Spec): number => Number(a.id.slice(1)) - Number(b.id.slice(1)) || a.id.localeCompare(b.id);
@@ -36,6 +37,7 @@ export class Dashboard {
       draft: { title: '' },
       agentDraft: { name: '', description: '', instructions: '', tools: [] },
       board: this.boardData(),
+      archived: this.archivedData(),
       counts: this.countData(),
       flow: this.flowData(),
       agents: this.agentData(),
@@ -73,7 +75,27 @@ export class Dashboard {
 
   closeSurface(surfaceId: string): void {
     if (surfaceId === EDITOR_SURFACE) this.editing = undefined;
-    if (surfaceId === EDITOR_SURFACE || surfaceId.startsWith(GENERATED_PREFIX)) this.surfaces.delete(surfaceId);
+    if (surfaceId === EDITOR_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId.startsWith(GENERATED_PREFIX)) this.surfaces.delete(surfaceId);
+  }
+
+  /** Asks the user to confirm archiving a spec. Nothing changes until the confirm button is pressed. */
+  confirmArchive(id: string): void {
+    const spec = this.store.getSpec(id);
+    if (!spec) throw new Error('That spec no longer exists.');
+    const ui = new Builder('archive');
+    ui.column(
+      [
+        ui.text('Archive this spec?', 'h3'),
+        ui.text(`"${spec.title}" leaves the board and its issue is closed as "not planned". You can restore it from the Archived tab.`),
+        ui.row([
+          ui.button('Archive', event('spec.archiveConfirm', { id: bind('/spec/id') }), 'primary'),
+          ui.button('Cancel', event('surface.close', { surfaceId: ARCHIVE_SURFACE })),
+        ]),
+      ],
+      {},
+      'root',
+    );
+    this.surfaces.create(ARCHIVE_SURFACE, ui.components, { spec: { id: spec.id } });
   }
 
   /** Shows components written by the assistant in a surface of their own. */
@@ -119,6 +141,7 @@ export class Dashboard {
     }
     if (structure || kinds.has('specs')) {
       this.surfaces.setData(APP_SURFACE, '/board', this.boardData());
+      this.surfaces.setData(APP_SURFACE, '/archived', this.archivedData());
       this.surfaces.setData(APP_SURFACE, '/counts', this.countData());
       const generated = this.generatedData();
       for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX))) {
@@ -134,7 +157,7 @@ export class Dashboard {
   private refreshEditor(structure: boolean): void {
     if (!this.editing || !this.surfaces.has(EDITOR_SURFACE)) return;
     const spec = this.store.getSpec(this.editing.id);
-    if (!spec) return this.closeSurface(EDITOR_SURFACE);
+    if (!spec || spec.archived) return this.closeSurface(EDITOR_SURFACE);
     if (structure) this.surfaces.updateComponents(EDITOR_SURFACE, this.editorComponents());
     const running = this.store.running.has(spec.id);
     if (spec.updatedAt !== this.editing.updatedAt || running !== this.editing.running) {
@@ -174,6 +197,19 @@ export class Dashboard {
       });
     }
     return board;
+  }
+
+  private archivedData(): Json {
+    return this.store
+      .archivedSpecs()
+      .sort(specOrder)
+      .map((spec) => ({
+        id: spec.id,
+        title: spec.title,
+        ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
+        state: spec.dirty ? 'not shared' : 'shared',
+        tone: spec.dirty ? 'warn' : 'ok',
+      }));
   }
 
   private runData(): JsonObject {
@@ -406,11 +442,33 @@ export class Dashboard {
 
     const activityTab = ui.add('List', { children: each('/log', ui.text(bind('line'))) });
 
+    // Archived specs: closed as "not planned" on GitHub, off the board until restored.
+    const archivedRow = ui.add(
+      'Card',
+      {
+        child: ui.row(
+          [
+            ui.column([ui.text(bind('title'))], { weight: 1 }),
+            ui.add('Badge', { text: bind('ref') }),
+            ui.add('Badge', { text: bind('state'), tone: bind('tone') }),
+            ui.button('Restore', event('spec.restore', { id: bind('id') }), 'borderless'),
+          ],
+          { align: 'center' },
+        ),
+      },
+      'archived_row',
+    );
+    const archivedTab = ui.column([
+      ui.text('Archived specs are closed as "not planned" on GitHub. Restore one to put it back in the first column of the board.', 'caption'),
+      ui.add('List', { children: each('/archived', archivedRow) }),
+    ]);
+
     const tabs = ui.add(
       'Tabs',
       {
         tabs: [
           { title: 'Board', child: board },
+          { title: 'Archived', child: archivedTab },
           { title: 'Flow', child: flowTab },
           { title: 'Agents', child: agentsTab },
           { title: 'Activity', child: activityTab },
@@ -434,6 +492,7 @@ export class Dashboard {
       ),
       ui.button('Clear "human needed"', event('spec.clear', { id: bind('/spec/id') })),
     ];
+    actions.push(ui.button('Archive', event('spec.archive', { id: bind('/spec/id') })));
     if (flow.columns.some((column) => column.agent)) {
       actions.push(ui.button("Run the column's agent", event('spec.run', { id: bind('/spec/id') })));
     }

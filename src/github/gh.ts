@@ -8,6 +8,8 @@ export interface Issue {
   body: string;
   labels: string[];
   state: 'open' | 'closed';
+  /** Why a closed issue was closed: `completed` or `not_planned`. */
+  stateReason?: string;
   updatedAt: string;
   url: string;
 }
@@ -56,7 +58,8 @@ export interface GitHub {
   listIssues(label: string, state: 'open' | 'all'): Promise<Issue[]>;
   createIssue(input: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string }>;
   editIssue(number: number, input: { title?: string; body?: string; addLabels?: string[]; removeLabels?: string[] }): Promise<void>;
-  setState(number: number, state: 'open' | 'closed'): Promise<void>;
+  /** Closes or reopens an issue; `notPlanned` closes it as "not planned" instead of completed. */
+  setState(number: number, state: 'open' | 'closed', options?: { notPlanned?: boolean }): Promise<void>;
   comment(number: number, body: string): Promise<void>;
   /** Every comment of an issue, oldest first, across all pages. */
   listComments(number: number): Promise<IssueComment[]>;
@@ -166,15 +169,16 @@ export class GhCli implements GitHub {
   async listIssues(label: string, state: 'open' | 'all'): Promise<Issue[]> {
     const out = await this.gh([
       'issue', 'list', '--label', label, '--state', state, '--limit', '500',
-      '--json', 'number,title,body,labels,state,updatedAt,url',
+      '--json', 'number,title,body,labels,state,stateReason,updatedAt,url',
     ]);
-    const rows = JSON.parse(out) as Array<Omit<Issue, 'labels' | 'state'> & { labels: Array<{ name: string }>; state: string }>;
+    const rows = JSON.parse(out) as Array<Omit<Issue, 'labels' | 'state' | 'stateReason'> & { labels: Array<{ name: string }>; state: string; stateReason?: string | null }>;
     return rows.map((row) => ({
       number: row.number,
       title: row.title,
       body: row.body ?? '',
       labels: row.labels.map((l) => l.name),
       state: row.state.toLowerCase() === 'closed' ? 'closed' : 'open',
+      stateReason: row.stateReason ? row.stateReason.toLowerCase() : undefined,
       updatedAt: row.updatedAt,
       url: row.url,
     }));
@@ -199,8 +203,10 @@ export class GhCli implements GitHub {
     await this.gh(args, input.body);
   }
 
-  async setState(number: number, state: 'open' | 'closed'): Promise<void> {
-    await this.gh(['issue', state === 'closed' ? 'close' : 'reopen', String(number)]);
+  async setState(number: number, state: 'open' | 'closed', options: { notPlanned?: boolean } = {}): Promise<void> {
+    const args = ['issue', state === 'closed' ? 'close' : 'reopen', String(number)];
+    if (state === 'closed' && options.notPlanned) args.push('--reason', 'not planned');
+    await this.gh(args);
   }
 
   async comment(number: number, body: string): Promise<void> {

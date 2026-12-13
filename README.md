@@ -90,7 +90,12 @@ the folder into another project's `.claude/skills/` to use it there.
 5. **Ask for an interface.** *"Show a panel with the specs that are not shared
    yet."* The assistant answers with A2UI components, which are checked against the
    catalog before they reach the screen.
-6. **Sync.** The workspace shares everything and pulls what others changed on its
+6. **Archive a spec you no longer want.** Open the spec and press *Archive*; after
+   you confirm, its issue is closed as "not planned" and the card leaves the
+   board. The *Archived* tab lists archived specs; *Restore* reopens the issue and
+   puts the card back in the first column (Backlog). Only issues closed as "not
+   planned" count as archived, so issues closed as completed stay in Done.
+7. **Sync.** The workspace shares everything and pulls what others changed on its
    own; *Sync with GitHub* does it at once.
 
 ## Agents with tools
