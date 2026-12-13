@@ -83,13 +83,13 @@ async function postAction(port: number, surfaceId: string, name: string, context
 interface BoardLine {
   column: string;
   agent?: string;
-  specs: Array<{ ref: string; title: string; dirty: boolean }>;
+  specs: Array<{ ref: string; title: string; dirty: boolean; working?: boolean }>;
 }
 
 function printBoard(lines: BoardLine[]): void {
   for (const line of lines) {
     process.stdout.write(`${line.column}${line.agent ? ` (${line.agent})` : ''}: ${line.specs.length}\n`);
-    for (const spec of line.specs) process.stdout.write(`  ${spec.ref}  ${spec.title}${spec.dirty ? '  [not shared]' : ''}\n`);
+    for (const spec of line.specs) process.stdout.write(`  ${spec.ref}  ${spec.title}${spec.working ? '  [agent working]' : spec.dirty ? '  [not shared]' : ''}\n`);
   }
 }
 
@@ -111,7 +111,7 @@ function liveBoard(live: ServerMessage[]): BoardLine[] {
       agent: selected && selected !== 'none' ? selected : undefined,
       specs: cardsOf(text(c.id)).map((card) => {
         const k = card as { [key: string]: Json };
-        return { ref: text(k.ref), title: text(k.title), dirty: k.state === 'not shared' };
+        return { ref: text(k.ref), title: text(k.title), dirty: k.state === 'not shared', working: k.state === 'agent working' };
       }),
     };
   });

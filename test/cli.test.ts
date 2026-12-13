@@ -56,6 +56,11 @@ test('status prints the same through the workspace as from the files', async (t)
   const files = await cli(dir, 1,['status']);
   assert.equal(live.code, 0, live.stderr);
   assert.equal(live.stdout, files.stdout);
+
+  // Only the running workspace knows that an agent is working on a spec.
+  store.setRunning(store.specs()[0]!.id, true);
+  await settle();
+  assert.match((await cli(dir, port, ['status'])).stdout, /local {2}Login {2}\[agent working\]/);
 });
 
 test('sync through the workspace prints its summary and exits 1 on a problem', async (t) => {
