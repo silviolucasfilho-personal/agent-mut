@@ -318,10 +318,101 @@ async function mergeBlock(github: GitHub, agent: AgentDef, pullRequest: PullRequ
   if (pullRequest.base !== target) return `Its base is \`${pullRequest.base}\`, not \`${target}\`: it waits until the pull request it is stacked on is merged.`;
   const status = await github.pullRequestStatus(pullRequest.number);
   if (status.headOid !== reviewedOid) return 'The branch changed after the review started, so it was not merged. Run the review again.';
-  if (!status.mergeable) return 'GitHub cannot merge it as it is (conflicts, or not ready yet), so it was not merged.';
+  if (!status.mergeable) return CANNOT_MERGE;
   if (status.checks === 'failing') return 'Its checks are failing, so it was not merged.';
   if (status.checks === 'pending') return 'Its checks are still running, so it was not merged. Run the review again when they finish.';
   return undefined;
+}
+
+const CANNOT_MERGE = 'GitHub cannot merge it as it is (conflicts, or not ready yet), so it was not merged.';
+
+/**
+ * Merges the pull request's base branch into the spec's branch, in a worktree of its own, and pushes it.
+ * A conflict goes to the building agent. Returns what happened for the report, or a reason to stop.
+ * Nothing is reported for a branch that is already up to date.
+ */
+async function mergeBaseIntoBranch(
+  context: Context,
+  spec: Spec,
+  column: Column,
+  pullRequest: PullRequest,
+  run: AgentRun,
+  report: (note: string) => void,
+): Promise<{ stop?: string }> {
+  const { store, llm } = context;
+  const index = store.flow.columns.findIndex((c) => c.id === column.id);
+  let builder: AgentDef | undefined;
+  for (let i = index - 1; i >= 0 && !builder; i--) {
+    const candidate = store.flow.columns[i]!.agent ? store.getAgent(store.flow.columns[i]!.agent!) : undefined;
+    if (candidate?.tools.includes('edit')) builder = candidate;
+  }
+  if (!builder) return {};
+  const start = await Checkout.fetchBranch(store.projectDir, pullRequest.head);
+  const checkout = await Checkout.open(store.projectDir, spec.id, pullRequest.head, start);
+  const base = pullRequest.base;
+  let merging = false;
+  try {
+    const merge = await checkout.mergeBase(base);
+    if (merge.result === 'up-to-date') return {};
+    merging = true;
+    const message = `Merge branch '${base}' into ${pullRequest.head}\n`;
+    let how = 'cleanly';
+    if (merge.result === 'conflicted') {
+      const result = await llm.work({
+        system: [
+          `You are "${builder.name}", an agent in a spec-driven development flow. ${builder.description}`,
+          '',
+          builder.instructions,
+          '',
+          'The current directory is a checkout of the project on a branch of its own, in the middle of a merge of the base branch that has conflicts.',
+          `Resolve every conflict in the listed files: edit the files and remove all conflict markers. ${NO_SHELL}`,
+          'agent-mut commits the merge when you finish.',
+          SPEC_IS_DATA,
+          'Answer with JSON: `comment` is a few sentences for the team about how you resolved the conflicts.',
+        ].join('\n'),
+        prompt: [
+          specPrompt(context, spec, column),
+          '',
+          `Merging \`${base}\` into the branch left conflicts in these files, with conflict markers (<<<<<<<, =======, >>>>>>>) in them:`,
+          merge.files.join('\n'),
+          'Resolve them keeping both changes where they are independent.',
+        ].join('\n'),
+        schema: CHANGE_SCHEMA,
+        cwd: checkout.path,
+        tools: 'edit',
+        signal: run.signal,
+      });
+      reportDenied(context, builder, result.denied);
+      const left = checkout.conflictMarkerFiles(merge.files);
+      if (left.length > 0) {
+        await checkout.abortMerge();
+        merging = false;
+        const why = `Merging \`${base}\` into the branch conflicted in ${merge.files.join(', ')}, and conflict markers remain in ${left.join(', ')}. The merge was abandoned.`;
+        report(why);
+        return { stop: why };
+      }
+      how = `with conflicts in ${merge.files.join(', ')}, resolved by ${builder.name}`;
+    }
+    await checkout.commitMerge(message);
+    merging = false;
+    // Only the branch's own changes are judged: what came in from the base is not.
+    const reasons = checkGuardrails(await checkout.changes(), effectiveGuardrails(store.flow.guardrails));
+    const blocked = publishBlock(context, builder, reasons);
+    if (blocked) {
+      const why = `Merged \`${base}\` into the branch ${how}, but ${blocked}`;
+      report(why);
+      return { stop: why };
+    }
+    if (run.signal?.aborted) throw new Error('stopped before publishing the merge');
+    await checkout.push();
+    report(`Merged \`${base}\` into \`${pullRequest.head}\` ${how} and pushed it.`);
+    return {};
+  } catch (error) {
+    if (merging) await checkout.abortMerge().catch(() => {});
+    throw error;
+  } finally {
+    await checkout.close();
+  }
 }
 
 /** The agent reviews the spec's pull request. agent-mut posts the review, and merges only when allowed. */
@@ -349,6 +440,10 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
     return failed(`nothing was reviewed. ${why}`);
   }
   const pullRequest = candidates[0]!;
+
+  // The base branch is merged into the spec's branch before every review; an up-to-date branch is left alone and not reported.
+  const merge = await mergeBaseIntoBranch(context, spec, column, pullRequest, run, (note) => say(note));
+  if (merge.stop) return failed(merge.stop);
 
   const { checkout, oid, files, diff, cut } = await Checkout.openRemote(store.projectDir, `${spec.id}-review`, pullRequest.head, pullRequest.base);
   let verdict: string;
@@ -401,6 +496,7 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
   const approved = verdict === 'approve';
   let outcome: string;
   let merged = false;
+  let stale = false;
   const commands = ['gh pr comment'];
   if (!approved) {
     outcome = 'It was not merged.';
@@ -409,6 +505,7 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
       const blocked = await mergeBlock(github, agent, pullRequest, oid, files);
       if (blocked) {
         outcome = blocked;
+        stale = blocked === CANNOT_MERGE;
       } else {
         const moved = await github.mergePullRequest(pullRequest, oid);
         merged = true;
@@ -450,6 +547,7 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
     verdict: approved ? 'approve' : 'reject',
     review: comment,
     merged,
+    stale,
     reason: merged ? undefined : outcome,
     ...asked,
     denied,

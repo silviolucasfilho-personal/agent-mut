@@ -41,6 +41,8 @@ export interface AgentOutcome {
   verdict?: 'approve' | 'reject';
   review?: string;
   merged?: boolean;
+  /** An approved pull request that GitHub could not merge: the base branch is merged in again and it is reviewed again. */
+  stale?: boolean;
   /** Set when a budget stopped the agent: the scope and the limit reached, e.g. "spec: attempts 3/3". */
   budget?: { scope: 'spec' | 'run'; limit: string };
   denied: string[];
@@ -285,6 +287,15 @@ export class RunController {
         origin = column.id;
         expected = building.id;
         continue;
+      }
+      if (outcome?.verdict === 'approve' && !outcome.merged && outcome.stale) {
+        // The merge step runs before every review, so reviewing again brings the moved base in; rounds count against the limit.
+        rounds++;
+        if (rounds < store.getRun(runId)!.limits.maxRounds) {
+          this.step(runId, `approved but GitHub cannot merge it; merging the base in and reviewing again (round ${rounds + 1})`, specId, undefined, true);
+          continue;
+        }
+        return this.park(runId, specId, `approved but not merged after ${rounds} rounds: ${short(outcome.reason ?? '')}`);
       }
       if (outcome?.verdict === 'approve' && !outcome.merged) {
         // Without a reviewer that may merge, or when a rule stops it, a person takes over at Review.

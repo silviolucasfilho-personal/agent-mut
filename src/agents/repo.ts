@@ -3,7 +3,7 @@
 // The model only reads and edits files there: every git command is run by
 // agent-mut, never by the model.
 
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { run } from '../github/gh.ts';
 import type { ChangedFile } from '../guardrails/check.ts';
@@ -79,6 +79,8 @@ export class Checkout {
   private readonly created: boolean;
   /** The branch existed with no commits of its own and was moved to the start point. */
   restarted = false;
+  /** The base branch merged in by `mergeBase`; the branch's own changes are then counted from the merge base with it. */
+  private base: string | undefined;
 
   private constructor(projectDir: string, path: string, branch: string | undefined, gitDir: string, startPoint = 'HEAD', created = false) {
     this.projectDir = projectDir;
@@ -184,7 +186,7 @@ export class Checkout {
     if (!this.branch) throw new Error('a detached checkout has no branch');
     const ref = `refs/heads/${this.branch}`;
     // Without rename detection, so that a file moved away is listed under its old path too.
-    const touched = await git(this.projectDir, ['log', '--format=', '--name-only', '--no-renames', '-z', `${this.startPoint}..${ref}`]);
+    const touched = await git(this.projectDir, ['log', '--format=', '--name-only', '--no-renames', '-z', `${await this.since(ref)}..${ref}`]);
     const files = [...new Set(touched.split(/[\0\n]/).filter(Boolean))];
     const local = (await git(this.projectDir, ['rev-parse', ref])).trim();
     const remote = await git(this.projectDir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${this.branch}`]).catch(() => '');
@@ -200,7 +202,7 @@ export class Checkout {
     if (!this.branch) throw new Error('a detached checkout has no branch');
     const ref = `refs/heads/${this.branch}`;
     // Without rename detection, so that a file moved away is listed under its old path too.
-    const stat = await git(this.projectDir, ['diff', '--numstat', '--no-renames', '-z', `${this.startPoint}...${ref}`]);
+    const stat = await git(this.projectDir, ['diff', '--numstat', '--no-renames', '-z', `${await this.since(ref)}...${ref}`]);
     const changed = new Map<string, ChangedFile>();
     for (const entry of stat.split('\0')) {
       const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(entry);
@@ -208,6 +210,63 @@ export class Checkout {
     }
     for (const path of (await this.ahead()).files) if (!changed.has(path)) changed.set(path, { path, added: 0, removed: 0 });
     return [...changed.values()];
+  }
+
+  /** Where the branch's own changes begin: the merge base with the base branch once one was merged in, otherwise the start point. */
+  private async since(ref: string): Promise<string> {
+    if (this.base !== undefined) {
+      const found = await git(this.projectDir, ['merge-base', ref, `refs/remotes/origin/${this.base}`]).catch(() => '');
+      if (found.trim()) return found.trim();
+    }
+    return this.startPoint;
+  }
+
+  /**
+   * Merges the base branch, as it is on the remote, into the worktree's branch without
+   * committing. `up-to-date` leaves nothing to do; `clean` is staged and ready for
+   * `commitMerge`; `conflicted` leaves the conflict markers in the files listed.
+   */
+  async mergeBase(base: string): Promise<{ result: 'up-to-date' | 'clean' } | { result: 'conflicted'; files: string[] }> {
+    if (!this.branch) throw new Error('a detached checkout has no branch');
+    const ref = await Checkout.fetchBranch(this.projectDir, base);
+    this.base = base;
+    if (await gitOk(this.path, ['merge-base', '--is-ancestor', ref, 'HEAD'])) return { result: 'up-to-date' };
+    try {
+      await git(this.path, ['merge', '--no-ff', '--no-commit', ref], { env: this.env });
+      return { result: 'clean' };
+    } catch (error) {
+      const files = await this.conflictedFiles();
+      if (files.length === 0) {
+        await this.abortMerge().catch(() => {});
+        throw error;
+      }
+      return { result: 'conflicted', files };
+    }
+  }
+
+  private async conflictedFiles(): Promise<string[]> {
+    return (await git(this.path, ['diff', '--name-only', '--diff-filter=U', '-z'], { env: this.env })).split('\0').filter(Boolean);
+  }
+
+  /** Commits the merge in progress, with whatever is in the worktree now. */
+  async commitMerge(message: string): Promise<void> {
+    await git(this.path, ['add', '-A'], { env: this.env });
+    await git(this.path, ['commit', '--no-verify', '-q', '-F', '-'], { env: this.env, input: message });
+  }
+
+  /** Abandons the merge in progress and restores the branch as it was. */
+  async abortMerge(): Promise<void> {
+    await git(this.path, ['merge', '--abort'], { env: this.env });
+  }
+
+  /** The files, of those given, that still hold conflict markers (a line starting with `<<<<<<<` and one with `>>>>>>>`). */
+  conflictMarkerFiles(files: string[]): string[] {
+    return files.filter((file) => {
+      const full = join(this.path, file);
+      if (!existsSync(full)) return false;
+      const text = readFileSync(full, 'utf8');
+      return /^<<<<<<<(?: |$)/m.test(text) && /^>>>>>>>(?: |$)/m.test(text);
+    });
   }
 
   async push(): Promise<void> {
