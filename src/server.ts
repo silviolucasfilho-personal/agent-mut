@@ -169,7 +169,7 @@ export function createApp(options: { store: Store; llm: Llm; github: GitHub | un
         // Answer at once; the agents report through the surfaces.
         send(response, 202, '{}');
         // The surface id only selects the owner that was registered for it; it is never trusted as an agent name.
-        const surfaceId = typeof (action as { surfaceId?: unknown }).surfaceId === 'string' ? (action as { surfaceId: string }).surfaceId : undefined;
+        const surfaceId = typeof action.surfaceId === 'string' ? action.surfaceId : undefined;
         void runtime.dispatch({ name: action.name, context: context as never, surfaceId });
         return;
       }

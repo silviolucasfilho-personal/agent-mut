@@ -171,6 +171,16 @@ test('an action on an agent surface reaches only the agent that declared it', as
   assert.deepEqual(received, [['alpha', 'beta.go'], ['beta', 'go']]);
 });
 
+test('closing an agent surface works and is not delivered to the agent', async () => {
+  const { runtime, surfaces, act } = workspace();
+  await act('agent.save', { name: 'helper', description: 'Helps.', instructions: 'Help.', interface: agentScreen('helper.go') });
+  const received: string[] = [];
+  runtime.on('agent-action', (_agent: string, action: { name: string }) => received.push(action.name));
+  await runtime.dispatch({ name: 'surface.close', context: { surfaceId: 'agent_helper' }, surfaceId: 'agent_helper' });
+  assert.deepEqual(received, []);
+  assert.deepEqual(agentSurfaces(surfaces), []);
+});
+
 test('the sync agent shares through GitHub and says so', async () => {
   const github = new FakeGitHub();
   const { store, act } = workspace({ github });

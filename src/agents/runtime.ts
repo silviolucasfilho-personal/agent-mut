@@ -62,7 +62,8 @@ export class Runtime extends EventEmitter {
    */
   async dispatch(action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string }): Promise<void> {
     const { store, dashboard } = this.context;
-    const owner = action.surfaceId === undefined ? undefined : dashboard.ownerOf(action.surfaceId);
+    // The renderer's own close button stays a built-in action, so a panel can always be closed.
+    const owner = action.surfaceId === undefined || action.name === 'surface.close' ? undefined : dashboard.ownerOf(action.surfaceId);
     if (owner !== undefined) {
       store.log(owner, `received the action \`${action.name}\` from its interface`);
       this.emit('agent-action', owner, { name: action.name, context: action.context ?? {} });
