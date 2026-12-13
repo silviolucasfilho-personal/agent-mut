@@ -5,6 +5,13 @@
 /** The theme name for the host's colour scheme. */
 export const mermaidTheme = (prefersDark) => (prefersDark ? 'dark' : 'light');
 
+/** Removes elements that load a remote resource (img, iframe, ...) from SVG text, as a second guard. */
+export function stripRemoteElements(svg) {
+  const names = 'img|image|iframe|video|audio|source|object|embed|link|script';
+  return String(svg)
+    .replace(new RegExp(`<(${names})\\b[^>]*>([\\s\\S]*?<\\/\\1\\s*>)?`, 'gi'), '');
+}
+
 /**
  * Builds the node for a diagram state with `doc` (the page's document). The SVG is the only markup;
  * it comes from mermaid's strict mode. The source and the error are only ever set as text.
@@ -57,9 +64,17 @@ export function createMermaidEngine({ load, cleanup = () => {}, onChange = () =>
     queue = queue
       .then(async () => {
         const mermaid = await load();
-        mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: theme === 'dark' ? 'dark' : 'default', suppressErrorRendering: true });
+        // htmlLabels off: labels are SVG text, not HTML, so no <img> can come in through a label.
+        mermaid.initialize({
+          startOnLoad: false,
+          securityLevel: 'strict',
+          theme: theme === 'dark' ? 'dark' : 'default',
+          suppressErrorRendering: true,
+          htmlLabels: false,
+          flowchart: { htmlLabels: false },
+        });
         const { svg } = await mermaid.render(id, source);
-        remember(key, { state: 'ready', svg });
+        remember(key, { state: 'ready', svg: stripRemoteElements(svg) });
       })
       .catch((error) => remember(key, { state: 'error', error: String(error?.message ?? error).split('\n')[0].slice(0, 200) }))
       .finally(() => {

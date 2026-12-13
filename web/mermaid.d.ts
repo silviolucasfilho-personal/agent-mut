@@ -5,6 +5,8 @@ export interface MermaidLibrary {
   render(id: string, source: string): Promise<{ svg: string }>;
 }
 
+export function stripRemoteElements(svg: string): string;
+
 export function mermaidTheme(prefersDark: boolean): 'light' | 'dark';
 
 export function buildMermaidNode(

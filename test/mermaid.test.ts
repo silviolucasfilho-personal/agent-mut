@@ -6,7 +6,7 @@ import { validateComponents } from '../src/a2ui/catalog.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import { Store } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
-import { buildMermaidNode, createMermaidEngine, mermaidTheme } from '../web/mermaid.js';
+import { buildMermaidNode, createMermaidEngine, mermaidTheme, stripRemoteElements } from '../web/mermaid.js';
 import type { MermaidLibrary, MermaidResult } from '../web/mermaid.js';
 import { tempProject } from './helpers.ts';
 
@@ -114,6 +114,25 @@ test('an invalid source gives a short error and a later source still renders', a
   assert.equal(engine.get('good', 'light').state, 'ready');
 });
 
+test('elements that load remote resources are removed from the SVG', async () => {
+  const dirty = '<svg><g><img src="x" onerror="window.PWNED=2"><text>ok</text><iframe src="y"></iframe></g></svg>';
+  const clean = stripRemoteElements(dirty);
+  assert.ok(!/<img|<iframe/i.test(clean));
+  assert.ok(clean.includes('<text>ok</text>'));
+  const configs: Record<string, unknown>[] = [];
+  const engine = createMermaidEngine({
+    load: async () => ({
+      initialize: (config) => void configs.push(config),
+      render: async () => ({ svg: dirty }),
+    }),
+  });
+  engine.get('A', 'light');
+  await settle();
+  const result = engine.get('A', 'light');
+  assert.ok(result.state === 'ready' && !/<img/i.test(result.svg));
+  assert.equal(configs[0].htmlLabels, false);
+});
+
 test('a library that cannot be loaded is an error, not a crash', async () => {
   const engine = createMermaidEngine({ load: async () => Promise.reject(new Error('offline')) });
   engine.get('x', 'light');
@@ -163,7 +182,10 @@ class FakeNode {
   className = '';
   innerHTML = '';
   textContent = '';
-  constructor(readonly tag: string) {}
+  tag: string;
+  constructor(tag: string) {
+    this.tag = tag;
+  }
   setAttribute(name: string, value: string) {
     this.attrs[name] = value;
   }
