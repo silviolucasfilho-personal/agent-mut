@@ -8,9 +8,10 @@ import { checkMove, effectiveBudgets } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
 import { sanitizeQuestions } from '../core/questions.ts';
 import type { HumanQuestion, HumanQuestions } from '../core/questions.ts';
-import { dependencyCycles, nextSpec } from '../core/select.ts';
-import type { RunLimits, RunRecord, Store } from '../core/store.ts';
-import { pruneStaleWorktrees } from './repo.ts';
+import { CLAIM_HOURS, claimActivity, dependencyCycles, isStale, nextSpec } from '../core/select.ts';
+import type { Selection } from '../core/select.ts';
+import type { RunLimits, RunRecord, Spec, Store } from '../core/store.ts';
+import { branchLastCommit, branchName, pruneStaleWorktrees } from './repo.ts';
 import type { Context } from './runtime.ts';
 import { errorMessage } from './runtime.ts';
 
@@ -85,10 +86,15 @@ export class RunController {
   /** Ends when the non-Build agent that holds the turn is done. */
   private turn: Promise<void> = Promise.resolve();
   private pruned = false;
+  /** The current time in ms; tests replace it to move past the 24 hours of a claim. */
+  private readonly clock: () => number;
+  /** The signed-in login, asked once per run. */
+  private login: Promise<string> | undefined;
 
-  constructor(context: Context, execute: Execute) {
+  constructor(context: Context, execute: Execute, clock: () => number = Date.now) {
     this.context = context;
     this.execute = execute;
+    this.clock = clock;
   }
 
   get running(): boolean {
@@ -137,6 +143,7 @@ export class RunController {
     const active = { id: record.id, abort, done: Promise.resolve() };
     this.active = active;
     this.budgetReason = undefined;
+    this.login = undefined;
     // The time budget is checked on a timer too, so that it also stops an agent that is in the middle of its work.
     const timer = setInterval(() => this.enforce(record.id), 1000);
     active.done = this.loop(record.id, abort.signal)
@@ -181,7 +188,8 @@ export class RunController {
         await Promise.race(inflight.values());
         continue;
       }
-      const next = nextSpec({ flow: store.flow, specs: store.specs(), skip: new Set([...handled, ...store.running, ...inflight.keys()]) });
+      const specs = store.specs();
+      const next = nextSpec({ flow: store.flow, specs, skip: new Set([...handled, ...store.running, ...inflight.keys()]), ...(await this.claimsSeen(specs)) });
       if (!next) {
         // Something that is working may unblock a dependent spec when it ends.
         if (inflight.size > 0) {
@@ -189,6 +197,12 @@ export class RunController {
           continue;
         }
         break;
+      }
+      // The spec is claimed before anything else is done for it; a spec that is given back or cannot be claimed is left alone.
+      const overLimit = !run.specs.includes(next.id) && run.specs.length >= run.limits.maxSpecs;
+      if (!overLimit && !(await this.claim(runId, next))) {
+        handled.add(next.id);
+        continue;
       }
       if (!run.specs.includes(next.id)) {
         if (run.specs.length >= run.limits.maxSpecs) {
@@ -403,10 +417,119 @@ export class RunController {
   }
 
   /** Marks the spec "human needed" with the reason and goes on with the next spec. */
-  private park(runId: string, specId: string, reason: string, questions?: HumanQuestions): void {
+  private async park(runId: string, specId: string, reason: string, questions?: HumanQuestions): Promise<void> {
     const { store } = this.context;
     store.setHumanNeeded(specId, reason, questions);
     this.step(runId, `marked "human needed": ${reason}`, specId, undefined, true);
+    await this.release(runId, specId);
+  }
+
+  // Claims: a run claims a spec by assigning its issue to the signed-in user.
+
+  private signedIn(): Promise<string> {
+    const { github } = this.context;
+    this.login ??= github!.currentLogin();
+    // A failed question is asked again next time.
+    this.login.catch(() => (this.login = undefined));
+    return this.login;
+  }
+
+  /** What `nextSpec` needs to leave out specs that others claimed: the login, the time and the sign of life of each foreign claim. */
+  private async claimsSeen(specs: Spec[]): Promise<Pick<Selection, 'login' | 'now' | 'activity'>> {
+    const { github, store } = this.context;
+    if (!github) return {};
+    let login: string;
+    try {
+      login = await this.signedIn();
+    } catch {
+      // `claim` says why the spec is not worked on.
+      return {};
+    }
+    const closing = new Set(store.flow.columns.filter((c) => c.closes).map((c) => c.id));
+    const activity = new Map<string, { activity?: number; commit?: number }>();
+    for (const spec of specs) {
+      const others = (spec.assignees ?? []).filter((assignee) => assignee !== login);
+      if (spec.issue === undefined || others.length === 0 || closing.has(spec.column) || spec.humanNeeded !== undefined) continue;
+      try {
+        const seen = await github.assignments(spec.issue);
+        activity.set(spec.id, { activity: claimActivity(seen, others), commit: await branchLastCommit(store.projectDir, branchName(spec)) });
+      } catch {
+        // Not known: the claim counts as fresh.
+      }
+    }
+    return { login, now: this.clock(), activity };
+  }
+
+  /**
+   * Claims the spec for the signed-in user before an agent works on it. Returns false when
+   * the spec must be left alone: somebody else holds it, it was given back after a race,
+   * or GitHub could not be asked. Without a GitHub repository (or an issue) there is nothing to claim.
+   */
+  private async claim(runId: string, spec: Spec): Promise<boolean> {
+    const { github, store } = this.context;
+    if (!github || spec.issue === undefined) return true;
+    const issue = spec.issue;
+    try {
+      const login = await this.signedIn();
+      const commit = await branchLastCommit(store.projectDir, branchName(spec));
+      const before = await github.assignments(issue);
+      const others = before.assignees.filter((a) => a.login !== login);
+      const names = others.map((a) => a.login);
+      if (others.length > 0 && !isStale(this.clock(), claimActivity(before, names), commit)) {
+        this.step(runId, `left alone: ${names.join(', ')} has claimed it`, spec.id);
+        return false;
+      }
+      const taken = others.length > 0;
+      for (const other of names) await github.unassign(issue, other);
+      if (!before.assignees.some((a) => a.login === login)) await github.assign(issue, login);
+      if (taken) {
+        await github.comment(issue, `**agent-mut run ${runId}**: took over this spec from ${names.join(', ')}: no activity for ${CLAIM_HOURS} hours. It is now claimed by ${login}.`);
+        this.step(runId, `took over the claim of ${names.join(', ')}: no activity for ${CLAIM_HOURS} hours`, spec.id);
+      }
+
+      // Another run may have assigned at the same time: the earliest assignment wins, a tie goes to the first login.
+      const after = await github.assignments(issue);
+      const mine = after.assignees.find((a) => a.login === login);
+      const earlier = after.assignees.filter(
+        (a) => a.login !== login && mine !== undefined && (a.assignedAt < mine.assignedAt || (a.assignedAt === mine.assignedAt && a.login < login)),
+      );
+      const holders = earlier.filter((a) => !isStale(this.clock(), claimActivity(after, [a.login]), commit)).map((a) => a.login);
+      if (holders.length > 0) {
+        await github.unassign(issue, login);
+        this.setAssignees(spec.id, after.assignees.map((a) => a.login).filter((a) => a !== login));
+        this.step(runId, `gave it back: ${holders.join(', ')} claimed it first`, spec.id);
+        return false;
+      }
+      this.setAssignees(spec.id, after.assignees.some((a) => a.login === login) ? after.assignees.map((a) => a.login) : [...after.assignees.map((a) => a.login), login]);
+      if (!before.assignees.some((a) => a.login === login)) this.step(runId, `claimed for ${login}`, spec.id);
+      return true;
+    } catch (error) {
+      this.step(runId, `not worked on: GitHub could not be asked (${short(errorMessage(error))})`, spec.id);
+      return false;
+    }
+  }
+
+  /** Gives up the claim of a spec that now waits for a person, so that anybody can answer. */
+  private async release(runId: string, specId: string): Promise<void> {
+    const { github } = this.context;
+    const spec = this.context.store.getSpec(specId);
+    if (!github || !spec || spec.issue === undefined) return;
+    try {
+      const login = await this.signedIn();
+      if (!(spec.assignees ?? []).includes(login)) return;
+      await github.unassign(spec.issue, login);
+      this.setAssignees(specId, (spec.assignees ?? []).filter((a) => a !== login));
+      this.step(runId, 'released the claim: a person can take over', specId);
+    } catch (error) {
+      this.step(runId, `could not release the claim: ${short(errorMessage(error))}`, specId);
+    }
+  }
+
+  /** Shows the claimants on the card; the next sync pulls the truth. */
+  private setAssignees(specId: string, assignees: string[]): void {
+    const { store } = this.context;
+    const latest = store.getSpec(specId);
+    if (latest) store.saveSpec({ ...latest, assignees: assignees.length > 0 ? assignees : undefined });
   }
 
   // The record

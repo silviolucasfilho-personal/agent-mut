@@ -7,9 +7,11 @@ import { runColumnAgentOutcome, runController } from '../src/agents/builtin.ts';
 import { RunController } from '../src/agents/run.ts';
 import type { AgentOutcome, AgentRun } from '../src/agents/run.ts';
 import { defaultFlow, readRules } from '../src/core/flow.ts';
-import { dependencyCycles, nextSpec, parseDependencies, waitingFor } from '../src/core/select.ts';
+import { branchLastCommit } from '../src/agents/repo.ts';
+import { claimActivity, dependencyCycles, isStale, nextSpec, parseDependencies, waitingFor } from '../src/core/select.ts';
 import { Store } from '../src/core/store.ts';
 import type { Spec } from '../src/core/store.ts';
+import type { GitHub } from '../src/github/gh.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, FakeLlm, tempProject, workspace } from './helpers.ts';
 
@@ -97,6 +99,66 @@ test('specs that wait for each other are reported as a cycle', () => {
   assert.equal(nextSpec({ flow, specs: [a, b] }), undefined);
 });
 
+// Claims
+
+const HOUR = 3_600_000;
+
+test('a claim is stale only after more than 24 hours without activity and without a commit', () => {
+  const now = Date.parse('2026-03-02T12:00:00Z');
+  assert.equal(isStale(now, now - 24 * HOUR + 1000, undefined), false);
+  assert.equal(isStale(now, now - 24 * HOUR - 1000, undefined), true);
+  // A recent commit keeps the claim alive, and so does recent activity.
+  assert.equal(isStale(now, now - 30 * HOUR, now - 2 * HOUR), false);
+  assert.equal(isStale(now, now - 2 * HOUR, now - 30 * HOUR), false);
+  assert.equal(isStale(now, now - 30 * HOUR, now - 25 * HOUR), true);
+  // A branch that is not there gives no commit time: the issue alone decides.
+  assert.equal(isStale(now, now - 25 * HOUR, undefined), true);
+  // Nothing is known: nothing says it is stale.
+  assert.equal(isStale(now, undefined, undefined), false);
+});
+
+test('the activity of a claim counts the issue and the holder, not other people\'s assignments', () => {
+  const seen = {
+    assignees: [
+      { login: 'alice', assignedAt: '2026-03-01T10:00:00Z' },
+      { login: 'bob', assignedAt: '2026-03-01T12:00:00Z' },
+    ],
+    lastActivity: '2026-03-01T11:00:00Z',
+  };
+  assert.equal(claimActivity(seen, ['alice']), Date.parse('2026-03-01T11:00:00Z'));
+  assert.equal(claimActivity(seen, ['bob']), Date.parse('2026-03-01T12:00:00Z'));
+  assert.equal(claimActivity({ assignees: [] }, ['alice']), undefined);
+});
+
+test('the selector leaves out specs that another user claimed, unless the claim is stale', () => {
+  const now = Date.parse('2026-03-02T12:00:00Z');
+  const specs = [mk('s1', 'plan', { assignees: ['bob'] }), mk('s2', 'plan', { assignees: ['alice'] }), mk('s3', 'plan')];
+  // Another user's claim: the next spec is taken. One's own claim and an unclaimed spec stay open.
+  assert.equal(nextSpec({ flow, specs, login: 'alice', now })?.id, 's2');
+  assert.equal(nextSpec({ flow, specs: [specs[0]!], login: 'alice', now }), undefined);
+  assert.equal(nextSpec({ flow, specs: [specs[0]!, specs[2]!], login: 'alice', now })?.id, 's3');
+  // A stale claim is open to take over; a fresh one, or one that nothing is known about, is not.
+  const old = new Map([['s1', { activity: now - 25 * HOUR }]]);
+  const fresh = new Map([['s1', { activity: now - 25 * HOUR, commit: now - HOUR }]]);
+  assert.equal(nextSpec({ flow, specs: [specs[0]!], login: 'alice', now, activity: old })?.id, 's1');
+  assert.equal(nextSpec({ flow, specs: [specs[0]!], login: 'alice', now, activity: fresh }), undefined);
+  // Without GitHub there is no login and no claim.
+  assert.equal(nextSpec({ flow, specs })?.id, 's1');
+});
+
+test('the last commit of a branch is read, and a missing branch gives nothing', async () => {
+  const dir = tempProject();
+  const env = { ...process.env, GIT_COMMITTER_DATE: '2026-01-02T03:04:05Z', GIT_AUTHOR_DATE: '2026-01-02T03:04:05Z' };
+  const run = (...args: string[]): string => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, env, encoding: 'utf8' });
+  run('init', '-q');
+  run('commit', '--allow-empty', '-q', '-m', 'first');
+  run('branch', 'agent-mut/7-login');
+  assert.equal(await branchLastCommit(dir, 'agent-mut/7-login'), Date.parse('2026-01-02T03:04:05Z'));
+  assert.equal(await branchLastCommit(dir, 'agent-mut/8-nothing'), undefined);
+  // Not a repository at all: no commit time either.
+  assert.equal(await branchLastCommit(tempProject(), 'agent-mut/7-login'), undefined);
+});
+
 // The run
 
 interface Call {
@@ -106,8 +168,16 @@ interface Call {
 }
 
 /** A board with a builder that may publish and a reviewer that may merge, and agents that answer from a script. */
-function board(options: { merge?: boolean; delay?: number; script?: (call: Call, run: AgentRun) => Partial<AgentOutcome> | undefined } = {}) {
-  const space = workspace();
+function board(
+  options: {
+    merge?: boolean;
+    delay?: number;
+    script?: (call: Call, run: AgentRun) => Partial<AgentOutcome> | undefined;
+    github?: GitHub;
+    clock?: () => number;
+  } = {},
+) {
+  const space = workspace({ github: options.github });
   const { store } = space;
   store.saveAgent({ name: 'builder', description: 'Builds.', instructions: 'Build.', tools: ['read', 'edit', 'publish'], dirty: true });
   store.saveAgent({ name: 'reviewer', description: 'Reviews.', instructions: 'Review.', tools: options.merge === false ? ['read', 'review'] : ['read', 'review', 'merge'], dirty: true });
@@ -148,8 +218,8 @@ function board(options: { merge?: boolean; delay?: number; script?: (call: Call,
     }
     return { ...base, ...override };
   };
-  const controller = new RunController(space.runtime.context, execute);
-  const add = (title: string, extra: { issue?: number; body?: string; column?: string } = {}): Spec => {
+  const controller = new RunController(space.runtime.context, execute, options.clock);
+  const add =(title: string, extra: { issue?: number; body?: string; column?: string } = {}): Spec => {
     const created = store.createSpec({ title, body: extra.body ?? '', column: extra.column });
     const spec = { ...created, issue: extra.issue };
     store.saveSpec(spec);
