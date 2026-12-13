@@ -68,7 +68,9 @@ test('a spec waits until the specs it depends on are in the closing column', () 
 
 test('the selector respects column limits, but not for the column that closes the issue', () => {
   const full = [mk('s1', 'build'), mk('s2', 'build'), mk('s3', 'build')];
-  assert.equal(nextSpec({ flow, specs: [...full, mk('s4', 'plan')] }), undefined);
+  // A spec in Build moves on to Review, which has no limit, so it is taken before the spec in Plan.
+  assert.equal(nextSpec({ flow, specs: [...full, mk('s4', 'plan')] })?.id, 's1');
+  // With those three skipped, the spec in Plan cannot enter the full Build column.
   assert.equal(nextSpec({ flow, specs: [...full, mk('s4', 'plan')], skip: new Set(['s1', 's2', 's3']) }), undefined);
   assert.equal(nextSpec({ flow, specs: [...full, mk('s4', 'plan'), mk('s5', 'review')] })?.id, 's5');
   assert.equal(nextSpec({ flow, specs: [...full, mk('s4', 'backlog')] })?.id, 's4');
