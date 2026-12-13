@@ -11,7 +11,7 @@ import { AGENT_NAME, normalizeTools } from '../core/store.ts';
 import type { AgentDef, Spec, Store, Tool } from '../core/store.ts';
 import type { GitHub, PullRequest } from '../github/gh.ts';
 import { describeReport, syncOnce } from '../github/sync.ts';
-import { ANSWER_SURFACE, ARCHIVE_SURFACE } from './dashboard.ts';
+import { ANSWER_SURFACE, ARCHIVE_SURFACE, agentSurfaceId } from './dashboard.ts';
 import { Checkout, baseBranch, branchName } from './repo.ts';
 import { DEFAULT_LIMITS, RunController, describeRun, limitFrom } from './run.ts';
 import type { AgentOutcome, AgentRun } from './run.ts';
@@ -764,10 +764,34 @@ function agentFromInput(input: unknown): { name: string; description: string; in
 function saveAgent(context: Context, input: unknown, tools: Tool[] = []): string {
   const agent = agentFromInput(input);
   const existing = context.store.getAgent(agent.name);
-  context.store.saveAgent({ ...agent, tools, issue: existing?.issue, dirty: true });
+  // An input without an interface keeps the one the agent has.
+  const declared = isRecord(input) && 'interface' in input ? input.interface : existing?.interface;
+  const screen = buildInterface(context, agent.name, declared);
+  context.store.saveAgent({ ...agent, tools, interface: screen, issue: existing?.issue, dirty: true });
   const granted = tools.length > 0 ? ` with the tools ${tools.join(', ')}` : '';
-  context.store.log('agent', `${existing ? 'updated' : 'built'} the agent "${agent.name}"${granted}`);
+  context.store.log('agent', `${existing ? 'updated' : 'built'} the agent "${agent.name}"${granted}${screen ? ' and its screen' : ''}`);
   return agent.name;
+}
+
+/**
+ * Builds the screen an agent declared, through the same validated entry point as the
+ * assistant's panels. An invalid screen never fails the build: it is dropped, the
+ * failure is logged, and the agent is built without a screen.
+ */
+function buildInterface(context: Context, name: string, declared: unknown): Component[] | undefined {
+  const { store, dashboard } = context;
+  if (declared === undefined || declared === null) {
+    dashboard.closeSurface(agentSurfaceId(name));
+    return undefined;
+  }
+  try {
+    dashboard.showGenerated(declared as Component[], name);
+    return declared as Component[];
+  } catch (error) {
+    dashboard.closeSurface(agentSurfaceId(name));
+    store.log(name, `its interface was not shown: ${errorMessage(error)}`);
+    return undefined;
+  }
 }
 
 const agentBuilder: Agent = {
@@ -805,6 +829,7 @@ const agentBuilder: Agent = {
         store.setFlow({ ...store.flow, columns }, { dirty: true });
       }
       store.deleteAgent(name);
+      dashboard.closeSurface(agentSurfaceId(name));
       store.log('agent', `deleted the agent "${name}"`);
       dashboard.status(`Deleted the agent "${name}".`);
     },

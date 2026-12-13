@@ -1,6 +1,7 @@
 // The dashboard agent generates the interface as A2UI: it turns the flow, the specs
 // and the agents into components and a data model, and keeps them up to date.
 
+import { validateComponents } from '../a2ui/catalog.ts';
 import { Builder, bind, each, event } from '../a2ui/protocol.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
@@ -14,6 +15,8 @@ export const EDITOR_SURFACE = 'spec_editor';
 export const ARCHIVE_SURFACE = 'archive_confirm';
 export const ANSWER_SURFACE = 'spec_answers';
 export const GENERATED_PREFIX = 'gen_';
+export const AGENT_PREFIX = 'agent_';
+export const agentSurfaceId = (agent: string): string => `${AGENT_PREFIX}${agent.replace(/-/g, '_')}`;
 
 const specOrder = (a: Spec, b: Spec): number => Number(a.id.slice(1)) - Number(b.id.slice(1)) || a.id.localeCompare(b.id);
 
@@ -111,7 +114,7 @@ export class Dashboard {
   closeSurface(surfaceId: string): void {
     if (surfaceId === EDITOR_SURFACE) this.editing = undefined;
     if (surfaceId === ANSWER_SURFACE) this.answering = undefined;
-    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId.startsWith(GENERATED_PREFIX)) {
+    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
       this.surfaces.delete(surfaceId);
     }
   }
@@ -136,8 +139,20 @@ export class Dashboard {
     this.surfaces.create(ARCHIVE_SURFACE, ui.components, { spec: { id: spec.id } });
   }
 
-  /** Shows components written by the assistant in a surface of their own. */
-  showGenerated(components: Component[]): string {
+  /**
+   * Shows generated components in a surface of their own. This is the only way to the
+   * renderer for generated components: they are validated here, and a failure throws.
+   * Without `owner` the surface is the assistant's; with one it is the interface of
+   * that user-built agent, and its actions are delivered to that agent only.
+   */
+  showGenerated(components: Component[], owner?: string): string {
+    const problems = validateComponents(components, { requireRoot: true });
+    if (problems.length > 0) throw new Error(`the generated interface was rejected: ${problems.slice(0, 3).join('; ')}`);
+    if (owner !== undefined) {
+      const surfaceId = agentSurfaceId(owner);
+      this.surfaces.create(surfaceId, components, this.generatedData(), owner);
+      return surfaceId;
+    }
     const existing = this.surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
     for (const id of existing.slice(0, Math.max(0, existing.length - 2))) this.surfaces.delete(id);
     const surfaceId = `${GENERATED_PREFIX}${Date.now().toString(36)}`;
@@ -183,7 +198,7 @@ export class Dashboard {
       this.surfaces.setData(APP_SURFACE, '/graph', this.graphData());
       this.surfaces.setData(APP_SURFACE, '/counts', this.countData());
       const generated = this.generatedData();
-      for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX))) {
+      for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) {
         this.surfaces.setData(id, '/specs', generated.specs!);
         this.surfaces.setData(id, '/columns', generated.columns!);
       }

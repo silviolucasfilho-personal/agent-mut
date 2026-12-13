@@ -142,6 +142,12 @@ An agent has no tools unless you grant them in the *Agents* tab.
 - Tools are granted per machine and are not shared. If an agent's instructions
   change on GitHub, the next sync switches its tools off until you review it. An
   agent saved by the assistant has no tools.
+- An agent may declare an `interface`: A2UI components, saved with the agent (on
+  this machine; not shared). Saving the agent builds its screen. The components
+  go through the same catalog validator as the assistant's panels; a screen that
+  fails is not shown, the failure is written to the activity log, and the agent
+  is still saved. An action on that screen is delivered to the agent that
+  declared it, and to no other.
 
 ## Autonomous run
 
