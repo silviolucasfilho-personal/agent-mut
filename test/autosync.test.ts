@@ -7,7 +7,7 @@ import { syncAll, syncOnce } from '../src/github/sync.ts';
 import { Store } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
-import { FakeGitHub, FakeLlm, tempProject } from './helpers.ts';
+import { anyProgram, FakeGitHub, FakeLlm, tempProject } from './helpers.ts';
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const specIssues = (github: FakeGitHub) => github.issues.filter((issue) => issue.labels.includes('spec'));
@@ -227,7 +227,7 @@ test('a spec opened in the editor while a sync is already running keeps its text
 test('the workspace shows the state and the button switches it', async (t) => {
   const store = new Store(tempProject());
   const github = new FakeGitHub();
-  const app = createApp({ store, llm: new FakeLlm(), github, autoSync: { intervalMs: 60_000, settleMs: 10 } });
+  const app = createApp({ store, llm: new FakeLlm(), github, lookup: anyProgram, autoSync: { intervalMs: 60_000, settleMs: 10 } });
   t.after(() => app.autoSync?.stop());
   const label = (): unknown => (app.surfaces.data(APP_SURFACE) as { autoSync: string }).autoSync;
   assert.equal(label(), 'Automatic sync: on');
@@ -248,7 +248,7 @@ test('the workspace shows the state and the button switches it', async (t) => {
   await app.runtime.dispatch({ name: 'sync.run', context: {} });
   assert.equal(specIssues(github).length, 2);
 
-  const local = createApp({ store: new Store(tempProject()), llm: new FakeLlm(), github: undefined });
+  const local = createApp({ store: new Store(tempProject()), llm: new FakeLlm(), github: undefined, lookup: anyProgram });
   assert.equal(local.autoSync, undefined);
   await local.runtime.dispatch({ name: 'sync.auto', context: {} });
   assert.match(String((local.surfaces.data(APP_SURFACE) as { status: string }).status), /No GitHub repository/);

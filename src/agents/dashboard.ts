@@ -10,6 +10,7 @@ import { describeSpecUsage } from '../core/budget.ts';
 import { effectiveBudgets } from '../core/flow.ts';
 import { questionsToAnswer } from '../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../core/select.ts';
+import { DEFAULT_HARNESS, HARNESSES, harnessById } from './harness.ts';
 import { describeRun } from './run.ts';
 
 export const APP_SURFACE = 'app';
@@ -50,7 +51,7 @@ export class Dashboard {
       roles: 'Your role: reading from GitHub…',
       prompt: '',
       draft: { title: '' },
-      agentDraft: { name: '', description: '', instructions: '', tools: [] },
+      agentDraft: { name: '', description: '', instructions: '', tools: [], harness: [DEFAULT_HARNESS], model: '' },
       board: this.boardData(),
       archived: this.archivedData(),
       graph: this.graphData(),
@@ -342,6 +343,7 @@ export class Dashboard {
       name: agent.name,
       description: agent.description || 'No description.',
       tools: agent.tools.length > 0 ? `tools: ${agent.tools.join(', ')}` : 'no tools',
+      harness: harnessById(agent.harness ?? DEFAULT_HARNESS)?.name ?? 'Claude Code',
       toolsTone: agent.tools.includes('publish') || agent.tools.includes('merge') ? 'warn' : agent.tools.length > 0 ? 'busy' : '',
       state: agent.dirty || agent.issue === undefined ? 'not shared' : `shared in #${agent.issue}`,
       tone: agent.dirty || agent.issue === undefined ? 'warn' : 'ok',
@@ -523,6 +525,7 @@ export class Dashboard {
         child: ui.row(
           [
             ui.column([ui.text(bind('name'), 'h4'), ui.text(bind('description'))], { weight: 1 }),
+            ui.add('Badge', { text: bind('harness') }),
             ui.add('Badge', { text: bind('tools'), tone: bind('toolsTone') }),
             ui.add('Badge', { text: bind('state'), tone: bind('tone') }),
             ui.button('Edit', event('agent.edit', { name: bind('name') }), 'borderless'),
@@ -538,6 +541,8 @@ export class Dashboard {
       description: bind('/agentDraft/description'),
       instructions: bind('/agentDraft/instructions'),
       tools: bind('/agentDraft/tools'),
+      harness: bind('/agentDraft/harness'),
+      model: bind('/agentDraft/model'),
     };
     const agentsTab = ui.column([
       ...(this.admin ? [] : [ui.text('Only an admin can change agents. You can still change the tools of an agent on this machine.', 'caption')]),
@@ -549,7 +554,20 @@ export class Dashboard {
       ui.add('TextField', { label: 'What it does', value: draft.description }),
       ui.add('TextField', { label: 'Instructions', value: draft.instructions, variant: 'longText' }),
       ui.add('ChoicePicker', {
+        label: 'Harness',
+        options: HARNESSES.map((harness) => ({
+          label: harness.unavailable ? `${harness.name} (${harness.unavailable})` : harness.name,
+          value: harness.id,
+          ...(harness.unavailable ? { disabled: true } : {}),
+        })),
+        value: draft.harness,
+        variant: 'mutuallyExclusive',
+        displayStyle: 'chips',
+      }),
+      ui.add('TextField', { label: 'Model (optional, passed to the harness as it is)', value: draft.model }),
+      ui.add('ChoicePicker', {
         label: 'Tools (granted on this machine only; none by default)',
+        disabledFor: { value: draft.harness, values: HARNESSES.filter((harness) => harness.id !== DEFAULT_HARNESS).map((harness) => harness.id) },
         options: [
           { label: 'Read the repository', value: 'read' },
           { label: 'Change files on a branch', value: 'edit' },
@@ -561,6 +579,7 @@ export class Dashboard {
         variant: 'multipleSelection',
         displayStyle: 'chips',
       }),
+      ui.text('Tools are Claude Code only for now: on Pi an agent has no tools, so this picker is switched off.', 'caption'),
       ui.text(
         'Without tools an agent only rewrites the spec. With tools it works in a separate checkout and never runs commands; agent-mut makes the commit, pushes only for an agent that may publish, and merges only for an agent that may merge.',
         'caption',

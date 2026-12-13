@@ -1,9 +1,11 @@
 // The language model behind the agents. It runs through the local `claude` CLI in
-// headless mode. By default every tool is switched off: an agent can only return
+// headless mode; an agent on Pi runs through `pi`, always without tools. By default every tool is switched off: an agent can only return
 // JSON, and agent-mut decides what to do with it. An agent that was granted tools
 // gets file tools inside one directory, and nothing else.
 
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { run } from '../github/gh.ts';
 
 export interface LlmRequest {
@@ -13,6 +15,10 @@ export interface LlmRequest {
   schema: Record<string, unknown>;
   /** Ends the request early: the model process is stopped and the call fails. */
   signal?: AbortSignal;
+  /** The harness to run on: `claude` (the default) or `pi`. */
+  harness?: string;
+  /** The model, passed to the harness as it is. */
+  model?: string;
 }
 
 export interface WorkRequest extends LlmRequest {
@@ -42,16 +48,89 @@ interface CliOutput {
   permission_denials?: Array<{ tool_name?: string; tool_input?: { file_path?: string } }>;
 }
 
+type Spawn = (command: string, args: string[], options: { cwd?: string; timeoutMs?: number; signal?: AbortSignal }) => Promise<{ code: number; stdout: string; stderr: string }>;
+
+/** The arguments of Pi: exactly these, plus `--model` when the agent names one. */
+export function piArgs(prompt: string, model?: string): string[] {
+  return ['--print', prompt, '--mode', 'json', '--no-tools', '--no-extensions', '--no-skills', '--no-mcp', '--no-session', ...(model ? ['--model', model] : [])];
+}
+
+// Terminal control sequences: CSI, OSC, other escapes, and control characters but not newline and tab.
+const CONTROL = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]|[\x00-\x08\x0b-\x1f\x7f]/g;
+
+/**
+ * Pi's answer: its output is one JSON event per line. The text is the `text` parts of the last
+ * assistant `message_end`; the answer is the last fenced `json` block of that text.
+ */
+export function parsePiOutput(output: string): unknown {
+  let last: Record<string, any> | undefined;
+  for (const line of output.split('\n')) {
+    let event: any;
+    try {
+      event = JSON.parse(line.trim());
+    } catch {
+      continue;
+    }
+    if (event?.type === 'message_end' && event.message?.role === 'assistant') last = event.message;
+  }
+  if (!last) throw new Error('Pi gave no answer.');
+  if (last.stopReason === 'error') throw new Error(`Pi failed: ${String(last.errorMessage ?? 'unknown error')}`);
+  const parts: unknown[] = Array.isArray(last.content) ? last.content : [];
+  const text = parts
+    .map((part: any) => (part?.type === 'text' && typeof part.text === 'string' ? part.text : ''))
+    .join('')
+    .replace(CONTROL, '');
+  const blocks = [...text.matchAll(/```json[ \t]*\r?\n([\s\S]*?)\r?\n```/g)];
+  const block = blocks[blocks.length - 1];
+  if (!block) throw new Error('Pi gave no JSON answer.');
+  try {
+    return JSON.parse(block[1]!);
+  } catch {
+    throw new Error('Pi gave an answer that is not valid JSON.');
+  }
+}
+
+/** Runs Pi with no tools, in an empty temporary directory that is removed afterwards. */
+export async function runPi(request: LlmRequest, spawnProgram: Spawn = run, timeoutMs = 300_000): Promise<unknown> {
+  const prompt = [
+    request.system,
+    '',
+    request.prompt,
+    '',
+    'Answer with one fenced ```json block, and nothing after it, that matches this JSON Schema:',
+    JSON.stringify(request.schema),
+  ].join('\n');
+  const dir = await mkdtemp(join(tmpdir(), 'agent-mut-pi-'));
+  try {
+    const result = await spawnProgram('pi', piArgs(prompt, request.model), { cwd: dir, timeoutMs, signal: request.signal });
+    try {
+      return parsePiOutput(result.stdout);
+    } catch (error) {
+      const detail = result.stderr.trim().slice(0, 300);
+      throw new Error(`The language model failed: ${(error as Error).message}${detail ? ` ${detail}` : ''}`);
+    }
+  } catch (error) {
+    const message = (error as Error).message;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('The language model is not available: Pi is not installed');
+    throw error instanceof Error && message.startsWith('The language model') ? error : new Error(`The language model is not available: ${message}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 export class ClaudeCli implements Llm {
   readonly name: string;
   private readonly model: string;
+  private readonly spawnProgram: Spawn;
 
-  constructor(model = process.env.AGENT_MUT_MODEL ?? 'sonnet') {
+  constructor(model = process.env.AGENT_MUT_MODEL ?? 'sonnet', spawnProgram: Spawn = run) {
     this.model = model;
+    this.spawnProgram = spawnProgram;
     this.name = `claude (${model})`;
   }
 
   async json(request: LlmRequest): Promise<unknown> {
+    if (request.harness === 'pi') return runPi(request, this.spawnProgram);
     // No tools; the working directory is neutral so that no project files are picked up.
     return (await this.invoke(request, ['--tools', ''], tmpdir(), 300_000)).structured_output;
   }
@@ -72,7 +151,7 @@ export class ClaudeCli implements Llm {
     const args = [
       '-p',
       '--output-format', 'json',
-      '--model', this.model,
+      '--model', request.model ?? this.model,
       '--system-prompt', request.system,
       '--json-schema', JSON.stringify(request.schema),
       ...toolArgs,

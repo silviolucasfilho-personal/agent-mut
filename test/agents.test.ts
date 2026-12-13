@@ -5,7 +5,7 @@ import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import { createApp } from '../src/server.ts';
 import { Store } from '../src/core/store.ts';
-import { FakeGitHub, FakeLlm, settle, tempProject, workspace } from './helpers.ts';
+import { anyProgram, FakeGitHub, FakeLlm, settle, tempProject, workspace } from './helpers.ts';
 
 const uiColumns = (store: Store) =>
   store.flow.columns.map((c) => ({ id: c.id, title: c.title, agentSel: [c.agent ?? 'none'], wip: c.wipLimit ? String(c.wipLimit) : '', closes: c.closes === true }));
@@ -84,7 +84,7 @@ test('the agent builder drafts with the model and saves the agent', async () => 
   surfaces.on('message', (m: ServerMessage) => messages.push(m));
   await act('agent.draft', { description: 'designs test cases' });
   const draft = messages.flatMap((m) => ('updateDataModel' in m && m.updateDataModel.path === '/agentDraft' ? [m.updateDataModel.value] : [])).at(-1);
-  assert.deepEqual(draft, { name: 'test-designer', description: 'Designs tests.', instructions: 'Add a ## Tests section.', tools: [] });
+  assert.deepEqual(draft, { name: 'test-designer', description: 'Designs tests.', instructions: 'Add a ## Tests section.', tools: [], harness: ['claude'], model: '' });
 
   await act('agent.save', draft as Record<string, unknown>);
   assert.equal(store.getAgent('test-designer')?.dirty, true);
@@ -174,7 +174,7 @@ test('the sync agent shares through GitHub and says so', async () => {
 
 test('the server streams A2UI, takes actions and refuses other sites', async (t) => {
   const store = new Store(tempProject());
-  const app = createApp({ store, llm: new ClaudeCli(), github: undefined });
+  const app = createApp({ store, llm: new ClaudeCli(), github: undefined, lookup: anyProgram });
   await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(() => app.server.close());
   const address = app.server.address();

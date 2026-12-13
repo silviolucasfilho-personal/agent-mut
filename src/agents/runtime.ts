@@ -7,6 +7,7 @@ import type { Store } from '../core/store.ts';
 import type { AutoSync } from '../github/autosync.ts';
 import type { GitHub } from '../github/gh.ts';
 import type { Dashboard } from './dashboard.ts';
+import type { ProgramLookup } from './harness.ts';
 import type { Llm } from './llm.ts';
 
 export interface Context {
@@ -18,6 +19,8 @@ export interface Context {
   github: GitHub | undefined;
   /** Set by a workspace that has a GitHub repository. */
   autoSync?: AutoSync;
+  /** Finds a harness's program on the PATH. Tests set a fake one; the default looks at the real PATH. */
+  lookup?: ProgramLookup;
 }
 
 export type Handler = (input: JsonObject, context: Context) => Promise<void> | void;
@@ -69,6 +72,8 @@ export class Runtime {
         system: agent.instructions,
         prompt: `The user triggered the action "${action.name.slice(0, 80)}" on your interface.\nContext (JSON): ${JSON.stringify(action.context).slice(0, 20_000)}`,
         schema: { type: 'object', properties: { reply: { type: 'string' } }, required: ['reply'] },
+        ...(agent.harness && agent.harness !== 'claude' ? { harness: agent.harness } : {}),
+        ...(agent.model ? { model: agent.model } : {}),
       });
       const reply = (answer as { reply?: unknown } | null)?.reply;
       if (typeof reply === 'string' && reply.trim()) store.log(owner, reply.trim().slice(0, 500));

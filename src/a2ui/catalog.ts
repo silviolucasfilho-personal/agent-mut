@@ -67,9 +67,10 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
   },
   CheckBox: { description: 'A boolean toggle. value is a two-way data binding.', required: ['label', 'value'], optional: [] },
   ChoicePicker: {
-    description: 'Pick from options [{label, value}]. value is a two-way binding to a list of strings.',
+    description:
+      'Pick from options [{label, value, disabled?}]. value is a two-way binding to a list of strings. disabledFor {value: binding to a list, values: [...]} switches the whole picker off while that list holds one of the values.',
     required: ['options', 'value'],
-    optional: ['label', 'variant', 'displayStyle'],
+    optional: ['label', 'variant', 'displayStyle', 'disabledFor'],
     enums: { variant: ['mutuallyExclusive', 'multipleSelection'], displayStyle: ['checkbox', 'chips'] },
   },
   Badge: {

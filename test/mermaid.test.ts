@@ -8,7 +8,7 @@ import { Store } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
 import { buildMermaidNode, createMermaidEngine, mermaidTheme, stripRemoteElements } from '../web/mermaid.js';
 import type { MermaidLibrary, MermaidResult } from '../web/mermaid.js';
-import { tempProject } from './helpers.ts';
+import { anyProgram, tempProject } from './helpers.ts';
 
 /** A stand-in for the mermaid library: it records its calls and answers with a small SVG. */
 function fakeLibrary(render: (source: string) => Promise<string> | string = (source) => `<svg data-source="x">${source.length}</svg>`) {
@@ -256,7 +256,7 @@ test('the example fixture renders through the engine into a diagram node', async
 });
 
 test('the server serves vendored files and refuses paths outside the library directory', async (t) => {
-  const app = createApp({ store: new Store(tempProject()), llm: new ClaudeCli(), github: undefined });
+  const app = createApp({ store: new Store(tempProject()), llm: new ClaudeCli(), github: undefined, lookup: anyProgram });
   await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(() => app.server.close());
   const address = app.server.address();

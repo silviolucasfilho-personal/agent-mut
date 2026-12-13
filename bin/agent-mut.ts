@@ -40,7 +40,8 @@ Options:
   --no-github        Work without GitHub
   --no-auto-sync     Do not sync on its own in this run (serve, act, spec new)
   --sync-interval <seconds>  serve: time between automatic syncs (default 60, at least 15)
-  --model <name>     Model for the agents (default: sonnet, or $AGENT_MUT_MODEL)
+  --model <name>     Claude Code model for the agents (default: sonnet, or $AGENT_MUT_MODEL);
+                     an agent that names its own model, or runs on Pi, uses that
   --tab <title>      render: only this tab (Board, Flow, Agents, Activity)
   --spec <id|issue>  render: only this spec, opened in the editor (the answer form when it waits for a person)
   --surface <id>     render: only this surface; act: the surface whose data {"@path": …} refers to (default app)

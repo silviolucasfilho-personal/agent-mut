@@ -5,7 +5,7 @@ import type { SurfaceView } from '../src/a2ui/markdown.ts';
 import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { createApp, runAndReport } from '../src/server.ts';
 import { Store } from '../src/core/store.ts';
-import { FakeLlm, settle, tempProject, workspace } from './helpers.ts';
+import { anyProgram, FakeLlm, settle, tempProject, workspace } from './helpers.ts';
 
 const view = (surfaces: { snapshot(): Parameters<typeof surfacesOf>[0] }, id: string): SurfaceView => {
   const found = surfacesOf(surfaces.snapshot()).find((surface) => surface.surfaceId === id);
@@ -91,7 +91,7 @@ test('references in an action context are filled in from the data model', () => 
 
 test('the server gives a snapshot and answers a waiting action with the status', async (t) => {
   const store = new Store(tempProject());
-  const app = createApp({ store, llm: new FakeLlm(), github: undefined });
+  const app = createApp({ store, llm: new FakeLlm(), github: undefined, lookup: anyProgram });
   await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(() => app.server.close());
   const address = app.server.address();
