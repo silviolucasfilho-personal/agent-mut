@@ -72,7 +72,7 @@ export function pullRequestToShow(pullRequests: LinkedPullRequest[] | undefined)
   return (pullRequests ?? []).filter((pr) => pr.open).sort((a, b) => b.number - a.number)[0];
 }
 
-const idNumber =(spec: Spec): number => Number(spec.id.slice(1));
+const idNumber = (spec: Spec): number => Number(spec.id.slice(1));
 
 export interface Selection {
   flow: Flow;
