@@ -73,7 +73,10 @@ test('the selector respects column limits, but not for the column that closes th
   // With those three skipped, the spec in Plan cannot enter the full Build column.
   assert.equal(nextSpec({ flow, specs: [...full, mk('s4', 'plan')], skip: new Set(['s1', 's2', 's3']) }), undefined);
   assert.equal(nextSpec({ flow, specs: [...full, mk('s4', 'plan'), mk('s5', 'review')] })?.id, 's5');
-  assert.equal(nextSpec({ flow, specs: [...full, mk('s4', 'backlog')] })?.id, 's4');
+  // The furthest spec still comes first, so the spec in Backlog waits behind them.
+  assert.equal(nextSpec({ flow, specs: [...full, mk('s4', 'backlog')] })?.id, 's1');
+  // With those three skipped, Backlog moves to Plan, which is not full.
+  assert.equal(nextSpec({ flow, specs: [...full, mk('s4', 'backlog')], skip: new Set(['s1', 's2', 's3']) })?.id, 's4');
 });
 
 // The run
