@@ -87,7 +87,8 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
   },
   DependencyGraph: {
     description:
-      'A read-only directed graph. nodes is [{id, title, state}], edges is [{from, to}] drawn with an arrowhead at `to`. ' +
+      'A read-only directed graph. nodes is [{id, title, state, missing, cycle}], edges is [{from, to, cycle}] drawn with an arrowhead at `to`. ' +
+      'Nodes and edges with cycle true are marked; a node with missing true is labelled "missing" and cannot be selected. ' +
       "When a node is selected, action is sent with the node's id added to its context under the key `id`. emptyText is shown without nodes.",
     required: ['nodes', 'edges'],
     optional: ['action', 'emptyText'],

@@ -388,6 +388,23 @@ a {
   fill: var(--muted);
 }
 
+.dep-node.dep-missing {
+  cursor: default;
+}
+
+.dep-node.dep-missing rect {
+  stroke-dasharray: 4 3;
+}
+
+.dep-node.dep-cycle rect {
+  stroke: #d33;
+  stroke-width: 2;
+}
+
+.dep-edge.dep-cycle {
+  stroke: #d33;
+}
+
 .field {
   display: flex;
   flex-direction: column;

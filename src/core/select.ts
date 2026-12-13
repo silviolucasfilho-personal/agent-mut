@@ -135,33 +135,83 @@ export type GraphNode = {
   title: string;
   /** The title of the spec's column. */
   state: string;
+  /** The spec this node stands for no longer exists. */
+  missing: boolean;
+  /** The spec is part of a dependency cycle. */
+  cycle: boolean;
 };
 
 export type GraphEdge = {
   /** The spec that depends on `to`. */
   from: string;
   to: string;
+  /** The edge is part of a dependency cycle. */
+  cycle: boolean;
 };
 
-/** The id of the column whose specs are ready to build. */
-export const READY_COLUMN = 'plan';
-
 /**
- * The dependency graph of the specs that are ready to build (in the Plan column):
- * a node for each, and an edge dependent -> dependency for each stored dependency
- * between two of them. Unknown ids and specs in other columns are dropped.
+ * The dependency graph of all specs, in every column: a node for each, and an edge
+ * dependent -> dependency for each stored dependency. An id that is no spec gets a
+ * "missing" node. Nodes and edges that are in a cycle (a spec that depends on itself
+ * is one) are marked.
  */
 export function dependencyGraph(specs: Spec[], flow: Flow): { nodes: GraphNode[]; edges: GraphEdge[] } {
-  const ready = specs.filter((spec) => !spec.archived && spec.column === READY_COLUMN);
-  const ids = new Set(ready.map((spec) => spec.id));
-  const state = flow.columns.find((column) => column.id === READY_COLUMN)?.title ?? 'Plan';
-  const nodes = ready.map((spec) => ({ id: spec.id, title: spec.title, state }));
-  const edges: GraphEdge[] = [];
-  for (const spec of ready) {
+  const board = specs.filter((spec) => !spec.archived);
+  const known = new Set(board.map((spec) => spec.id));
+  const links: Array<{ from: string; to: string }> = [];
+  const missing: string[] = [];
+  for (const spec of board) {
     for (const to of new Set(spec.dependencies ?? [])) {
-      if (to !== spec.id && ids.has(to)) edges.push({ from: spec.id, to });
+      links.push({ from: spec.id, to });
+      if (!known.has(to) && !missing.includes(to)) missing.push(to);
     }
   }
+  const ids = [...board.map((spec) => spec.id), ...missing];
+
+  // Strongly connected components (Tarjan): a component of two or more nodes is a cycle.
+  const out = new Map<string, string[]>(ids.map((id) => [id, []]));
+  for (const link of links) out.get(link.from)!.push(link.to);
+  const index = new Map<string, number>();
+  const low = new Map<string, number>();
+  const component = new Map<string, number>();
+  const size: number[] = [];
+  const stack: string[] = [];
+  const onStack = new Set<string>();
+  const visit = (id: string): void => {
+    index.set(id, index.size);
+    low.set(id, index.get(id)!);
+    stack.push(id);
+    onStack.add(id);
+    for (const next of out.get(id)!) {
+      if (!index.has(next)) {
+        visit(next);
+        low.set(id, Math.min(low.get(id)!, low.get(next)!));
+      } else if (onStack.has(next)) low.set(id, Math.min(low.get(id)!, index.get(next)!));
+    }
+    if (low.get(id) === index.get(id)) {
+      const number = size.length;
+      size.push(0);
+      for (let top = ''; top !== id; ) {
+        top = stack.pop()!;
+        onStack.delete(top);
+        component.set(top, number);
+        size[number]++;
+      }
+    }
+  };
+  for (const id of ids) if (!index.has(id)) visit(id);
+  const selfLoop = new Set(links.filter((link) => link.from === link.to).map((link) => link.from));
+  const inCycle = (id: string): boolean => size[component.get(id)!] > 1 || selfLoop.has(id);
+
+  const state = (spec: Spec): string => flow.columns.find((column) => column.id === spec.column)?.title ?? spec.column;
+  const nodes: GraphNode[] = [
+    ...board.map((spec) => ({ id: spec.id, title: spec.title, state: state(spec), missing: false, cycle: inCycle(spec.id) })),
+    ...missing.map((id) => ({ id, title: id, state: 'missing', missing: true, cycle: false })),
+  ];
+  const edges = links.map((link) => ({
+    ...link,
+    cycle: link.from === link.to || (component.get(link.from) === component.get(link.to) && size[component.get(link.from)!] > 1),
+  }));
   return { nodes, edges };
 }
 
