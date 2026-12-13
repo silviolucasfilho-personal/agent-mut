@@ -121,6 +121,24 @@ test('an approved pull request into the default branch is merged, commented and 
   assert.equal(git(t.dir, 'status', '--porcelain'), '');
 });
 
+test('a merged spec that carried a mark and questions ends in Done with neither', async () => {
+  const t = reviewing(['review', 'merge']);
+  // The mark appears while the review runs, as a refused call or a question would set it.
+  t.llm.worker = () => {
+    t.store.setHumanNeeded(t.spec().id, 'the agent was refused 1 tool call beyond its permissions', {
+      askedBy: 'builder',
+      askedAt: new Date().toISOString(),
+      questions: [{ text: 'Which greeting?', kind: 'text' }],
+    });
+    return { answer: { verdict: 'approve', comment: 'It does what the spec asks.' }, denied: [] };
+  };
+  await t.run();
+
+  assert.equal(t.spec().column, 'done');
+  assert.equal(t.spec().humanNeeded, undefined);
+  assert.equal(t.spec().humanQuestions, undefined);
+});
+
 test('pull requests stacked on a merged one are pointed at its base and named in the review', async () => {
   const t = reviewing(['review', 'merge']);
   t.github.open.push({ ...t.github.open[0]!, number: 8, body: 'Closes #2.', head: 'next', base: 'feature' });
