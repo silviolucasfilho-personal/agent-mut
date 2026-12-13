@@ -227,6 +227,13 @@ a {
   white-space: nowrap;
 }
 
+.kanban-card .badge {
+  max-width: 100%;
+  box-sizing: border-box;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .badge-ok { background: var(--ok-bg); color: var(--ok); }
 .badge-warn { background: var(--warn-bg); color: var(--warn); }
 .badge-busy { background: var(--busy-bg); color: var(--busy); }

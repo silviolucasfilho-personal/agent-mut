@@ -6,6 +6,8 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { defaultFlow, fallbackColumn, normalizeFlow } from './flow.ts';
 import type { Flow } from './flow.ts';
+import { readStoredQuestions } from './questions.ts';
+import type { HumanQuestions } from './questions.ts';
 
 /** A pull request linked to a spec's issue, as the last sync saw it. Read-only in agent-mut. */
 export interface LinkedPullRequest {
@@ -30,6 +32,8 @@ export interface Spec {
   pendingComments: string[];
   /** Why the spec waits for a person ("human needed"); undefined when it does not. */
   humanNeeded?: string;
+  /** The questions behind the mark, when an agent asked some. Cleared with the mark. */
+  humanQuestions?: HumanQuestions;
   /** Pull requests that close the issue, pulled by sync. */
   pullRequests?: LinkedPullRequest[];
   /** Archived: the issue is closed as "not planned" and the card is off the board. */
@@ -258,6 +262,7 @@ export class Store extends EventEmitter {
         remoteUpdatedAt: typeof meta.remoteUpdatedAt === 'string' ? meta.remoteUpdatedAt : undefined,
         pendingComments: Array.isArray(meta.pendingComments) ? meta.pendingComments.filter((c) => typeof c === 'string') : [],
         humanNeeded: typeof meta.humanNeeded === 'string' ? meta.humanNeeded : undefined,
+        humanQuestions: typeof meta.humanNeeded === 'string' ? readStoredQuestions(meta.humanQuestions) : undefined,
         pullRequests: Array.isArray(meta.pullRequests)
           ? (meta.pullRequests as Array<Record<string, unknown>>)
               .filter((p) => typeof p?.number === 'number' && typeof p.url === 'string')
@@ -405,7 +410,7 @@ export class Store extends EventEmitter {
   archiveSpec(id: string): Spec {
     const spec = this.specMap.get(id);
     if (!spec) throw new Error('That spec no longer exists.');
-    const next: Spec = { ...spec, archived: true, humanNeeded: undefined, dirty: true, updatedAt: new Date().toISOString() };
+    const next: Spec = { ...spec, archived: true, humanNeeded: undefined, humanQuestions: undefined, dirty: true, updatedAt: new Date().toISOString() };
     this.saveSpec(next);
     return next;
   }
@@ -419,11 +424,12 @@ export class Store extends EventEmitter {
     return next;
   }
 
-  /** Marks a spec as waiting for a person, with the reason; `undefined` clears the mark. */
-  setHumanNeeded(id: string, reason: string | undefined): void {
+  /** Marks a spec as waiting for a person, with the reason and the questions; `undefined` clears the mark and the questions. */
+  setHumanNeeded(id: string, reason: string | undefined, questions?: HumanQuestions): void {
     const spec = this.specMap.get(id);
-    if (!spec || spec.humanNeeded === reason) return;
-    this.saveSpec({ ...spec, humanNeeded: reason, dirty: true, updatedAt: new Date().toISOString() });
+    const asked = reason === undefined ? undefined : questions;
+    if (!spec || (spec.humanNeeded === reason && JSON.stringify(spec.humanQuestions) === JSON.stringify(asked))) return;
+    this.saveSpec({ ...spec, humanNeeded: reason, humanQuestions: asked, dirty: true, updatedAt: new Date().toISOString() });
   }
 
   // Comments of the spec's issue (pulled from GitHub; there is no way to write them from the interface)

@@ -15,7 +15,7 @@ import { renderMarkdown, resolveRefs, surfacesOf } from '../src/a2ui/markdown.ts
 import type { SurfaceView } from '../src/a2ui/markdown.ts';
 import { getPointer } from '../src/a2ui/protocol.ts';
 import type { Json, JsonObject, ServerMessage } from '../src/a2ui/protocol.ts';
-import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
+import { ANSWER_SURFACE, APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { realpathSync } from 'node:fs';
 
 const HELP = `agent-mut - spec-driven flows on GitHub issues, with agent-generated interfaces
@@ -40,7 +40,7 @@ Options:
   --sync-interval <seconds>  serve: time between automatic syncs (default 60, at least 15)
   --model <name>     Model for the agents (default: sonnet, or $AGENT_MUT_MODEL)
   --tab <title>      render: only this tab (Board, Flow, Agents, Activity)
-  --spec <id|issue>  render: only this spec, opened in the editor
+  --spec <id|issue>  render: only this spec, opened in the editor (the answer form when it waits for a person)
   --surface <id>     render: only this surface; act: the surface whose data {"@path": …} refers to (default app)
   --actions          render: show the action behind every button, card and column
   --data <pointer>   render: print the data at this JSON Pointer instead, as JSON
@@ -260,7 +260,7 @@ async function main(): Promise<number> {
         }
         const app = local();
         app.runtime.context.dashboard.openSpec(spec.id);
-        views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === EDITOR_SURFACE);
+        views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === EDITOR_SURFACE || view.surfaceId === ANSWER_SURFACE);
         source = `spec ${spec.id}, read from .agent-mut`;
       } else {
         const live = await liveSnapshot(port, store.projectDir);

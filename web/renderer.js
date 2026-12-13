@@ -158,6 +158,13 @@ const renderers = {
   Text(component, scope, surface) {
     const text = textOf(resolve(component.text, scope, surface));
     const variant = /^h[1-5]$/.test(component.variant) ? component.variant : component.variant === 'caption' ? 'caption' : 'body';
+    // Text that comes from a model is plain: no Markdown, no headings, never markup.
+    if (component.plain === true) {
+      const node = el(variant.startsWith('h') ? variant : 'p', { class: `text text-${variant}` });
+      node.textContent = text;
+      node.style.whiteSpace = 'pre-wrap';
+      return node;
+    }
     const heading = /^(#{1,5}) (.*)$/s.exec(text);
     const tag = heading ? `h${heading[1].length}` : variant.startsWith('h') ? variant : 'p';
     const node = el(tag, { class: `text text-${variant}` });

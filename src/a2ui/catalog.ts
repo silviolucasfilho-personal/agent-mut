@@ -22,9 +22,9 @@ const JUSTIFY = ['start', 'center', 'end', 'spaceBetween', 'spaceAround', 'space
 
 export const COMPONENTS: Record<string, ComponentSpec> = {
   Text: {
-    description: 'Text with simple Markdown (bold, italic, code, links, # headings).',
+    description: 'Text with simple Markdown (bold, italic, code, links, # headings). With plain: true the text is shown exactly as written.',
     required: ['text'],
-    optional: ['variant'],
+    optional: ['variant', 'plain'],
     enums: { variant: ['body', 'caption', 'h1', 'h2', 'h3', 'h4', 'h5'] },
   },
   Image: { description: 'An image.', required: ['url'], optional: ['description', 'fit', 'variant'] },

@@ -36,6 +36,8 @@ export function surfacesOf(messages: ServerMessage[]): SurfaceView[] {
 const isObject = (value: unknown): value is JsonObject => value !== null && typeof value === 'object' && !Array.isArray(value);
 const absolute = (pointer: string, scope: string): string => (pointer.startsWith('/') ? pointer : `${scope}/${pointer}`);
 const oneLine = (text: string): string => text.replace(/\s*\n\s*/g, ' ').trim();
+/** Text that must stay plain (it comes from a model): every character with a meaning in Markdown is escaped. */
+const plainMarkdown = (text: string): string => text.replace(/[\\`*_{}[\]<>#|~]/g, '\\$&');
 const HEADINGS: Record<string, number> = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5 };
 const CONTAINERS = new Set(['Row', 'Column', 'List', 'Card', 'KanbanCard']);
 const MAX_DEPTH = 40;
@@ -116,7 +118,8 @@ class Renderer {
     if (!component || depth > MAX_DEPTH) return '';
     switch (component.component) {
       case 'Text': {
-        const text = oneLine(this.text(component.text, scope)).replace(/^#+\s*/, '');
+        const plain = component.plain === true;
+        const text = plain ? plainMarkdown(oneLine(this.text(component.text, scope))) : oneLine(this.text(component.text, scope)).replace(/^#+\s*/, '');
         if (!text) return '';
         if (typeof component.variant === 'string' && HEADINGS[component.variant]) return `**${text}**`;
         return component.variant === 'caption' ? `_${text}_` : text;
@@ -144,7 +147,7 @@ class Renderer {
         const selected = Array.isArray(current) ? current : [current];
         const marks = component.variant === 'multipleSelection' ? ['☑', '☐'] : ['◉', '○'];
         const options = (Array.isArray(component.options) ? component.options : []).filter(isObject).map((option) => {
-          const label = oneLine(this.text(option.label, scope)) || this.text(option.value, scope);
+          const label = plainMarkdown(oneLine(this.text(option.label, scope)) || this.text(option.value, scope));
           return `${selected.includes(this.value(option.value, scope)) ? marks[0] : marks[1]} ${label}`;
         });
         const label = oneLine(this.text(component.label, scope));
@@ -175,7 +178,8 @@ class Renderer {
     const nested = (child: string, childScope: string): string[] => this.block(child, childScope, depth + 1);
     switch (component.component) {
       case 'Text': {
-        const text = this.text(component.text, scope).trim();
+        const raw = this.text(component.text, scope).trim();
+        const text = component.plain === true ? plainMarkdown(raw) : raw;
         if (!text) return [];
         const level = typeof component.variant === 'string' ? HEADINGS[component.variant] : undefined;
         if (level) return [`${'#'.repeat(level)} ${oneLine(text)}`];

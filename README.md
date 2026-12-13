@@ -170,7 +170,24 @@ workspace, `agent-mut run start` runs in that process and Ctrl-C stops it.
   `act run.start '{...}'`). The reason a run ended says which limit fired.
 - **A person only when an agent asks.** An agent that judges that a person must
   decide (open questions that decide what to build, for example) answers with a
-  question. There is no fixed gate: a spec nobody asked about passes.
+  list of questions (at most 8, each free text, one choice or several choices with
+  at most 8 options; the old single `question` string still works and becomes one
+  free-text question). There is no fixed gate: a spec nobody asked about passes.
+- **Answering:** clicking a card marked "human needed" opens an answer form
+  instead of the editor: the spec, its column, who asked and why, then one box per
+  question (a text field, radio buttons or checkboxes, with a short field for an
+  answer that is not listed). *Send answers* adds a dated `## Answers` section to
+  the spec, queues the same text as a comment on the issue, clears the mark and
+  its label, and the column's agent looks at the spec again on the next run. An
+  empty answer is recorded as "not answered"; sending with all empty is refused.
+  *Open the full spec* shows the editor; *Clear the mark without answering* only
+  clears the mark. A mark without questions (a failed agent, a rule, a label set on
+  GitHub) opens the form with the reason and one question: what should happen
+  next. The board card shows how many questions wait. Without a browser,
+  `agent-mut render --spec s3 --actions` prints the form and
+  `agent-mut act spec.answer '{"id":"s3","answers":{"q1":{"text":"…"},"q2":{"pick":["Stripe"],"other":""}}}'`
+  sends the answers (`text` for a free-text question; `pick` and `other` for a
+  choice). Question and option text is shown as plain text, never as Markdown.
 - **"Human needed":** a spec an agent asked about, could not finish (failing
   checks, a refused tool, no pull request, a rejected review after the round
   limit) or that waits for a person to merge stays in its column with a mark and
