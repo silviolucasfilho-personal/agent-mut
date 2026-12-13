@@ -5,6 +5,7 @@ import { Builder, bind, each, event } from '../a2ui/protocol.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { ChangeKind, Spec, Store } from '../core/store.ts';
+import { pullRequestToShow } from '../core/select.ts';
 import { describeRun } from './run.ts';
 
 export const APP_SURFACE = 'app';
@@ -161,10 +162,13 @@ export class Dashboard {
       const running = this.store.running.has(spec.id);
       const waiting = spec.humanNeeded !== undefined;
       const reason = (spec.humanNeeded ?? '').length > 70 ? `${spec.humanNeeded!.slice(0, 69)}…` : (spec.humanNeeded ?? '');
+      const pullRequest = pullRequestToShow(spec.pullRequests);
       cards.push({
         id: spec.id,
         title: spec.title,
         ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
+        // A Markdown link, empty when there is no open pull request.
+        pr: pullRequest ? `PR [#${pullRequest.number}](${pullRequest.url})` : '',
         state: running ? 'agent working' : waiting ? `human needed: ${reason}` : spec.dirty ? 'not shared' : 'shared',
         tone: running ? 'busy' : waiting || spec.dirty ? 'warn' : 'ok',
       });
@@ -272,6 +276,7 @@ export class Dashboard {
     const cardBody = ui.column([
       ui.text(bind('title')),
       ui.row([ui.add('Badge', { text: bind('ref') }), ui.add('Badge', { text: bind('state'), tone: bind('tone') })]),
+      ui.text(bind('pr')),
     ]);
     const card = ui.add('KanbanCard', { child: cardBody, dragData: bind('id'), action: event('spec.open', { id: bind('id') }) }, 'board_card');
     const columns = flow.columns.map((column) =>

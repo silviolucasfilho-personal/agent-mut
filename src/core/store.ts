@@ -7,6 +7,13 @@ import { join } from 'node:path';
 import { defaultFlow, fallbackColumn, normalizeFlow } from './flow.ts';
 import type { Flow } from './flow.ts';
 
+/** A pull request linked to a spec's issue, as the last sync saw it. Read-only in agent-mut. */
+export interface LinkedPullRequest {
+  number: number;
+  url: string;
+  open: boolean;
+}
+
 export interface Spec {
   id: string;
   title: string;
@@ -23,6 +30,8 @@ export interface Spec {
   pendingComments: string[];
   /** Why the spec waits for a person ("human needed"); undefined when it does not. */
   humanNeeded?: string;
+  /** Pull requests that close the issue, pulled by sync. */
+  pullRequests?: LinkedPullRequest[];
 }
 
 /** A comment of a spec's GitHub issue, pulled by sync. Read-only in agent-mut; `id` is the GitHub comment id. */
@@ -243,6 +252,11 @@ export class Store extends EventEmitter {
         remoteUpdatedAt: typeof meta.remoteUpdatedAt === 'string' ? meta.remoteUpdatedAt : undefined,
         pendingComments: Array.isArray(meta.pendingComments) ? meta.pendingComments.filter((c) => typeof c === 'string') : [],
         humanNeeded: typeof meta.humanNeeded === 'string' ? meta.humanNeeded : undefined,
+        pullRequests: Array.isArray(meta.pullRequests)
+          ? (meta.pullRequests as Array<Record<string, unknown>>)
+              .filter((p) => typeof p?.number === 'number' && typeof p.url === 'string')
+              .map((p) => ({ number: p.number as number, url: p.url as string, open: p.open === true }))
+          : undefined,
       });
     }
 

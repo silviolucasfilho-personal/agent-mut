@@ -264,6 +264,22 @@ async function syncComments(store: Store, github: GitHub, report: SyncReport): P
   }
 }
 
+/** Pulls the open pull requests that close each shared spec's issue, for the board. Linking is not changed. */
+async function syncPullRequests(store: Store, github: GitHub, report: SyncReport): Promise<void> {
+  for (const spec of store.specs()) {
+    if (spec.issue === undefined) continue;
+    try {
+      const found = await github.pullRequestsClosing(spec.issue);
+      const pullRequests = found.map((pr) => ({ number: pr.number, url: pr.url, open: true })).sort((a, b) => a.number - b.number);
+      const latest = store.getSpec(spec.id);
+      if (!latest || JSON.stringify(latest.pullRequests ?? []) === JSON.stringify(pullRequests)) continue;
+      store.saveSpec({ ...latest, pullRequests });
+    } catch (error) {
+      report.notes.push(`Pull requests of issue #${spec.issue} were not pulled: ${message(error)}`);
+    }
+  }
+}
+
 export interface SyncOptions {
   /**
    * Says whether a spec's local text is kept even when the issue changed (it is pulled
@@ -299,6 +315,7 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
   await syncAgents(store, github, report);
   await syncSpecs(store, github, report, options.keep ?? (() => false));
   await syncComments(store, github, report);
+  await syncPullRequests(store, github, report);
   return report;
 }
 
