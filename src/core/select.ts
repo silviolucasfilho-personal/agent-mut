@@ -128,18 +128,20 @@ export function pullRequestToShow(pullRequests: LinkedPullRequest[] | undefined)
   return (pullRequests ?? []).filter((pr) => pr.open).sort((a, b) => b.number - a.number)[0];
 }
 
-export interface GraphNode {
+// Type aliases, not interfaces: an interface has no implicit index signature,
+// so it would not be assignable to the Json type the dashboard serves.
+export type GraphNode = {
   id: string;
   title: string;
   /** The title of the spec's column. */
   state: string;
-}
+};
 
-export interface GraphEdge {
+export type GraphEdge = {
   /** The spec that depends on `to`. */
   from: string;
   to: string;
-}
+};
 
 /** The id of the column whose specs are ready to build. */
 export const READY_COLUMN = 'plan';
