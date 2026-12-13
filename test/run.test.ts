@@ -334,8 +334,18 @@ test('a spec that an agent cannot finish is parked with the reason, and the run 
   b.controller.start();
   await b.controller.idle();
   assert.equal(b.store.getSpec(specs[0]!.id)!.humanNeeded, 'It made no changes to the repository.');
-  assert.match(b.store.getSpec(specs[1]!.id)!.humanNeeded!, /refused 1 tool call beyond its permissions: Write \/etc\/passwd/);
-  assert.deepEqual([b.column(specs[0]!.id), b.column(specs[1]!.id), b.column(specs[2]!.id)], ['build', 'build', 'done']);
+  // A refused call alone does not mark: the agent's own result decides.
+  assert.equal(b.store.getSpec(specs[1]!.id)!.humanNeeded, undefined);
+  assert.deepEqual([b.column(specs[0]!.id), b.column(specs[1]!.id), b.column(specs[2]!.id)], ['build', 'done', 'done']);
+});
+
+test('a refused call with no changes is marked because it made no changes', async () => {
+  const b = board({ script: (call) => (call.column === 'build' ? { ok: false, reason: 'It made no changes to the repository.', denied: ['Grep'] } : undefined) });
+  const spec = b.add('Refused and empty');
+  b.controller.start();
+  await b.controller.idle();
+  assert.equal(b.store.getSpec(spec.id)!.humanNeeded, 'It made no changes to the repository.');
+  assert.equal(b.column(spec.id), 'build');
 });
 
 test('a rejected review sends the spec back to Build with the review, up to the round limit', async () => {

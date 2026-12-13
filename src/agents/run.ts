@@ -341,7 +341,6 @@ export class RunController {
 
   /** A reason to park the spec when the agent did not do a clean job, or undefined. */
   private problem(outcome: AgentOutcome): string | undefined {
-    if (outcome.denied.length > 0) return `the agent was refused ${outcome.denied.length} tool call${outcome.denied.length === 1 ? '' : 's'} beyond its permissions: ${short(outcome.denied.slice(0, 3).join(', '))}`;
     if (!outcome.ok) return short(outcome.reason ?? 'the agent could not finish');
     return undefined;
   }
