@@ -21,7 +21,7 @@ test('the board is rendered as Markdown with a heading per column and a line per
 
   const { markdown, tabFound } = renderMarkdown(view(surfaces, APP_SURFACE), { tab: 'Board' });
   assert.equal(tabFound, true);
-  assert.match(markdown, /^\*\*agent-mut\*\* · _test_ · \[Sync with GitHub\]/);
+  assert.match(markdown, /^\*\*agent-mut\*\* · _test_ · \[Automatic sync: off\] · \[Sync with GitHub\]/);
   assert.match(markdown, /### Spec · spec-writer \(0\)\n\n_empty_/);
   assert.match(markdown, /### Build \(1\/3\)\n\n- Login · `local` · `not shared` \(`s1`\)/);
   assert.doesNotMatch(markdown, /## Flow/);

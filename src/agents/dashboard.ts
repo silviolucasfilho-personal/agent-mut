@@ -28,6 +28,7 @@ export class Dashboard {
   start(): void {
     this.surfaces.create(APP_SURFACE, this.appComponents(), {
       status: 'Ready.',
+      autoSync: 'Automatic sync: off',
       info: this.info,
       prompt: '',
       draft: { title: '' },
@@ -47,6 +48,11 @@ export class Dashboard {
 
   status(text: string): void {
     this.surfaces.setData(APP_SURFACE, '/status', text);
+  }
+
+  /** The spec that is open in the editor. */
+  get editingSpec(): string | undefined {
+    return this.editing && this.surfaces.has(EDITOR_SURFACE) ? this.editing.id : undefined;
   }
 
   setAppData(path: string, value: Json): void {
@@ -211,6 +217,8 @@ export class Dashboard {
       [
         ui.text('agent-mut', 'h2'),
         ui.add('Text', { text: bind('/info'), variant: 'caption', weight: 1 }),
+        // The label says the current state; pressing it switches.
+        ui.add('Button', { child: ui.text(bind('/autoSync')), action: event('sync.auto'), variant: 'borderless' }, 'auto_sync'),
         ui.button('Sync with GitHub', event('sync.run'), 'primary'),
       ],
       { align: 'center' },
