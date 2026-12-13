@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { readRules } from '../src/core/flow.ts';
 import { normalizeTools } from '../src/core/store.ts';
 import type { Tool } from '../src/core/store.ts';
 import { closesIssue } from '../src/github/gh.ts';
@@ -119,6 +120,17 @@ test('an approved pull request into the default branch is merged, commented and 
   assert.equal(existsSync(join(t.dir, '.agent-mut', 'worktrees', `${t.spec().id}-review`)), false);
   assert.equal(git(t.dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
   assert.equal(git(t.dir, 'status', '--porcelain'), '');
+});
+
+test('a merged pull request whose move to Done a rule refuses leaves the card in place and logs why', async () => {
+  const t = reviewing(['review', 'merge']);
+  t.store.setFlow({ ...t.store.flow, rules: readRules({ requiredConditions: { done: ['all_criteria_checked'] } }, t.store.flow.columns) }, { dirty: true });
+  t.store.saveSpec({ ...t.spec(), body: '## Acceptance criteria\n- [ ] says hello\n' });
+  await t.run();
+
+  assert.equal(t.github.merged.length, 1);
+  assert.equal(t.spec().column, 'review');
+  assert.match(t.log(), /merged, but "Add a greeting" was not moved to Done: Done requires all acceptance criteria to be checked \(0 of 1 checked\)/);
 });
 
 test('pull requests stacked on a merged one are pointed at its base and named in the review', async () => {

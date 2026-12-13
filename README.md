@@ -256,8 +256,12 @@ in it, and are shared by sync. With no rules, a card moves to any column.
 - A move that breaks a rule is refused on the server, the card stays where it
   is, and the message names the rule, e.g. "Review can only move to Build or
   Done" or "Done requires all acceptance criteria to be checked (2 of 5
-  checked)". Moves made by agents in a run are not checked.
-- Only an admin changes rules: the *Flow* tab, or `agent-mut act rules.save` with
+  checked)". Moves made by agents are checked too: a refused move in a run is
+  recorded as a step with the message, and a merge whose closing move is refused
+  stays merged but the card stays put and the refusal is logged. A card with no
+  acceptance criteria passes the "all acceptance criteria checked" condition.
+- Only an admin changes rules: the *Flow* tab (the rules editor is shown to
+  admins only), or `agent-mut act rules.save` with
   `{"rules":{"allowedMoves":{"review":["build","done"]},"requiredConditions":{"done":["all_criteria_checked"]}}}`.
   Column ids must belong to the flow.
 
