@@ -266,7 +266,8 @@ export class RunController {
         this.step(runId, `${column.agent} finished in ${Math.round((Date.now() - began) / 1000)}s`, specId, outcome.commands);
         const problem = this.problem(outcome);
         if (problem) return this.park(runId, specId, problem);
-        if (outcome.ask) {
+        // A merged spec is done: a question asked alongside the merge does not mark it again.
+        if (outcome.ask && !outcome.merged) {
           const questions = outcome.questions ?? sanitizeQuestions({ question: outcome.ask });
           return this.park(runId, specId, `a person is asked: ${outcome.ask}`, questions.length > 0 ? { askedBy: column.agent, askedAt: now(), questions } : undefined);
         }
@@ -341,7 +342,6 @@ export class RunController {
 
   /** A reason to park the spec when the agent did not do a clean job, or undefined. */
   private problem(outcome: AgentOutcome): string | undefined {
-    if (outcome.denied.length > 0) return `the agent was refused ${outcome.denied.length} tool call${outcome.denied.length === 1 ? '' : 's'} beyond its permissions: ${short(outcome.denied.slice(0, 3).join(', '))}`;
     if (!outcome.ok) return short(outcome.reason ?? 'the agent could not finish');
     return undefined;
   }

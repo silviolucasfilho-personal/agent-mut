@@ -323,6 +323,18 @@ test('an agent cannot redirect git by rewriting the .git file of its checkout', 
   assert.doesNotMatch(w.log(), /failed/);
 });
 
+test('a build with one refused call that commits and publishes is not marked, and the log has the refusal', async () => {
+  const w = building(['read', 'edit', 'publish']);
+  w.llm.worker = (request) => {
+    writeFileSync(join(request.cwd, 'greeting.txt'), 'hello\n');
+    return { answer: { comment: 'Added the greeting.' }, denied: ['Grep'] };
+  };
+  await w.run();
+  assert.match(w.log(), /builder: was refused 1 tool call beyond its permissions: Grep/);
+  assert.equal(w.github.pullRequests.length, 1);
+  assert.equal(w.spec().humanNeeded, undefined);
+});
+
 test('refused tool calls and an agent that changes nothing are reported', async () => {
   const w = building(['edit', 'publish']);
   w.llm.worker = () => ({ answer: { comment: 'Nothing to do.' }, denied: ['Read /etc/passwd'] });
