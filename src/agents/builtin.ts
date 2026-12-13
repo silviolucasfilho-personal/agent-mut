@@ -303,10 +303,12 @@ const specAgent: Agent = {
     create: (input, { store, dashboard }) => {
       const title = textOf(input, 'title', 200);
       if (!title) throw new Error('Type a title for the new spec.');
-      const spec = store.createSpec({ title });
+      const body = typeof input.body === 'string' ? input.body.slice(0, 60_000) : undefined;
+      const spec = store.createSpec({ title, body });
       store.log('spec', `created "${title}"`);
       dashboard.setAppData('/draft/title', '');
-      dashboard.openSpec(spec.id);
+      // The command line asks not to open the editor in somebody's browser.
+      if (input.open !== false) dashboard.openSpec(spec.id);
       dashboard.status(`Created "${title}". Write the spec, then sync to share it as an issue.`);
     },
     open: (input, { dashboard }) => dashboard.openSpec(textOf(input, 'id', 60)),

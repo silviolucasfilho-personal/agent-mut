@@ -41,10 +41,10 @@ agent-mut act <action> [json]  send an action, as a button of the interface woul
   --no-auto-sync  --sync-interval <seconds>
 ```
 
-`sync`, `spec new` and `status` load the state from the files once, and so does a
-running workspace: after `spec new`, restart the workspace (or sync both) to see
-the new spec there. `render` and `act` talk to the running workspace when there is
-one for the project on `--port`, and work on the files when there is not.
+`sync`, `spec new`, `status`, `render` and `act` talk to the running workspace when
+there is one for the project on `--port`, so they share one live state: a spec made
+with `spec new` appears in the open board at once. When no workspace runs, they work
+on the files in `.agent-mut/`, and a workspace started later shows the result.
 
 ## Without a browser
 
