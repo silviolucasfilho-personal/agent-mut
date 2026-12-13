@@ -6,10 +6,10 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { catalogDocument } from './a2ui/catalog.ts';
-import type { ServerMessage } from './a2ui/protocol.ts';
+import type { ServerMessage, UserAction } from './a2ui/protocol.ts';
 import { Surfaces } from './a2ui/surfaces.ts';
 import { builtinAgents } from './agents/builtin.ts';
-import { Dashboard } from './agents/dashboard.ts';
+import { APP_SURFACE, Dashboard } from './agents/dashboard.ts';
 import type { Llm } from './agents/llm.ts';
 import { Runtime } from './agents/runtime.ts';
 import type { Store } from './core/store.ts';
@@ -51,6 +51,29 @@ function send(response: ServerResponse, status: number, body: string, type = 'ap
   response.end(body);
 }
 
+export interface ActionReport {
+  /** The status line the action left, or null when it did not write one. */
+  status: string | null;
+  /** Specs that an agent is still working on. */
+  running: number;
+}
+
+/** Runs an action and tells what the agents answered. */
+export async function runAndReport(runtime: Runtime, action: Pick<UserAction, 'name' | 'context'>): Promise<ActionReport> {
+  const { surfaces, dashboard, store } = runtime.context;
+  const read = (): string => {
+    const status = (surfaces.data(APP_SURFACE) as { status?: unknown } | undefined)?.status;
+    return typeof status === 'string' ? status : '';
+  };
+  // Cleared first, so that an answer equal to the previous one still counts as an answer.
+  const before = read();
+  dashboard.status('');
+  await runtime.dispatch(action);
+  const status = read();
+  if (!status) dashboard.status(before);
+  return { status: status || null, running: store.running.size };
+}
+
 export function createApp(options: { store: Store; llm: Llm; github: GitHub | undefined }): App {
   const { store, llm, github } = options;
   const surfaces = new Surfaces();
@@ -87,6 +110,11 @@ export function createApp(options: { store: Store; llm: Llm; github: GitHub | un
         return;
       }
 
+      // The current surfaces in one answer, for renderers that draw once (`agent-mut render`).
+      if (request.method === 'GET' && url.pathname === '/a2ui/snapshot') {
+        return send(response, 200, JSON.stringify({ project: store.projectDir, messages: surfaces.snapshot() }));
+      }
+
       if (request.method === 'GET' && url.pathname === '/a2ui/catalog.json') {
         return send(response, 200, JSON.stringify(catalogDocument(), null, 2));
       }
@@ -110,6 +138,12 @@ export function createApp(options: { store: Store; llm: Llm; github: GitHub | un
         const action = message?.action;
         if (!action || typeof action.name !== 'string') return send(response, 400, '{"error":"expected an A2UI action"}');
         const context = action.context !== null && typeof action.context === 'object' && !Array.isArray(action.context) ? action.context : {};
+        // `?wait=1` is for a caller with no stream to watch (`agent-mut act`): it gets
+        // the status line once the action has run.
+        if (url.searchParams.get('wait') === '1') {
+          if (!runtime.has(action.name)) return send(response, 404, JSON.stringify({ error: `unknown action: ${action.name.slice(0, 80)}` }));
+          return send(response, 200, JSON.stringify(await runAndReport(runtime, { name: action.name, context: context as never })));
+        }
         // Answer at once; the agents report through the surfaces.
         send(response, 202, '{}');
         void runtime.dispatch({ name: action.name, context: context as never });

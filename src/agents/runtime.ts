@@ -46,6 +46,10 @@ export class Runtime {
     }
   }
 
+  has(name: string): boolean {
+    return this.handlers.has(name);
+  }
+
   /** Runs an action. Failures are reported in the interface and the activity log, never thrown. */
   async dispatch(action: Pick<UserAction, 'name' | 'context'>): Promise<void> {
     const entry = this.handlers.get(action.name);

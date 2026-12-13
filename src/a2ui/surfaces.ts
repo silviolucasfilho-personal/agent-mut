@@ -50,6 +50,11 @@ export class Surfaces extends EventEmitter {
     this.send({ version: '1.0', deleteSurface: { surfaceId } });
   }
 
+  /** The data model of a surface, or undefined when it is not open. */
+  data(surfaceId: string): Json | undefined {
+    return this.surfaces.get(surfaceId)?.dataModel;
+  }
+
   /** Messages that rebuild the current state in a new renderer. */
   snapshot(): ServerMessage[] {
     return [...this.surfaces].map(([surfaceId, surface]) => ({

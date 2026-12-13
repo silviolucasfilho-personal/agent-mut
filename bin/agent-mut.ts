@@ -7,7 +7,14 @@ import { Store } from '../src/core/store.ts';
 import { GhCli } from '../src/github/gh.ts';
 import type { GitHub } from '../src/github/gh.ts';
 import { describeReport, syncAll } from '../src/github/sync.ts';
-import { createApp } from '../src/server.ts';
+import { createApp, runAndReport } from '../src/server.ts';
+import type { ActionReport, App } from '../src/server.ts';
+import { renderMarkdown, resolveRefs, surfacesOf } from '../src/a2ui/markdown.ts';
+import type { SurfaceView } from '../src/a2ui/markdown.ts';
+import { getPointer } from '../src/a2ui/protocol.ts';
+import type { Json, ServerMessage } from '../src/a2ui/protocol.ts';
+import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
+import { realpathSync } from 'node:fs';
 
 const HELP = `agent-mut - spec-driven flows on GitHub issues, with agent-generated interfaces
 
@@ -16,12 +23,19 @@ Usage:
   agent-mut sync                 Share and pull specs, the flow and the agents through GitHub issues
   agent-mut spec new <title>     Create a spec in the first column (reads the body from stdin when piped)
   agent-mut status               Print the board
+  agent-mut render               Print the interface as Markdown (from the running workspace when there is one)
+  agent-mut act <action> [json]  Send an action, as a button of the interface would (context from the argument or stdin)
 
 Options:
   --port <number>    Port for serve (default 4747)
   --repo <owner/name>  GitHub repository (default: the repository of the current directory)
   --no-github        Work without GitHub
   --model <name>     Model for the agents (default: sonnet, or $AGENT_MUT_MODEL)
+  --tab <title>      render: only this tab (Board, Flow, Agents, Activity)
+  --spec <id|issue>  render: only this spec, opened in the editor
+  --surface <id>     render: only this surface; act: the surface whose data {"@path": …} refers to (default app)
+  --actions          render: show the action behind every button, card and column
+  --data <pointer>   render: print the data at this JSON Pointer instead, as JSON
   -h, --help         Show this help
 `;
 
@@ -31,6 +45,20 @@ async function connect(store: Store, repoOption: string | undefined, enabled: bo
   if (!repo) return undefined;
   if (repo !== store.repo) store.setRepo(repo);
   return new GhCli(repo);
+}
+
+/** The surfaces of the workspace running for this project on `port`, if there is one. */
+async function liveSnapshot(port: number, projectDir: string): Promise<ServerMessage[] | undefined> {
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/a2ui/snapshot`, { signal: AbortSignal.timeout(1500) });
+    if (!response.ok) return undefined;
+    const body = (await response.json()) as { project?: unknown; messages?: unknown };
+    // Another project's workspace may be listening on this port.
+    if (typeof body.project !== 'string' || realpathSync(body.project) !== realpathSync(projectDir)) return undefined;
+    return Array.isArray(body.messages) ? (body.messages as ServerMessage[]) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 async function stdinText(): Promise<string> {
@@ -48,6 +76,11 @@ async function main(): Promise<number> {
       repo: { type: 'string' },
       'no-github': { type: 'boolean', default: false },
       model: { type: 'string' },
+      tab: { type: 'string' },
+      spec: { type: 'string' },
+      surface: { type: 'string' },
+      actions: { type: 'boolean', default: false },
+      data: { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -57,12 +90,12 @@ async function main(): Promise<number> {
   }
 
   const command = positionals[0] ?? 'serve';
+  const port = Number(values.port);
   const store = new Store(process.cwd());
   const github = await connect(store, values.repo, !values['no-github']);
 
   switch (command) {
     case 'serve': {
-      const port = Number(values.port);
       if (!Number.isInteger(port) || port < 1 || port > 65535) {
         process.stderr.write(`Invalid port: ${values.port}\n`);
         return 2;
@@ -98,6 +131,105 @@ async function main(): Promise<number> {
       const spec = store.createSpec({ title, body: await stdinText() });
       process.stdout.write(`Created ${spec.id} "${spec.title}" in ${store.flow.columns[0]!.title}. Run \`agent-mut sync\` to share it.\n`);
       return 0;
+    }
+    case 'render': {
+      const local = (): App => createApp({ store, llm: new ClaudeCli(values.model), github });
+      let views: SurfaceView[];
+      let source: string;
+      if (values.spec !== undefined) {
+        // A spec is read from the files (the running workspace saves every change), so
+        // that looking at one does not open a panel in somebody's browser.
+        const key = values.spec.trim().replace(/^#/, '');
+        const spec = /^\d+$/.test(key) ? store.specByIssue(Number(key)) : store.getSpec(key);
+        if (!spec) {
+          process.stderr.write(`There is no spec "${values.spec}". Use its id (s3) or its issue number (6).\n`);
+          return 1;
+        }
+        const app = local();
+        app.runtime.context.dashboard.openSpec(spec.id);
+        views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === EDITOR_SURFACE);
+        source = `spec ${spec.id}, read from .agent-mut`;
+      } else {
+        const live = await liveSnapshot(port, store.projectDir);
+        views = surfacesOf(live ?? local().surfaces.snapshot());
+        source = live ? `live from http://127.0.0.1:${port}` : 'read from .agent-mut (the workspace is not running)';
+        if (values.surface !== undefined) views = views.filter((view) => view.surfaceId === values.surface);
+        if (views.length === 0) {
+          process.stderr.write(`There is no surface "${values.surface}".\n`);
+          return 1;
+        }
+      }
+      if (values.data !== undefined) {
+        const value = getPointer(views[0]!.dataModel, values.data);
+        if (value === undefined) {
+          process.stderr.write(`There is no data at ${values.data}.\n`);
+          return 1;
+        }
+        process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
+        return 0;
+      }
+      const rendered = views.map((view) => ({ view, ...renderMarkdown(view, { tab: values.tab, actions: values.actions }) }));
+      if (values.tab !== undefined && !rendered.some((item) => item.tabFound)) {
+        process.stderr.write(`There is no tab "${values.tab}".\n`);
+        return 1;
+      }
+      // With a tab asked for, the panels beside the main surface are left out.
+      const shown = values.tab === undefined ? rendered : rendered.filter((item) => item.tabFound);
+      const parts = shown.map((item) =>
+        item.view.surfaceId === APP_SURFACE || shown.length === 1 ? item.markdown : `---\n\n**Panel \`${item.view.surfaceId}\`**\n\n${item.markdown}`,
+      );
+      process.stdout.write(`${parts.join('\n\n')}\n\n_${source}_\n`);
+      return 0;
+    }
+    case 'act': {
+      const name = positionals[1];
+      const raw = positionals[2] ?? (await stdinText());
+      if (!name) {
+        process.stderr.write('Usage: agent-mut act <action> [json context]\n');
+        return 2;
+      }
+      let context: Json;
+      try {
+        context = raw ? (JSON.parse(raw) as Json) : {};
+      } catch {
+        process.stderr.write('The context is not valid JSON.\n');
+        return 2;
+      }
+      if (context === null || typeof context !== 'object' || Array.isArray(context)) {
+        process.stderr.write('The context must be a JSON object.\n');
+        return 2;
+      }
+      const surfaceId = values.surface ?? APP_SURFACE;
+      const dataOf = (views: SurfaceView[]): Json => views.find((view) => view.surfaceId === surfaceId)?.dataModel ?? {};
+      const live = await liveSnapshot(port, store.projectDir);
+      let report: ActionReport;
+      if (live) {
+        const response = await fetch(`http://127.0.0.1:${port}/a2ui/message?wait=1`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ version: '1.0', action: { name, surfaceId, context: resolveRefs(context, dataOf(surfacesOf(live))) } }),
+        });
+        const answer = (await response.json()) as ActionReport & { error?: string };
+        if (!response.ok) {
+          process.stderr.write(`${answer.error ?? `The workspace answered ${response.status}`}\n`);
+          return 1;
+        }
+        report = answer;
+      } else {
+        const app = createApp({ store, llm: new ClaudeCli(values.model), github });
+        if (!app.runtime.has(name)) {
+          process.stderr.write(`unknown action: ${name}\n`);
+          return 1;
+        }
+        const resolved = resolveRefs(context, dataOf(surfacesOf(app.surfaces.snapshot())));
+        report = await runAndReport(app.runtime, { name, context: resolved as never });
+        // Nobody is left to finish the work once this process ends, so wait for the agents.
+        while (store.running.size > 0) await new Promise((resolve) => setTimeout(resolve, 200));
+        report.running = 0;
+      }
+      const working = report.running > 0 ? ` An agent is still working on ${report.running} spec${report.running === 1 ? '' : 's'}; render again to see the result.` : '';
+      process.stdout.write(`${report.status ?? 'Done.'}${working}\n`);
+      return report.status?.startsWith('⚠') ? 1 : 0;
     }
     case 'status': {
       for (const column of store.flow.columns) {
