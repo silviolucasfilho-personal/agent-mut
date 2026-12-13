@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { branchName } from '../src/agents/repo.ts';
@@ -187,6 +187,23 @@ test('a .github/ commit from an earlier run keeps the whole branch unpublished',
   await again();
   assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
   assert.deepEqual(w.github.pullRequests, []);
+});
+
+test('a workflow file renamed out of .github/ is not published either', async () => {
+  const w = building(['edit', 'publish'], { issue: 7 });
+  mkdirSync(join(w.dir, '.github', 'workflows'), { recursive: true });
+  writeFileSync(join(w.dir, '.github', 'workflows', 'ci.yml'), 'on: push\n');
+  git(w.dir, 'add', '-A');
+  git(w.dir, 'commit', '-q', '-m', 'ci');
+  w.llm.worker = (request) => {
+    mkdirSync(join(request.cwd, 'docs'));
+    renameSync(join(request.cwd, '.github', 'workflows', 'ci.yml'), join(request.cwd, 'docs', 'ci.yml'));
+    return { answer: { comment: 'Moved CI.' }, denied: [] };
+  };
+  await w.run();
+  assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
+  assert.deepEqual(w.github.pullRequests, []);
+  assert.match(w.spec().pendingComments[0]!, /The branch touches `\.github\/`, which an agent may not publish/);
 });
 
 test('commits left local by an earlier run are published once publishing is allowed', async () => {

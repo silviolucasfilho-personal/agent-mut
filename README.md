@@ -102,6 +102,8 @@ An agent has no tools unless you grant them in the *Agents* tab.
 | Read | Reads a checkout of the repository, then rewrites the spec text. |
 | Read + change files | Implements the spec on the branch `agent-mut/<issue>-<title>`. agent-mut commits the result. The spec text stays; the agent leaves a comment. |
 | … + publish | agent-mut also pushes the branch and opens a pull request that closes the spec's issue. |
+| Review | Reads the open pull request that closes the spec's issue, in a checkout of its branch, and answers approve or reject. agent-mut posts the review on the pull request and on the issue. |
+| Review + merge | agent-mut also merges a pull request the agent approved, and moves the spec to the closing column. |
 
 - The agent works in a git worktree under `.agent-mut/worktrees/`, created from the
   project's current commit and removed after the run. Your working tree, your
@@ -115,6 +117,18 @@ An agent has no tools unless you grant them in the *Agents* tab.
 - The pull request targets the project's current branch when the remote has it,
   otherwise the repository's default branch.
 - Running the agent again continues the same branch and pull request.
+- **What a reviewing agent sees:** the spec, the pull request's description and
+  diff, and the files of its branch, all as data. It cannot run the tests.
+- **A pull request is merged only when all of this holds:** the agent approved it
+  and has the *merge* tool; its base is the repository's default branch (a stacked
+  pull request waits); it is not a draft and not from a fork; it does not touch
+  `.github/`; GitHub reports no conflicts; its checks are not failing or running;
+  and the branch is still at the commit that was reviewed. Otherwise the review
+  says which rule stopped it. When the repository runs no checks, the agent's
+  reading is the only check before the merge.
+- The merge is a merge commit. Open pull requests that were stacked on the merged
+  branch are pointed at the default branch. The branch itself is kept: deleting
+  it would close those pull requests.
 - Tools are granted per machine and are not shared. If an agent's instructions
   change on GitHub, the next sync switches its tools off until you review it. An
   agent saved by the assistant has no tools.
