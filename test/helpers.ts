@@ -86,7 +86,7 @@ export class FakeGitHub implements GitHub {
     throw new Error('no pull requests here');
   }
 
-  async mergePullRequest(_number: number, _headOid: string): Promise<void> {
+  async mergePullRequest(_pullRequest: Pick<PullRequest, 'number' | 'head' | 'base'>, _headOid: string): Promise<number[]> {
     throw new Error('no pull requests here');
   }
 }
@@ -112,8 +112,12 @@ export class ReviewGitHub extends FakeGitHub {
     return { headOid: pullRequest.headOid, mergeable: true, checks: 'none', ...this.statuses.get(number) };
   }
 
-  override async mergePullRequest(number: number, headOid: string): Promise<void> {
-    this.merged.push({ number, headOid });
+  override async mergePullRequest(pullRequest: Pick<PullRequest, 'number' | 'head' | 'base'>, headOid: string): Promise<number[]> {
+    this.merged.push({ number: pullRequest.number, headOid });
+    // Pull requests stacked on the merged branch move to its base.
+    const stacked = this.open.filter((other) => other.base === pullRequest.head);
+    for (const other of stacked) other.base = pullRequest.base;
+    return stacked.map((other) => other.number);
   }
 }
 

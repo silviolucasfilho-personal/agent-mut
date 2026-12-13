@@ -55,8 +55,12 @@ export interface GitHub {
   pullRequestsClosing(issue: number): Promise<PullRequest[]>;
   commentPullRequest(number: number, body: string): Promise<void>;
   pullRequestStatus(number: number): Promise<PullRequestStatus>;
-  /** Merges with a merge commit, only if the head is still `headOid`, and deletes the head branch on GitHub. */
-  mergePullRequest(number: number, headOid: string): Promise<void>;
+  /**
+   * Merges with a merge commit, only if the head is still `headOid`. Open pull requests
+   * that were stacked on its branch are then pointed at its base; their numbers are
+   * returned. The branch is kept: deleting it would close those pull requests.
+   */
+  mergePullRequest(pullRequest: Pick<PullRequest, 'number' | 'head' | 'base'>, headOid: string): Promise<number[]>;
 }
 
 /** Whether a pull request description closes the issue, in the words GitHub itself acts on. */
@@ -221,9 +225,16 @@ export class GhCli implements GitHub {
     return { headOid: row.headRefOid, mergeable: row.mergeable === 'MERGEABLE', checks };
   }
 
-  async mergePullRequest(number: number, headOid: string): Promise<void> {
-    // With -R, gh works on GitHub only: it does not switch or delete local branches.
-    await this.gh(['pr', 'merge', String(number), '--merge', '--match-head-commit', headOid, '--delete-branch']);
+  async mergePullRequest(pullRequest: Pick<PullRequest, 'number' | 'head' | 'base'>, headOid: string): Promise<number[]> {
+    // With -R, gh works on GitHub only: it does not touch local branches.
+    await this.gh(['pr', 'merge', String(pullRequest.number), '--merge', '--match-head-commit', headOid]);
+    const stacked = JSON.parse(await this.gh(['pr', 'list', '--base', pullRequest.head, '--state', 'open', '--json', 'number'])) as Array<{ number: number }>;
+    const moved: number[] = [];
+    for (const { number } of stacked) {
+      // Best effort: the merge is done, and a pull request that could not be moved is still open.
+      await this.gh(['pr', 'edit', String(number), '--base', pullRequest.base]).then(() => moved.push(number), () => {});
+    }
+    return moved;
   }
 
   async ensureLabels(labels: Label[]): Promise<void> {

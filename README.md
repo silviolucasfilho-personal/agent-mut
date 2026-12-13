@@ -126,8 +126,9 @@ An agent has no tools unless you grant them in the *Agents* tab.
   and the branch is still at the commit that was reviewed. Otherwise the review
   says which rule stopped it. When the repository runs no checks, the agent's
   reading is the only check before the merge.
-- The merge is a merge commit, and the head branch is deleted on GitHub, so that
-  pull requests stacked on it move to the default branch.
+- The merge is a merge commit. Open pull requests that were stacked on the merged
+  branch are pointed at the default branch. The branch itself is kept: deleting
+  it would close those pull requests.
 - Tools are granted per machine and are not shared. If an agent's instructions
   change on GitHub, the next sync switches its tools off until you review it. An
   agent saved by the assistant has no tools.

@@ -115,6 +115,14 @@ test('an approved pull request into the default branch is merged, commented and 
   assert.equal(git(t.dir, 'status', '--porcelain'), '');
 });
 
+test('pull requests stacked on a merged one are pointed at its base and named in the review', async () => {
+  const t = reviewing(['review', 'merge']);
+  t.github.open.push({ ...t.github.open[0]!, number: 8, body: 'Closes #2.', head: 'next', base: 'feature' });
+  await t.run();
+  assert.equal(t.github.open[1]!.base, 'main');
+  assert.match(t.github.reviews[0]!.body, /agent-mut merged it into `main`\. Stacked on it and now based on `main`: #8\.$/);
+});
+
 test('a rejected pull request is not merged and the spec stays in Review', async () => {
   const t = reviewing(['review', 'merge']);
   t.answer('reject', 'The greeting is missing a test.');

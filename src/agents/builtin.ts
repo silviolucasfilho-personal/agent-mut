@@ -288,9 +288,10 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
       if (blocked) {
         outcome = blocked;
       } else {
-        await github.mergePullRequest(pullRequest.number, oid);
+        const moved = await github.mergePullRequest(pullRequest, oid);
         merged = true;
-        outcome = `agent-mut merged it into \`${pullRequest.base}\`.`;
+        const stacked = moved.length > 0 ? ` Stacked on it and now based on \`${pullRequest.base}\`: ${moved.map((n) => `#${n}`).join(', ')}.` : '';
+        outcome = `agent-mut merged it into \`${pullRequest.base}\`.${stacked}`;
       }
     } catch (error) {
       outcome = `Merging failed (${errorMessage(error)}).`;
