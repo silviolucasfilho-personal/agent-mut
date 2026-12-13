@@ -159,15 +159,22 @@ test('an agent with an invalid interface is built without a screen and the failu
 });
 
 test('an action on an agent surface reaches only the agent that declared it', async () => {
-  const { runtime, act } = workspace();
-  await act('agent.save', { name: 'alpha', description: 'A.', instructions: 'A.', interface: agentScreen('beta.go') });
-  await act('agent.save', { name: 'beta', description: 'B.', instructions: 'B.', interface: agentScreen('go') });
+  const llm = new FakeLlm([{ comment: 'alpha done' }, { comment: 'beta done' }]);
+  const { runtime, act } = workspace({ llm });
+  await act('agent.save', { name: 'alpha', description: 'A.', instructions: 'Alpha rules.', interface: agentScreen('beta.go') });
+  await act('agent.save', { name: 'beta', description: 'B.', instructions: 'Beta rules.', interface: agentScreen('go') });
   const received: Array<[string, string]> = [];
   runtime.on('agent-action', (agent: string, action: { name: string }) => received.push([agent, action.name]));
 
   // The action names another agent, but the surface's owner is what counts.
   await runtime.dispatch({ name: 'beta.go', context: {}, surfaceId: 'agent_alpha' });
+  assert.equal(llm.requests.length, 1);
+  assert.match(llm.requests[0]!.system, /Alpha rules/);
+  assert.doesNotMatch(llm.requests[0]!.system, /Beta rules/);
+  assert.match(llm.requests[0]!.prompt, /beta\.go/);
   await runtime.dispatch({ name: 'go', context: {}, surfaceId: 'agent_beta' });
+  assert.equal(llm.requests.length, 2);
+  assert.match(llm.requests[1]!.system, /Beta rules/);
   assert.deepEqual(received, [['alpha', 'beta.go'], ['beta', 'go']]);
 });
 

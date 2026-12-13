@@ -137,8 +137,10 @@ An agent has no tools unless you grant them in the *Agents* tab.
   components in the `agent.save` action. Saving the agent shows it as a panel. It
   goes through the same catalog check as the assistant's panels; if it fails, the
   agent is still saved, without a screen, and the reason is in the activity log.
-  Actions on the panel are delivered to that agent only (the runtime emits
-  `agent-action`), never to another agent or to the built-in ones. The interface
+  Actions on the panel are delivered to that agent only: the runtime runs that
+  agent's model with the action and shows its reply in the status line and the
+  activity log (it also emits `agent-action`). They never reach another agent or
+  the built-in ones. The interface
   stays on this machine.
 
 ## Autonomous run
