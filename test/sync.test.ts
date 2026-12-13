@@ -61,7 +61,7 @@ test('a second workspace pulls everything, and remote edits reach the first', as
   const github = new FakeGitHub();
   const alice = new Store(tempProject());
   alice.setFlow(normalizeFlow({ columns: [{ title: 'Ideas' }, { title: 'Doing' }, { title: 'Shipped', closes: true }] }), { dirty: true });
-  alice.saveAgent({ name: 'reviewer', description: 'Reviews', instructions: 'Review the spec.', dirty: true });
+  alice.saveAgent({ name: 'reviewer', description: 'Reviews', instructions: 'Review the spec.', tools: [], dirty: true });
   const login = alice.createSpec({ title: 'Login', column: 'doing' });
   const old = alice.createSpec({ title: 'Old thing', column: 'shipped' });
   await syncAll(alice, github);

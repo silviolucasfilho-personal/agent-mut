@@ -31,7 +31,7 @@ export class Dashboard {
       info: this.info,
       prompt: '',
       draft: { title: '' },
-      agentDraft: { name: '', description: '', instructions: '' },
+      agentDraft: { name: '', description: '', instructions: '', tools: [] },
       board: this.boardData(),
       counts: this.countData(),
       flow: this.flowData(),
@@ -179,6 +179,8 @@ export class Dashboard {
     return this.store.agents().map((agent) => ({
       name: agent.name,
       description: agent.description || 'No description.',
+      tools: agent.tools.length > 0 ? `tools: ${agent.tools.join(', ')}` : 'no tools',
+      toolsTone: agent.tools.includes('publish') ? 'warn' : agent.tools.length > 0 ? 'busy' : '',
       state: agent.dirty || agent.issue === undefined ? 'not shared' : `shared in #${agent.issue}`,
       tone: agent.dirty || agent.issue === undefined ? 'warn' : 'ok',
     }));
@@ -303,6 +305,7 @@ export class Dashboard {
         child: ui.row(
           [
             ui.column([ui.text(bind('name'), 'h4'), ui.text(bind('description'))], { weight: 1 }),
+            ui.add('Badge', { text: bind('tools'), tone: bind('toolsTone') }),
             ui.add('Badge', { text: bind('state'), tone: bind('tone') }),
             ui.button('Edit', event('agent.edit', { name: bind('name') }), 'borderless'),
             ui.button('Delete', event('agent.delete', { name: bind('name') }), 'borderless'),
@@ -316,6 +319,7 @@ export class Dashboard {
       name: bind('/agentDraft/name'),
       description: bind('/agentDraft/description'),
       instructions: bind('/agentDraft/instructions'),
+      tools: bind('/agentDraft/tools'),
     };
     const agentsTab = ui.column([
       ui.add('List', { children: each('/agents', agentRow) }),
@@ -325,6 +329,21 @@ export class Dashboard {
       ui.add('TextField', { label: 'Name', placeholder: 'e.g. test-designer', value: draft.name }),
       ui.add('TextField', { label: 'What it does', value: draft.description }),
       ui.add('TextField', { label: 'Instructions', value: draft.instructions, variant: 'longText' }),
+      ui.add('ChoicePicker', {
+        label: 'Tools (granted on this machine only; none by default)',
+        options: [
+          { label: 'Read the repository', value: 'read' },
+          { label: 'Change files on a branch', value: 'edit' },
+          { label: 'Push the branch and open a pull request', value: 'publish' },
+        ],
+        value: draft.tools,
+        variant: 'multipleSelection',
+        displayStyle: 'chips',
+      }),
+      ui.text(
+        'Without tools an agent only rewrites the spec. With tools it works in a separate checkout and never runs commands; agent-mut makes the commit, and pushes only for an agent that may publish.',
+        'caption',
+      ),
       ui.row([
         ui.button('Draft with the model', event('agent.draft', { name: draft.name, description: draft.description })),
         ui.button('Save agent', event('agent.save', draft), 'primary'),

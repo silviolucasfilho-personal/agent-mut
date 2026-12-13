@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { Surfaces } from '../src/a2ui/surfaces.ts';
 import { builtinAgents } from '../src/agents/builtin.ts';
 import { Dashboard } from '../src/agents/dashboard.ts';
-import type { Llm, LlmRequest } from '../src/agents/llm.ts';
+import type { Llm, LlmRequest, WorkRequest, WorkResult } from '../src/agents/llm.ts';
 import { Runtime } from '../src/agents/runtime.ts';
 import { Store } from '../src/core/store.ts';
 import type { GitHub, Issue, Label } from '../src/github/gh.ts';
@@ -62,16 +62,39 @@ export class FakeGitHub implements GitHub {
   async ensureLabels(labels: Label[]): Promise<void> {
     for (const label of labels) this.labels.add(label.name);
   }
+
+  readonly pullRequests: Array<{ head: string; base: string; title: string; body: string }> = [];
+
+  async defaultBranch(): Promise<string> {
+    return 'main';
+  }
+
+  async createPullRequest(input: { head: string; base: string; title: string; body: string }): Promise<{ url: string }> {
+    const existing = this.pullRequests.findIndex((pr) => pr.head === input.head);
+    if (existing < 0) this.pullRequests.push(input);
+    return { url: `https://github.com/${this.repo}/pull/${existing < 0 ? this.pullRequests.length : existing + 1}` };
+  }
 }
 
 /** A language model that answers from a queue. */
 export class FakeLlm implements Llm {
   readonly name = 'fake';
   readonly requests: LlmRequest[] = [];
-  private readonly answers: unknown[];
+  readonly answers: unknown[];
+
+  readonly workRequests: WorkRequest[] = [];
+  /** Stands in for the model working with file tools: it may change files in `request.cwd`. */
+  worker: (request: WorkRequest) => WorkResult = () => {
+    throw new Error('no worker set');
+  };
 
   constructor(answers: unknown[] = []) {
     this.answers = answers;
+  }
+
+  async work(request: WorkRequest): Promise<WorkResult> {
+    this.workRequests.push(request);
+    return this.worker(request);
   }
 
   async json(request: LlmRequest): Promise<unknown> {
@@ -81,8 +104,8 @@ export class FakeLlm implements Llm {
   }
 }
 
-export function workspace(options: { llm?: Llm; github?: GitHub } = {}) {
-  const store = new Store(tempProject());
+export function workspace(options: { llm?: Llm; github?: GitHub; dir?: string } = {}) {
+  const store = new Store(options.dir ?? tempProject());
   const surfaces = new Surfaces();
   const dashboard = new Dashboard(store, surfaces, 'test');
   const llm = options.llm ?? new FakeLlm();

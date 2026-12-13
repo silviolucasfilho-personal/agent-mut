@@ -26,6 +26,9 @@ export interface GitHub {
   setState(number: number, state: 'open' | 'closed'): Promise<void>;
   comment(number: number, body: string): Promise<void>;
   ensureLabels(labels: Label[]): Promise<void>;
+  defaultBranch(): Promise<string>;
+  /** Opens a pull request, or returns the open one that already exists for `head`. */
+  createPullRequest(input: { head: string; base: string; title: string; body: string }): Promise<{ url: string }>;
 }
 
 export interface RunResult {
@@ -35,9 +38,11 @@ export interface RunResult {
 }
 
 /** Runs a program without a shell; `input` is written to its stdin. */
-export function run(command: string, args: string[], options: { input?: string; cwd?: string; timeoutMs?: number } = {}): Promise<RunResult> {
+export function run(command: string, args: string[], options: { input?: string; cwd?: string; timeoutMs?: number; env?: Record<string, string> } = {},
+): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const env = options.env ? { ...process.env, ...options.env } : process.env;
+    const child = spawn(command, args, { cwd: options.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     const timer = options.timeoutMs ? setTimeout(() => child.kill('SIGTERM'), options.timeoutMs) : undefined;
@@ -127,6 +132,20 @@ export class GhCli implements GitHub {
 
   async comment(number: number, body: string): Promise<void> {
     await this.gh(['issue', 'comment', String(number), '--body-file', '-'], body);
+  }
+
+  async defaultBranch(): Promise<string> {
+    // `gh repo view` takes the repository as an argument, not through -R.
+    const result = await run('gh', ['repo', 'view', this.repo, '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name'], { timeoutMs: 60_000 });
+    if (result.code !== 0) throw new Error(`gh repo view failed: ${result.stderr.trim() || `exit ${result.code}`}`);
+    return result.stdout.trim() || 'main';
+  }
+
+  async createPullRequest(input: { head: string; base: string; title: string; body: string }): Promise<{ url: string }> {
+    const open = JSON.parse(await this.gh(['pr', 'list', '--head', input.head, '--state', 'open', '--json', 'url'])) as Array<{ url: string }>;
+    if (open[0]) return { url: open[0].url };
+    const out = await this.gh(['pr', 'create', '--head', input.head, '--base', input.base, '--title', input.title, '--body-file', '-'], input.body);
+    return { url: out.trim().split('\n').pop() ?? '' };
   }
 
   async ensureLabels(labels: Label[]): Promise<void> {

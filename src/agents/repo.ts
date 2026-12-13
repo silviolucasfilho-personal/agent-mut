@@ -1,0 +1,112 @@
+// Git work for agents that were granted tools. The agent gets a worktree of its
+// own under `.agent-mut/worktrees/`, so the user's working tree is never touched.
+// The model only reads and edits files there: every git command is run by
+// agent-mut, never by the model.
+
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { run } from '../github/gh.ts';
+
+async function git(cwd: string, args: string[], options: { input?: string; env?: Record<string, string> } = {}): Promise<string> {
+  // Hooks are switched off: they could run project scripts that an agent has just changed.
+  const result = await run('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd, timeoutMs: 120_000, ...options });
+  if (result.code !== 0) throw new Error(`git ${args[0]} failed: ${result.stderr.trim() || `exit ${result.code}`}`);
+  return result.stdout;
+}
+
+async function gitOk(cwd: string, args: string[]): Promise<boolean> {
+  try {
+    await git(cwd, args);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The branch an agent works on for a spec: `agent-mut/<issue number or spec id>-<slug of the title>`. */
+export function branchName(spec: { id: string; issue?: number; title: string }): string {
+  const slug = spec.title
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+    .replace(/-+$/, '');
+  return `agent-mut/${spec.issue ?? spec.id}-${slug || 'spec'}`;
+}
+
+export class Checkout {
+  readonly path: string;
+  readonly branch: string | undefined;
+  private readonly projectDir: string;
+  private readonly env: Record<string, string>;
+
+  private constructor(projectDir: string, path: string, branch: string | undefined, gitDir: string) {
+    this.projectDir = projectDir;
+    this.path = path;
+    this.branch = branch;
+    // The repository is named explicitly from here on. The `.git` file inside the
+    // worktree is a file the agent can edit, and it must not decide where git looks.
+    this.env = { GIT_DIR: gitDir, GIT_WORK_TREE: path };
+  }
+
+  /**
+   * Creates a worktree of the project's current commit. With a branch, the worktree
+   * is on that branch: an existing one is continued, a new one starts at the current
+   * commit. Without a branch the worktree is detached, for agents that only read.
+   */
+  static async open(projectDir: string, name: string, branch?: string): Promise<Checkout> {
+    if (!(await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', 'HEAD']))) {
+      throw new Error('agents with tools need a git repository with at least one commit');
+    }
+    const path = join(projectDir, '.agent-mut', 'worktrees', name);
+    if (existsSync(path)) await git(projectDir, ['worktree', 'remove', '--force', path]);
+    await git(projectDir, ['worktree', 'prune']);
+    if (branch === undefined) await git(projectDir, ['worktree', 'add', '--detach', path, 'HEAD']);
+    else if (await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])) await git(projectDir, ['worktree', 'add', path, branch]);
+    else await git(projectDir, ['worktree', 'add', '-b', branch, path, 'HEAD']);
+    const gitDir = (await git(path, ['rev-parse', '--absolute-git-dir'])).trim();
+    return new Checkout(projectDir, path, branch, gitDir);
+  }
+
+  /** Commits everything the agent changed. Returns the changed files; none means nothing was committed. */
+  async commit(message: string): Promise<string[]> {
+    await git(this.path, ['add', '-A'], { env: this.env });
+    const files = (await git(this.path, ['diff', '--cached', '--name-only', '-z'], { env: this.env })).split('\0').filter(Boolean);
+    if (files.length > 0) await git(this.path, ['commit', '--no-verify', '-q', '-F', '-'], { env: this.env, input: message });
+    return files;
+  }
+
+  /**
+   * What the branch holds beyond the project's current history: every file that any
+   * of its commits touches (also one that a later commit removed again), and whether
+   * the remote already has all of it.
+   */
+  async ahead(): Promise<{ files: string[]; published: boolean }> {
+    if (!this.branch) throw new Error('a detached checkout has no branch');
+    const ref = `refs/heads/${this.branch}`;
+    const touched = await git(this.projectDir, ['log', '--format=', '--name-only', '-z', `HEAD..${ref}`]);
+    const files = [...new Set(touched.split(/[\0\n]/).filter(Boolean))];
+    const local = (await git(this.projectDir, ['rev-parse', ref])).trim();
+    const remote = await git(this.projectDir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${this.branch}`]).catch(() => '');
+    return { files, published: remote.trim() === local };
+  }
+
+  async push(): Promise<void> {
+    if (!this.branch) throw new Error('a detached checkout has no branch to push');
+    await git(this.projectDir, ['push', '--no-verify', '-q', '-u', 'origin', this.branch]);
+  }
+
+  /** Removes the worktree. The branch and its commits stay. */
+  async close(): Promise<void> {
+    await git(this.projectDir, ['worktree', 'remove', '--force', this.path]).catch(() => {});
+  }
+}
+
+/** The base of a pull request: the project's current branch when the remote has it, otherwise the fallback. */
+export async function baseBranch(projectDir: string, fallback: () => Promise<string>): Promise<string> {
+  const current = (await git(projectDir, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+  if (current !== 'HEAD' && (await gitOk(projectDir, ['ls-remote', '--exit-code', '--heads', 'origin', `refs/heads/${current}`]))) return current;
+  return fallback();
+}

@@ -23,10 +23,26 @@ export interface Spec {
   pendingComments: string[];
 }
 
+/**
+ * What an agent may do beyond rewriting a spec. Tools are granted on this machine
+ * and are never shared: `read` reads the repository, `edit` changes files in it,
+ * `publish` lets agent-mut push the agent's branch and open a pull request.
+ */
+export type Tool = 'read' | 'edit' | 'publish';
+export const TOOLS: Tool[] = ['read', 'edit', 'publish'];
+
+/** A valid tool list from untrusted input. Changing files needs reading them. */
+export function normalizeTools(input: unknown): Tool[] {
+  const asked = new Set(Array.isArray(input) ? input : []);
+  if (asked.has('edit')) asked.add('read');
+  return TOOLS.filter((tool) => asked.has(tool));
+}
+
 export interface AgentDef {
   name: string;
   description: string;
   instructions: string;
+  tools: Tool[];
   issue?: number;
   dirty: boolean;
 }
@@ -104,6 +120,7 @@ const SEED_AGENTS: AgentDef[] = [
       '## Open questions - only what the author must decide; leave the section out if there is none.',
       "Keep the author's intent and every decision already in the spec. Do not invent requirements that the idea does not imply.",
     ].join('\n'),
+    tools: [],
     dirty: false,
   },
   {
@@ -116,11 +133,13 @@ const SEED_AGENTS: AgentDef[] = [
       '## Risks - what could go wrong and how to notice it; leave the section out if there is none.',
       'Plan only what the acceptance criteria need.',
     ].join('\n'),
+    tools: [],
     dirty: false,
   },
 ];
 
 export class Store extends EventEmitter {
+  readonly projectDir: string;
   readonly dir: string;
   private flowValue: Flow;
   private meta: Meta;
@@ -132,6 +151,7 @@ export class Store extends EventEmitter {
 
   constructor(projectDir: string) {
     super();
+    this.projectDir = projectDir;
     this.dir = join(projectDir, '.agent-mut');
     mkdirSync(join(this.dir, 'specs'), { recursive: true });
     mkdirSync(join(this.dir, 'agents'), { recursive: true });
@@ -181,6 +201,7 @@ export class Store extends EventEmitter {
         name,
         description: typeof meta.description === 'string' ? meta.description : '',
         instructions: body,
+        tools: normalizeTools(meta.tools),
         issue: typeof meta.issue === 'number' ? meta.issue : undefined,
         dirty: meta.dirty === true,
       });

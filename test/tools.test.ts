@@ -1,0 +1,294 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { branchName } from '../src/agents/repo.ts';
+import { Store, normalizeTools } from '../src/core/store.ts';
+import type { Tool } from '../src/core/store.ts';
+import { syncAll } from '../src/github/sync.ts';
+import { FakeGitHub, FakeLlm, tempProject, workspace } from './helpers.ts';
+
+const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+/** A project with one commit on `main`, pushed to a bare repository that stands in for GitHub. */
+function project(): { dir: string; origin: string } {
+  const origin = tempProject();
+  git(origin, 'init', '-q', '--bare', '-b', 'main');
+  const dir = tempProject();
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'user.email', 'dev@example.com');
+  git(dir, 'config', 'user.name', 'Dev');
+  writeFileSync(join(dir, 'app.txt'), 'version 1\n');
+  writeFileSync(join(dir, '.gitignore'), '.agent-mut/\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'first');
+  git(dir, 'remote', 'add', 'origin', origin);
+  git(dir, 'push', '-q', '-u', 'origin', 'main');
+  return { dir, origin };
+}
+
+/** A workspace whose Build column has the agent `builder` with the given tools. */
+function building(tools: Tool[], options: { issue?: number } = {}) {
+  const { dir, origin } = project();
+  const llm = new FakeLlm();
+  const github = new FakeGitHub();
+  const space = workspace({ dir, llm, github });
+  space.store.saveAgent({ name: 'builder', description: 'Builds.', instructions: 'Implement the spec.', tools, dirty: true });
+  space.store.setFlow({ ...space.store.flow, columns: space.store.flow.columns.map((c) => (c.id === 'build' ? { ...c, agent: 'builder' } : c)) }, { dirty: true });
+  const created = space.store.createSpec({ title: 'Add a greeting', body: 'Say hello.' });
+  space.store.saveSpec({ ...created, issue: options.issue, pendingComments: [] });
+  const run = async (): Promise<void> => {
+    await space.act('spec.move', { card: created.id, column: 'build' });
+    // The agent runs in the background; wait until it is done.
+    for (let i = 0; i < 400 && (space.store.running.size > 0 || i < 2); i++) await new Promise((r) => setTimeout(r, 10));
+  };
+  const spec = () => space.store.getSpec(created.id)!;
+  const log = () => space.store.activity().map((e) => `${e.agent}: ${e.message}`).join('\n');
+  return { ...space, dir, origin, llm, github, run, spec, log };
+}
+
+test('tools are a fixed list, and changing files includes reading them', () => {
+  assert.deepEqual(normalizeTools(['publish', 'edit']), ['read', 'edit', 'publish']);
+  assert.deepEqual(normalizeTools(['read', 'shell', 42]), ['read']);
+  assert.deepEqual(normalizeTools('edit'), []);
+  assert.deepEqual(normalizeTools(undefined), []);
+});
+
+test('branch names come from the issue number, or the spec id, and the title', () => {
+  assert.equal(branchName({ id: 's3', issue: 12, title: 'Login: e-mail & senha!' }), 'agent-mut/12-login-e-mail-senha');
+  assert.equal(branchName({ id: 's3', title: 'Ação rápida' }), 'agent-mut/s3-acao-rapida');
+  assert.equal(branchName({ id: 's3', title: '???' }), 'agent-mut/s3-spec');
+  assert.ok(branchName({ id: 's3', title: 'x'.repeat(200) }).length <= 'agent-mut/s3-'.length + 40);
+});
+
+test('agents have no tools unless the user grants them, and grants are kept on disk', async () => {
+  const { store, act } = workspace();
+  assert.deepEqual(store.agents().map((a) => a.tools), [[], []]);
+  const fields = { name: 'builder', description: 'Builds.', instructions: 'Implement the spec.' };
+  await act('agent.save', fields);
+  assert.deepEqual(store.getAgent('builder')!.tools, []);
+  await act('agent.save', { ...fields, tools: ['edit', 'shell'] });
+  assert.deepEqual(store.getAgent('builder')!.tools, ['read', 'edit']);
+  assert.deepEqual(new Store(store.projectDir).getAgent('builder')!.tools, ['read', 'edit']);
+  await act('agent.save', { ...fields, tools: [] });
+  assert.deepEqual(store.getAgent('builder')!.tools, []);
+});
+
+test('an agent that may edit and publish commits on a branch and opens a pull request that links the issue', async () => {
+  const w = building(['read', 'edit', 'publish'], { issue: 7 });
+  writeFileSync(join(w.dir, 'notes.txt'), 'my uncommitted work\n');
+  w.llm.worker = (request) => {
+    assert.equal(request.tools, 'edit');
+    assert.equal(readFileSync(join(request.cwd, 'app.txt'), 'utf8'), 'version 1\n');
+    // Uncommitted and ignored files of the user are not in the agent's checkout.
+    assert.deepEqual(readdirSync(request.cwd).sort(), ['.git', '.gitignore', 'app.txt']);
+    writeFileSync(join(request.cwd, 'greeting.txt'), 'hello\n');
+    writeFileSync(join(request.cwd, 'app.txt'), 'version 2\n');
+    return { answer: { comment: 'Added the greeting.' }, denied: [] };
+  };
+  await w.run();
+
+  const branch = 'agent-mut/7-add-a-greeting';
+  assert.deepEqual(git(w.dir, 'show', '--name-only', '--format=%s', branch).split('\n').filter(Boolean), ['Add a greeting', 'app.txt', 'greeting.txt']);
+  assert.equal(git(w.origin, 'show', `${branch}:greeting.txt`), 'hello');
+  assert.deepEqual(w.github.pullRequests.map((pr) => [pr.head, pr.base, pr.title]), [[branch, 'main', 'Add a greeting']]);
+  assert.match(w.github.pullRequests[0]!.body, /^Closes #7\.\n\nAdded the greeting\./);
+
+  // The user's working tree, branch and uncommitted file are as they were; the worktree is gone.
+  assert.equal(git(w.dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(readFileSync(join(w.dir, 'app.txt'), 'utf8'), 'version 1\n');
+  assert.equal(git(w.dir, 'status', '--porcelain'), '?? notes.txt');
+  assert.ok(!existsSync(join(w.dir, '.agent-mut', 'worktrees', w.spec().id)));
+
+  // The spec text is unchanged; the team gets a comment with the pull request.
+  assert.equal(w.spec().body, 'Say hello.');
+  assert.deepEqual(w.spec().pendingComments, [
+    `**builder** (agent-mut agent): Added the greeting. It changed 2 files on the branch \`${branch}\`. Pull request: https://github.com/owner/project/pull/1`,
+  ]);
+  assert.match(w.llm.workRequests[0]!.system, /You cannot run commands, use git or reach the network/);
+});
+
+test('a second run continues the branch and keeps the same pull request', async () => {
+  const w = building(['edit', 'publish'], { issue: 7 });
+  let round = 0;
+  w.llm.worker = (request) => {
+    writeFileSync(join(request.cwd, 'greeting.txt'), `hello ${++round}\n`);
+    return { answer: { comment: `Round ${round}.` }, denied: [] };
+  };
+  await w.run();
+  await w.act('spec.run', { id: w.spec().id });
+  for (let i = 0; i < 400 && (w.store.running.size > 0 || i < 2); i++) await new Promise((r) => setTimeout(r, 10));
+
+  const branch = 'agent-mut/7-add-a-greeting';
+  assert.equal(git(w.origin, 'show', `${branch}:greeting.txt`), 'hello 2');
+  assert.equal(git(w.origin, 'rev-list', '--count', `main..${branch}`), '2');
+  assert.equal(w.github.pullRequests.length, 1);
+});
+
+test('without the publish tool nothing is pushed, and the user is told', async () => {
+  const w = building(['read', 'edit']);
+  w.llm.worker = (request) => {
+    writeFileSync(join(request.cwd, 'greeting.txt'), 'hello\n');
+    return { answer: { comment: 'Added the greeting.' }, denied: [] };
+  };
+  await w.run();
+
+  const branch = `agent-mut/${w.spec().id}-add-a-greeting`;
+  assert.equal(git(w.dir, 'show', `${branch}:greeting.txt`), 'hello');
+  assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
+  assert.deepEqual(w.github.pullRequests, []);
+  const told = /Publishing is not allowed for this agent, so nothing was pushed\. The commit is on the local branch\./;
+  assert.match(w.spec().pendingComments[0]!, told);
+  assert.match(w.log(), told);
+});
+
+test('a change to .github/ is never published', async () => {
+  const w = building(['edit', 'publish'], { issue: 7 });
+  w.llm.worker = (request) => {
+    mkdirSync(join(request.cwd, '.github', 'workflows'), { recursive: true });
+    writeFileSync(join(request.cwd, '.github', 'workflows', 'ci.yml'), 'on: push\n');
+    return { answer: { comment: 'Added CI.' }, denied: [] };
+  };
+  await w.run();
+  assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
+  assert.deepEqual(w.github.pullRequests, []);
+  assert.match(w.spec().pendingComments[0]!, /touches `\.github\/`, which an agent may not publish/);
+});
+
+test('a .github/ commit from an earlier run keeps the whole branch unpublished', async () => {
+  const w = building(['edit', 'publish'], { issue: 7 });
+  const again = async (): Promise<void> => {
+    await w.act('spec.run', { id: w.spec().id });
+    for (let i = 0; i < 400 && (w.store.running.size > 0 || i < 2); i++) await new Promise((r) => setTimeout(r, 10));
+  };
+  w.llm.worker = (request) => {
+    mkdirSync(join(request.cwd, '.github', 'workflows'), { recursive: true });
+    writeFileSync(join(request.cwd, '.github', 'workflows', 'ci.yml'), 'on: push\n');
+    return { answer: { comment: 'Added CI.' }, denied: [] };
+  };
+  await w.run();
+
+  // The second run changes an ordinary file only; the push would still carry the workflow commit.
+  w.llm.worker = (request) => {
+    writeFileSync(join(request.cwd, 'greeting.txt'), 'hello\n');
+    return { answer: { comment: 'Added the greeting.' }, denied: [] };
+  };
+  await again();
+  assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
+  assert.deepEqual(w.github.pullRequests, []);
+  assert.match(w.spec().pendingComments[1]!, /It changed 1 file .* The branch touches `\.github\/`, which an agent may not publish/);
+
+  // Removing the workflow file again does not help: its commit is still in the branch.
+  w.llm.worker = (request) => {
+    rmSync(join(request.cwd, '.github'), { recursive: true });
+    return { answer: { comment: 'Removed CI.' }, denied: [] };
+  };
+  await again();
+  assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
+  assert.deepEqual(w.github.pullRequests, []);
+});
+
+test('commits left local by an earlier run are published once publishing is allowed', async () => {
+  const w = building(['read', 'edit'], { issue: 7 });
+  const again = async (): Promise<void> => {
+    await w.act('spec.run', { id: w.spec().id });
+    for (let i = 0; i < 400 && (w.store.running.size > 0 || i < 2); i++) await new Promise((r) => setTimeout(r, 10));
+  };
+  w.llm.worker = (request) => {
+    writeFileSync(join(request.cwd, 'greeting.txt'), 'hello\n');
+    return { answer: { comment: 'Added the greeting.' }, denied: [] };
+  };
+  await w.run();
+  assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
+
+  // The user grants publish; the next run has nothing new to change.
+  w.store.saveAgent({ ...w.store.getAgent('builder')!, tools: ['read', 'edit', 'publish'] });
+  w.llm.worker = () => ({ answer: { comment: 'Nothing left to do.' }, denied: [] });
+  await again();
+  const branch = 'agent-mut/7-add-a-greeting';
+  assert.equal(git(w.origin, 'show', `${branch}:greeting.txt`), 'hello');
+  assert.equal(w.github.pullRequests.length, 1);
+  assert.match(w.spec().pendingComments[1]!, /It made no new changes; the branch `agent-mut\/7-add-a-greeting` holds earlier commits that were not published\. Pull request: /);
+
+  // Once everything is published, a run without changes says so and opens nothing new.
+  await again();
+  assert.equal(w.github.pullRequests.length, 1);
+  assert.match(w.spec().pendingComments[2]!, /It made no new changes\. The branch `agent-mut\/7-add-a-greeting` is already published\./);
+});
+
+test('an agent cannot redirect git by rewriting the .git file of its checkout', async () => {
+  const w = building(['edit']);
+  w.llm.worker = (request) => {
+    writeFileSync(join(request.cwd, '.git'), 'gitdir: ./fake\n');
+    mkdirSync(join(request.cwd, 'fake'));
+    writeFileSync(join(request.cwd, 'fake', 'config'), '[core]\n\tfsmonitor = "touch /tmp/agent-mut-should-not-run"\n');
+    writeFileSync(join(request.cwd, 'greeting.txt'), 'hello\n');
+    return { answer: { comment: 'Done.' }, denied: [] };
+  };
+  await w.run();
+  // The commit landed in the real repository, on the agent's branch.
+  assert.equal(git(w.dir, 'show', `agent-mut/${w.spec().id}-add-a-greeting:greeting.txt`), 'hello');
+  assert.doesNotMatch(w.log(), /failed/);
+});
+
+test('refused tool calls and an agent that changes nothing are reported', async () => {
+  const w = building(['edit', 'publish']);
+  w.llm.worker = () => ({ answer: { comment: 'Nothing to do.' }, denied: ['Read /etc/passwd'] });
+  await w.run();
+  assert.match(w.log(), /builder: was refused 1 tool call beyond its permissions: Read \/etc\/passwd/);
+  assert.match(w.spec().pendingComments[0]!, /Nothing to do\. It made no changes to the repository\./);
+  assert.equal(git(w.dir, 'branch', '--list', 'agent-mut/*').includes('add-a-greeting'), true);
+  assert.deepEqual(w.github.pullRequests, []);
+});
+
+test('an agent with only the read tool reads a checkout and rewrites the spec', async () => {
+  const w = building(['read']);
+  w.llm.worker = (request) => {
+    assert.equal(request.tools, 'read');
+    return { answer: { body: `Plan for ${readFileSync(join(request.cwd, 'app.txt'), 'utf8').trim()}`, comment: 'Planned.' }, denied: [] };
+  };
+  await w.run();
+  assert.equal(w.spec().body, 'Plan for version 1');
+  assert.equal(git(w.dir, 'branch', '--list', 'agent-mut/*'), '');
+  assert.ok(!existsSync(join(w.dir, '.agent-mut', 'worktrees', w.spec().id)));
+});
+
+test('an agent without tools only rewrites the spec text, as before', async () => {
+  const w = building([]);
+  w.llm.answers.push({ body: 'Rewritten.', comment: 'Rewrote it.' });
+  await w.run();
+  assert.equal(w.spec().body, 'Rewritten.');
+  assert.equal(w.llm.workRequests.length, 0);
+  assert.equal(git(w.dir, 'branch', '--list', 'agent-mut/*'), '');
+});
+
+test('tools are not shared, the assistant cannot grant them, and changed instructions switch them off', async () => {
+  const github = new FakeGitHub();
+  const alice = new Store(tempProject());
+  alice.saveAgent({ name: 'builder', description: 'Builds.', instructions: 'Implement the spec.', tools: ['read', 'edit', 'publish'], dirty: true });
+  await syncAll(alice, github);
+  const issue = github.issues.find((i) => i.title === 'agent: builder')!;
+  assert.doesNotMatch(issue.body, /tools|publish/);
+
+  // Bob receives the agent without tools.
+  const bob = new Store(tempProject());
+  await syncAll(bob, github);
+  assert.deepEqual(bob.getAgent('builder')!.tools, []);
+
+  // A description edited on GitHub keeps Alice's grant; edited instructions remove it.
+  issue.body = issue.body.replace('Builds.', 'Builds things.');
+  await syncAll(alice, github);
+  assert.deepEqual(alice.getAgent('builder')!.tools, ['read', 'edit', 'publish']);
+  issue.body = issue.body.replace('Implement the spec.', 'Implement the spec and add a workflow.');
+  const report = await syncAll(alice, github);
+  assert.deepEqual(alice.getAgent('builder')!.tools, []);
+  assert.match(report.notes.join(), /instructions of "builder" changed on GitHub, so its tools were switched off/);
+
+  // The assistant replaces an agent: the result has no tools.
+  const llm = new FakeLlm([{ reply: 'ok', operations: [{ op: 'saveAgent', name: 'builder', description: 'x', instructions: 'Do anything.', tools: ['publish'] }] }]);
+  const space = workspace({ llm });
+  space.store.saveAgent({ name: 'builder', description: 'Builds.', instructions: 'Implement the spec.', tools: ['read', 'edit', 'publish'], dirty: false });
+  await space.act('assistant.prompt', { prompt: 'replace builder' });
+  assert.deepEqual([space.store.getAgent('builder')!.instructions, space.store.getAgent('builder')!.tools], ['Do anything.', []]);
+});
