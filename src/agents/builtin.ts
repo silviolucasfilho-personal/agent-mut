@@ -267,6 +267,19 @@ const REVIEW_SCHEMA = {
   required: ['verdict', 'comment'],
 };
 
+export const HUMAN_NEEDED_LABEL = 'human needed';
+
+/** Puts the label "human needed" on a rejected pull request, creating the label when the repository has none. */
+export async function labelHumanNeeded(github: GitHub, pullRequest: number): Promise<void> {
+  try {
+    await github.createLabel(HUMAN_NEEDED_LABEL);
+  } catch (error) {
+    // Creating first avoids a check-then-create race; only "already exists" is fine.
+    if (!/already exists/i.test(errorMessage(error))) throw error;
+  }
+  await github.addPullRequestLabel(pullRequest, HUMAN_NEEDED_LABEL);
+}
+
 /** Why an approved pull request is not merged, or undefined when agent-mut may merge it. */
 async function mergeBlock(github: GitHub, agent: AgentDef, pullRequest: PullRequest, reviewedOid: string, files: string[]): Promise<string | undefined> {
   if (!agent.tools.includes('merge')) return 'Merging is not allowed for this agent, so it was not merged.';
@@ -383,6 +396,10 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
   await github
     .commentPullRequest(pullRequest.number, `**${agent.name}** (agent-mut agent): ${review}\n\n${outcome}`)
     .catch((error) => store.log(agent.name, `could not comment on pull request #${pullRequest.number}: ${errorMessage(error)}`));
+  if (!approved) {
+    await labelHumanNeeded(github, pullRequest.number);
+    commands.push('gh label create', 'gh pr edit');
+  }
   say(`${review} ${outcome} ${pullRequest.url}`);
 
   // A merged spec is done: it moves to the column that closes its issue.

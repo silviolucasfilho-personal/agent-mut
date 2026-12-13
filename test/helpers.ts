@@ -90,6 +90,21 @@ export class FakeGitHub implements GitHub {
 
   async commentPullRequest(_number: number, _body: string): Promise<void> {}
 
+  /** Labels of the repository, and of each pull request by number. */
+  readonly repoLabels = new Set<string>();
+  readonly pullRequestLabels = new Map<number, Set<string>>();
+
+  async createLabel(name: string): Promise<void> {
+    if (this.repoLabels.has(name)) throw new Error('gh label create failed: label already exists');
+    this.repoLabels.add(name);
+  }
+
+  async addPullRequestLabel(number: number, label: string): Promise<void> {
+    const labels = this.pullRequestLabels.get(number) ?? new Set<string>();
+    labels.add(label);
+    this.pullRequestLabels.set(number, labels);
+  }
+
   async pullRequestStatus(_number: number): Promise<PullRequestStatus> {
     throw new Error('no pull requests here');
   }

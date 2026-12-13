@@ -138,6 +138,32 @@ test('a rejected pull request is not merged and the spec stays in Review', async
   assert.match(t.github.reviews[0]!.body, /Changes requested at `[0-9a-f]{7}`\. The greeting is missing a test\.\n\nIt was not merged\./);
 });
 
+test('a rejected pull request gets the label "human needed", created when the repository has none', async () => {
+  const t = reviewing(['review', 'merge']);
+  t.answer('reject', 'Needs a test.');
+  assert.equal(t.github.repoLabels.has('human needed'), false);
+  await t.run();
+  assert.equal(t.github.repoLabels.has('human needed'), true);
+  assert.deepEqual([...(t.github.pullRequestLabels.get(7) ?? [])], ['human needed']);
+});
+
+test('rejecting a pull request that has the label, in a repository that has it, keeps one label and no error', async () => {
+  const t = reviewing(['review', 'merge']);
+  t.github.repoLabels.add('human needed');
+  t.github.pullRequestLabels.set(7, new Set(['human needed']));
+  t.answer('reject', 'Needs a test.');
+  await t.run();
+  assert.deepEqual([...t.github.pullRequestLabels.get(7)!], ['human needed']);
+  assert.equal(t.github.reviews.length, 1);
+});
+
+test('an approved pull request does not get the label "human needed"', async () => {
+  const t = reviewing(['review', 'merge']);
+  await t.run();
+  assert.equal(t.github.pullRequestLabels.has(7), false);
+  assert.equal(t.github.repoLabels.has('human needed'), false);
+});
+
 test('an answer that is not a clear approval counts as a rejection', async () => {
   const t = reviewing(['review', 'merge']);
   t.answer('APPROVED!!');
