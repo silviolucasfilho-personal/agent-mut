@@ -1,4 +1,0 @@
-# No trailing slash: a link named node_modules must be ignored too.
-node_modules
-# Local agent-mut state. It is shared through GitHub issues, not through git.
-.agent-mut/
