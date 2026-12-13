@@ -17,6 +17,7 @@ import { describeReport, syncOnce } from '../github/sync.ts';
 import { ANSWER_SURFACE, ARCHIVE_SURFACE, agentSurfaceId } from './dashboard.ts';
 import type { Llm } from './llm.ts';
 import { Checkout, baseBranch, branchName } from './repo.ts';
+import { DEFAULT_HARNESS, checkAgentSave, ensureInstalled } from './harness.ts';
 import { DEFAULT_LIMITS, RunController, describeRun, limitFrom } from './run.ts';
 import type { AgentOutcome, AgentRun } from './run.ts';
 import { errorMessage, textOf } from './runtime.ts';
@@ -604,8 +605,10 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
     if (timeStop) stop.abort();
   }, 1000);
   const inner = { ...run, signal: stop.signal };
-  const metered = { ...context, llm: meteredLlm(context, specId, run.runId) };
+  const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent) };
   try {
+    // Once per run; nothing deeper checks again.
+    ensureInstalled(agent.harness ?? DEFAULT_HARNESS, context.lookup);
     let outcome: AgentOutcome;
     if (agent.tools.includes('edit')) outcome = await changeRepository(metered, spec, column, agent, inner);
     else if (agent.tools.includes('review')) outcome = await reviewPullRequest(metered, spec, column, agent, inner);
@@ -633,8 +636,15 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
 }
 
 /** The model, checked against the budgets and counted before every call. Check and count are one step, so two agents never pass a limit together. */
-function meteredLlm(context: Context, specId: string, runId: string | undefined): Llm {
-  const { store, llm } = context;
+function meteredLlm(context: Context, specId: string, runId: string | undefined, agent: AgentDef): Llm {
+  const { store, llm: base } = context;
+  // The harness and model of the agent travel with each request; a Claude Code agent without a model sends nothing extra.
+  const own = { ...(agent.harness && agent.harness !== DEFAULT_HARNESS ? { harness: agent.harness } : {}), ...(agent.model ? { model: agent.model } : {}) };
+  const llm: Llm = {
+    name: base.name,
+    json: (request) => base.json({ ...own, ...request }),
+    work: (request) => base.work({ ...own, ...request }),
+  };
   const count = async <T>(call: () => Promise<T>): Promise<T> => {
     const budgets = effectiveBudgets(store.flow);
     const record = runId ? store.getRun(runId) : undefined;
@@ -1058,10 +1068,19 @@ function agentFromInput(input: unknown): { name: string; description: string; in
 function saveAgent(context: Context, input: unknown, tools: Tool[] = []): string {
   const agent = agentFromInput(input);
   const existing = context.store.getAgent(agent.name);
+  // An input without a harness or model keeps the ones the agent has. Claude Code is stored as no harness.
+  // The form sends the picker's list; the assistant and the API may send the id itself.
+  const picked = isRecord(input) ? (Array.isArray(input.harness) ? input.harness[0] : input.harness) : undefined;
+  const asked = typeof picked === 'string' ? picked.trim() : undefined;
+  const harness = asked === undefined ? existing?.harness : asked === '' || asked === DEFAULT_HARNESS ? undefined : asked;
+  const asking = isRecord(input) && typeof input.model === 'string' ? input.model.trim() : undefined;
+  const model = asking === undefined ? existing?.model : asking || undefined;
+  // Refused before anything else happens, and checked once per save.
+  checkAgentSave({ harness, tools }, context.lookup);
   // An input without an interface keeps the one the agent has.
   const declared = isRecord(input) && 'interface' in input ? input.interface : existing?.interface;
   const screen = buildInterface(context, agent.name, declared);
-  context.store.saveAgent({ ...agent, tools, interface: screen, issue: existing?.issue, dirty: true });
+  context.store.saveAgent({ ...agent, tools, harness, model, interface: screen, issue: existing?.issue, dirty: true });
   const granted = tools.length > 0 ? ` with the tools ${tools.join(', ')}` : '';
   context.store.log('agent', `${existing ? 'updated' : 'built'} the agent "${agent.name}"${granted}${screen ? ' and its screen' : ''}`);
   return agent.name;
@@ -1104,7 +1123,7 @@ const agentBuilder: Agent = {
         prompt: `Agent wanted: ${description}\nPreferred name: ${textOf(input, 'name', 60) || '(choose one)'}`,
         schema: AGENT_SCHEMA,
       });
-      dashboard.setAppData('/agentDraft', { ...agentFromInput(answer), tools: [] });
+      dashboard.setAppData('/agentDraft', { ...agentFromInput(answer), tools: [], harness: [DEFAULT_HARNESS], model: '' });
       dashboard.status('The draft is in the form. Review it, then save the agent.');
     },
     save: async (input, context) => {
@@ -1112,16 +1131,20 @@ const agentBuilder: Agent = {
       const wanted = agentFromInput(input);
       const existing = context.store.getAgent(wanted.name);
       const sameInterface = !('interface' in input) || JSON.stringify(input.interface) === JSON.stringify(existing?.interface);
-      const toolsOnly = existing !== undefined && existing.description === wanted.description && existing.instructions === wanted.instructions && sameInterface;
+      // The harness and the model are shared too.
+      const pickedHarness = Array.isArray(input.harness) ? input.harness[0] : input.harness;
+      const sameHarness = typeof pickedHarness !== 'string' || (pickedHarness || DEFAULT_HARNESS) === (existing?.harness ?? DEFAULT_HARNESS);
+      const sameModel = typeof input.model !== 'string' || (input.model.trim() || undefined) === existing?.model;
+      const toolsOnly = existing !== undefined && existing.description === wanted.description && existing.instructions === wanted.instructions && sameInterface && sameHarness && sameModel;
       if (!toolsOnly) await requireAdmin(context.github, AGENTS_RULE);
       const name = saveAgent(context, input, normalizeTools(input.tools));
-      context.dashboard.setAppData('/agentDraft', { name: '', description: '', instructions: '', tools: [] });
+      context.dashboard.setAppData('/agentDraft', { name: '', description: '', instructions: '', tools: [], harness: [DEFAULT_HARNESS], model: '' });
       context.dashboard.status(`Saved the agent "${name}". Assign it to a column in the Flow tab.`);
     },
     edit: (input, { store, dashboard }) => {
       const agent = store.getAgent(textOf(input, 'name', 60));
       if (!agent) throw new Error('That agent no longer exists.');
-      dashboard.setAppData('/agentDraft', { name: agent.name, description: agent.description, instructions: agent.instructions, tools: agent.tools });
+      dashboard.setAppData('/agentDraft', { name: agent.name, description: agent.description, instructions: agent.instructions, tools: agent.tools, harness: [agent.harness ?? DEFAULT_HARNESS], model: agent.model ?? '' });
       dashboard.status(`Editing "${agent.name}" in the form below.`);
     },
     delete: async (input, { store, dashboard, github }) => {

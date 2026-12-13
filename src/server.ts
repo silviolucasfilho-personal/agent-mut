@@ -10,6 +10,7 @@ import type { ServerMessage, UserAction } from './a2ui/protocol.ts';
 import { Surfaces } from './a2ui/surfaces.ts';
 import { builtinAgents } from './agents/builtin.ts';
 import { APP_SURFACE, Dashboard } from './agents/dashboard.ts';
+import type { ProgramLookup } from './agents/harness.ts';
 import type { Llm } from './agents/llm.ts';
 import { Runtime } from './agents/runtime.ts';
 import type { Store } from './core/store.ts';
@@ -81,7 +82,7 @@ export async function runAndReport(runtime: Runtime, action: Pick<UserAction, 'n
   return { status: status || null, running: store.running.size };
 }
 
-export function createApp(options: { store: Store; llm: Llm; github: GitHub | undefined; autoSync?: Partial<AutoSyncOptions> }): App {
+export function createApp(options: { store: Store; llm: Llm; github: GitHub | undefined; autoSync?: Partial<AutoSyncOptions>; lookup?: ProgramLookup }): App {
   const { store, llm, github } = options;
   const surfaces = new Surfaces();
   const info = `${github ? github.repo : 'local only (no GitHub repository)'} · model: ${llm.name}`;
@@ -104,7 +105,7 @@ export function createApp(options: { store: Store; llm: Llm; github: GitHub | un
         options.autoSync,
       )
     : undefined;
-  const runtime = new Runtime({ store, surfaces, dashboard, llm, github, autoSync }, builtinAgents);
+  const runtime = new Runtime({ store, surfaces, dashboard, llm, github, autoSync, lookup: options.lookup }, builtinAgents);
   dashboard.start();
   showAutoSync();
   // The role is read once and read again at each sync; a change of the store shows the cached one.

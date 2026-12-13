@@ -326,7 +326,11 @@ const renderers = {
     const selected = Array.isArray(current) ? current.map(String) : [];
     const multiple = component.variant === 'multipleSelection';
     const key = keyOf(component, scope);
+    // `disabledFor`: the whole picker is off while the list bound in `value` holds one of `values`.
+    const lock = component.disabledFor;
+    const locked = lock !== undefined && lock !== null && [].concat(resolve(lock.value, scope, surface) ?? []).some((item) => (lock.values ?? []).includes(String(item)));
     const toggle = (value) => {
+      if (locked) return;
       const next = multiple ? (selected.includes(value) ? selected.filter((v) => v !== value) : [...selected, value]) : [value];
       writeBinding(component, scope, surface, next, true);
     };
@@ -334,12 +338,13 @@ const renderers = {
     options.forEach((option, index) => {
       const value = String(option.value);
       const label = textOf(resolve(option.label, scope, surface));
+      const off = locked || option.disabled === true;
       if (component.displayStyle === 'chips') {
         group.append(
-          el('button', { type: 'button', class: 'chip', 'aria-pressed': String(selected.includes(value)), dataset: { key: `${key}|${index}` }, onclick: () => toggle(value) }, label),
+          el('button', { type: 'button', class: 'chip', disabled: off, 'aria-pressed': String(selected.includes(value)), dataset: { key: `${key}|${index}` }, onclick: () => toggle(value) }, label),
         );
       } else {
-        const input = el('input', { type: multiple ? 'checkbox' : 'radio', name: key, checked: selected.includes(value), dataset: { key: `${key}|${index}` }, onchange: () => toggle(value) });
+        const input = el('input', { type: multiple ? 'checkbox' : 'radio', name: key, disabled: off, checked: selected.includes(value), dataset: { key: `${key}|${index}` }, onchange: () => toggle(value) });
         group.append(el('label', { class: 'checkbox' }, input, el('span', {}, label)));
       }
     });

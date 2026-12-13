@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { Surfaces } from '../src/a2ui/surfaces.ts';
 import { builtinAgents } from '../src/agents/builtin.ts';
 import { Dashboard } from '../src/agents/dashboard.ts';
+import type { ProgramLookup } from '../src/agents/harness.ts';
 import type { Llm, LlmRequest, WorkRequest, WorkResult } from '../src/agents/llm.ts';
 import { Runtime } from '../src/agents/runtime.ts';
 import { Store } from '../src/core/store.ts';
@@ -258,12 +259,15 @@ export class FakeLlm implements Llm {
   }
 }
 
-export function workspace(options: { llm?: Llm; github?: GitHub; dir?: string } = {}) {
+/** Finds every program, so that tests do not depend on the real `claude` or `pi`. */
+export const anyProgram = (): boolean => true;
+
+export function workspace(options: { llm?: Llm; github?: GitHub; dir?: string; lookup?: ProgramLookup } = {}) {
   const store = new Store(options.dir ?? tempProject());
   const surfaces = new Surfaces();
   const dashboard = new Dashboard(store, surfaces, 'test');
   const llm = options.llm ?? new FakeLlm();
-  const runtime = new Runtime({ store, surfaces, dashboard, llm, github: options.github }, builtinAgents);
+  const runtime = new Runtime({ store, surfaces, dashboard, llm, github: options.github, lookup: options.lookup ?? anyProgram }, builtinAgents);
   dashboard.start();
   const act = (name: string, context: Record<string, unknown> = {}) => runtime.dispatch({ name, context: context as never });
   return { store, surfaces, dashboard, runtime, act };

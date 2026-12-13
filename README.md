@@ -16,6 +16,7 @@ their own interface.
 - Node.js 22.18 or newer (the TypeScript sources run directly, with no build step)
 - [`gh`](https://cli.github.com), signed in, for sharing through GitHub issues
 - [`claude`](https://claude.com/claude-code) for the agents that use a language model
+  (or `pi` for agents on Pi)
 
 Without `gh` the workspace works locally. Without `claude`, everything works except
 the column agents, the assistant and "Draft with the model". Agents with tools also
@@ -102,6 +103,24 @@ the folder into another project's `.claude/skills/` to use it there.
    a spec opens it. Dependencies on specs outside Plan are not drawn.
 7. **Sync.** The workspace shares everything and pulls what others changed on its
    own; *Sync with GitHub* does it at once.
+
+## Harnesses
+
+An agent runs on a coding harness, chosen in the *Agents* tab with an optional model
+that is passed to the harness as it is. Two are offered: Claude Code (`claude`, the
+default) and Pi (`pi`). Saving an agent, and running one, fails when its program is
+not on the PATH.
+
+Tools are Claude Code only for now. An agent on Pi has no tools: it rewrites spec
+text, and Pi is started with all its own tools, extensions, skills and MCP servers
+switched off, in an empty temporary directory. Saving a Pi agent with tools is
+refused, and an agent that arrives through sync on Pi has its tools dropped.
+
+Codex CLI, Google Antigravity, OpenCode, Grok, Muse Code and Cursor CLI are listed as
+not available yet, because their own tools cannot be switched off. An agent cannot be
+saved on them; one that arrives through sync with one of them keeps its local harness,
+with a note in the activity log. The harness and model travel through the agent's
+issue; an unknown harness id is ignored with a note.
 
 ## Agents with tools
 
@@ -362,7 +381,8 @@ src/server.ts                      loopback HTTP server
 src/agents/runtime.ts              routes each action `<agent>.<verb>` to its agent
 src/agents/builtin.ts              flow · spec · agent (the builder) · sync · assistant
 src/agents/dashboard.ts            generates the interface from the flow, specs and agents
-src/agents/llm.ts                  the model, through `claude -p`; no tools unless the agent was granted them
+src/agents/harness.ts              the harnesses, the install check and the save check
+src/agents/llm.ts                  the model, through `claude -p` or `pi`; no tools unless a Claude Code agent was granted them
 src/agents/repo.ts                 git worktree, commit and push for agents with tools
 src/agents/run.ts                  the autonomous run: loop, limits, stop and the run record
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing

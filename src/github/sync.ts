@@ -4,9 +4,11 @@
 //   agent  <-> an issue labelled `agent-mut:agent` with the definition in a JSON block
 // A local change that has not been shared yet (dirty) wins over the remote copy.
 // The tools of an agent are not shared: each person grants them on their own machine.
+// Its harness and model are shared.
 
 import { FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
 import type { Flow } from '../core/flow.ts';
+import { DEFAULT_HARNESS, harnessById } from '../agents/harness.ts';
 import { AGENT_NAME } from '../core/store.ts';
 import type { AgentDef, Spec, Store } from '../core/store.ts';
 import type { GitHub, Issue, IssueComment } from './gh.ts';
@@ -49,8 +51,40 @@ function flowIssueBody(flow: Flow): string {
   ].join('\n');
 }
 
+/** The refused harnesses already logged, so that each one is logged once. */
+const refusedHarness = new WeakMap<Store, Set<string>>();
+
+/**
+ * The harness an agent issue names. An unknown id is ignored with a note, and an unavailable one is
+ * refused with a note in the activity log; in both the agent keeps its local harness.
+ */
+function sharedHarness(store: Store, report: SyncReport, name: string, shared: unknown, local: string | undefined): string | undefined {
+  if (shared === undefined || shared === null || shared === DEFAULT_HARNESS) return undefined;
+  const harness = typeof shared === 'string' ? harnessById(shared) : undefined;
+  if (!harness) {
+    report.notes.push(`The agent "${name}" names an unknown harness (${JSON.stringify(shared)}); it was ignored and the agent keeps its local harness.`);
+    return local;
+  }
+  if (harness.unavailable) {
+    const seen = refusedHarness.get(store) ?? new Set<string>();
+    refusedHarness.set(store, seen);
+    if (!seen.has(`${name}:${harness.id}`)) {
+      seen.add(`${name}:${harness.id}`);
+      store.log('sync', `the agent "${name}" names ${harness.name}, which is ${harness.unavailable}; it keeps its local harness`);
+    }
+    return local;
+  }
+  return harness.id;
+}
+
 function agentIssueBody(agent: AgentDef): string {
-  const definition = { name: agent.name, description: agent.description, instructions: agent.instructions };
+  const definition = {
+    name: agent.name,
+    description: agent.description,
+    instructions: agent.instructions,
+    ...(agent.harness && agent.harness !== DEFAULT_HARNESS ? { harness: agent.harness } : {}),
+    ...(agent.model ? { model: agent.model } : {}),
+  };
   return [`This issue shares the agent-mut agent **${agent.name}**: ${agent.description}`, '', jsonBlock(definition)].join('\n');
 }
 
@@ -136,15 +170,22 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
     if (local?.dirty) continue;
     const description = typeof definition.description === 'string' ? definition.description : '';
     const instructions = normalizeText(definition.instructions);
-    if (!local || local.description !== description || local.instructions !== instructions || local.issue !== issue.number) {
+    const harness = sharedHarness(store, report, name, definition.harness, local?.harness);
+    const model = typeof definition.model === 'string' && definition.model.trim() ? definition.model.trim() : undefined;
+    if (!local || local.description !== description || local.instructions !== instructions || local.issue !== issue.number || local.harness !== harness || local.model !== model) {
       // Only an admin's edit changes an agent; otherwise the local agent stays and a new one is not created.
       if (!(await editedByAdmin(store, github, issue, 'agent'))) continue;
       // Tools are granted locally. Instructions that changed elsewhere must be read before they act on the repository again.
-      const keepTools = local !== undefined && local.instructions === instructions;
+      // A harness other than Claude Code has no tools.
+      const keepTools = local !== undefined && local.instructions === instructions && (harness ?? DEFAULT_HARNESS) === DEFAULT_HARNESS;
       if (local && local.tools.length > 0 && !keepTools) {
-        report.notes.push(`The instructions of "${name}" changed on GitHub, so its tools were switched off. Review it and enable them again.`);
+        report.notes.push(
+          (harness ?? DEFAULT_HARNESS) !== DEFAULT_HARNESS && local.instructions === instructions
+            ? `The agent "${name}" now runs on ${harnessById(harness!)!.name}, which has no tools, so its tools were dropped.`
+            : `The instructions of "${name}" changed on GitHub, so its tools were switched off. Review it and enable them again.`,
+        );
       }
-      store.saveAgent({ name, description, instructions, tools: keepTools ? local.tools : [], interface: local?.interface, issue: issue.number, dirty: false });
+      store.saveAgent({ name, description, instructions, tools: keepTools ? local.tools : [], harness, model, interface: local?.interface, issue: issue.number, dirty: false });
       report.pulled++;
     }
   }

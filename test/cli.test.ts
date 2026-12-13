@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { createApp } from '../src/server.ts';
 import { Store } from '../src/core/store.ts';
-import { FakeLlm, settle, tempProject, workspace } from './helpers.ts';
+import { anyProgram, FakeLlm, settle, tempProject, workspace } from './helpers.ts';
 
 const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
 
@@ -21,7 +21,7 @@ function cli(cwd: string, port: number, args: string[], input = ''): Promise<{ c
 
 async function start(dir: string) {
   const store = new Store(dir);
-  const app = createApp({ store, llm: new FakeLlm(), github: undefined });
+  const app = createApp({ store, llm: new FakeLlm(), github: undefined, lookup: anyProgram });
   await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   const address = app.server.address();
   assert.ok(address && typeof address === 'object');
