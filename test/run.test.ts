@@ -7,7 +7,7 @@ import { runColumnAgentOutcome, runController } from '../src/agents/builtin.ts';
 import { RunController } from '../src/agents/run.ts';
 import type { AgentOutcome, AgentRun } from '../src/agents/run.ts';
 import { defaultFlow } from '../src/core/flow.ts';
-import { nextSpec, parseDependencies } from '../src/core/select.ts';
+import { dependencyCycles, nextSpec, parseDependencies, waitingFor } from '../src/core/select.ts';
 import { Store } from '../src/core/store.ts';
 import type { Spec } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
@@ -79,6 +79,24 @@ test('the selector respects column limits, but not for the column that closes th
   assert.equal(nextSpec({ flow, specs: [...full, mk('s4', 'backlog')], skip: new Set(['s1', 's2', 's3']) })?.id, 's4');
 });
 
+test('a plan that names the same file as an earlier spec makes the later spec wait', () => {
+  const plan = (file: string): string => `## Plan\nChange \`${file}\`.\n\n## Tasks\n- x`;
+  const first = mk('s1', 'plan', { body: plan('src/a.ts') });
+  const same = mk('s2', 'plan', { body: plan('src/a.ts') });
+  const other = mk('s3', 'plan', { body: plan('src/b.ts') });
+  assert.deepEqual(waitingFor(same, [first, same, other], flow), ['s1']);
+  assert.deepEqual(waitingFor(other, [first, same, other], flow), []);
+  assert.deepEqual(waitingFor(same, [{ ...first, column: 'done' }, same], flow), []);
+  assert.equal(nextSpec({ flow, specs: [first, same], skip: new Set(['s1']) }), undefined);
+});
+
+test('specs that wait for each other are reported as a cycle', () => {
+  const a = mk('s1', 'plan', { issue: 1, body: 'Depends on #2' });
+  const b = mk('s2', 'plan', { issue: 2, body: 'Depends on #1' });
+  assert.deepEqual(dependencyCycles([a, b, mk('s3', 'plan')]), [['s1', 's2']]);
+  assert.equal(nextSpec({ flow, specs: [a, b] }), undefined);
+});
+
 // The run
 
 interface Call {
@@ -88,7 +106,7 @@ interface Call {
 }
 
 /** A board with a builder that may publish and a reviewer that may merge, and agents that answer from a script. */
-function board(options: { merge?: boolean; script?: (call: Call, run: AgentRun) => Partial<AgentOutcome> | undefined } = {}) {
+function board(options: { merge?: boolean; delay?: number; script?: (call: Call, run: AgentRun) => Partial<AgentOutcome> | undefined } = {}) {
   const space = workspace();
   const { store } = space;
   store.saveAgent({ name: 'builder', description: 'Builds.', instructions: 'Build.', tools: ['read', 'edit', 'publish'], dirty: true });
@@ -97,7 +115,17 @@ function board(options: { merge?: boolean; script?: (call: Call, run: AgentRun) 
   store.setFlow({ ...store.flow, columns }, { dirty: true });
   const calls: Call[] = [];
   const base = { ok: true, denied: [], commands: [] };
+  const concurrency = { active: 0, most: 0 };
   const execute = async (id: string, run: AgentRun): Promise<AgentOutcome> => {
+    concurrency.most = Math.max(concurrency.most, ++concurrency.active);
+    try {
+      if (options.delay) await new Promise((resolve) => setTimeout(resolve, options.delay));
+      return await answer(id, run);
+    } finally {
+      concurrency.active--;
+    }
+  };
+  const answer = async (id: string, run: AgentRun): Promise<AgentOutcome> => {
     const spec = store.getSpec(id)!;
     const call: Call = { id, column: spec.column, feedback: run.feedback };
     calls.push(call);
@@ -125,7 +153,7 @@ function board(options: { merge?: boolean; script?: (call: Call, run: AgentRun) 
     return spec;
   };
   const column = (id: string): string => store.getSpec(id)!.column;
-  return { ...space, controller, calls, add, column };
+  return { ...space, controller, calls, add, column, concurrency };
 }
 
 test('a run takes three independent specs from Backlog to Done without a person moving a card', async () => {
@@ -165,6 +193,32 @@ test('a spec that depends on an unmerged spec is not started, and starts after t
   assert.equal(b.column(dependent.id), 'done');
   // Nothing of the dependent spec ran before the first one was merged.
   assert.ok(b.calls.findIndex((c) => c.id === dependent.id) > b.calls.findIndex((c) => c.id === first.id && c.column === 'review'));
+});
+
+test('independent specs are worked on together, never more than the limit, and dependents wait', async () => {
+  const b = board({ delay: 5 });
+  const first = b.add('First', { issue: 1 });
+  b.add('Second', { issue: 2 });
+  b.add('Third', { issue: 3 });
+  const dependent = b.add('Dependent', { issue: 4, body: 'Depends on: #1' });
+  const run = b.controller.start({ maxParallelBuilds: 2 });
+  await b.controller.idle();
+  assert.equal(b.store.getRun(run.id)!.limits.maxParallelBuilds, 2);
+  assert.equal(b.concurrency.most, 2);
+  assert.deepEqual(['s1', 's2', 's3', 's4'].map((id) => b.column(id)), ['done', 'done', 'done', 'done']);
+  assert.ok(b.calls.findIndex((c) => c.id === dependent.id) > b.calls.findIndex((c) => c.id === first.id && c.column === 'review'));
+});
+
+test('one failing spec leaves the others running and its dependents blocked', async () => {
+  const b = board({ script: (call) => (call.id === 's1' && call.column === 'build' ? { ok: false, reason: 'broke' } : undefined) });
+  b.add('Broken', { issue: 1 });
+  b.add('Fine', { issue: 2 });
+  const dependent = b.add('Dependent', { issue: 3, body: 'Depends on: #1' });
+  b.controller.start({ maxParallelBuilds: 2 });
+  await b.controller.idle();
+  assert.equal(b.column('s2'), 'done');
+  assert.ok(b.store.getSpec('s1')!.humanNeeded);
+  assert.equal(b.column(dependent.id), 'backlog');
 });
 
 test('a dependency that is not merged keeps the dependent spec where it is', async () => {
@@ -319,7 +373,7 @@ test('the run actions start, show and stop a run from the interface and the comm
   await act('run.start', { maxSpecs: 4, maxRounds: 2 });
   await runController(runtime.context).idle();
   const record = store.runs().at(-1)!;
-  assert.deepEqual(record.limits, { maxSpecs: 4, maxRounds: 2 });
+  assert.deepEqual(record.limits, { maxSpecs: 4, maxRounds: 2, maxParallelBuilds: 1 });
   assert.equal(record.stopReason, 'the board is done');
   await act('run.stop');
   assert.match(status(), /No run is going/);

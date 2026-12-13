@@ -39,7 +39,7 @@ agent-mut render             print the interface as Markdown
 agent-mut act <action> [json]  send an action, as a button of the interface would
 agent-mut run [start|stop|status]  let the agents work through the board on their own
   --port <n>  --repo <owner/name>  --no-github  --model <name>
-  --no-auto-sync  --sync-interval <seconds>  --max-specs <n>  --max-rounds <n>
+  --no-auto-sync  --sync-interval <seconds>  --max-specs <n>  --max-rounds <n>  --max-parallel <n>
 ```
 
 `sync`, `spec new`, `status`, `render` and `act` talk to the running workspace when
@@ -148,7 +148,14 @@ workspace, `agent-mut run start` runs in that process and Ctrl-C stops it.
   A spec found in a column with an agent is given to that agent first.
 - **Dependencies:** a spec whose text has a "Depends on" line or section
   (`Depends on: #4, #5`) waits until those issues are in the column that closes the
-  issue. Other mentions of an issue are not dependencies.
+  issue. Other mentions of an issue are not dependencies. A spec also waits for an
+  earlier spec whose Plan section names a file that its own Plan names (inferred;
+  it errs on the side of waiting). Specs that wait for each other are never
+  started, and the run's end reason names them.
+- **Parallel builds:** by default one spec at a time. With `--max-parallel <n>`
+  (`maxParallelBuilds` in `act run.start '{...}'`, 1 to 16) up to n specs without a
+  dependency between them are worked on at once, each in its own worktree and
+  branch. A failure parks that spec only; its dependents stay blocked.
 - **Limits:** at most 10 specs per run and 3 build-and-review rounds per spec;
   change them with `--max-specs` and `--max-rounds` (or `maxSpecs`/`maxRounds` in
   `act run.start '{...}'`). The reason a run ended says which limit fired.

@@ -596,8 +596,9 @@ const runAgent: Agent = {
       const run = runController(context).start({
         maxSpecs: limitFrom(input.maxSpecs, DEFAULT_LIMITS.maxSpecs, 100),
         maxRounds: limitFrom(input.maxRounds, DEFAULT_LIMITS.maxRounds, 10),
+        maxParallelBuilds: limitFrom(input.maxParallelBuilds, DEFAULT_LIMITS.maxParallelBuilds, 16),
       });
-      dashboard.status(`Run ${run.id} started: at most ${run.limits.maxSpecs} specs, ${run.limits.maxRounds} build-and-review rounds each. Stop it at any moment.`);
+      dashboard.status(`Run ${run.id} started: at most ${run.limits.maxSpecs} specs, ${run.limits.maxRounds} build-and-review rounds each, ${run.limits.maxParallelBuilds} at a time. Stop it at any moment.`);
       store.log('run', `${run.id} was started by a person`);
     },
     stop: async (_input, context) => {

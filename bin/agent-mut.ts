@@ -32,6 +32,7 @@ Usage:
 Options:
   --max-specs <n>    run start: most specs in one run (default 10)
   --max-rounds <n>   run start: most build-and-review rounds per spec (default 3)
+  --max-parallel <n> run start: most specs worked on at the same time (default 1)
   --port <number>    Port for serve (default 4747)
   --repo <owner/name>  GitHub repository (default: the repository of the current directory)
   --no-github        Work without GitHub
@@ -142,6 +143,7 @@ async function main(): Promise<number> {
       model: { type: 'string' },
       'max-specs': { type: 'string' },
       'max-rounds': { type: 'string' },
+      'max-parallel': { type: 'string' },
       tab: { type: 'string' },
       spec: { type: 'string' },
       surface: { type: 'string' },
@@ -343,13 +345,14 @@ async function main(): Promise<number> {
     case 'run': {
       const verb = positionals[1] ?? 'status';
       if (!['start', 'stop', 'status'].includes(verb)) {
-        process.stderr.write('Usage: agent-mut run [start|stop|status] [--max-specs <n>] [--max-rounds <n>]\n');
+        process.stderr.write('Usage: agent-mut run [start|stop|status] [--max-specs <n>] [--max-rounds <n>] [--max-parallel <n>]\n');
         return 2;
       }
       const context: JsonObject = {};
       if (verb === 'start') {
         if (values['max-specs'] !== undefined) context.maxSpecs = Number(values['max-specs']);
         if (values['max-rounds'] !== undefined) context.maxRounds = Number(values['max-rounds']);
+        if (values['max-parallel'] !== undefined) context.maxParallelBuilds = Number(values['max-parallel']);
       }
       if (await liveSnapshot(port, store.projectDir)) {
         // The running workspace owns the run: start, stop and status are its actions.

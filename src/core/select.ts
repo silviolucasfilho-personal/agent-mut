@@ -50,17 +50,81 @@ export function parseDependencies(body: string): number[] {
   return [...found].sort((a, b) => a - b);
 }
 
+/** The files a spec's Plan section names (paths with a slash, or names with an extension). */
+export function planFiles(body: string): Set<string> {
+  const text = body.replace(/\r\n/g, '\n');
+  const start = /^#{1,6}[ \t]+plan\b.*$/im.exec(text);
+  if (!start) return new Set();
+  const rest = text.slice(start.index + start[0].length);
+  const end = /^#{1,6}[ \t]/m.exec(rest);
+  const section = end ? rest.slice(0, end.index) : rest;
+  return new Set((section.match(/(?:[\w.-]+\/)*[\w-]+\.[A-Za-z]{2,5}\b/g) ?? []).map((file) => file.replace(/^\.\//, '')));
+}
+
+/**
+ * The specs that `spec` waits for besides its explicit "Depends on" issues: an
+ * earlier spec (lower id) whose plan names a file that this plan names too. The
+ * earlier spec always goes first, so inferred edges never form a cycle.
+ */
+export function inferredDependencies(spec: Spec, specs: Spec[]): Spec[] {
+  const mine = planFiles(spec.body);
+  if (mine.size === 0) return [];
+  return specs.filter((other) => {
+    if (other.id === spec.id || idNumber(other) >= idNumber(spec)) return false;
+    return [...planFiles(other.body)].some((file) => mine.has(file));
+  });
+}
+
+/**
+ * The specs a spec waits for: explicit and inferred dependencies that are not in the
+ * column that closes the issue yet (an issue that is not on the board counts as not merged).
+ */
+export function waitingFor(spec: Spec, specs: Spec[], flow: Flow): string[] {
+  const closing = new Set(flow.columns.filter((column) => column.closes).map((column) => column.id));
+  const waiting = new Set<string>();
+  for (const issue of parseDependencies(spec.body)) {
+    if (issue === spec.issue) continue;
+    const dependency = specs.find((other) => other.issue === issue);
+    if (!dependency || !closing.has(dependency.column)) waiting.add(dependency ? dependency.id : `#${issue}`);
+  }
+  for (const dependency of inferredDependencies(spec, specs)) if (!closing.has(dependency.column)) waiting.add(dependency.id);
+  return [...waiting];
+}
+
 /**
  * The issues a spec waits for: those it depends on whose spec is not in the column
  * that closes the issue yet (an issue that is not on the board counts as not merged).
  */
-export function unmetDependencies(spec: Spec, specs: Spec[], flow: Flow): number[] {
-  const closing = new Set(flow.columns.filter((column) => column.closes).map((column) => column.id));
-  return parseDependencies(spec.body).filter((issue) => {
-    if (issue === spec.issue) return false;
-    const dependency = specs.find((other) => other.issue === issue);
-    return !dependency || !closing.has(dependency.column);
-  });
+export function unmetDependencies(spec: Spec, specs: Spec[], flow: Flow): string[] {
+  return waitingFor(spec, specs, flow);
+}
+
+/** Groups of specs that wait for each other and so can never start; each group lists spec ids. */
+export function dependencyCycles(specs: Spec[]): string[][] {
+  const edges = new Map<string, string[]>();
+  for (const spec of specs) {
+    const ids = new Set<string>(inferredDependencies(spec, specs).map((other) => other.id));
+    for (const issue of parseDependencies(spec.body)) {
+      const other = specs.find((candidate) => candidate.issue === issue);
+      if (other && other.id !== spec.id) ids.add(other.id);
+    }
+    edges.set(spec.id, [...ids]);
+  }
+  const cycles: string[][] = [];
+  const state = new Map<string, 'open' | 'done'>();
+  const stack: string[] = [];
+  const visit = (id: string): void => {
+    state.set(id, 'open');
+    stack.push(id);
+    for (const next of edges.get(id) ?? []) {
+      if (!state.has(next)) visit(next);
+      else if (state.get(next) === 'open') cycles.push(stack.slice(stack.indexOf(next)));
+    }
+    stack.pop();
+    state.set(id, 'done');
+  };
+  for (const spec of specs) if (!state.has(spec.id)) visit(spec.id);
+  return cycles;
 }
 
 /**

@@ -4,12 +4,12 @@
 // in `.agent-mut/runs/`, and its steps go to the activity log and to each spec's issue.
 
 import type { Column } from '../core/flow.ts';
-import { nextSpec } from '../core/select.ts';
+import { dependencyCycles, nextSpec } from '../core/select.ts';
 import type { RunLimits, RunRecord, Store } from '../core/store.ts';
 import type { Context } from './runtime.ts';
 import { errorMessage } from './runtime.ts';
 
-export const DEFAULT_LIMITS: RunLimits = { maxSpecs: 10, maxRounds: 3 };
+export const DEFAULT_LIMITS: RunLimits = { maxSpecs: 10, maxRounds: 3, maxParallelBuilds: 1 };
 
 /** What a column agent gets besides the spec. */
 export interface AgentRun {
@@ -101,13 +101,17 @@ export class RunController {
       id,
       status: 'running',
       startedAt: now(),
-      limits: { maxSpecs: limits.maxSpecs ?? DEFAULT_LIMITS.maxSpecs, maxRounds: limits.maxRounds ?? DEFAULT_LIMITS.maxRounds },
+      limits: {
+        maxSpecs: limits.maxSpecs ?? DEFAULT_LIMITS.maxSpecs,
+        maxRounds: limits.maxRounds ?? DEFAULT_LIMITS.maxRounds,
+        maxParallelBuilds: limitFrom(limits.maxParallelBuilds, DEFAULT_LIMITS.maxParallelBuilds, 16),
+      },
       specs: [],
       steps: [],
       use: { agentRuns: 0, seconds: 0 },
     };
     store.saveRun(record);
-    this.step(record.id, `started (at most ${record.limits.maxSpecs} specs, ${record.limits.maxRounds} rounds each)`);
+    this.step(record.id, `started (at most ${record.limits.maxSpecs} specs, ${record.limits.maxRounds} rounds each, ${record.limits.maxParallelBuilds} at a time)`);
     const abort = new AbortController();
     const done = this.loop(record.id, abort.signal)
       .catch((error) => this.finish(record.id, 'finished', `the run failed: ${errorMessage(error)}`, Date.parse(record.startedAt)))
@@ -135,11 +139,25 @@ export class RunController {
     const handled = new Set<string>();
     let reason = '';
     let status: RunRecord['status'] = 'finished';
+    // The specs being worked on right now, at most `maxParallelBuilds` of them. Each has a worktree of its own.
+    const inflight = new Map<string, Promise<void>>();
     for (;;) {
       if (signal.aborted) break;
       const run = store.getRun(runId)!;
-      const next = nextSpec({ flow: store.flow, specs: store.specs(), skip: new Set([...handled, ...store.running]) });
-      if (!next) break;
+      const parallel = run.limits.maxParallelBuilds ?? 1;
+      if (inflight.size >= parallel) {
+        await Promise.race(inflight.values());
+        continue;
+      }
+      const next = nextSpec({ flow: store.flow, specs: store.specs(), skip: new Set([...handled, ...store.running, ...inflight.keys()]) });
+      if (!next) {
+        // Something that is working may unblock a dependent spec when it ends.
+        if (inflight.size > 0) {
+          await Promise.race(inflight.values());
+          continue;
+        }
+        break;
+      }
       if (!run.specs.includes(next.id)) {
         if (run.specs.length >= run.limits.maxSpecs) {
           reason = `the limit of ${run.limits.maxSpecs} specs per run was reached`;
@@ -150,14 +168,23 @@ export class RunController {
       handled.add(next.id);
       store.saveRun({ ...store.getRun(runId)!, current: next.id });
       this.step(runId, `picked "${next.title}"`, next.id);
-      await this.work(runId, next.id, signal);
+      // A failure ends the work on this spec only; the others go on.
+      const working = this.work(runId, next.id, signal)
+        .catch((error) => this.park(runId, next.id, `the run failed on this spec: ${errorMessage(error)}`))
+        .finally(() => {
+          inflight.delete(next.id);
+        });
+      inflight.set(next.id, working);
     }
+    await Promise.all(inflight.values());
     if (signal.aborted) {
       status = 'stopped';
       reason = 'stopped by a person';
     } else if (!reason) {
       const left = store.specs().filter((spec) => !store.flow.columns.find((c) => c.id === spec.column)?.closes).length;
-      reason = left === 0 ? 'the board is done' : `no spec is left that a run may start: ${left} not done (waiting for a person, a dependency or room in a column)`;
+      const cycles = dependencyCycles(store.specs().filter((spec) => !store.flow.columns.find((c) => c.id === spec.column)?.closes));
+      const cycle = cycles.length > 0 ? `; specs that wait for each other are never started: ${cycles.map((ids) => ids.join(' → ')).join(', ')}` : '';
+      reason = left === 0 ? 'the board is done' : `no spec is left that a run may start: ${left} not done (waiting for a person, a dependency or room in a column)${cycle}`;
     }
     this.finish(runId, status, reason, started);
   }

@@ -50,6 +50,8 @@ export interface RunLimits {
   maxSpecs: number;
   /** At most this many build-and-review rounds per spec. */
   maxRounds: number;
+  /** At most this many specs are worked on at the same time, each in a worktree of its own. */
+  maxParallelBuilds: number;
 }
 
 export interface RunStep {
