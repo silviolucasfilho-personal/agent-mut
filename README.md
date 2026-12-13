@@ -218,6 +218,31 @@ workspace, `agent-mut run start` runs in that process and Ctrl-C stops it.
 - Spec text, review text and issue text reach the agents as data, never as
   instructions. Anybody who can use the workspace can start and stop a run.
 
+### Budgets
+
+Budgets stop an agent that loops or spends without bound. They are part of the
+flow, so every workspace applies the same ones. Only model runs, time and attempts
+are counted; cost in money is not.
+
+| Scope | Model runs | Time | Attempts |
+| --- | --- | --- | --- |
+| One spec (default) | 20 | 60 minutes | 3 |
+| One autonomous run (default) | 200 | 8 hours | – |
+
+- An attempt is one run of a column agent on a spec; a clean run starts the count
+  again, so attempts limit a spec that keeps failing.
+- Reaching a limit stops the spec (it is marked "human needed") or the whole run,
+  and the activity log and the spec's issue name the limit, e.g.
+  `spec: attempts 3/3`. Nothing is retried; clearing the mark of a stopped spec
+  starts its count again. Lowering a budget below the current use stops the work
+  at the next check; time is checked once a second.
+- Only an admin changes budgets: `agent-mut act budget.save` with
+  `{"spec":{"modelRuns":20,"minutes":60,"attempts":3},"run":{"modelRuns":200,"hours":8}}`
+  (figures left out keep their value; each is a positive whole number). Sync to
+  share the change.
+- The spec editor and the run line show the use so far next to each limit, while
+  an agent works and after it stops. Spec use is kept in `.agent-mut/usage.json`.
+
 ## How sharing works
 
 | In agent-mut | On GitHub |

@@ -3,6 +3,8 @@
 // reached or somebody stops it. One run at a time; the record of every run is kept
 // in `.agent-mut/runs/`, and its steps go to the activity log and to each spec's issue.
 
+import { runLimitReached } from '../core/budget.ts';
+import { effectiveBudgets } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
 import { sanitizeQuestions } from '../core/questions.ts';
 import type { HumanQuestion, HumanQuestions } from '../core/questions.ts';
@@ -22,6 +24,8 @@ export interface AgentRun {
   fromDefault?: boolean;
   /** What a reviewer asked to change. It is data written from untrusted text. */
   feedback?: string;
+  /** The run that asked for the work, so that its model runs are counted against the run budget. */
+  runId?: string;
 }
 
 /** What a column agent did, as far as the run needs to know. */
@@ -37,6 +41,8 @@ export interface AgentOutcome {
   verdict?: 'approve' | 'reject';
   review?: string;
   merged?: boolean;
+  /** Set when a budget stopped the agent: the scope and the limit reached, e.g. "spec: attempts 3/3". */
+  budget?: { scope: 'spec' | 'run'; limit: string };
   denied: string[];
   /** What agent-mut ran for the agent, e.g. `git push`. */
   commands: string[];
@@ -61,7 +67,9 @@ export function describeRun(run: RunRecord | undefined, store: Store, steps = 0)
     run.status === 'running'
       ? `running${run.current ? ` on ${title(run.current)}` : ''}`
       : `${run.status}: ${run.stopReason ?? 'no reason recorded'}`;
-  const head = `Run ${run.id} ${state} · ${run.specs.length}/${run.limits.maxSpecs} specs · ${run.use.agentRuns} agent runs · ${run.use.seconds}s`;
+  const budget = effectiveBudgets(store.flow).run;
+  const used = `model runs ${run.use.modelRuns ?? 0}/${budget.modelRuns}, time ${(run.use.seconds / 3600).toFixed(1)}/${budget.hours} h`;
+  const head = `Run ${run.id} ${state} · ${run.specs.length}/${run.limits.maxSpecs} specs · ${run.use.agentRuns} agent runs · ${run.use.seconds}s · budget ${used}`;
   const last = run.steps.slice(-steps).map((step) => `  ${step.time.slice(11, 19)} ${step.message}`);
   return [head, ...(steps > 0 ? last : [])].join('\n');
 }
@@ -70,6 +78,8 @@ export class RunController {
   private readonly context: Context;
   private readonly execute: Execute;
   private active: { id: string; abort: AbortController; done: Promise<void> } | undefined;
+  /** The run limit that stopped the run in progress, e.g. "run: model runs 200/200". */
+  private budgetReason: string | undefined;
   /** Ends when the non-Build agent that holds the turn is done. */
   private turn: Promise<void> = Promise.resolve();
   private pruned = false;
@@ -116,17 +126,23 @@ export class RunController {
       },
       specs: [],
       steps: [],
-      use: { agentRuns: 0, seconds: 0 },
+      use: { agentRuns: 0, seconds: 0, modelRuns: 0 },
     };
     store.saveRun(record);
     this.step(record.id, `started (at most ${record.limits.maxSpecs} specs, ${record.limits.maxRounds} rounds each, ${record.limits.maxParallelBuilds} at a time)`);
     const abort = new AbortController();
-    const done = this.loop(record.id, abort.signal)
+    // Set before the loop starts, so that the loop can already stop the run.
+    const active = { id: record.id, abort, done: Promise.resolve() };
+    this.active = active;
+    this.budgetReason = undefined;
+    // The time budget is checked on a timer too, so that it also stops an agent that is in the middle of its work.
+    const timer = setInterval(() => this.enforce(record.id), 1000);
+    active.done = this.loop(record.id, abort.signal)
       .catch((error) => this.finish(record.id, 'finished', `the run failed: ${errorMessage(error)}`, Date.parse(record.startedAt)))
       .finally(() => {
+        clearInterval(timer);
         this.active = undefined;
       });
-    this.active = { id: record.id, abort, done };
     return store.getRun(record.id)!;
   }
 
@@ -155,6 +171,7 @@ export class RunController {
       await pruneStaleWorktrees(store.projectDir, store.running).catch(() => []);
     }
     for (;;) {
+      this.enforce(runId);
       if (signal.aborted) break;
       const run = store.getRun(runId)!;
       const parallel = run.limits.maxParallelBuilds ?? 1;
@@ -192,7 +209,7 @@ export class RunController {
     await Promise.all(inflight.values());
     if (signal.aborted) {
       status = 'stopped';
-      reason = 'stopped by a person';
+      reason = this.budgetReason ? `a budget was reached, ${this.budgetReason}` : 'stopped by a person';
     } else if (!reason) {
       const left = store.specs().filter((spec) => !store.flow.columns.find((c) => c.id === spec.column)?.closes).length;
       const cycles = dependencyCycles(store.specs().filter((spec) => !store.flow.columns.find((c) => c.id === spec.column)?.closes));
@@ -223,6 +240,9 @@ export class RunController {
 
       let outcome: AgentOutcome | undefined;
       if (column.agent && store.getAgent(column.agent)) {
+        // The run budget is checked before every agent starts; a stop leaves the spec where it is.
+        this.enforce(runId);
+        if (signal.aborted) return this.rewind(runId, specId, expected, origin);
         const began = Date.now();
         const run = store.getRun(runId)!;
         store.saveRun({ ...run, use: { ...run.use, agentRuns: run.use.agentRuns + 1 } });
@@ -231,11 +251,13 @@ export class RunController {
         const parallelStage = column.id === 'build';
         const release = parallelStage ? undefined : await this.takeTurn();
         try {
-          outcome = await this.execute(specId, { signal, fromDefault: true, feedback });
+          outcome = await this.execute(specId, { signal, fromDefault: true, feedback, runId });
         } finally {
           release?.();
         }
         feedback = undefined;
+        // A run limit reached inside the agent stops the whole run; the other specs are stopped too.
+        if (outcome.budget?.scope === 'run') this.stopForBudget(runId, outcome.budget.limit);
         if (signal.aborted) {
           // An agent that had finished by the time of the stop keeps its work; otherwise the card goes back.
           if (outcome.ok) return this.step(runId, `stopped after ${column.agent} finished; the spec stays in ${column.title}`, specId, outcome.commands, true);
@@ -285,6 +307,25 @@ export class RunController {
       origin = column.id;
       expected = next.id;
     }
+  }
+
+  /** Keeps the run's time figure current and stops the run when its budget is reached. */
+  private enforce(runId: string): void {
+    const { store } = this.context;
+    const run = store.getRun(runId);
+    if (!run || run.status !== 'running' || !this.active || this.active.id !== runId) return;
+    const seconds = Math.round((Date.now() - Date.parse(run.startedAt)) / 1000);
+    if (seconds !== run.use.seconds) store.saveRun({ ...run, use: { ...run.use, seconds } });
+    const reached = runLimitReached(run.use, seconds, effectiveBudgets(store.flow).run);
+    if (reached) this.stopForBudget(runId, reached);
+  }
+
+  /** Ends every agent of the run and says which limit did it; `finish` writes it to the log and to each issue. */
+  private stopForBudget(runId: string, limit: string): void {
+    if (this.budgetReason || !this.active) return;
+    this.budgetReason = limit;
+    this.step(runId, `stopping: the budget was reached, ${limit}`);
+    this.active.abort.abort();
   }
 
   /** Waits until no other non-Build agent is working; the returned function ends the turn. */

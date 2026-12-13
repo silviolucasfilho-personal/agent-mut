@@ -12,9 +12,50 @@ export interface Column {
   closes?: boolean;
 }
 
+/** Hard limits on what agents may use. Only model runs, time and attempts are counted; money is not. */
+export interface Budgets {
+  /** For one spec, across all its agent runs. */
+  spec: { modelRuns: number; minutes: number; attempts: number };
+  /** For one autonomous run. */
+  run: { modelRuns: number; hours: number };
+}
+
+/** The budgets that apply until an admin changes them. */
+export const DEFAULT_BUDGETS: Budgets = {
+  spec: { modelRuns: 20, minutes: 60, attempts: 3 },
+  run: { modelRuns: 200, hours: 8 },
+};
+
 export interface Flow {
   name: string;
   columns: Column[];
+  /** Shared with the flow, so every workspace applies the same ones; absent means the defaults. */
+  budgets?: Budgets;
+}
+
+/** The budgets in force: the ones an admin set, else the defaults. */
+export const effectiveBudgets = (flow: Flow): Budgets => flow.budgets ?? DEFAULT_BUDGETS;
+
+/**
+ * Budgets from untrusted input: every figure must be a positive whole number, and a
+ * figure that is left out keeps its value in `base`. Throws an Error that says what is wrong.
+ */
+export function readBudgets(input: unknown, base: Budgets = DEFAULT_BUDGETS): Budgets {
+  const source = record(input) ?? {};
+  const figure = (scope: 'spec' | 'run', key: string): number => {
+    const raw = record(source[scope])?.[key];
+    const fallback = (base[scope] as Record<string, number>)[key]!;
+    if (raw === undefined) return fallback;
+    const value = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : raw;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 1_000_000) {
+      throw new Error(`The budget ${scope} ${key} must be a positive whole number.`);
+    }
+    return value;
+  };
+  return {
+    spec: { modelRuns: figure('spec', 'modelRuns'), minutes: figure('spec', 'minutes'), attempts: figure('spec', 'attempts') },
+    run: { modelRuns: figure('run', 'modelRuns'), hours: figure('run', 'hours') },
+  };
 }
 
 export const SPEC_LABEL = 'spec';
@@ -38,6 +79,7 @@ export function defaultFlow(): Flow {
       { id: 'review', title: 'Review' },
       { id: 'done', title: 'Done', closes: true },
     ],
+    budgets: structuredClone(DEFAULT_BUDGETS),
   };
 }
 
@@ -99,7 +141,16 @@ export function normalizeFlow(input: unknown): Flow {
   });
 
   const name = typeof source?.name === 'string' && source.name.trim() ? source.name.trim().slice(0, 80) : 'Flow';
-  return { name, columns };
+  // A budget that is not valid is ignored, so the defaults apply rather than no limit at all.
+  let budgets: Budgets | undefined;
+  if (source?.budgets !== undefined) {
+    try {
+      budgets = readBudgets(source.budgets);
+    } catch {
+      budgets = undefined;
+    }
+  }
+  return { name, columns, ...(budgets ? { budgets } : {}) };
 }
 
 /** The column a spec belongs to when its own column no longer exists. */

@@ -83,9 +83,18 @@ export interface RunRecord {
   /** The specs this run started, in order. */
   specs: string[];
   steps: RunStep[];
-  use: { agentRuns: number; seconds: number };
+  use: { agentRuns: number; seconds: number; /** Absent in records written before budgets. */ modelRuns?: number };
   /** Why the run ended. */
   stopReason?: string;
+}
+
+/** What the agents of one spec have used so far; it is compared with the spec budget. */
+export interface SpecUsage {
+  modelRuns: number;
+  attempts: number;
+  seconds: number;
+  /** The limit that stopped the spec, e.g. "spec: attempts 3/3". */
+  stoppedBy?: string;
 }
 
 /**
@@ -218,6 +227,7 @@ export class Store extends EventEmitter {
   private readonly runMap = new Map<string, RunRecord>();
   private readonly commentMap = new Map<string, SpecComment[]>();
   private logEntries: LogEntry[] = [];
+  private readonly usageMap = new Map<string, SpecUsage>();
   /** Ids of specs that an agent is working on right now (not persisted). */
   readonly running = new Set<string>();
 
@@ -290,6 +300,20 @@ export class Store extends EventEmitter {
       if (!file.endsWith('.json')) continue;
       const run = readJson(join(this.dir, 'runs', file)) as RunRecord | undefined;
       if (run && typeof run.id === 'string' && SAFE_ID.test(run.id) && Array.isArray(run.steps) && Array.isArray(run.specs)) this.runMap.set(run.id, run);
+    }
+
+    const savedUsage = readJson(join(this.dir, 'usage.json'));
+    if (savedUsage !== null && typeof savedUsage === 'object') {
+      const count = (value: unknown): number => (typeof value === 'number' && value >= 0 ? value : 0);
+      for (const [id, raw] of Object.entries(savedUsage as Record<string, Record<string, unknown>>)) {
+        if (!SAFE_ID.test(id) || raw === null || typeof raw !== 'object') continue;
+        this.usageMap.set(id, {
+          modelRuns: count(raw.modelRuns),
+          attempts: count(raw.attempts),
+          seconds: count(raw.seconds),
+          stoppedBy: typeof raw.stoppedBy === 'string' ? raw.stoppedBy : undefined,
+        });
+      }
     }
 
     for (const file of readdirSync(join(this.dir, 'agents'))) {
@@ -437,6 +461,36 @@ export class Store extends EventEmitter {
     this.saveSpec({ ...spec, humanNeeded: reason, humanQuestions: asked, dirty: true, updatedAt: new Date().toISOString() });
   }
 
+  // Usage: what the agents of a spec have used, kept on this machine
+
+  usage(specId: string): SpecUsage {
+    return this.usageMap.get(specId) ?? { modelRuns: 0, attempts: 0, seconds: 0 };
+  }
+
+  /** Adds to the counters (synchronously, so two agent runs never count the same slot). `set` replaces fields. */
+  addUsage(specId: string, add: Partial<Pick<SpecUsage, 'modelRuns' | 'attempts' | 'seconds'>>, set: Partial<SpecUsage> = {}): SpecUsage {
+    if (!SAFE_ID.test(specId)) throw new Error(`Invalid spec id: ${specId}`);
+    const current = this.usage(specId);
+    const next: SpecUsage = {
+      ...current,
+      modelRuns: current.modelRuns + (add.modelRuns ?? 0),
+      attempts: current.attempts + (add.attempts ?? 0),
+      seconds: current.seconds + (add.seconds ?? 0),
+      ...set,
+    };
+    this.usageMap.set(specId, next);
+    this.writeUsage();
+    this.emit('change', 'specs');
+    return next;
+  }
+
+  /** Starts counting again, e.g. when a person resumes a spec that a limit stopped. */
+  resetUsage(specId: string): void {
+    if (!this.usageMap.delete(specId)) return;
+    this.writeUsage();
+    this.emit('change', 'specs');
+  }
+
   // Comments of the spec's issue (pulled from GitHub; there is no way to write them from the interface)
 
   /** The comments of a spec, oldest first. */
@@ -562,6 +616,10 @@ export class Store extends EventEmitter {
 
   private writeFlow(): void {
     writeAtomic(join(this.dir, 'flow.json'), JSON.stringify(this.flowValue, null, 2) + '\n');
+  }
+
+  private writeUsage(): void {
+    writeAtomic(join(this.dir, 'usage.json'), JSON.stringify(Object.fromEntries(this.usageMap), null, 2) + '\n');
   }
 
   private writeMeta(): void {

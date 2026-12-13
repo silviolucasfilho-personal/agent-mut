@@ -6,6 +6,8 @@ import { Builder, bind, each, event } from '../a2ui/protocol.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { ChangeKind, Spec, Store } from '../core/store.ts';
+import { describeSpecUsage } from '../core/budget.ts';
+import { effectiveBudgets } from '../core/flow.ts';
 import { questionsToAnswer } from '../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../core/select.ts';
 import { describeRun } from './run.ts';
@@ -224,6 +226,9 @@ export class Dashboard {
     } else {
       // New comments must not overwrite what is being typed in the spec fields.
       const data = this.surfaces.data(EDITOR_SURFACE) as { spec?: JsonObject } | undefined;
+      // The use against the budget changes while an agent works; the info line is read-only text.
+      const info = this.editorData(spec).info!;
+      if (data?.spec?.info !== info) this.surfaces.setData(EDITOR_SURFACE, '/spec/info', info);
       const comments = this.commentData(spec.id);
       if (JSON.stringify(data?.spec?.comments) !== JSON.stringify(comments.comments)) {
         this.surfaces.setData(EDITOR_SURFACE, '/spec/commentsInfo', comments.commentsInfo!);
@@ -327,7 +332,8 @@ export class Dashboard {
     const where = spec.issue === undefined ? 'Not shared yet: sync to create its GitHub issue.' : `Issue [#${spec.issue}](${spec.url ?? ''})`;
     const state = running ? ' An agent is working on it.' : spec.dirty && spec.issue !== undefined ? ' Has changes that are not shared yet.' : '';
     const waiting = spec.humanNeeded === undefined ? '' : ` Human needed: ${spec.humanNeeded}. Clear the mark or move the card when it is answered.`;
-    return { id: spec.id, title: spec.title, body: spec.body, columnSel: [spec.column], depSel: spec.dependencies ?? [], info: where + state + waiting, ...this.commentData(spec.id) };
+    const used = ` ${describeSpecUsage(this.store.usage(spec.id), effectiveBudgets(this.store.flow).spec)}`;
+    return { id: spec.id, title: spec.title, body: spec.body, columnSel: [spec.column], depSel: spec.dependencies ?? [], info: where + state + waiting + used, ...this.commentData(spec.id) };
   }
 
   private commentData(specId: string): JsonObject {
