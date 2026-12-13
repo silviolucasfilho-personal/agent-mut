@@ -53,7 +53,7 @@ test('status prints the same through the workspace as from the files', async (t)
   await settle();
 
   const live = await cli(dir, port, ['status']);
-  const files = await cli(dir, 1,['status']);
+  const files = await cli(dir, 1, ['status']);
   assert.equal(live.code, 0, live.stderr);
   assert.equal(live.stdout, files.stdout);
 
@@ -61,6 +61,30 @@ test('status prints the same through the workspace as from the files', async (t)
   store.setRunning(store.specs()[0]!.id, true);
   await settle();
   assert.match((await cli(dir, port, ['status'])).stdout, /local {2}Login {2}\[agent working\]/);
+});
+
+test('act through a running workspace changes its state and reports refusals', async (t) => {
+  const dir = tempProject();
+  const { app, store, port } = await start(dir);
+  t.after(() => app.server.close());
+
+  const created = await cli(dir, port, ['act', 'spec.create', '{"title":"Login"}']);
+  assert.equal(created.code, 0, created.stderr);
+  assert.match(created.stdout, /^Created "Login"/);
+  assert.equal(store.specs().length, 1);
+
+  // The context can come from stdin, and a reference is filled in from the workspace's data.
+  const added = await cli(dir, port, ['act', 'flow.add'], '{"title":"QA","columns":{"@path":"/flow/columns"}}');
+  assert.equal(added.code, 0, added.stderr);
+  assert.equal(store.flow.columns.at(-1)!.title, 'QA');
+
+  const refused = await cli(dir, port, ['act', 'spec.move', '{"card":"s9","column":"build"}']);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stdout, /^⚠ That spec no longer exists/);
+
+  const unknown = await cli(dir, port, ['act', 'nope.run']);
+  assert.equal(unknown.code, 1);
+  assert.match(unknown.stderr, /unknown action: nope\.run/);
 });
 
 test('sync through the workspace prints its summary and exits 1 on a problem', async (t) => {
