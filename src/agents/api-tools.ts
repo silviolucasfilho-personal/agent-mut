@@ -59,6 +59,8 @@ export function resolveInside(cwd: string, rel: unknown, options: { write: boole
     throw new Refused('the path cannot be resolved');
   }
   if (real !== root && !real.startsWith(root + sep)) throw new Refused('the path leaves the directory');
+  // A symlink inside the directory may point at .git: check the resolved path too.
+  if (relative(root, real).split(sep).some((part) => part.toLowerCase() === '.git')) throw new Refused('.git is not accessible');
   return join(real, ...parts.slice(depth));
 }
 

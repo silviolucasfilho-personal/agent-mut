@@ -47,6 +47,15 @@ test('symlinks: a link that leaves the directory is refused for reading and writ
   assert.doesNotThrow(() => resolveInside(cwd, 'inner.txt', { write: false }));
 });
 
+test('a symlink inside the directory that points at .git is refused', () => {
+  const { cwd, edit } = setup();
+  symlinkSync(join(cwd, '.git'), join(cwd, 'g'));
+  for (const write of [false, true]) assert.throws(() => resolveInside(cwd, 'g/config', { write }), Refused);
+  const result = edit.execute('read_file', { path: 'g/config', offset: 1, limit: 10 });
+  assert.equal(result.isError, true);
+  assert.equal(result.denied, 'read_file g/config');
+});
+
 test('tools: normal read, write and edit succeed; refusals are marked as denied', () => {
   const { cwd, outside, edit } = setup();
   const read = edit.execute('read_file', { path: 'src/a.ts', offset: 2, limit: 1 });
