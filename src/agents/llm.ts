@@ -7,6 +7,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run } from '../github/gh.ts';
+import { DEFAULT_API_MODEL } from './anthropic-api.ts';
 import { API_KEY_MISSING, harnessById } from './harness.ts';
 
 export interface LlmRequest {
@@ -56,6 +57,8 @@ export interface Llm {
   json(request: LlmRequest): Promise<unknown>;
   /** Like json(), but the model can use file tools inside `cwd` while it works. */
   work(request: WorkRequest): Promise<WorkResult>;
+  /** The model a request on `harness` gets when it names none, for display. */
+  defaultModel?(harness: string): string;
 }
 
 export interface CliOutput {
@@ -174,6 +177,11 @@ export class ClaudeCli implements Llm {
     if (harness?.kind !== 'api') return undefined;
     if (!this.api) throw new Error(`${harness.name} is ${API_KEY_MISSING}`);
     return this.api;
+  }
+
+  /** The API provider's own default for an `api` harness (DEFAULT_API_MODEL without a key), else the `--model` option. */
+  defaultModel(harness: string): string {
+    return harnessById(harness)?.kind === 'api' ? (this.api?.defaultModel?.(harness) ?? DEFAULT_API_MODEL) : this.model;
   }
 
   async json(request: LlmRequest): Promise<unknown> {

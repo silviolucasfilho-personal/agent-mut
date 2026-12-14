@@ -8,6 +8,8 @@ import type { AutoSync } from '../github/autosync.ts';
 import type { GitHub } from '../github/gh.ts';
 import type { ChecksOptions } from './checks.ts';
 import type { Dashboard } from './dashboard.ts';
+import { assistantRequest } from './assistant-setting.ts';
+import { DEFAULT_HARNESS } from './harness.ts';
 import type { ProgramLookup } from './harness.ts';
 import { guarded, noopLangfuse } from '../langfuse.ts';
 import type { Langfuse } from '../langfuse.ts';
@@ -28,6 +30,8 @@ export interface Context {
   lookup?: ProgramLookup;
   /** Replaces how the checks run (the program lookup, the executor); tests set it so that no real sandbox is needed. */
   checks?: ChecksOptions;
+  /** Whether ANTHROPIC_API_KEY was set: then the Ask box, agent drafts and agent screens default to the API. */
+  apiKeySet?: boolean;
 }
 
 export type Handler = (input: JsonObject, context: Context) => Promise<void> | void;
@@ -59,7 +63,7 @@ export const messagesOf = (request: Pick<LlmRequest, 'system' | 'prompt'>): Arra
   { role: 'user', content: request.prompt },
 ];
 
-/** Runs a model call outside a column agent's step as one trace: a single root generation with a fixed name. */
+/** Runs a model call outside a column agent's step as one trace: a single root generation with a fixed name, with its harness and model. */
 export async function tracedGeneration<T>(
   context: Context,
   name: string,
@@ -70,7 +74,8 @@ export async function tracedGeneration<T>(
   const langfuse = langfuseOf(context);
   if (!langfuse.enabled) return call(request);
   const input = messagesOf(request);
-  return langfuse.trace({ name, type: 'generation', input, metadata: {} }, async (recorder) => {
+  const metadata = { harness: request.harness ?? DEFAULT_HARNESS, model: request.model ?? 'default' };
+  return langfuse.trace({ name, type: 'generation', input, metadata }, async (recorder) => {
     const generation = recorder.generation({ input, model: request.model });
     let meta: LlmMeta = {};
     try {
@@ -115,7 +120,10 @@ export class Runtime {
     this.agentListeners.add(listener);
   }
 
-  /** Runs the model with the owning agent's instructions and the action as input. No other agent runs. */
+  /**
+   * Runs the model with the owning agent's instructions and the action as input. No other agent runs.
+   * The provider is the Ask box setting, not the agent's own harness: that one is for its column steps.
+   */
   private async runOwner(owner: string, action: Pick<UserAction, 'name' | 'context'>): Promise<void> {
     const { store, dashboard, llm } = this.context;
     const agent = store.getAgent(owner);
@@ -124,13 +132,11 @@ export class Runtime {
       const answer = await tracedGeneration(
         this.context,
         'agent-action',
-        {
+        assistantRequest(this.context, {
           system: agent.instructions,
           prompt: `The user triggered the action "${action.name.slice(0, 80)}" on your interface.\nContext (JSON): ${JSON.stringify(action.context).slice(0, 20_000)}`,
           schema: { type: 'object', properties: { reply: { type: 'string' } }, required: ['reply'] },
-          ...(agent.harness && agent.harness !== 'claude' ? { harness: agent.harness } : {}),
-          ...(agent.model ? { model: agent.model } : {}),
-        },
+        }),
         (request) => llm.json(request),
       );
       const reply = (answer as { reply?: unknown } | null)?.reply;

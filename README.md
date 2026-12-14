@@ -19,7 +19,8 @@ their own interface.
   (or `pi` for agents on Pi)
 
 Without `gh` the workspace works locally. Without `claude`, everything works except
-the column agents, the assistant and "Draft with the model". Agents with tools also
+the column agents, the assistant and "Draft with the model" (with `ANTHROPIC_API_KEY` set,
+the assistant and the draft use the Anthropic API instead). Agents with tools also
 need the project to be a git repository.
 
 ## Start
@@ -125,6 +126,12 @@ a loop (at most 200 requests, 30 minutes) with file tools that agent-mut provide
 escaping path, no `.git`, no write through a symlink, no shell and no network. The API
 reports no cost, so only tokens are recorded.
 
+Through the API, a part of an answer that is a free-form object (an object schema with no
+`properties`, such as the components of a generated screen) is asked for as a string that holds
+the JSON object, because the API's strict output format cannot describe free keys; agent-mut
+decodes it back. A string that is not a JSON object fails the call, naming the field. Schemas
+without such parts are sent unchanged; the CLIs always get the original schema.
+
 Tools are for Claude Code and the Anthropic API. An agent on Pi has no tools: it rewrites spec
 text, and Pi is started with all its own tools, extensions, skills and MCP servers
 switched off, in an empty temporary directory. Saving a Pi agent with tools is
@@ -135,6 +142,23 @@ not available yet, because their own tools cannot be switched off. An agent cann
 saved on them; one that arrives through sync with one of them keeps its local harness,
 with a note in the activity log. The harness and model travel through the agent's
 issue; an unknown harness id is ignored with a note.
+
+### The provider of the Ask box
+
+The Ask box, *Draft with the model* and the actions on the screen of an agent you built run on
+one provider of their own, chosen per machine: Claude Code (the `claude` CLI) or the Anthropic
+API. Column agents keep their own harness. Without a saved choice it is the API when
+`ANTHROPIC_API_KEY` is set and the CLI when it is not. Choose in the *Settings* panel (the button
+in the header, `agent-mut act settings.open`, or ask the box: *"open the settings"*, *"use the
+Anthropic API for the box"*), or with
+`agent-mut act settings.save '{"harness":"anthropic-api","model":""}'`. The model is optional
+(at most 100 characters, no spaces); empty means the provider's default. The choice is kept in
+`.agent-mut/meta.json` and is not shared. A saved Anthropic API without the key fails with
+"Anthropic API is not available: ANTHROPIC_API_KEY is not set"; it never falls back to the CLI.
+Through the API these calls are billed per token on your key; through the CLI they count
+against its usage limit. The header shows `Ask box: Anthropic API · <model>` when the API
+answers. Screens the assistant generates can bind to `/settings` (`harness`, `model`,
+`apiAvailable`) and save with the `settings.save` action.
 
 ## Agents with tools
 
@@ -380,7 +404,7 @@ The keys are read from the environment only; they are never stored or shown. The
 - **Traces.** A step of a column agent is one `agent` observation named after the agent, with a
   `call-model` generation below it (model, the system and user messages, the answer, tokens and
   cost). The assistant, an agent draft and a user agent's action are single generations named
-  `assistant`, `agent-draft` and `agent-action`. All traces of a spec share the session
+  `assistant`, `agent-draft` and `agent-action`, with the `harness` and `model` they ran on. All traces of a spec share the session
   `<owner>/<repo>#<issue>` (`<repo>:<card id>` before it has an issue) and the tag `agent-mut`.
   Text over 200,000 characters is cut. Traces are sent when the workspace stops and before
   `act`, `run`, `spec new` and `sync` exit.
@@ -473,7 +497,8 @@ browser (web/renderer.js)          A2UI renderer: no application logic
    ▼  POST /a2ui/message: {"version":"1.0","action":{name, surfaceId, sourceComponentId, timestamp, context}}
 src/server.ts                      loopback HTTP server
 src/agents/runtime.ts              routes each action `<agent>.<verb>` to its agent
-src/agents/builtin.ts              flow · spec · agent (the builder) · sync · assistant
+src/agents/builtin.ts              flow · spec · agent (the builder) · sync · settings · assistant
+src/agents/assistant-setting.ts    the provider of the Ask box, agent drafts and agent screens
 src/agents/dashboard.ts            generates the interface from the flow, specs and agents
 src/agents/harness.ts              the harnesses, the install check and the save check
 src/agents/anthropic-api.ts        the Anthropic API provider: one request, or the tool loop

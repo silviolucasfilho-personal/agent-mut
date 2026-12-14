@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mock, test } from 'node:test';
 import Anthropic from '@anthropic-ai/sdk';
-import { AnthropicApi, MAX_REQUESTS, STEP_TIMEOUT_MS, describeError, strictSchema } from '../src/agents/anthropic-api.ts';
+import { AnthropicApi, MAX_REQUESTS, OPEN_OBJECT_TEXT, STEP_TIMEOUT_MS, apiSchema, describeError, isOpenObject, strictSchema } from '../src/agents/anthropic-api.ts';
 import type { ApiClient } from '../src/agents/anthropic-api.ts';
 import { createFileTools } from '../src/agents/api-tools.ts';
+import { ClaudeCli } from '../src/agents/llm.ts';
 import type { LlmMeta } from '../src/agents/llm.ts';
+import { workspace } from './helpers.ts';
 
 // No test here reads ANTHROPIC_API_KEY or builds a real client: the provider only gets this fake one.
 const SECRET = 'sk-ant-test-secret';
@@ -129,6 +131,68 @@ test('strictSchema adds additionalProperties and required at every level, on a c
   assert.deepEqual(strict.properties.list.items.required, ['b']);
   assert.deepEqual(strict.properties.kind, { enum: ['x', 'y'] });
   assert.deepEqual(strictSchema(schema), schema);
+});
+
+// Free-form objects travel as text
+
+const open = {
+  type: 'object',
+  properties: { reply: { type: 'string' }, components: { type: 'array', items: { type: 'object' } }, extra: { type: 'object', properties: {} }, kept: { type: 'object', properties: { a: { type: 'string' } } } },
+  required: ['reply'],
+};
+
+test('a free-form object is sent as a string, the answer is decoded back, and a schema without one is sent as before', async () => {
+  assert.deepEqual([isOpenObject({ type: 'object' }), isOpenObject({ type: 'object', properties: {} }), isOpenObject({ type: 'object', properties: { a: { type: 'string' } } }), isOpenObject({ type: 'string' })], [true, true, false, false]);
+  const text = JSON.stringify({ reply: 'ok', components: [JSON.stringify({ id: 'root', component: 'Text', text: 'Hello' })], extra: '{"x":1}', kept: { a: 'b' } });
+  const { client, calls } = fakeClient([message({ content: [{ type: 'text', text }] })]);
+  const answer = await new AnthropicApi(client, Anthropic).json({ system: 'S', prompt: 'P', schema: open });
+  assert.deepEqual(answer, { reply: 'ok', components: [{ id: 'root', component: 'Text', text: 'Hello' }], extra: { x: 1 }, kept: { a: 'b' } });
+  assert.deepEqual(calls[0]!.body.output_config.format.schema, {
+    type: 'object',
+    properties: {
+      reply: { type: 'string' },
+      components: { type: 'array', items: OPEN_OBJECT_TEXT },
+      extra: OPEN_OBJECT_TEXT,
+      kept: { type: 'object', properties: { a: { type: 'string' } }, additionalProperties: false, required: ['a'] },
+    },
+    required: ['reply', 'components', 'extra', 'kept'],
+    additionalProperties: false,
+  });
+  // The original schema is not changed, and a schema without free-form objects gives exactly what strictSchema gives.
+  assert.deepEqual(open.properties.components.items, { type: 'object' });
+  for (const plain of [schema, { type: 'object', properties: { list: { type: 'array', items: { type: 'object', properties: { b: { type: 'number' } } } } } }]) {
+    assert.equal(JSON.stringify(apiSchema(plain)), JSON.stringify(strictSchema(plain)));
+  }
+  // The root object is never replaced.
+  assert.deepEqual(apiSchema({ type: 'object' }), strictSchema({ type: 'object' }));
+});
+
+test('a free-form object that is not valid JSON, or not an object, fails the call with one sentence naming the field', async () => {
+  const run = (components: unknown[]) =>
+    new AnthropicApi(fakeClient([message({ content: [{ type: 'text', text: JSON.stringify({ reply: 'ok', components, extra: '{}', kept: { a: '' } }) }] })]).client, Anthropic).json({ system: 'S', prompt: 'P', schema: open });
+  await assert.rejects(run(['{}', '{"id":']), (error: Error) => error.message === 'The Anthropic API returned invalid JSON for components[1].');
+  await assert.rejects(run(['[1,2]']), /invalid JSON for components\[0\]\.$/);
+  // work() decodes the same way.
+  const { client } = fakeClient([message({ content: [{ type: 'text', text: JSON.stringify({ reply: 'ok', components: ['{"id":"root"}'], extra: '{}', kept: { a: '' } }) }] })]);
+  const result = await new AnthropicApi(client, Anthropic).work({ system: 'S', prompt: 'P', schema: open, cwd: project(), tools: 'read' });
+  assert.deepEqual(result.answer, { reply: 'ok', components: [{ id: 'root' }], extra: {}, kept: { a: '' } });
+});
+
+test('through the API, the assistant\'s showSurface components reach the screen with their properties', async () => {
+  const components = [
+    { id: 'root', component: 'Card', child: 'hello' },
+    { id: 'hello', component: 'Text', text: 'Hello' },
+  ];
+  const operation = { op: 'showSurface', components: components.map((c) => JSON.stringify(c)), columns: [], id: '', title: '', body: '', column: '', name: '', description: '', instructions: '', harness: '', model: '' };
+  const { client, calls } = fakeClient([message({ content: [{ type: 'text', text: JSON.stringify({ reply: 'Here it is.', operations: [operation] }) }] })]);
+  const llm = new ClaudeCli('sonnet', undefined, new AnthropicApi(client, Anthropic));
+  const { surfaces, act } = workspace({ llm, apiKeySet: true });
+  await act('assistant.prompt', { prompt: 'show a panel with the text Hello' });
+  const shown = surfaces.snapshot().flatMap((m) => ('createSurface' in m && m.createSurface.surfaceId.startsWith('gen_') ? [m.createSurface.components] : []));
+  assert.deepEqual(shown, [components]);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.body.output_config.format.schema.properties.operations.items.properties.components, { type: 'array', items: OPEN_OBJECT_TEXT });
+  assert.equal((surfaces.data('app') as { status: string }).status, 'Here it is.');
 });
 
 // work()
