@@ -19,8 +19,9 @@ their own interface.
   (or `pi` for agents on Pi)
 
 Without `gh` the workspace works locally. Without `claude`, everything works except
-the column agents, the assistant and "Draft with the model". Agents with tools also
-need the project to be a git repository.
+the column agents, the assistant and "Draft with the model" (the last two work through
+the Anthropic API when `ANTHROPIC_API_KEY` is set; see *The Ask box's provider*). Agents
+with tools also need the project to be a git repository.
 
 ## Start
 
@@ -135,6 +136,36 @@ not available yet, because their own tools cannot be switched off. An agent cann
 saved on them; one that arrives through sync with one of them keeps its local harness,
 with a note in the activity log. The harness and model travel through the agent's
 issue; an unknown harness id is ignored with a note.
+
+Through the API, a field of a schema that is a free-form object (`{"type": "object"}` with
+no `properties`, or empty ones) is sent as a string holding the object as JSON, because the
+API's strict output format cannot describe free keys, and agent-mut decodes it back. A
+string that is not a JSON object fails the call ("The Anthropic API returned invalid JSON
+for components[0]."). Schemas without such a field are sent as before; the CLI always gets
+the original schema.
+
+### The Ask box's provider
+
+The Ask box, "Draft with the model" and the actions on the screen of a user-built agent are
+not column agents' steps, and they run on one provider chosen per machine: Claude Code
+(CLI) or the Anthropic API, with an optional model. Column agents keep their own harness.
+
+- **Default:** the Anthropic API when `ANTHROPIC_API_KEY` is set, otherwise the `claude`
+  CLI. An empty model means the provider's default (`AGENT_MUT_API_MODEL`, else
+  `claude-opus-5-5`, for the API; `--model` for the CLI).
+- **Change it** in the settings panel: ask *"open the settings"* in the Ask box, or
+  `agent-mut act settings.open`. Pick the provider (the API is shown as not available
+  without its key), type a model and press *Save*. Or ask *"use the Anthropic API for the
+  box"*, or `agent-mut act settings.save '{"harness":"anthropic-api","model":""}'`. The
+  harness is `claude` or `anthropic-api`; the model has no spaces and at most 100
+  characters. The choice is kept in `.agent-mut/meta.json` and is not shared.
+- A saved Anthropic API without its key is not replaced by the CLI: each call fails with
+  "Anthropic API is not available: ANTHROPIC_API_KEY is not set" in the status line.
+- Through the API these calls are billed per token on your key; through the CLI they count
+  against its usage limit. The header shows `Ask box: Anthropic API · <model>` when the API
+  answers.
+- A screen the assistant generates can bind to `/settings` (`harness`, `model`,
+  `apiAvailable`) and save with the action `settings.save`.
 
 ## Agents with tools
 
@@ -380,7 +411,8 @@ The keys are read from the environment only; they are never stored or shown. The
 - **Traces.** A step of a column agent is one `agent` observation named after the agent, with a
   `call-model` generation below it (model, the system and user messages, the answer, tokens and
   cost). The assistant, an agent draft and a user agent's action are single generations named
-  `assistant`, `agent-draft` and `agent-action`. All traces of a spec share the session
+  `assistant`, `agent-draft` and `agent-action`, with the `harness` and `model` that answered in
+  their metadata. All traces of a spec share the session
   `<owner>/<repo>#<issue>` (`<repo>:<card id>` before it has an issue) and the tag `agent-mut`.
   Text over 200,000 characters is cut. Traces are sent when the workspace stops and before
   `act`, `run`, `spec new` and `sync` exit.
@@ -473,7 +505,8 @@ browser (web/renderer.js)          A2UI renderer: no application logic
    ▼  POST /a2ui/message: {"version":"1.0","action":{name, surfaceId, sourceComponentId, timestamp, context}}
 src/server.ts                      loopback HTTP server
 src/agents/runtime.ts              routes each action `<agent>.<verb>` to its agent
-src/agents/builtin.ts              flow · spec · agent (the builder) · sync · assistant
+src/agents/builtin.ts              flow · spec · agent (the builder) · sync · settings · assistant
+src/agents/assistant-setting.ts    the provider and model of the Ask box, drafts and agent screens
 src/agents/dashboard.ts            generates the interface from the flow, specs and agents
 src/agents/harness.ts              the harnesses, the install check and the save check
 src/agents/anthropic-api.ts        the Anthropic API provider: one request, or the tool loop

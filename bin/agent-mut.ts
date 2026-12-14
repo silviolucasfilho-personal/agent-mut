@@ -83,6 +83,8 @@ async function connectLangfuse(): Promise<void> {
 
 // The only place that reads the environment for the Anthropic API. Every other module receives the client.
 let anthropicApi: Llm | undefined;
+/** The API's default model, shown in the header when the API answers the Ask box. */
+let apiModel: string | undefined;
 
 async function connectAnthropic(): Promise<void> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -90,8 +92,10 @@ async function connectAnthropic(): Promise<void> {
   try {
     // Loaded only now: without the key nothing of the SDK is imported.
     const { default: Anthropic } = await import('@anthropic-ai/sdk');
-    const { AnthropicApi } = await import('../src/agents/anthropic-api.ts');
-    anthropicApi = new AnthropicApi(new Anthropic({ apiKey }) as unknown as ApiClient, Anthropic, process.env.AGENT_MUT_API_MODEL || undefined);
+    const { AnthropicApi, DEFAULT_API_MODEL } = await import('../src/agents/anthropic-api.ts');
+    const model = process.env.AGENT_MUT_API_MODEL || DEFAULT_API_MODEL;
+    anthropicApi = new AnthropicApi(new Anthropic({ apiKey }) as unknown as ApiClient, Anthropic, model);
+    apiModel = model;
   } catch (error) {
     process.stderr.write(`The Anthropic API is not available, going on without it: ${scrubSecrets(error instanceof Error ? error.message : String(error), [apiKey])}\n`);
   }
@@ -253,6 +257,7 @@ async function main(): Promise<number> {
         store,
         llm: newLlm(values.model),
         apiKeySet: anthropicApi !== undefined,
+        apiModel,
         github,
         langfuse,
         // The flag switches it off for this run only; the saved choice stays as it is.
@@ -318,7 +323,7 @@ async function main(): Promise<number> {
       return 0;
     }
     case 'render': {
-      const local = (): App => createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse });
+      const local = (): App => createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, apiModel, github, langfuse });
       let views: SurfaceView[];
       let source: string;
       if (values.spec !== undefined) {
@@ -397,7 +402,7 @@ async function main(): Promise<number> {
         }
         report = posted.report;
       } else {
-        const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse });
+        const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, apiModel, github, langfuse });
         if (!app.runtime.has(name)) {
           process.stderr.write(`unknown action: ${name}\n`);
           return 1;
@@ -436,7 +441,7 @@ async function main(): Promise<number> {
         process.stdout.write(`${report.status ?? 'Done.'}\n`);
         return report.status?.startsWith('⚠') ? 1 : 0;
       }
-      const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse });
+      const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, apiModel, github, langfuse });
       const report = await runAndReport(app.runtime, { name: `run.${verb}`, context });
       process.stdout.write(`${report.status ?? 'Done.'}\n`);
       if (report.status?.startsWith('⚠')) return 1;

@@ -169,6 +169,14 @@ interface Meta {
   autoSync: boolean;
   /** The open iteration, if any. Kept on this machine so that a later process can end it. */
   iteration?: OpenIteration;
+  /** The provider and model of the Ask box, agent drafts and generated interfaces. A choice of this machine; not shared. */
+  assistant?: AssistantSetting;
+}
+
+/** The provider and model chosen for the model calls that are not a column agent's step. Absent parts take the defaults. */
+export interface AssistantSetting {
+  harness?: 'claude' | 'anthropic-api';
+  model?: string;
 }
 
 export const AGENT_NAME = /^[a-z][a-z0-9-]{1,39}$/;
@@ -226,6 +234,14 @@ function readIteration(raw: unknown): OpenIteration | undefined {
     issue: typeof r.issue === 'number' ? r.issue : undefined,
     url: typeof r.url === 'string' ? r.url : undefined,
   };
+}
+
+function readAssistant(raw: unknown): AssistantSetting | undefined {
+  if (raw === null || typeof raw !== 'object') return undefined;
+  const { harness: picked, model: named } = raw as Record<string, unknown>;
+  const harness = picked === 'claude' || picked === 'anthropic-api' ? picked : undefined;
+  const model = typeof named === 'string' && named.trim() ? named.trim() : undefined;
+  return harness || model ? { ...(harness ? { harness } : {}), ...(model ? { model } : {}) } : undefined;
 }
 
 const SEED_AGENTS: AgentDef[] = [
@@ -293,6 +309,7 @@ export class Store extends EventEmitter {
       nextSpec: typeof savedMeta.nextSpec === 'number' ? savedMeta.nextSpec : 1,
       autoSync: savedMeta.autoSync !== false,
       iteration: readIteration(savedMeta.iteration),
+      assistant: readAssistant(savedMeta.assistant),
     };
 
     try {
@@ -633,6 +650,19 @@ export class Store extends EventEmitter {
 
   setAutoSync(on: boolean): void {
     this.meta.autoSync = on;
+    this.writeMeta();
+    this.emit('change', 'settings');
+  }
+
+  // Assistant
+
+  /** The provider and model chosen on this machine for the Ask box, agent drafts and generated interfaces; empty when none was chosen. */
+  assistantSetting(): AssistantSetting {
+    return { ...this.meta.assistant };
+  }
+
+  setAssistant(setting: AssistantSetting): void {
+    this.meta.assistant = readAssistant(setting);
     this.writeMeta();
     this.emit('change', 'settings');
   }

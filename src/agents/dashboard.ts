@@ -12,12 +12,14 @@ import { questionsToAnswer } from '../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../core/select.ts';
 import { describeSource } from '../langfuse.ts';
 import { API_KEY_MISSING, DEFAULT_HARNESS, HARNESSES, TOOL_HARNESSES, harnessById } from './harness.ts';
+import { ASSISTANT_HARNESSES, PROVIDER_NAMES, effectiveAssistant } from './assistant-setting.ts';
 import { describeRun } from './run.ts';
 
 export const APP_SURFACE = 'app';
 export const EDITOR_SURFACE = 'spec_editor';
 export const ARCHIVE_SURFACE = 'archive_confirm';
 export const ANSWER_SURFACE = 'spec_answers';
+export const SETTINGS_SURFACE = 'settings';
 export const GENERATED_PREFIX = 'gen_';
 export const AGENT_PREFIX = 'agent_';
 export const agentSurfaceId = (agent: string): string => `${AGENT_PREFIX}${agent.replace(/-/g, '_')}`;
@@ -148,7 +150,8 @@ export class Dashboard {
   closeSurface(surfaceId: string): void {
     if (surfaceId === EDITOR_SURFACE) this.editing = undefined;
     if (surfaceId === ANSWER_SURFACE) this.answering = undefined;
-    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
+    const fixed: string[] = [EDITOR_SURFACE, ANSWER_SURFACE, ARCHIVE_SURFACE, SETTINGS_SURFACE];
+    if (fixed.includes(surfaceId) || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
       this.surfaces.delete(surfaceId);
     }
   }
@@ -171,6 +174,38 @@ export class Dashboard {
       'root',
     );
     this.surfaces.create(ARCHIVE_SURFACE, ui.components, { spec: { id: spec.id } });
+  }
+
+  /** The settings panel, built from catalog components like the Agents tab's harness picker, so that it never depends on a model's answer. */
+  openSettings(state: { harness: string; model: string; apiAvailable: boolean; current: string }): void {
+    const ui = new Builder('settings');
+    const options = ASSISTANT_HARNESSES.map((id) => {
+      const unavailable = id === 'anthropic-api' && !state.apiAvailable ? API_KEY_MISSING : undefined;
+      return { label: unavailable ? `${PROVIDER_NAMES[id]} (${unavailable})` : PROVIDER_NAMES[id], value: id, ...(unavailable ? { disabled: true } : {}) };
+    });
+    ui.column(
+      [
+        ui.text('Settings', 'h3'),
+        ui.text('The provider and model of the Ask box, agent drafts and the actions of generated interfaces, on this machine only. Column agents keep their own harness.', 'caption'),
+        ui.add('ChoicePicker', { label: 'Provider', options, value: bind('/settings/harness'), variant: 'mutuallyExclusive', displayStyle: 'chips' }),
+        ui.text('Through the Anthropic API these calls are billed per token on your key; through the CLI they count against its usage limit.', 'caption'),
+        ui.add('TextField', { label: "Model (empty: the provider's default)", value: bind('/settings/model') }),
+        ui.text(bind('/settings/current'), 'caption'),
+        ui.row([
+          ui.button('Save', event('settings.save', { harness: bind('/settings/harness'), model: bind('/settings/model') }), 'primary'),
+          ui.button('Close', event('surface.close', { surfaceId: SETTINGS_SURFACE })),
+        ]),
+      ],
+      {},
+      'root',
+    );
+    this.surfaces.create(SETTINGS_SURFACE, ui.components, { settings: { harness: [state.harness], model: state.model, apiAvailable: state.apiAvailable, current: state.current } });
+  }
+
+  /** The Ask box's provider for the data model of generated screens: the picker's list, the saved model, and whether the API can answer. */
+  private settingsData(): JsonObject {
+    const setting = this.store.assistantSetting();
+    return { harness: [effectiveAssistant(setting, this.apiKeySet).harness], model: setting.model ?? '', apiAvailable: this.apiKeySet };
   }
 
   /**
@@ -214,6 +249,7 @@ export class Dashboard {
         agent: column.agent ?? '',
         count: specs.filter((spec) => spec.column === column.id).length,
       })),
+      settings: this.settingsData(),
     };
   }
 
@@ -239,6 +275,10 @@ export class Dashboard {
       this.refreshEditor(structure);
       // The form goes away once the mark is gone (answered, cleared, or the card moved); what is typed is never overwritten.
       if (this.answering && this.surfaces.has(ANSWER_SURFACE) && this.store.getSpec(this.answering)?.humanNeeded === undefined) this.closeSurface(ANSWER_SURFACE);
+    }
+    if (kinds.has('settings')) {
+      const settings = this.settingsData();
+      for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) this.surfaces.setData(id, '/settings', settings);
     }
     if (kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', this.logData());
     if (kinds.has('runs') || kinds.has('specs')) this.surfaces.setData(APP_SURFACE, '/run', this.runData());

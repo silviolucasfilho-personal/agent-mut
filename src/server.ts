@@ -10,6 +10,8 @@ import type { ServerMessage, UserAction } from './a2ui/protocol.ts';
 import { Surfaces } from './a2ui/surfaces.ts';
 import { builtinAgents } from './agents/builtin.ts';
 import { APP_SURFACE, Dashboard } from './agents/dashboard.ts';
+import { effectiveAssistant } from './agents/assistant-setting.ts';
+import { API_KEY_MISSING } from './agents/harness.ts';
 import type { ProgramLookup } from './agents/harness.ts';
 import type { Llm } from './agents/llm.ts';
 import { Runtime, langfuseOf } from './agents/runtime.ts';
@@ -84,14 +86,31 @@ export async function runAndReport(runtime: Runtime, action: Pick<UserAction, 'n
   return { status: status || null, running: store.running.size };
 }
 
-export function createApp(options: { store: Store; llm: Llm; github: GitHub | undefined; autoSync?: Partial<AutoSyncOptions>; lookup?: ProgramLookup; langfuse?: Langfuse; apiKeySet?: boolean }): App {
+export function createApp(options: {
+  store: Store;
+  llm: Llm;
+  github: GitHub | undefined;
+  autoSync?: Partial<AutoSyncOptions>;
+  lookup?: ProgramLookup;
+  langfuse?: Langfuse;
+  apiKeySet?: boolean;
+  /** The Anthropic API's default model, as the entry point gave it to the provider; shown in the header. */
+  apiModel?: string;
+}): App {
   const { store, llm, github } = options;
+  const apiKeySet = options.apiKeySet ?? false;
   const surfaces = new Surfaces();
   const langfuse = options.langfuse ?? noopLangfuse;
   const connected = langfuse.enabled && langfuse.host ? ` · Langfuse: ${langfuse.host}` : '';
-  const info = `${github ? github.repo : 'local only (no GitHub repository)'} · model: ${llm.name}${connected}`;
-  const dashboard = new Dashboard(store, surfaces, info);
-  dashboard.apiKeySet = options.apiKeySet ?? false;
+  // Which provider answers the Ask box: the model of the CLI as before, or the API and its model.
+  const askBox = (): string => {
+    const choice = effectiveAssistant(store.assistantSetting(), apiKeySet);
+    if (choice.harness !== 'anthropic-api') return `model: ${llm.name}`;
+    return `Ask box: Anthropic API · ${apiKeySet ? (choice.model ?? options.apiModel ?? 'default model') : API_KEY_MISSING}`;
+  };
+  const info = (): string => `${github ? github.repo : 'local only (no GitHub repository)'} · ${askBox()}${connected}`;
+  const dashboard = new Dashboard(store, surfaces, info());
+  dashboard.apiKeySet = apiKeySet;
   const clients = new Set<ServerResponse>();
   const showAutoSync = (): void => {
     if (!autoSync) return;
@@ -110,9 +129,12 @@ export function createApp(options: { store: Store; llm: Llm; github: GitHub | un
         options.autoSync,
       )
     : undefined;
-  const runtime = new Runtime({ store, surfaces, dashboard, llm, github, autoSync, lookup: options.lookup, langfuse }, builtinAgents);
+  const runtime = new Runtime({ store, surfaces, dashboard, llm, github, autoSync, lookup: options.lookup, langfuse, apiKeySet }, builtinAgents);
   dashboard.start();
   showAutoSync();
+  store.on('change', (kind: string) => {
+    if (kind === 'settings') dashboard.setAppData('/info', info());
+  });
   // The role is read once and read again at each sync; a change of the store shows the cached one.
   let shownRoles = '';
   const showRoles = (): void => {

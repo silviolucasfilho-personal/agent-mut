@@ -6,6 +6,7 @@ import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { Store } from '../core/store.ts';
 import type { AutoSync } from '../github/autosync.ts';
 import type { GitHub } from '../github/gh.ts';
+import { assistantRequest } from './assistant-setting.ts';
 import type { ChecksOptions } from './checks.ts';
 import type { Dashboard } from './dashboard.ts';
 import type { ProgramLookup } from './harness.ts';
@@ -28,6 +29,8 @@ export interface Context {
   lookup?: ProgramLookup;
   /** Replaces how the checks run (the program lookup, the executor); tests set it so that no real sandbox is needed. */
   checks?: ChecksOptions;
+  /** Whether the Anthropic API can be used: the entry point found its key. It decides the default provider of the Ask box. */
+  apiKeySet?: boolean;
 }
 
 export type Handler = (input: JsonObject, context: Context) => Promise<void> | void;
@@ -70,7 +73,8 @@ export async function tracedGeneration<T>(
   const langfuse = langfuseOf(context);
   if (!langfuse.enabled) return call(request);
   const input = messagesOf(request);
-  return langfuse.trace({ name, type: 'generation', input, metadata: {} }, async (recorder) => {
+  const metadata = { harness: request.harness ?? 'claude', model: request.model ?? 'default' };
+  return langfuse.trace({ name, type: 'generation', input, metadata }, async (recorder) => {
     const generation = recorder.generation({ input, model: request.model });
     let meta: LlmMeta = {};
     try {
@@ -124,13 +128,12 @@ export class Runtime {
       const answer = await tracedGeneration(
         this.context,
         'agent-action',
-        {
+        // The provider of the Ask box answers, not the agent's own harness: this is no column agent's step.
+        assistantRequest(this.context, {
           system: agent.instructions,
           prompt: `The user triggered the action "${action.name.slice(0, 80)}" on your interface.\nContext (JSON): ${JSON.stringify(action.context).slice(0, 20_000)}`,
           schema: { type: 'object', properties: { reply: { type: 'string' } }, required: ['reply'] },
-          ...(agent.harness && agent.harness !== 'claude' ? { harness: agent.harness } : {}),
-          ...(agent.model ? { model: agent.model } : {}),
-        },
+        }),
         (request) => llm.json(request),
       );
       const reply = (answer as { reply?: unknown } | null)?.reply;
