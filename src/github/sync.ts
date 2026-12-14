@@ -8,7 +8,7 @@
 
 import { FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
 import type { Flow } from '../core/flow.ts';
-import { DEFAULT_HARNESS, harnessById } from '../agents/harness.ts';
+import { DEFAULT_HARNESS, TOOL_HARNESSES, harnessById } from '../agents/harness.ts';
 import { AGENT_NAME } from '../core/store.ts';
 import type { AgentDef, Spec, Store } from '../core/store.ts';
 import type { GitHub, Issue, IssueComment } from './gh.ts';
@@ -176,11 +176,12 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
       // Only an admin's edit changes an agent; otherwise the local agent stays and a new one is not created.
       if (!(await editedByAdmin(store, github, issue, 'agent'))) continue;
       // Tools are granted locally. Instructions that changed elsewhere must be read before they act on the repository again.
-      // A harness other than Claude Code has no tools.
-      const keepTools = local !== undefined && local.instructions === instructions && (harness ?? DEFAULT_HARNESS) === DEFAULT_HARNESS;
+      // Only Claude Code and Anthropic API agents have tools.
+      const hasTools = TOOL_HARNESSES.includes(harness ?? DEFAULT_HARNESS);
+      const keepTools = local !== undefined && local.instructions === instructions && hasTools;
       if (local && local.tools.length > 0 && !keepTools) {
         report.notes.push(
-          (harness ?? DEFAULT_HARNESS) !== DEFAULT_HARNESS && local.instructions === instructions
+          !hasTools && local.instructions === instructions
             ? `The agent "${name}" now runs on ${harnessById(harness!)!.name}, which has no tools, so its tools were dropped.`
             : `The instructions of "${name}" changed on GitHub, so its tools were switched off. Review it and enable them again.`,
         );

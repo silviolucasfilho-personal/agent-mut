@@ -84,13 +84,14 @@ export async function runAndReport(runtime: Runtime, action: Pick<UserAction, 'n
   return { status: status || null, running: store.running.size };
 }
 
-export function createApp(options: { store: Store; llm: Llm; github: GitHub | undefined; autoSync?: Partial<AutoSyncOptions>; lookup?: ProgramLookup; langfuse?: Langfuse }): App {
+export function createApp(options: { store: Store; llm: Llm; github: GitHub | undefined; autoSync?: Partial<AutoSyncOptions>; lookup?: ProgramLookup; langfuse?: Langfuse; apiKeySet?: boolean }): App {
   const { store, llm, github } = options;
   const surfaces = new Surfaces();
   const langfuse = options.langfuse ?? noopLangfuse;
   const connected = langfuse.enabled && langfuse.host ? ` · Langfuse: ${langfuse.host}` : '';
   const info = `${github ? github.repo : 'local only (no GitHub repository)'} · model: ${llm.name}${connected}`;
   const dashboard = new Dashboard(store, surfaces, info);
+  dashboard.apiKeySet = options.apiKeySet ?? false;
   const clients = new Set<ServerResponse>();
   const showAutoSync = (): void => {
     if (!autoSync) return;

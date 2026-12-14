@@ -9,7 +9,9 @@ import type { Tool } from '../core/store.ts';
 export interface Harness {
   id: string;
   name: string;
-  /** The program that is started. */
+  /** `cli`: a program on the PATH. `api`: a provider's API, called by agent-mut itself. */
+  kind: 'cli' | 'api';
+  /** The program that is started. An `api` harness has none. */
   program: string;
   /** Set when the harness cannot be chosen: why. */
   unavailable?: string;
@@ -17,18 +19,25 @@ export interface Harness {
 
 const CANNOT_SWITCH_OFF = 'not available yet: its tools cannot be switched off';
 
+/** Why the Anthropic API cannot be used right now; not part of the entry, because it depends on the environment. */
+export const API_KEY_MISSING = 'not available: ANTHROPIC_API_KEY is not set';
+
 export const HARNESSES: Harness[] = [
-  { id: 'claude', name: 'Claude Code', program: 'claude' },
-  { id: 'pi', name: 'Pi', program: 'pi' },
-  { id: 'codex', name: 'Codex CLI', program: 'codex', unavailable: CANNOT_SWITCH_OFF },
-  { id: 'agy', name: 'Google Antigravity', program: 'agy', unavailable: CANNOT_SWITCH_OFF },
-  { id: 'opencode', name: 'OpenCode', program: 'opencode', unavailable: CANNOT_SWITCH_OFF },
-  { id: 'grok', name: 'Grok', program: 'grok', unavailable: CANNOT_SWITCH_OFF },
-  { id: 'muse', name: 'Muse Code', program: 'muse', unavailable: CANNOT_SWITCH_OFF },
-  { id: 'cursor-agent', name: 'Cursor CLI', program: 'cursor-agent', unavailable: CANNOT_SWITCH_OFF },
+  { id: 'claude', name: 'Claude Code', kind: 'cli', program: 'claude' },
+  { id: 'pi', name: 'Pi', kind: 'cli', program: 'pi' },
+  { id: 'anthropic-api', name: 'Anthropic API', kind: 'api', program: '' },
+  { id: 'codex', name: 'Codex CLI', kind: 'cli', program: 'codex', unavailable: CANNOT_SWITCH_OFF },
+  { id: 'agy', name: 'Google Antigravity', kind: 'cli', program: 'agy', unavailable: CANNOT_SWITCH_OFF },
+  { id: 'opencode', name: 'OpenCode', kind: 'cli', program: 'opencode', unavailable: CANNOT_SWITCH_OFF },
+  { id: 'grok', name: 'Grok', kind: 'cli', program: 'grok', unavailable: CANNOT_SWITCH_OFF },
+  { id: 'muse', name: 'Muse Code', kind: 'cli', program: 'muse', unavailable: CANNOT_SWITCH_OFF },
+  { id: 'cursor-agent', name: 'Cursor CLI', kind: 'cli', program: 'cursor-agent', unavailable: CANNOT_SWITCH_OFF },
 ];
 
 export const DEFAULT_HARNESS = 'claude';
+
+/** The harnesses whose agents may have tools: Claude Code has its own, agent-mut supplies them for the API. */
+export const TOOL_HARNESSES: string[] = ['claude', 'anthropic-api'];
 
 export function harnessById(id: string): Harness | undefined {
   return HARNESSES.find((harness) => harness.id === id);
@@ -57,6 +66,7 @@ export const onPath: ProgramLookup = (program) => {
 export function ensureInstalled(harnessId: string, lookup: ProgramLookup = onPath): void {
   const harness = harnessById(harnessId);
   if (!harness) throw new Error(`Unknown harness "${harnessId}".`);
+  if (harness.kind === 'api') return;
   if (!lookup(harness.program)) throw new Error(`${harness.name} is not installed: the \`${harness.program}\` program was not found on the PATH.`);
 }
 
@@ -66,8 +76,8 @@ export function checkAgentSave(agent: { harness?: string; tools: Tool[] }, looku
   const harness = harnessById(id);
   if (!harness) throw new Error(`Unknown harness "${id}".`);
   if (harness.unavailable) throw new Error(`${harness.name} is ${harness.unavailable}.`);
-  if (harness.id !== 'claude' && agent.tools.length > 0) {
-    throw new Error(`${harness.name} cannot have tools: tools are Claude Code only for now.`);
+  if (!TOOL_HARNESSES.includes(harness.id) && agent.tools.length > 0) {
+    throw new Error(`${harness.name} cannot have tools: tools are only for Claude Code and Anthropic API.`);
   }
   ensureInstalled(harness.id, lookup);
 }

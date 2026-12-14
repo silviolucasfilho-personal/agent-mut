@@ -109,11 +109,23 @@ the folder into another project's `.claude/skills/` to use it there.
 ## Harnesses
 
 An agent runs on a coding harness, chosen in the *Agents* tab with an optional model
-that is passed to the harness as it is. Two are offered: Claude Code (`claude`, the
-default) and Pi (`pi`). Saving an agent, and running one, fails when its program is
-not on the PATH.
+that is passed to the harness as it is. Three are offered: Claude Code (`claude`, the
+default), Pi (`pi`) and the Anthropic API (`anthropic-api`). Saving an agent, and
+running one, fails when its program is not on the PATH (the API has none).
 
-Tools are Claude Code only for now. An agent on Pi has no tools: it rewrites spec
+The Anthropic API runs an agent through the API instead of a CLI. It needs
+`ANTHROPIC_API_KEY` in the environment of the agent-mut process; only `bin/agent-mut.ts`
+reads it, and it loads `@anthropic-ai/sdk` only when the key is set. Without the key the
+harness is listed as "not available: ANTHROPIC_API_KEY is not set" and a step of an agent
+on it fails with that reason. The model is the agent's own, else `AGENT_MUT_API_MODEL`,
+else `claude-opus-5-5`. An agent without tools makes one request; an agent with tools runs
+a loop (at most 200 requests, 30 minutes) with file tools that agent-mut provides itself
+(`read_file`, `list_files`, `search_files`, and with `edit` also `write_file` and
+`edit_file`; see `src/agents/api-tools.ts`). They stay inside the checkout: no absolute or
+escaping path, no `.git`, no write through a symlink, no shell and no network. The API
+reports no cost, so only tokens are recorded.
+
+Tools are for Claude Code and the Anthropic API. An agent on Pi has no tools: it rewrites spec
 text, and Pi is started with all its own tools, extensions, skills and MCP servers
 switched off, in an empty temporary directory. Saving a Pi agent with tools is
 refused, and an agent that arrives through sync on Pi has its tools dropped.
@@ -464,6 +476,8 @@ src/agents/runtime.ts              routes each action `<agent>.<verb>` to its ag
 src/agents/builtin.ts              flow · spec · agent (the builder) · sync · assistant
 src/agents/dashboard.ts            generates the interface from the flow, specs and agents
 src/agents/harness.ts              the harnesses, the install check and the save check
+src/agents/anthropic-api.ts        the Anthropic API provider: one request, or the tool loop
+src/agents/api-tools.ts            the confined file tools of an agent on an API
 src/agents/llm.ts                  the model, through `claude -p` or `pi`; no tools unless a Claude Code agent was granted them
 src/agents/repo.ts                 git worktree, commit and push for agents with tools
 src/agents/run.ts                  the autonomous run: loop, limits, stop and the run record

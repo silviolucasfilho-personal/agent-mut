@@ -7,6 +7,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run } from '../github/gh.ts';
+import { API_KEY_MISSING, harnessById } from './harness.ts';
 
 export interface LlmRequest {
   system: string;
@@ -15,7 +16,7 @@ export interface LlmRequest {
   schema: Record<string, unknown>;
   /** Ends the request early: the model process is stopped and the call fails. */
   signal?: AbortSignal;
-  /** The harness to run on: `claude` (the default) or `pi`. */
+  /** The harness to run on: `claude` (the default), `pi` or `anthropic-api`. */
   harness?: string;
   /** The model, passed to the harness as it is. */
   model?: string;
@@ -157,19 +158,35 @@ export class ClaudeCli implements Llm {
   private readonly model: string;
   private readonly spawnProgram: Spawn;
 
-  constructor(model = process.env.AGENT_MUT_MODEL ?? 'sonnet', spawnProgram: Spawn = run) {
+  /** The provider of the `api` harnesses; undefined when its key is not set. */
+  private readonly api: Llm | undefined;
+
+  constructor(model = process.env.AGENT_MUT_MODEL ?? 'sonnet', spawnProgram: Spawn = run, api?: Llm) {
     this.model = model;
     this.spawnProgram = spawnProgram;
+    this.api = api;
     this.name = `claude (${model})`;
   }
 
+  /** The API provider when the request's harness is of kind `api`; throws when there is none. */
+  private apiFor(request: LlmRequest): Llm | undefined {
+    const harness = request.harness === undefined ? undefined : harnessById(request.harness);
+    if (harness?.kind !== 'api') return undefined;
+    if (!this.api) throw new Error(`${harness.name} is ${API_KEY_MISSING}`);
+    return this.api;
+  }
+
   async json(request: LlmRequest): Promise<unknown> {
+    const api = this.apiFor(request);
+    if (api) return api.json(request);
     if (request.harness === 'pi') return runPi(request, this.spawnProgram);
     // No tools; the working directory is neutral so that no project files are picked up.
     return (await this.invoke(request, ['--tools', ''], tmpdir(), 300_000)).structured_output;
   }
 
   async work(request: WorkRequest): Promise<WorkResult> {
+    const api = this.apiFor(request);
+    if (api) return api.work(request);
     // Only file tools: no shell, no network. In headless mode the CLI refuses every
     // path outside the working directory, also through symlinks.
     const args =

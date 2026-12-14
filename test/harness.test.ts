@@ -3,7 +3,9 @@ import { existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { HARNESSES, checkAgentSave, ensureInstalled, harnessById } from '../src/agents/harness.ts';
-import { parsePiOutput, piArgs, runPi } from '../src/agents/llm.ts';
+import { Dashboard } from '../src/agents/dashboard.ts';
+import { ClaudeCli, parsePiOutput, piArgs, runPi } from '../src/agents/llm.ts';
+import { Surfaces } from '../src/a2ui/surfaces.ts';
 import { Store } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, FakeLlm, anyProgram, tempProject, workspace } from './helpers.ts';
@@ -11,7 +13,8 @@ import { FakeGitHub, FakeLlm, anyProgram, tempProject, workspace } from './helpe
 const only = (...programs: string[]) => (program: string): boolean => programs.includes(program);
 
 test('six harnesses are known but not offered, each with the reason', () => {
-  assert.deepEqual(HARNESSES.filter((h) => !h.unavailable).map((h) => h.id), ['claude', 'pi']);
+  assert.deepEqual(HARNESSES.filter((h) => !h.unavailable).map((h) => h.id), ['claude', 'pi', 'anthropic-api']);
+  assert.deepEqual(HARNESSES.filter((h) => h.kind === 'api').map((h) => h.id), ['anthropic-api']);
   assert.deepEqual(HARNESSES.filter((h) => h.unavailable).map((h) => h.id), ['codex', 'agy', 'opencode', 'grok', 'muse', 'cursor-agent']);
   assert.match(harnessById('codex')!.unavailable!, /tools cannot be switched off/);
 });
@@ -28,7 +31,9 @@ test('saving checks the harness, the tools and the program, in that order', () =
   assert.doesNotThrow(() => checkAgentSave({ harness: 'pi', tools: [] }, only('pi')));
   assert.throws(() => checkAgentSave({ harness: 'pi', tools: [] }, only('claude')), /Pi is not installed/);
   assert.throws(() => checkAgentSave({ harness: 'codex', tools: [] }, anyProgram), /Codex CLI is not available yet: its tools cannot be switched off/);
-  assert.throws(() => checkAgentSave({ harness: 'pi', tools: ['read'] }, anyProgram), /tools are Claude Code only/);
+  assert.throws(() => checkAgentSave({ harness: 'pi', tools: ['read'] }, anyProgram), /tools are only for Claude Code and Anthropic API/);
+  // The API has no program on the PATH, and its agents may have tools.
+  assert.doesNotThrow(() => checkAgentSave({ harness: 'anthropic-api', tools: ['read', 'edit', 'run', 'publish', 'review', 'merge'] }, only()));
   assert.throws(() => checkAgentSave({ harness: 'nope', tools: [] }, anyProgram), /Unknown harness/);
 });
 
@@ -50,8 +55,13 @@ test('the Agents form saves Claude Code and Pi agents, refuses the rest, and loo
   assert.deepEqual(space.store.getAgent('writer')!.tools, ['read']);
 
   await space.act('agent.save', form({ harness: ['pi'], tools: ['read'] }));
-  assert.match(failures(space), /Pi cannot have tools: tools are Claude Code only/);
+  assert.match(failures(space), /Pi cannot have tools: tools are only for Claude Code and Anthropic API/);
   assert.equal(space.store.getAgent('writer')!.harness, undefined);
+
+  await space.act('agent.save', form({ harness: ['anthropic-api'], tools: ['read', 'edit'] }));
+  assert.equal(space.store.getAgent('writer')!.harness, 'anthropic-api');
+  assert.deepEqual(space.store.getAgent('writer')!.tools, ['read', 'edit']);
+  assert.deepEqual(lookups, ['pi', 'claude'], 'the API has no program to look up');
 
   await space.act('agent.save', form({ harness: ['cursor-agent'], tools: [] }));
   assert.match(failures(space), /Cursor CLI is not available yet: its tools cannot be switched off/);
@@ -152,6 +162,38 @@ test('an agent that arrives on Pi has its tools dropped', async () => {
   assert.equal(store.getAgent('writer')!.harness, 'pi');
   assert.deepEqual(store.getAgent('writer')!.tools, []);
   assert.match(report.notes.join(), /no tools/);
+});
+
+test('an agent that arrives on the Anthropic API keeps its tools', async () => {
+  const github = new FakeGitHub();
+  agentIssue(github, { harness: 'anthropic-api' });
+  const store = new Store(tempProject());
+  store.saveAgent({ name: 'writer', description: 'Writes.', instructions: 'Write the spec.', tools: ['read', 'edit'], dirty: false });
+  await syncAll(store, github);
+  assert.equal(store.getAgent('writer')!.harness, 'anthropic-api');
+  assert.deepEqual(store.getAgent('writer')!.tools, ['read', 'edit']);
+});
+
+test('the Agents tab lists the Anthropic API as not available without its key', () => {
+  const listed = (apiKeySet: boolean): string => {
+    const store = new Store(tempProject());
+    const surfaces = new Surfaces();
+    const dashboard = new Dashboard(store, surfaces, 'test');
+    dashboard.apiKeySet = apiKeySet;
+    dashboard.start();
+    return JSON.stringify(surfaces.snapshot());
+  };
+  assert.match(listed(false), /Anthropic API \(not available: ANTHROPIC_API_KEY is not set\)/);
+  assert.doesNotMatch(listed(true), /ANTHROPIC_API_KEY is not set/);
+  assert.match(listed(true), /Anthropic API/);
+});
+
+test('a step on the Anthropic API fails with the missing key as the reason, and with a key goes to the provider', async () => {
+  const request = { system: 'S', prompt: 'P', schema: {}, harness: 'anthropic-api' };
+  await assert.rejects(new ClaudeCli('sonnet').json(request), /Anthropic API is not available: ANTHROPIC_API_KEY is not set/);
+  const api = new FakeLlm([{ ok: true }]);
+  assert.deepEqual(await new ClaudeCli('sonnet', undefined, api).json(request), { ok: true });
+  assert.equal(api.requests[0]!.harness, 'anthropic-api');
 });
 
 // Pi
