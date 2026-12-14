@@ -12,7 +12,9 @@ import { builtinAgents } from './agents/builtin.ts';
 import { APP_SURFACE, Dashboard } from './agents/dashboard.ts';
 import type { ProgramLookup } from './agents/harness.ts';
 import type { Llm } from './agents/llm.ts';
-import { Runtime } from './agents/runtime.ts';
+import { Runtime, langfuseOf } from './agents/runtime.ts';
+import { noopLangfuse } from './langfuse.ts';
+import type { Langfuse } from './langfuse.ts';
 import type { Store } from './core/store.ts';
 import { AutoSync } from './github/autosync.ts';
 import type { AutoSyncOptions } from './github/autosync.ts';
@@ -82,10 +84,12 @@ export async function runAndReport(runtime: Runtime, action: Pick<UserAction, 'n
   return { status: status || null, running: store.running.size };
 }
 
-export function createApp(options: { store: Store; llm: Llm; github: GitHub | undefined; autoSync?: Partial<AutoSyncOptions>; lookup?: ProgramLookup }): App {
+export function createApp(options: { store: Store; llm: Llm; github: GitHub | undefined; autoSync?: Partial<AutoSyncOptions>; lookup?: ProgramLookup; langfuse?: Langfuse }): App {
   const { store, llm, github } = options;
   const surfaces = new Surfaces();
-  const info = `${github ? github.repo : 'local only (no GitHub repository)'} · model: ${llm.name}`;
+  const langfuse = options.langfuse ?? noopLangfuse;
+  const connected = langfuse.enabled && langfuse.host ? ` · Langfuse: ${langfuse.host}` : '';
+  const info = `${github ? github.repo : 'local only (no GitHub repository)'} · model: ${llm.name}${connected}`;
   const dashboard = new Dashboard(store, surfaces, info);
   const clients = new Set<ServerResponse>();
   const showAutoSync = (): void => {
@@ -105,7 +109,7 @@ export function createApp(options: { store: Store; llm: Llm; github: GitHub | un
         options.autoSync,
       )
     : undefined;
-  const runtime = new Runtime({ store, surfaces, dashboard, llm, github, autoSync, lookup: options.lookup }, builtinAgents);
+  const runtime = new Runtime({ store, surfaces, dashboard, llm, github, autoSync, lookup: options.lookup, langfuse }, builtinAgents);
   dashboard.start();
   showAutoSync();
   // The role is read once and read again at each sync; a change of the store shows the cached one.
@@ -215,6 +219,8 @@ export function createApp(options: { store: Store; llm: Llm; github: GitHub | un
   server.on('close', () => {
     autoSync?.stop();
     for (const client of clients) client.end();
+    // Traces still waiting are sent when the workspace stops.
+    void langfuseOf(runtime.context).flush();
   });
 
   return { autoSync, server, runtime, surfaces };

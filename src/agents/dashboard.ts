@@ -10,6 +10,7 @@ import { describeSpecUsage } from '../core/budget.ts';
 import { DEFAULT_CHECK_TIMEOUT_SECONDS, effectiveBudgets } from '../core/flow.ts';
 import { questionsToAnswer } from '../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../core/select.ts';
+import { describeSource } from '../langfuse.ts';
 import { DEFAULT_HARNESS, HARNESSES, harnessById } from './harness.ts';
 import { describeRun } from './run.ts';
 
@@ -77,6 +78,16 @@ export class Dashboard {
 
   status(text: string): void {
     this.surfaces.setData(APP_SURFACE, '/status', text);
+  }
+
+  /** Where each agent's instructions came from at its last step: the Langfuse prompt version, or local when it is absent. */
+  private readonly promptVersions = new Map<string, number>();
+
+  /** Remembers the prompt version an agent's step ran on (undefined: local instructions) and shows it in the Agents tab. */
+  setPromptVersion(agent: string, version: number | undefined): void {
+    if (version === undefined) this.promptVersions.delete(agent);
+    else this.promptVersions.set(agent, version);
+    this.surfaces.setData(APP_SURFACE, '/agents', this.agentData());
   }
 
   /**
@@ -358,6 +369,7 @@ export class Dashboard {
       toolsTone: agent.tools.includes('publish') || agent.tools.includes('merge') ? 'warn' : agent.tools.length > 0 ? 'busy' : '',
       state: agent.dirty || agent.issue === undefined ? 'not shared' : `shared in #${agent.issue}`,
       tone: agent.dirty || agent.issue === undefined ? 'warn' : 'ok',
+      instructions: `Instructions: ${describeSource(agent.name, this.promptVersions.get(agent.name))}`,
     }));
   }
 
@@ -550,7 +562,7 @@ export class Dashboard {
       {
         child: ui.row(
           [
-            ui.column([ui.text(bind('name'), 'h4'), ui.text(bind('description'))], { weight: 1 }),
+            ui.column([ui.text(bind('name'), 'h4'), ui.text(bind('description')), ui.text(bind('instructions'), 'caption')], { weight: 1 }),
             ui.add('Badge', { text: bind('harness') }),
             ui.add('Badge', { text: bind('tools'), tone: bind('toolsTone') }),
             ui.add('Badge', { text: bind('state'), tone: bind('tone') }),

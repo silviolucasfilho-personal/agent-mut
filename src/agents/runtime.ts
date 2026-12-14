@@ -9,9 +9,13 @@ import type { GitHub } from '../github/gh.ts';
 import type { ChecksOptions } from './checks.ts';
 import type { Dashboard } from './dashboard.ts';
 import type { ProgramLookup } from './harness.ts';
-import type { Llm } from './llm.ts';
+import { guarded, noopLangfuse } from '../langfuse.ts';
+import type { Langfuse } from '../langfuse.ts';
+import type { Llm, LlmMeta, LlmRequest } from './llm.ts';
 
 export interface Context {
+  /** Langfuse, built by the entry point; without it nothing is traced. Read it through `langfuseOf`. */
+  langfuse?: Langfuse;
   store: Store;
   surfaces: Surfaces;
   dashboard: Dashboard;
@@ -35,6 +39,52 @@ export interface Agent {
 }
 
 export const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+const guards = new WeakMap<Langfuse, Langfuse>();
+
+/** The workspace's Langfuse client, made safe: a failure is logged once and never reaches an agent step. */
+export function langfuseOf(context: Context): Langfuse {
+  const raw = context.langfuse ?? noopLangfuse;
+  let safe = guards.get(raw);
+  if (!safe) {
+    safe = guarded(raw, (message) => context.store.log('langfuse', message));
+    guards.set(raw, safe);
+  }
+  return safe;
+}
+
+/** The two messages of a request, as the model gets them. */
+export const messagesOf = (request: Pick<LlmRequest, 'system' | 'prompt'>): Array<{ role: string; content: string }> => [
+  { role: 'system', content: request.system },
+  { role: 'user', content: request.prompt },
+];
+
+/** Runs a model call outside a column agent's step as one trace: a single root generation with a fixed name. */
+export async function tracedGeneration<T>(
+  context: Context,
+  name: string,
+  request: LlmRequest,
+  call: (request: LlmRequest) => Promise<T>,
+  answerOf: (result: T) => unknown = (result) => result,
+): Promise<T> {
+  const langfuse = langfuseOf(context);
+  if (!langfuse.enabled) return call(request);
+  const input = messagesOf(request);
+  return langfuse.trace({ name, type: 'generation', input, metadata: {} }, async (recorder) => {
+    const generation = recorder.generation({ input, model: request.model });
+    let meta: LlmMeta = {};
+    try {
+      const result = await call({ ...request, onMeta: (reported) => (meta = reported) });
+      generation.end({ output: answerOf(result), ...meta, model: meta.model ?? request.model });
+      recorder.end({ output: answerOf(result), outcome: 'done' });
+      return result;
+    } catch (error) {
+      generation.end({ error: errorMessage(error) });
+      recorder.end({ output: errorMessage(error), outcome: 'failed', error: errorMessage(error) });
+      throw error;
+    }
+  });
+}
 
 /** A trimmed string from untrusted action context; anything else is ''. */
 export function textOf(input: JsonObject, key: string, max = 20_000): string {
@@ -71,13 +121,18 @@ export class Runtime {
     const agent = store.getAgent(owner);
     if (!agent) return;
     try {
-      const answer = await llm.json({
-        system: agent.instructions,
-        prompt: `The user triggered the action "${action.name.slice(0, 80)}" on your interface.\nContext (JSON): ${JSON.stringify(action.context).slice(0, 20_000)}`,
-        schema: { type: 'object', properties: { reply: { type: 'string' } }, required: ['reply'] },
-        ...(agent.harness && agent.harness !== 'claude' ? { harness: agent.harness } : {}),
-        ...(agent.model ? { model: agent.model } : {}),
-      });
+      const answer = await tracedGeneration(
+        this.context,
+        'agent-action',
+        {
+          system: agent.instructions,
+          prompt: `The user triggered the action "${action.name.slice(0, 80)}" on your interface.\nContext (JSON): ${JSON.stringify(action.context).slice(0, 20_000)}`,
+          schema: { type: 'object', properties: { reply: { type: 'string' } }, required: ['reply'] },
+          ...(agent.harness && agent.harness !== 'claude' ? { harness: agent.harness } : {}),
+          ...(agent.model ? { model: agent.model } : {}),
+        },
+        (request) => llm.json(request),
+      );
       const reply = (answer as { reply?: unknown } | null)?.reply;
       if (typeof reply === 'string' && reply.trim()) store.log(owner, reply.trim().slice(0, 500));
     } catch (error) {

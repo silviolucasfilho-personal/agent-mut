@@ -9,6 +9,7 @@ import type { ProgramLookup } from '../src/agents/harness.ts';
 import type { Llm, LlmRequest, WorkRequest, WorkResult } from '../src/agents/llm.ts';
 import { Runtime } from '../src/agents/runtime.ts';
 import { Store } from '../src/core/store.ts';
+import type { GenerationEnd, GenerationStart, Langfuse, PromptResult, TraceEnd, TraceOptions, TraceRecorder } from '../src/langfuse.ts';
 import { closesIssue, parseTimeline } from '../src/github/gh.ts';
 import type { Assignments, GitHub, Issue, IssueComment, Label, PullRequest, PullRequestStatus } from '../src/github/gh.ts';
 
@@ -260,15 +261,69 @@ export class FakeLlm implements Llm {
   }
 }
 
+/** A Langfuse client that records what it is given and sends nothing. */
+export class RecordingLangfuse implements Langfuse {
+  readonly enabled = true;
+  readonly host = 'langfuse.test';
+  readonly secrets = ['sk-lf-secret'];
+  /** Prompts as they are in "Langfuse": by name. */
+  readonly prompts = new Map<string, { text: string; version: number; type: 'text' | 'chat' }>();
+  readonly created: Array<{ name: string; text: string }> = [];
+  readonly traces: Array<{
+    options: TraceOptions;
+    generations: Array<{ start: GenerationStart; end?: GenerationEnd }>;
+    end?: TraceEnd;
+  }> = [];
+  readonly fetched: string[] = [];
+  flushed = 0;
+  /** Makes every call fail, as when Langfuse cannot be reached. */
+  failing: string | undefined;
+  /** Makes prompt fetches never answer. */
+  hanging = false;
+
+  async getPrompt(name: string, fallback: string): Promise<PromptResult> {
+    this.fetched.push(name);
+    if (this.hanging) return new Promise(() => {});
+    if (this.failing) throw new Error(this.failing);
+    const found = this.prompts.get(name);
+    if (!found) return { text: fallback, version: 0, isFallback: true, type: 'text' };
+    return { text: found.text, version: found.version, isFallback: false, type: found.type, handle: { name, version: found.version } };
+  }
+
+  async createPrompt(name: string, text: string): Promise<void> {
+    if (this.failing) throw new Error(this.failing);
+    this.created.push({ name, text });
+    this.prompts.set(name, { text, version: (this.prompts.get(name)?.version ?? 0) + 1, type: 'text' });
+  }
+
+  async trace<T>(options: TraceOptions, fn: (recorder: TraceRecorder) => Promise<T>): Promise<T> {
+    if (this.failing) throw new Error(this.failing);
+    const trace: RecordingLangfuse['traces'][number] = { options, generations: [] };
+    this.traces.push(trace);
+    return fn({
+      generation: (start) => {
+        const entry: { start: GenerationStart; end?: GenerationEnd } = { start };
+        trace.generations.push(entry);
+        return { end: (result) => void (entry.end = result) };
+      },
+      end: (result) => void (trace.end = result),
+    });
+  }
+
+  async flush(): Promise<void> {
+    this.flushed++;
+  }
+}
+
 /** Finds every program, so that tests do not depend on the real `claude` or `pi`. */
 export const anyProgram = (): boolean => true;
 
-export function workspace(options: { llm?: Llm; github?: GitHub; dir?: string; lookup?: ProgramLookup; checks?: ChecksOptions } = {}) {
+export function workspace(options: { llm?: Llm; github?: GitHub; dir?: string; lookup?: ProgramLookup; checks?: ChecksOptions; langfuse?: Langfuse } = {}) {
   const store = new Store(options.dir ?? tempProject());
   const surfaces = new Surfaces();
   const dashboard = new Dashboard(store, surfaces, 'test');
   const llm = options.llm ?? new FakeLlm();
-  const runtime = new Runtime({ store, surfaces, dashboard, llm, github: options.github, lookup: options.lookup ?? anyProgram, checks: options.checks }, builtinAgents);
+  const runtime = new Runtime({ store, surfaces, dashboard, llm, github: options.github, lookup: options.lookup ?? anyProgram, checks: options.checks, langfuse: options.langfuse }, builtinAgents);
   dashboard.start();
   const act = (name: string, context: Record<string, unknown> = {}) => runtime.dispatch({ name, context: context as never });
   return { store, surfaces, dashboard, runtime, act };

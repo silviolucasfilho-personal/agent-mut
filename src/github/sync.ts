@@ -185,7 +185,7 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
             : `The instructions of "${name}" changed on GitHub, so its tools were switched off. Review it and enable them again.`,
         );
       }
-      store.saveAgent({ name, description, instructions, tools: keepTools ? local.tools : [], harness, model, interface: local?.interface, issue: issue.number, dirty: false });
+      store.saveAgent({ name, description, instructions, tools: keepTools ? local.tools : [], harness, model, interface: local?.interface, langfuseInstructions: local?.langfuseInstructions, langfuseVersion: local?.langfuseVersion, issue: issue.number, dirty: false });
       report.pulled++;
     }
   }

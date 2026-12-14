@@ -86,6 +86,19 @@ time: when `start` is refused because one is still open from an earlier session,
 that one first with an outcome that says it was left open. Iteration issues never
 become cards. Do not start one for reading, rendering or answering questions.
 
+## Langfuse
+
+When the three `LANGFUSE_` keys are in the environment, every agent step is traced to
+Langfuse and each agent's instructions come from the Langfuse prompt `agent-mut/<agent>`.
+
+| The user wants | Command |
+| --- | --- |
+| See where each agent's instructions come from | `agent-mut langfuse status` |
+| Create the Langfuse prompt of every agent that has none | `agent-mut langfuse push` |
+
+`langfuse push` writes to the user's Langfuse project: run it only on request. Never
+print, ask for or pass the keys yourself; they stay in the user's environment.
+
 ## Before you act
 
 - **Only on the user's request.** Rendering is free; an action changes the workspace.
