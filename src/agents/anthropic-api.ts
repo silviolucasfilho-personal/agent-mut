@@ -121,7 +121,7 @@ export class AnthropicApi implements Llm {
         responses.push(response);
         if (response.stop_reason === 'end_turn') return { answer: this.answerOf(response), denied };
         this.checkStop(response, 'tool_use');
-        messages.push({ role: 'assistant', content: response.content as Anthropic.Beta.BetaMessageParam['content'] });
+        messages.push({ role: 'assistant', content: response.content as NonNullable<Anthropic.Beta.BetaMessageParam['content']> });
         // All results of one response go back in one user message; a refused or failed call is an error result, never dropped.
         const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
         for (const block of response.content) {
