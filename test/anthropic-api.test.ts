@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mock, test } from 'node:test';
 import Anthropic from '@anthropic-ai/sdk';
-import { AnthropicApi, MAX_REQUESTS, STEP_TIMEOUT_MS, describeError, strictSchema } from '../src/agents/anthropic-api.ts';
+import { AnthropicApi, MAX_REQUESTS, OPEN_OBJECT_TEXT, STEP_TIMEOUT_MS, apiSchema, describeError, isOpenObject, strictSchema } from '../src/agents/anthropic-api.ts';
 import type { ApiClient } from '../src/agents/anthropic-api.ts';
 import { createFileTools } from '../src/agents/api-tools.ts';
+import { ClaudeCli } from '../src/agents/llm.ts';
 import type { LlmMeta } from '../src/agents/llm.ts';
+import { workspace } from './helpers.ts';
 
 // No test here reads ANTHROPIC_API_KEY or builds a real client: the provider only gets this fake one.
 const SECRET = 'sk-ant-test-secret';
@@ -129,6 +131,113 @@ test('strictSchema adds additionalProperties and required at every level, on a c
   assert.deepEqual(strict.properties.list.items.required, ['b']);
   assert.deepEqual(strict.properties.kind, { enum: ['x', 'y'] });
   assert.deepEqual(strictSchema(schema), schema);
+});
+
+// Free-form objects travel as text
+
+const open = {
+  type: 'object',
+  properties: { reply: { type: 'string' }, components: { type: 'array', items: { type: 'object' } }, extra: { type: 'object', properties: {} }, kept: { type: 'object', properties: { a: { type: 'string' } } } },
+  required: ['reply'],
+};
+
+test('a free-form object is sent as a string, the answer is decoded back, and a schema without one is sent as before', async () => {
+  assert.deepEqual([isOpenObject({ type: 'object' }), isOpenObject({ type: 'object', properties: {} }), isOpenObject({ type: 'object', properties: { a: { type: 'string' } } }), isOpenObject({ type: 'string' })], [true, true, false, false]);
+  const text = JSON.stringify({ reply: 'ok', components: [JSON.stringify({ id: 'root', component: 'Text', text: 'Hello' })], extra: '{"x":1}', kept: { a: 'b' } });
+  const { client, calls } = fakeClient([message({ content: [{ type: 'text', text }] })]);
+  const answer = await new AnthropicApi(client, Anthropic).json({ system: 'S', prompt: 'P', schema: open });
+  assert.deepEqual(answer, { reply: 'ok', components: [{ id: 'root', component: 'Text', text: 'Hello' }], extra: { x: 1 }, kept: { a: 'b' } });
+  assert.deepEqual(calls[0]!.body.output_config.format.schema, {
+    type: 'object',
+    properties: {
+      reply: { type: 'string' },
+      components: { type: 'array', items: OPEN_OBJECT_TEXT },
+      extra: OPEN_OBJECT_TEXT,
+      kept: { type: 'object', properties: { a: { type: 'string' } }, additionalProperties: false, required: ['a'] },
+    },
+    required: ['reply', 'components', 'extra', 'kept'],
+    additionalProperties: false,
+  });
+  // The original schema is not changed, and a schema without free-form objects gives exactly what strictSchema gives.
+  assert.deepEqual(open.properties.components.items, { type: 'object' });
+  for (const plain of [schema, { type: 'object', properties: { list: { type: 'array', items: { type: 'object', properties: { b: { type: 'number' } } } } } }]) {
+    assert.equal(JSON.stringify(apiSchema(plain)), JSON.stringify(strictSchema(plain)));
+  }
+  // The root object is never replaced.
+  assert.deepEqual(apiSchema({ type: 'object' }), strictSchema({ type: 'object' }));
+});
+
+test('a free-form object that is not valid JSON, or not an object, fails the call with one sentence naming the field', async () => {
+  const run = (components: unknown[]) =>
+    new AnthropicApi(fakeClient([message({ content: [{ type: 'text', text: JSON.stringify({ reply: 'ok', components, extra: '{}', kept: { a: '' } }) }] })]).client, Anthropic).json({ system: 'S', prompt: 'P', schema: open });
+  await assert.rejects(run(['{}', '{"id":']), (error: Error) => error.message === 'The Anthropic API returned invalid JSON for components[1].');
+  await assert.rejects(run(['[1,2]']), /invalid JSON for components\[0\]\.$/);
+  // work() decodes the same way.
+  const { client } = fakeClient([message({ content: [{ type: 'text', text: JSON.stringify({ reply: 'ok', components: ['{"id":"root"}'], extra: '{}', kept: { a: '' } }) }] })]);
+  const result = await new AnthropicApi(client, Anthropic).work({ system: 'S', prompt: 'P', schema: open, cwd: project(), tools: 'read' });
+  assert.deepEqual(result.answer, { reply: 'ok', components: [{ id: 'root' }], extra: {}, kept: { a: '' } });
+});
+
+test('through the API, the assistant\'s showSurface components reach the screen with their properties', async () => {
+  const components = [
+    { id: 'root', component: 'Card', child: 'hello' },
+    { id: 'hello', component: 'Text', text: 'Hello' },
+  ];
+  const operation = { op: 'showSurface', components: components.map((c) => JSON.stringify(c)), columns: [], id: '', title: '', body: '', column: '', name: '', description: '', instructions: '', harness: '', model: '' };
+  const { client, calls } = fakeClient([message({ content: [{ type: 'text', text: JSON.stringify({ reply: 'Here it is.', operations: [operation] }) }] })]);
+  const llm = new ClaudeCli('sonnet', undefined, new AnthropicApi(client, Anthropic));
+  const { surfaces, act } = workspace({ llm, apiKeySet: true });
+  await act('assistant.prompt', { prompt: 'show a panel with the text Hello' });
+  const shown = surfaces.snapshot().flatMap((m) => ('createSurface' in m && m.createSurface.surfaceId.startsWith('gen_') ? [m.createSurface.components] : []));
+  assert.deepEqual(shown, [components]);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.body.output_config.format.schema.properties.operations.items.properties.components, { type: 'array', items: OPEN_OBJECT_TEXT });
+  assert.equal((surfaces.data('app') as { status: string }).status, 'Here it is.');
+});
+
+/** An assistant workspace on the API through the fake client; `answer` queues one operation with every other field empty, as the API sends it. */
+function assistantOnApi() {
+  const blank = { op: '', columns: [], id: '', title: '', body: '', column: '', name: '', description: '', instructions: '', components: [], harness: '', model: '' };
+  const answers: unknown[] = [];
+  const { client, calls } = fakeClient(answers);
+  const llm = new ClaudeCli('sonnet', undefined, new AnthropicApi(client, Anthropic));
+  const space = workspace({ llm, apiKeySet: true });
+  const answer = (operation: Record<string, unknown>): void => {
+    answers.push(message({ content: [{ type: 'text', text: JSON.stringify({ reply: 'ok', operations: [{ ...blank, ...operation }] }) }] }));
+  };
+  const status = (): string => (space.surfaces.data('app') as { status: string }).status;
+  return { ...space, calls, answer, status };
+}
+
+test('through the API, an empty body or column in updateSpec changes nothing, and a body changes the body', async () => {
+  const { store, calls, answer, status, act } = assistantOnApi();
+  const spec = store.createSpec({ title: 'Login', body: 'The body.', column: 'review' });
+  const fields = () => {
+    const s = store.getSpec(spec.id)!;
+    return [s.title, s.body, s.column];
+  };
+  // Only the title changes: the body stays and the card does not move.
+  answer({ op: 'updateSpec', id: spec.id, title: 'Login page' });
+  await act('assistant.prompt', { prompt: 'rename the login spec' });
+  assert.equal(status(), 'ok');
+  assert.deepEqual(fields(), ['Login page', 'The body.', 'review']);
+  // A body changes it; the empty title and column keep the title and the column.
+  answer({ op: 'updateSpec', id: spec.id, body: 'The new body.' });
+  await act('assistant.prompt', { prompt: 'rewrite the login spec' });
+  assert.equal(status(), 'ok');
+  assert.deepEqual(fields(), ['Login page', 'The new body.', 'review']);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((c) => c.via === 'create'));
+});
+
+test('through the API, a createSpec with an empty column lands in the first column', async () => {
+  const { store, calls, answer, status, act } = assistantOnApi();
+  answer({ op: 'createSpec', title: 'Signup', body: 'Sign up with email.' });
+  await act('assistant.prompt', { prompt: 'add a signup spec' });
+  assert.equal(status(), 'ok');
+  const created = store.specs().find((s) => s.title === 'Signup')!;
+  assert.deepEqual([created.body, created.column], ['Sign up with email.', store.flow.columns[0]!.id]);
+  assert.equal(calls.length, 1);
 });
 
 // work()

@@ -144,7 +144,25 @@ export interface LogEntry {
   message: string;
 }
 
-export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings' | 'runs';
+export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings' | 'runs' | 'assistant';
+
+/** The providers of the calls that are not a column agent's step: the Ask box, agent drafts and agent screens. */
+export type AssistantHarness = 'claude' | 'anthropic-api';
+
+/** The choice of this machine for those calls. Unset fields mean the default: the API with a key, else the CLI, and the provider's model. */
+export interface AssistantSetting {
+  harness?: AssistantHarness;
+  model?: string;
+}
+
+function readAssistant(raw: unknown): AssistantSetting {
+  if (raw === null || typeof raw !== 'object') return {};
+  const r = raw as Record<string, unknown>;
+  return {
+    ...(r.harness === 'claude' || r.harness === 'anthropic-api' ? { harness: r.harness as AssistantHarness } : {}),
+    ...(typeof r.model === 'string' && r.model.trim() ? { model: r.model.trim() } : {}),
+  };
+}
 
 /** The iteration that is open in this workspace: work done outside the board. */
 export interface OpenIteration {
@@ -167,6 +185,8 @@ interface Meta {
   nextSpec: number;
   /** Whether a running workspace syncs on its own. A choice of this machine; not shared. */
   autoSync: boolean;
+  /** The provider of the Ask box, agent drafts and agent screens. A choice of this machine; not shared. */
+  assistant: AssistantSetting;
   /** The open iteration, if any. Kept on this machine so that a later process can end it. */
   iteration?: OpenIteration;
 }
@@ -292,6 +312,7 @@ export class Store extends EventEmitter {
       closeIssues: Array.isArray(savedMeta.closeIssues) ? savedMeta.closeIssues.filter((n) => typeof n === 'number') : [],
       nextSpec: typeof savedMeta.nextSpec === 'number' ? savedMeta.nextSpec : 1,
       autoSync: savedMeta.autoSync !== false,
+      assistant: readAssistant(savedMeta.assistant),
       iteration: readIteration(savedMeta.iteration),
     };
 
@@ -635,6 +656,19 @@ export class Store extends EventEmitter {
     this.meta.autoSync = on;
     this.writeMeta();
     this.emit('change', 'settings');
+  }
+
+  // The provider of the Ask box
+
+  assistantSetting(): AssistantSetting {
+    return { ...this.meta.assistant };
+  }
+
+  /** Saves the choice; an empty model means the provider's default. */
+  setAssistant(setting: { harness: AssistantHarness; model?: string }): void {
+    this.meta.assistant = readAssistant(setting);
+    this.writeMeta();
+    this.emit('change', 'assistant');
   }
 
   // Iteration

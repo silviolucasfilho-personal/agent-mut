@@ -9,6 +9,7 @@ import { catalogDocument } from './a2ui/catalog.ts';
 import type { ServerMessage, UserAction } from './a2ui/protocol.ts';
 import { Surfaces } from './a2ui/surfaces.ts';
 import { builtinAgents } from './agents/builtin.ts';
+import { describeAssistant, effectiveAssistant } from './agents/assistant-setting.ts';
 import { APP_SURFACE, Dashboard } from './agents/dashboard.ts';
 import type { ProgramLookup } from './agents/harness.ts';
 import type { Llm } from './agents/llm.ts';
@@ -89,9 +90,15 @@ export function createApp(options: { store: Store; llm: Llm; github: GitHub | un
   const surfaces = new Surfaces();
   const langfuse = options.langfuse ?? noopLangfuse;
   const connected = langfuse.enabled && langfuse.host ? ` · Langfuse: ${langfuse.host}` : '';
-  const info = `${github ? github.repo : 'local only (no GitHub repository)'} · model: ${llm.name}${connected}`;
-  const dashboard = new Dashboard(store, surfaces, info);
-  dashboard.apiKeySet = options.apiKeySet ?? false;
+  const apiKeySet = options.apiKeySet ?? false;
+  // When the API answers the Ask box, the header says so instead of the CLI's model.
+  const info = (): string => {
+    const { harness, model } = effectiveAssistant(store, apiKeySet);
+    const answering = harness === 'anthropic-api' ? `Ask box: ${describeAssistant(llm, harness, model)}` : `model: ${llm.name}`;
+    return `${github ? github.repo : 'local only (no GitHub repository)'} · ${answering}${connected}`;
+  };
+  const dashboard = new Dashboard(store, surfaces, info());
+  dashboard.apiKeySet = apiKeySet;
   const clients = new Set<ServerResponse>();
   const showAutoSync = (): void => {
     if (!autoSync) return;
@@ -110,9 +117,12 @@ export function createApp(options: { store: Store; llm: Llm; github: GitHub | un
         options.autoSync,
       )
     : undefined;
-  const runtime = new Runtime({ store, surfaces, dashboard, llm, github, autoSync, lookup: options.lookup, langfuse }, builtinAgents);
+  const runtime = new Runtime({ store, surfaces, dashboard, llm, github, autoSync, lookup: options.lookup, langfuse, apiKeySet }, builtinAgents);
   dashboard.start();
   showAutoSync();
+  store.on('change', (kind: string) => {
+    if (kind === 'assistant') dashboard.setAppData('/info', info());
+  });
   // The role is read once and read again at each sync; a change of the store shows the cached one.
   let shownRoles = '';
   const showRoles = (): void => {

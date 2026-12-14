@@ -50,6 +50,63 @@ export function strictSchema(schema: unknown): unknown {
   return copy;
 }
 
+const isPlain = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * A free-form object: an object schema with no `properties`, or with empty ones (e.g. `{ type: 'object' }`).
+ * The strict format cannot describe its keys, so through the API it travels as text.
+ */
+export function isOpenObject(schema: unknown): boolean {
+  if (!isPlain(schema) || schema.type !== 'object') return false;
+  return schema.properties === undefined || (isPlain(schema.properties) && Object.keys(schema.properties).length === 0);
+}
+
+/** What a free-form object becomes in the schema sent to the API. */
+export const OPEN_OBJECT_TEXT = { type: 'string', description: 'A JSON object, encoded as text' };
+
+/** The schema with every free-form object below the root (through `properties` and `items`) replaced by a string. Other nodes are copied as they are. */
+function openObjectsAsText(schema: unknown, root = true): unknown {
+  if (!isPlain(schema)) return schema;
+  if (!root && isOpenObject(schema)) return { ...OPEN_OBJECT_TEXT };
+  const copy: Record<string, unknown> = { ...schema };
+  if (isPlain(schema.properties)) copy.properties = Object.fromEntries(Object.entries(schema.properties).map(([name, inner]) => [name, openObjectsAsText(inner, false)]));
+  if (schema.items !== undefined) copy.items = openObjectsAsText(schema.items, false);
+  return copy;
+}
+
+/** The schema sent to the API: free-form objects as text, then the strict rule. A schema without free-form objects gives what `strictSchema` gives. */
+export function apiSchema(schema: unknown): unknown {
+  return strictSchema(openObjectsAsText(schema));
+}
+
+/**
+ * Decodes the free-form objects of an answer, walking the original schema and the answer together.
+ * A string that is not JSON, or not a JSON object, fails with one sentence naming the field.
+ */
+export function decodeOpenObjects(schema: unknown, answer: unknown, path = ''): unknown {
+  if (!isPlain(schema)) return answer;
+  if (path !== '' && isOpenObject(schema)) {
+    if (typeof answer !== 'string') return answer;
+    let value: unknown;
+    try {
+      value = JSON.parse(answer);
+    } catch {
+      value = undefined;
+    }
+    if (!isPlain(value)) throw new Error(`The Anthropic API returned invalid JSON for ${path}.`);
+    return value;
+  }
+  const items = schema.items;
+  if (Array.isArray(answer) && items !== undefined) return answer.map((item, index) => decodeOpenObjects(items, item, `${path}[${index}]`));
+  const properties = schema.properties;
+  if (isPlain(answer) && isPlain(properties)) {
+    return Object.fromEntries(
+      Object.entries(answer).map(([name, value]) => [name, Object.hasOwn(properties, name) ? decodeOpenObjects(properties[name], value, path ? `${path}.${name}` : name) : value]),
+    );
+  }
+  return answer;
+}
+
 /** Thrown when the step is stopped from outside or by the time limit. */
 class Stopped extends Error {}
 
@@ -76,16 +133,21 @@ export class AnthropicApi implements Llm {
       fallbacks: 'default',
       system: request.system,
       messages: [{ role: 'user', content: request.prompt }],
-      output_config: { effort: 'medium', format: { type: 'json_schema', schema: strictSchema(request.schema) } },
+      output_config: { effort: 'medium', format: { type: 'json_schema', schema: apiSchema(request.schema) } },
     };
     const response = await this.guarded(request.signal, () => this.client.beta.messages.create(body, { signal: request.signal }));
     request.onMeta?.(metaOf([response]));
-    return this.answerOf(response);
+    return decodeOpenObjects(request.schema, this.answerOf(response));
+  }
+
+  /** The model of a request that names none. */
+  defaultModel(): string {
+    return this.model;
   }
 
   async work(request: WorkRequest): Promise<WorkResult> {
     const { tools, execute } = createFileTools(request.cwd, request.tools);
-    const schema = strictSchema(request.schema);
+    const schema = apiSchema(request.schema);
     const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: 'user', content: request.prompt }];
     const denied: string[] = [];
     const responses: Message[] = [];
@@ -119,7 +181,7 @@ export class AnthropicApi implements Llm {
         };
         const response = await this.guarded(stop.signal, () => Promise.race([this.client.beta.messages.stream(body, { signal: stop.signal }).finalMessage(), stopped]), () => why);
         responses.push(response);
-        if (response.stop_reason === 'end_turn') return { answer: this.answerOf(response), denied };
+        if (response.stop_reason === 'end_turn') return { answer: decodeOpenObjects(request.schema, this.answerOf(response)), denied };
         this.checkStop(response, 'tool_use');
         messages.push({ role: 'assistant', content: response.content as NonNullable<Anthropic.Beta.BetaMessageParam['content']> });
         // All results of one response go back in one user message; a refused or failed call is an error result, never dropped.
