@@ -19,6 +19,22 @@ export interface LlmRequest {
   harness?: string;
   /** The model, passed to the harness as it is. */
   model?: string;
+  /** Called with what the harness reported about the call (model, tokens, cost) once it answered. Pi reports none. */
+  onMeta?: (meta: LlmMeta) => void;
+}
+
+/** What the `claude` CLI reports about one model call. Every part is optional. */
+export interface LlmMeta {
+  /** The full model name, e.g. the key of `modelUsage`. */
+  model?: string;
+  usage?: {
+    input?: number;
+    output?: number;
+    cache_read_input_tokens?: number;
+    cache_creation_input_tokens?: number;
+  };
+  /** Cost in US dollars. */
+  cost?: number;
 }
 
 export interface WorkRequest extends LlmRequest {
@@ -41,11 +57,29 @@ export interface Llm {
   work(request: WorkRequest): Promise<WorkResult>;
 }
 
-interface CliOutput {
+export interface CliOutput {
   is_error?: boolean;
   result?: unknown;
   structured_output?: unknown;
   permission_denials?: Array<{ tool_name?: string; tool_input?: { file_path?: string } }>;
+  usage?: { input_tokens?: unknown; output_tokens?: unknown; cache_read_input_tokens?: unknown; cache_creation_input_tokens?: unknown };
+  total_cost_usd?: unknown;
+  modelUsage?: Record<string, unknown>;
+}
+
+/** The model, tokens and cost from the CLI's JSON output; what is missing or not a number is left out. */
+export function metaOf(output: CliOutput): LlmMeta {
+  const count = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined);
+  const usage = {
+    input: count(output.usage?.input_tokens),
+    output: count(output.usage?.output_tokens),
+    cache_read_input_tokens: count(output.usage?.cache_read_input_tokens),
+    cache_creation_input_tokens: count(output.usage?.cache_creation_input_tokens),
+  };
+  const known = Object.fromEntries(Object.entries(usage).filter(([, value]) => value !== undefined));
+  const model = output.modelUsage && typeof output.modelUsage === 'object' ? Object.keys(output.modelUsage)[0] : undefined;
+  const cost = count(output.total_cost_usd);
+  return { ...(model ? { model } : {}), ...(Object.keys(known).length > 0 ? { usage: known } : {}), ...(cost !== undefined ? { cost } : {}) };
 }
 
 type Spawn = (command: string, args: string[], options: { cwd?: string; timeoutMs?: number; signal?: AbortSignal }) => Promise<{ code: number; stdout: string; stderr: string }>;
@@ -175,6 +209,7 @@ export class ClaudeCli implements Llm {
     if (output.is_error || output.structured_output === undefined || output.structured_output === null) {
       throw new Error(`The language model failed: ${String(output.result ?? 'no structured answer').slice(0, 300)}`);
     }
+    request.onMeta?.(metaOf(output));
     return output;
   }
 }

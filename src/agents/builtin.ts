@@ -15,7 +15,10 @@ import type { GitHub, PullRequest } from '../github/gh.ts';
 import { requireAdmin } from '../github/roles.ts';
 import { describeReport, syncOnce } from '../github/sync.ts';
 import { ANSWER_SURFACE, ARCHIVE_SURFACE, agentSurfaceId } from './dashboard.ts';
-import type { Llm } from './llm.ts';
+import type { Llm, LlmMeta, LlmRequest } from './llm.ts';
+import { describeSource, promptName, resolveInstructions } from '../langfuse.ts';
+import type { ResolvedInstructions, TraceRecorder } from '../langfuse.ts';
+import { basename } from 'node:path';
 import { homedir } from 'node:os';
 import { commandText, describeCheckResults, failureFeedback, runChecks, withCheckResults } from './checks.ts';
 import type { CheckStep } from './checks.ts';
@@ -23,7 +26,7 @@ import { Checkout, baseBranch, branchName } from './repo.ts';
 import { DEFAULT_HARNESS, checkAgentSave, ensureInstalled } from './harness.ts';
 import { DEFAULT_LIMITS, RunController, describeRun, limitFrom } from './run.ts';
 import type { AgentOutcome, AgentRun } from './run.ts';
-import { errorMessage, textOf } from './runtime.ts';
+import { errorMessage, langfuseOf, messagesOf, textOf, tracedGeneration } from './runtime.ts';
 import type { Agent, Context, Handler } from './runtime.ts';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -646,6 +649,16 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
 
   store.setRunning(specId, true);
   store.log(agent.name, `started on "${spec.title}"`);
+  const langfuse = langfuseOf(context);
+  // The instructions come from Langfuse when it has a prompt for the agent; the code's own lines are added after this.
+  let resolved: ResolvedInstructions = { text: agent.instructions, source: 'local' };
+  try {
+    resolved = await resolveInstructions(langfuse, agent.name, agent.instructions);
+  } catch (error) {
+    store.log(agent.name, `could not read its Langfuse prompt: ${errorMessage(error)}`);
+  }
+  noteInstructions(context, agent, resolved);
+  const working: AgentDef = { ...agent, instructions: resolved.text };
   // The attempt has its own signal, so that the time budget can end it as well as a person's stop.
   const stop = new AbortController();
   const forward = (): void => stop.abort();
@@ -664,28 +677,58 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
     if (timeStop) stop.abort();
   }, 1000);
   const inner = { ...run, signal: stop.signal };
-  const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent) };
-  try {
-    // Once per run; nothing deeper checks again.
-    ensureInstalled(agent.harness ?? DEFAULT_HARNESS, context.lookup);
-    let outcome: AgentOutcome;
-    if (agent.tools.includes('edit')) outcome = await changeRepository(metered, spec, column, agent, inner);
-    else if (agent.tools.includes('review')) outcome = await reviewPullRequest(metered, spec, column, agent, inner);
-    else outcome = await rewriteSpec(metered, spec, column, agent, inner);
-    if (timeStop) return stopSpec(context, spec, timeStop);
-    // A clean run ends the streak of failed attempts.
-    if (outcome.ok && outcome.denied.length === 0) store.addUsage(specId, {}, { attempts: 0 });
-    return outcome;
-  } catch (error) {
-    if (timeStop) return stopSpec(context, spec, timeStop);
-    if (error instanceof BudgetStop) {
-      if (error.scope === 'spec') return stopSpec(context, spec, error.limit);
-      store.log(agent.name, `stopped on "${spec.title}": ${error.message}`);
-      return { ...failed(error.message), budget: { scope: 'run', limit: error.limit } };
+  const attempt = async (recorder: TraceRecorder): Promise<AgentOutcome> => {
+    const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent, { recorder, prompt: resolved.handle }) };
+    try {
+      // Once per run; nothing deeper checks again.
+      ensureInstalled(agent.harness ?? DEFAULT_HARNESS, context.lookup);
+      let outcome: AgentOutcome;
+      if (agent.tools.includes('edit')) outcome = await changeRepository(metered, spec, column, working, inner);
+      else if (agent.tools.includes('review')) outcome = await reviewPullRequest(metered, spec, column, working, inner);
+      else outcome = await rewriteSpec(metered, spec, column, working, inner);
+      if (timeStop) return stopSpec(context, spec, timeStop);
+      // A clean run ends the streak of failed attempts.
+      if (outcome.ok && outcome.denied.length === 0) store.addUsage(specId, {}, { attempts: 0 });
+      return outcome;
+    } catch (error) {
+      if (timeStop) return stopSpec(context, spec, timeStop);
+      if (error instanceof BudgetStop) {
+        if (error.scope === 'spec') return stopSpec(context, spec, error.limit);
+        store.log(agent.name, `stopped on "${spec.title}": ${error.message}`);
+        return { ...failed(error.message), budget: { scope: 'run', limit: error.limit } };
+      }
+      store.log(agent.name, `failed on "${spec.title}": ${errorMessage(error)}`);
+      context.dashboard.status(`⚠ ${agent.name} failed: ${errorMessage(error)}`);
+      return failed(`${agent.name} failed: ${errorMessage(error)}`);
     }
-    store.log(agent.name, `failed on "${spec.title}": ${errorMessage(error)}`);
-    context.dashboard.status(`⚠ ${agent.name} failed: ${errorMessage(error)}`);
-    return failed(`${agent.name} failed: ${errorMessage(error)}`);
+  };
+  try {
+    const userId = langfuse.enabled ? await signedInLogin(context) : undefined;
+    return await langfuse.trace(
+      {
+        name: agent.name,
+        type: 'agent',
+        sessionId: sessionOf(context, spec),
+        userId,
+        input: { title: spec.title, text: spec.body },
+        metadata: {
+          agent: agent.name,
+          column: column.id,
+          spec: spec.id,
+          ...(spec.issue === undefined ? {} : { issue: String(spec.issue) }),
+          ...(run.runId ? { run: run.runId } : {}),
+          harness: agent.harness ?? DEFAULT_HARNESS,
+          tools: agent.tools.join(',') || 'none',
+          attempt: String(store.usage(specId).attempts),
+        },
+      },
+      async (recorder) => {
+        const outcome = await attempt(recorder);
+        const { outcome: label, error } = describeOutcome(outcome);
+        recorder.end({ output: error ? `${label}: ${error}` : label, outcome: label, ...(error ? { error } : {}) });
+        return outcome;
+      },
+    );
   } finally {
     clearInterval(timer);
     run.signal?.removeEventListener('abort', forward);
@@ -694,8 +737,56 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
   }
 }
 
+/** The one-line outcome of a step for its trace; `error` is set for a step that failed. */
+function describeOutcome(outcome: AgentOutcome): { outcome: string; error?: string } {
+  if (!outcome.ok) return { outcome: 'failed', error: (outcome.reason ?? 'the agent could not finish').slice(0, 300) };
+  if (outcome.verdict === 'approve') return { outcome: 'approved' };
+  if (outcome.verdict === 'reject') return { outcome: 'rejected' };
+  if (outcome.ask) return { outcome: 'human needed' };
+  return { outcome: 'done' };
+}
+
+/** All traces of one spec share a session: `<owner>/<repo>#<issue>`, or `<repo>:<card id>` while it has no issue. */
+function sessionOf(context: Context, spec: Spec): string {
+  const repo = context.github?.repo ?? context.store.repo ?? basename(context.store.projectDir);
+  return spec.issue === undefined ? `${repo.split('/').pop()}:${spec.id}` : `${repo}#${spec.issue}`;
+}
+
+const logins = new WeakMap<GitHub, Promise<string | undefined>>();
+
+/** The signed-in GitHub login when it is known, asked once. */
+function signedInLogin(context: Context): Promise<string | undefined> {
+  const { github } = context;
+  if (!github) return Promise.resolve(undefined);
+  let login = logins.get(github);
+  if (!login) {
+    login = github.currentLogin().catch(() => undefined);
+    logins.set(github, login);
+  }
+  return login;
+}
+
+const promptVersions = new WeakMap<Store, Map<string, number | undefined>>();
+
+/**
+ * Tells the Agents tab where the instructions come from, refreshes the local copy from a Langfuse prompt
+ * (without marking the agent as changed) and says in the activity log when the prompt version changed since the last step.
+ */
+function noteInstructions(context: Context, agent: AgentDef, resolved: ResolvedInstructions): void {
+  const { store, dashboard } = context;
+  const seen = promptVersions.get(store) ?? new Map<string, number | undefined>();
+  promptVersions.set(store, seen);
+  const before = seen.has(agent.name) ? seen.get(agent.name) : 'unknown';
+  seen.set(agent.name, resolved.version);
+  if (resolved.source === 'langfuse' && resolved.text !== agent.instructions) store.saveAgent({ ...agent, instructions: resolved.text });
+  dashboard.setPromptVersion(agent.name, resolved.version);
+  if (before !== 'unknown' && before !== resolved.version) {
+    store.log(agent.name, `now runs on ${describeSource(agent.name, resolved.version)} (before: ${describeSource(agent.name, before)})`);
+  }
+}
+
 /** The model, checked against the budgets and counted before every call. Check and count are one step, so two agents never pass a limit together. */
-function meteredLlm(context: Context, specId: string, runId: string | undefined, agent: AgentDef): Llm {
+function meteredLlm(context: Context, specId: string, runId: string | undefined, agent: AgentDef, observe?: { recorder: TraceRecorder; prompt?: unknown }): Llm {
   const { store, llm: base } = context;
   // The harness and model of the agent travel with each request; a Claude Code agent without a model sends nothing extra.
   const own = { ...(agent.harness && agent.harness !== DEFAULT_HARNESS ? { harness: agent.harness } : {}), ...(agent.model ? { model: agent.model } : {}) };
@@ -703,6 +794,21 @@ function meteredLlm(context: Context, specId: string, runId: string | undefined,
     name: base.name,
     json: (request) => base.json({ ...own, ...request }),
     work: (request) => base.work({ ...own, ...request }),
+  };
+  // Every model call of the step is a `call-model` generation below the step's observation.
+  const observed = async <R extends LlmRequest, T>(request: R, call: (request: R) => Promise<T>, answerOf: (result: T) => unknown): Promise<T> => {
+    if (!observe) return call(request);
+    const input = messagesOf(request);
+    const generation = observe.recorder.generation({ input, model: request.model ?? own.model, prompt: observe.prompt });
+    let meta: LlmMeta = {};
+    try {
+      const result = await call({ ...request, onMeta: (reported) => (meta = reported) });
+      generation.end({ output: answerOf(result), ...meta, model: meta.model ?? request.model ?? own.model });
+      return result;
+    } catch (error) {
+      generation.end({ error: errorMessage(error) });
+      throw error;
+    }
   };
   const count = async <T>(call: () => Promise<T>): Promise<T> => {
     const budgets = effectiveBudgets(store.flow);
@@ -717,7 +823,11 @@ function meteredLlm(context: Context, specId: string, runId: string | undefined,
     if (record) store.saveRun({ ...record, use: { ...record.use, modelRuns: (record.use.modelRuns ?? 0) + 1 } });
     return call();
   };
-  return { name: llm.name, json: (request) => count(() => llm.json(request)), work: (request) => count(() => llm.work(request)) };
+  return {
+    name: llm.name,
+    json: (request) => count(() => observed(request, (r) => llm.json(r), (answer) => answer)),
+    work: (request) => count(() => observed(request, (r) => llm.work(r), (result) => result.answer)),
+  };
 }
 
 /** Stops the spec because a limit was reached: it waits for a person, and the log and the issue name the limit. */
@@ -1193,15 +1303,21 @@ const agentBuilder: Agent = {
   name: 'agent',
   description: 'Builds, edits and deletes the agents that work in the columns.',
   actions: {
-    draft: async (input, { llm, dashboard }) => {
+    draft: async (input, context) => {
+      const { llm, dashboard } = context;
       const description = textOf(input, 'description', 2000);
       if (!description) throw new Error('Describe what the agent should do first.');
       dashboard.status('Drafting the agent…');
-      const answer = await llm.json({
-        system: AGENT_BUILDER_SYSTEM,
-        prompt: `Agent wanted: ${description}\nPreferred name: ${textOf(input, 'name', 60) || '(choose one)'}`,
-        schema: AGENT_SCHEMA,
-      });
+      const answer = await tracedGeneration(
+        context,
+        'agent-draft',
+        {
+          system: AGENT_BUILDER_SYSTEM,
+          prompt: `Agent wanted: ${description}\nPreferred name: ${textOf(input, 'name', 60) || '(choose one)'}`,
+          schema: AGENT_SCHEMA,
+        },
+        (request) => llm.json(request),
+      );
       dashboard.setAppData('/agentDraft', { ...agentFromInput(answer), tools: [], harness: [DEFAULT_HARNESS], model: '' });
       dashboard.status('The draft is in the form. Review it, then save the agent.');
     },
@@ -1217,6 +1333,12 @@ const agentBuilder: Agent = {
       const toolsOnly = existing !== undefined && existing.description === wanted.description && existing.instructions === wanted.instructions && sameInterface && sameHarness && sameModel;
       if (!toolsOnly) await requireAdmin(context.github, AGENTS_RULE);
       const name = saveAgent(context, input, normalizeTools(input.tools));
+      // Changed instructions are also a new version of the agent's Langfuse prompt, which the next step reads.
+      const langfuse = langfuseOf(context);
+      if (langfuse.enabled && existing?.instructions !== wanted.instructions) {
+        await langfuse.createPrompt(promptName(name), wanted.instructions);
+        context.store.log('langfuse', `saved the instructions of "${name}" as a new version of the prompt ${promptName(name)}`);
+      }
       context.dashboard.setAppData('/agentDraft', { name: '', description: '', instructions: '', tools: [], harness: [DEFAULT_HARNESS], model: '' });
       context.dashboard.status(`Saved the agent "${name}". Assign it to a column in the Flow tab.`);
     },
@@ -1398,11 +1520,16 @@ const assistant: Agent = {
       store.log('assistant', `was asked: ${request}`);
       // The loader shows while the model writes the answer, which can hold a generated screen.
       const answer = await dashboard.trackGeneration(() =>
-        llm.json({
-          system: assistantSystem(),
-          prompt: `<workspace>\n${workspaceState(context)}\n</workspace>\n\n<request>\n${request}\n</request>`,
-          schema: ASSISTANT_SCHEMA,
-        }),
+        tracedGeneration(
+          context,
+          'assistant',
+          {
+            system: assistantSystem(),
+            prompt: `<workspace>\n${workspaceState(context)}\n</workspace>\n\n<request>\n${request}\n</request>`,
+            schema: ASSISTANT_SCHEMA,
+          },
+          (call) => llm.json(call),
+        ),
       );
       const operations = isRecord(answer) && Array.isArray(answer.operations) ? answer.operations : [];
       const reply = isRecord(answer) && typeof answer.reply === 'string' ? answer.reply.trim() : '';

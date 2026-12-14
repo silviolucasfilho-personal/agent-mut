@@ -18,6 +18,9 @@ import { getPointer } from '../src/a2ui/protocol.ts';
 import type { Json, JsonObject, ServerMessage } from '../src/a2ui/protocol.ts';
 import { ANSWER_SURFACE, APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { realpathSync } from 'node:fs';
+import { pushPrompts, promptStatus } from '../src/agents/prompts.ts';
+import { guarded, langfuseConfig, noopLangfuse, scrubSecrets } from '../src/langfuse.ts';
+import type { Langfuse } from '../src/langfuse.ts';
 
 const HELP = `agent-mut - spec-driven flows on GitHub issues, with agent-generated interfaces
 
@@ -30,6 +33,7 @@ Usage:
   agent-mut act <action> [json]  Send an action, as a button of the interface would (context from the argument or stdin)
   agent-mut iteration start <title> | end | status  Track work done outside the board as an issue labelled "iteration"
   agent-mut run [start|stop|status]  Let the agents work through the board on their own; stop it; show where it is
+  agent-mut langfuse push | status  Create the Langfuse prompt of every agent that has none; show where each agent's instructions come from
 
 Options:
   --max-specs <n>    run start: most specs in one run (default 10)
@@ -49,7 +53,36 @@ Options:
   --data <pointer>   render: print the data at this JSON Pointer instead, as JSON
   --outcome <text>   iteration end: what the work achieved, one paragraph
   -h, --help         Show this help
+
+Langfuse is on when LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_BASE_URL are set and
+AGENT_MUT_LANGFUSE is not "off": every model call is traced and agents read their instructions from
+the Langfuse prompt agent-mut/<name>. The keys are read from the environment only.
 `;
+
+// The only place that reads the environment for Langfuse. Every other module receives the client.
+let langfuse: Langfuse = noopLangfuse;
+
+async function connectLangfuse(): Promise<void> {
+  const config = langfuseConfig(process.env);
+  if (!config) return;
+  try {
+    // Loaded only now, so that start-up without keys does not pay for the SDK.
+    const { createRealLangfuse } = await import('../src/langfuse-real.ts');
+    langfuse = await createRealLangfuse(config);
+  } catch (error) {
+    process.stderr.write(`Langfuse is not available, going on without it: ${scrubSecrets(error instanceof Error ? error.message : String(error), [config.secretKey, config.publicKey])}\n`);
+  }
+}
+
+/** The client for the commands that talk to Langfuse themselves: a failure is told once on stderr. */
+const safeLangfuse = (): Langfuse => guarded(langfuse, (message) => process.stderr.write(`${message}\n`));
+
+/** Sends the traces that are still waiting and ends the connection. */
+async function closeLangfuse(): Promise<void> {
+  const safe = safeLangfuse();
+  await safe.flush();
+  await safe.shutdown?.();
+}
 
 async function connect(store: Store, repoOption: string | undefined, enabled: boolean): Promise<GitHub | undefined> {
   if (!enabled) return undefined;
@@ -163,6 +196,7 @@ async function main(): Promise<number> {
   }
 
   const command = positionals[0] ?? 'serve';
+  await connectLangfuse();
   const port = Number(values.port);
   const store = new Store(process.cwd());
   const github = await connect(store, values.repo, !values['no-github']);
@@ -192,6 +226,7 @@ async function main(): Promise<number> {
         store,
         llm: new ClaudeCli(values.model),
         github,
+        langfuse,
         // The flag switches it off for this run only; the saved choice stays as it is.
         autoSync: { intervalMs: interval * 1000, ...(values['no-auto-sync'] ? { enabled: false } : {}) },
       });
@@ -207,6 +242,10 @@ async function main(): Promise<number> {
         process.stdout.write(github ? `Sharing through issues of ${github.repo}${auto}\n` : 'No GitHub repository found: working locally\n');
         app.autoSync?.start();
       });
+      // The workspace stops on a signal: the traces still waiting are sent first.
+      for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+        process.once(signal, () => void closeLangfuse().finally(() => process.exit(0)));
+      }
       return await new Promise<number>(() => {});
     }
     case 'sync': {
@@ -251,7 +290,7 @@ async function main(): Promise<number> {
       return 0;
     }
     case 'render': {
-      const local = (): App => createApp({ store, llm: new ClaudeCli(values.model), github });
+      const local = (): App => createApp({ store, llm: new ClaudeCli(values.model), github, langfuse });
       let views: SurfaceView[];
       let source: string;
       if (values.spec !== undefined) {
@@ -330,7 +369,7 @@ async function main(): Promise<number> {
         }
         report = posted.report;
       } else {
-        const app = createApp({ store, llm: new ClaudeCli(values.model), github });
+        const app = createApp({ store, llm: new ClaudeCli(values.model), github, langfuse });
         if (!app.runtime.has(name)) {
           process.stderr.write(`unknown action: ${name}\n`);
           return 1;
@@ -369,7 +408,7 @@ async function main(): Promise<number> {
         process.stdout.write(`${report.status ?? 'Done.'}\n`);
         return report.status?.startsWith('⚠') ? 1 : 0;
       }
-      const app = createApp({ store, llm: new ClaudeCli(values.model), github });
+      const app = createApp({ store, llm: new ClaudeCli(values.model), github, langfuse });
       const report = await runAndReport(app.runtime, { name: `run.${verb}`, context });
       process.stdout.write(`${report.status ?? 'Done.'}\n`);
       if (report.status?.startsWith('⚠')) return 1;
@@ -380,6 +419,16 @@ async function main(): Promise<number> {
         await controller.idle();
         process.stdout.write(`${describeRun(controller.current, store, 12)}\n`);
       }
+      return 0;
+    }
+    case 'langfuse': {
+      const verb = positionals[1];
+      if (verb !== 'push' && verb !== 'status') {
+        process.stderr.write('Usage: agent-mut langfuse push | status\n');
+        return 2;
+      }
+      const safe = safeLangfuse();
+      process.stdout.write(`${verb === 'push' ? await pushPrompts(store, safe) : await promptStatus(store, safe)}\n`);
       return 0;
     }
     case 'iteration': {
@@ -431,10 +480,11 @@ async function main(): Promise<number> {
   }
 }
 
+// The traces still waiting are sent before a one-shot command exits.
 main().then(
-  (code) => process.exit(code),
+  (code) => closeLangfuse().finally(() => process.exit(code)),
   (error) => {
     process.stderr.write(`agent-mut failed: ${error instanceof Error ? error.message : String(error)}\n`);
-    process.exit(1);
+    closeLangfuse().finally(() => process.exit(1));
   },
 );

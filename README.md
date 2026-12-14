@@ -356,6 +356,38 @@ in it, and are shared by sync. With no rules, a card moves to any column.
   `{"rules":{"allowedMoves":{"review":["build","done"]},"requiredConditions":{"done":["all_criteria_checked"]}}}`.
   Column ids must belong to the flow.
 
+## Langfuse
+
+agent-mut can send every model call to [Langfuse](https://langfuse.com) as a trace and read
+the agents' instructions from Langfuse prompts. It is on when `LANGFUSE_PUBLIC_KEY`,
+`LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` are all set in the environment of the agent-mut
+process and `AGENT_MUT_LANGFUSE` is not `off`. Otherwise nothing is imported, sent or fetched.
+The keys are read from the environment only; they are never stored or shown. The header shows
+`Langfuse: <host>` when it is connected.
+
+- **Traces.** A step of a column agent is one `agent` observation named after the agent, with a
+  `call-model` generation below it (model, the system and user messages, the answer, tokens and
+  cost). The assistant, an agent draft and a user agent's action are single generations named
+  `assistant`, `agent-draft` and `agent-action`. All traces of a spec share the session
+  `<owner>/<repo>#<issue>` (`<repo>:<card id>` before it has an issue) and the tag `agent-mut`.
+  Text over 200,000 characters is cut. Traces are sent when the workspace stops and before
+  `act`, `run`, `spec new` and `sync` exit.
+- **Prompts.** The instructions of agent `<name>` are the text prompt `agent-mut/<name>` with the
+  label `production`, fetched before each step (60 seconds cache, 5 seconds timeout) and cut to
+  20,000 characters. A missing prompt, a chat prompt or a failure means the local instructions
+  are used, and the step goes on. The lines agent-mut adds around the instructions, and the
+  agent's tools, harness and model, do not come from Langfuse. The local copy is refreshed
+  from the prompt without marking the agent as changed. Whoever may edit prompts in your
+  Langfuse project therefore controls what the agents do; an edit there is not copied to the
+  agent's issue and does not switch tools off.
+- **Saving.** Saving an agent with changed instructions (admin only) also creates a new version
+  of its prompt. `agent-mut langfuse push` creates the prompt of every agent that has none and
+  never overwrites one; `agent-mut langfuse status` shows, per agent, the prompt and version in
+  use, or that the local instructions are used. The Agents tab shows the same after an agent's
+  step, and the activity log says when a step ran on another version than the one before.
+- A Langfuse failure never fails a step; it is reported once in the activity log.
+- Tests set `AGENT_MUT_LANGFUSE=off` when they start the CLI.
+
 ## How sharing works
 
 | In agent-mut | On GitHub |

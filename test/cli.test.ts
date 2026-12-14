@@ -12,7 +12,7 @@ const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
 
 function cli(cwd: string, port: number, args: string[], input = ''): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    const child = execFile('node', [bin, ...args, '--port', String(port), '--no-github'], { cwd }, (error, stdout, stderr) => {
+    const child = execFile('node', [bin, ...args, '--port', String(port), '--no-github'], { cwd, env: { ...process.env, AGENT_MUT_LANGFUSE: 'off' } }, (error, stdout, stderr) => {
       resolve({ code: error ? Number((error as { code?: number }).code ?? 1) : 0, stdout, stderr });
     });
     child.stdin?.end(input);
