@@ -148,9 +148,9 @@ issue; an unknown harness id is ignored with a note.
 The Ask box, *Draft with the model* and the actions on the screen of an agent you built run on
 one provider of their own, chosen per machine: Claude Code (the `claude` CLI) or the Anthropic
 API. Column agents keep their own harness. Without a saved choice it is the API when
-`ANTHROPIC_API_KEY` is set and the CLI when it is not. Choose in the *Settings* panel (the button
-in the header, `agent-mut act settings.open`, or ask the box: *"open the settings"*, *"use the
-Anthropic API for the box"*), or with
+`ANTHROPIC_API_KEY` is set and the CLI when it is not. The *Settings* button in the header opens
+the *Settings* panel, where you choose; `agent-mut act settings.open` opens it too, and so does
+the box (*"open the settings"*; *"use the Anthropic API for the box"* saves the choice at once). Or save with
 `agent-mut act settings.save '{"harness":"anthropic-api","model":""}'`. The model is optional
 (at most 100 characters, no spaces); empty means the provider's default. The choice is kept in
 `.agent-mut/meta.json` and is not shared. A saved Anthropic API without the key fails with

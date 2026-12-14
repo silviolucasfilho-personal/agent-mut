@@ -195,6 +195,51 @@ test('through the API, the assistant\'s showSurface components reach the screen 
   assert.equal((surfaces.data('app') as { status: string }).status, 'Here it is.');
 });
 
+/** An assistant workspace on the API through the fake client; `answer` queues one operation with every other field empty, as the API sends it. */
+function assistantOnApi() {
+  const blank = { op: '', columns: [], id: '', title: '', body: '', column: '', name: '', description: '', instructions: '', components: [], harness: '', model: '' };
+  const answers: unknown[] = [];
+  const { client, calls } = fakeClient(answers);
+  const llm = new ClaudeCli('sonnet', undefined, new AnthropicApi(client, Anthropic));
+  const space = workspace({ llm, apiKeySet: true });
+  const answer = (operation: Record<string, unknown>): void => {
+    answers.push(message({ content: [{ type: 'text', text: JSON.stringify({ reply: 'ok', operations: [{ ...blank, ...operation }] }) }] }));
+  };
+  const status = (): string => (space.surfaces.data('app') as { status: string }).status;
+  return { ...space, calls, answer, status };
+}
+
+test('through the API, an empty body or column in updateSpec changes nothing, and a body changes the body', async () => {
+  const { store, calls, answer, status, act } = assistantOnApi();
+  const spec = store.createSpec({ title: 'Login', body: 'The body.', column: 'review' });
+  const fields = () => {
+    const s = store.getSpec(spec.id)!;
+    return [s.title, s.body, s.column];
+  };
+  // Only the title changes: the body stays and the card does not move.
+  answer({ op: 'updateSpec', id: spec.id, title: 'Login page' });
+  await act('assistant.prompt', { prompt: 'rename the login spec' });
+  assert.equal(status(), 'ok');
+  assert.deepEqual(fields(), ['Login page', 'The body.', 'review']);
+  // A body changes it; the empty title and column keep the title and the column.
+  answer({ op: 'updateSpec', id: spec.id, body: 'The new body.' });
+  await act('assistant.prompt', { prompt: 'rewrite the login spec' });
+  assert.equal(status(), 'ok');
+  assert.deepEqual(fields(), ['Login page', 'The new body.', 'review']);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((c) => c.via === 'create'));
+});
+
+test('through the API, a createSpec with an empty column lands in the first column', async () => {
+  const { store, calls, answer, status, act } = assistantOnApi();
+  answer({ op: 'createSpec', title: 'Signup', body: 'Sign up with email.' });
+  await act('assistant.prompt', { prompt: 'add a signup spec' });
+  assert.equal(status(), 'ok');
+  const created = store.specs().find((s) => s.title === 'Signup')!;
+  assert.deepEqual([created.body, created.column], ['Sign up with email.', store.flow.columns[0]!.id]);
+  assert.equal(calls.length, 1);
+});
+
 // work()
 
 function project() {
