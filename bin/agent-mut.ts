@@ -3,7 +3,9 @@
 
 import { parseArgs } from 'node:util';
 import { runController, runInProgress } from '../src/agents/builtin.ts';
+import type { ApiClient } from '../src/agents/anthropic-api.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
+import type { Llm } from '../src/agents/llm.ts';
 import { describeRun } from '../src/agents/run.ts';
 import { endIteration, iterationStatus, startIteration } from '../src/core/iteration.ts';
 import { Store } from '../src/core/store.ts';
@@ -57,6 +59,9 @@ Options:
 Langfuse is on when LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_BASE_URL are set and
 AGENT_MUT_LANGFUSE is not "off": every model call is traced and agents read their instructions from
 the Langfuse prompt agent-mut/<name>. The keys are read from the environment only.
+
+Agents can run through the Anthropic API when ANTHROPIC_API_KEY is set (model: the agent's own,
+else $AGENT_MUT_API_MODEL, else claude-opus-5-5). The key is read from the environment only.
 `;
 
 // The only place that reads the environment for Langfuse. Every other module receives the client.
@@ -75,6 +80,25 @@ async function connectLangfuse(): Promise<void> {
     process.stderr.write(`Langfuse is not available, going on without it: ${scrubSecrets(error instanceof Error ? error.message : String(error), [config.secretKey, config.publicKey])}\n`);
   }
 }
+
+// The only place that reads the environment for the Anthropic API. Every other module receives the client.
+let anthropicApi: Llm | undefined;
+
+async function connectAnthropic(): Promise<void> {
+  const apiKey = process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) return;
+  try {
+    // Loaded only now: without the key nothing of the SDK is imported.
+    const { default: Anthropic } = await import('@anthropic-ai/sdk');
+    const { AnthropicApi } = await import('../src/agents/anthropic-api.ts');
+    anthropicApi = new AnthropicApi(new Anthropic({ apiKey }) as unknown as ApiClient, Anthropic, process.env.AGENT_MUT_API_MODEL || undefined);
+  } catch (error) {
+    process.stderr.write(`The Anthropic API is not available, going on without it: ${scrubSecrets(error instanceof Error ? error.message : String(error), [apiKey])}\n`);
+  }
+}
+
+/** The language model of the commands: Claude Code, Pi, and the Anthropic API when its key is set. */
+const newLlm = (model: string | undefined): ClaudeCli => new ClaudeCli(model, undefined, anthropicApi);
 
 /** The client for the commands that talk to Langfuse themselves: a failure is told once on stderr. */
 const safeLangfuse = (): Langfuse => guarded(langfuse, (message) => process.stderr.write(`${message}\n`));
@@ -199,6 +223,7 @@ async function main(): Promise<number> {
 
   const command = positionals[0] ?? 'serve';
   await connectLangfuse();
+  await connectAnthropic();
   const port = Number(values.port);
   const store = new Store(process.cwd());
   const github = await connect(store, values.repo, !values['no-github']);
@@ -226,7 +251,8 @@ async function main(): Promise<number> {
       }
       const app = createApp({
         store,
-        llm: new ClaudeCli(values.model),
+        llm: newLlm(values.model),
+        apiKeySet: anthropicApi !== undefined,
         github,
         langfuse,
         // The flag switches it off for this run only; the saved choice stays as it is.
@@ -292,7 +318,7 @@ async function main(): Promise<number> {
       return 0;
     }
     case 'render': {
-      const local = (): App => createApp({ store, llm: new ClaudeCli(values.model), github, langfuse });
+      const local = (): App => createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse });
       let views: SurfaceView[];
       let source: string;
       if (values.spec !== undefined) {
@@ -371,7 +397,7 @@ async function main(): Promise<number> {
         }
         report = posted.report;
       } else {
-        const app = createApp({ store, llm: new ClaudeCli(values.model), github, langfuse });
+        const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse });
         if (!app.runtime.has(name)) {
           process.stderr.write(`unknown action: ${name}\n`);
           return 1;
@@ -410,7 +436,7 @@ async function main(): Promise<number> {
         process.stdout.write(`${report.status ?? 'Done.'}\n`);
         return report.status?.startsWith('⚠') ? 1 : 0;
       }
-      const app = createApp({ store, llm: new ClaudeCli(values.model), github, langfuse });
+      const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse });
       const report = await runAndReport(app.runtime, { name: `run.${verb}`, context });
       process.stdout.write(`${report.status ?? 'Done.'}\n`);
       if (report.status?.startsWith('⚠')) return 1;

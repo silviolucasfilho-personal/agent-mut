@@ -11,7 +11,7 @@ import { DEFAULT_CHECK_TIMEOUT_SECONDS, effectiveBudgets } from '../core/flow.ts
 import { questionsToAnswer } from '../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../core/select.ts';
 import { describeSource } from '../langfuse.ts';
-import { DEFAULT_HARNESS, HARNESSES, harnessById } from './harness.ts';
+import { API_KEY_MISSING, DEFAULT_HARNESS, HARNESSES, TOOL_HARNESSES, harnessById } from './harness.ts';
 import { describeRun } from './run.ts';
 
 export const APP_SURFACE = 'app';
@@ -36,6 +36,8 @@ export class Dashboard {
   private generating = 0;
   /** Whether the user is an admin; unknown counts as a member. */
   private admin = false;
+  /** Whether an API harness can be used: the entry point found its key. */
+  apiKeySet = false;
 
   constructor(store: Store, surfaces: Surfaces, info: string) {
     this.store = store;
@@ -593,11 +595,14 @@ export class Dashboard {
       ui.add('TextField', { label: 'Instructions', value: draft.instructions, variant: 'longText' }),
       ui.add('ChoicePicker', {
         label: 'Harness',
-        options: HARNESSES.map((harness) => ({
-          label: harness.unavailable ? `${harness.name} (${harness.unavailable})` : harness.name,
-          value: harness.id,
-          ...(harness.unavailable ? { disabled: true } : {}),
-        })),
+        options: HARNESSES.map((harness) => {
+          const unavailable = harness.unavailable ?? (harness.kind === 'api' && !this.apiKeySet ? API_KEY_MISSING : undefined);
+          return {
+            label: unavailable ? `${harness.name} (${unavailable})` : harness.name,
+            value: harness.id,
+            ...(unavailable ? { disabled: true } : {}),
+          };
+        }),
         value: draft.harness,
         variant: 'mutuallyExclusive',
         displayStyle: 'chips',
@@ -605,7 +610,7 @@ export class Dashboard {
       ui.add('TextField', { label: 'Model (optional, passed to the harness as it is)', value: draft.model }),
       ui.add('ChoicePicker', {
         label: 'Tools (granted on this machine only; none by default)',
-        disabledFor: { value: draft.harness, values: HARNESSES.filter((harness) => harness.id !== DEFAULT_HARNESS).map((harness) => harness.id) },
+        disabledFor: { value: draft.harness, values: HARNESSES.filter((harness) => !TOOL_HARNESSES.includes(harness.id)).map((harness) => harness.id) },
         options: [
           { label: 'Read the repository', value: 'read' },
           { label: 'Change files on a branch', value: 'edit' },
@@ -618,7 +623,7 @@ export class Dashboard {
         variant: 'multipleSelection',
         displayStyle: 'chips',
       }),
-      ui.text('Tools are Claude Code only for now: on Pi an agent has no tools, so this picker is switched off.', 'caption'),
+      ui.text('Tools are for Claude Code and Anthropic API: on Pi an agent has no tools, so this picker is switched off.', 'caption'),
       ui.text(
         'Without tools an agent only rewrites the spec. With tools it works in a separate checkout and never runs commands; agent-mut makes the commit, pushes only for an agent that may publish, and merges only for an agent that may merge.',
         'caption',
