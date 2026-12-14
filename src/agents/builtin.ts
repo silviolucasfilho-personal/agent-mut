@@ -648,12 +648,13 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
   store.addUsage(specId, { attempts: 1 });
 
   store.setRunning(specId, true);
+  const began = new Date().toISOString();
   store.log(agent.name, `started on "${spec.title}"`);
   const langfuse = langfuseOf(context);
   // The instructions come from Langfuse when it has a prompt for the agent; the code's own lines are added after this.
   let resolved: ResolvedInstructions = { text: agent.instructions, source: 'local' };
   try {
-    resolved = await resolveInstructions(langfuse, agent.name, agent.instructions);
+    resolved = await resolveInstructions(langfuse, agent.name, agent.instructions, { text: agent.langfuseInstructions, version: agent.langfuseVersion });
   } catch (error) {
     store.log(agent.name, `could not read its Langfuse prompt: ${errorMessage(error)}`);
   }
@@ -725,7 +726,9 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
       async (recorder) => {
         const outcome = await attempt(recorder);
         const { outcome: label, error } = describeOutcome(outcome);
-        recorder.end({ output: error ? `${label}: ${error}` : label, outcome: label, ...(error ? { error } : {}) });
+        // The one line the agent left in the activity log is the output; the label stays in the metadata.
+        const said = [...store.activity()].reverse().find((entry) => entry.agent === agent.name && entry.time >= began && !entry.message.startsWith('started on'));
+        recorder.end({ output: error ? `${label}: ${error}` : (said?.message ?? label), outcome: label, ...(error ? { error } : {}) });
         return outcome;
       },
     );
@@ -778,7 +781,12 @@ function noteInstructions(context: Context, agent: AgentDef, resolved: ResolvedI
   promptVersions.set(store, seen);
   const before = seen.has(agent.name) ? seen.get(agent.name) : 'unknown';
   seen.set(agent.name, resolved.version);
-  if (resolved.source === 'langfuse' && resolved.text !== agent.instructions) store.saveAgent({ ...agent, instructions: resolved.text });
+  // The kept copy has fields of its own: `instructions` and `dirty` stay as they are, so sync never sees a change.
+  if (!resolved.unreachable) {
+    const text = resolved.source === 'langfuse' ? resolved.text : undefined;
+    const version = resolved.source === 'langfuse' ? resolved.version : undefined;
+    if (agent.langfuseInstructions !== text || agent.langfuseVersion !== version) store.saveAgent({ ...agent, langfuseInstructions: text, langfuseVersion: version });
+  }
   dashboard.setPromptVersion(agent.name, resolved.version);
   if (before !== 'unknown' && before !== resolved.version) {
     store.log(agent.name, `now runs on ${describeSource(agent.name, resolved.version)} (before: ${describeSource(agent.name, before)})`);

@@ -65,6 +65,8 @@ let langfuse: Langfuse = noopLangfuse;
 async function connectLangfuse(): Promise<void> {
   const config = langfuseConfig(process.env);
   if (!config) return;
+  // The SDK prints a long error for every prompt that does not exist yet; agent-mut reports it in one line.
+  process.env.LANGFUSE_LOG_LEVEL ??= 'NONE';
   try {
     // Loaded only now, so that start-up without keys does not pay for the SDK.
     const { createRealLangfuse } = await import('../src/langfuse-real.ts');

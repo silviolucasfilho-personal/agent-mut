@@ -37,7 +37,15 @@ export async function createRealLangfuse(config: LangfuseConfig): Promise<Langfu
     secrets: [config.secretKey, config.publicKey],
 
     async getPrompt(name, fallback): Promise<PromptResult> {
-      const prompt: any = await (client.prompt as any).get(name, { fallback, cacheTtlSeconds: 60, fetchTimeoutMs: 5000, maxRetries: 1 });
+      // No SDK fallback: with one, "does not exist" and "could not be reached" look the same. A missing prompt is
+      // answered here; any other error is thrown, and the guard reports it and marks the prompt unreachable.
+      let prompt: any;
+      try {
+        prompt = await (client.prompt as any).get(name, { cacheTtlSeconds: 60, fetchTimeoutMs: 5000, maxRetries: 1 });
+      } catch (error) {
+        if (/not found|404/i.test(messageOf(error))) return { text: fallback, version: 0, isFallback: true, type: 'text' };
+        throw error;
+      }
       const type = prompt.type === 'chat' ? 'chat' : 'text';
       return {
         text: type === 'text' && typeof prompt.prompt === 'string' ? prompt.prompt : fallback,

@@ -1,5 +1,5 @@
 // The Langfuse connection, as a small interface. Nothing here imports the Langfuse or
-// OpenTelemetry packages: `langfuse-real.ts` does, and only the entry point loads it, and
+// OpenTelemetry packages: the real client module does, and only the entry point loads it, and
 // only when Langfuse is on. Everywhere else a client is a parameter that defaults to
 // `noopLangfuse`, so that without keys nothing is imported, sent or fetched.
 
@@ -18,6 +18,8 @@ export interface PromptResult {
   /** True when the prompt does not exist or could not be fetched: `text` is then the fallback. */
   isFallback: boolean;
   type: 'text' | 'chat';
+  /** True when Langfuse could not be reached (as opposed to the prompt not existing). */
+  unreachable?: boolean;
   /** What the real client needs to link the prompt to a generation. */
   handle?: unknown;
 }
@@ -204,7 +206,7 @@ export function guarded(client: Langfuse, report: (message: string) => void, tim
     enabled: true,
     host: client.host,
     secrets,
-    getPrompt: async (name, fallback) => within(client.getPrompt(name, fallback), { text: fallback, version: 0, isFallback: true, type: 'text' as const }),
+    getPrompt: async (name, fallback) => within(client.getPrompt(name, fallback), { text: fallback, version: 0, isFallback: true, type: 'text' as const, unreachable: true }),
     createPrompt: async (name, text) => {
       await within(client.createPrompt(name, text), undefined);
     },
@@ -253,15 +255,27 @@ export interface ResolvedInstructions {
   source: 'langfuse' | 'local';
   version?: number;
   handle?: unknown;
+  /** Set when Langfuse could not be reached. */
+  unreachable?: boolean;
 }
 
 /**
  * The instructions of an agent for the next step: the Langfuse text prompt `agent-mut/<name>` when
  * it exists (cut to 20,000 characters), otherwise the local text. A chat prompt is ignored.
+ * When Langfuse cannot be reached, the `kept` text of the last read is used when there is one.
  */
-export async function resolveInstructions(client: Langfuse, agent: string, local: string): Promise<ResolvedInstructions> {
+export async function resolveInstructions(
+  client: Langfuse,
+  agent: string,
+  local: string,
+  kept?: { text?: string; version?: number },
+): Promise<ResolvedInstructions> {
   if (!client.enabled) return { text: local, source: 'local' };
   const prompt = await client.getPrompt(promptName(agent), local);
+  if (prompt.unreachable) {
+    if (kept?.text && kept.version !== undefined) return { text: kept.text.slice(0, MAX_INSTRUCTIONS), source: 'langfuse', version: kept.version, unreachable: true };
+    return { text: local, source: 'local', unreachable: true };
+  }
   if (prompt.isFallback || prompt.type !== 'text' || typeof prompt.text !== 'string' || !prompt.text.trim()) return { text: local, source: 'local' };
   return { text: prompt.text.slice(0, MAX_INSTRUCTIONS), source: 'langfuse', version: prompt.version, handle: prompt.handle };
 }
