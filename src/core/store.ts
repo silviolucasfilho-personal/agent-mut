@@ -144,6 +144,8 @@ export interface LogEntry {
   time: string;
   agent: string;
   message: string;
+  /** The Langfuse trace id of the step the line is about; the message ends with it too. */
+  traceId?: string;
 }
 
 export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings' | 'runs' | 'assistant';
@@ -714,8 +716,8 @@ export class Store extends EventEmitter {
 
   // Activity log
 
-  log(agent: string, message: string): void {
-    const entry: LogEntry = { time: new Date().toISOString(), agent, message };
+  log(agent: string, message: string, traceId?: string): void {
+    const entry: LogEntry = { time: new Date().toISOString(), agent, message, ...(traceId ? { traceId } : {}) };
     this.logEntries.push(entry);
     if (this.logEntries.length > MAX_LOG) this.logEntries = this.logEntries.slice(-MAX_LOG);
     writeAtomic(join(this.dir, 'activity.jsonl'), this.logEntries.map((e) => JSON.stringify(e)).join('\n') + '\n');

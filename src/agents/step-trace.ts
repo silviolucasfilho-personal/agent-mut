@@ -63,7 +63,8 @@ export function recordStep(context: Context, spec: Spec, name: CardStep | AdminS
   const write = (traceId?: string): void => {
     if (!step.log) return;
     try {
-      context.store.log(step.log.agent, traceId ? `${step.log.message} · trace ${traceId}` : step.log.message);
+      if (traceId) context.store.log(step.log.agent, `${step.log.message} · trace ${traceId}`, traceId);
+      else context.store.log(step.log.agent, step.log.message);
     } catch {
       // The log line is not the step: a failure to write it does not fail the step.
     }

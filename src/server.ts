@@ -16,6 +16,10 @@ import type { Llm } from './agents/llm.ts';
 import { Runtime, langfuseOf } from './agents/runtime.ts';
 import { noopLangfuse } from './langfuse.ts';
 import type { Langfuse } from './langfuse.ts';
+import { sessionUrl } from './langfuse-links.ts';
+import type { LangfuseReader } from './langfuse-read.ts';
+import { traceRepo } from './agents/step-trace.ts';
+import { traceSession } from './trace-step.ts';
 import { DEFAULT_CONTENT_MODE, describeContentMode } from './trace-content.ts';
 import type { Store } from './core/store.ts';
 import { AutoSync } from './github/autosync.ts';
@@ -86,7 +90,17 @@ export async function runAndReport(runtime: Runtime, action: Pick<UserAction, 'n
   return { status: status || null, running: store.running.size };
 }
 
-export function createApp(options: { store: Store; llm: Llm; github: GitHub | undefined; autoSync?: Partial<AutoSyncOptions>; lookup?: ProgramLookup; langfuse?: Langfuse; apiKeySet?: boolean }): App {
+export function createApp(options: {
+  store: Store;
+  llm: Llm;
+  github: GitHub | undefined;
+  autoSync?: Partial<AutoSyncOptions>;
+  lookup?: ProgramLookup;
+  langfuse?: Langfuse;
+  /** Reads the project id for the Spec panel's link to an issue's traces. */
+  reader?: LangfuseReader;
+  apiKeySet?: boolean;
+}): App {
   const { store, llm, github } = options;
   const surfaces = new Surfaces();
   const langfuse = options.langfuse ?? noopLangfuse;
@@ -120,6 +134,14 @@ export function createApp(options: { store: Store; llm: Llm; github: GitHub | un
     : undefined;
   const runtime = new Runtime({ store, surfaces, dashboard, llm, github, autoSync, lookup: options.lookup, langfuse, apiKeySet }, builtinAgents);
   dashboard.start();
+  // The link needs the project id, one request away: the panel shows it once it is known, and never waits for it.
+  const reader = options.reader;
+  if (langfuse.enabled && reader) {
+    void reader.projectId().then(
+      (projectId) => dashboard.setTraceLink((spec) => (spec.issue === undefined ? undefined : sessionUrl({ baseUrl: reader.baseUrl, projectId }, traceSession(traceRepo(runtime.context), spec)))),
+      () => {},
+    );
+  }
   showAutoSync();
   store.on('change', (kind: string) => {
     if (kind === 'assistant') dashboard.setAppData('/info', info());
