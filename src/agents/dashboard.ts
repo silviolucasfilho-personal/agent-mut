@@ -87,6 +87,26 @@ export class Dashboard {
   /** Where each agent's instructions came from at its last step: the Langfuse prompt version, or local when it is absent. */
   private readonly promptVersions = new Map<string, number>();
 
+  /** The page of a spec's Langfuse session; set once Langfuse is connected and the project id is known. */
+  private traceLink: ((spec: Spec) => string | undefined) | undefined;
+
+  /** Shows "Traces of this issue" in the Spec panel from now on, with `link` giving the page of a spec's session. */
+  setTraceLink(link: (spec: Spec) => string | undefined): void {
+    this.traceLink = link;
+    const spec = this.editing && this.surfaces.has(EDITOR_SURFACE) ? this.store.getSpec(this.editing.id) : undefined;
+    if (!spec) return;
+    this.surfaces.updateComponents(EDITOR_SURFACE, this.editorComponents(spec.id));
+    this.surfaces.setData(EDITOR_SURFACE, '/spec/traces', this.traceText(spec));
+  }
+
+  /** The link to the traces of a spec's issue and the number of its steps traced on this machine (`n`); empty without a link. */
+  private traceText(spec: Spec): string {
+    const url = this.traceLink?.(spec);
+    if (!url) return '';
+    const steps = spec.traceCount ?? 0;
+    return `[Traces of this issue](${url}) · ${steps} step${steps === 1 ? '' : 's'} traced on this machine`;
+  }
+
   /** Remembers the prompt version an agent's step ran on (undefined: local instructions) and shows it in the Agents tab. */
   setPromptVersion(agent: string, version: number | undefined): void {
     if (version === undefined) this.promptVersions.delete(agent);
@@ -309,6 +329,9 @@ export class Dashboard {
       // The use against the budget changes while an agent works; the info line is read-only text.
       const info = this.editorData(spec).info!;
       if (data?.spec?.info !== info) this.surfaces.setData(EDITOR_SURFACE, '/spec/info', info);
+      // The step count grows with every traced step.
+      const traces = this.traceText(spec);
+      if (data?.spec?.traces !== traces) this.surfaces.setData(EDITOR_SURFACE, '/spec/traces', traces);
       const comments = this.commentData(spec.id);
       if (JSON.stringify(data?.spec?.comments) !== JSON.stringify(comments.comments)) {
         this.surfaces.setData(EDITOR_SURFACE, '/spec/commentsInfo', comments.commentsInfo!);
@@ -429,7 +452,13 @@ export class Dashboard {
       .activity()
       .slice(-60)
       .reverse()
-      .map((entry) => ({ line: `\`${new Date(entry.time).toLocaleTimeString('en-GB')}\` **${entry.agent}** ${entry.message}` }));
+      .map((entry) => {
+        // The trace id of a step is shown as code, so that it reads (and copies) as one word.
+        const suffix = entry.traceId ? ` · trace ${entry.traceId}` : '';
+        const message = suffix && entry.message.endsWith(suffix) ? entry.message.slice(0, -suffix.length) : entry.message;
+        const trace = entry.traceId ? ` · trace \`${entry.traceId}\`` : '';
+        return { line: `\`${new Date(entry.time).toLocaleTimeString('en-GB')}\` **${entry.agent}** ${message}${trace}` };
+      });
   }
 
   private editorData(spec: Spec): JsonObject {
@@ -438,7 +467,16 @@ export class Dashboard {
     const state = running ? ' An agent is working on it.' : spec.dirty && spec.issue !== undefined ? ' Has changes that are not shared yet.' : '';
     const waiting = spec.humanNeeded === undefined ? '' : ` Human needed: ${spec.humanNeeded}. Clear the mark or move the card when it is answered.`;
     const used = ` ${describeSpecUsage(this.store.usage(spec.id), effectiveBudgets(this.store.flow).spec)}`;
-    return { id: spec.id, title: spec.title, body: spec.body, columnSel: [spec.column], depSel: spec.dependencies ?? [], info: where + state + waiting + used, ...this.commentData(spec.id) };
+    return {
+      id: spec.id,
+      title: spec.title,
+      body: spec.body,
+      columnSel: [spec.column],
+      depSel: spec.dependencies ?? [],
+      info: where + state + waiting + used,
+      traces: this.traceText(spec),
+      ...this.commentData(spec.id),
+    };
   }
 
   private commentData(specId: string): JsonObject {
@@ -829,6 +867,9 @@ export class Dashboard {
       [
         ui.text('Spec', 'h3'),
         ui.text(bind('/spec/info'), 'caption'),
+        // Always there, so that a spec that gains its issue while the panel is open shows the link at once: the text is
+        // empty (and hidden) unless Langfuse is connected and the spec has an issue.
+        ui.add('Text', { text: bind('/spec/traces'), variant: 'caption' }, 'spec_traces'),
         ui.add('TextField', { label: 'Title', value: bind('/spec/title') }),
         ui.add('ChoicePicker', {
           label: 'Column',

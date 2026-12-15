@@ -20,7 +20,7 @@ import { describeSource, promptName, resolveInstructions } from '../langfuse.ts'
 import type { ResolvedInstructions, TraceRecorder } from '../langfuse.ts';
 import { agentActor, checksObserver, outcomeLevel, seedTraceId, stepMetadata, stepTrace, tracedPart } from '../trace-step.ts';
 import type { Outcome } from '../trace-step.ts';
-import { recordStep, requireAdminStep, signedInLogin, traceRepo } from './step-trace.ts';
+import { logStep, recordStep, requireAdminStep, signedInLogin, traceRepo } from './step-trace.ts';
 import { homedir } from 'node:os';
 import { commandText, describeCheckResults, failureFeedback, runChecks, withCheckResults } from './checks.ts';
 import type { CheckStep } from './checks.ts';
@@ -126,7 +126,7 @@ const failed = (reason: string): AgentOutcome => ({ ok: false, reason, denied: [
 function reportDenied(context: Context, agent: AgentDef, denied: string[]): void {
   if (denied.length === 0) return;
   const shown = denied.slice(0, 3).join(', ');
-  context.store.log(agent.name, `was refused ${denied.length} tool call${denied.length === 1 ? '' : 's'} beyond its permissions: ${shown}`);
+  logStep(context, agent.name, `was refused ${denied.length} tool call${denied.length === 1 ? '' : 's'} beyond its permissions: ${shown}`, context.traceId);
 }
 
 /** The agent rewrites the spec; with the `read` tool it can look at the repository first. */
@@ -176,7 +176,7 @@ async function rewriteSpec(context: Context, spec: Spec, column: Column, agent: 
     updatedAt: now(),
     pendingComments: [...latest.pendingComments, `**${agent.name}** (agent-mut agent): ${comment || 'updated the spec.'}`],
   });
-  store.log(agent.name, `updated "${latest.title}": ${comment}`);
+  logStep(context, agent.name, `updated "${latest.title}": ${comment}`, context.traceId);
   return { ok: true, ...askOf(answer), denied, commands: [] };
 }
 
@@ -215,12 +215,12 @@ async function verifyChange(context: Context, spec: Spec, agent: AgentDef, check
   };
   const result = await checked();
   if (result.status === 'none') {
-    store.log(agent.name, `ran no checks on "${spec.title}": the flow declares none`);
+    logStep(context, agent.name, `ran no checks on "${spec.title}": the flow declares none`, context.traceId);
     return {};
   }
   const latest = store.getSpec(spec.id);
   if (result.status === 'cannot') {
-    store.log(agent.name, `did not publish "${spec.title}": ${result.reason}`);
+    logStep(context, agent.name, `did not publish "${spec.title}": ${result.reason}`, context.traceId);
     return { block: result.reason };
   }
   const section = describeCheckResults(result);
@@ -233,7 +233,7 @@ async function verifyChange(context: Context, spec: Spec, agent: AgentDef, check
       pendingComments: [...latest.pendingComments, `**${agent.name}** (agent-mut agent): ran the project's checks.\n\n${section}`],
     });
   }
-  store.log(agent.name, `ran the checks on "${spec.title}" at ${result.commit.slice(0, 7)}: ${result.passed ? 'passed' : `failed at \`${commandText(result.failed!.command)}\``}`);
+  logStep(context, agent.name, `ran the checks on "${spec.title}" at ${result.commit.slice(0, 7)}: ${result.passed ? 'passed' : `failed at \`${commandText(result.failed!.command)}\``}`, context.traceId);
   return result.passed ? {} : { failed: result.failed };
 }
 
@@ -244,7 +244,7 @@ async function changeRepository(context: Context, spec: Spec, column: Column, ag
   // The parts outside the model are child observations of the step, in the order they happen.
   const onBranch = { metadata: stepMetadata({ branch }) };
   const checkout = await tracedPart(context.trace, 'checkout-branch', onBranch, async () => Checkout.open(store.projectDir, spec.id, branch, await startPoint(context, run)));
-  if (checkout.restarted) store.log(agent.name, `restarted the stale empty branch \`${branch}\` from the current code for "${spec.title}"`);
+  if (checkout.restarted) logStep(context, agent.name, `restarted the stale empty branch \`${branch}\` from the current code for "${spec.title}"`, context.traceId);
   let comment: string;
   let outcome: string;
   let asked: Pick<AgentOutcome, 'ask' | 'questions'>;
@@ -313,7 +313,7 @@ async function changeRepository(context: Context, spec: Spec, column: Column, ag
             // A round is an attempt, counted like the attempt of a rejected review.
             store.addUsage(spec.id, { attempts: 1 });
             feedback = failureFeedback(verdict.failed);
-            store.log(agent.name, `runs again on "${spec.title}": the check \`${command}\` failed`);
+            logStep(context, agent.name, `runs again on "${spec.title}": the check \`${command}\` failed`, context.traceId);
             commands.push('checks');
             continue;
           }
@@ -375,7 +375,7 @@ async function changeRepository(context: Context, spec: Spec, column: Column, ag
   const note = [comment, outcome].filter(Boolean).join(' ');
   // The spec text stays as it is; the team reads what happened in a comment.
   store.saveSpec({ ...latest, dirty: true, updatedAt: now(), pendingComments: [...latest.pendingComments, `**${agent.name}** (agent-mut agent): ${note}`] });
-  store.log(agent.name, `worked on "${latest.title}": ${note}`);
+  logStep(context, agent.name, `worked on "${latest.title}": ${note}`, context.traceId);
   return { ok: ready, reason: ready ? undefined : outcome, ...asked, denied, commands };
 }
 
@@ -526,7 +526,7 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
     const latest = store.getSpec(spec.id);
     if (!latest) return;
     store.saveSpec({ ...latest, dirty: true, updatedAt: now(), pendingComments: [...latest.pendingComments, `**${agent.name}** (agent-mut agent): ${note}`] });
-    store.log(agent.name, `reviewed "${latest.title}": ${note}`);
+    logStep(context, agent.name, `reviewed "${latest.title}": ${note}`, context.traceId);
   };
   if (!github) throw new Error('no GitHub repository is connected, so there is no pull request to review');
   if (spec.issue === undefined) throw new Error('the spec has no issue yet, so no pull request can refer to it');
@@ -651,7 +651,7 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
   const posted = `**${agent.name}** (agent-mut agent): ${review}\n\n${outcome}`;
   await tracedPart(context.trace, 'post-review', { input: posted, metadata: stepMetadata({ pull_request: pullRequest.number }) }, () => github.commentPullRequest(pullRequest.number, posted), () => ({
     metadata: { outcome: approved ? 'approved' : 'rejected' },
-  })).catch((error) => store.log(agent.name, `could not comment on pull request #${pullRequest.number}: ${errorMessage(error)}`));
+  })).catch((error) => logStep(context, agent.name, `could not comment on pull request #${pullRequest.number}: ${errorMessage(error)}`, context.traceId));
   if (!approved) {
     await labelHumanNeeded(github, pullRequest.number);
     commands.push('gh label create', 'gh pr edit');
@@ -742,8 +742,9 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
     if (timeStop) stop.abort();
   }, 1000);
   const inner = { ...run, signal: stop.signal };
-  const attempt = async (recorder: TraceRecorder): Promise<AgentOutcome> => {
-    const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent, { recorder, prompt: resolved.handle }), trace: recorder };
+  const attempt = async (recorder: TraceRecorder, traceId: string | undefined): Promise<AgentOutcome> => {
+    // The lines the agent writes in the activity log during its step end with the step's trace id.
+    const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent, { recorder, prompt: resolved.handle }), trace: recorder, traceId };
     try {
       // Once per run; nothing deeper checks again.
       ensureInstalled(agent.harness ?? DEFAULT_HARNESS, context.lookup);
@@ -759,10 +760,10 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
       if (timeStop) return stopSpec(context, spec, timeStop);
       if (error instanceof BudgetStop) {
         if (error.scope === 'spec') return stopSpec(context, spec, error.limit);
-        store.log(agent.name, `stopped on "${spec.title}": ${error.message}`);
+        logStep(context, agent.name, `stopped on "${spec.title}": ${error.message}`, traceId);
         return { ...failed(error.message), budget: { scope: 'run', limit: error.limit } };
       }
-      store.log(agent.name, `failed on "${spec.title}": ${errorMessage(error)}`);
+      logStep(context, agent.name, `failed on "${spec.title}": ${errorMessage(error)}`, traceId);
       context.dashboard.status(`⚠ ${agent.name} failed: ${errorMessage(error)}`);
       return failed(`${agent.name} failed: ${errorMessage(error)}`);
     }
@@ -781,11 +782,13 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
       tools: agent.tools.join(',') || 'none',
       branch: agent.tools.includes('edit') ? branchName(spec) : undefined,
     });
+    // Without Langfuse nothing is traced, and the log lines stay as they are.
+    const traceId = langfuse.enabled ? seedTraceId(step.seed) : undefined;
     return await langfuse.trace(
       {
         name: agent.name,
         type: 'agent',
-        traceId: seedTraceId(step.seed),
+        traceId,
         sessionId: step.sessionId,
         userId,
         tags: step.tags,
@@ -793,12 +796,13 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
         metadata: step.metadata,
       },
       async (recorder) => {
-        const outcome = await attempt(recorder);
+        const outcome = await attempt(recorder, traceId);
         const { outcome: label, reason } = describeOutcome(outcome);
         const { level, statusMessage } = outcomeLevel(label, reason);
-        // The one line the agent left in the activity log is the output; the label stays in the metadata.
+        // The one line the agent left in the activity log is the output, without its trace id; the label stays in the metadata.
         const said = [...store.activity()].reverse().find((entry) => entry.agent === agent.name && entry.time >= began && !entry.message.startsWith('started on'));
-        recorder.end({ output: reason ? `${label}: ${reason}` : (said?.message ?? label), outcome: label, ...(level ? { level, error: statusMessage } : {}) });
+        const line = said && traceId && said.message.endsWith(` · trace ${traceId}`) ? said.message.slice(0, -` · trace ${traceId}`.length) : said?.message;
+        recorder.end({ output: reason ? `${label}: ${reason}` : (line ?? label), outcome: label, ...(level ? { level, error: statusMessage } : {}) });
         return outcome;
       },
     );

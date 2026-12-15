@@ -24,6 +24,12 @@ import { pushPrompts, promptStatus } from '../src/agents/prompts.ts';
 import { guarded, langfuseConfig, noopLangfuse, scrubSecrets } from '../src/langfuse.ts';
 import type { Langfuse } from '../src/langfuse.ts';
 import { contentModeOf } from '../src/trace-content.ts';
+import { createLangfuseReader } from '../src/langfuse-read.ts';
+import type { LangfuseReader } from '../src/langfuse-read.ts';
+import { showCommand, tracesCommand, webCommand } from '../src/langfuse-commands.ts';
+import type { CommandResult } from '../src/langfuse-commands.ts';
+import { spawn } from 'node:child_process';
+import { basename } from 'node:path';
 
 const HELP = `agent-mut - spec-driven flows on GitHub issues, with agent-generated interfaces
 
@@ -37,6 +43,10 @@ Usage:
   agent-mut iteration start <title> | end | status  Track work done outside the board as an issue labelled "iteration"
   agent-mut run [start|stop|status]  Let the agents work through the board on their own; stop it; show where it is
   agent-mut langfuse push | status  Create the Langfuse prompt of every agent that has none; show where each agent's instructions come from
+  agent-mut langfuse traces [--issue N | --card sN] [--step NAME] [--run ID] [--outcome X] [--actor X] [-n LIMIT]
+                                 List the traces, newest first (20 by default)
+  agent-mut langfuse show --trace ID | --issue N --step NAME [--last]  Print the observation tree of one trace
+  agent-mut langfuse web [--issue N | --trace ID | --run ID] [--open]  Print (and open) the Langfuse page
 
 Options:
   --max-specs <n>    run start: most specs in one run (default 10)
@@ -54,7 +64,8 @@ Options:
   --surface <id>     render: only this surface; act: the surface whose data {"@path": …} refers to (default app)
   --actions          render: show the action behind every button, card and column
   --data <pointer>   render: print the data at this JSON Pointer instead, as JSON
-  --outcome <text>   iteration end: what the work achieved, one paragraph
+  --outcome <text>   iteration end: what the work achieved, one paragraph; langfuse traces: only this outcome
+  --issue, --card, --step, --run, --actor, --trace, -n, --last, --open  langfuse traces | show | web: see above
   -h, --help         Show this help
 
 Langfuse is on when LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_BASE_URL are set and
@@ -69,10 +80,14 @@ else $AGENT_MUT_API_MODEL, else claude-opus-5-5). The key is read from the envir
 
 // The only place that reads the environment for Langfuse. Every other module receives the client.
 let langfuse: Langfuse = noopLangfuse;
+/** Reads traces back for `langfuse traces | show | web` and the Spec panel's link; undefined when Langfuse is off. */
+let langfuseReader: LangfuseReader | undefined;
 
 async function connectLangfuse(): Promise<void> {
   const config = langfuseConfig(process.env);
   if (!config) return;
+  // Plain HTTP: it needs none of the SDK.
+  langfuseReader = createLangfuseReader(config);
   // The SDK prints a long error for every prompt that does not exist yet; agent-mut reports it in one line.
   process.env.LANGFUSE_LOG_LEVEL ??= 'NONE';
   // Read once per process, so an unknown value is warned about once.
@@ -219,6 +234,15 @@ async function main(): Promise<number> {
       actions: { type: 'boolean', default: false },
       data: { type: 'string' },
       outcome: { type: 'string' },
+      issue: { type: 'string' },
+      card: { type: 'string' },
+      step: { type: 'string' },
+      run: { type: 'string' },
+      actor: { type: 'string' },
+      trace: { type: 'string' },
+      limit: { type: 'string', short: 'n' },
+      last: { type: 'boolean', default: false },
+      open: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -261,6 +285,8 @@ async function main(): Promise<number> {
         apiKeySet: anthropicApi !== undefined,
         github,
         langfuse,
+        // The Spec panel links to an issue's traces once the reader knows the project id.
+        reader: langfuse.enabled ? langfuseReader : undefined,
         // The flag switches it off for this run only; the saved choice stays as it is.
         autoSync: { intervalMs: interval * 1000, ...(values['no-auto-sync'] ? { enabled: false } : {}) },
       });
@@ -457,8 +483,45 @@ async function main(): Promise<number> {
     }
     case 'langfuse': {
       const verb = positionals[1];
+      if (verb === 'traces' || verb === 'show' || verb === 'web') {
+        const whole = (value: string | undefined, name: string): number | undefined => {
+          if (value === undefined) return undefined;
+          const parsed = Number(value.replace(/^#/, ''));
+          if (!Number.isInteger(parsed) || parsed < 1) throw new Error(`${name} must be a whole number above 0, not "${value}".`);
+          return parsed;
+        };
+        let issue: number | undefined;
+        let limit: number | undefined;
+        try {
+          issue = whole(values.issue, '--issue');
+          limit = whole(values.limit, '-n');
+        } catch (error) {
+          process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+          return 2;
+        }
+        // The sessions are named after `<owner>/<repo>`, as the traces are (see `traceRepo`).
+        const repo = github?.repo ?? store.repo ?? basename(store.projectDir);
+        let result: CommandResult;
+        if (verb === 'traces') {
+          result = await tracesCommand(langfuseReader, repo, { issue, card: values.card, step: values.step, run: values.run, outcome: values.outcome, actor: values.actor, limit });
+        } else if (verb === 'show') {
+          result = await showCommand(langfuseReader, repo, { trace: values.trace, issue, step: values.step, last: values.last });
+        } else {
+          result = await webCommand(langfuseReader, repo, { issue, trace: values.trace, run: values.run });
+        }
+        (result.code === 0 ? process.stdout : process.stderr).write(`${result.text}\n`);
+        if (result.code === 0 && result.url && values.open) {
+          // The system's own opener; the link is printed either way.
+          const [program, args]: [string, string[]] =
+            process.platform === 'darwin' ? ['open', [result.url]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', result.url]] : ['xdg-open', [result.url]];
+          const opener = spawn(program, args, { stdio: 'ignore', detached: true });
+          opener.on('error', () => process.stderr.write(`Could not open the page with ${program}.\n`));
+          opener.unref();
+        }
+        return result.code;
+      }
       if (verb !== 'push' && verb !== 'status') {
-        process.stderr.write('Usage: agent-mut langfuse push | status\n');
+        process.stderr.write('Usage: agent-mut langfuse push | status | traces | show | web\n');
         return 2;
       }
       const safe = safeLangfuse();

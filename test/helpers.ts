@@ -11,6 +11,7 @@ import { Runtime } from '../src/agents/runtime.ts';
 import { Store } from '../src/core/store.ts';
 import type { GenerationEnd, GenerationStart, Langfuse, ObservationStart, PromptResult, StepRecorder, TraceEnd, TraceOptions, TraceRecorder } from '../src/langfuse.ts';
 import type { ContentMode } from '../src/trace-content.ts';
+import type { LangfuseReader, Observation, RootQuery } from '../src/langfuse-read.ts';
 import { closesIssue, parseTimeline } from '../src/github/gh.ts';
 import type { Assignments, GitHub, Issue, IssueComment, Label, PullRequest, PullRequestStatus } from '../src/github/gh.ts';
 
@@ -370,6 +371,44 @@ export class RecordingLangfuse implements Langfuse {
 
   async flush(): Promise<void> {
     this.flushed++;
+  }
+}
+
+/** A Langfuse reader over fixed observations; it sends nothing. Set `failing` to make every call throw. */
+export class FakeLangfuseReader implements LangfuseReader {
+  readonly baseUrl = 'https://langfuse.test';
+  readonly secrets = ['sk-lf-secret'];
+  readonly rows: Observation[] = [];
+  readonly queries: RootQuery[] = [];
+  failing: string | undefined;
+
+  private check(): void {
+    if (this.failing) throw new Error(this.failing);
+  }
+
+  async roots(query: RootQuery): Promise<Observation[]> {
+    this.check();
+    this.queries.push(query);
+    return this.rows
+      .filter(
+        (o) =>
+          o.parentId === undefined &&
+          (!query.name || o.name === query.name) &&
+          (!query.sessionId || o.sessionId === query.sessionId) &&
+          Object.entries(query.metadata ?? {}).every(([key, value]) => o.metadata[key] === value),
+      )
+      .sort((a, b) => b.startTime.localeCompare(a.startTime))
+      .slice(0, query.limit);
+  }
+
+  async observations(traceId: string): Promise<Observation[]> {
+    this.check();
+    return this.rows.filter((o) => o.traceId === traceId);
+  }
+
+  async projectId(): Promise<string> {
+    this.check();
+    return 'p1';
   }
 }
 

@@ -122,8 +122,30 @@ test('a column agent step is one agent observation with a call-model generation'
   assert.equal(messages[1]!.content, llm.requests[0]!.prompt);
   assert.deepEqual(generations[0]!.end?.output, { body: 'New body.', comment: 'Done it.' });
   assert.deepEqual([end?.outcome, end?.error], ['done', undefined]);
-  // The output is the line the agent left in the activity log.
-  assert.match(String(end?.output), /^updated "Login": Done it\./);
+  // The output is the line the agent left in the activity log, without its trace id.
+  assert.equal(end?.output, 'updated "Login": Done it.');
+});
+
+test("an agent step's log line ends with its trace id and keeps it; without Langfuse the line is unchanged", async () => {
+  const fake = new RecordingLangfuse();
+  const { store, act } = workspace({ llm: new FakeLlm([{ body: 'New body.', comment: 'Done it.' }]), langfuse: fake });
+  const spec = store.createSpec({ title: 'Login', body: 'idea' });
+  await act('spec.move', { card: spec.id, column: 'spec' });
+  await settle();
+  const { options } = tracesNamed(fake, 'spec-writer')[0]!;
+  // The move is step 1 of the spec, the agent's step is step 2.
+  const id = seedTraceId(`${basename(store.projectDir)}:${spec.id}:local:2`);
+  assert.equal(options.traceId, id);
+  const line = store.activity().filter((entry) => entry.agent === 'spec-writer').at(-1)!;
+  assert.deepEqual([line.message, line.traceId], [`updated "Login": Done it. · trace ${id}`, id]);
+
+  const off = workspace({ llm: new FakeLlm([{ body: 'New body.', comment: 'Done it.' }]) });
+  const other = off.store.createSpec({ title: 'Login', body: 'idea' });
+  await off.act('spec.move', { card: other.id, column: 'spec' });
+  await settle();
+  const plain = off.store.activity().filter((entry) => entry.agent === 'spec-writer').at(-1)!;
+  assert.deepEqual([plain.message, plain.traceId], ['updated "Login": Done it.', undefined]);
+  assert.equal(off.store.getSpec(other.id)!.traceCount, undefined);
 });
 
 test('push skips an agent when Langfuse could not be reached, and uses the kept text for a step', async () => {

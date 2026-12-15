@@ -41,6 +41,7 @@ agent-mut render             print the interface as Markdown
 agent-mut act <action> [json]  send an action, as a button of the interface would
 agent-mut run [start|stop|status]  let the agents work through the board on their own
 agent-mut iteration start <title> | end [--outcome <text>] | status  track work done outside the board as an issue labelled `iteration`
+agent-mut langfuse traces | show | web  read the traces back from Langfuse (see "Find the traces of an issue in Langfuse")
   --port <n>  --repo <owner/name>  --no-github  --model <name>
   --no-auto-sync  --sync-interval <seconds>  --max-specs <n>  --max-rounds <n>  --max-parallel <n>
 ```
@@ -462,6 +463,38 @@ The keys are read from the environment only; they are never stored or shown. The
 - A Langfuse failure never fails a step; it is reported once in the activity log.
 - Tests set `AGENT_MUT_LANGFUSE=off` when they start the CLI.
 
+### Find the traces of an issue in Langfuse
+
+The Spec panel of an issue shows **Traces of this issue**, a link to its session, and the number of steps
+traced on this machine (`n`), once Langfuse is connected and has told agent-mut its project id. The
+*Activity* tab shows the trace id at the end of a step's line; for an agent, at the end of each line it writes
+during its step.
+
+In the Langfuse UI, open *Tracing → Traces* and add filters:
+
+| To find | Filter |
+| --- | --- |
+| Every step of issue 12, in order | `Session ID` `=` `owner/repo#12` (or open *Sessions* and search for it) |
+| One kind of step | `Metadata` `step` `=` `move-card` (or `builder`, `reviewer`, ...) |
+| What went wrong | `Metadata` `outcome` `=` `failed` (or `blocked`, `budget-stopped`, ...) |
+| The steps of an autonomous run | `Metadata` `run` `=` `<run id>`; the run itself is the session `run:<run id>` |
+
+A spec's traces from before it had an issue are in the session `<repo>:<card id>`; `Metadata` `card` `=` `s3`
+finds them together with the later ones. From the terminal, the same is read through the API
+(`GET /api/public/v2/observations` and `GET /api/public/projects`):
+
+```sh
+agent-mut langfuse traces --issue 12              # newest first: time, step, issue, outcome, duration, cost, trace id
+agent-mut langfuse traces --card s3 --outcome failed -n 50   # also --step NAME, --run ID, --actor user|run|agent:<name>
+agent-mut langfuse show --trace <id>              # the observation tree: name, type, duration, model, tokens, cost, level
+agent-mut langfuse show --issue 12 --step builder --last     # several matches without --last: lists their ids, exit 1
+agent-mut langfuse web --issue 12 --open          # also --trace ID, --run ID, or nothing for the traces page
+```
+
+`traces` shows 20 rows unless `-n` says otherwise. Each command exits with 1 and one sentence when Langfuse
+is off or cannot be reached. Trace ids count steps per machine, so one login working on the same spec on two
+machines can give two steps the same id: such a trace shows two root observations.
+
 ## How sharing works
 
 | In agent-mut | On GitHub |
@@ -545,6 +578,9 @@ src/agents/llm.ts                  the model, through `claude -p` or `pi`; no to
 src/agents/repo.ts                 git worktree, commit and push for agents with tools
 src/agents/run.ts                  the autonomous run: loop, limits, stop and the run record
 src/agents/step-trace.ts           the Langfuse traces of the steps of a spec that make no model call
+src/langfuse-read.ts               reads traces back from Langfuse (v2 observations, project id)
+src/langfuse-links.ts              the Langfuse pages of a trace, a session and a run
+src/langfuse-commands.ts           `agent-mut langfuse traces | show | web`
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
 src/a2ui/                          protocol types, the catalog and its validator, surface state
 src/a2ui/markdown.ts               the Markdown renderer behind `agent-mut render`

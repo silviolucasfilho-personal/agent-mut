@@ -225,6 +225,11 @@ h5.text { font-size: 0.9rem; }
   font-size: 0.87rem;
 }
 
+/* A caption with no text yet, such as the link to the traces of a spec without an issue: show nothing. */
+.text-caption:empty {
+  display: none;
+}
+
 .text code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.88em;

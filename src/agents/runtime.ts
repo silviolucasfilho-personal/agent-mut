@@ -20,6 +20,8 @@ export interface Context {
   langfuse?: Langfuse;
   /** The trace of the column agent's step in progress, set only inside that step: its parts outside the model go below it. */
   trace?: TraceRecorder;
+  /** The trace id of that step, set with `trace` when the step is traced: the agent's log lines end with it. */
+  traceId?: string;
   store: Store;
   surfaces: Surfaces;
   dashboard: Dashboard;
