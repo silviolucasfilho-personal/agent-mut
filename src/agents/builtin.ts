@@ -20,7 +20,7 @@ import { describeSource, promptName, resolveInstructions } from '../langfuse.ts'
 import type { ResolvedInstructions, TraceRecorder } from '../langfuse.ts';
 import { agentActor, checksObserver, outcomeLevel, seedTraceId, stepMetadata, stepTrace, tracedPart } from '../trace-step.ts';
 import type { Outcome } from '../trace-step.ts';
-import { logStep, recordStep, requireAdminStep, signedInLogin, traceRepo } from './step-trace.ts';
+import { logStep, recordStep, requireAdminStep, signedInLogin, stepRecorder, traceRepo } from './step-trace.ts';
 import { homedir } from 'node:os';
 import { commandText, describeCheckResults, failureFeedback, runChecks, withCheckResults } from './checks.ts';
 import type { CheckStep } from './checks.ts';
@@ -1027,7 +1027,7 @@ const flowAgent: Agent = {
 async function shareNow(context: Context, github: GitHub | undefined): Promise<string> {
   if (!github) return ' Sync to share it.';
   try {
-    const report = await syncOnce(context.store, github);
+    const report = await syncOnce(context.store, github, { record: stepRecorder(context) });
     context.autoSync?.succeeded();
     return report.notes.length > 0 ? ` ${report.notes.join(' ')}` : ' Shared with GitHub.';
   } catch (error) {
@@ -1450,10 +1450,11 @@ const syncAgent: Agent = {
   name: 'sync',
   description: 'Shares specs, the flow and the agents through GitHub issues.',
   actions: {
-    run: async (_input, { store, dashboard, github, autoSync }) => {
+    run: async (_input, context) => {
+      const { store, dashboard, github, autoSync } = context;
       if (!github) throw new Error('No GitHub repository was found. Run agent-mut inside a repository that `gh` can reach.');
       dashboard.status(`Syncing with ${github.repo}…`);
-      const summary = describeReport(await syncOnce(store, github));
+      const summary = describeReport(await syncOnce(store, github, { record: stepRecorder(context) }));
       store.log('sync', summary);
       dashboard.status(summary);
       autoSync?.succeeded();

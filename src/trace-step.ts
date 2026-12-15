@@ -8,8 +8,8 @@ import { TRACE_TAG, noopStep } from './langfuse.ts';
 import type { ObservationEnd, ObservationStart, StepRecorder, TraceLevel } from './langfuse.ts';
 import type { CheckStep, Step } from './agents/checks.ts';
 
-/** The steps of a spec that make no model call: each one is a trace of its own, with a short `span` root. */
-export type CardStep = 'create-spec' | 'edit-spec' | 'move-card' | 'archive-spec' | 'answer-questions' | 'clear-human-needed' | 'claim-spec' | 'release-spec';
+/** The steps of a spec that make no model call: each one is a trace of its own, with a short `span` root. `sync-spec` is what a sync changed of a spec. */
+export type CardStep = 'create-spec' | 'edit-spec' | 'move-card' | 'archive-spec' | 'answer-questions' | 'clear-human-needed' | 'claim-spec' | 'release-spec' | 'sync-spec';
 
 /** The trace of an autonomous run, and the decisions recorded as events below it. */
 export const RUN_STEP = 'autonomous-run';

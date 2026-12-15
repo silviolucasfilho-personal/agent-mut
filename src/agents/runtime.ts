@@ -51,7 +51,7 @@ export const errorMessage = (error: unknown): string => (error instanceof Error 
 const guards = new WeakMap<Langfuse, Langfuse>();
 
 /** The workspace's Langfuse client, made safe: a failure is logged once and never reaches an agent step. */
-export function langfuseOf(context: Context): Langfuse {
+export function langfuseOf(context: Pick<Context, 'langfuse' | 'store'>): Langfuse {
   const raw = context.langfuse ?? noopLangfuse;
   let safe = guards.get(raw);
   if (!safe) {
