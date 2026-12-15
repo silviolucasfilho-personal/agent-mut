@@ -1,6 +1,7 @@
 // The real Langfuse client, on the Langfuse and OpenTelemetry SDKs. Only the entry point
 // loads this module, with a dynamic import(), and only when Langfuse is on.
 
+import { randomBytes } from 'node:crypto';
 import { TRACE_TAG, hostOf, noopStep } from './langfuse.ts';
 import type { GenerationEnd, Langfuse, LangfuseConfig, ObservationStart, PromptResult, StepRecorder, TraceOptions, TraceRecorder } from './langfuse.ts';
 import { DEFAULT_CONTENT_MODE } from './trace-content.ts';
@@ -117,7 +118,9 @@ export async function createRealLangfuse(config: LangfuseConfig, content: Conten
         traceName: options.name,
         metadata: options.metadata,
       };
-      const startOptions: any = { asType: options.type };
+      // A trace id of our own is set through a parent span context, as the Langfuse SDK documents for custom trace ids.
+      const parentSpanContext = options.traceId ? { traceId: options.traceId, spanId: randomBytes(8).toString('hex'), traceFlags: 1 } : undefined;
+      const startOptions: any = { asType: options.type, ...(parentSpanContext ? { parentSpanContext } : {}) };
       const rootFields: any = compact({ input: options.input, metadata: options.metadata, level: options.level, statusMessage: options.statusMessage });
       return tracing.propagateAttributes(attributes, async () => {
         // An event is one point in time: it is made once, when the step ends, with all it reported.

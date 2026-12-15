@@ -36,6 +36,8 @@ export interface TraceOptions {
    * one generation. `span`: a root span, for a step without a model. `event`: the trace is one point in time.
    */
   type: 'agent' | 'generation' | 'span' | 'event';
+  /** The trace id (32 hex digits) from the step's seed (`seedTraceId` in `trace-step.ts`), so that the trace is found without searching. */
+  traceId?: string;
   sessionId?: string;
   userId?: string;
   input: unknown;

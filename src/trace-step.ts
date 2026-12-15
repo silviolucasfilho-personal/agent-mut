@@ -3,9 +3,78 @@
 // Langfuse refer to these names, so they are fixed: verb first, lower case, never an issue number,
 // branch or title (those go in metadata or input).
 
+import { createHash } from 'node:crypto';
 import { TRACE_TAG, noopStep } from './langfuse.ts';
 import type { ObservationEnd, ObservationStart, StepRecorder, TraceLevel } from './langfuse.ts';
 import type { CheckStep, Step } from './agents/checks.ts';
+
+/** The steps of a spec that make no model call: each one is a trace of its own, with a short `span` root. */
+export type CardStep = 'create-spec' | 'edit-spec' | 'move-card' | 'archive-spec' | 'answer-questions' | 'clear-human-needed' | 'claim-spec' | 'release-spec';
+
+/** The trace of an autonomous run, and the decisions recorded as events below it. */
+export const RUN_STEP = 'autonomous-run';
+export type RunDecision = 'pick-spec' | 'skip-spec' | 'stop-run';
+
+/** Who asks for a step: the repository, the signed-in login, the `actor` (`user`, `agent:<name>`, `run`, `sync`) and the run, if any. */
+export interface StepCaller {
+  /** `<owner>/<repo>`, or the repository's name when the owner is not known. */
+  repo: string;
+  login?: string;
+  actor: string;
+  run?: string;
+}
+
+/** What every trace of a step carries besides its name and content. */
+export interface StepTrace {
+  sessionId: string;
+  userId?: string;
+  tags: string[];
+  metadata: Record<string, string>;
+  /** The seed of the trace id: see `seedTraceId`. */
+  seed: string;
+}
+
+/** The login part of a seed when nobody is signed in to GitHub. */
+const NO_LOGIN = 'local';
+
+/**
+ * The session, user, tags, metadata and trace-id seed of one step of a spec. `n` is the number of the traced step
+ * of this spec on this machine, kept in the spec's file. The seed is `<session>:<login>:<n>`, so
+ * `<owner>/<repo>#<issue>:<login>:<n>`, or `<repo>:<card id>:<login>:<n>` while the spec has no issue.
+ */
+export function stepTrace(
+  name: string,
+  spec: { id: string; issue?: number; column?: string },
+  caller: StepCaller,
+  n: number,
+  fields: Record<string, string | number | undefined> = {},
+): StepTrace {
+  const sessionId = traceSession(caller.repo, spec);
+  return {
+    sessionId,
+    userId: caller.login,
+    tags: traceTags(caller.run),
+    metadata: stepMetadata({ step: name, card: spec.id, issue: spec.issue, column: spec.column, actor: caller.actor, run: caller.run, ...fields }),
+    seed: `${sessionId}:${caller.login ?? NO_LOGIN}:${n}`,
+  };
+}
+
+/** The same for the trace of an autonomous run: session and seed `run:<run id>`, actor `run`. */
+export function runTrace(run: string, login: string | undefined): StepTrace {
+  return {
+    sessionId: `run:${run}`,
+    userId: login,
+    tags: traceTags(run),
+    metadata: stepMetadata({ step: RUN_STEP, actor: 'run', run }),
+    seed: `run:${run}`,
+  };
+}
+
+/**
+ * The trace id of a seed: what `createTraceId(seed)` of `@langfuse/tracing` returns (the first 32 hex digits of the
+ * SHA-256 of the seed), computed here so that nothing imports the SDK and the activity log line can carry it at once.
+ */
+export const seedTraceId = (seed: string): string => createHash('sha256').update(seed, 'utf8').digest('hex').slice(0, 32);
 
 /** The parts of a `builder` step outside the model, as child observations of type `tool`. */
 export type BuildPart = 'checkout-branch' | 'run-install' | 'run-checks' | 'commit-change' | 'publish-branch' | 'open-pull-request';

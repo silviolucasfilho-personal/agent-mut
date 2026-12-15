@@ -373,6 +373,9 @@ export class RecordingLangfuse implements Langfuse {
   }
 }
 
+/** The traces the fake recorded with this name, in order: a step such as `move-card` also makes a trace of its own. */
+export const tracesNamed = (fake: RecordingLangfuse, name: string): RecordingLangfuse['traces'] => fake.traces.filter((trace) => trace.options.name === name);
+
 /** Where content (an input or an output) reached the fake in a recorded trace; empty when none did. */
 export function contentIn(trace: RecordingLangfuse['traces'][number]): string[] {
   const found: string[] = [];

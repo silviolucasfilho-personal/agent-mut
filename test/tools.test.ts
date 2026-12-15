@@ -9,7 +9,7 @@ import { Store, normalizeTools } from '../src/core/store.ts';
 import type { Tool } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
 import type { Langfuse } from '../src/langfuse.ts';
-import { FakeGitHub, FakeLlm, RecordingLangfuse, contentIn, tempProject, workspace } from './helpers.ts';
+import { FakeGitHub, FakeLlm, RecordingLangfuse, contentIn, tempProject, tracesNamed, workspace } from './helpers.ts';
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
@@ -593,8 +593,8 @@ test('a build that checks, publishes and opens a pull request is one trace with 
   const fake = new RecordingLangfuse();
   const w = checked([0], { langfuse: fake });
   await w.run();
-  assert.equal(fake.traces.length, 1);
-  const trace = fake.traces[0]!;
+  assert.equal(tracesNamed(fake, 'builder').length, 1);
+  const trace = tracesNamed(fake, 'builder')[0]!;
   assert.deepEqual([trace.options.name, trace.options.type, trace.options.sessionId, trace.options.userId], ['builder', 'agent', 'owner/project#7', 'alice']);
   assert.deepEqual(trace.options.tags, ['agent-mut']);
   assert.deepEqual([trace.options.metadata.step, trace.options.metadata.card, trace.options.metadata.issue, trace.options.metadata.branch], ['builder', w.spec().id, '7', BRANCH]);
@@ -630,9 +630,9 @@ test('a failed check is a run-command with its exit code and level ERROR, below 
   const fake = new RecordingLangfuse();
   const w = checked([1, 0], { langfuse: fake });
   await w.run();
-  const names = fake.traces[0]!.observations.map((o) => o.name);
+  const names = tracesNamed(fake, 'builder')[0]!.observations.map((o) => o.name);
   assert.deepEqual(names, ['checkout-branch', 'call-model', 'commit-change', 'run-install', 'call-model', 'commit-change', 'run-install', 'run-checks', 'publish-branch', 'open-pull-request']);
-  const failed = fake.traces[0]!.observations[3]!;
+  const failed = tracesNamed(fake, 'builder')[0]!.observations[3]!;
   assert.deepEqual([failed.level, failed.metadata.outcome], ['ERROR', 'failed']);
   assert.deepEqual([failed.children[0]!.metadata.exit_code, failed.children[0]!.level, failed.children[0]!.statusMessage], ['1', 'ERROR', 'exit code 1']);
 });
@@ -644,7 +644,7 @@ test('a build whose pull request cannot be opened ends failed with level ERROR',
     throw new Error('HTTP 502');
   };
   await w.run();
-  const trace = fake.traces[0]!;
+  const trace = tracesNamed(fake, 'builder')[0]!;
   const open = trace.observations.find((o) => o.name === 'open-pull-request')!;
   assert.deepEqual([open.level, open.statusMessage, open.metadata.outcome], ['ERROR', 'HTTP 502', 'failed']);
   assert.deepEqual([trace.end?.outcome, trace.end?.level], ['failed', 'ERROR']);
@@ -655,7 +655,7 @@ test('with content mode metadata a build trace keeps its parts and carries no co
   fake.content = 'metadata';
   const w = checked([0], { langfuse: fake });
   await w.run();
-  const trace = fake.traces[0]!;
+  const trace = tracesNamed(fake, 'builder')[0]!;
   assert.equal(trace.observations.length, 7);
   assert.deepEqual(contentIn(trace), []);
   assert.doesNotMatch(JSON.stringify(trace), /Say hello|Round 1|fine/);

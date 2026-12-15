@@ -265,6 +265,19 @@ export function claimedByOther(spec: Spec, selection: Pick<Selection, 'login' | 
 }
 
 /**
+ * Why a run leaves a spec that is not done alone, for the run's trace: it is marked "human needed", claimed by
+ * another user, or waits for a dependency. Undefined for a spec the run may take, or one that is done.
+ */
+export function skipReason(spec: Spec, selection: Selection): 'marked' | 'claimed' | 'dependency' | undefined {
+  const column = selection.flow.columns.find((c) => c.id === spec.column);
+  if (!column || column.closes) return undefined;
+  if (spec.humanNeeded !== undefined) return 'marked';
+  if (claimedByOther(spec, selection)) return 'claimed';
+  if (waitingFor(spec, selection.specs, selection.flow).length > 0) return 'dependency';
+  return undefined;
+}
+
+/**
  * The next spec a run may work on, or undefined. A spec is left out when it is done,
  * marked "human needed", skipped, claimed by another user (unless the claim is stale),
  * waiting for a dependency, or when the column it

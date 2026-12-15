@@ -44,6 +44,8 @@ export interface Spec {
   archived?: boolean;
   /** Ids of the specs this one depends on; undefined when none. Set in the spec's metadata. */
   dependencies?: string[];
+  /** How many steps of the spec were traced on this machine: the `n` of their trace-id seeds. Never shared. */
+  traceCount?: number;
 }
 
 /** A comment of a spec's GitHub issue, pulled by sync. Read-only in agent-mut; `id` is the GitHub comment id. */
@@ -354,6 +356,7 @@ export class Store extends EventEmitter {
           Array.isArray(meta.dependencies) && meta.dependencies.some((d) => typeof d === 'string')
             ? meta.dependencies.filter((d): d is string => typeof d === 'string')
             : undefined,
+        traceCount: typeof meta.traceCount === 'number' && Number.isInteger(meta.traceCount) && meta.traceCount > 0 ? meta.traceCount : undefined,
       });
     }
 
@@ -505,6 +508,18 @@ export class Store extends EventEmitter {
     const { id: _id, body, ...meta } = spec;
     writeAtomic(join(this.dir, 'specs', `${spec.id}.md`), encodeDoc(meta, body));
     this.emit('change', 'specs');
+  }
+
+  /**
+   * Counts one more traced step of the spec and returns its number, from 1; kept in the spec's file. Synchronous,
+   * so that two steps of the same spec never get the same number. 0 when the spec does not exist.
+   */
+  countTrace(id: string): number {
+    const spec = this.specMap.get(id);
+    if (!spec) return 0;
+    const n = (spec.traceCount ?? 0) + 1;
+    this.saveSpec({ ...spec, traceCount: n });
+    return n;
   }
 
   /** Archives a spec: its issue is closed as "not planned" on the next sync. */

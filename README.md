@@ -416,7 +416,23 @@ The keys are read from the environment only; they are never stored or shown. The
   `attempt`, `agent`, `harness`, `model`, `tools`, `branch` and `outcome`, one of `done`, `approved`,
   `rejected`, `merged`, `blocked`, `human-needed`, `budget-stopped` and `failed`. `failed` has level
   `ERROR` and `blocked` level `WARNING`, both with the reason as status message.
-  Text over 200,000 characters is cut. Traces are sent when the workspace stops and before
+- **Steps without a model.** Creating, editing, moving and archiving a card (`create-spec`, `edit-spec`,
+  `move-card` with `column` and `to_column`, `archive-spec`), answering the questions of a mark and clearing
+  a mark (`answer-questions`, `clear-human-needed`), and a run claiming and releasing an issue (`claim-spec`,
+  `release-spec`) are each a short trace of their own (a `span`), in the spec's session, with `actor` `user`,
+  `run` or `agent:<name>`. A step that is refused before it starts is still a trace, with outcome `blocked`,
+  level `WARNING` and the reason: a move against a flow rule or a full column (`move-card`), and an agent step
+  stopped by the spec budget (named after the agent). Sync does not make traces yet.
+- **Autonomous runs.** A run is one `autonomous-run` trace in the session `run:<run id>`, open for the whole
+  run, with an event for each decision: `pick-spec`, `skip-spec` with the `reason` (`marked`, `claimed`,
+  `dependency`) and `stop-run` when a budget ends it. Its outcome is `done`, `budget-stopped` or `failed`. The
+  steps the run makes stay in their spec's session, with the `run` metadata and the tag `autonomous`.
+- **Trace ids.** Every trace has an id that can be found without searching: `createTraceId(seed)` of
+  `@langfuse/tracing`, where the seed is `<owner>/<repo>#<issue>:<login>:<n>` (`<repo>:<card id>:<login>:<n>`
+  before the spec has an issue, `local` for the login without GitHub) and `n` counts the traced steps of the
+  spec on this machine, blocked ones included; it is kept in the spec's file under `.agent-mut/specs/`. The
+  seed of a run is `run:<run id>`. The activity log line of a step ends with ` · trace <id>`.
+- Text over 200,000 characters is cut. Traces are sent when the workspace stops and before
   `act`, `run`, `spec new` and `sync` exit.
 - **Content.** `AGENT_MUT_TRACE_CONTENT=metadata` keeps the text on the machine: no spec text, prompt,
   answer, tool input or output, command output or comment is sent, only names, times, models,
@@ -523,6 +539,7 @@ src/agents/api-tools.ts            the confined file tools of an agent on an API
 src/agents/llm.ts                  the model, through `claude -p` or `pi`; no tools unless a Claude Code agent was granted them
 src/agents/repo.ts                 git worktree, commit and push for agents with tools
 src/agents/run.ts                  the autonomous run: loop, limits, stop and the run record
+src/agents/step-trace.ts           the Langfuse traces of the steps of a spec that make no model call
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
 src/a2ui/                          protocol types, the catalog and its validator, surface state
 src/a2ui/markdown.ts               the Markdown renderer behind `agent-mut render`
