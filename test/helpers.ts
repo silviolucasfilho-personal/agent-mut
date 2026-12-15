@@ -438,13 +438,16 @@ export function contentIn(trace: RecordingLangfuse['traces'][number]): string[] 
 /** Finds every program, so that tests do not depend on the real `claude` or `pi`. */
 export const anyProgram = (): boolean => true;
 
-export function workspace(options: { llm?: Llm; github?: GitHub; dir?: string; lookup?: ProgramLookup; checks?: ChecksOptions; langfuse?: Langfuse; apiKeySet?: boolean } = {}) {
+export function workspace(options: { llm?: Llm; github?: GitHub; dir?: string; lookup?: ProgramLookup; checks?: ChecksOptions; langfuse?: Langfuse; reader?: LangfuseReader; apiKeySet?: boolean } = {}) {
   const store = new Store(options.dir ?? tempProject());
   const surfaces = new Surfaces();
   const dashboard = new Dashboard(store, surfaces, 'test');
   dashboard.apiKeySet = options.apiKeySet ?? false;
   const llm = options.llm ?? new FakeLlm();
-  const runtime = new Runtime({ store, surfaces, dashboard, llm, github: options.github, lookup: options.lookup ?? anyProgram, checks: options.checks, langfuse: options.langfuse, apiKeySet: options.apiKeySet ?? false }, builtinAgents);
+  const runtime = new Runtime(
+    { store, surfaces, dashboard, llm, github: options.github, lookup: options.lookup ?? anyProgram, checks: options.checks, langfuse: options.langfuse, reader: options.reader, apiKeySet: options.apiKeySet ?? false },
+    builtinAgents,
+  );
   dashboard.start();
   const act = (name: string, context: Record<string, unknown> = {}) => runtime.dispatch({ name, context: context as never });
   return { store, surfaces, dashboard, runtime, act };

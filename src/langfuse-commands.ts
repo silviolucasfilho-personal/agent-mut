@@ -1,7 +1,8 @@
 // `agent-mut langfuse traces | show | web`: what Langfuse recorded, read back through a `LangfuseReader`. Each command
 // formats what the reader gives and never touches the network itself. Langfuse off (no reader) or a failing reader
 // ends a command with exit code 1 and one sentence. The Traces section of the Spec panel reads through the same
-// functions (`issueTraceRows`, `traceTreeText`), wrapped by `panelReads` so that a failure is one fixed sentence.
+// functions (`issueTraceRows`, `traceTreeText`), wrapped by `panelReads` so that a failure is one fixed sentence, and
+// so do the `list_traces` and `get_trace` tools of an agent (`agents/trace-tools.ts`).
 
 import { PROMPT_TIMEOUT_MS } from './langfuse.ts';
 import { readerFailure } from './langfuse-read.ts';
@@ -143,14 +144,16 @@ export async function issueTraceRows(reader: LangfuseReader, repo: string, issue
   return rows.map((row) => ({ ...row, url: traceUrl(project, row.traceId) }));
 }
 
+/** The rows as `langfuse traces` prints them: a table with a header, or one sentence when there are none. */
+export function traceRowsText(rows: TraceRow[]): string {
+  if (rows.length === 0) return 'No traces match.';
+  const cells = rows.map((row) => [row.time, row.step, row.issue, row.outcome, row.duration, row.cost, row.traceId]);
+  return table([['TIME (UTC)', 'STEP', 'ISSUE', 'OUTCOME', 'DURATION', 'COST', 'TRACE'], ...cells]);
+}
+
 /** `agent-mut langfuse traces`: the traces that match, newest first, at most `limit` (20 by default). */
 export function tracesCommand(reader: LangfuseReader | undefined, repo: string, filters: TraceFilters): Promise<CommandResult> {
-  return withReader(reader, async (r) => {
-    const rows = await traceRows(r, repo, filters);
-    if (rows.length === 0) return { code: 0, text: 'No traces match.' };
-    const cells = rows.map((row) => [row.time, row.step, row.issue, row.outcome, row.duration, row.cost, row.traceId]);
-    return { code: 0, text: table([['TIME (UTC)', 'STEP', 'ISSUE', 'OUTCOME', 'DURATION', 'COST', 'TRACE'], ...cells]) };
-  });
+  return withReader(reader, async (r) => ({ code: 0, text: traceRowsText(await traceRows(r, repo, filters)) }));
 }
 
 /** One line of the tree: name, type, duration, model, tokens, cost, level and status message, what is known. */

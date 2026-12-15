@@ -123,7 +123,8 @@ on it fails with that reason. The model is the agent's own, else `AGENT_MUT_API_
 else `claude-opus-5-5`. An agent without tools makes one request; an agent with tools runs
 a loop (at most 200 requests, 30 minutes) with file tools that agent-mut provides itself
 (`read_file`, `list_files`, `search_files`, and with `edit` also `write_file` and
-`edit_file`; see `src/agents/api-tools.ts`). They stay inside the checkout: no absolute or
+`edit_file`; see `src/agents/api-tools.ts`; with `traces` also the read-only Langfuse tools `list_traces` and
+`get_trace`, see *Agents that read traces*). The file tools stay inside the checkout: no absolute or
 escaping path, no `.git`, no write through a symlink, no shell and no network. The API
 reports no cost, so only tokens are recorded.
 
@@ -174,6 +175,7 @@ An agent has no tools unless you grant them in the *Agents* tab.
 | … + publish | agent-mut also pushes the branch and opens a pull request that closes the spec's issue. |
 | Review | Reads the open pull request that closes the spec's issue, in a checkout of its branch, and answers approve or reject. agent-mut posts the review on the pull request and on the issue. |
 | Review + merge | agent-mut also merges a pull request the agent approved, and moves the spec to the closing column. |
+| … + traces | On the Anthropic API only: the agent can also read the Langfuse traces (see *Agents that read traces* below). |
 
 - The agent works in a git worktree under `.agent-mut/worktrees/`, created from the
   project's current commit and removed after the run. Your working tree, your
@@ -265,6 +267,30 @@ An agent has no tools unless you grant them in the *Agents* tab.
   fails is not shown, the failure is written to the activity log, and the agent
   is still saved. An action on that screen is delivered to the agent that
   declared it, and to no other.
+
+### Agents that read traces
+
+The tool *Read Langfuse traces* (`traces`) lets an agent answer "why did the reviewer reject #92?" or "what did
+the builder spend on #93?" from the traces themselves. Like the other tools it is off until you grant it in the
+*Agents* tab, on this machine; granting it also grants *Read the repository*, because a model only has tools while
+it works in a checkout. The agent then gets two read-only tools (`src/agents/trace-tools.ts`), next to its file tools:
+
+- `list_traces {issue?, card?, step?, run?, outcome?, actor?, limit?}`: the rows of `agent-mut langfuse traces` for
+  the same filters, newest first, 20 unless `limit` says otherwise, at most 50.
+- `get_trace {trace}`: the tree of `agent-mut langfuse show --trace`, cut at 20,000 characters with a `… cut` line.
+
+- **Anthropic API only.** Only there agent-mut provides the tools; the *Agents* tab marks the tool as not available
+  on Claude Code and Pi, and saving an agent on them with it is refused.
+- **Through the existing reader.** Both tools read `GET /api/public/v2/observations` through the same reader as the
+  commands, wait at most 5 seconds, and write nothing to Langfuse. When Langfuse is off, cannot be reached or refuses
+  the keys, a call answers the fixed sentence of the Traces section as an error, and the step goes on. The keys and
+  error texts never reach the model.
+- **Recorded.** Each call is a `tool` observation of the step's trace, `list-traces` or `get-trace`, with the result
+  as output; under `AGENT_MUT_TRACE_CONTENT=metadata` the input and the result are left out. The calls are requests
+  of the step's tool loop like the file tools, so they count toward its limit of 200 requests.
+- **Grant it with care next to the tools that change files, publish or merge.** Trace text holds spec text and model
+  output that anybody who can open an issue may have written. The tool descriptions tell the model it is untrusted
+  data, but an agent that reads it and can also write could still be steered by it.
 
 ## Autonomous run
 
@@ -587,6 +613,7 @@ src/agents/dashboard.ts            generates the interface from the flow, specs 
 src/agents/harness.ts              the harnesses, the install check and the save check
 src/agents/anthropic-api.ts        the Anthropic API provider: one request, or the tool loop
 src/agents/api-tools.ts            the confined file tools of an agent on an API
+src/agents/trace-tools.ts          the read-only Langfuse tools of an agent on an API granted `traces`
 src/agents/llm.ts                  the model, through `claude -p` or `pi`; no tools unless a Claude Code agent was granted them
 src/agents/repo.ts                 git worktree, commit and push for agents with tools
 src/agents/run.ts                  the autonomous run: loop, limits, stop and the run record

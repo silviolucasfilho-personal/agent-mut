@@ -105,20 +105,22 @@ export interface SpecUsage {
 /**
  * What an agent may do beyond rewriting a spec. Tools are granted on this machine
  * and are never shared: `read` reads the repository, `edit` changes files in it,
- * `publish` lets agent-mut push the agent's branch and open a pull request.
+ * `publish` lets agent-mut push the agent's branch and open a pull request, `traces` gives an agent on the
+ * Anthropic API two read-only tools over the Langfuse traces (`list_traces`, `get_trace`).
  */
-export type Tool = 'read' | 'edit' | 'run' | 'publish' | 'review' | 'merge';
-export const TOOLS: Tool[] = ['read', 'edit', 'run', 'publish', 'review', 'merge'];
+export type Tool = 'read' | 'edit' | 'run' | 'publish' | 'review' | 'merge' | 'traces';
+export const TOOLS: Tool[] = ['read', 'edit', 'run', 'publish', 'review', 'merge', 'traces'];
 
 /**
- * A valid tool list from untrusted input. Changing files or reviewing needs reading; merging needs a review.
+ * A valid tool list from untrusted input. Changing files, reviewing or reading traces needs reading (the tools
+ * of a model only exist in the working loop over a checkout); merging needs a review.
  * `run` means agent-mut runs the project's checks on the agent's change before it publishes; it needs `edit`.
  */
 export function normalizeTools(input: unknown): Tool[] {
   const asked = new Set(Array.isArray(input) ? input : []);
   if (asked.has('run')) asked.add('edit');
   if (asked.has('merge')) asked.add('review');
-  if (asked.has('edit') || asked.has('review')) asked.add('read');
+  if (asked.has('edit') || asked.has('review') || asked.has('traces')) asked.add('read');
   return TOOLS.filter((tool) => asked.has(tool));
 }
 

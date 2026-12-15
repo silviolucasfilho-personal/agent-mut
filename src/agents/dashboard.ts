@@ -14,7 +14,7 @@ import { describeSource } from '../langfuse.ts';
 import { DEFAULT_TRACE_LIMIT, TRACES_UNREADABLE, noSuchTrace } from '../langfuse-commands.ts';
 import type { IssueTraceRow, TraceReads } from '../langfuse-commands.ts';
 import { ASSISTANT_HARNESSES, PROVIDER_NAMES, effectiveAssistant } from './assistant-setting.ts';
-import { API_KEY_MISSING, DEFAULT_HARNESS, HARNESSES, TOOL_HARNESSES, harnessById } from './harness.ts';
+import { API_KEY_MISSING, DEFAULT_HARNESS, HARNESSES, TOOL_HARNESSES, TRACES_API_ONLY, harnessById, toolUnavailable } from './harness.ts';
 import { describeRun } from './run.ts';
 
 export const APP_SURFACE = 'app';
@@ -34,6 +34,15 @@ const specOrder = (a: Spec, b: Spec): number => Number(a.id.slice(1)) - Number(b
 /** The line above the rows of the Traces section once Langfuse has answered. */
 const tracesState = (count: number): string =>
   count === 0 ? 'Langfuse has no steps of this issue yet.' : `${count} step${count === 1 ? '' : 's'}, newest first (at most ${DEFAULT_TRACE_LIMIT}).`;
+
+/**
+ * The choice of the `traces` tool in the Agents tab, with the offered harnesses it is not available on and why:
+ * "Read Langfuse traces (not available on Claude Code and Pi: …)".
+ */
+export function tracesChoiceLabel(): string {
+  const without = HARNESSES.filter((harness) => !harness.unavailable && toolUnavailable(harness.id, 'traces') !== undefined).map((harness) => harness.name);
+  return without.length === 0 ? 'Read Langfuse traces' : `Read Langfuse traces (not available on ${without.join(' and ')}: ${TRACES_API_ONLY})`;
+}
 
 /** One row of the Traces section: only what the reader returned, and the link to the trace. */
 const traceRowData = (row: IssueTraceRow): JsonObject => ({
@@ -786,12 +795,17 @@ export class Dashboard {
           { label: 'Push the branch and open a pull request', value: 'publish' },
           { label: "Review the spec's pull request", value: 'review' },
           { label: 'Merge a pull request it approved', value: 'merge' },
+          { label: tracesChoiceLabel(), value: 'traces' },
         ],
         value: draft.tools,
         variant: 'multipleSelection',
         displayStyle: 'chips',
       }),
       ui.text('Tools are for Claude Code and Anthropic API: on Pi an agent has no tools, so this picker is switched off.', 'caption'),
+      ui.text(
+        'Reading Langfuse traces gives the agent two read-only tools, list_traces and get_trace. Trace text holds spec text and model output that anybody may have written: grant it with care next to the tools that change files, publish or merge.',
+        'caption',
+      ),
       ui.text(
         'Without tools an agent only rewrites the spec. With tools it works in a separate checkout and never runs commands; agent-mut makes the commit, pushes only for an agent that may publish, and merges only for an agent that may merge.',
         'caption',

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { run } from '../github/gh.ts';
 import { DEFAULT_API_MODEL } from './anthropic-api.ts';
 import { API_KEY_MISSING, harnessById } from './harness.ts';
+import type { TraceTools } from './trace-tools.ts';
 
 export interface LlmRequest {
   system: string;
@@ -44,6 +45,8 @@ export interface WorkRequest extends LlmRequest {
   cwd: string;
   /** `read`: read and search files. `edit`: also create and change files. */
   tools: 'read' | 'edit';
+  /** The Langfuse tools of an agent granted `traces`. Only the Anthropic API offers them; the CLIs ignore them. */
+  traceTools?: TraceTools;
 }
 
 export interface WorkResult {

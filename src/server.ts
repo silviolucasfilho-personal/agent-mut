@@ -98,7 +98,7 @@ export function createApp(options: {
   autoSync?: Partial<AutoSyncOptions>;
   lookup?: ProgramLookup;
   langfuse?: Langfuse;
-  /** Reads the project id for the Spec panel's link to an issue's traces, and the rows and trees of its Traces section. */
+  /** Reads the project id for the Spec panel's link to an issue's traces, the rows and trees of its Traces section, and the traces for the tools of an agent granted `traces`. */
   reader?: LangfuseReader;
   apiKeySet?: boolean;
 }): App {
@@ -135,10 +135,11 @@ export function createApp(options: {
         options.autoSync,
       )
     : undefined;
-  const runtime = new Runtime({ store, surfaces, dashboard, llm, github, autoSync, lookup: options.lookup, langfuse, apiKeySet }, builtinAgents);
+  const reader = options.reader;
+  // The `traces` tools of an agent read through the same reader; without Langfuse they answer one fixed sentence.
+  const runtime = new Runtime({ store, surfaces, dashboard, llm, github, autoSync, lookup: options.lookup, langfuse, apiKeySet, reader: langfuse.enabled ? reader : undefined }, builtinAgents);
   dashboard.start();
   // The link needs the project id, one request away: the panel shows it once it is known, and never waits for it.
-  const reader = options.reader;
   if (langfuse.enabled && reader) {
     // The Traces section reads through the same functions as `agent-mut langfuse traces | show`; the keys stay here.
     dashboard.setTraceReads(panelReads(reader, () => traceRepo(runtime.context)));
