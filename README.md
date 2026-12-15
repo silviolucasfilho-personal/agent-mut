@@ -401,13 +401,30 @@ process and `AGENT_MUT_LANGFUSE` is not `off`. Otherwise nothing is imported, se
 The keys are read from the environment only; they are never stored or shown. The header shows
 `Langfuse: <host>` when it is connected.
 
-- **Traces.** A step of a column agent is one `agent` observation named after the agent, with a
-  `call-model` generation below it (model, the system and user messages, the answer, tokens and
-  cost). The assistant, an agent draft and a user agent's action are single generations named
+- **Traces.** A step of a column agent is one trace: an `agent` observation named after the agent, with a
+  `call-model` generation below it for each model request (model, the system and user messages, the
+  answer, tokens and cost). The parts of the step outside the model are `tool` observations below it,
+  in the order they happen: for a build `checkout-branch`, `commit-change`, `run-install`, `run-checks`
+  (one `run-command` per command, with `exit_code`, `duration_ms` and the last 4 KB of its output),
+  `publish-branch` and `open-pull-request`; for a review `fetch-pull-request`, `merge-pull-request`,
+  `retarget-stacked-pull-requests` (when stacked pull requests were moved) and `post-review`. The
+  assistant, an agent draft and a user agent's action are single generations named
   `assistant`, `agent-draft` and `agent-action`, with the `harness` and `model` they ran on. All traces of a spec share the session
-  `<owner>/<repo>#<issue>` (`<repo>:<card id>` before it has an issue) and the tag `agent-mut`.
+  `<owner>/<repo>#<issue>` (`<repo>:<card id>` before it has an issue) and the tag `agent-mut`; steps
+  of an autonomous run also have the tag `autonomous`. The metadata values are strings, so each one is a
+  filter: `step`, `card` (and the older `spec`), `issue`, `column`, `actor` (`agent:<name>`), `run`,
+  `attempt`, `agent`, `harness`, `model`, `tools`, `branch` and `outcome`, one of `done`, `approved`,
+  `rejected`, `merged`, `blocked`, `human-needed`, `budget-stopped` and `failed`. `failed` has level
+  `ERROR` and `blocked` level `WARNING`, both with the reason as status message.
   Text over 200,000 characters is cut. Traces are sent when the workspace stops and before
   `act`, `run`, `spec new` and `sync` exit.
+- **Content.** `AGENT_MUT_TRACE_CONTENT=metadata` keeps the text on the machine: no spec text, prompt,
+  answer, tool input or output, command output or comment is sent, only names, times, models,
+  usage, cost, ids, outcomes and reasons. The default is `full`; any other value counts as
+  `metadata`, with one warning. Secrets are hidden in both modes. The header shows
+  `trace content: <mode>` next to the Langfuse host.
+- **One generation per request.** Spans of the Anthropic SDK itself (`anthropic.messages.create`) are
+  not sent, so a request through the Anthropic API is counted once, in `call-model`.
 - **Prompts.** The instructions of agent `<name>` are the text prompt `agent-mut/<name>` with the
   label `production`, fetched before each step (60 seconds cache, 5 seconds timeout) and cut to
   20,000 characters. A missing prompt, a chat prompt or a failure means the local instructions

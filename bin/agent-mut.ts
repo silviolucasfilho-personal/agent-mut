@@ -23,6 +23,7 @@ import { realpathSync } from 'node:fs';
 import { pushPrompts, promptStatus } from '../src/agents/prompts.ts';
 import { guarded, langfuseConfig, noopLangfuse, scrubSecrets } from '../src/langfuse.ts';
 import type { Langfuse } from '../src/langfuse.ts';
+import { contentModeOf } from '../src/trace-content.ts';
 
 const HELP = `agent-mut - spec-driven flows on GitHub issues, with agent-generated interfaces
 
@@ -59,6 +60,8 @@ Options:
 Langfuse is on when LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_BASE_URL are set and
 AGENT_MUT_LANGFUSE is not "off": every model call is traced and agents read their instructions from
 the Langfuse prompt agent-mut/<name>. The keys are read from the environment only.
+AGENT_MUT_TRACE_CONTENT=metadata sends no spec text, prompt, answer or output, only names, times,
+models, usage, cost, ids and outcomes (default: full).
 
 Agents can run through the Anthropic API when ANTHROPIC_API_KEY is set (model: the agent's own,
 else $AGENT_MUT_API_MODEL, else claude-opus-5-5). The key is read from the environment only.
@@ -72,10 +75,13 @@ async function connectLangfuse(): Promise<void> {
   if (!config) return;
   // The SDK prints a long error for every prompt that does not exist yet; agent-mut reports it in one line.
   process.env.LANGFUSE_LOG_LEVEL ??= 'NONE';
+  // Read once per process, so an unknown value is warned about once.
+  const content = contentModeOf(process.env.AGENT_MUT_TRACE_CONTENT);
+  if (content.warning) process.stderr.write(`${content.warning}\n`);
   try {
     // Loaded only now, so that start-up without keys does not pay for the SDK.
     const { createRealLangfuse } = await import('../src/langfuse-real.ts');
-    langfuse = await createRealLangfuse(config);
+    langfuse = await createRealLangfuse(config, content.mode);
   } catch (error) {
     process.stderr.write(`Langfuse is not available, going on without it: ${scrubSecrets(error instanceof Error ? error.message : String(error), [config.secretKey, config.publicKey])}\n`);
   }

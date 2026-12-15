@@ -4,7 +4,14 @@ import { test } from 'node:test';
 import { promptStatus, pushPrompts } from '../src/agents/prompts.ts';
 import { guarded, langfuseConfig, MAX_TRACE_TEXT, noopLangfuse, resolveInstructions, scrubSecrets, traceValue, truncateText } from '../src/langfuse.ts';
 import { metaOf } from '../src/agents/llm.ts';
-import { FakeLlm, RecordingLangfuse, settle, workspace } from './helpers.ts';
+import { runColumnAgentOutcome } from '../src/agents/builtin.ts';
+import { APP_SURFACE } from '../src/agents/dashboard.ts';
+import { Store } from '../src/core/store.ts';
+import { shouldExportSpan } from '../src/langfuse-real.ts';
+import { createApp } from '../src/server.ts';
+import { contentModeOf } from '../src/trace-content.ts';
+import { checksObserver, outcomeLevel, stepMetadata, traceSession, traceTags, tracedPart } from '../src/trace-step.ts';
+import { FakeLlm, RecordingLangfuse, anyProgram, contentIn, settle, tempProject, workspace } from './helpers.ts';
 
 const SECRET = 'sk-lf-secret';
 
@@ -91,7 +98,18 @@ test('a column agent step is one agent observation with a call-model generation'
   assert.deepEqual([options.name, options.type], ['spec-writer', 'agent']);
   assert.deepEqual(options.input, { title: 'Login', text: 'idea' });
   assert.match(options.sessionId!, new RegExp(`:${spec.id}$`));
-  assert.deepEqual({ ...options.metadata }, { agent: 'spec-writer', column: 'spec', spec: spec.id, harness: 'claude', tools: 'none', attempt: '1' });
+  assert.deepEqual({ ...options.metadata }, {
+    step: 'spec-writer',
+    card: spec.id,
+    spec: spec.id,
+    column: 'spec',
+    actor: 'agent:spec-writer',
+    agent: 'spec-writer',
+    harness: 'claude',
+    tools: 'none',
+    attempt: '1',
+  });
+  assert.deepEqual(options.tags, ['agent-mut']);
   assert.equal(generations.length, 1);
   const messages = generations[0]!.start.input as Array<{ role: string; content: string }>;
   assert.deepEqual(messages.map((m) => m.role), ['system', 'user']);
@@ -139,6 +157,7 @@ test('a failed step is traced with an error, and the model call is too', async (
   await settle();
   const trace = fake.traces[0]!;
   assert.equal(trace.end?.outcome, 'failed');
+  assert.equal(trace.end?.level, 'ERROR');
   assert.match(trace.end?.error ?? '', /no answer queued/);
   assert.match(trace.generations[0]!.end?.error ?? '', /no answer queued/);
 });
@@ -240,4 +259,108 @@ test('the Agents tab says where the instructions come from', async () => {
   await act('spec.move', { card: spec.id, column: 'spec' });
   await settle();
   assert.equal(instructionsOf('spec-writer'), 'Instructions: Langfuse agent-mut/spec-writer v2');
+});
+
+// ---------------------------------------------------------------------------
+// The trace model: step rules, content mode, parts of a step.
+
+test('outcomes map to levels, metadata is strings without empty values, and sessions and tags follow the rules', () => {
+  assert.deepEqual(outcomeLevel('failed', 'it broke'), { level: 'ERROR', statusMessage: 'it broke' });
+  assert.deepEqual(outcomeLevel('blocked', 'Review can only move to Build or Done'), { level: 'WARNING', statusMessage: 'Review can only move to Build or Done' });
+  for (const outcome of ['done', 'approved', 'rejected', 'merged', 'human-needed', 'budget-stopped'] as const) assert.deepEqual(outcomeLevel(outcome, 'why'), {});
+  assert.deepEqual(stepMetadata({ step: 'move-card', card: 's3', issue: 12, run: undefined, branch: '' }), { step: 'move-card', card: 's3', issue: '12' });
+  assert.equal(traceSession('owner/project', { id: 's3', issue: 12 }), 'owner/project#12');
+  assert.equal(traceSession('owner/project', { id: 's3' }), 'project:s3');
+  assert.deepEqual(traceTags(undefined), ['agent-mut']);
+  assert.deepEqual(traceTags('r1'), ['agent-mut', 'autonomous']);
+});
+
+test('the content mode is full by default, and an unknown value means metadata with a warning', () => {
+  assert.deepEqual(contentModeOf(undefined), { mode: 'full' });
+  assert.deepEqual(contentModeOf(' FULL '), { mode: 'full' });
+  assert.deepEqual(contentModeOf('metadata'), { mode: 'metadata' });
+  const unknown = contentModeOf('none');
+  assert.equal(unknown.mode, 'metadata');
+  assert.match(unknown.warning ?? '', /neither "full" nor "metadata"/);
+});
+
+test('a part of a step is a tool observation; one that throws ends failed with level ERROR and the reason', async () => {
+  const fake = new RecordingLangfuse();
+  await fake.trace({ name: 'builder', type: 'agent', input: {}, metadata: {} }, async (recorder) => {
+    await assert.rejects(tracedPart(recorder, 'publish-branch', { metadata: { branch: 'b' } }, async () => { throw new Error('push refused'); }), /push refused/);
+    assert.equal(await tracedPart(recorder, 'commit-change', {}, async () => 3, (files) => ({ metadata: { files: String(files) } })), 3);
+  });
+  const [publish, commit] = fake.traces[0]!.observations;
+  assert.deepEqual([publish!.name, publish!.type, publish!.parent, publish!.level, publish!.statusMessage], ['publish-branch', 'tool', 'builder', 'ERROR', 'push refused']);
+  assert.deepEqual(publish!.metadata, { branch: 'b', outcome: 'failed' });
+  assert.deepEqual([commit!.name, commit!.level, commit!.metadata], ['commit-change', undefined, { files: '3', outcome: 'done' }]);
+});
+
+test('checks that throw still end their open observation and running command as failed', async () => {
+  const fake = new RecordingLangfuse();
+  await fake.trace({ name: 'builder', type: 'agent', input: {}, metadata: {} }, async (recorder) => {
+    const observer = checksObserver(recorder);
+    observer.command('install', ['npm', 'ci'])({ step: 'install', command: ['npm', 'ci'], status: 'passed', exitCode: 0, output: 'ok' });
+    const late = observer.command('check', ['npm', 'test']);
+    observer.close('the sandbox broke');
+    observer.close();
+    // A result that arrives after the close does not end the command again.
+    late({ step: 'check', command: ['npm', 'test'], status: 'passed', exitCode: 0, output: 'late' });
+  });
+  const [install, checks] = fake.traces[0]!.observations;
+  assert.deepEqual([install!.name, install!.ended, install!.metadata.outcome, install!.level], ['run-install', true, 'done', undefined]);
+  assert.deepEqual([checks!.name, checks!.ended, checks!.metadata.outcome, checks!.level, checks!.statusMessage], ['run-checks', true, 'failed', 'ERROR', 'the sandbox broke']);
+  const [command] = checks!.children;
+  assert.deepEqual([command!.name, command!.parent, command!.ended, command!.metadata.outcome, command!.level, command!.output], ['run-command', 'run-checks', true, 'failed', 'ERROR', undefined]);
+});
+
+test('with content mode metadata no spec text, prompt, answer or output reaches the client', async () => {
+  const fake = new RecordingLangfuse();
+  fake.content = 'metadata';
+  const llm = new FakeLlm([
+    { body: 'Hidden body.', comment: 'Hidden comment.' },
+    { reply: 'ok', operations: [] },
+    { name: 'tester', description: 'd', instructions: 'i' },
+  ]);
+  const { store, act } = workspace({ llm, langfuse: fake });
+  const spec = store.createSpec({ title: 'Login', body: 'hidden idea' });
+  await act('spec.move', { card: spec.id, column: 'spec' });
+  await settle();
+  await act('assistant.prompt', { prompt: 'hello' });
+  await act('agent.draft', { description: 'tests' });
+  assert.deepEqual(fake.traces.map((t) => t.options.name), ['spec-writer', 'assistant', 'agent-draft']);
+  for (const trace of fake.traces) assert.deepEqual(contentIn(trace), [], trace.options.name);
+  assert.doesNotMatch(JSON.stringify(fake.traces), /hidden idea|Hidden body|Hidden comment/);
+  // Names, ids and outcomes remain.
+  assert.equal(fake.traces[0]!.options.metadata.card, spec.id);
+  assert.equal(fake.traces[0]!.end?.outcome, 'done');
+  assert.equal(fake.traces[0]!.generations.length, 1);
+});
+
+test('the header shows the content mode when Langfuse is on', () => {
+  const fake = new RecordingLangfuse();
+  fake.content = 'metadata';
+  const app = createApp({ store: new Store(tempProject()), llm: new FakeLlm(), github: undefined, lookup: anyProgram, langfuse: fake });
+  assert.match((app.surfaces.data(APP_SURFACE) as { info: string }).info, / · Langfuse: langfuse\.test · trace content: metadata$/);
+});
+
+test('a recording client that throws neither fails a step nor delays it', async () => {
+  const fake = new RecordingLangfuse();
+  fake.throwing = true;
+  const { store, runtime } = workspace({ llm: new FakeLlm([{ body: 'New body.', comment: 'c' }]), langfuse: fake });
+  const spec = store.createSpec({ title: 'Login', column: 'spec' });
+  const started = Date.now();
+  const outcome = await runColumnAgentOutcome(runtime.context, spec.id);
+  assert.ok(Date.now() - started < 5000);
+  assert.equal(outcome.ok, true);
+  assert.equal(store.getSpec(spec.id)!.body, 'New body.');
+  assert.equal(store.activity().filter((entry) => entry.agent === 'langfuse').length, 1);
+});
+
+test("the Anthropic SDK's own spans are not exported, so a model request is one generation", () => {
+  assert.equal(shouldExportSpan({ otelSpan: { name: 'anthropic.messages.create', instrumentationScope: { name: '@anthropic-ai/sdk' } } }), false);
+  assert.equal(shouldExportSpan({ otelSpan: { name: 'messages.create', instrumentationScope: { name: 'opentelemetry-instrumentation-anthropic' } } }), false);
+  assert.equal(shouldExportSpan({ otelSpan: { name: 'anthropic.messages.create', instrumentationLibrary: { name: 'unknown' } } }), false);
+  assert.equal(shouldExportSpan({ otelSpan: { name: 'call-model', instrumentationScope: { name: 'langfuse-sdk' } } }), true);
+  assert.equal(shouldExportSpan({ otelSpan: { name: 'builder', instrumentationScope: { name: 'langfuse-sdk' } } }), true);
 });

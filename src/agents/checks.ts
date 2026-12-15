@@ -165,6 +165,8 @@ export interface ChecksOptions {
   baseDir?: string;
   /** The active developer directory (`xcode-select -p`); read once when not given. macOS only. */
   developerDir?: string | null;
+  /** Called as each command starts; the function it returns gets the command's result. The step's trace uses it. */
+  onCommand?: (step: Step, command: string[]) => (result: CheckStep) => void;
 }
 
 /** The output of `xcode-select -p`, or undefined when the command fails. */
@@ -215,6 +217,7 @@ export async function runChecks(source: ArchiveSource, checks: Checks, options: 
     for (const { step, command } of queue) {
       const wrapped = sandboxed(sandbox, paths, step, command, nodePath, options.hidden, developerDir);
       const result: CheckStep = { step, command, status: 'passed', output: '' };
+      const finished = options.onCommand?.(step, command);
       try {
         const done = await exec(wrapped.program, wrapped.args, { cwd: paths.checkout, env, timeoutMs: checks.timeoutSeconds * 1000 });
         result.exitCode = done.code;
@@ -226,6 +229,7 @@ export async function runChecks(source: ArchiveSource, checks: Checks, options: 
         result.status = timedOut ? 'timeout' : 'error';
         result.output = timedOut ? `The command ran longer than ${checks.timeoutSeconds} seconds and was stopped.` : message;
       }
+      finished?.(result);
       steps.push(result);
       if (result.status !== 'passed') return { status: 'done', commit, passed: false, steps, failed: result };
     }

@@ -8,7 +8,8 @@ import { Checkout, branchName, pruneStaleWorktrees } from '../src/agents/repo.ts
 import { Store, normalizeTools } from '../src/core/store.ts';
 import type { Tool } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
-import { FakeGitHub, FakeLlm, tempProject, workspace } from './helpers.ts';
+import type { Langfuse } from '../src/langfuse.ts';
+import { FakeGitHub, FakeLlm, RecordingLangfuse, contentIn, tempProject, workspace } from './helpers.ts';
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
@@ -30,11 +31,11 @@ function project(): { dir: string; origin: string } {
 }
 
 /** A workspace whose Build column has the agent `builder` with the given tools. */
-function building(tools: Tool[], options: { issue?: number; checks?: ChecksOptions } = {}) {
+function building(tools: Tool[], options: { issue?: number; checks?: ChecksOptions; langfuse?: Langfuse } = {}) {
   const { dir, origin } = project();
   const llm = new FakeLlm();
   const github = new FakeGitHub();
-  const space = workspace({ dir, llm, github, checks: options.checks });
+  const space = workspace({ dir, llm, github, checks: options.checks, langfuse: options.langfuse });
   space.store.saveAgent({ name: 'builder', description: 'Builds.', instructions: 'Implement the spec.', tools, dirty: true });
   space.store.setFlow({ ...space.store.flow, columns: space.store.flow.columns.map((c) => (c.id === 'build' ? { ...c, agent: 'builder' } : c)) }, { dirty: true });
   const created = space.store.createSpec({ title: 'Add a greeting', body: 'Say hello.' });
@@ -512,14 +513,14 @@ const BRANCH = 'agent-mut/7-add-a-greeting';
 const declared = { install: [['npm', 'ci', '--ignore-scripts']], commands: [['npm', 'test']], timeoutSeconds: 60 };
 
 /** A build whose checks end with the given exit codes, one per command in order; the last code repeats. */
-function checked(codes: number[], options: { lookup?: () => boolean; declare?: boolean } = {}) {
+function checked(codes: number[], options: { lookup?: () => boolean; declare?: boolean; langfuse?: Langfuse } = {}) {
   const calls: string[][] = [];
   const execute: ChecksOptions['execute'] = async (_program, args) => {
     const code = codes[Math.min(calls.length, codes.length - 1)]!;
     calls.push(args);
     return { code, stdout: code === 0 ? 'fine\n' : 'FAILED: expected 1\n', stderr: '' };
   };
-  const w = building(['read', 'edit', 'run', 'publish'], { issue: 7, checks: { execute, lookup: options.lookup ?? (() => true) } });
+  const w = building(['read', 'edit', 'run', 'publish'], { issue: 7, checks: { execute, lookup: options.lookup ?? (() => true) }, langfuse: options.langfuse });
   if (options.declare !== false) w.store.setFlow({ ...w.store.flow, checks: declared }, { dirty: true });
   let round = 0;
   w.llm.worker = (request) => {
@@ -586,6 +587,78 @@ test('an agent without run does not run the checks', async () => {
   await w.run();
   assert.equal(w.calls.length, 0);
   assert.equal(w.github.pullRequests.length, 1);
+});
+
+test('a build that checks, publishes and opens a pull request is one trace with its parts in order', async () => {
+  const fake = new RecordingLangfuse();
+  const w = checked([0], { langfuse: fake });
+  await w.run();
+  assert.equal(fake.traces.length, 1);
+  const trace = fake.traces[0]!;
+  assert.deepEqual([trace.options.name, trace.options.type, trace.options.sessionId, trace.options.userId], ['builder', 'agent', 'owner/project#7', 'alice']);
+  assert.deepEqual(trace.options.tags, ['agent-mut']);
+  assert.deepEqual([trace.options.metadata.step, trace.options.metadata.card, trace.options.metadata.issue, trace.options.metadata.branch], ['builder', w.spec().id, '7', BRANCH]);
+  assert.deepEqual(
+    trace.observations.map((o) => [o.name, o.type, o.parent, o.ended]),
+    [
+      ['checkout-branch', 'tool', 'builder', true],
+      ['call-model', 'generation', 'builder', true],
+      ['commit-change', 'tool', 'builder', true],
+      ['run-install', 'tool', 'builder', true],
+      ['run-checks', 'tool', 'builder', true],
+      ['publish-branch', 'tool', 'builder', true],
+      ['open-pull-request', 'tool', 'builder', true],
+    ],
+  );
+  const groups: Array<[number, string[]]> = [[3, ['npm', 'ci', '--ignore-scripts']], [4, ['npm', 'test']]];
+  for (const [index, command] of groups) {
+    const group = trace.observations[index]!;
+    assert.equal(group.children.length, 1);
+    const one = group.children[0]!;
+    assert.deepEqual([one.name, one.type, one.parent, one.input, one.output], ['run-command', 'tool', group.name, { command }, 'fine']);
+    assert.equal(one.metadata.exit_code, '0');
+    assert.match(one.metadata.duration_ms ?? '', /^\d+$/);
+    assert.equal(group.metadata.outcome, 'done');
+  }
+  assert.equal(trace.observations[0]!.metadata.branch, BRANCH);
+  assert.equal(trace.observations[2]!.metadata.files, '1');
+  assert.equal(trace.observations[6]!.metadata.pull_request, '1');
+  assert.equal(trace.end?.outcome, 'done');
+});
+
+test('a failed check is a run-command with its exit code and level ERROR, below a failed run-install', async () => {
+  const fake = new RecordingLangfuse();
+  const w = checked([1, 0], { langfuse: fake });
+  await w.run();
+  const names = fake.traces[0]!.observations.map((o) => o.name);
+  assert.deepEqual(names, ['checkout-branch', 'call-model', 'commit-change', 'run-install', 'call-model', 'commit-change', 'run-install', 'run-checks', 'publish-branch', 'open-pull-request']);
+  const failed = fake.traces[0]!.observations[3]!;
+  assert.deepEqual([failed.level, failed.metadata.outcome], ['ERROR', 'failed']);
+  assert.deepEqual([failed.children[0]!.metadata.exit_code, failed.children[0]!.level, failed.children[0]!.statusMessage], ['1', 'ERROR', 'exit code 1']);
+});
+
+test('a build whose pull request cannot be opened ends failed with level ERROR', async () => {
+  const fake = new RecordingLangfuse();
+  const w = checked([0], { langfuse: fake });
+  w.github.createPullRequest = async () => {
+    throw new Error('HTTP 502');
+  };
+  await w.run();
+  const trace = fake.traces[0]!;
+  const open = trace.observations.find((o) => o.name === 'open-pull-request')!;
+  assert.deepEqual([open.level, open.statusMessage, open.metadata.outcome], ['ERROR', 'HTTP 502', 'failed']);
+  assert.deepEqual([trace.end?.outcome, trace.end?.level], ['failed', 'ERROR']);
+});
+
+test('with content mode metadata a build trace keeps its parts and carries no content', async () => {
+  const fake = new RecordingLangfuse();
+  fake.content = 'metadata';
+  const w = checked([0], { langfuse: fake });
+  await w.run();
+  const trace = fake.traces[0]!;
+  assert.equal(trace.observations.length, 7);
+  assert.deepEqual(contentIn(trace), []);
+  assert.doesNotMatch(JSON.stringify(trace), /Say hello|Round 1|fine/);
 });
 
 test('the copy of a real checkout holds the committed files and no .git', async () => {
