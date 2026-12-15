@@ -11,6 +11,8 @@ import { DEFAULT_CHECK_TIMEOUT_SECONDS, effectiveBudgets } from '../core/flow.ts
 import { questionsToAnswer } from '../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../core/select.ts';
 import { describeSource } from '../langfuse.ts';
+import { DEFAULT_TRACE_LIMIT, TRACES_UNREADABLE, noSuchTrace } from '../langfuse-commands.ts';
+import type { IssueTraceRow, TraceReads } from '../langfuse-commands.ts';
 import { ASSISTANT_HARNESSES, PROVIDER_NAMES, effectiveAssistant } from './assistant-setting.ts';
 import { API_KEY_MISSING, DEFAULT_HARNESS, HARNESSES, TOOL_HARNESSES, harnessById } from './harness.ts';
 import { describeRun } from './run.ts';
@@ -20,11 +22,29 @@ export const EDITOR_SURFACE = 'spec_editor';
 export const ARCHIVE_SURFACE = 'archive_confirm';
 export const ANSWER_SURFACE = 'spec_answers';
 export const SETTINGS_SURFACE = 'settings';
+export const TRACE_TREE_SURFACE = 'trace_tree';
+/** What the Traces section and the tree panel show while Langfuse is being read. */
+export const READING_LANGFUSE = 'Reading from Langfuse…';
 export const GENERATED_PREFIX = 'gen_';
 export const AGENT_PREFIX = 'agent_';
 export const agentSurfaceId = (agent: string): string => `${AGENT_PREFIX}${agent.replace(/-/g, '_')}`;
 
 const specOrder = (a: Spec, b: Spec): number => Number(a.id.slice(1)) - Number(b.id.slice(1)) || a.id.localeCompare(b.id);
+
+/** The line above the rows of the Traces section once Langfuse has answered. */
+const tracesState = (count: number): string =>
+  count === 0 ? 'Langfuse has no steps of this issue yet.' : `${count} step${count === 1 ? '' : 's'}, newest first (at most ${DEFAULT_TRACE_LIMIT}).`;
+
+/** One row of the Traces section: only what the reader returned, and the link to the trace. */
+const traceRowData = (row: IssueTraceRow): JsonObject => ({
+  traceId: row.traceId,
+  time: row.time,
+  step: row.step,
+  outcome: row.outcome,
+  duration: row.duration,
+  cost: row.cost,
+  open: `[Open](${row.url})`,
+});
 
 export class Dashboard {
   private readonly store: Store;
@@ -107,6 +127,61 @@ export class Dashboard {
     return `[Traces of this issue](${url}) · ${steps} step${steps === 1 ? '' : 's'} traced on this machine`;
   }
 
+  /** The reads of the Traces section; set by the server only when Langfuse is connected, so that the section is hidden otherwise. */
+  private traceReads: TraceReads | undefined;
+  /** Every read gets a number, so that an answer for a panel that was closed, reopened or read again since is dropped. */
+  private traceReadCount = 0;
+  private treeReadCount = 0;
+
+  /** Shows the Traces section in the Spec panel of a spec with an issue, from the next time a panel opens. */
+  setTraceReads(reads: TraceReads): void {
+    this.traceReads = reads;
+  }
+
+  /**
+   * Reads the traces of the open spec's issue into the Traces section. Called when the panel opens and on Refresh,
+   * never on its own. The panel is not held up: it shows "Reading from Langfuse…" until the answer comes, and a
+   * failure is the one sentence of `TRACES_UNREADABLE`, inside the section only.
+   */
+  async readTraces(id: string): Promise<void> {
+    const spec = this.store.getSpec(id);
+    if (!spec) throw new Error('That spec no longer exists.');
+    if (!this.traceReads) return this.status(TRACES_UNREADABLE);
+    // Only the open panel has a section to fill.
+    if (this.editingSpec !== id || spec.issue === undefined) return;
+    const count = ++this.traceReadCount;
+    this.surfaces.setData(EDITOR_SURFACE, '/traces', { state: READING_LANGFUSE, rows: [] });
+    const read = await this.traceReads.rows(spec.issue);
+    if (count !== this.traceReadCount || this.editingSpec !== id) return;
+    this.surfaces.setData(EDITOR_SURFACE, '/traces', read.ok ? { state: tracesState(read.value.length), rows: read.value.map(traceRowData) } : { state: read.message, rows: [] });
+  }
+
+  /** Opens a panel with the observation tree of one trace: the text `agent-mut langfuse show --trace <id>` prints. */
+  async showTraceTree(traceId: string): Promise<void> {
+    if (!traceId) throw new Error('Name the trace to show.');
+    if (!this.traceReads) return this.status(TRACES_UNREADABLE);
+    const count = ++this.treeReadCount;
+    this.surfaces.create(TRACE_TREE_SURFACE, this.treeComponents(), { tree: { trace: traceId, text: READING_LANGFUSE } });
+    const read = await this.traceReads.tree(traceId);
+    if (count !== this.treeReadCount || !this.surfaces.has(TRACE_TREE_SURFACE)) return;
+    this.surfaces.setData(TRACE_TREE_SURFACE, '/tree/text', read.ok ? (read.value ?? noSuchTrace(traceId)) : read.message);
+  }
+
+  /** The tree panel. The text is plain, so that its indentation and every character stay as `langfuse show` prints them. */
+  private treeComponents(): Component[] {
+    const ui = new Builder('tree');
+    ui.column(
+      [
+        ui.text('Trace tree', 'h3'),
+        ui.add('Text', { text: bind('/tree/text'), plain: true }, 'tree_text'),
+        ui.button('Close', event('surface.close', { surfaceId: TRACE_TREE_SURFACE })),
+      ],
+      {},
+      'root',
+    );
+    return ui.components;
+  }
+
   /** Remembers the prompt version an agent's step ran on (undefined: local instructions) and shows it in the Agents tab. */
   setPromptVersion(agent: string, version: number | undefined): void {
     if (version === undefined) this.promptVersions.delete(agent);
@@ -163,14 +238,19 @@ export class Dashboard {
     const spec = this.store.getSpec(id);
     if (!spec) throw new Error('That spec no longer exists.');
     this.closeSurface(ANSWER_SURFACE);
-    this.surfaces.create(EDITOR_SURFACE, this.editorComponents(id), { spec: this.editorData(spec) });
+    // The Traces section keeps its data apart from `/spec`, which is replaced when the spec changes.
+    const reads = this.traceReads !== undefined && spec.issue !== undefined;
+    const traces = { state: reads ? READING_LANGFUSE : 'Press Refresh to read the steps from Langfuse.', rows: [] };
+    this.surfaces.create(EDITOR_SURFACE, this.editorComponents(id), { spec: this.editorData(spec), traces });
     this.editing = { id, updatedAt: spec.updatedAt, running: this.store.running.has(id) };
+    // Opening the panel is one of the two moments the traces are read; the other is Refresh. The read never throws.
+    if (reads) void this.readTraces(id).catch(() => {});
   }
 
   closeSurface(surfaceId: string): void {
     if (surfaceId === EDITOR_SURFACE) this.editing = undefined;
     if (surfaceId === ANSWER_SURFACE) this.answering = undefined;
-    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId === SETTINGS_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
+    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId === SETTINGS_SURFACE || surfaceId === TRACE_TREE_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
       this.surfaces.delete(surfaceId);
     }
   }
@@ -832,6 +912,40 @@ export class Dashboard {
     return ui.components;
   }
 
+  /**
+   * The Traces section of the Spec panel: only for a spec with an issue while Langfuse is connected. One row per step,
+   * with the outcome word as Langfuse has it (so `blocked` and `failed` read as such), a link to the trace and a
+   * button for its tree. Names and outcomes come from Langfuse, so they are plain text.
+   */
+  private tracesSection(ui: Builder, specId: string): string[] {
+    if (!this.traceReads || this.store.getSpec(specId)?.issue === undefined) return [];
+    const row = ui.add(
+      'Card',
+      {
+        child: ui.row(
+          [
+            ui.add('Text', { text: bind('time'), variant: 'caption' }),
+            ui.add('Text', { text: bind('step'), plain: true, weight: 1 }),
+            ui.add('Text', { text: bind('outcome'), plain: true }),
+            ui.add('Text', { text: bind('duration'), variant: 'caption' }),
+            ui.add('Text', { text: bind('cost'), variant: 'caption' }),
+            ui.add('Text', { text: bind('open') }),
+            ui.button('Show the tree', event('spec.tree', { trace: bind('traceId') }), 'borderless'),
+          ],
+          { align: 'center' },
+        ),
+      },
+      'trace_row',
+    );
+    return [
+      ui.add('Divider'),
+      ui.text('Traces', 'h4'),
+      ui.add('Text', { text: bind('/traces/state'), variant: 'caption' }, 'traces_state'),
+      ui.add('List', { children: each('/traces/rows', row) }, 'traces_list'),
+      ui.button('Refresh', event('spec.traces', { id: bind('/spec/id') })),
+    ];
+  }
+
   private editorComponents(specId: string): Component[] {
     const ui = new Builder('editor');
     const flow = this.store.flow;
@@ -890,6 +1004,7 @@ export class Dashboard {
           : []),
         ui.add('TextField', { label: 'Spec (Markdown)', value: bind('/spec/body'), variant: 'longText' }),
         ui.row(actions),
+        ...this.tracesSection(ui, specId),
         // The discussion of the issue: shown as pulled from GitHub, with nothing to type into or press.
         ui.add('Divider'),
         ui.text('Discussion on GitHub', 'h4'),

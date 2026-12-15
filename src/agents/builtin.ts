@@ -1158,6 +1158,9 @@ const specAgent: Agent = {
     open: (input, { dashboard }) => dashboard.openSpec(textOf(input, 'id', 60)),
     // The plain editor, also for a spec that waits for a person ("Open the full spec" in the answer form).
     edit: (input, { dashboard }) => dashboard.openEditor(textOf(input, 'id', 60)),
+    // The Traces section of the Spec panel: Refresh reads the issue's steps again; "Show the tree" opens one step's tree.
+    traces: (input, { dashboard }) => dashboard.readTraces(textOf(input, 'id', 60)),
+    tree: (input, { dashboard }) => dashboard.showTraceTree(textOf(input, 'trace', 100)),
     // A person answers the questions of a marked spec: the answers go to the spec and its issue, and the mark is cleared.
     answer: (input, context) => {
       const { store, dashboard } = context;
