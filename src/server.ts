@@ -142,7 +142,7 @@ export function createApp(options: {
   // The link needs the project id, one request away: the panel shows it once it is known, and never waits for it.
   if (langfuse.enabled && reader) {
     // The Traces section reads through the same functions as `agent-mut langfuse traces | show`; the keys stay here.
-    dashboard.setTraceReads(panelReads(reader, () => traceRepo(runtime.context)));
+    dashboard.setTraceReads(panelReads(reader, () => traceRepo(runtime.context), undefined, langfuse.content ?? DEFAULT_CONTENT_MODE));
     void reader.projectId().then(
       (projectId) => dashboard.setTraceLink((spec) => (spec.issue === undefined ? undefined : sessionUrl({ baseUrl: reader.baseUrl, projectId }, traceSession(traceRepo(runtime.context), spec)))),
       () => {},

@@ -28,6 +28,9 @@ export interface Observation {
   sessionId?: string;
   /** The string values of the metadata only: agent-mut sends no others. */
   metadata: Record<string, string>;
+  /** The input and the output as text (JSON for other values); read only when asked for with `content`. */
+  input?: string;
+  output?: string;
 }
 
 /** Which root observations to list. Every field narrows the list. */
@@ -48,8 +51,8 @@ export interface LangfuseReader {
   readonly secrets: readonly string[];
   /** Root observations (one per trace), newest first. */
   roots(query: RootQuery): Promise<Observation[]>;
-  /** Every observation of one trace, in no particular order; empty when there is no such trace. */
-  observations(traceId: string): Promise<Observation[]>;
+  /** Every observation of one trace, in no particular order; empty when there is no such trace. With `content`, also the input and output. */
+  observations(traceId: string, options?: { content?: boolean }): Promise<Observation[]>;
   /** The id of the project the keys belong to. */
   projectId(): Promise<string>;
 }
@@ -58,6 +61,8 @@ const OBSERVATIONS = '/api/public/v2/observations';
 const PROJECTS = '/api/public/projects';
 /** The field groups the v2 endpoint returns; without them it answers with the core fields only. */
 const FIELDS = 'core,basic,time,metadata,model,usage';
+/** The same, with the input and output: only the trace panel asks for them, and only under the `full` content mode. */
+const CONTENT_FIELDS = `${FIELDS},io`;
 const PAGE_SIZE = 100;
 /** Most pages read for one question, so that a wrong cursor never loops. */
 const MAX_PAGES = 20;
@@ -76,6 +81,9 @@ const record = (value: unknown): Record<string, unknown> => {
   }
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 };
+/** An input or an output as text: a string as it is, any other value as JSON; undefined when there is none. */
+const content = (value: unknown): string | undefined =>
+  value === undefined || value === null || value === '' ? undefined : typeof value === 'string' ? value : JSON.stringify(value, null, 2);
 
 /** One observation of the API's answer, or undefined when it lacks an id, a trace id or a start time. */
 export function parseObservation(raw: unknown): Observation | undefined {
@@ -104,6 +112,8 @@ export function parseObservation(raw: unknown): Observation | undefined {
     statusMessage: text(r.statusMessage),
     sessionId: text(r.sessionId),
     metadata,
+    input: content(r.input),
+    output: content(r.output),
   };
   return Object.fromEntries(Object.entries(observation).filter(([, value]) => value !== undefined)) as unknown as Observation;
 }
@@ -137,7 +147,7 @@ export function createLangfuseReader(config: LangfuseConfig, fetcher: typeof fet
     const found: Observation[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES && found.length < limit; page++) {
-      const body = await get(OBSERVATIONS, { ...params, fields: FIELDS, limit: String(Math.min(PAGE_SIZE, limit - found.length)), ...(cursor ? { cursor } : {}) });
+      const body = await get(OBSERVATIONS, { fields: FIELDS, ...params, limit: String(Math.min(PAGE_SIZE, limit - found.length)), ...(cursor ? { cursor } : {}) });
       for (const raw of Array.isArray(body.data) ? body.data : []) {
         const observation = parseObservation(raw);
         if (observation && keep(observation)) found.push(observation);
@@ -163,8 +173,8 @@ export function createLangfuseReader(config: LangfuseConfig, fetcher: typeof fet
         Object.entries(query.metadata ?? {}).every(([key, value]) => o.metadata[key] === value);
       return (await pages(params, query.limit, matches)).sort(newestFirst);
     },
-    async observations(traceId) {
-      return pages({ traceId }, MAX_TRACE_OBSERVATIONS, (o) => o.traceId === traceId);
+    async observations(traceId, options = {}) {
+      return pages({ traceId, ...(options.content ? { fields: CONTENT_FIELDS } : {}) }, MAX_TRACE_OBSERVATIONS, (o) => o.traceId === traceId);
     },
     projectId() {
       if (project) return project;

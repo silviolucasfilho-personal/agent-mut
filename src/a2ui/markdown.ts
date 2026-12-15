@@ -92,7 +92,7 @@ class Renderer {
   private blocky(id: string, depth = 0): boolean {
     const component = this.byId.get(id);
     if (!component || depth > MAX_DEPTH) return false;
-    if (['List', 'Tabs', 'KanbanColumn', 'Divider'].includes(component.component)) return true;
+    if (['List', 'Tabs', 'KanbanColumn', 'Divider', 'Tree'].includes(component.component)) return true;
     if (component.component === 'TextField') return component.variant === 'longText';
     if (component.component === 'KanbanCard' || !CONTAINERS.has(component.component)) return false;
     const list = component.children;
@@ -111,6 +111,30 @@ class Renderer {
       context[key] = pointer && resolved !== null && typeof resolved === 'object' ? { '@path': pointer } : resolved;
     }
     return ` → \`${action.event.name} ${JSON.stringify({ ...context, ...extra })}\``;
+  }
+
+  /**
+   * A Tree as an indented list: `▾` before an open node, `▸` before a closed one, nothing before a leaf, and the
+   * selected node in bold with `(selected)`. The children of a closed node are left out. Labels are plain text.
+   */
+  private tree(component: Component, scope: string): string {
+    const expanded = this.value(component.expanded, scope);
+    const open = new Set(Array.isArray(expanded) ? expanded.map(String) : []);
+    const selected = this.text(component.selected, scope);
+    const lines: string[] = [];
+    const walk = (nodes: Json, depth: number): void => {
+      if (!Array.isArray(nodes) || depth > MAX_DEPTH) return;
+      for (const node of nodes.filter(isObject)) {
+        const id = typeof node.id === 'string' || typeof node.id === 'number' ? String(node.id) : '';
+        const children = Array.isArray(node.children) ? node.children : [];
+        const arrow = children.length === 0 ? '' : open.has(id) ? '▾ ' : '▸ ';
+        const label = plainMarkdown(oneLine(typeof node.label === 'string' ? node.label : id));
+        lines.push(`${'  '.repeat(depth)}- ${arrow}${id === selected ? `**${label}** (selected)` : label}`);
+        if (arrow === '▾ ') walk(children, depth + 1);
+      }
+    };
+    walk(this.value(component.nodes, scope), 0);
+    return lines.length > 0 ? lines.join('\n') : '_Nothing here._';
   }
 
   inline(id: string, scope: string, depth = 0): string {
@@ -222,6 +246,10 @@ class Renderer {
       }
       case 'Divider':
         return ['---'];
+      case 'Tree': {
+        const select = this.action(component.action, scope, { id: '<node id>' });
+        return [this.tree(component, scope), ...(select ? [`Select a node${select}`] : [])];
+      }
       case 'TextField': {
         if (component.variant !== 'longText') return [this.inline(id, scope, depth)];
         const value = this.text(component.value, scope).trim();

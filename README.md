@@ -505,9 +505,13 @@ during its step.
 
 The same list as `agent-mut langfuse traces --issue N` is in the Spec panel too, in its **Traces** section (a spec
 with an issue, while Langfuse is connected): the 20 newest steps with time, step, outcome, duration, cost and an
-*Open* link to the trace. *Show the tree* opens the text of `langfuse show` for that step. The section reads when
-the panel opens and on *Refresh* only, waits at most 5 seconds, and shows one sentence when Langfuse cannot be read;
-`agent-mut act spec.traces '{"id":"s3"}'` and `spec.tree '{"trace":"<id>"}'` do the same.
+*Open* link to the trace. *Show the tree* opens a panel with the step's observations as a collapsible tree, the
+trace and its first level open, and the details of the selected observation beside it: name, type, start, duration
+(none while it has not ended), model, tokens, cost, level and status message, and under the `full` content mode its
+input and output, each cut at 4,000 characters with a `… [cut, N more characters]` line. An observation whose parent
+is missing is shown under the trace. The section reads when the panel opens and on *Refresh* only, waits at most 5
+seconds, and shows one sentence when Langfuse cannot be read; `agent-mut act spec.traces '{"id":"s3"}'`,
+`spec.tree '{"trace":"<id>"}'` and `spec.treeSelect '{"id":"<observation id>"}'` do the same.
 
 In the Langfuse UI, open *Tracing → Traces* and add filters:
 
@@ -630,7 +634,14 @@ src/github/                        `gh` wrapper, the issue sync and its automati
 
 The catalog (`GET /a2ui/catalog.json`) is a subset of the A2UI basic catalog —
 Text, Image, Row, Column, List, Card, Tabs, Divider, Button, TextField, CheckBox,
-ChoicePicker — plus `Badge`, `Mermaid`, `KanbanColumn` and `KanbanCard`.
+ChoicePicker — plus `Badge`, `Mermaid`, `Tree`, `KanbanColumn` and `KanbanCard`.
+
+`Tree` draws a collapsible tree. `nodes` is a list of `{ id, label, detail?, children? }` (a literal or a data
+binding), `selected` is the id of the selected node, two-way bound to the data model, and `expanded` lists the ids
+that start open. Clicking a node's arrow opens or closes it and clicking its label selects it; with the keyboard,
+the arrow keys open, close and move, and Enter selects. An optional `action` is sent with the selected id under
+`id`. The component knows nothing of Langfuse; `agent-mut render` prints it as an indented list with `▸`/`▾` and the
+selected node in bold.
 
 `Mermaid` draws a diagram from Mermaid text. `source` is required (a literal or a
 data binding) and `title` is the optional accessible label. The renderer loads the

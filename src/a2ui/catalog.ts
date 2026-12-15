@@ -93,6 +93,14 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
     required: ['nodes', 'edges'],
     optional: ['action', 'emptyText'],
   },
+  Tree: {
+    description:
+      'A collapsible tree. nodes is [{id, label, detail?, children?}], children having the same shape. selected is a two-way binding to the id of the ' +
+      'selected node; expanded is the list of ids that start open. The arrow of a node (or ArrowRight/ArrowLeft) opens and closes it; its label ' +
+      "(or Enter) selects it. When a node is selected, action is sent with the node's id added to its context under the key `id`.",
+    required: ['nodes'],
+    optional: ['selected', 'expanded', 'action'],
+  },
   KanbanColumn: {
     description:
       'A board column that accepts dropped KanbanCards. When a card is dropped, dropAction is sent with the ' +

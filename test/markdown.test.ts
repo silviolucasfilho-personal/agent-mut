@@ -79,6 +79,24 @@ test('generated components are rendered too, and a reference loop ends', () => {
   assert.equal(renderMarkdown(surface).markdown, '### Specs\n\n- A · [x] shared\n- B · [ ] shared');
 });
 
+test('a Tree is an indented list: ▾ for an open node, ▸ for a closed one, none for a leaf, and the selected node marked', () => {
+  const surface: SurfaceView = {
+    surfaceId: 'gen_tree',
+    dataModel: {
+      nodes: [{ id: 'r', label: 'root', children: [{ id: 'a', label: 'a_1', children: [{ id: 'a1', label: 'hidden' }] }, { id: 'b', label: 'b', children: [{ id: 'b1', label: 'leaf' }] }] }],
+      open: ['r', 'b'],
+      selected: 'b1',
+    },
+    components: [
+      { id: 'root', component: 'Tree', nodes: { '@path': '/nodes' }, expanded: { '@path': '/open' }, selected: { '@path': '/selected' }, action: { event: { name: 'pick', context: {} } } },
+    ],
+  };
+  // Labels are plain text: `_` is escaped. The children of a closed node are left out.
+  assert.equal(renderMarkdown(surface).markdown, ['- ▾ root', '  - ▸ a\\_1', '  - ▾ b', '    - **leaf** (selected)'].join('\n'));
+  assert.equal(renderMarkdown(surface, { actions: true }).markdown.split('\n\n')[1], 'Select a node → `pick {"id":"<node id>"}`');
+  assert.equal(renderMarkdown({ ...surface, dataModel: {} }).markdown, '_Nothing here._');
+});
+
 test('references in an action context are filled in from the data model', () => {
   const data = { flow: { columns: [{ id: 'a' }] }, draft: { title: 'x' } };
   assert.deepEqual(resolveRefs({ id: 'a', columns: { '@path': '/flow/columns' }, title: { '@path': '/draft/title' }, gone: { '@path': '/nope' } }, data), {

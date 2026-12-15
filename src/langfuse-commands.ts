@@ -1,7 +1,7 @@
 // `agent-mut langfuse traces | show | web`: what Langfuse recorded, read back through a `LangfuseReader`. Each command
 // formats what the reader gives and never touches the network itself. Langfuse off (no reader) or a failing reader
 // ends a command with exit code 1 and one sentence. The Traces section of the Spec panel reads through the same
-// functions (`issueTraceRows`, `traceTreeText`), wrapped by `panelReads` so that a failure is one fixed sentence, and
+// functions (`issueTraceRows`, and `traceTreeNodes` beside `traceTreeText` for its trace panel), wrapped by `panelReads` so that a failure is one fixed sentence, and
 // so do the `list_traces` and `get_trace` tools of an agent (`agents/trace-tools.ts`).
 
 import { PROMPT_TIMEOUT_MS } from './langfuse.ts';
@@ -9,6 +9,8 @@ import { readerFailure } from './langfuse-read.ts';
 import type { LangfuseReader, Observation, RootQuery } from './langfuse-read.ts';
 import { runUrl, sessionUrl, traceUrl, tracesUrl } from './langfuse-links.ts';
 import { traceSession } from './trace-step.ts';
+import { DEFAULT_CONTENT_MODE } from './trace-content.ts';
+import type { ContentMode } from './trace-content.ts';
 
 /** What a command prints, and its exit code: stdout when the code is 0, stderr otherwise. */
 export interface CommandResult {
@@ -218,6 +220,87 @@ export async function traceTreeText(reader: LangfuseReader, traceId: string): Pr
   return `trace ${traceId}\n${observationTree(observations)}`;
 }
 
+/** The most characters of an input or an output that the trace panel shows. */
+export const MAX_CONTENT_CHARS = 4000;
+
+/** `text` cut at `max` characters, with a visible last line that says how many were left out. */
+export function cutText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max)}\n… [cut, ${text.length - max} more characters]`;
+}
+
+/**
+ * The detail of one observation in the trace panel, a line each: name, type, start, duration (only when it ended),
+ * model, tokens, cost, level and status message, what is known; under the `full` content mode also its input and
+ * output, each cut at 4,000 characters.
+ */
+export function observationDetail(observation: Observation, contentMode: ContentMode): string[] {
+  const lines = [`Name: ${observation.name}`, `Type: ${observation.type}`, `Start: ${timeOf(observation.startTime)} UTC`];
+  const duration = durationOf(observation);
+  if (duration !== '-') lines.push(`Duration: ${duration}`);
+  if (observation.model) lines.push(`Model: ${observation.model}`);
+  if (observation.inputTokens !== undefined || observation.outputTokens !== undefined) lines.push(`Tokens: ${observation.inputTokens ?? 0} in / ${observation.outputTokens ?? 0} out`);
+  if (observation.cost !== undefined) lines.push(`Cost: ${costText(observation.cost)}`);
+  if (observation.level) lines.push(`Level: ${observation.level}`);
+  if (observation.statusMessage) lines.push(`Status message: ${observation.statusMessage}`);
+  if (contentMode === 'full') {
+    if (observation.input !== undefined) lines.push(`Input:\n${cutText(observation.input, MAX_CONTENT_CHARS)}`);
+    if (observation.output !== undefined) lines.push(`Output:\n${cutText(observation.output, MAX_CONTENT_CHARS)}`);
+  }
+  return lines;
+}
+
+// A type alias, not an interface, so that it is assignable to the Json the dashboard serves.
+/** One node of the `Tree` component: `detail` is the text shown beside the tree when the node is selected. */
+export type TreeNode = { id: string; label: string; detail: string; children: TreeNode[] };
+
+/** The id of the root node of a trace's tree; observation ids never start with `trace:`. */
+export const traceNodeId = (traceId: string): string => `trace:${traceId}`;
+
+/**
+ * The observations of one trace as the nodes of the `Tree` component: a root node for the trace, each observation
+ * below its parent, or below the root when its parent is not in the list, and each level in the order the
+ * observations started. `expanded` holds the root and the first level, the nodes that start open.
+ */
+export function observationsToTreeNodes(traceId: string, observations: Observation[], contentMode: ContentMode = DEFAULT_CONTENT_MODE): { nodes: TreeNode[]; expanded: string[] } {
+  const rootId = traceNodeId(traceId);
+  const ids = new Set(observations.map((o) => o.id));
+  const below = new Map<string, Observation[]>();
+  for (const observation of observations) {
+    const parent = observation.parentId !== undefined && ids.has(observation.parentId) ? observation.parentId : rootId;
+    below.set(parent, [...(below.get(parent) ?? []), observation]);
+  }
+  // Each observation is placed once, so that a parent loop in the data cannot recurse without end.
+  const placed = new Set<string>();
+  const nodesBelow = (parent: string): TreeNode[] =>
+    [...(below.get(parent) ?? [])]
+      .sort((a, b) => a.startTime.localeCompare(b.startTime))
+      .filter((o) => {
+        if (placed.has(o.id)) return false;
+        placed.add(o.id);
+        return true;
+      })
+      .map((o) => ({
+        id: o.id,
+        label: [o.name, o.type, durationOf(o)].filter((part) => part !== '-').join(' · '),
+        detail: observationDetail(o, contentMode).join('\n'),
+        children: nodesBelow(o.id),
+      }));
+  const children = nodesBelow(rootId);
+  const cost = traceCost(observations);
+  const detail = [`Trace: ${traceId}`, `Observations: ${observations.length}`, ...(cost === undefined ? [] : [`Cost: ${costText(cost)}`])];
+  const root: TreeNode = { id: rootId, label: `trace ${traceId}`, detail: detail.join('\n'), children };
+  return { nodes: [root], expanded: [rootId, ...children.map((child) => child.id)] };
+}
+
+/** The tree of one trace for the trace panel, from the same reader as `traceTreeText`; undefined when there is no such trace. */
+export async function traceTreeNodes(reader: LangfuseReader, traceId: string, contentMode: ContentMode): Promise<{ nodes: TreeNode[]; expanded: string[] } | undefined> {
+  // The input and output are asked for only when they are shown.
+  const observations = await reader.observations(traceId, { content: contentMode === 'full' });
+  if (observations.length === 0) return undefined;
+  return observationsToTreeNodes(traceId, observations, contentMode);
+}
+
 /** What the Spec panel says when the traces cannot be read, whatever the cause: fixed, so that no key, URL or header of an error reaches the screen. */
 export const TRACES_UNREADABLE = 'The traces could not be read: Langfuse is off, cannot be reached, or refused the keys.';
 
@@ -249,13 +332,19 @@ export interface TraceReads {
   rows(issue: number): Promise<QuietRead<IssueTraceRow[]>>;
   /** The tree text of `langfuse show` for one trace; undefined when there is no such trace. */
   tree(traceId: string): Promise<QuietRead<string | undefined>>;
+  /** The nodes of the trace panel's `Tree` for one trace, and the ids that start open; undefined when there is no such trace. */
+  nodes(traceId: string): Promise<QuietRead<{ nodes: TreeNode[]; expanded: string[] } | undefined>>;
 }
 
-/** The Spec panel's reads over `reader` (undefined when Langfuse is off), from the same functions as the commands. */
-export function panelReads(reader: LangfuseReader | undefined, repo: () => string, timeoutMs = PROMPT_TIMEOUT_MS): TraceReads {
+/**
+ * The Spec panel's reads over `reader` (undefined when Langfuse is off), from the same functions as the commands.
+ * `content` is the content mode the traces are sent with: the trace panel shows inputs and outputs only under `full`.
+ */
+export function panelReads(reader: LangfuseReader | undefined, repo: () => string, timeoutMs = PROMPT_TIMEOUT_MS, content: ContentMode = DEFAULT_CONTENT_MODE): TraceReads {
   return {
     rows: (issue) => readQuietly(reader, (r) => issueTraceRows(r, repo(), issue), timeoutMs),
     tree: (traceId) => readQuietly(reader, (r) => traceTreeText(r, traceId), timeoutMs),
+    nodes: (traceId) => readQuietly(reader, (r) => traceTreeNodes(r, traceId, content), timeoutMs),
   };
 }
 
