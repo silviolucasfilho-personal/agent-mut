@@ -467,7 +467,8 @@ The keys are read from the environment only; they are never stored or shown. The
 
 The Spec panel of an issue shows **Traces of this issue**, a link to its session, and the number of steps
 traced on this machine (`n`), once Langfuse is connected and has told agent-mut its project id. The
-*Activity* tab shows the trace id at the end of a step's line.
+*Activity* tab shows the trace id at the end of a step's line; for an agent, at the end of each line it writes
+during its step.
 
 In the Langfuse UI, open *Tracing → Traces* and add filters:
 

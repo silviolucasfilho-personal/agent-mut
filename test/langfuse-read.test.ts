@@ -229,18 +229,23 @@ test('the Spec panel links to the traces of its issue with the step count, only 
     const local = store.createSpec({ title: 'Draft' });
     const app = createApp({ store, llm: new FakeLlm(), github: undefined, lookup: anyProgram, reader: new FakeLangfuseReader(), ...(connected ? { langfuse: new RecordingLangfuse() } : {}) });
     await settle();
+    const shown = (): string => renderMarkdown(surfacesOf(app.surfaces.snapshot()).find((v) => v.surfaceId === EDITOR_SURFACE)!).markdown;
     const panel = (id: string): string => {
       app.runtime.context.dashboard.openSpec(id);
-      const view = surfacesOf(app.surfaces.snapshot()).find((v) => v.surfaceId === EDITOR_SURFACE)!;
-      return renderMarkdown(view).markdown;
+      return shown();
     };
-    return { store, created, local, panel };
+    return { store, created, local, panel, shown };
   };
   const on = await setUp(true);
   const url = sessionUrl({ baseUrl: 'https://langfuse.test', projectId: 'p1' }, `${basename(on.store.projectDir)}#7`);
   assert.ok(on.panel(on.created.id).includes(`[Traces of this issue](${url}) · 3 steps traced on this machine`));
   // A spec without an issue has no issue to link to.
   assert.doesNotMatch(on.panel(on.local.id), /Traces of this issue/);
+  // Once it gains its issue, the open panel shows the link without being opened again.
+  on.store.saveSpec({ ...on.store.getSpec(on.local.id)!, issue: 8 });
+  await settle();
+  const later = sessionUrl({ baseUrl: 'https://langfuse.test', projectId: 'p1' }, `${basename(on.store.projectDir)}#8`);
+  assert.ok(on.shown().includes(`[Traces of this issue](${later}) · 0 steps traced on this machine`));
 
   const off = await setUp(false);
   assert.doesNotMatch(off.panel(off.created.id), /Traces of this issue/);

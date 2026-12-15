@@ -835,7 +835,6 @@ export class Dashboard {
   private editorComponents(specId: string): Component[] {
     const ui = new Builder('editor');
     const flow = this.store.flow;
-    const spec = this.store.getSpec(specId);
     const others = this.store
       .specs()
       .filter((spec) => spec.id !== specId)
@@ -868,8 +867,9 @@ export class Dashboard {
       [
         ui.text('Spec', 'h3'),
         ui.text(bind('/spec/info'), 'caption'),
-        // Only while Langfuse is connected and the spec has an issue.
-        ...(spec && this.traceText(spec) ? [ui.add('Text', { text: bind('/spec/traces'), variant: 'caption' }, 'spec_traces')] : []),
+        // Always there, so that a spec that gains its issue while the panel is open shows the link at once: the text is
+        // empty (and hidden) unless Langfuse is connected and the spec has an issue.
+        ui.add('Text', { text: bind('/spec/traces'), variant: 'caption' }, 'spec_traces'),
         ui.add('TextField', { label: 'Title', value: bind('/spec/title') }),
         ui.add('ChoicePicker', {
           label: 'Column',

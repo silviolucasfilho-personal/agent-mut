@@ -36,6 +36,15 @@ export function signedInLogin(context: Context): Promise<string | undefined> {
 /** The repository the sessions are named after: `<owner>/<repo>`, or the project's name without GitHub. */
 export const traceRepo = (context: Context): string => context.github?.repo ?? context.store.repo ?? basename(context.store.projectDir);
 
+/**
+ * Writes an activity log line of a step: with ` · trace <id>` at its end and the id kept on the entry when the step
+ * is traced, as it is otherwise. A column agent's lines pass `context.traceId`, the id of its step in progress.
+ */
+export function logStep(context: Context, agent: string, message: string, traceId: string | undefined): void {
+  if (traceId) context.store.log(agent, `${message} · trace ${traceId}`, traceId);
+  else context.store.log(agent, message);
+}
+
 export interface StepRecord {
   outcome: Outcome;
   /** Why the step was blocked or failed: its status message. */
@@ -63,8 +72,7 @@ export function recordStep(context: Context, spec: Spec, name: CardStep | AdminS
   const write = (traceId?: string): void => {
     if (!step.log) return;
     try {
-      if (traceId) context.store.log(step.log.agent, `${step.log.message} · trace ${traceId}`, traceId);
-      else context.store.log(step.log.agent, step.log.message);
+      logStep(context, step.log.agent, step.log.message, traceId);
     } catch {
       // The log line is not the step: a failure to write it does not fail the step.
     }
