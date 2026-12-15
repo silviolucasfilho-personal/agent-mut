@@ -21,6 +21,7 @@ import type { Json, JsonObject, ServerMessage } from '../src/a2ui/protocol.ts';
 import { ANSWER_SURFACE, APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { realpathSync } from 'node:fs';
 import { pushPrompts, promptStatus } from '../src/agents/prompts.ts';
+import { stepRecorder } from '../src/agents/step-trace.ts';
 import { guarded, langfuseConfig, noopLangfuse, scrubSecrets } from '../src/langfuse.ts';
 import type { Langfuse } from '../src/langfuse.ts';
 import { contentModeOf } from '../src/trace-content.ts';
@@ -262,7 +263,7 @@ async function main(): Promise<number> {
   const shareNow = async (): Promise<string | undefined> => {
     if (!github || values['no-auto-sync'] || !store.autoSync || !store.unshared()) return undefined;
     try {
-      return describeReport(await syncAll(store, github));
+      return describeReport(await syncAll(store, github, { record: stepRecorder({ store, github, langfuse }) }));
     } catch (error) {
       return `Not shared yet, GitHub could not be reached: ${error instanceof Error ? error.message : String(error)}`;
     }
@@ -322,7 +323,7 @@ async function main(): Promise<number> {
         process.stderr.write('No GitHub repository was found. Run inside a repository that `gh` can reach, or pass --repo.\n');
         return 1;
       }
-      const report = await syncAll(store, github);
+      const report = await syncAll(store, github, { record: stepRecorder({ store, github, langfuse }) });
       process.stdout.write(`${describeReport(report)}\n`);
       return report.notes.length > 0 ? 1 : 0;
     }

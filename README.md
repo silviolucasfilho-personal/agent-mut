@@ -428,7 +428,14 @@ The keys are read from the environment only; they are never stored or shown. The
   `change-budgets`, `change-rules`, `change-guardrails`, `change-checks`, `start-run` (other limits than the
   defaults), `save-agent` and `delete-agent`. These are about no spec, so they go in the session
   `<owner>/<repo>:workspace`, are not counted in any spec's `n` and get their trace id from Langfuse.
-  Sync does not make traces yet.
+- **Sync.** Each spec a sync pulled or pushed and changed is one `sync-spec` trace (a `span`) in the spec's
+  session (the session of its new issue for a spec shared for the first time), with `actor` `sync` and
+  `changed`, the comma-separated list of what changed, in this order: `title`, `body`, `labels`, `column`,
+  `comments`, `state`. A difference in line endings, trailing space or the order of labels and comments is no
+  change, and a sync that changed nothing records nothing. A spec the sync could not share has outcome `failed`,
+  level `ERROR` and the reason as status message; under `AGENT_MUT_TRACE_CONTENT=metadata` that reason is a fixed
+  sentence, because it may name the spec, and the real one stays in the activity log. Recording never makes the
+  sync wait or fail.
 - **Autonomous runs.** A run is one `autonomous-run` trace in the session `run:<run id>`, open for the whole
   run, with an event for each decision: `pick-spec`, `skip-spec` with the `reason` (`marked`, `claimed`,
   `dependency`) and `stop-run` when a budget ends it. Its outcome is `done`, `budget-stopped` or `failed`. The

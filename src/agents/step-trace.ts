@@ -1,5 +1,6 @@
 // The traces of the steps of a spec that make no model call: creating, editing, moving and archiving a card,
-// answering or clearing a mark, claiming and releasing the issue, and the refusals of those steps. Each one is a
+// answering or clearing a mark, claiming and releasing the issue, what a sync changed of it (`sync-spec`, through a
+// `StepRecorder` that the sync's callers build), and the refusals of those steps. Each one is a
 // short trace of its own in the spec's session, with a trace id that its seed gives (see `trace-step.ts`).
 // A refusal for want of the admin role that is about no spec is a trace in the workspace session instead.
 // Recording never fails a step and never makes it wait: without Langfuse nothing happens, and an error is swallowed.
@@ -16,12 +17,15 @@ import type { Context } from './runtime.ts';
 /** An agent's name, for an agent step that was refused before it started. */
 type AgentName = string;
 
+/** What recording a step needs of a `Context`: the store, GitHub and the Langfuse client. A command without a workspace has them too. */
+export type TraceContext = Pick<Context, 'store' | 'github' | 'langfuse'>;
+
 const logins = new WeakMap<GitHub, Promise<string | undefined>>();
 /** The logins already answered, so that a step does not wait for a question that was asked before. */
 const answered = new WeakMap<GitHub, string | undefined>();
 
 /** The signed-in GitHub login when it is known, asked once. */
-export function signedInLogin(context: Context): Promise<string | undefined> {
+export function signedInLogin(context: Pick<Context, 'github'>): Promise<string | undefined> {
   const { github } = context;
   if (!github) return Promise.resolve(undefined);
   let login = logins.get(github);
@@ -34,13 +38,13 @@ export function signedInLogin(context: Context): Promise<string | undefined> {
 }
 
 /** The repository the sessions are named after: `<owner>/<repo>`, or the project's name without GitHub. */
-export const traceRepo = (context: Context): string => context.github?.repo ?? context.store.repo ?? basename(context.store.projectDir);
+export const traceRepo = (context: Pick<Context, 'store' | 'github'>): string => context.github?.repo ?? context.store.repo ?? basename(context.store.projectDir);
 
 /**
  * Writes an activity log line of a step: with ` · trace <id>` at its end and the id kept on the entry when the step
  * is traced, as it is otherwise. A column agent's lines pass `context.traceId`, the id of its step in progress.
  */
-export function logStep(context: Context, agent: string, message: string, traceId: string | undefined): void {
+export function logStep(context: Pick<Context, 'store'>, agent: string, message: string, traceId: string | undefined): void {
   if (traceId) context.store.log(agent, `${message} · trace ${traceId}`, traceId);
   else context.store.log(agent, message);
 }
@@ -49,6 +53,11 @@ export interface StepRecord {
   outcome: Outcome;
   /** Why the step was blocked or failed: its status message. */
   reason?: string;
+  /**
+   * The status message instead of `reason` under the content mode `metadata`: a fixed sentence, for a step whose
+   * reason may carry spec text (a sync's failure names the spec). Left out, the reason is sent in both modes.
+   */
+  redactedReason?: string;
   /** Who made the step: `user` when left out, `run` for a run, `agent:<name>` for an agent. */
   actor?: string;
   /** The autonomous run that made the step: the trace gets the `run` metadata and the tag `autonomous`. */
@@ -68,7 +77,7 @@ export interface StepRecord {
  * before anything waits, so that two steps never share a trace id. Resolves to the trace id, or undefined when
  * nothing was traced. Never throws.
  */
-export function recordStep(context: Context, spec: Spec, name: CardStep | AdminStep | AgentName, step: StepRecord): Promise<string | undefined> {
+export function recordStep(context: TraceContext, spec: Spec, name: CardStep | AdminStep | AgentName, step: StepRecord): Promise<string | undefined> {
   const write = (traceId?: string): void => {
     if (!step.log) return;
     try {
@@ -93,9 +102,11 @@ export function recordStep(context: Context, spec: Spec, name: CardStep | AdminS
     try {
       const trace = stepTrace(name, spec, { repo: traceRepo(context), login, actor: step.actor ?? 'user', run: step.run }, n, step.metadata);
       traceId = seedTraceId(trace.seed);
-      const { level, statusMessage } = outcomeLevel(step.outcome, step.reason);
+      const langfuse = langfuseOf(context);
+      const reason = step.redactedReason !== undefined && langfuse.content === 'metadata' ? step.redactedReason : step.reason;
+      const { level, statusMessage } = outcomeLevel(step.outcome, reason);
       const options = { name, type: 'span' as const, traceId, sessionId: trace.sessionId, userId: trace.userId, tags: trace.tags, input: step.input, metadata: { ...trace.metadata, outcome: step.outcome }, level, statusMessage };
-      void langfuseOf(context)
+      void langfuse
         .trace(options, async (recorder) => recorder.end({ output: step.output, outcome: step.outcome, ...(level ? { level, error: statusMessage } : {}) }))
         .catch(() => {});
     } catch {
@@ -108,11 +119,37 @@ export function recordStep(context: Context, spec: Spec, name: CardStep | AdminS
 }
 
 /** Calls `send` with the signed-in login; once the login is known it is used at once, so that a log line keeps its place. */
-function withLogin<T>(context: Context, send: (login: string | undefined) => T): Promise<T> {
+function withLogin<T>(context: Pick<Context, 'github'>, send: (login: string | undefined) => T): Promise<T> {
   const { github } = context;
   if (!github) return Promise.resolve(send(undefined));
   if (answered.has(github)) return Promise.resolve(send(answered.get(github)));
   return signedInLogin(context).then(send);
+}
+
+/**
+ * `recordStep` bound to a workspace's store, GitHub and Langfuse client, for code that has no `Context`, such as the
+ * sync (`sync.ts` imports only this type). It never waits and never throws. Not the `StepRecorder` of `langfuse.ts`,
+ * which records a child observation.
+ */
+export type StepRecorder = (spec: Spec, name: CardStep, step: StepRecord) => void;
+
+/** The recorder of a workspace without Langfuse: it records nothing and writes no log line. */
+export const noopStepRecorder: StepRecorder = () => {};
+
+/** The recorder of `context`: `recordStep` without waiting for it, or the no-op when Langfuse is off. */
+export function stepRecorder(context: TraceContext): StepRecorder {
+  try {
+    if (!langfuseOf(context).enabled) return noopStepRecorder;
+  } catch {
+    return noopStepRecorder;
+  }
+  return (spec, name, step) => {
+    try {
+      void recordStep(context, spec, name, step).catch(() => {});
+    } catch {
+      // Recording never fails the caller.
+    }
+  };
 }
 
 /**

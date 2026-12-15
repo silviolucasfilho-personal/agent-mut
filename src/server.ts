@@ -18,7 +18,7 @@ import { noopLangfuse } from './langfuse.ts';
 import type { Langfuse } from './langfuse.ts';
 import { sessionUrl } from './langfuse-links.ts';
 import type { LangfuseReader } from './langfuse-read.ts';
-import { traceRepo } from './agents/step-trace.ts';
+import { stepRecorder, traceRepo } from './agents/step-trace.ts';
 import { traceSession } from './trace-step.ts';
 import { DEFAULT_CONTENT_MODE, describeContentMode } from './trace-content.ts';
 import type { Store } from './core/store.ts';
@@ -128,6 +128,8 @@ export function createApp(options: {
           editing: () => (clients.size > 0 ? dashboard.editingSpec : undefined),
           changed: showAutoSync,
           problem: (text) => dashboard.status(`⚠ ${text}`),
+          // The no-op when Langfuse is off: the sync then behaves as before.
+          record: stepRecorder({ store, github, langfuse }),
         },
         options.autoSync,
       )

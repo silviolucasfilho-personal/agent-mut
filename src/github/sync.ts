@@ -5,12 +5,15 @@
 // A local change that has not been shared yet (dirty) wins over the remote copy.
 // The tools of an agent are not shared: each person grants them on their own machine.
 // Its harness and model are shared.
+// Each spec a sync pulled or pushed and changed, or failed to share, is one `sync-spec` trace, through the recorder
+// its caller passes (nothing of Langfuse is imported here).
 
 import { FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
 import type { Flow } from '../core/flow.ts';
 import { DEFAULT_HARNESS, TOOL_HARNESSES, harnessById } from '../agents/harness.ts';
 import { AGENT_NAME } from '../core/store.ts';
-import type { AgentDef, Spec, Store } from '../core/store.ts';
+import type { AgentDef, Spec, SpecComment, Store } from '../core/store.ts';
+import type { StepRecorder } from '../agents/step-trace.ts';
 import type { GitHub, Issue, IssueComment } from './gh.ts';
 import { refreshStanding, roleOfPermission } from './roles.ts';
 
@@ -41,6 +44,108 @@ export function extractJsonBlock(body: string): unknown {
 const MARKED_ON_GITHUB = 'marked "human needed" on GitHub';
 const normalizeText = (text: string): string => text.replace(/\r\n/g, '\n');
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** What a sync can change of a spec, in the order the `changed` metadata of its `sync-spec` trace lists them. */
+export const SYNC_FIELDS = ['title', 'body', 'labels', 'column', 'comments', 'state'] as const;
+export type SyncField = (typeof SYNC_FIELDS)[number];
+
+/** A spec, or its issue, as a sync compares it before and after a pull or a push. A field left out counts as empty. */
+export type SyncedState = Partial<{ title: string; body: string; labels: readonly string[]; column: string; comments: readonly string[]; state: string }>;
+
+/** The status message of a failed `sync-spec` under the content mode `metadata`, where the real reason may name the spec. */
+export const SYNC_FAILED = 'The sync failed on this spec; the reason is in the activity log.';
+
+/** A field in a form where a difference of form is no change: line endings and trailing space, the order of labels and comments. */
+function comparable(state: SyncedState, field: SyncField): string {
+  const value = state[field];
+  if (value === undefined) return field === 'labels' || field === 'comments' ? '[]' : '';
+  if (typeof value === 'string') return field === 'body' ? normalizeText(value).trimEnd() : value.trim();
+  return JSON.stringify([...new Set(value)].sort());
+}
+
+/** The fields that differ between `before` and `after`, in the order of `SYNC_FIELDS`; empty when nothing changed. */
+export function changedFields(before: SyncedState, after: SyncedState): SyncField[] {
+  return SYNC_FIELDS.filter((field) => comparable(before, field) !== comparable(after, field));
+}
+
+/** The state of an issue: `open`, `closed`, or `not planned` for an archived spec. */
+const issueState = (closed: boolean, archived: boolean): string => (archived ? 'not planned' : closed ? 'closed' : 'open');
+/** The labels without the column label `flow:<column id>`: the column is a field of its own. */
+const withoutColumn = (labels: readonly string[]): string[] => labels.filter((l) => !l.startsWith(FLOW_LABEL_PREFIX));
+/** A stored comment, whole, so that an edit of it is a change. */
+const commentKey = (comment: SpecComment): string => JSON.stringify(comment);
+
+/** A local spec as a pull compares it; its labels are those agent-mut sets for it. */
+function specState(spec: Pick<Spec, 'title' | 'body' | 'column' | 'humanNeeded' | 'archived'>, flow: Flow): SyncedState {
+  const closes = flow.columns.find((column) => column.id === spec.column)?.closes === true;
+  return {
+    title: spec.title,
+    body: spec.body,
+    labels: [SPEC_LABEL, ...(spec.humanNeeded === undefined ? [] : [HUMAN_LABEL])],
+    column: spec.column,
+    state: issueState(closes, spec.archived === true),
+  };
+}
+
+/** An issue as a push compares it: its column is its `flow:` label. */
+function issueSyncState(issue: Issue): SyncedState {
+  const closed = issue.state === 'closed';
+  return {
+    title: issue.title,
+    body: issue.body,
+    labels: withoutColumn(issue.labels),
+    column: issue.labels.find((l) => l.startsWith(FLOW_LABEL_PREFIX))?.slice(FLOW_LABEL_PREFIX.length) ?? '',
+    state: issueState(closed, closed && issue.stateReason === 'not_planned'),
+  };
+}
+
+/** What a sync changed of each spec, and why it failed on one; recorded at its end as one `sync-spec` trace per spec. */
+class SpecChanges {
+  private readonly specs = new Map<string, { fields: Set<SyncField>; failure?: string }>();
+
+  private entry(specId: string): { fields: Set<SyncField>; failure?: string } {
+    let entry = this.specs.get(specId);
+    if (!entry) {
+      entry = { fields: new Set() };
+      this.specs.set(specId, entry);
+    }
+    return entry;
+  }
+
+  note(specId: string, fields: readonly SyncField[]): void {
+    if (fields.length === 0) return;
+    const entry = this.entry(specId);
+    for (const field of fields) entry.fields.add(field);
+  }
+
+  fail(specId: string, reason: string): void {
+    this.entry(specId).failure = reason;
+  }
+
+  /** One trace per spec that changed or failed, with the spec as it is now (a new issue gives it its session). Never throws. */
+  record(store: Store, recorder: StepRecorder): void {
+    for (const [id, { fields, failure }] of this.specs) {
+      const changed = SYNC_FIELDS.filter((field) => fields.has(field));
+      if (changed.length === 0 && failure === undefined) continue;
+      try {
+        const spec = store.getSpec(id);
+        if (!spec) continue;
+        const comments = fields.has('comments') ? { comments: store.comments(id).map((c) => c.body) } : {};
+        recorder(spec, 'sync-spec', {
+          outcome: failure === undefined ? 'done' : 'failed',
+          reason: failure,
+          redactedReason: SYNC_FAILED,
+          actor: 'sync',
+          metadata: { changed: changed.join(',') },
+          input: { title: spec.title, text: spec.body, ...comments },
+          log: { agent: 'sync', message: failure === undefined ? `synced "${spec.title}": ${changed.join(', ')}` : `could not sync "${spec.title}": ${failure}` },
+        });
+      } catch {
+        // Recording never fails the sync.
+      }
+    }
+  }
+}
 
 function flowIssueBody(flow: Flow): string {
   return [
@@ -209,29 +314,36 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
   }
 }
 
-async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue | undefined, report: SyncReport): Promise<void> {
+async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue | undefined, report: SyncReport, changes: SpecChanges): Promise<void> {
   const column = store.flow.columns.find((c) => c.id === spec.column) ?? store.flow.columns[0]!;
   const label = columnLabel(column.id);
   const archived = spec.archived === true;
   const state = column.closes || archived ? 'closed' : 'open';
+  const labels = [SPEC_LABEL, label, ...(spec.humanNeeded === undefined ? [] : [HUMAN_LABEL])];
+  // What the issue is after the push, compared with what it was; each part is noted once GitHub has it.
+  const pushed: SyncedState = { title: spec.title, body: spec.body, column: column.id, state: issueState(state === 'closed', archived) };
+  const note = (fields: readonly SyncField[]): void => changes.note(spec.id, fields);
   let issue = spec.issue;
   let url = spec.url;
 
   if (issue === undefined) {
-    const created = await github.createIssue({ title: spec.title, body: spec.body, labels: [SPEC_LABEL, label, ...(spec.humanNeeded === undefined ? [] : [HUMAN_LABEL])] });
+    const created = await github.createIssue({ title: spec.title, body: spec.body, labels });
     issue = created.number;
     url = created.url;
     // Record the issue at once, so a failure below cannot lead to a second issue.
     store.saveSpec({ ...spec, issue, url });
+    note(changedFields({}, { ...pushed, labels: withoutColumn(labels) }));
     if (state === 'closed') await github.setState(issue, 'closed', { notPlanned: archived });
   } else {
     const current = remote?.labels ?? [];
-    await github.editIssue(issue, {
-      title: spec.title,
-      body: spec.body,
-      addLabels: [SPEC_LABEL, label, ...(spec.humanNeeded === undefined ? [] : [HUMAN_LABEL])].filter((l) => !current.includes(l)),
-      removeLabels: current.filter((l) => (l.startsWith(FLOW_LABEL_PREFIX) && l !== label) || (l === HUMAN_LABEL && spec.humanNeeded === undefined)),
+    const addLabels = labels.filter((l) => !current.includes(l));
+    const removeLabels = current.filter((l) => (l.startsWith(FLOW_LABEL_PREFIX) && l !== label) || (l === HUMAN_LABEL && spec.humanNeeded === undefined));
+    const changed = changedFields(remote ? issueSyncState(remote) : {}, {
+      ...pushed,
+      labels: withoutColumn([...current, ...addLabels].filter((l) => !removeLabels.includes(l))),
     });
+    await github.editIssue(issue, { title: spec.title, body: spec.body, addLabels, removeLabels });
+    note(changed.filter((field) => field !== 'state'));
     if (archived && remote?.state === 'closed' && remote.stateReason !== 'not_planned') {
       // Closed as completed: reopen, then close again with the right reason.
       await github.setState(issue, 'open');
@@ -239,6 +351,7 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
     } else if (remote?.state !== state) {
       await github.setState(issue, state, { notPlanned: archived });
     }
+    note(changed.filter((field) => field === 'state'));
   }
 
   const comments = [...spec.pendingComments];
@@ -252,6 +365,7 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
     }
     comments.shift();
     report.comments++;
+    note(['comments']);
   }
 
   // A change made while the push was running stays dirty.
@@ -268,7 +382,7 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
   report.pushed++;
 }
 
-async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep: (specId: string) => boolean): Promise<void> {
+async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep: (specId: string) => boolean, changes: SpecChanges): Promise<void> {
   const flow = store.flow;
   const hasClosingColumn = flow.columns.some((column) => column.closes);
   const remotes = new Map<number, Issue>();
@@ -288,14 +402,16 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
       if (remote.state === 'closed' && !hasClosingColumn && !archived) continue;
       const created = store.createSpec({ title, body, column, issue: remote.number });
       const humanNeeded = remote.labels.includes(HUMAN_LABEL) ? MARKED_ON_GITHUB : undefined;
-      store.saveSpec({ ...created, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt, humanNeeded, archived, assignees: remote.assignees.length > 0 ? remote.assignees : undefined });
+      const saved: Spec = { ...created, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt, humanNeeded, archived, assignees: remote.assignees.length > 0 ? remote.assignees : undefined };
+      store.saveSpec(saved);
+      changes.note(saved.id, changedFields({}, specState(saved, flow)));
       report.pulled++;
     } else if (!local.dirty && local.remoteUpdatedAt !== remote.updatedAt && !keep(local.id)) {
       // The label is the mark: added on GitHub it marks the spec, removed there it clears the mark.
       const humanNeeded = remote.labels.includes(HUMAN_LABEL) ? (local.humanNeeded ?? MARKED_ON_GITHUB) : undefined;
       const changed =
         local.title !== title || local.body !== body || local.column !== column || local.humanNeeded !== humanNeeded || local.archived !== archived;
-      store.saveSpec({
+      const next: Spec = {
         ...local,
         title,
         body,
@@ -307,7 +423,9 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
         dirty: relabel,
         remoteUpdatedAt: remote.updatedAt,
         updatedAt: changed ? new Date().toISOString() : local.updatedAt,
-      });
+      };
+      store.saveSpec(next);
+      changes.note(local.id, changedFields(specState(local, flow), specState(next, flow)));
       if (changed) report.pulled++;
     }
     // Who claimed the spec is read from GitHub even when the local text is kept.
@@ -319,9 +437,10 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
   for (const spec of store.allSpecs()) {
     if (!spec.dirty) continue;
     try {
-      await pushSpec(store, github, spec, spec.issue === undefined ? undefined : remotes.get(spec.issue), report);
+      await pushSpec(store, github, spec, spec.issue === undefined ? undefined : remotes.get(spec.issue), report, changes);
     } catch (error) {
       report.notes.push(`Spec "${spec.title}" was not shared: ${message(error)}`);
+      changes.fail(spec.id, message(error));
     }
   }
 }
@@ -335,15 +454,17 @@ export function isAgentComment(comment: Pick<IssueComment, 'bot' | 'body'>): boo
 }
 
 /** Pulls the comments of every shared spec. A failure for one spec is noted and does not stop the sync. */
-async function syncComments(store: Store, github: GitHub, report: SyncReport): Promise<void> {
+async function syncComments(store: Store, github: GitHub, report: SyncReport, changes: SpecChanges): Promise<void> {
   for (const spec of store.specs()) {
     if (spec.issue === undefined) continue;
     try {
       const pulled = await github.listComments(spec.issue);
+      const before = store.comments(spec.id).map(commentKey);
       store.saveComments(
         spec.id,
         pulled.map((c) => ({ id: c.id, author: c.author, agent: isAgentComment(c), body: normalizeText(c.body), createdAt: c.createdAt, updatedAt: c.updatedAt })),
       );
+      changes.note(spec.id, changedFields({ comments: before }, { comments: store.comments(spec.id).map(commentKey) }));
     } catch (error) {
       report.notes.push(`Comments of issue #${spec.issue} were not pulled: ${message(error)}`);
     }
@@ -373,6 +494,11 @@ export interface SyncOptions {
    * starts: the answer can change while the sync waits for GitHub.
    */
   keep?: (specId: string) => boolean;
+  /**
+   * Records the `sync-spec` step of each spec the sync pulled or pushed and changed, or failed to share. Built by the
+   * caller from its workspace (`stepRecorder` of `step-trace.ts`); left out, nothing is recorded.
+   */
+  record?: StepRecorder;
 }
 
 const active = new WeakMap<Store, Promise<SyncReport>>();
@@ -388,24 +514,30 @@ export function syncOnce(store: Store, github: GitHub, options: SyncOptions = {}
 
 export async function syncAll(store: Store, github: GitHub, options: SyncOptions = {}): Promise<SyncReport> {
   const report: SyncReport = { pulled: 0, pushed: 0, comments: 0, notes: [] };
-  await github.ensureLabels([
-    { name: SPEC_LABEL, color: '1d76db', description: 'A spec managed with agent-mut' },
-    { name: FLOW_ISSUE_LABEL, color: '5319e7', description: 'The agent-mut flow definition' },
-    { name: AGENT_ISSUE_LABEL, color: '5319e7', description: 'An agent-mut agent definition' },
-    { name: HUMAN_LABEL, color: 'd93f0b', description: 'The spec waits for a person; agent-mut runs leave it alone' },
-    { name: ITERATION_LABEL, color: 'fbca04', description: 'Work done outside the board, tracked by agent-mut iteration' },
-  ]);
-  const standing = await refreshStanding(github);
-  if (standing.problem) report.notes.push(standing.problem);
-  await syncFlow(store, github, report);
-  await github.ensureLabels(
-    store.flow.columns.map((column) => ({ name: columnLabel(column.id), color: 'c5def5', description: `agent-mut column: ${column.title}` })),
-  );
-  await syncAgents(store, github, report);
-  await syncSpecs(store, github, report, options.keep ?? (() => false));
-  await syncComments(store, github, report);
-  await syncPullRequests(store, github, report);
-  return report;
+  const changes = new SpecChanges();
+  try {
+    await github.ensureLabels([
+      { name: SPEC_LABEL, color: '1d76db', description: 'A spec managed with agent-mut' },
+      { name: FLOW_ISSUE_LABEL, color: '5319e7', description: 'The agent-mut flow definition' },
+      { name: AGENT_ISSUE_LABEL, color: '5319e7', description: 'An agent-mut agent definition' },
+      { name: HUMAN_LABEL, color: 'd93f0b', description: 'The spec waits for a person; agent-mut runs leave it alone' },
+      { name: ITERATION_LABEL, color: 'fbca04', description: 'Work done outside the board, tracked by agent-mut iteration' },
+    ]);
+    const standing = await refreshStanding(github);
+    if (standing.problem) report.notes.push(standing.problem);
+    await syncFlow(store, github, report);
+    await github.ensureLabels(
+      store.flow.columns.map((column) => ({ name: columnLabel(column.id), color: 'c5def5', description: `agent-mut column: ${column.title}` })),
+    );
+    await syncAgents(store, github, report);
+    await syncSpecs(store, github, report, options.keep ?? (() => false), changes);
+    await syncComments(store, github, report, changes);
+    await syncPullRequests(store, github, report);
+    return report;
+  } finally {
+    // One trace per spec the sync changed, also when it stopped half way. Recording never waits for the network.
+    if (options.record) changes.record(store, options.record);
+  }
 }
 
 export function describeReport(report: SyncReport): string {

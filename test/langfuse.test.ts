@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { test } from 'node:test';
 import { promptStatus, pushPrompts } from '../src/agents/prompts.ts';
-import { recordStep, requireAdminStep } from '../src/agents/step-trace.ts';
+import { noopStepRecorder, recordStep, requireAdminStep, stepRecorder } from '../src/agents/step-trace.ts';
+import { SYNC_FAILED, syncAll } from '../src/github/sync.ts';
 import { readBudgets, readRules } from '../src/core/flow.ts';
 import { guarded, langfuseConfig, MAX_TRACE_TEXT, noopLangfuse, resolveInstructions, scrubSecrets, traceValue, truncateText } from '../src/langfuse.ts';
 import { metaOf } from '../src/agents/llm.ts';
@@ -27,7 +28,7 @@ test('Langfuse is on only with the three variables and without AGENT_MUT_LANGFUS
 });
 
 test('only the entry point reads the Langfuse environment, and only it imports the real client', () => {
-  for (const file of ['src/langfuse.ts', 'src/agents/builtin.ts', 'src/agents/runtime.ts', 'src/agents/prompts.ts', 'src/server.ts', 'src/agents/dashboard.ts']) {
+  for (const file of ['src/langfuse.ts', 'src/agents/builtin.ts', 'src/agents/runtime.ts', 'src/agents/prompts.ts', 'src/server.ts', 'src/agents/dashboard.ts', 'src/agents/step-trace.ts', 'src/github/sync.ts', 'src/github/autosync.ts']) {
     const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
     assert.doesNotMatch(source, /process\.env/, file);
     // Import statements only: a comment may name the real module.
@@ -692,4 +693,155 @@ test('a run claims and releases a spec with one trace each, actor run, in the se
     ['move-card', `owner/project#${number}`, 'alice', 'run', run.id],
     ['release-spec', `owner/project#${number}`, 'alice', 'run', run.id],
   ]);
+});
+
+// ---------------------------------------------------------------------------
+// The sync-spec step.
+
+test('the step recorder of a workspace without Langfuse is the no-op: nothing is traced, counted or logged', () => {
+  const off = workspace();
+  const record = stepRecorder(off.runtime.context);
+  assert.equal(record, noopStepRecorder);
+  const spec = off.store.createSpec({ title: 'Login' });
+  const logged = off.store.activity().length;
+  record(spec, 'sync-spec', { outcome: 'done', actor: 'sync', metadata: { changed: 'title' }, log: { agent: 'sync', message: 'synced "Login": title' } });
+  assert.equal(off.store.activity().length, logged);
+  assert.equal(off.store.getSpec(spec.id)!.traceCount, undefined);
+});
+
+test('a sync records one sync-spec trace per spec it pulled or pushed and changed, and none when nothing changed', async () => {
+  const fake = new RecordingLangfuse();
+  const github = new FakeGitHub();
+  const store = new Store(tempProject());
+  const login = store.createSpec({ title: 'Login', body: 'v1' });
+  const pay = store.createSpec({ title: 'Pay', body: 'Card payments.' });
+  // A caller without Langfuse passes no recorder: nothing is recorded.
+  await syncAll(store, github);
+  const record = stepRecorder({ store, github, langfuse: fake });
+  const loginIssue = store.getSpec(login.id)!.issue!;
+  const payIssue = store.getSpec(pay.id)!.issue!;
+
+  // Login changes on GitHub and is pulled; Pay moves here and is pushed.
+  await github.editIssue(loginIssue, { title: 'Login with SSO', body: 'v2' });
+  store.saveSpec({ ...store.getSpec(pay.id)!, column: 'build', dirty: true, updatedAt: 'later' });
+  await syncAll(store, github, { record });
+  await settle();
+  const loginId = seedTraceId(`owner/project#${loginIssue}:alice:1`);
+  const payId = seedTraceId(`owner/project#${payIssue}:alice:1`);
+  assert.equal(fake.traces.length, 2);
+  assert.deepEqual(tracesNamed(fake, 'sync-spec').map((t) => t.options), [
+    {
+      name: 'sync-spec',
+      type: 'span',
+      traceId: loginId,
+      sessionId: `owner/project#${loginIssue}`,
+      userId: 'alice',
+      tags: ['agent-mut'],
+      input: { title: 'Login with SSO', text: 'v2' },
+      metadata: { step: 'sync-spec', card: login.id, issue: String(loginIssue), column: login.column, actor: 'sync', changed: 'title,body', outcome: 'done' },
+    },
+    {
+      name: 'sync-spec',
+      type: 'span',
+      traceId: payId,
+      sessionId: `owner/project#${payIssue}`,
+      userId: 'alice',
+      tags: ['agent-mut'],
+      input: { title: 'Pay', text: 'Card payments.' },
+      metadata: { step: 'sync-spec', card: pay.id, issue: String(payIssue), column: 'build', actor: 'sync', changed: 'column', outcome: 'done' },
+    },
+  ]);
+  for (const trace of fake.traces) assert.deepEqual(trace.end, { outcome: 'done' });
+  assert.deepEqual([store.getSpec(login.id)!.traceCount, store.getSpec(pay.id)!.traceCount], [1, 1]);
+  const lines = store.activity().map((entry) => entry.message);
+  assert.ok(lines.includes(`synced "Login with SSO": title, body · trace ${loginId}`));
+  assert.ok(lines.includes(`synced "Pay": column · trace ${payId}`));
+
+  // A spec pushed for the first time is traced in the session of its new issue.
+  const docs = store.createSpec({ title: 'Docs', body: 'Write them.' });
+  await syncAll(store, github, { record });
+  await settle();
+  const docsIssue = store.getSpec(docs.id)!.issue!;
+  assert.deepEqual(tracesNamed(fake, 'sync-spec').slice(2).map((t) => [t.options.sessionId, t.options.traceId, t.options.metadata.changed]), [
+    [`owner/project#${docsIssue}`, seedTraceId(`owner/project#${docsIssue}:alice:1`), 'title,body,labels,column,state'],
+  ]);
+
+  // Synced again, twice, with nothing changed: no trace.
+  await syncAll(store, github, { record });
+  await syncAll(store, github, { record });
+  await settle();
+  assert.equal(fake.traces.length, 3);
+});
+
+test('a spec the sync fails on is one failed sync-spec trace with level ERROR and the reason, and the sync goes on', async () => {
+  const fake = new RecordingLangfuse();
+  const github = new FakeGitHub();
+  const store = new Store(tempProject());
+  const spec = store.createSpec({ title: 'Login' });
+  await syncAll(store, github);
+  store.saveSpec({ ...store.getSpec(spec.id)!, column: 'build', dirty: true, updatedAt: 'later', pendingComments: ['planned'] });
+  github.comment = async () => {
+    throw new Error('HTTP 502');
+  };
+  const report = await syncAll(store, github, { record: stepRecorder({ store, github, langfuse: fake }) });
+  await settle();
+  assert.match(report.notes.join(), /Spec "Login" was not shared: HTTP 502/);
+  assert.equal(fake.traces.length, 1);
+  const { options, end } = tracesNamed(fake, 'sync-spec')[0]!;
+  assert.deepEqual(
+    [options.level, options.statusMessage, options.metadata.changed, options.metadata.actor, options.metadata.outcome],
+    ['ERROR', 'HTTP 502', 'column', 'sync', 'failed'],
+  );
+  assert.deepEqual(end, { outcome: 'failed', level: 'ERROR', error: 'HTTP 502' });
+  assert.ok(store.activity().some((entry) => entry.message === `could not sync "Login": HTTP 502 · trace ${options.traceId}`));
+});
+
+test('under the content mode metadata no title, body, comment or failure reason of a sync reaches Langfuse', async () => {
+  const fake = new RecordingLangfuse();
+  fake.content = 'metadata';
+  const github = new FakeGitHub();
+  const store = new Store(tempProject());
+  const plan = store.createSpec({ title: 'Secret plan', body: 'hidden body' });
+  const launch = store.createSpec({ title: 'Secret launch', body: 'hidden launch' });
+  await syncAll(store, github);
+  const planIssue = store.getSpec(plan.id)!.issue!;
+  await github.editIssue(planIssue, { title: 'Secret plan v2', body: 'hidden body v2' });
+  github.remoteComments.push({ number: planIssue, id: 1, author: 'bob', bot: false, body: 'hidden comment', createdAt: '2026-02-01T00:00:01Z', updatedAt: '2026-02-01T00:00:01Z' });
+  store.saveSpec({ ...store.getSpec(launch.id)!, column: 'build', dirty: true, updatedAt: 'later' });
+  github.editIssue = async () => {
+    throw new Error('could not edit "Secret launch"');
+  };
+  await syncAll(store, github, { record: stepRecorder({ store, github, langfuse: fake }) });
+  await settle();
+  const traces = tracesNamed(fake, 'sync-spec');
+  assert.deepEqual(traces.map((t) => [t.options.metadata.card, t.options.metadata.changed, t.end?.outcome]), [
+    [plan.id, 'title,body,comments', 'done'],
+    [launch.id, undefined, 'failed'],
+  ]);
+  for (const trace of traces) assert.deepEqual(contentIn(trace), []);
+  assert.deepEqual([traces[1]!.options.statusMessage, traces[1]!.end?.error], [SYNC_FAILED, SYNC_FAILED]);
+  assert.doesNotMatch(JSON.stringify(fake.traces), /Secret|hidden/);
+  // The real reason stays on this machine, in the activity log.
+  assert.ok(store.activity().some((entry) => entry.message.startsWith('could not sync "Secret launch": could not edit "Secret launch" · trace ')));
+});
+
+test('a recorder that throws, or a broken client, never fails a sync', async () => {
+  const github = new FakeGitHub();
+  const store = new Store(tempProject());
+  const spec = store.createSpec({ title: 'Login' });
+  const report = await syncAll(store, github, {
+    record: () => {
+      throw new Error('the recorder broke');
+    },
+  });
+  assert.deepEqual(report.notes, []);
+  assert.equal(store.getSpec(spec.id)!.dirty, false);
+
+  const fake = new RecordingLangfuse();
+  fake.throwing = true;
+  store.saveSpec({ ...store.getSpec(spec.id)!, title: 'Login 2', dirty: true, updatedAt: 'later' });
+  const again = await syncAll(store, github, { record: stepRecorder({ store, github, langfuse: fake }) });
+  await settle();
+  assert.deepEqual(again.notes, []);
+  assert.equal(github.issues.find((issue) => issue.number === store.getSpec(spec.id)!.issue)!.title, 'Login 2');
 });

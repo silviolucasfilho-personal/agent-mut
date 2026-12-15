@@ -5,7 +5,7 @@ import { pullRequestToShow } from '../src/core/select.ts';
 import { Store } from '../src/core/store.ts';
 import { parseComments, parseIssues, parseTimeline } from '../src/github/gh.ts';
 import type { PullRequest } from '../src/github/gh.ts';
-import { AGENT_ISSUE_LABEL, FLOW_ISSUE_LABEL, columnOfIssue, extractJsonBlock, isAgentComment, jsonBlock, syncAll } from '../src/github/sync.ts';
+import { AGENT_ISSUE_LABEL, FLOW_ISSUE_LABEL, changedFields, columnOfIssue, extractJsonBlock, isAgentComment, jsonBlock, syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, ReviewGitHub, settle, tempProject, workspace } from './helpers.ts';
 
 test('a JSON block survives awkward content', () => {
@@ -13,6 +13,25 @@ test('a JSON block survives awkward content', () => {
   assert.deepEqual(extractJsonBlock(`intro\n\n${jsonBlock(value)}\n\noutro`), value);
   assert.equal(extractJsonBlock('no block'), undefined);
   assert.equal(extractJsonBlock('```json\n{broken\n```'), undefined);
+});
+
+test('a sync lists what changed of a spec in a fixed order, and a difference of form is no change', () => {
+  const spec = { title: 'Login', body: 'Users sign in.\n', labels: ['spec', 'human needed'], column: 'build', comments: ['a', 'b'], state: 'open' };
+  assert.deepEqual(changedFields(spec, { ...spec }), []);
+  assert.deepEqual(changedFields({}, {}), []);
+  assert.deepEqual(changedFields(spec, { ...spec, title: 'Login with SSO' }), ['title']);
+  assert.deepEqual(changedFields(spec, { ...spec, body: 'Users sign in with SSO.' }), ['body']);
+  assert.deepEqual(changedFields(spec, { ...spec, labels: ['spec'] }), ['labels']);
+  assert.deepEqual(changedFields(spec, { ...spec, column: 'review' }), ['column']);
+  assert.deepEqual(changedFields(spec, { ...spec, comments: ['a', 'b', 'c'] }), ['comments']);
+  assert.deepEqual(changedFields(spec, { ...spec, state: 'closed' }), ['state']);
+  // Always in the same order, whatever order the fields are given in.
+  assert.deepEqual(changedFields(spec, { state: 'not planned', comments: ['a'], title: 'Other', body: spec.body, labels: spec.labels, column: spec.column }), ['title', 'comments', 'state']);
+  // Line endings, trailing space and the order of labels and comments are no change.
+  assert.deepEqual(changedFields(spec, { ...spec, body: 'Users sign in.\r\n\r\n', labels: ['human needed', 'spec'], comments: ['b', 'a'] }), []);
+  // A field left out is empty: no comments on either side is no change, and a new issue changes every field it has.
+  assert.deepEqual(changedFields({ comments: [] }, {}), []);
+  assert.deepEqual(changedFields({}, spec), ['title', 'body', 'labels', 'column', 'comments', 'state']);
 });
 
 test('the card shows the open pull request, or nothing', () => {

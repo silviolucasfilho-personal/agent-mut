@@ -2,6 +2,7 @@
 // changes have settled. Every sync, manual ones included, goes through syncOnce(), so
 // two never run at the same time.
 
+import type { StepRecorder } from '../agents/step-trace.ts';
 import type { Store } from '../core/store.ts';
 import type { GitHub } from './gh.ts';
 import { describeReport, syncOnce } from './sync.ts';
@@ -26,6 +27,8 @@ export interface AutoSyncHooks {
   changed(): void;
   /** A problem the user should see. */
   problem(text: string): void;
+  /** Records the `sync-spec` step of each spec a sync changed; left out, nothing is recorded. */
+  record?: StepRecorder;
 }
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -141,7 +144,7 @@ export class AutoSync {
     let problem = '';
     try {
       // Asked per spec while the sync runs: the user may open the editor after it started.
-      const report = await syncOnce(this.store, this.github, { keep: (specId) => this.hooks.editing() === specId });
+      const report = await syncOnce(this.store, this.github, { keep: (specId) => this.hooks.editing() === specId, record: this.hooks.record });
       // A sync that moved nothing says nothing.
       if (report.pushed + report.pulled + report.comments > 0) this.store.log('sync', `Automatic ${describeReport({ ...report, notes: [] }).replace(/^S/, 's')}`);
       problem = report.notes.join(' ');
