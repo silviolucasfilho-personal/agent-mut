@@ -12,7 +12,6 @@ import type { HumanQuestion } from '../core/questions.ts';
 import { AGENT_NAME, normalizeTools } from '../core/store.ts';
 import type { AgentDef, Spec, Store, Tool } from '../core/store.ts';
 import type { GitHub, PullRequest } from '../github/gh.ts';
-import { requireAdmin } from '../github/roles.ts';
 import { describeReport, syncOnce } from '../github/sync.ts';
 import { assistantRequest, describeAssistant, effectiveAssistant, readAssistantChoice } from './assistant-setting.ts';
 import { ANSWER_SURFACE, ARCHIVE_SURFACE, SETTINGS_SURFACE, agentSurfaceId } from './dashboard.ts';
@@ -21,7 +20,7 @@ import { describeSource, promptName, resolveInstructions } from '../langfuse.ts'
 import type { ResolvedInstructions, TraceRecorder } from '../langfuse.ts';
 import { agentActor, checksObserver, outcomeLevel, seedTraceId, stepMetadata, stepTrace, tracedPart } from '../trace-step.ts';
 import type { Outcome } from '../trace-step.ts';
-import { recordStep, signedInLogin, traceRepo } from './step-trace.ts';
+import { recordStep, requireAdminStep, signedInLogin, traceRepo } from './step-trace.ts';
 import { homedir } from 'node:os';
 import { commandText, describeCheckResults, failureFeedback, runChecks, withCheckResults } from './checks.ts';
 import type { CheckStep } from './checks.ts';
@@ -992,7 +991,7 @@ function reorder(input: JsonObject, context: Context, offset: number): void {
 
 /** Refuses the change, and says why, unless the user is an admin. */
 const adminOnly = (handler: Handler): Handler => async (input, context) => {
-  await requireAdmin(context.github, 'change the board columns');
+  await requireAdminStep(context, 'change-columns', 'change the board columns');
   await handler(input, context);
 };
 
@@ -1050,7 +1049,7 @@ const budgetAgent: Agent = {
   description: 'Changes the budgets that limit model runs, time and attempts. Only an admin can.',
   actions: {
     save: async (input, context) => {
-      await requireAdmin(context.github, 'change the budgets');
+      await requireAdminStep(context, 'change-budgets', 'change the budgets');
       const { store, dashboard } = context;
       // Figures that are left out keep their value; every figure must be a positive whole number.
       const budgets = readBudgets(input, effectiveBudgets(store.flow));
@@ -1084,7 +1083,7 @@ const rulesAgent: Agent = {
   description: 'Defines which moves the flow allows and which conditions a spec must meet to enter a column. Only an admin can.',
   actions: {
     save: async (input, context) => {
-      await requireAdmin(context.github, 'change the flow rules');
+      await requireAdminStep(context, 'change-rules', 'change the flow rules');
       const { store, dashboard } = context;
       // Every column id must belong to this flow; nothing is saved otherwise.
       const rules = readRules(rulesFromInput(input), store.flow.columns);
@@ -1104,7 +1103,7 @@ const guardrailsAgent: Agent = {
   description: 'Changes the protected paths and the size limits for publishing. Only an admin can.',
   actions: {
     save: async (input, context) => {
-      await requireAdmin(context.github, 'change the protected paths and size limits');
+      await requireAdminStep(context, 'change-guardrails', 'change the protected paths and size limits');
       const { store, dashboard } = context;
       // Parts that are left out keep their value.
       const guardrails = effectiveGuardrails(readGuardrails(input, effectiveGuardrails(store.flow.guardrails)));
@@ -1125,7 +1124,7 @@ const checksAgent: Agent = {
   description: "Declares the install and check commands that agent-mut runs on an agent's change before it publishes. Only an admin can.",
   actions: {
     save: async (input, context) => {
-      await requireAdmin(context.github, 'change the checks');
+      await requireAdminStep(context, 'change-checks', 'change the checks');
       const { store, dashboard } = context;
       // Parts that are left out keep their value.
       const checks = readChecks(input, store.flow.checks);
@@ -1278,7 +1277,7 @@ const runAgent: Agent = {
         maxParallelBuilds: limitFrom(input.maxParallelBuilds, DEFAULT_LIMITS.maxParallelBuilds, 16),
       };
       // Until there is a budget setting (spec 24), the budgets are these limits.
-      if (JSON.stringify(limits) !== JSON.stringify(DEFAULT_LIMITS)) await requireAdmin(context.github, 'start a run with other limits than the defaults');
+      if (JSON.stringify(limits) !== JSON.stringify(DEFAULT_LIMITS)) await requireAdminStep(context, 'start-run', 'start a run with other limits than the defaults');
       const run = runController(context).start(limits);
       dashboard.status(`Run ${run.id} started: at most ${run.limits.maxSpecs} specs, ${run.limits.maxRounds} build-and-review rounds each, ${run.limits.maxParallelBuilds} at a time. Stop it at any moment.`);
       store.log('run', `${run.id} was started by a person`);
@@ -1406,7 +1405,7 @@ const agentBuilder: Agent = {
       const sameHarness = typeof pickedHarness !== 'string' || (pickedHarness || DEFAULT_HARNESS) === (existing?.harness ?? DEFAULT_HARNESS);
       const sameModel = typeof input.model !== 'string' || (input.model.trim() || undefined) === existing?.model;
       const toolsOnly = existing !== undefined && existing.description === wanted.description && existing.instructions === wanted.instructions && sameInterface && sameHarness && sameModel;
-      if (!toolsOnly) await requireAdmin(context.github, AGENTS_RULE);
+      if (!toolsOnly) await requireAdminStep(context, 'save-agent', AGENTS_RULE);
       const name = saveAgent(context, input, normalizeTools(input.tools));
       // Changed instructions are also a new version of the agent's Langfuse prompt, which the next step reads.
       const langfuse = langfuseOf(context);
@@ -1423,10 +1422,11 @@ const agentBuilder: Agent = {
       dashboard.setAppData('/agentDraft', { name: agent.name, description: agent.description, instructions: agent.instructions, tools: agent.tools, harness: [agent.harness ?? DEFAULT_HARNESS], model: agent.model ?? '' });
       dashboard.status(`Editing "${agent.name}" in the form below.`);
     },
-    delete: async (input, { store, dashboard, github }) => {
+    delete: async (input, context) => {
+      const { store, dashboard } = context;
       const name = textOf(input, 'name', 60);
       if (!store.getAgent(name)) return;
-      await requireAdmin(github, AGENTS_RULE);
+      await requireAdminStep(context, 'delete-agent', AGENTS_RULE);
       if (store.flow.columns.some((c) => c.agent === name)) {
         const columns = store.flow.columns.map((c) => (c.agent === name ? { ...c, agent: undefined } : c));
         store.setFlow({ ...store.flow, columns }, { dirty: true });
@@ -1657,8 +1657,8 @@ const assistant: Agent = {
       const failures: string[] = [];
       for (const operation of operations.slice(0, 20)) {
         try {
-          if (isRecord(operation) && operation.op === 'setFlow') await requireAdmin(context.github, 'change the board columns');
-          if (isRecord(operation) && operation.op === 'saveAgent') await requireAdmin(context.github, AGENTS_RULE);
+          if (isRecord(operation) && operation.op === 'setFlow') await requireAdminStep(context, 'change-columns', 'change the board columns');
+          if (isRecord(operation) && operation.op === 'saveAgent') await requireAdminStep(context, 'save-agent', AGENTS_RULE);
           store.log('assistant', applyOperation(context, isRecord(operation) ? operation : {}));
         } catch (error) {
           failures.push(errorMessage(error));

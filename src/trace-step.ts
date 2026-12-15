@@ -111,6 +111,9 @@ export function traceSession(repo: string, spec: { id: string; issue?: number })
   return spec.issue === undefined ? `${repo.split('/').pop()}:${spec.id}` : `${repo}#${spec.issue}`;
 }
 
+/** The session of the steps that are about no spec, such as a refused change of the flow: `<owner>/<repo>:workspace`. */
+export const workspaceSession = (repo: string): string => `${repo}:workspace`;
+
 /** The tags of a trace: `agent-mut` always, and `autonomous` for one made during a run. */
 export const traceTags = (run: string | undefined): string[] => (run ? [TRACE_TAG, 'autonomous'] : [TRACE_TAG]);
 

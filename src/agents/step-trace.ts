@@ -1,12 +1,14 @@
 // The traces of the steps of a spec that make no model call: creating, editing, moving and archiving a card,
 // answering or clearing a mark, claiming and releasing the issue, and the refusals of those steps. Each one is a
 // short trace of its own in the spec's session, with a trace id that its seed gives (see `trace-step.ts`).
+// A refusal for want of the admin role that is about no spec is a trace in the workspace session instead.
 // Recording never fails a step and never makes it wait: without Langfuse nothing happens, and an error is swallowed.
 
 import { basename } from 'node:path';
 import type { Spec } from '../core/store.ts';
 import type { GitHub } from '../github/gh.ts';
-import { outcomeLevel, seedTraceId, stepTrace } from '../trace-step.ts';
+import { requireAdmin } from '../github/roles.ts';
+import { outcomeLevel, seedTraceId, stepMetadata, stepTrace, traceTags, workspaceSession } from '../trace-step.ts';
 import type { CardStep, Outcome } from '../trace-step.ts';
 import { langfuseOf } from './runtime.ts';
 import type { Context } from './runtime.ts';
@@ -57,7 +59,7 @@ export interface StepRecord {
  * before anything waits, so that two steps never share a trace id. Resolves to the trace id, or undefined when
  * nothing was traced. Never throws.
  */
-export function recordStep(context: Context, spec: Spec, name: CardStep | AgentName, step: StepRecord): Promise<string | undefined> {
+export function recordStep(context: Context, spec: Spec, name: CardStep | AdminStep | AgentName, step: StepRecord): Promise<string | undefined> {
   const write = (traceId?: string): void => {
     if (!step.log) return;
     try {
@@ -93,9 +95,56 @@ export function recordStep(context: Context, spec: Spec, name: CardStep | AgentN
     write(traceId);
     return traceId;
   };
+  return withLogin(context, send);
+}
+
+/** Calls `send` with the signed-in login; once the login is known it is used at once, so that a log line keeps its place. */
+function withLogin<T>(context: Context, send: (login: string | undefined) => T): Promise<T> {
   const { github } = context;
-  // The login is part of the seed; once known it is used at once, so that the log line keeps its place.
   if (!github) return Promise.resolve(send(undefined));
   if (answered.has(github)) return Promise.resolve(send(answered.get(github)));
   return signedInLogin(context).then(send);
+}
+
+/**
+ * Records one step that is not about a spec (the flow, the budgets, the rules, the agents) as a short `span` trace in
+ * the workspace session `<owner>/<repo>:workspace`. No spec counts it, so it has no seed: Langfuse gives its trace id.
+ * Never throws, and does nothing without Langfuse.
+ */
+export function recordWorkspaceStep(context: Context, name: AdminStep, step: StepRecord): Promise<void> {
+  try {
+    if (!langfuseOf(context).enabled) return Promise.resolve();
+  } catch {
+    return Promise.resolve();
+  }
+  return withLogin(context, (login) => {
+    try {
+      const { level, statusMessage } = outcomeLevel(step.outcome, step.reason);
+      const metadata = stepMetadata({ step: name, actor: step.actor ?? 'user', run: step.run, ...step.metadata, outcome: step.outcome });
+      const options = { name, type: 'span' as const, sessionId: workspaceSession(traceRepo(context)), userId: login, tags: traceTags(step.run), input: step.input, metadata, level, statusMessage };
+      void langfuseOf(context)
+        .trace(options, async (recorder) => recorder.end({ output: step.output, outcome: step.outcome, ...(level ? { level, error: statusMessage } : {}) }))
+        .catch(() => {});
+    } catch {
+      // Recording never fails the step.
+    }
+  });
+}
+
+/** The steps only an admin may take, each with its fixed name: a member's refusal of one is a `blocked` trace. */
+export type AdminStep = 'change-columns' | 'change-budgets' | 'change-rules' | 'change-guardrails' | 'change-checks' | 'start-run' | 'save-agent' | 'delete-agent';
+
+/**
+ * `requireAdmin` that records its refusal first, once, as a `blocked` trace named `name` (actor `user`, the refusal
+ * as the status message): in the spec's session, counted in its `n`, when the step is about `spec`; in the workspace
+ * session, uncounted, otherwise. Then it throws the refusal as `requireAdmin` does.
+ */
+export async function requireAdminStep(context: Context, name: AdminStep, what: string, spec?: Spec): Promise<void> {
+  try {
+    await requireAdmin(context.github, what);
+  } catch (error) {
+    const step: StepRecord = { outcome: 'blocked', reason: error instanceof Error ? error.message : String(error), actor: 'user' };
+    void (spec ? recordStep(context, spec, name, step) : recordWorkspaceStep(context, name, step));
+    throw error;
+  }
 }

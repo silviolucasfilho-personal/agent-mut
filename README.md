@@ -422,7 +422,12 @@ The keys are read from the environment only; they are never stored or shown. The
   `release-spec`) are each a short trace of their own (a `span`), in the spec's session, with `actor` `user`,
   `run` or `agent:<name>`. A step that is refused before it starts is still a trace, with outcome `blocked`,
   level `WARNING` and the reason: a move against a flow rule or a full column (`move-card`), and an agent step
-  stopped by the spec budget (named after the agent). Sync does not make traces yet.
+  stopped by the spec budget (named after the agent). A member's attempt at a change only an admin may make
+  is a `blocked` trace too, with actor `user` and the refusal as status message: `change-columns`,
+  `change-budgets`, `change-rules`, `change-guardrails`, `change-checks`, `start-run` (other limits than the
+  defaults), `save-agent` and `delete-agent`. These are about no spec, so they go in the session
+  `<owner>/<repo>:workspace`, are not counted in any spec's `n` and get their trace id from Langfuse.
+  Sync does not make traces yet.
 - **Autonomous runs.** A run is one `autonomous-run` trace in the session `run:<run id>`, open for the whole
   run, with an event for each decision: `pick-spec`, `skip-spec` with the `reason` (`marked`, `claimed`,
   `dependency`) and `stop-run` when a budget ends it. Its outcome is `done`, `budget-stopped` or `failed`. The

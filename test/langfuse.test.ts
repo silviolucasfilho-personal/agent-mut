@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { test } from 'node:test';
 import { promptStatus, pushPrompts } from '../src/agents/prompts.ts';
-import { recordStep } from '../src/agents/step-trace.ts';
+import { recordStep, requireAdminStep } from '../src/agents/step-trace.ts';
 import { readBudgets, readRules } from '../src/core/flow.ts';
 import { guarded, langfuseConfig, MAX_TRACE_TEXT, noopLangfuse, resolveInstructions, scrubSecrets, traceValue, truncateText } from '../src/langfuse.ts';
 import { metaOf } from '../src/agents/llm.ts';
@@ -545,6 +545,39 @@ test('a move refused by a flow rule or a column limit is one blocked trace with 
   assert.deepEqual([fake.traces[1]!.options.level, fake.traces[1]!.end?.outcome], ['WARNING', 'blocked']);
   assert.match(fake.traces[1]!.options.statusMessage ?? '', /already holds its limit of 1 specs/);
   assert.equal(store.getSpec(spec.id)!.traceCount, 2);
+});
+
+test('a change refused for want of the admin role is one blocked trace; n counts it only when a spec is involved', async () => {
+  const fake = new RecordingLangfuse();
+  const github = new FakeGitHub();
+  github.user = 'carol';
+  const { store, runtime, act } = workspace({ github, langfuse: fake });
+  const spec = store.createSpec({ title: 'Login' });
+  await act('budget.save', { spec: { attempts: 9 } });
+  await settle();
+  const reason = 'Only an admin can change the budgets. You are a member. Ask an admin: alice.';
+  assert.equal(fake.traces.length, 1);
+  const refused = fake.traces[0]!;
+  const { options } = refused;
+  assert.deepEqual(
+    [options.name, options.type, options.sessionId, options.userId, options.traceId, options.tags, options.level, options.statusMessage],
+    ['change-budgets', 'span', 'owner/project:workspace', 'carol', undefined, ['agent-mut'], 'WARNING', reason],
+  );
+  assert.deepEqual(options.metadata, { step: 'change-budgets', actor: 'user', outcome: 'blocked' });
+  assert.deepEqual(refused.end, { outcome: 'blocked', level: 'WARNING', error: reason });
+  assert.equal(store.getSpec(spec.id)!.traceCount, undefined);
+
+  // About a spec: in the spec's session, with its card, and counted in its n.
+  await assert.rejects(requireAdminStep(runtime.context, 'save-agent', 'change agents', spec), /Only an admin can change agents/);
+  await settle();
+  assert.equal(fake.traces.length, 2);
+  const about = fake.traces[1]!.options;
+  assert.deepEqual(
+    [about.name, about.type, about.sessionId, about.traceId, about.level, about.statusMessage],
+    ['save-agent', 'span', `project:${spec.id}`, seedTraceId(`project:${spec.id}:carol:1`), 'WARNING', 'Only an admin can change agents. You are a member. Ask an admin: alice.'],
+  );
+  assert.deepEqual(about.metadata, { step: 'save-agent', card: spec.id, column: spec.column, actor: 'user', outcome: 'blocked' });
+  assert.equal(store.getSpec(spec.id)!.traceCount, 1);
 });
 
 test('an agent step refused by the spec budget is one blocked trace of that step', async () => {
