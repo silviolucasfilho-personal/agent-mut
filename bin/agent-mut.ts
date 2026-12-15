@@ -286,7 +286,7 @@ async function main(): Promise<number> {
         apiKeySet: anthropicApi !== undefined,
         github,
         langfuse,
-        // The Spec panel links to an issue's traces once the reader knows the project id.
+        // The Spec panel links to an issue's traces once the reader knows the project id, and lists them in its Traces section.
         reader: langfuse.enabled ? langfuseReader : undefined,
         // The flag switches it off for this run only; the saved choice stays as it is.
         autoSync: { intervalMs: interval * 1000, ...(values['no-auto-sync'] ? { enabled: false } : {}) },

@@ -4,13 +4,13 @@ import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
-import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
+import { APP_SURFACE, EDITOR_SURFACE, READING_LANGFUSE, TRACE_TREE_SURFACE } from '../src/agents/dashboard.ts';
 import { recordStep } from '../src/agents/step-trace.ts';
 import { Store } from '../src/core/store.ts';
-import { LANGFUSE_OFF, showCommand, tracesCommand, webCommand } from '../src/langfuse-commands.ts';
+import { LANGFUSE_OFF, TRACES_UNREADABLE, issueTraceRows, panelReads, readQuietly, showCommand, traceTreeText, tracesCommand, webCommand } from '../src/langfuse-commands.ts';
 import { runUrl, sessionUrl, traceUrl, tracesUrl } from '../src/langfuse-links.ts';
 import { createLangfuseReader } from '../src/langfuse-read.ts';
-import type { Observation } from '../src/langfuse-read.ts';
+import type { Observation, RootQuery } from '../src/langfuse-read.ts';
 import { createApp } from '../src/server.ts';
 import { seedTraceId } from '../src/trace-step.ts';
 import { FakeLangfuseReader, FakeLlm, RecordingLangfuse, anyProgram, settle, tempProject, workspace } from './helpers.ts';
@@ -26,16 +26,27 @@ const obs = (fields: Partial<Observation> & Pick<Observation, 'id' | 'traceId' |
   ...fields,
 });
 
-/** 25 `move-card` traces of issue #7, one a minute, each with a generation that cost $0.50. */
-function issueTraces(reader: FakeLangfuseReader): void {
+/** 25 `move-card` traces of issue #7 of `repo`, one a minute, each with a generation that cost $0.50. */
+function issueTraces(reader: FakeLangfuseReader, repo = REPO): void {
   for (let i = 0; i < 25; i++) {
     const minute = String(i).padStart(2, '0');
     const traceId = `t${minute}`;
     const startTime = `2026-01-01T10:${minute}:00.000Z`;
-    reader.rows.push(obs({ id: `r${minute}`, traceId, name: 'move-card', type: 'span', startTime, sessionId: `${REPO}#7`, metadata: { step: 'move-card', issue: '7', outcome: 'done' } }));
+    reader.rows.push(obs({ id: `r${minute}`, traceId, name: 'move-card', type: 'span', startTime, sessionId: `${repo}#7`, metadata: { step: 'move-card', issue: '7', outcome: 'done' } }));
     reader.rows.push(obs({ id: `g${minute}`, traceId, parentId: `r${minute}`, name: 'call-model', type: 'generation', startTime, cost: 0.5 }));
   }
-  reader.rows.push(obs({ id: 'other', traceId: 'x1', name: 'move-card', type: 'span', startTime: '2026-01-01T11:00:00.000Z', sessionId: `${REPO}#8`, metadata: { issue: '8' } }));
+  reader.rows.push(obs({ id: 'other', traceId: 'x1', name: 'move-card', type: 'span', startTime: '2026-01-01T11:00:00.000Z', sessionId: `${repo}#8`, metadata: { issue: '8' } }));
+}
+
+/** A reader whose lists never answer, as a Langfuse that hangs. */
+class HangingReader extends FakeLangfuseReader {
+  override roots(_query: RootQuery): Promise<Observation[]> {
+    return new Promise(() => {});
+  }
+
+  override projectId(): Promise<string> {
+    return new Promise(() => {});
+  }
 }
 
 test('the links of a trace, a session, a run and the traces page; the session is URL-encoded', () => {
@@ -249,6 +260,181 @@ test('the Spec panel links to the traces of its issue with the step count, only 
 
   const off = await setUp(false);
   assert.doesNotMatch(off.panel(off.created.id), /Traces of this issue/);
+});
+
+test('issueTraceRows and traceTreeText give what langfuse traces --issue and langfuse show print, with the link of each trace', async () => {
+  const reader = new FakeLangfuseReader();
+  issueTraces(reader);
+  const rows = await issueTraceRows(reader, REPO, 7);
+  assert.deepEqual(reader.queries, [{ sessionId: 'owner/project#7', limit: 20 }]);
+  assert.equal(rows.length, 20);
+  assert.deepEqual(rows[0], {
+    traceId: 't24',
+    time: '2026-01-01 10:24:00',
+    step: 'move-card',
+    issue: '#7',
+    outcome: 'done',
+    duration: '2.0s',
+    cost: '$0.5000',
+    url: 'https://langfuse.test/project/p1/traces/t24',
+  });
+  assert.deepEqual(
+    rows.map((row) => row.traceId),
+    Array.from({ length: 20 }, (_, i) => `t${String(24 - i).padStart(2, '0')}`),
+  );
+  // The same traces, in the same order, as the command prints.
+  const printed = (await tracesCommand(reader, REPO, { issue: 7 })).text.split('\n').slice(1);
+  assert.deepEqual(
+    printed.map((line) => line.split(' ').at(-1)),
+    rows.map((row) => row.traceId),
+  );
+
+  const tree = new FakeLangfuseReader();
+  buildTrace(tree, 't1', '2026-01-01T10:00:00.000Z');
+  assert.equal(await traceTreeText(tree, 't1'), (await showCommand(tree, REPO, { trace: 't1' })).text);
+  assert.equal(await traceTreeText(tree, 't1'), `trace t1\n${BUILD_TREE}`);
+  assert.equal(await traceTreeText(tree, 'nope'), undefined);
+});
+
+test('a read for the screen fails with one fixed sentence that never holds a key: off, unreachable, a rejected key, a throw or the time limit', async () => {
+  const failing = new FakeLangfuseReader();
+  failing.failing = `Langfuse answered 401 to /api/public/projects with pk-lf-public:${SECRET}`;
+  const results = [
+    await readQuietly(undefined, async () => 'never'),
+    await readQuietly(failing, (r) => r.projectId()),
+    await readQuietly(new FakeLangfuseReader(), () => {
+      throw new Error(`boom ${SECRET}`);
+    }),
+    await readQuietly(new HangingReader(), (r) => r.roots({ limit: 1 }), 20),
+    await panelReads(undefined, () => REPO).rows(7),
+    await panelReads(failing, () => REPO).rows(7),
+    await panelReads(failing, () => REPO).tree('t1'),
+  ];
+  for (const result of results) assert.deepEqual(result, { ok: false, message: TRACES_UNREADABLE });
+  assert.doesNotMatch(TRACES_UNREADABLE, /sk-lf|pk-lf|\n/);
+  assert.deepEqual(await readQuietly(new FakeLangfuseReader(), (r) => r.projectId()), { ok: true, value: 'p1' });
+});
+
+/** A workspace with Langfuse connected (or not) and a spec with issue #7, its panel closed. */
+async function tracesPanel(reader: FakeLangfuseReader, connected = true) {
+  const store = new Store(tempProject());
+  const created = store.createSpec({ title: 'Login' });
+  store.saveSpec({ ...created, issue: 7 });
+  const app = createApp({ store, llm: new FakeLlm(), github: undefined, lookup: anyProgram, reader, ...(connected ? { langfuse: new RecordingLangfuse() } : {}) });
+  await settle();
+  const traces = () => (app.surfaces.data(EDITOR_SURFACE) as { traces: { state: string; rows: Array<Record<string, string>> } }).traces;
+  const shown = (surfaceId = EDITOR_SURFACE): string => renderMarkdown(surfacesOf(app.surfaces.snapshot()).find((v) => v.surfaceId === surfaceId)!).markdown;
+  const act = (name: string, context: Record<string, unknown>) => app.runtime.dispatch({ name, context: context as never });
+  return { store, app, spec: store.getSpec(created.id)!, traces, shown, act, repo: basename(store.projectDir) };
+}
+
+test('the Traces section lists the steps of the issue newest first, at most 20, and reads only on open and on Refresh', async () => {
+  const reader = new FakeLangfuseReader();
+  const { store, app, spec, traces, shown, act, repo } = await tracesPanel(reader);
+  issueTraces(reader, repo);
+  // A step refused before it started: its outcome word is shown as Langfuse has it.
+  reader.rows.push(obs({ id: 'rb', traceId: 'tb', name: 'move-card', type: 'span', startTime: '2026-01-01T10:30:00.000Z', sessionId: `${repo}#7`, level: 'WARNING', metadata: { step: 'move-card', issue: '7', outcome: 'blocked' } }));
+  assert.equal(reader.queries.length, 0, 'nothing is read before the panel opens');
+
+  app.runtime.context.dashboard.openSpec(spec.id);
+  // The panel is there at once; the section waits for Langfuse.
+  assert.equal(traces().state, READING_LANGFUSE);
+  assert.match(shown(), /\*\*Title:\*\* Login/);
+  await settle();
+  assert.equal(reader.queries.length, 1);
+  const { rows, state } = traces();
+  assert.equal(rows.length, 20);
+  assert.match(state, /^20 steps, newest first/);
+  assert.deepEqual(rows[0], { traceId: 'tb', time: '2026-01-01 10:30:00', step: 'move-card', outcome: 'blocked', duration: '2.0s', cost: '-', open: '[Open](https://langfuse.test/project/p1/traces/tb)' });
+  assert.deepEqual(rows[1], { traceId: 't24', time: '2026-01-01 10:24:00', step: 'move-card', outcome: 'done', duration: '2.0s', cost: '$0.5000', open: '[Open](https://langfuse.test/project/p1/traces/t24)' });
+  assert.equal(rows[19]!.traceId, 't06');
+  const markdown = shown();
+  assert.match(markdown, /^#### Traces$/m);
+  assert.ok(markdown.includes('blocked'), markdown);
+  assert.ok(markdown.includes('[Open](https://langfuse.test/project/p1/traces/t24)'), markdown);
+
+  // Nothing reads on its own: not with time, and not when the spec changes and the panel is drawn again.
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  store.saveSpec({ ...store.getSpec(spec.id)!, body: 'changed', updatedAt: new Date().toISOString() });
+  await settle();
+  assert.equal(reader.queries.length, 1);
+  assert.equal(traces().rows.length, 20);
+
+  // Each Refresh reads once.
+  await act('spec.traces', { id: spec.id });
+  assert.equal(reader.queries.length, 2);
+  await act('spec.traces', { id: spec.id });
+  assert.equal(reader.queries.length, 3);
+  await settle();
+  assert.equal(reader.queries.length, 3);
+});
+
+test('"Show the tree" opens a panel with the text of langfuse show for that trace', async () => {
+  const reader = new FakeLangfuseReader();
+  const { spec, app, act, shown } = await tracesPanel(reader);
+  buildTrace(reader, 'b1', '2026-01-01T10:00:00.000Z');
+  app.runtime.context.dashboard.openSpec(spec.id);
+  await settle();
+  await act('spec.tree', { trace: 'b1' });
+  const text = (app.surfaces.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text;
+  assert.equal(text, (await showCommand(reader, REPO, { trace: 'b1' })).text);
+  assert.equal(text, `trace b1\n${BUILD_TREE}`);
+  assert.match(shown(TRACE_TREE_SURFACE), /run-command/);
+  await act('spec.tree', { trace: 'nope' });
+  assert.equal((app.surfaces.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text, 'There is no trace nope in Langfuse.');
+  await act('surface.close', { surfaceId: TRACE_TREE_SURFACE });
+  assert.equal(app.surfaces.has(TRACE_TREE_SURFACE), false);
+});
+
+test('a Langfuse that fails shows one sentence in the Traces section, without the key, and the rest of the panel works', async () => {
+  const reader = new FakeLangfuseReader();
+  reader.failing = `Langfuse answered 401 for ${SECRET}`;
+  const { store, spec, app, traces, shown, act } = await tracesPanel(reader);
+  app.runtime.context.dashboard.openSpec(spec.id);
+  await settle();
+  assert.deepEqual(traces(), { state: TRACES_UNREADABLE, rows: [] });
+  const markdown = shown();
+  assert.ok(markdown.includes(TRACES_UNREADABLE), markdown);
+  assert.doesNotMatch(markdown, new RegExp(SECRET));
+  assert.match(markdown, /\*\*Title:\*\* Login/);
+  assert.match(markdown, /Discussion on GitHub/);
+  await act('spec.tree', { trace: 't1' });
+  assert.equal((app.surfaces.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text, TRACES_UNREADABLE);
+  // The panel still saves.
+  await act('spec.save', { id: spec.id, title: 'Login page', body: 'text', column: [spec.column] });
+  assert.equal(store.getSpec(spec.id)!.title, 'Login page');
+});
+
+test('a Langfuse that never answers leaves the panel usable and shows the sentence after the time limit', async () => {
+  const { store, dashboard, surfaces } = workspace();
+  const created = store.createSpec({ title: 'Login' });
+  store.saveSpec({ ...created, issue: 7 });
+  dashboard.setTraceReads(panelReads(new HangingReader(), () => REPO, 30));
+  dashboard.openSpec(created.id);
+  const traces = () => (surfaces.data(EDITOR_SURFACE) as { traces: { state: string } }).traces;
+  assert.ok(surfaces.has(EDITOR_SURFACE));
+  assert.equal(traces().state, READING_LANGFUSE);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(traces().state, TRACES_UNREADABLE);
+});
+
+test('no Traces section and no read for a spec without an issue, or while Langfuse is off', async () => {
+  const reader = new FakeLangfuseReader();
+  const on = await tracesPanel(reader);
+  const local = on.store.createSpec({ title: 'Draft' });
+  on.app.runtime.context.dashboard.openSpec(local.id);
+  await settle();
+  assert.doesNotMatch(on.shown(), /^#### Traces$/m);
+  assert.equal(reader.queries.length, 0);
+
+  const offReader = new FakeLangfuseReader();
+  const off = await tracesPanel(offReader, false);
+  off.app.runtime.context.dashboard.openSpec(off.spec.id);
+  await settle();
+  assert.doesNotMatch(off.shown(), /^#### Traces$/m);
+  assert.equal(offReader.queries.length, 0);
+  await off.act('spec.traces', { id: off.spec.id });
+  assert.equal(offReader.queries.length, 0);
 });
 
 test('the activity log keeps the trace id of a step and the Activity tab shows it', async () => {

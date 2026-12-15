@@ -477,6 +477,12 @@ traced on this machine (`n`), once Langfuse is connected and has told agent-mut 
 *Activity* tab shows the trace id at the end of a step's line; for an agent, at the end of each line it writes
 during its step.
 
+The same list as `agent-mut langfuse traces --issue N` is in the Spec panel too, in its **Traces** section (a spec
+with an issue, while Langfuse is connected): the 20 newest steps with time, step, outcome, duration, cost and an
+*Open* link to the trace. *Show the tree* opens the text of `langfuse show` for that step. The section reads when
+the panel opens and on *Refresh* only, waits at most 5 seconds, and shows one sentence when Langfuse cannot be read;
+`agent-mut act spec.traces '{"id":"s3"}'` and `spec.tree '{"trace":"<id>"}'` do the same.
+
 In the Langfuse UI, open *Tracing → Traces* and add filters:
 
 | To find | Filter |
@@ -587,7 +593,7 @@ src/agents/run.ts                  the autonomous run: loop, limits, stop and th
 src/agents/step-trace.ts           the Langfuse traces of the steps of a spec that make no model call
 src/langfuse-read.ts               reads traces back from Langfuse (v2 observations, project id)
 src/langfuse-links.ts              the Langfuse pages of a trace, a session and a run
-src/langfuse-commands.ts           `agent-mut langfuse traces | show | web`
+src/langfuse-commands.ts           `agent-mut langfuse traces | show | web`, and the reads of the Spec panel's Traces section
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
 src/a2ui/                          protocol types, the catalog and its validator, surface state
 src/a2ui/markdown.ts               the Markdown renderer behind `agent-mut render`

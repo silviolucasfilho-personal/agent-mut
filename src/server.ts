@@ -16,6 +16,7 @@ import type { Llm } from './agents/llm.ts';
 import { Runtime, langfuseOf } from './agents/runtime.ts';
 import { noopLangfuse } from './langfuse.ts';
 import type { Langfuse } from './langfuse.ts';
+import { panelReads } from './langfuse-commands.ts';
 import { sessionUrl } from './langfuse-links.ts';
 import type { LangfuseReader } from './langfuse-read.ts';
 import { stepRecorder, traceRepo } from './agents/step-trace.ts';
@@ -97,7 +98,7 @@ export function createApp(options: {
   autoSync?: Partial<AutoSyncOptions>;
   lookup?: ProgramLookup;
   langfuse?: Langfuse;
-  /** Reads the project id for the Spec panel's link to an issue's traces. */
+  /** Reads the project id for the Spec panel's link to an issue's traces, and the rows and trees of its Traces section. */
   reader?: LangfuseReader;
   apiKeySet?: boolean;
 }): App {
@@ -139,6 +140,8 @@ export function createApp(options: {
   // The link needs the project id, one request away: the panel shows it once it is known, and never waits for it.
   const reader = options.reader;
   if (langfuse.enabled && reader) {
+    // The Traces section reads through the same functions as `agent-mut langfuse traces | show`; the keys stay here.
+    dashboard.setTraceReads(panelReads(reader, () => traceRepo(runtime.context)));
     void reader.projectId().then(
       (projectId) => dashboard.setTraceLink((spec) => (spec.issue === undefined ? undefined : sessionUrl({ baseUrl: reader.baseUrl, projectId }, traceSession(traceRepo(runtime.context), spec)))),
       () => {},
