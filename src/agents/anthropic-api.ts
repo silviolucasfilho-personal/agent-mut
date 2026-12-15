@@ -1,6 +1,7 @@
 // An agent that runs through the Anthropic API instead of a harness CLI. This module never reads the
 // environment and never imports the SDK as a value: the entry point builds the client (only when
-// ANTHROPIC_API_KEY is set) and passes it in, with the SDK's classes for the error messages.
+// ANTHROPIC_API_KEY is set) and passes it in, with the SDK's classes for the error messages. The tools of the
+// loop are the file tools, and the Langfuse tools of an agent granted `traces` when the request carries them.
 
 import type Anthropic from '@anthropic-ai/sdk';
 import { createFileTools } from './api-tools.ts';
@@ -146,7 +147,10 @@ export class AnthropicApi implements Llm {
   }
 
   async work(request: WorkRequest): Promise<WorkResult> {
-    const { tools, execute } = createFileTools(request.cwd, request.tools);
+    const files = createFileTools(request.cwd, request.tools);
+    // The Langfuse tools come after the file tools, only for an agent granted `traces`; without them the list is the file tools alone.
+    const traces = request.traceTools;
+    const tools = traces ? [...files.tools, ...traces.tools] : files.tools;
     const schema = apiSchema(request.schema);
     const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: 'user', content: request.prompt }];
     const denied: string[] = [];
@@ -188,7 +192,7 @@ export class AnthropicApi implements Llm {
         const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
         for (const block of response.content) {
           if (block.type !== 'tool_use') continue;
-          const result = execute(block.name, block.input);
+          const result = traces?.has(block.name) ? await traces.execute(block.name, block.input) : files.execute(block.name, block.input);
           if (result.denied) denied.push(result.denied);
           results.push({ type: 'tool_result', tool_use_id: block.id, content: result.text, ...(result.isError ? { is_error: true } : {}) });
         }

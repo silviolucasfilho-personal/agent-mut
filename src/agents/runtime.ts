@@ -13,11 +13,14 @@ import { DEFAULT_HARNESS } from './harness.ts';
 import type { ProgramLookup } from './harness.ts';
 import { guarded, noopLangfuse } from '../langfuse.ts';
 import type { Langfuse, TraceRecorder } from '../langfuse.ts';
+import type { LangfuseReader } from '../langfuse-read.ts';
 import type { Llm, LlmMeta, LlmRequest } from './llm.ts';
 
 export interface Context {
   /** Langfuse, built by the entry point; without it nothing is traced. Read it through `langfuseOf`. */
   langfuse?: Langfuse;
+  /** Reads traces back from Langfuse for the tools of an agent granted `traces`; undefined when Langfuse is off. */
+  reader?: LangfuseReader;
   /** The trace of the column agent's step in progress, set only inside that step: its parts outside the model go below it. */
   trace?: TraceRecorder;
   /** The trace id of that step, set with `trace` when the step is traced: the agent's log lines end with it. */

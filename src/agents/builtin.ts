@@ -25,7 +25,8 @@ import { homedir } from 'node:os';
 import { commandText, describeCheckResults, failureFeedback, runChecks, withCheckResults } from './checks.ts';
 import type { CheckStep } from './checks.ts';
 import { Checkout, baseBranch, branchName } from './repo.ts';
-import { DEFAULT_HARNESS, checkAgentSave, ensureInstalled } from './harness.ts';
+import { DEFAULT_HARNESS, checkAgentSave, ensureInstalled, toolUnavailable } from './harness.ts';
+import { createTraceTools } from './trace-tools.ts';
 import { DEFAULT_LIMITS, RunController, describeRun, limitFrom } from './run.ts';
 import type { AgentOutcome, AgentRun } from './run.ts';
 import { errorMessage, langfuseOf, messagesOf, textOf, tracedGeneration } from './runtime.ts';
@@ -44,6 +45,7 @@ const now = (): string => new Date().toISOString();
 //   publish       agent-mut also pushes the branch and opens a pull request
 //   review        the agent reads the spec's pull request and answers approve or reject
 //   merge         agent-mut merges a pull request the agent approved, when its rules allow
+//   traces        on the Anthropic API, the agent also gets two read-only Langfuse tools (list_traces, get_trace)
 
 const QUESTIONS = {
   type: 'array',
@@ -855,10 +857,12 @@ function meteredLlm(context: Context, specId: string, runId: string | undefined,
   const { store, llm: base } = context;
   // The harness and model of the agent travel with each request; a Claude Code agent without a model sends nothing extra.
   const own = { ...(agent.harness && agent.harness !== DEFAULT_HARNESS ? { harness: agent.harness } : {}), ...(agent.model ? { model: agent.model } : {}) };
+  // Only an agent granted `traces` on a harness that offers it gets the Langfuse tools; every other agent's request is as before.
+  const traces = agent.tools.includes('traces') && toolUnavailable(agent.harness ?? DEFAULT_HARNESS, 'traces') === undefined;
   const llm: Llm = {
     name: base.name,
     json: (request) => base.json({ ...own, ...request }),
-    work: (request) => base.work({ ...own, ...request }),
+    work: (request) => base.work({ ...own, ...request, ...(traces ? { traceTools: createTraceTools(context.reader, traceRepo(context), observe?.recorder) } : {}) }),
   };
   // Every model call of the step is a `call-model` generation below the step's observation.
   const observed = async <R extends LlmRequest, T>(request: R, call: (request: R) => Promise<T>, answerOf: (result: T) => unknown): Promise<T> => {

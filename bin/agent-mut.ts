@@ -430,7 +430,8 @@ async function main(): Promise<number> {
         }
         report = posted.report;
       } else {
-        const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse });
+        // The reader serves the Traces section and the `traces` tools of the agents this action starts.
+        const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined });
         if (!app.runtime.has(name)) {
           process.stderr.write(`unknown action: ${name}\n`);
           return 1;
@@ -469,7 +470,7 @@ async function main(): Promise<number> {
         process.stdout.write(`${report.status ?? 'Done.'}\n`);
         return report.status?.startsWith('⚠') ? 1 : 0;
       }
-      const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse });
+      const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined });
       const report = await runAndReport(app.runtime, { name: `run.${verb}`, context });
       process.stdout.write(`${report.status ?? 'Done.'}\n`);
       if (report.status?.startsWith('⚠')) return 1;

@@ -80,8 +80,10 @@ export const seedTraceId = (seed: string): string => createHash('sha256').update
 export type BuildPart = 'checkout-branch' | 'run-install' | 'run-checks' | 'commit-change' | 'publish-branch' | 'open-pull-request';
 /** The parts of a `reviewer` step outside the model, as child observations of type `tool`. */
 export type ReviewPart = 'fetch-pull-request' | 'post-review' | 'merge-pull-request' | 'retarget-stacked-pull-requests';
+/** The calls of the Langfuse tools of an agent granted `traces`, as child observations of type `tool`. */
+export type TracePart = 'list-traces' | 'get-trace';
 /** Every child name; `run-command` is one command below `run-install` or `run-checks`. */
-export type StepPart = BuildPart | ReviewPart | 'run-command';
+export type StepPart = BuildPart | ReviewPart | TracePart | 'run-command';
 
 /** The one vocabulary of the `outcome` metadata. */
 export type Outcome = 'done' | 'approved' | 'rejected' | 'merged' | 'blocked' | 'human-needed' | 'budget-stopped' | 'failed';

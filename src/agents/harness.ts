@@ -43,6 +43,15 @@ export function harnessById(id: string): Harness | undefined {
   return HARNESSES.find((harness) => harness.id === id);
 }
 
+/** Why the `traces` tool exists only on an `api` harness. */
+export const TRACES_API_ONLY = 'agent-mut provides the tools only on the Anthropic API';
+
+/** Why `tool` cannot be used on the harness `harnessId`, or undefined when it can. `traces` needs a harness of kind `api`. */
+export function toolUnavailable(harnessId: string, tool: Tool): string | undefined {
+  if (tool !== 'traces' || harnessById(harnessId)?.kind === 'api') return undefined;
+  return `not available on ${harnessById(harnessId)?.name ?? harnessId}: ${TRACES_API_ONLY}`;
+}
+
 /** Looks a program up on the PATH. Injected in tests, so they do not need the real programs. */
 export type ProgramLookup = (program: string) => boolean;
 
@@ -79,5 +88,7 @@ export function checkAgentSave(agent: { harness?: string; tools: Tool[] }, looku
   if (!TOOL_HARNESSES.includes(harness.id) && agent.tools.length > 0) {
     throw new Error(`${harness.name} cannot have tools: tools are only for Claude Code and Anthropic API.`);
   }
+  const apiOnly = agent.tools.find((tool) => toolUnavailable(harness.id, tool) !== undefined);
+  if (apiOnly) throw new Error(`${harness.name} cannot have the ${apiOnly} tool: ${TRACES_API_ONLY}.`);
   ensureInstalled(harness.id, lookup);
 }
