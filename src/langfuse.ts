@@ -46,8 +46,6 @@ export interface TraceOptions {
   /** For a root that is a warning or an error from the start, such as a blocked step. */
   level?: TraceLevel;
   statusMessage?: string;
-  /** The id of the trace (`createTraceId` of its seed); Langfuse makes one when it is left out. */
-  traceId?: string;
 }
 
 /** A child observation: a part of a step outside the model, such as a git command or a check. */

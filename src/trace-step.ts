@@ -77,17 +77,21 @@ export async function tracedPart<T>(
 /**
  * Records the commands of the checks as they run: the install commands below `run-install`, the check
  * commands below `run-checks`, one `run-command` each with its exit code and duration, and the end of its output.
- * `command` is given to `runChecks`; `close` ends the open group once the checks are over.
+ * `command` is given to `runChecks`; `close` ends the open group once the checks are over, and with a `failure`
+ * (the checks threw) it ends the group and a command still running as failed, with that reason.
  */
 export function checksObserver(parent: Pick<StepRecorder, 'step'> | undefined): {
   command: (step: Step, command: string[]) => (result: CheckStep) => void;
-  close: () => void;
+  close: (failure?: string) => void;
 } {
-  let group: { step: Step; recorder: StepRecorder; failed: boolean } | undefined;
-  const close = (): void => {
+  let group: { step: Step; recorder: StepRecorder; failed: boolean; running?: StepRecorder } | undefined;
+  const close = (failure?: string): void => {
     if (!group) return;
-    const outcome: Outcome = group.failed ? 'failed' : 'done';
-    group.recorder.end({ metadata: { outcome }, ...outcomeLevel(outcome, 'a command failed') });
+    const running = group.running;
+    group.running = undefined;
+    running?.end({ metadata: { outcome: 'failed' }, ...outcomeLevel('failed', failure || 'the checks stopped') });
+    const outcome: Outcome = group.failed || running || failure ? 'failed' : 'done';
+    group.recorder.end({ metadata: { outcome }, ...outcomeLevel(outcome, failure || 'a command failed') });
     group = undefined;
   };
   return {
@@ -99,8 +103,12 @@ export function checksObserver(parent: Pick<StepRecorder, 'step'> | undefined): 
       }
       const current = group;
       const child = current.recorder.step('run-command', { type: 'tool', input: { command } });
+      current.running = child;
       const started = Date.now();
       return (result) => {
+        // A command that `close` already ended as failed is not ended again.
+        if (current.running !== child) return;
+        current.running = undefined;
         const outcome: Outcome = result.status === 'passed' ? 'done' : 'failed';
         if (outcome === 'failed') current.failed = true;
         child.end({

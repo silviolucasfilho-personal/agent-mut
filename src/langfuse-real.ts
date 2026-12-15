@@ -117,11 +117,7 @@ export async function createRealLangfuse(config: LangfuseConfig, content: Conten
         traceName: options.name,
         metadata: options.metadata,
       };
-      // A trace id of our own is set through a remote parent, as the Langfuse SDK documents for `createTraceId`.
-      const startOptions: any = {
-        asType: options.type,
-        ...(options.traceId ? { parentSpanContext: { traceId: options.traceId, spanId: '0123456789abcdef', traceFlags: 1 } } : {}),
-      };
+      const startOptions: any = { asType: options.type };
       const rootFields: any = compact({ input: options.input, metadata: options.metadata, level: options.level, statusMessage: options.statusMessage });
       return tracing.propagateAttributes(attributes, async () => {
         // An event is one point in time: it is made once, when the step ends, with all it reported.

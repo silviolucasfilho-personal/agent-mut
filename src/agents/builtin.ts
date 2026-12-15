@@ -202,10 +202,19 @@ async function verifyChange(context: Context, spec: Spec, agent: AgentDef, check
   const { store } = context;
   // Each command is a `run-command` below `run-install` or `run-checks` in the step's trace.
   const observer = checksObserver(context.trace);
-  const result = store.flow.checks
-    ? await runChecks(checkout, store.flow.checks, { lookup: context.lookup, hidden: [homedir(), store.projectDir], ...context.checks, onCommand: observer.command })
-    : { status: 'none' as const };
-  observer.close();
+  const checked = async () => {
+    if (!store.flow.checks) return { status: 'none' as const };
+    try {
+      return await runChecks(checkout, store.flow.checks, { lookup: context.lookup, hidden: [homedir(), store.projectDir], ...context.checks, onCommand: observer.command });
+    } catch (error) {
+      // Checks that throw still end their open `run-install` or `run-checks` observation, as failed.
+      observer.close(errorMessage(error).slice(0, 300));
+      throw error;
+    } finally {
+      observer.close();
+    }
+  };
+  const result = await checked();
   if (result.status === 'none') {
     store.log(agent.name, `ran no checks on "${spec.title}": the flow declares none`);
     return {};

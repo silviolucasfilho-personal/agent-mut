@@ -10,7 +10,7 @@ import { Store } from '../src/core/store.ts';
 import { shouldExportSpan } from '../src/langfuse-real.ts';
 import { createApp } from '../src/server.ts';
 import { contentModeOf } from '../src/trace-content.ts';
-import { outcomeLevel, stepMetadata, traceSession, traceTags, tracedPart } from '../src/trace-step.ts';
+import { checksObserver, outcomeLevel, stepMetadata, traceSession, traceTags, tracedPart } from '../src/trace-step.ts';
 import { FakeLlm, RecordingLangfuse, anyProgram, contentIn, settle, tempProject, workspace } from './helpers.ts';
 
 const SECRET = 'sk-lf-secret';
@@ -294,6 +294,24 @@ test('a part of a step is a tool observation; one that throws ends failed with l
   assert.deepEqual([publish!.name, publish!.type, publish!.parent, publish!.level, publish!.statusMessage], ['publish-branch', 'tool', 'builder', 'ERROR', 'push refused']);
   assert.deepEqual(publish!.metadata, { branch: 'b', outcome: 'failed' });
   assert.deepEqual([commit!.name, commit!.level, commit!.metadata], ['commit-change', undefined, { files: '3', outcome: 'done' }]);
+});
+
+test('checks that throw still end their open observation and running command as failed', async () => {
+  const fake = new RecordingLangfuse();
+  await fake.trace({ name: 'builder', type: 'agent', input: {}, metadata: {} }, async (recorder) => {
+    const observer = checksObserver(recorder);
+    observer.command('install', ['npm', 'ci'])({ step: 'install', command: ['npm', 'ci'], status: 'passed', exitCode: 0, output: 'ok' });
+    const late = observer.command('check', ['npm', 'test']);
+    observer.close('the sandbox broke');
+    observer.close();
+    // A result that arrives after the close does not end the command again.
+    late({ step: 'check', command: ['npm', 'test'], status: 'passed', exitCode: 0, output: 'late' });
+  });
+  const [install, checks] = fake.traces[0]!.observations;
+  assert.deepEqual([install!.name, install!.ended, install!.metadata.outcome, install!.level], ['run-install', true, 'done', undefined]);
+  assert.deepEqual([checks!.name, checks!.ended, checks!.metadata.outcome, checks!.level, checks!.statusMessage], ['run-checks', true, 'failed', 'ERROR', 'the sandbox broke']);
+  const [command] = checks!.children;
+  assert.deepEqual([command!.name, command!.parent, command!.ended, command!.metadata.outcome, command!.level, command!.output], ['run-command', 'run-checks', true, 'failed', 'ERROR', undefined]);
 });
 
 test('with content mode metadata no spec text, prompt, answer or output reaches the client', async () => {
