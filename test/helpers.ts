@@ -9,7 +9,8 @@ import type { ProgramLookup } from '../src/agents/harness.ts';
 import type { Llm, LlmRequest, WorkRequest, WorkResult } from '../src/agents/llm.ts';
 import { Runtime } from '../src/agents/runtime.ts';
 import { Store } from '../src/core/store.ts';
-import type { GenerationEnd, GenerationStart, Langfuse, PromptResult, TraceEnd, TraceOptions, TraceRecorder } from '../src/langfuse.ts';
+import type { GenerationEnd, GenerationStart, Langfuse, ObservationStart, PromptResult, StepRecorder, TraceEnd, TraceOptions, TraceRecorder } from '../src/langfuse.ts';
+import type { ContentMode } from '../src/trace-content.ts';
 import { closesIssue, parseTimeline } from '../src/github/gh.ts';
 import type { Assignments, GitHub, Issue, IssueComment, Label, PullRequest, PullRequestStatus } from '../src/github/gh.ts';
 
@@ -261,17 +262,38 @@ export class FakeLlm implements Llm {
   }
 }
 
+/** A child observation as the fake recorded it. Generations of a root are listed too, as `call-model`, so that the order shows. */
+export interface RecordedObservation {
+  name: string;
+  type: string;
+  /** The name of the observation it is below: the root's name for a child of the root. */
+  parent: string;
+  input?: unknown;
+  output?: unknown;
+  metadata: Record<string, string>;
+  level?: string;
+  statusMessage?: string;
+  ended: boolean;
+  children: RecordedObservation[];
+}
+
 /** A Langfuse client that records what it is given and sends nothing. */
 export class RecordingLangfuse implements Langfuse {
   readonly enabled = true;
   readonly host = 'langfuse.test';
   readonly secrets = ['sk-lf-secret'];
+  /** The content mode the guard applies; set it before the workspace is made. */
+  content: ContentMode = 'full';
+  /** Makes every call of a recorder throw, as a broken client would. */
+  throwing = false;
   /** Prompts as they are in "Langfuse": by name. */
   readonly prompts = new Map<string, { text: string; version: number; type: 'text' | 'chat' }>();
   readonly created: Array<{ name: string; text: string }> = [];
   readonly traces: Array<{
     options: TraceOptions;
     generations: Array<{ start: GenerationStart; end?: GenerationEnd }>;
+    /** The children of the root, in the order they were recorded. */
+    observations: RecordedObservation[];
     end?: TraceEnd;
   }> = [];
   readonly fetched: string[] = [];
@@ -298,21 +320,77 @@ export class RecordingLangfuse implements Langfuse {
 
   async trace<T>(options: TraceOptions, fn: (recorder: TraceRecorder) => Promise<T>): Promise<T> {
     if (this.failing) throw new Error(this.failing);
-    const trace: RecordingLangfuse['traces'][number] = { options, generations: [] };
+    const trace: RecordingLangfuse['traces'][number] = { options, generations: [], observations: [] };
     this.traces.push(trace);
+    const check = (): void => {
+      if (this.throwing) throw new Error('the recorder broke');
+    };
+    const stepOf = (parent: string, list: RecordedObservation[]) => (name: string, start: ObservationStart): StepRecorder => {
+      check();
+      const entry: RecordedObservation = { ...start, name, parent, metadata: { ...start.metadata }, ended: start.type === 'event', children: [] };
+      list.push(entry);
+      return {
+        step: stepOf(name, entry.children),
+        event: (eventName, eventStart) => void stepOf(name, entry.children)(eventName, { ...eventStart, type: 'event' }),
+        end: (result = {}) => {
+          check();
+          entry.ended = true;
+          if (result.output !== undefined) entry.output = result.output;
+          entry.metadata = { ...entry.metadata, ...result.metadata };
+          if (result.level) entry.level = result.level;
+          if (result.statusMessage) entry.statusMessage = result.statusMessage;
+        },
+      };
+    };
     return fn({
       generation: (start) => {
+        check();
         const entry: { start: GenerationStart; end?: GenerationEnd } = { start };
         trace.generations.push(entry);
-        return { end: (result) => void (entry.end = result) };
+        const observation: RecordedObservation = { name: 'call-model', type: 'generation', parent: options.name, metadata: {}, ended: false, children: [] };
+        if (start.input !== undefined) observation.input = start.input;
+        trace.observations.push(observation);
+        return {
+          end: (result) => {
+            check();
+            entry.end = result;
+            observation.ended = true;
+            if (result.output !== undefined) observation.output = result.output;
+          },
+        };
       },
-      end: (result) => void (trace.end = result),
+      step: stepOf(options.name, trace.observations),
+      event: (name, start) => void stepOf(options.name, trace.observations)(name, { ...start, type: 'event' }),
+      end: (result) => {
+        check();
+        trace.end = result;
+      },
     });
   }
 
   async flush(): Promise<void> {
     this.flushed++;
   }
+}
+
+/** Where content (an input or an output) reached the fake in a recorded trace; empty when none did. */
+export function contentIn(trace: RecordingLangfuse['traces'][number]): string[] {
+  const found: string[] = [];
+  if (trace.options.input !== undefined) found.push(`${trace.options.name} input`);
+  if (trace.end?.output !== undefined) found.push(`${trace.options.name} output`);
+  for (const generation of trace.generations) {
+    if (generation.start.input !== undefined) found.push('generation input');
+    if (generation.end?.output !== undefined) found.push('generation output');
+  }
+  const walk = (list: RecordedObservation[]): void => {
+    for (const observation of list) {
+      if (observation.input !== undefined) found.push(`${observation.name} input`);
+      if (observation.output !== undefined) found.push(`${observation.name} output`);
+      walk(observation.children);
+    }
+  };
+  walk(trace.observations);
+  return found;
 }
 
 /** Finds every program, so that tests do not depend on the real `claude` or `pi`. */

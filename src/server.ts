@@ -16,6 +16,7 @@ import type { Llm } from './agents/llm.ts';
 import { Runtime, langfuseOf } from './agents/runtime.ts';
 import { noopLangfuse } from './langfuse.ts';
 import type { Langfuse } from './langfuse.ts';
+import { DEFAULT_CONTENT_MODE, describeContentMode } from './trace-content.ts';
 import type { Store } from './core/store.ts';
 import { AutoSync } from './github/autosync.ts';
 import type { AutoSyncOptions } from './github/autosync.ts';
@@ -89,7 +90,7 @@ export function createApp(options: { store: Store; llm: Llm; github: GitHub | un
   const { store, llm, github } = options;
   const surfaces = new Surfaces();
   const langfuse = options.langfuse ?? noopLangfuse;
-  const connected = langfuse.enabled && langfuse.host ? ` · Langfuse: ${langfuse.host}` : '';
+  const connected = langfuse.enabled && langfuse.host ? ` · Langfuse: ${langfuse.host} · ${describeContentMode(langfuse.content ?? DEFAULT_CONTENT_MODE)}` : '';
   const apiKeySet = options.apiKeySet ?? false;
   // When the API answers the Ask box, the header says so instead of the CLI's model.
   const info = (): string => {

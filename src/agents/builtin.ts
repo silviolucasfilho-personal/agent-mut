@@ -19,6 +19,8 @@ import { ANSWER_SURFACE, ARCHIVE_SURFACE, SETTINGS_SURFACE, agentSurfaceId } fro
 import type { Llm, LlmMeta, LlmRequest } from './llm.ts';
 import { describeSource, promptName, resolveInstructions } from '../langfuse.ts';
 import type { ResolvedInstructions, TraceRecorder } from '../langfuse.ts';
+import { agentActor, checksObserver, outcomeLevel, stepMetadata, traceSession, traceTags, tracedPart } from '../trace-step.ts';
+import type { Outcome } from '../trace-step.ts';
 import { basename } from 'node:path';
 import { homedir } from 'node:os';
 import { commandText, describeCheckResults, failureFeedback, runChecks, withCheckResults } from './checks.ts';
@@ -198,7 +200,12 @@ function publishBlock(context: Context, agent: AgentDef, reasons: string[]): str
  */
 async function verifyChange(context: Context, spec: Spec, agent: AgentDef, checkout: Checkout): Promise<{ block?: string; failed?: CheckStep }> {
   const { store } = context;
-  const result = store.flow.checks ? await runChecks(checkout, store.flow.checks, { lookup: context.lookup, hidden: [homedir(), store.projectDir], ...context.checks }) : { status: 'none' as const };
+  // Each command is a `run-command` below `run-install` or `run-checks` in the step's trace.
+  const observer = checksObserver(context.trace);
+  const result = store.flow.checks
+    ? await runChecks(checkout, store.flow.checks, { lookup: context.lookup, hidden: [homedir(), store.projectDir], ...context.checks, onCommand: observer.command })
+    : { status: 'none' as const };
+  observer.close();
   if (result.status === 'none') {
     store.log(agent.name, `ran no checks on "${spec.title}": the flow declares none`);
     return {};
@@ -226,7 +233,9 @@ async function verifyChange(context: Context, spec: Spec, agent: AgentDef, check
 async function changeRepository(context: Context, spec: Spec, column: Column, agent: AgentDef, run: AgentRun): Promise<AgentOutcome> {
   const { store, llm, github } = context;
   const branch = branchName(spec);
-  const checkout = await Checkout.open(store.projectDir, spec.id, branch, await startPoint(context, run));
+  // The parts outside the model are child observations of the step, in the order they happen.
+  const onBranch = { metadata: stepMetadata({ branch }) };
+  const checkout = await tracedPart(context.trace, 'checkout-branch', onBranch, async () => Checkout.open(store.projectDir, spec.id, branch, await startPoint(context, run)));
   if (checkout.restarted) store.log(agent.name, `restarted the stale empty branch \`${branch}\` from the current code for "${spec.title}"`);
   let comment: string;
   let outcome: string;
@@ -265,7 +274,13 @@ async function changeRepository(context: Context, spec: Spec, column: Column, ag
       asked = askOf(result.answer);
 
       const reference = spec.issue === undefined ? '' : `Spec: #${spec.issue}\n`;
-      const committed = await checkout.commit(`${spec.title}\n\n${reference}Written by the agent-mut agent "${agent.name}".\n`);
+      const committed = await tracedPart(
+        context.trace,
+        'commit-change',
+        onBranch,
+        () => checkout.commit(`${spec.title}\n\n${reference}Written by the agent-mut agent "${agent.name}".\n`),
+        (files) => ({ metadata: stepMetadata({ files: files.length }) }),
+      );
       if (committed.length > 0) commands.push('git commit');
       // An earlier run may have left commits on the branch that were never published.
       const { files, published } = await checkout.ahead();
@@ -308,20 +323,27 @@ async function changeRepository(context: Context, spec: Spec, column: Column, ag
             // A stop is honoured until the push; from there the pull request is opened, so that nothing is left half published.
             if (run.signal?.aborted) throw new Error('stopped before publishing');
             try {
-              await checkout.push();
+              await tracedPart(context.trace, 'publish-branch', onBranch, () => checkout.push());
               commands.push('git push');
-              const pullRequest = await github.createPullRequest({
-                head: branch,
-                base: run.fromDefault ? await github.defaultBranch() : await baseBranch(store.projectDir, () => github.defaultBranch()),
-                title: spec.title,
-                body: [
-                  spec.issue === undefined ? `This spec (${spec.id}) has no GitHub issue yet.` : `Closes #${spec.issue}.`,
-                  '',
-                  comment,
-                  '',
-                  `Opened by the agent-mut agent **${agent.name}**.`,
-                ].join('\n'),
-              });
+              const pullRequest = await tracedPart(
+                context.trace,
+                'open-pull-request',
+                onBranch,
+                async () =>
+                  github.createPullRequest({
+                    head: branch,
+                    base: run.fromDefault ? await github.defaultBranch() : await baseBranch(store.projectDir, () => github.defaultBranch()),
+                    title: spec.title,
+                    body: [
+                      spec.issue === undefined ? `This spec (${spec.id}) has no GitHub issue yet.` : `Closes #${spec.issue}.`,
+                      '',
+                      comment,
+                      '',
+                      `Opened by the agent-mut agent **${agent.name}**.`,
+                    ].join('\n'),
+                  }),
+                (opened) => ({ output: opened.url, metadata: stepMetadata({ pull_request: /\/pull\/(\d+)/.exec(opened.url)?.[1] }) }),
+              );
               commands.push('gh pr create');
               ready = true;
               outcome = `${changed} Pull request: ${pullRequest.url}`;
@@ -500,7 +522,18 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
   };
   if (!github) throw new Error('no GitHub repository is connected, so there is no pull request to review');
   if (spec.issue === undefined) throw new Error('the spec has no issue yet, so no pull request can refer to it');
-  const found = await github.pullRequestsClosing(spec.issue);
+  const issue = spec.issue;
+  // The parts outside the model are child observations of the step, in the order they happen.
+  const found = await tracedPart(
+    context.trace,
+    'fetch-pull-request',
+    { metadata: stepMetadata({ issue }) },
+    () => github.pullRequestsClosing(issue),
+    (list) => {
+      const own = list.filter((pullRequest) => !pullRequest.fork);
+      return { metadata: stepMetadata({ found: list.length, pull_request: own.length === 1 ? own[0]!.number : undefined }) };
+    },
+  );
   // A pull request from a fork can be opened by anybody; only branches of this repository are reviewed.
   const candidates = found.filter((pullRequest) => !pullRequest.fork);
   if (candidates.length !== 1) {
@@ -576,14 +609,29 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
     outcome = 'It was not merged.';
   } else {
     try {
-      const blocked = await mergeBlock(github, agent, pullRequest, oid, files);
-      if (blocked) {
-        outcome = blocked;
-        stale = blocked === CANNOT_MERGE;
+      const tryMerge = async (): Promise<{ blocked?: string; moved?: number[] }> => {
+        const blocked = await mergeBlock(github, agent, pullRequest, oid, files);
+        return blocked ? { blocked } : { moved: await github.mergePullRequest(pullRequest, oid) };
+      };
+      // Only an agent that may merge has a merge part in its trace; a rule that stops the merge makes it `blocked`.
+      const tried = agent.tools.includes('merge')
+        ? await tracedPart(context.trace, 'merge-pull-request', { metadata: stepMetadata({ pull_request: pullRequest.number, branch: pullRequest.head }) }, tryMerge, (result) =>
+            result.blocked ? { metadata: { outcome: 'blocked' }, ...outcomeLevel('blocked', result.blocked) } : { metadata: { outcome: 'merged' } },
+          )
+        : await tryMerge();
+      if (tried.blocked) {
+        outcome = tried.blocked;
+        stale = tried.blocked === CANNOT_MERGE;
       } else {
-        const moved = await github.mergePullRequest(pullRequest, oid);
+        const moved = tried.moved ?? [];
         merged = true;
         commands.push('gh pr merge');
+        // GitHub points the stacked pull requests at the base as part of the merge; the trace shows it as a part of its own.
+        if (moved.length > 0) {
+          await tracedPart(context.trace, 'retarget-stacked-pull-requests', { metadata: stepMetadata({ pull_request: pullRequest.number, base: pullRequest.base }) }, async () => moved, () => ({
+            metadata: stepMetadata({ pull_requests: moved.join(',') }),
+          }));
+        }
         const stacked = moved.length > 0 ? ` Stacked on it and now based on \`${pullRequest.base}\`: ${moved.map((n) => `#${n}`).join(', ')}.` : '';
         outcome = `agent-mut merged it into \`${pullRequest.base}\`.${stacked}`;
       }
@@ -592,9 +640,10 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
     }
   }
   const review = `${approved ? 'Approved' : 'Changes requested'} at \`${oid.slice(0, 7)}\`. ${comment}`;
-  await github
-    .commentPullRequest(pullRequest.number, `**${agent.name}** (agent-mut agent): ${review}\n\n${outcome}`)
-    .catch((error) => store.log(agent.name, `could not comment on pull request #${pullRequest.number}: ${errorMessage(error)}`));
+  const posted = `**${agent.name}** (agent-mut agent): ${review}\n\n${outcome}`;
+  await tracedPart(context.trace, 'post-review', { input: posted, metadata: stepMetadata({ pull_request: pullRequest.number }) }, () => github.commentPullRequest(pullRequest.number, posted), () => ({
+    metadata: { outcome: approved ? 'approved' : 'rejected' },
+  })).catch((error) => store.log(agent.name, `could not comment on pull request #${pullRequest.number}: ${errorMessage(error)}`));
   if (!approved) {
     await labelHumanNeeded(github, pullRequest.number);
     commands.push('gh label create', 'gh pr edit');
@@ -680,7 +729,7 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
   }, 1000);
   const inner = { ...run, signal: stop.signal };
   const attempt = async (recorder: TraceRecorder): Promise<AgentOutcome> => {
-    const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent, { recorder, prompt: resolved.handle }) };
+    const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent, { recorder, prompt: resolved.handle }), trace: recorder };
     try {
       // Once per run; nothing deeper checks again.
       ensureInstalled(agent.harness ?? DEFAULT_HARNESS, context.lookup);
@@ -712,24 +761,32 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
         type: 'agent',
         sessionId: sessionOf(context, spec),
         userId,
+        tags: traceTags(run.runId),
         input: { title: spec.title, text: spec.body },
-        metadata: {
-          agent: agent.name,
-          column: column.id,
+        metadata: stepMetadata({
+          step: agent.name,
+          card: spec.id,
+          // The older key, kept so that existing filters go on working.
           spec: spec.id,
-          ...(spec.issue === undefined ? {} : { issue: String(spec.issue) }),
-          ...(run.runId ? { run: run.runId } : {}),
+          issue: spec.issue,
+          column: column.id,
+          actor: agentActor(agent.name),
+          run: run.runId,
+          attempt: store.usage(specId).attempts,
+          agent: agent.name,
           harness: agent.harness ?? DEFAULT_HARNESS,
+          model: agent.model,
           tools: agent.tools.join(',') || 'none',
-          attempt: String(store.usage(specId).attempts),
-        },
+          branch: agent.tools.includes('edit') ? branchName(spec) : undefined,
+        }),
       },
       async (recorder) => {
         const outcome = await attempt(recorder);
-        const { outcome: label, error } = describeOutcome(outcome);
+        const { outcome: label, reason } = describeOutcome(outcome);
+        const { level, statusMessage } = outcomeLevel(label, reason);
         // The one line the agent left in the activity log is the output; the label stays in the metadata.
         const said = [...store.activity()].reverse().find((entry) => entry.agent === agent.name && entry.time >= began && !entry.message.startsWith('started on'));
-        recorder.end({ output: error ? `${label}: ${error}` : (said?.message ?? label), outcome: label, ...(error ? { error } : {}) });
+        recorder.end({ output: reason ? `${label}: ${reason}` : (said?.message ?? label), outcome: label, ...(level ? { level, error: statusMessage } : {}) });
         return outcome;
       },
     );
@@ -741,19 +798,21 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
   }
 }
 
-/** The one-line outcome of a step for its trace; `error` is set for a step that failed. */
-function describeOutcome(outcome: AgentOutcome): { outcome: string; error?: string } {
-  if (!outcome.ok) return { outcome: 'failed', error: (outcome.reason ?? 'the agent could not finish').slice(0, 300) };
+/** The outcome of a step for its trace, in the one vocabulary; `reason` is set for a step that failed or that a budget stopped. */
+function describeOutcome(outcome: AgentOutcome): { outcome: Outcome; reason?: string } {
+  const reason = (outcome.reason ?? 'the agent could not finish').slice(0, 300);
+  if (!outcome.ok && outcome.budget) return { outcome: 'budget-stopped', reason };
+  if (!outcome.ok) return { outcome: 'failed', reason };
+  if (outcome.merged) return { outcome: 'merged' };
   if (outcome.verdict === 'approve') return { outcome: 'approved' };
   if (outcome.verdict === 'reject') return { outcome: 'rejected' };
-  if (outcome.ask) return { outcome: 'human needed' };
+  if (outcome.ask) return { outcome: 'human-needed' };
   return { outcome: 'done' };
 }
 
 /** All traces of one spec share a session: `<owner>/<repo>#<issue>`, or `<repo>:<card id>` while it has no issue. */
 function sessionOf(context: Context, spec: Spec): string {
-  const repo = context.github?.repo ?? context.store.repo ?? basename(context.store.projectDir);
-  return spec.issue === undefined ? `${repo.split('/').pop()}:${spec.id}` : `${repo}#${spec.issue}`;
+  return traceSession(context.github?.repo ?? context.store.repo ?? basename(context.store.projectDir), spec);
 }
 
 const logins = new WeakMap<GitHub, Promise<string | undefined>>();

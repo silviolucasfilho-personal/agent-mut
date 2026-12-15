@@ -12,12 +12,14 @@ import { assistantRequest } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import type { ProgramLookup } from './harness.ts';
 import { guarded, noopLangfuse } from '../langfuse.ts';
-import type { Langfuse } from '../langfuse.ts';
+import type { Langfuse, TraceRecorder } from '../langfuse.ts';
 import type { Llm, LlmMeta, LlmRequest } from './llm.ts';
 
 export interface Context {
   /** Langfuse, built by the entry point; without it nothing is traced. Read it through `langfuseOf`. */
   langfuse?: Langfuse;
+  /** The trace of the column agent's step in progress, set only inside that step: its parts outside the model go below it. */
+  trace?: TraceRecorder;
   store: Store;
   surfaces: Surfaces;
   dashboard: Dashboard;
@@ -74,7 +76,7 @@ export async function tracedGeneration<T>(
   const langfuse = langfuseOf(context);
   if (!langfuse.enabled) return call(request);
   const input = messagesOf(request);
-  const metadata = { harness: request.harness ?? DEFAULT_HARNESS, model: request.model ?? 'default' };
+  const metadata = { step: name, actor: 'user', harness: request.harness ?? DEFAULT_HARNESS, model: request.model ?? 'default' };
   return langfuse.trace({ name, type: 'generation', input, metadata }, async (recorder) => {
     const generation = recorder.generation({ input, model: request.model });
     let meta: LlmMeta = {};

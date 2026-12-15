@@ -8,7 +8,8 @@ import { normalizeTools } from '../src/core/store.ts';
 import type { Tool } from '../src/core/store.ts';
 import { closesIssue } from '../src/github/gh.ts';
 import type { WorkRequest } from '../src/agents/llm.ts';
-import { FakeLlm, ReviewGitHub, tempProject, workspace } from './helpers.ts';
+import type { Langfuse } from '../src/langfuse.ts';
+import { FakeLlm, RecordingLangfuse, ReviewGitHub, contentIn, tempProject, workspace } from './helpers.ts';
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
@@ -17,7 +18,7 @@ const git = (cwd: string, ...args: string[]): string => execFileSync('git', args
  * in for GitHub, a spec in Build that is issue #1, and an open pull request #7 for it.
  * The Review column has the agent `reviewer` with the given tools.
  */
-function reviewing(tools: Tool[], options: { base?: string; file?: string; body?: string; moveFrom?: string } = {}) {
+function reviewing(tools: Tool[], options: { base?: string; file?: string; body?: string; moveFrom?: string; langfuse?: Langfuse } = {}) {
   const origin = tempProject();
   git(origin, 'init', '-q', '--bare', '-b', 'main');
   const dir = tempProject();
@@ -50,7 +51,7 @@ function reviewing(tools: Tool[], options: { base?: string; file?: string; body?
 
   const llm = new FakeLlm();
   const github = new ReviewGitHub();
-  const space = workspace({ dir, llm, github });
+  const space = workspace({ dir, llm, github, langfuse: options.langfuse });
   space.store.saveAgent({ name: 'reviewer', description: 'Reviews.', instructions: 'Review the change.', tools, dirty: true });
   space.store.setFlow({ ...space.store.flow, columns: space.store.flow.columns.map((c) => (c.id === 'review' ? { ...c, agent: 'reviewer' } : c)) }, { dirty: true });
   const created = space.store.createSpec({ title: 'Add a greeting', body: 'Say hello.', column: 'build' });
@@ -165,6 +166,66 @@ test('pull requests stacked on a merged one are pointed at its base and named in
   await t.run();
   assert.equal(t.github.open[1]!.base, 'main');
   assert.match(t.github.reviews[0]!.body, /agent-mut merged it into `main`\. Stacked on it and now based on `main`: #8\.$/);
+});
+
+test('an approve-and-merge review is one trace with its parts in order', async () => {
+  const fake = new RecordingLangfuse();
+  const t = reviewing(['review', 'merge'], { langfuse: fake });
+  await t.run();
+  assert.equal(fake.traces.length, 1);
+  const trace = fake.traces[0]!;
+  assert.deepEqual([trace.options.name, trace.options.sessionId, trace.options.metadata.card], ['reviewer', 'owner/project#1', t.spec().id]);
+  assert.deepEqual(
+    trace.observations.map((o) => [o.name, o.type, o.parent]),
+    [
+      ['fetch-pull-request', 'tool', 'reviewer'],
+      ['call-model', 'generation', 'reviewer'],
+      ['merge-pull-request', 'tool', 'reviewer'],
+      ['post-review', 'tool', 'reviewer'],
+    ],
+  );
+  assert.deepEqual(trace.observations.map((o) => o.metadata.outcome), ['done', undefined, 'merged', 'approved']);
+  assert.equal(trace.observations[0]!.metadata.pull_request, '7');
+  assert.equal(trace.observations[2]!.metadata.pull_request, '7');
+  assert.equal(trace.end?.outcome, 'merged');
+});
+
+test('a merge that moves stacked pull requests shows retarget-stacked-pull-requests', async () => {
+  const fake = new RecordingLangfuse();
+  const t = reviewing(['review', 'merge'], { langfuse: fake });
+  t.github.open.push({ ...t.github.open[0]!, number: 8, body: 'Closes #2.', head: 'next', base: 'feature' });
+  await t.run();
+  const trace = fake.traces[0]!;
+  assert.deepEqual(trace.observations.map((o) => o.name), ['fetch-pull-request', 'call-model', 'merge-pull-request', 'retarget-stacked-pull-requests', 'post-review']);
+  assert.equal(trace.observations[3]!.metadata.pull_requests, '8');
+});
+
+test('a merge stopped by a rule is a blocked part with level WARNING, and a rejection posts a rejected review', async () => {
+  const blockedFake = new RecordingLangfuse();
+  const stacked = reviewing(['review', 'merge'], { base: 'other', langfuse: blockedFake });
+  await stacked.run();
+  const merge = blockedFake.traces[0]!.observations.find((o) => o.name === 'merge-pull-request')!;
+  assert.deepEqual([merge.metadata.outcome, merge.level], ['blocked', 'WARNING']);
+  assert.match(merge.statusMessage ?? '', /Its base is `other`/);
+
+  const rejectedFake = new RecordingLangfuse();
+  const rejected = reviewing(['review', 'merge'], { langfuse: rejectedFake });
+  rejected.answer('reject', 'Needs a test.');
+  await rejected.run();
+  const trace = rejectedFake.traces[0]!;
+  assert.deepEqual(trace.observations.map((o) => o.name), ['fetch-pull-request', 'call-model', 'post-review']);
+  assert.deepEqual([trace.observations[2]!.metadata.outcome, trace.end?.outcome], ['rejected', 'rejected']);
+});
+
+test('with content mode metadata a review trace keeps its parts and carries no content', async () => {
+  const fake = new RecordingLangfuse();
+  fake.content = 'metadata';
+  const t = reviewing(['review', 'merge'], { langfuse: fake });
+  await t.run();
+  const trace = fake.traces[0]!;
+  assert.equal(trace.observations.length, 4);
+  assert.deepEqual(contentIn(trace), []);
+  assert.doesNotMatch(JSON.stringify(trace), /It does what the spec asks|Say hello/);
 });
 
 test('a rejected pull request is not merged and the spec stays in Review', async () => {

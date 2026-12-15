@@ -4,6 +4,8 @@
 // `noopLangfuse`, so that without keys nothing is imported, sent or fetched.
 
 import type { LlmMeta } from './agents/llm.ts';
+import { DEFAULT_CONTENT_MODE, allowedContent } from './trace-content.ts';
+import type { ContentMode } from './trace-content.ts';
 
 export const MAX_TRACE_TEXT = 200_000;
 export const MAX_INSTRUCTIONS = 20_000;
@@ -24,16 +26,53 @@ export interface PromptResult {
   handle?: unknown;
 }
 
+export type TraceLevel = 'WARNING' | 'ERROR';
+
 export interface TraceOptions {
   /** The name of the root observation. */
   name: string;
-  /** `agent`: a root agent observation with generations below it. `generation`: the root is one generation. */
-  type: 'agent' | 'generation';
+  /**
+   * `agent`: a root agent observation with generations and child observations below it. `generation`: the root is
+   * one generation. `span`: a root span, for a step without a model. `event`: the trace is one point in time.
+   */
+  type: 'agent' | 'generation' | 'span' | 'event';
   sessionId?: string;
   userId?: string;
   input: unknown;
   /** Values are strings: Langfuse takes no others. */
   metadata: Record<string, string>;
+  /** Added to the tag `agent-mut`, which every trace has. */
+  tags?: string[];
+  /** For a root that is a warning or an error from the start, such as a blocked step. */
+  level?: TraceLevel;
+  statusMessage?: string;
+  /** The id of the trace (`createTraceId` of its seed); Langfuse makes one when it is left out. */
+  traceId?: string;
+}
+
+/** A child observation: a part of a step outside the model, such as a git command or a check. */
+export interface ObservationStart {
+  type: 'tool' | 'span' | 'event';
+  input?: unknown;
+  output?: unknown;
+  metadata?: Record<string, string>;
+  level?: TraceLevel;
+  statusMessage?: string;
+}
+
+export interface ObservationEnd {
+  output?: unknown;
+  /** Added to the metadata the observation started with. */
+  metadata?: Record<string, string>;
+  level?: TraceLevel;
+  statusMessage?: string;
+}
+
+/** Records a child observation; its own children go below it. The calls never wait for the network. */
+export interface StepRecorder {
+  step(name: string, start: ObservationStart): StepRecorder;
+  event(name: string, start: Omit<ObservationStart, 'type'>): void;
+  end(result?: ObservationEnd): void;
 }
 
 export interface GenerationStart {
@@ -53,14 +92,20 @@ export interface GenerationEnd extends LlmMeta {
 export interface TraceEnd {
   /** A one-line outcome for an agent observation; the answer for a root generation. */
   output: unknown;
-  /** done, human needed, approved, rejected, failed. */
+  /** One word of the outcome vocabulary (see `trace-step.ts`). */
   outcome: string;
-  /** Set when the step failed: level ERROR with this status message. */
+  /** The reason, as the status message: set when the step failed or was blocked. */
   error?: string;
+  /** ERROR when left out and `error` is set. */
+  level?: TraceLevel;
 }
 
 export interface TraceRecorder {
   generation(start: GenerationStart): { end(result: GenerationEnd): void };
+  /** A child observation of the root, in the order the parts happen. */
+  step(name: string, start: ObservationStart): StepRecorder;
+  /** A point decision below the root. */
+  event(name: string, start: Omit<ObservationStart, 'type'>): void;
   end(result: TraceEnd): void;
 }
 
@@ -70,6 +115,8 @@ export interface Langfuse {
   readonly host?: string;
   /** Strings that must never reach a log, a trace or a message. */
   readonly secrets: readonly string[];
+  /** What traces may carry; `full` when left out. */
+  readonly content?: ContentMode;
   getPrompt(name: string, fallback: string): Promise<PromptResult>;
   createPrompt(name: string, text: string): Promise<void>;
   /** Runs `fn` inside one trace. The recorder's calls never wait for the network. */
@@ -80,7 +127,10 @@ export interface Langfuse {
   shutdown?(): Promise<void>;
 }
 
-const noopRecorder: TraceRecorder = { generation: () => ({ end: () => {} }), end: () => {} };
+/** A child observation that records nothing. */
+export const noopStep: StepRecorder = { step: () => noopStep, event: () => {}, end: () => {} };
+
+const noopRecorder: TraceRecorder = { generation: () => ({ end: () => {} }), step: () => noopStep, event: () => {}, end: () => {} };
 
 /** The client of a machine without Langfuse: it does nothing and returns the fallback. */
 export const noopLangfuse: Langfuse = {
@@ -147,14 +197,28 @@ export function traceValue(value: unknown, secrets: readonly string[], max = MAX
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+/** The object without its undefined fields. */
+const compact = <T extends object>(value: T): T => Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as T;
+
 /**
  * Makes a client safe: a failure never reaches the caller (it is reported once through `report`),
  * a prompt fetch or a flush waits at most `timeoutMs`, and every value is cut and scrubbed on its
- * way into a trace. A disabled client is returned as it is.
+ * way into a trace. Under the content mode `metadata` no input or output reaches the client at all.
+ * A disabled client is returned as it is.
  */
 export function guarded(client: Langfuse, report: (message: string) => void, timeoutMs = PROMPT_TIMEOUT_MS): Langfuse {
   if (!client.enabled) return client;
   const secrets = client.secrets;
+  const mode = client.content ?? DEFAULT_CONTENT_MODE;
+  // Every input and output passes here: content is left out under `metadata`, then cut and scrubbed.
+  const content = (value: unknown): unknown => traceValue(allowedContent(mode, value), secrets);
+  const scrubbed = (text: string | undefined): string | undefined => (text === undefined ? undefined : scrubSecrets(text, secrets));
+  const scrubbedMetadata = (metadata: Record<string, string> | undefined): Record<string, string> | undefined =>
+    metadata && Object.fromEntries(Object.entries(metadata).map(([key, value]) => [key, scrubSecrets(value, secrets)]));
+  const safeStart = <S extends Omit<ObservationStart, 'type'>>(start: S): S =>
+    compact({ ...start, input: content(start.input), output: content(start.output), metadata: scrubbedMetadata(start.metadata), statusMessage: scrubbed(start.statusMessage) });
+  const safeEnd = (result: ObservationEnd = {}): ObservationEnd =>
+    compact({ ...result, output: content(result.output), metadata: scrubbedMetadata(result.metadata), statusMessage: scrubbed(result.statusMessage) });
   let reported = false;
   const fail = (error: unknown): void => {
     if (reported) return;
@@ -186,26 +250,38 @@ export function guarded(client: Langfuse, report: (message: string) => void, tim
       clearTimeout(timer);
     }
   };
+  const safeStep = (recorder: StepRecorder): StepRecorder => ({
+    step: (name, start) => {
+      const child = attempt(() => recorder.step(name, safeStart(start)));
+      return child ? safeStep(child) : noopStep;
+    },
+    event: (name, start) => void attempt(() => recorder.event(name, safeStart(start))),
+    end: (result) => void attempt(() => recorder.end(safeEnd(result))),
+  });
   const safeRecorder = (recorder: TraceRecorder): TraceRecorder => ({
     generation: (start) => {
-      const generation = attempt(() => recorder.generation({ ...start, input: traceValue(start.input, secrets) }));
+      const generation = attempt(() => recorder.generation(compact({ ...start, input: content(start.input) })));
       return {
         end: (result) => {
           if (!generation) return;
-          attempt(() =>
-            generation.end({ ...result, output: traceValue(result.output, secrets), ...(result.error ? { error: scrubSecrets(result.error, secrets) } : {}) }),
-          );
+          attempt(() => generation.end(compact({ ...result, output: content(result.output), error: scrubbed(result.error) })));
         },
       };
     },
+    step: (name, start) => {
+      const child = attempt(() => recorder.step(name, safeStart(start)));
+      return child ? safeStep(child) : noopStep;
+    },
+    event: (name, start) => void attempt(() => recorder.event(name, safeStart(start))),
     end: (result) => {
-      attempt(() => recorder.end({ ...result, output: traceValue(result.output, secrets), ...(result.error ? { error: scrubSecrets(result.error, secrets) } : {}) }));
+      attempt(() => recorder.end(compact({ ...result, output: content(result.output), error: scrubbed(result.error) })));
     },
   });
   return {
     enabled: true,
     host: client.host,
     secrets,
+    content: mode,
     getPrompt: async (name, fallback) => within(client.getPrompt(name, fallback), { text: fallback, version: 0, isFallback: true, type: 'text' as const, unreachable: true }),
     createPrompt: async (name, text) => {
       await within(client.createPrompt(name, text), undefined);
@@ -224,11 +300,12 @@ export function guarded(client: Langfuse, report: (message: string) => void, tim
       };
       try {
         await client.trace(
-          {
+          compact({
             ...options,
-            input: traceValue(options.input, secrets),
-            metadata: Object.fromEntries(Object.entries(options.metadata).map(([key, value]) => [key, scrubSecrets(value, secrets)])),
-          },
+            input: content(options.input),
+            metadata: scrubbedMetadata(options.metadata) ?? {},
+            statusMessage: scrubbed(options.statusMessage),
+          }),
           wrapped,
         );
       } catch (error) {
