@@ -12,16 +12,15 @@ import type { HumanQuestion } from '../core/questions.ts';
 import { AGENT_NAME, normalizeTools } from '../core/store.ts';
 import type { AgentDef, Spec, Store, Tool } from '../core/store.ts';
 import type { GitHub, PullRequest } from '../github/gh.ts';
-import { requireAdmin } from '../github/roles.ts';
 import { describeReport, syncOnce } from '../github/sync.ts';
 import { assistantRequest, describeAssistant, effectiveAssistant, readAssistantChoice } from './assistant-setting.ts';
 import { ANSWER_SURFACE, ARCHIVE_SURFACE, SETTINGS_SURFACE, agentSurfaceId } from './dashboard.ts';
 import type { Llm, LlmMeta, LlmRequest } from './llm.ts';
 import { describeSource, promptName, resolveInstructions } from '../langfuse.ts';
 import type { ResolvedInstructions, TraceRecorder } from '../langfuse.ts';
-import { agentActor, checksObserver, outcomeLevel, stepMetadata, traceSession, traceTags, tracedPart } from '../trace-step.ts';
+import { agentActor, checksObserver, outcomeLevel, seedTraceId, stepMetadata, stepTrace, tracedPart } from '../trace-step.ts';
 import type { Outcome } from '../trace-step.ts';
-import { basename } from 'node:path';
+import { recordStep, requireAdminStep, signedInLogin, traceRepo } from './step-trace.ts';
 import { homedir } from 'node:os';
 import { commandText, describeCheckResults, failureFeedback, runChecks, withCheckResults } from './checks.ts';
 import type { CheckStep } from './checks.ts';
@@ -665,11 +664,13 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
   if (merged && closing && latest && latest.column !== closing.id) {
     // The merge cannot be undone, but the rules still decide the move: a refusal leaves the card and is logged.
     const check = checkMove(store.flow, latest, latest.column, closing.id);
+    const mover = { actor: agentActor(agent.name), run: run.runId, metadata: { to_column: closing.id } };
     if (!check.allowed) {
+      void recordStep(context, latest, 'move-card', { ...mover, outcome: 'blocked', reason: check.message });
       store.log('spec', `merged, but "${latest.title}" was not moved to ${closing.title}: ${check.message}`);
     } else {
       store.saveSpec({ ...latest, column: closing.id, dirty: true, updatedAt: now() });
-      store.log('spec', `moved "${latest.title}" to ${closing.title}`);
+      void recordStep(context, latest, 'move-card', { ...mover, outcome: 'done', log: { agent: 'spec', message: `moved "${latest.title}" to ${closing.title}` } });
     }
   }
   // A merged spec never carries the mark or its questions, whatever column it was in.
@@ -703,7 +704,11 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
   // The spec budget is checked before an attempt starts, and the attempt is counted at once.
   const budget = effectiveBudgets(store.flow).spec;
   const reached = specLimitReached(store.usage(specId), budget, 'attempt');
-  if (reached) return stopSpec(context, spec, reached);
+  if (reached) {
+    // The step is refused before it starts: still a trace of the agent's step, blocked, with the limit as the reason.
+    void recordStep(context, { ...spec, column: column.id }, agent.name, { outcome: 'blocked', reason: `budget reached, ${reached}`, actor: agentActor(agent.name), run: run.runId });
+    return stopSpec(context, spec, reached);
+  }
   store.addUsage(specId, { attempts: 1 });
 
   store.setRunning(specId, true);
@@ -763,31 +768,29 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
     }
   };
   try {
+    // The step's number is counted synchronously, before the login is awaited, so that two steps of the spec never share a trace id.
+    const n = langfuse.enabled ? store.countTrace(specId) : 0;
     const userId = langfuse.enabled ? await signedInLogin(context) : undefined;
+    const step = stepTrace(agent.name, { ...spec, column: column.id }, { repo: traceRepo(context), login: userId, actor: agentActor(agent.name), run: run.runId }, n, {
+      // The older key, kept so that existing filters go on working.
+      spec: spec.id,
+      attempt: store.usage(specId).attempts,
+      agent: agent.name,
+      harness: agent.harness ?? DEFAULT_HARNESS,
+      model: agent.model,
+      tools: agent.tools.join(',') || 'none',
+      branch: agent.tools.includes('edit') ? branchName(spec) : undefined,
+    });
     return await langfuse.trace(
       {
         name: agent.name,
         type: 'agent',
-        sessionId: sessionOf(context, spec),
+        traceId: seedTraceId(step.seed),
+        sessionId: step.sessionId,
         userId,
-        tags: traceTags(run.runId),
+        tags: step.tags,
         input: { title: spec.title, text: spec.body },
-        metadata: stepMetadata({
-          step: agent.name,
-          card: spec.id,
-          // The older key, kept so that existing filters go on working.
-          spec: spec.id,
-          issue: spec.issue,
-          column: column.id,
-          actor: agentActor(agent.name),
-          run: run.runId,
-          attempt: store.usage(specId).attempts,
-          agent: agent.name,
-          harness: agent.harness ?? DEFAULT_HARNESS,
-          model: agent.model,
-          tools: agent.tools.join(',') || 'none',
-          branch: agent.tools.includes('edit') ? branchName(spec) : undefined,
-        }),
+        metadata: step.metadata,
       },
       async (recorder) => {
         const outcome = await attempt(recorder);
@@ -817,25 +820,6 @@ function describeOutcome(outcome: AgentOutcome): { outcome: Outcome; reason?: st
   if (outcome.verdict === 'reject') return { outcome: 'rejected' };
   if (outcome.ask) return { outcome: 'human-needed' };
   return { outcome: 'done' };
-}
-
-/** All traces of one spec share a session: `<owner>/<repo>#<issue>`, or `<repo>:<card id>` while it has no issue. */
-function sessionOf(context: Context, spec: Spec): string {
-  return traceSession(context.github?.repo ?? context.store.repo ?? basename(context.store.projectDir), spec);
-}
-
-const logins = new WeakMap<GitHub, Promise<string | undefined>>();
-
-/** The signed-in GitHub login when it is known, asked once. */
-function signedInLogin(context: Context): Promise<string | undefined> {
-  const { github } = context;
-  if (!github) return Promise.resolve(undefined);
-  let login = logins.get(github);
-  if (!login) {
-    login = github.currentLogin().catch(() => undefined);
-    logins.set(github, login);
-  }
-  return login;
 }
 
 const promptVersions = new WeakMap<Store, Map<string, number | undefined>>();
@@ -950,21 +934,26 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
     : (spec.dependencies ?? []);
   const depsChanged = JSON.stringify(dependencies) !== JSON.stringify(spec.dependencies ?? []);
   if (!moved && !depsChanged && title === spec.title && body === spec.body) return spec;
-  // The rules of the flow: a refused move changes nothing, so the card stays where it is.
+  // The rules of the flow: a refused move changes nothing, so the card stays where it is. The refusal is a blocked trace.
+  const refuse = (reason: string): never => {
+    void recordStep(context, spec, 'move-card', { outcome: 'blocked', reason, metadata: { to_column: column } });
+    throw new Error(reason);
+  };
   if (moved) {
     const check = checkMove(store.flow, { body }, spec.column, column);
-    if (!check.allowed) throw new Error(check.message);
+    if (!check.allowed) refuse(check.message);
   }
   if (moved && target.wipLimit && store.specs().filter((s) => s.column === column).length >= target.wipLimit) {
-    throw new Error(`"${target.title}" already holds its limit of ${target.wipLimit} specs.`);
+    refuse(`"${target.title}" already holds its limit of ${target.wipLimit} specs.`);
   }
   // Moving the card is one of the ways a person clears the "human needed" mark.
   const next: Spec = { ...spec, title, body, column, dependencies: dependencies.length > 0 ? dependencies : undefined, dirty: true, updatedAt: now(), ...(moved ? { humanNeeded: undefined, humanQuestions: undefined } : {}) };
   store.saveSpec(next);
-  if (moved) {
-    store.log('spec', `moved "${title}" to ${target.title}`);
-    if (target.agent) void runColumnAgent(context, id);
-  }
+  // Each step is traced once it is done, with the spec as it was at the start.
+  if (moved) void recordStep(context, spec, 'move-card', { outcome: 'done', metadata: { to_column: column }, log: { agent: 'spec', message: `moved "${title}" to ${target.title}` } });
+  const changed = [title !== spec.title && 'title', body !== spec.body && 'body', depsChanged && 'dependencies'].filter((field): field is string => typeof field === 'string');
+  if (changed.length > 0) void recordStep(context, spec, 'edit-spec', { outcome: 'done', metadata: { changed: changed.join(',') }, input: { title, text: body } });
+  if (moved && target.agent) void runColumnAgent(context, id);
   return next;
 }
 
@@ -1002,7 +991,7 @@ function reorder(input: JsonObject, context: Context, offset: number): void {
 
 /** Refuses the change, and says why, unless the user is an admin. */
 const adminOnly = (handler: Handler): Handler => async (input, context) => {
-  await requireAdmin(context.github, 'change the board columns');
+  await requireAdminStep(context, 'change-columns', 'change the board columns');
   await handler(input, context);
 };
 
@@ -1060,7 +1049,7 @@ const budgetAgent: Agent = {
   description: 'Changes the budgets that limit model runs, time and attempts. Only an admin can.',
   actions: {
     save: async (input, context) => {
-      await requireAdmin(context.github, 'change the budgets');
+      await requireAdminStep(context, 'change-budgets', 'change the budgets');
       const { store, dashboard } = context;
       // Figures that are left out keep their value; every figure must be a positive whole number.
       const budgets = readBudgets(input, effectiveBudgets(store.flow));
@@ -1094,7 +1083,7 @@ const rulesAgent: Agent = {
   description: 'Defines which moves the flow allows and which conditions a spec must meet to enter a column. Only an admin can.',
   actions: {
     save: async (input, context) => {
-      await requireAdmin(context.github, 'change the flow rules');
+      await requireAdminStep(context, 'change-rules', 'change the flow rules');
       const { store, dashboard } = context;
       // Every column id must belong to this flow; nothing is saved otherwise.
       const rules = readRules(rulesFromInput(input), store.flow.columns);
@@ -1114,7 +1103,7 @@ const guardrailsAgent: Agent = {
   description: 'Changes the protected paths and the size limits for publishing. Only an admin can.',
   actions: {
     save: async (input, context) => {
-      await requireAdmin(context.github, 'change the protected paths and size limits');
+      await requireAdminStep(context, 'change-guardrails', 'change the protected paths and size limits');
       const { store, dashboard } = context;
       // Parts that are left out keep their value.
       const guardrails = effectiveGuardrails(readGuardrails(input, effectiveGuardrails(store.flow.guardrails)));
@@ -1135,7 +1124,7 @@ const checksAgent: Agent = {
   description: "Declares the install and check commands that agent-mut runs on an agent's change before it publishes. Only an admin can.",
   actions: {
     save: async (input, context) => {
-      await requireAdmin(context.github, 'change the checks');
+      await requireAdminStep(context, 'change-checks', 'change the checks');
       const { store, dashboard } = context;
       // Parts that are left out keep their value.
       const checks = readChecks(input, store.flow.checks);
@@ -1150,12 +1139,13 @@ const specAgent: Agent = {
   name: 'spec',
   description: 'Creates, edits and moves specs.',
   actions: {
-    create: (input, { store, dashboard }) => {
+    create: (input, context) => {
+      const { store, dashboard } = context;
       const title = textOf(input, 'title', 200);
       if (!title) throw new Error('Type a title for the new spec.');
       const body = typeof input.body === 'string' ? input.body.slice(0, 60_000) : undefined;
       const spec = store.createSpec({ title, body });
-      store.log('spec', `created "${title}"`);
+      void recordStep(context, spec, 'create-spec', { outcome: 'done', input: { title, text: body }, log: { agent: 'spec', message: `created "${title}"` } });
       dashboard.setAppData('/draft/title', '');
       // The command line asks not to open the editor in somebody's browser.
       if (input.open !== false) dashboard.openSpec(spec.id);
@@ -1165,7 +1155,8 @@ const specAgent: Agent = {
     // The plain editor, also for a spec that waits for a person ("Open the full spec" in the answer form).
     edit: (input, { dashboard }) => dashboard.openEditor(textOf(input, 'id', 60)),
     // A person answers the questions of a marked spec: the answers go to the spec and its issue, and the mark is cleared.
-    answer: (input, { store, dashboard }) => {
+    answer: (input, context) => {
+      const { store, dashboard } = context;
       const spec = store.getSpec(textOf(input, 'id', 60));
       if (!spec) throw new Error('That spec no longer exists.');
       if (spec.humanNeeded === undefined) throw new Error(`"${spec.title}" is not marked "human needed".`);
@@ -1189,7 +1180,12 @@ const specAgent: Agent = {
         updatedAt: now(),
       });
       if (store.usage(spec.id).stoppedBy) store.resetUsage(spec.id);
-      store.log('spec', `recorded the answers to "${spec.title}" and cleared the "human needed" mark`);
+      void recordStep(context, spec, 'answer-questions', {
+        outcome: 'done',
+        metadata: { answered: answers.filter(Boolean).length, questions: answers.length },
+        input: section,
+        log: { agent: 'spec', message: `recorded the answers to "${spec.title}" and cleared the "human needed" mark` },
+      });
       dashboard.closeSurface(ANSWER_SURFACE);
       dashboard.status(`Recorded ${answers.filter(Boolean).length} of ${answers.length} answers for "${spec.title}". The column's agent looks at it again on the next run.`);
     },
@@ -1224,7 +1220,7 @@ const specAgent: Agent = {
       const { store, dashboard, github } = context;
       const spec = store.archiveSpec(textOf(input, 'id', 60));
       dashboard.closeSurface(ARCHIVE_SURFACE);
-      store.log('spec', `archived "${spec.title}"`);
+      void recordStep(context, spec, 'archive-spec', { outcome: 'done', log: { agent: 'spec', message: `archived "${spec.title}"` } });
       dashboard.status(`Archived "${spec.title}".${await shareNow(context, github)}`);
     },
     restore: async (input, context) => {
@@ -1237,14 +1233,15 @@ const specAgent: Agent = {
       dashboard.status(`Restored "${restored.title}" to ${first?.title ?? restored.column}.${await shareNow(context, github)}`);
     },
     // A person clears the "human needed" mark, for example after answering the question.
-    clear: (input, { store, dashboard }) => {
+    clear: (input, context) => {
+      const { store, dashboard } = context;
       const spec = store.getSpec(textOf(input, 'id', 60));
       if (!spec) throw new Error('That spec no longer exists.');
       if (spec.humanNeeded === undefined) return dashboard.status(`"${spec.title}" is not marked "human needed".`);
       store.setHumanNeeded(spec.id, undefined);
       // A person resuming a spec that a limit stopped starts its count again.
       if (store.usage(spec.id).stoppedBy) store.resetUsage(spec.id);
-      store.log('spec', `cleared the "human needed" mark of "${spec.title}"`);
+      void recordStep(context, spec, 'clear-human-needed', { outcome: 'done', log: { agent: 'spec', message: `cleared the "human needed" mark of "${spec.title}"` } });
       dashboard.status(`Cleared the mark of "${spec.title}". A run takes it up again.`);
     },
   },
@@ -1280,7 +1277,7 @@ const runAgent: Agent = {
         maxParallelBuilds: limitFrom(input.maxParallelBuilds, DEFAULT_LIMITS.maxParallelBuilds, 16),
       };
       // Until there is a budget setting (spec 24), the budgets are these limits.
-      if (JSON.stringify(limits) !== JSON.stringify(DEFAULT_LIMITS)) await requireAdmin(context.github, 'start a run with other limits than the defaults');
+      if (JSON.stringify(limits) !== JSON.stringify(DEFAULT_LIMITS)) await requireAdminStep(context, 'start-run', 'start a run with other limits than the defaults');
       const run = runController(context).start(limits);
       dashboard.status(`Run ${run.id} started: at most ${run.limits.maxSpecs} specs, ${run.limits.maxRounds} build-and-review rounds each, ${run.limits.maxParallelBuilds} at a time. Stop it at any moment.`);
       store.log('run', `${run.id} was started by a person`);
@@ -1408,7 +1405,7 @@ const agentBuilder: Agent = {
       const sameHarness = typeof pickedHarness !== 'string' || (pickedHarness || DEFAULT_HARNESS) === (existing?.harness ?? DEFAULT_HARNESS);
       const sameModel = typeof input.model !== 'string' || (input.model.trim() || undefined) === existing?.model;
       const toolsOnly = existing !== undefined && existing.description === wanted.description && existing.instructions === wanted.instructions && sameInterface && sameHarness && sameModel;
-      if (!toolsOnly) await requireAdmin(context.github, AGENTS_RULE);
+      if (!toolsOnly) await requireAdminStep(context, 'save-agent', AGENTS_RULE);
       const name = saveAgent(context, input, normalizeTools(input.tools));
       // Changed instructions are also a new version of the agent's Langfuse prompt, which the next step reads.
       const langfuse = langfuseOf(context);
@@ -1425,10 +1422,11 @@ const agentBuilder: Agent = {
       dashboard.setAppData('/agentDraft', { name: agent.name, description: agent.description, instructions: agent.instructions, tools: agent.tools, harness: [agent.harness ?? DEFAULT_HARNESS], model: agent.model ?? '' });
       dashboard.status(`Editing "${agent.name}" in the form below.`);
     },
-    delete: async (input, { store, dashboard, github }) => {
+    delete: async (input, context) => {
+      const { store, dashboard } = context;
       const name = textOf(input, 'name', 60);
       if (!store.getAgent(name)) return;
-      await requireAdmin(github, AGENTS_RULE);
+      await requireAdminStep(context, 'delete-agent', AGENTS_RULE);
       if (store.flow.columns.some((c) => c.agent === name)) {
         const columns = store.flow.columns.map((c) => (c.agent === name ? { ...c, agent: undefined } : c));
         store.setFlow({ ...store.flow, columns }, { dirty: true });
@@ -1599,7 +1597,9 @@ function applyOperation(context: Context, operation: Record<string, unknown>): s
       // Through the API every field is present, so an empty column means none.
       const column = text('column') || undefined;
       if (column && !store.flow.columns.some((c) => c.id === column)) throw new Error(`there is no column "${column}"`);
-      store.createSpec({ title, body: text('body')?.slice(0, 60_000), column });
+      const body = text('body')?.slice(0, 60_000);
+      const spec = store.createSpec({ title, body, column });
+      void recordStep(context, spec, 'create-spec', { outcome: 'done', input: { title, text: body } });
       return `created the spec "${title}"`;
     }
     case 'updateSpec': {
@@ -1657,8 +1657,8 @@ const assistant: Agent = {
       const failures: string[] = [];
       for (const operation of operations.slice(0, 20)) {
         try {
-          if (isRecord(operation) && operation.op === 'setFlow') await requireAdmin(context.github, 'change the board columns');
-          if (isRecord(operation) && operation.op === 'saveAgent') await requireAdmin(context.github, AGENTS_RULE);
+          if (isRecord(operation) && operation.op === 'setFlow') await requireAdminStep(context, 'change-columns', 'change the board columns');
+          if (isRecord(operation) && operation.op === 'saveAgent') await requireAdminStep(context, 'save-agent', AGENTS_RULE);
           store.log('assistant', applyOperation(context, isRecord(operation) ? operation : {}));
         } catch (error) {
           failures.push(errorMessage(error));

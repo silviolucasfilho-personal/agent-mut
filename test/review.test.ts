@@ -9,7 +9,7 @@ import type { Tool } from '../src/core/store.ts';
 import { closesIssue } from '../src/github/gh.ts';
 import type { WorkRequest } from '../src/agents/llm.ts';
 import type { Langfuse } from '../src/langfuse.ts';
-import { FakeLlm, RecordingLangfuse, ReviewGitHub, contentIn, tempProject, workspace } from './helpers.ts';
+import { FakeLlm, RecordingLangfuse, ReviewGitHub, contentIn, tempProject, tracesNamed, workspace } from './helpers.ts';
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
@@ -172,8 +172,8 @@ test('an approve-and-merge review is one trace with its parts in order', async (
   const fake = new RecordingLangfuse();
   const t = reviewing(['review', 'merge'], { langfuse: fake });
   await t.run();
-  assert.equal(fake.traces.length, 1);
-  const trace = fake.traces[0]!;
+  assert.equal(tracesNamed(fake, 'reviewer').length, 1);
+  const trace = tracesNamed(fake, 'reviewer')[0]!;
   assert.deepEqual([trace.options.name, trace.options.sessionId, trace.options.metadata.card], ['reviewer', 'owner/project#1', t.spec().id]);
   assert.deepEqual(
     trace.observations.map((o) => [o.name, o.type, o.parent]),
@@ -195,7 +195,7 @@ test('a merge that moves stacked pull requests shows retarget-stacked-pull-reque
   const t = reviewing(['review', 'merge'], { langfuse: fake });
   t.github.open.push({ ...t.github.open[0]!, number: 8, body: 'Closes #2.', head: 'next', base: 'feature' });
   await t.run();
-  const trace = fake.traces[0]!;
+  const trace = tracesNamed(fake, 'reviewer')[0]!;
   assert.deepEqual(trace.observations.map((o) => o.name), ['fetch-pull-request', 'call-model', 'merge-pull-request', 'retarget-stacked-pull-requests', 'post-review']);
   assert.equal(trace.observations[3]!.metadata.pull_requests, '8');
 });
@@ -204,7 +204,7 @@ test('a merge stopped by a rule is a blocked part with level WARNING, and a reje
   const blockedFake = new RecordingLangfuse();
   const stacked = reviewing(['review', 'merge'], { base: 'other', langfuse: blockedFake });
   await stacked.run();
-  const merge = blockedFake.traces[0]!.observations.find((o) => o.name === 'merge-pull-request')!;
+  const merge = tracesNamed(blockedFake, 'reviewer')[0]!.observations.find((o) => o.name === 'merge-pull-request')!;
   assert.deepEqual([merge.metadata.outcome, merge.level], ['blocked', 'WARNING']);
   assert.match(merge.statusMessage ?? '', /Its base is `other`/);
 
@@ -212,7 +212,7 @@ test('a merge stopped by a rule is a blocked part with level WARNING, and a reje
   const rejected = reviewing(['review', 'merge'], { langfuse: rejectedFake });
   rejected.answer('reject', 'Needs a test.');
   await rejected.run();
-  const trace = rejectedFake.traces[0]!;
+  const trace = tracesNamed(rejectedFake, 'reviewer')[0]!;
   assert.deepEqual(trace.observations.map((o) => o.name), ['fetch-pull-request', 'call-model', 'post-review']);
   assert.deepEqual([trace.observations[2]!.metadata.outcome, trace.end?.outcome], ['rejected', 'rejected']);
 });
@@ -222,7 +222,7 @@ test('with content mode metadata a review trace keeps its parts and carries no c
   fake.content = 'metadata';
   const t = reviewing(['review', 'merge'], { langfuse: fake });
   await t.run();
-  const trace = fake.traces[0]!;
+  const trace = tracesNamed(fake, 'reviewer')[0]!;
   assert.equal(trace.observations.length, 4);
   assert.deepEqual(contentIn(trace), []);
   assert.doesNotMatch(JSON.stringify(trace), /It does what the spec asks|Say hello/);

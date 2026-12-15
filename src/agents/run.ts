@@ -8,12 +8,16 @@ import { checkMove, effectiveBudgets } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
 import { sanitizeQuestions } from '../core/questions.ts';
 import type { HumanQuestion, HumanQuestions } from '../core/questions.ts';
-import { CLAIM_HOURS, claimActivity, dependencyCycles, isStale, nextSpec } from '../core/select.ts';
+import { CLAIM_HOURS, claimActivity, dependencyCycles, isStale, nextSpec, skipReason } from '../core/select.ts';
 import type { Selection } from '../core/select.ts';
 import type { RunLimits, RunRecord, Spec, Store } from '../core/store.ts';
+import type { TraceRecorder } from '../langfuse.ts';
+import { RUN_STEP, runTrace, seedTraceId, stepMetadata } from '../trace-step.ts';
+import type { Outcome, RunDecision } from '../trace-step.ts';
 import { branchLastCommit, branchName, pruneStaleWorktrees } from './repo.ts';
 import type { Context } from './runtime.ts';
-import { errorMessage } from './runtime.ts';
+import { errorMessage, langfuseOf } from './runtime.ts';
+import { recordStep, signedInLogin } from './step-trace.ts';
 
 export const DEFAULT_LIMITS: RunLimits = { maxSpecs: 10, maxRounds: 3, maxParallelBuilds: 1 };
 
@@ -90,6 +94,10 @@ export class RunController {
   private readonly clock: () => number;
   /** The signed-in login, asked once per run. */
   private login: Promise<string> | undefined;
+  /** The trace of the run in progress, when Langfuse is on: its decisions are events below it. */
+  private recorder: TraceRecorder | undefined;
+  /** Why the run in progress failed, when it did. */
+  private failure: string | undefined;
 
   constructor(context: Context, execute: Execute, clock: () => number = Date.now) {
     this.context = context;
@@ -146,8 +154,13 @@ export class RunController {
     this.login = undefined;
     // The time budget is checked on a timer too, so that it also stops an agent that is in the middle of its work.
     const timer = setInterval(() => this.enforce(record.id), 1000);
-    active.done = this.loop(record.id, abort.signal)
-      .catch((error) => this.finish(record.id, 'finished', `the run failed: ${errorMessage(error)}`, Date.parse(record.startedAt)))
+    this.failure = undefined;
+    const work = (): Promise<void> =>
+      this.loop(record.id, abort.signal).catch((error) => {
+        this.failure = `the run failed: ${errorMessage(error)}`;
+        this.finish(record.id, 'finished', this.failure, Date.parse(record.startedAt));
+      });
+    active.done = this.traced(record, work)
       .finally(() => {
         clearInterval(timer);
         this.active = undefined;
@@ -164,12 +177,57 @@ export class RunController {
     return true;
   }
 
+  // The trace of the run
+
+  /**
+   * Runs `work` inside the run's own trace, `autonomous-run` in the session `run:<run id>`, which stays open for the
+   * whole run and is ended in `finally` with the run's outcome. Without Langfuse `work` runs as it is.
+   */
+  private async traced(record: RunRecord, work: () => Promise<void>): Promise<void> {
+    const langfuse = langfuseOf(this.context);
+    if (!langfuse.enabled) return work();
+    const login = await signedInLogin(this.context);
+    const trace = runTrace(record.id, login);
+    await langfuse.trace(
+      { name: RUN_STEP, type: 'span', traceId: seedTraceId(trace.seed), sessionId: trace.sessionId, userId: login, tags: trace.tags, input: { limits: record.limits }, metadata: trace.metadata },
+      async (recorder) => {
+        this.recorder = recorder;
+        try {
+          await work();
+        } finally {
+          this.recorder = undefined;
+          const outcome: Outcome = this.failure ? 'failed' : this.budgetReason ? 'budget-stopped' : 'done';
+          const reason = this.failure ?? this.context.store.getRun(record.id)?.stopReason;
+          recorder.end({ output: reason, outcome, ...(this.failure ? { level: 'ERROR' as const, error: this.failure } : {}) });
+        }
+      },
+    );
+  }
+
+  /** Records a decision of the run as an event of its trace, with the spec in the metadata. */
+  private decide(name: RunDecision, spec: Spec | undefined, fields: Record<string, string | undefined> = {}): void {
+    this.recorder?.event(name, { metadata: stepMetadata({ card: spec?.id, issue: spec?.issue, ...fields }) });
+  }
+
+  /** Records, once per spec and reason, why the run leaves a spec alone that is not done. */
+  private noteSkips(selection: Selection, noted: Set<string>): void {
+    if (!this.recorder) return;
+    for (const spec of selection.specs) {
+      const reason = selection.skip?.has(spec.id) ? undefined : skipReason(spec, selection);
+      if (!reason || noted.has(`${spec.id}:${reason}`)) continue;
+      noted.add(`${spec.id}:${reason}`);
+      this.decide('skip-spec', spec, { reason });
+    }
+  }
+
   // The loop
 
   private async loop(runId: string, signal: AbortSignal): Promise<void> {
     const { store } = this.context;
     const started = Date.now();
     const handled = new Set<string>();
+    // The skips already recorded in the run's trace, as `<spec id>:<reason>`.
+    const skipped = new Set<string>();
     let reason = '';
     let status: RunRecord['status'] = 'finished';
     // The specs being worked on right now, at most `maxParallelBuilds` of them. Each has a worktree of its own.
@@ -189,7 +247,9 @@ export class RunController {
         continue;
       }
       const specs = store.specs();
-      const next = nextSpec({ flow: store.flow, specs, skip: new Set([...handled, ...store.running, ...inflight.keys()]), ...(await this.claimsSeen(specs)) });
+      const selection: Selection = { flow: store.flow, specs, skip: new Set([...handled, ...store.running, ...inflight.keys()]), ...(await this.claimsSeen(specs)) };
+      const next = nextSpec(selection);
+      this.noteSkips(selection, skipped);
       if (!next) {
         // Something that is working may unblock a dependent spec when it ends.
         if (inflight.size > 0) {
@@ -214,6 +274,7 @@ export class RunController {
       handled.add(next.id);
       store.saveRun({ ...store.getRun(runId)!, current: next.id });
       this.step(runId, `picked "${next.title}"`, next.id);
+      this.decide('pick-spec', next, { column: next.column });
       // A failure ends the work on this spec only; the others go on.
       const working = this.work(runId, next.id, signal)
         .catch((error) => this.park(runId, next.id, `the run failed on this spec: ${errorMessage(error)}`))
@@ -351,6 +412,7 @@ export class RunController {
     if (this.budgetReason || !this.active) return;
     this.budgetReason = limit;
     this.step(runId, `stopping: the budget was reached, ${limit}`);
+    this.decide('stop-run', undefined, { outcome: 'budget-stopped', reason: limit });
     this.active.abort.abort();
   }
 
@@ -392,12 +454,14 @@ export class RunController {
     }
     // The rules of the flow apply to a run too: a refused move leaves the card where it is and says why.
     const check = checkMove(store.flow, latest, fromColumn, target.id);
+    const mover = { actor: 'run', run: runId, metadata: { to_column: target.id } };
     if (!check.allowed) {
+      void recordStep(this.context, latest, 'move-card', { ...mover, outcome: 'blocked', reason: check.message });
       this.step(runId, `was not moved to ${target.title}: ${check.message}`, specId, undefined, true);
       return false;
     }
     store.saveSpec({ ...latest, column: target.id, dirty: true, updatedAt: now() });
-    store.log('spec', `moved "${latest.title}" to ${target.title}`);
+    void recordStep(this.context, latest, 'move-card', { ...mover, outcome: 'done', log: { agent: 'spec', message: `moved "${latest.title}" to ${target.title}` } });
     this.step(runId, `moved to ${target.title}`, specId, undefined, true);
     return true;
   }
@@ -409,7 +473,13 @@ export class RunController {
     const target = store.flow.columns.find((c) => c.id === origin);
     if (latest && target && expected !== undefined && latest.column === expected && latest.humanNeeded === undefined) {
       store.saveSpec({ ...latest, column: target.id, dirty: true, updatedAt: now() });
-      store.log('spec', `moved "${latest.title}" back to ${target.title}`);
+      void recordStep(this.context, latest, 'move-card', {
+        actor: 'run',
+        run: runId,
+        outcome: 'done',
+        metadata: { to_column: target.id },
+        log: { agent: 'spec', message: `moved "${latest.title}" back to ${target.title}` },
+      });
       this.step(runId, `stopped before ${store.flow.columns.find((c) => c.id === expected)?.title ?? expected} was done; moved back to ${target.title}`, specId, undefined, true);
     } else {
       this.step(runId, 'stopped while the agent was working; its unpublished work was discarded', specId, undefined, true);
@@ -477,6 +547,7 @@ export class RunController {
       const names = others.map((a) => a.login);
       if (others.length > 0 && !isStale(this.clock(), claimActivity(before, names), commit)) {
         this.step(runId, `left alone: ${names.join(', ')} has claimed it`, spec.id);
+        this.decide('skip-spec', spec, { reason: 'claimed' });
         return false;
       }
       const taken = others.length > 0;
@@ -498,10 +569,14 @@ export class RunController {
         await github.unassign(issue, login);
         this.setAssignees(spec.id, after.assignees.map((a) => a.login).filter((a) => a !== login));
         this.step(runId, `gave it back: ${holders.join(', ')} claimed it first`, spec.id);
+        this.decide('skip-spec', spec, { reason: 'claimed' });
         return false;
       }
       this.setAssignees(spec.id, after.assignees.some((a) => a.login === login) ? after.assignees.map((a) => a.login) : [...after.assignees.map((a) => a.login), login]);
-      if (!before.assignees.some((a) => a.login === login)) this.step(runId, `claimed for ${login}`, spec.id);
+      if (!before.assignees.some((a) => a.login === login)) {
+        this.step(runId, `claimed for ${login}`, spec.id);
+        void recordStep(this.context, spec, 'claim-spec', { outcome: 'done', actor: 'run', run: runId });
+      }
       return true;
     } catch (error) {
       this.step(runId, `not worked on: GitHub could not be asked (${short(errorMessage(error))})`, spec.id);
@@ -520,6 +595,7 @@ export class RunController {
       await github.unassign(spec.issue, login);
       this.setAssignees(specId, (spec.assignees ?? []).filter((a) => a !== login));
       this.step(runId, 'released the claim: a person can take over', specId);
+      void recordStep(this.context, spec, 'release-spec', { outcome: 'done', actor: 'run', run: runId });
     } catch (error) {
       this.step(runId, `could not release the claim: ${short(errorMessage(error))}`, specId);
     }
