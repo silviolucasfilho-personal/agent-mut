@@ -75,7 +75,11 @@ test('the traces of these calls carry the harness and the model', async () => {
   await act('assistant.prompt', { prompt: 'hello' });
   store.setAssistant({ harness: 'claude', model: 'opus' });
   await act('assistant.prompt', { prompt: 'again' });
-  assert.deepEqual(fake.traces.map((t) => t.options.metadata), [{ harness: 'anthropic-api', model: 'default' }, { harness: 'claude', model: 'opus' }]);
+  // Every trace also carries other keys (`step`, `actor`, …); only these two are asserted here.
+  assert.deepEqual(
+    fake.traces.map((t) => ({ harness: t.options.metadata?.harness, model: t.options.metadata?.model })),
+    [{ harness: 'anthropic-api', model: 'default' }, { harness: 'claude', model: 'opus' }],
+  );
 });
 
 test('the setting is kept in meta.json and read back by a new store', () => {
