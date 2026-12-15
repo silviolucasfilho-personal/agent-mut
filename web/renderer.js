@@ -3,6 +3,7 @@
 // createSurface / updateComponents / updateDataModel / deleteSurface messages.
 
 import { buildMermaidNode, createMermaidEngine, mermaidTheme } from './mermaid.js';
+import { toggleExpanded, treeKey, visibleRows } from './tree.js';
 
 const APP_SURFACE = 'app';
 const DRAG_TYPE = 'application/x-agent-mut-card';
@@ -451,6 +452,70 @@ const renderers = {
       svg.append(group);
     }
     return el('div', { class: 'dep-graph-wrap' }, svg);
+  },
+
+  Tree(component, scope, surface) {
+    const key = keyOf(component, scope);
+    const seedValue = resolve(component.expanded, scope, surface);
+    const seed = JSON.stringify(seedValue ?? []);
+    // Which nodes are open is local state, seeded from `expanded` and seeded again when that value changes.
+    let state = surface.ui.get(key);
+    if (!state || state.seed !== seed) {
+      state = { seed, expanded: Array.isArray(seedValue) ? seedValue.map(String) : [], focused: undefined };
+      surface.ui.set(key, state);
+    }
+    const rows = visibleRows(resolve(component.nodes, scope, surface), state.expanded, MAX_DEPTH);
+    if (rows.length === 0) return el('p', { class: 'empty' }, 'Nothing to show.');
+    const selected = textOf(resolve(component.selected, scope, surface));
+    const focused = (rows.find((row) => row.id === state.focused) ?? rows.find((row) => row.id === selected) ?? rows[0]).id;
+    const itemKey = (id) => `${key}|${id}`;
+    // Redraws and keeps the keyboard focus on the node `id`.
+    const redraw = (id) => {
+      state.focused = id;
+      render(surface);
+      surface.body.querySelector(`[data-key="${CSS.escape(itemKey(id))}"]`)?.focus();
+    };
+    const select = (id) => {
+      const binding = component.selected;
+      if (binding && typeof binding['@path'] === 'string') surface.data = setPointer(surface.data, absolute(binding['@path'], scope), id);
+      redraw(id);
+      fire(component.action, component, scope, surface, { id });
+    };
+    const tree = el('div', { class: 'tree', role: 'tree', 'aria-label': 'Tree' });
+    for (const row of rows) {
+      const toggle = () => {
+        state.expanded = toggleExpanded(state.expanded, row.id);
+        redraw(row.id);
+      };
+      const arrow = row.hasChildren
+        ? el('button', { type: 'button', class: 'tree-arrow', tabIndex: -1, 'aria-hidden': 'true', onclick: toggle }, row.isExpanded ? '▾' : '▸')
+        : el('span', { class: 'tree-arrow', 'aria-hidden': 'true' });
+      const item = el(
+        'div',
+        {
+          class: row.id === selected ? 'tree-item tree-selected' : 'tree-item',
+          role: 'treeitem',
+          'aria-level': String(row.depth + 1),
+          'aria-selected': String(row.id === selected),
+          'aria-expanded': row.hasChildren ? String(row.isExpanded) : undefined,
+          tabIndex: row.id === focused ? 0 : -1,
+          dataset: { key: itemKey(row.id) },
+          onkeydown: (event) => {
+            const next = treeKey(rows, row.id, state.expanded, event.key);
+            if (!next) return;
+            event.preventDefault();
+            state.expanded = next.expanded;
+            if (next.select !== undefined) select(next.select);
+            else redraw(next.focusedId);
+          },
+        },
+        arrow,
+        el('span', { class: 'tree-label', onclick: () => select(row.id) }, row.label),
+      );
+      item.style.paddingLeft = `${row.depth * 1.25}rem`;
+      tree.append(item);
+    }
+    return tree;
   },
 
   KanbanColumn(component, scope, surface, depth) {

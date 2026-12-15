@@ -12,7 +12,7 @@ import { questionsToAnswer } from '../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../core/select.ts';
 import { describeSource } from '../langfuse.ts';
 import { DEFAULT_TRACE_LIMIT, TRACES_UNREADABLE, noSuchTrace } from '../langfuse-commands.ts';
-import type { IssueTraceRow, TraceReads } from '../langfuse-commands.ts';
+import type { IssueTraceRow, TraceReads, TreeNode } from '../langfuse-commands.ts';
 import { ASSISTANT_HARNESSES, PROVIDER_NAMES, effectiveAssistant } from './assistant-setting.ts';
 import { API_KEY_MISSING, DEFAULT_HARNESS, HARNESSES, TOOL_HARNESSES, TRACES_API_ONLY, harnessById, toolUnavailable } from './harness.ts';
 import { describeRun } from './run.ts';
@@ -165,24 +165,66 @@ export class Dashboard {
     this.surfaces.setData(EDITOR_SURFACE, '/traces', read.ok ? { state: tracesState(read.value.length), rows: read.value.map(traceRowData) } : { state: read.message, rows: [] });
   }
 
-  /** Opens a panel with the observation tree of one trace: the text `agent-mut langfuse show --trace <id>` prints. */
+  /**
+   * Opens a panel with the observation tree of one trace: a `Tree` with the root and the first level open, and the
+   * detail of the selected observation beside it (the root at first). `/tree/text` says what is going on until the
+   * tree is there: reading, no such trace, or the one sentence of a failure.
+   */
   async showTraceTree(traceId: string): Promise<void> {
     if (!traceId) throw new Error('Name the trace to show.');
     if (!this.traceReads) return this.status(TRACES_UNREADABLE);
     const count = ++this.treeReadCount;
-    this.surfaces.create(TRACE_TREE_SURFACE, this.treeComponents(), { tree: { trace: traceId, text: READING_LANGFUSE } });
-    const read = await this.traceReads.tree(traceId);
+    this.surfaces.create(TRACE_TREE_SURFACE, this.treeComponents(), {
+      tree: { trace: traceId, text: READING_LANGFUSE },
+      trace: { nodes: [], expanded: [], selected: '', detail: '' },
+    });
+    const read = await this.traceReads.nodes(traceId);
     if (count !== this.treeReadCount || !this.surfaces.has(TRACE_TREE_SURFACE)) return;
-    this.surfaces.setData(TRACE_TREE_SURFACE, '/tree/text', read.ok ? (read.value ?? noSuchTrace(traceId)) : read.message);
+    if (!read.ok || read.value === undefined) return this.surfaces.setData(TRACE_TREE_SURFACE, '/tree/text', read.ok ? noSuchTrace(traceId) : read.message);
+    const { nodes, expanded } = read.value;
+    const root = nodes[0]!;
+    this.surfaces.setData(TRACE_TREE_SURFACE, '/tree/text', '');
+    this.surfaces.setData(TRACE_TREE_SURFACE, '/trace', { nodes, expanded, selected: root.id, detail: root.detail });
   }
 
-  /** The tree panel. The text is plain, so that its indentation and every character stay as `langfuse show` prints them. */
+  /** Selects a node of the open trace tree (the `Tree`'s action) and shows its detail beside the tree. */
+  selectTraceNode(id: string): void {
+    const data = this.surfaces.data(TRACE_TREE_SURFACE) as { trace?: { nodes?: TreeNode[] } } | undefined;
+    if (!data) throw new Error('The trace tree is not open.');
+    const find = (nodes: TreeNode[]): TreeNode | undefined => {
+      for (const node of nodes) {
+        const found = node.id === id ? node : find(Array.isArray(node.children) ? node.children : []);
+        if (found) return found;
+      }
+      return undefined;
+    };
+    const node = find(data.trace?.nodes ?? []);
+    if (!node) throw new Error('That node is not in the trace tree.');
+    this.surfaces.setData(TRACE_TREE_SURFACE, '/trace/selected', node.id);
+    this.surfaces.setData(TRACE_TREE_SURFACE, '/trace/detail', node.detail);
+  }
+
+  /**
+   * The tree panel: the `Tree` on the left, the detail of the selected node on the right. Names, inputs and outputs
+   * come from Langfuse, so the detail is plain text.
+   */
   private treeComponents(): Component[] {
     const ui = new Builder('tree');
     ui.column(
       [
         ui.text('Trace tree', 'h3'),
         ui.add('Text', { text: bind('/tree/text'), plain: true }, 'tree_text'),
+        ui.row(
+          [
+            ui.add(
+              'Tree',
+              { nodes: bind('/trace/nodes'), selected: bind('/trace/selected'), expanded: bind('/trace/expanded'), action: event('spec.treeSelect'), weight: 1 },
+              'trace_nodes',
+            ),
+            ui.add('Text', { text: bind('/trace/detail'), plain: true, weight: 1 }, 'trace_detail'),
+          ],
+          { align: 'start' },
+        ),
         ui.button('Close', event('surface.close', { surfaceId: TRACE_TREE_SURFACE })),
       ],
       {},

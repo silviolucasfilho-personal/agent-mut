@@ -1165,6 +1165,8 @@ const specAgent: Agent = {
     // The Traces section of the Spec panel: Refresh reads the issue's steps again; "Show the tree" opens one step's tree.
     traces: (input, { dashboard }) => dashboard.readTraces(textOf(input, 'id', 60)),
     tree: (input, { dashboard }) => dashboard.showTraceTree(textOf(input, 'trace', 100)),
+    // A node selected in that tree: its detail is shown beside the tree.
+    treeSelect: (input, { dashboard }) => dashboard.selectTraceNode(textOf(input, 'id', 200)),
     // A person answers the questions of a marked spec: the answers go to the spec and its issue, and the mark is cleared.
     answer: (input, context) => {
       const { store, dashboard } = context;

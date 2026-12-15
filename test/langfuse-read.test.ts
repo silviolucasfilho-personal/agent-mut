@@ -7,7 +7,21 @@ import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import { APP_SURFACE, EDITOR_SURFACE, READING_LANGFUSE, TRACE_TREE_SURFACE } from '../src/agents/dashboard.ts';
 import { recordStep } from '../src/agents/step-trace.ts';
 import { Store } from '../src/core/store.ts';
-import { LANGFUSE_OFF, TRACES_UNREADABLE, issueTraceRows, panelReads, readQuietly, showCommand, traceTreeText, tracesCommand, webCommand } from '../src/langfuse-commands.ts';
+import {
+  LANGFUSE_OFF,
+  TRACES_UNREADABLE,
+  cutText,
+  issueTraceRows,
+  observationDetail,
+  observationsToTreeNodes,
+  panelReads,
+  readQuietly,
+  showCommand,
+  traceTreeText,
+  tracesCommand,
+  webCommand,
+} from '../src/langfuse-commands.ts';
+import type { TreeNode } from '../src/langfuse-commands.ts';
 import { runUrl, sessionUrl, traceUrl, tracesUrl } from '../src/langfuse-links.ts';
 import { createLangfuseReader } from '../src/langfuse-read.ts';
 import type { Observation, RootQuery } from '../src/langfuse-read.ts';
@@ -296,6 +310,42 @@ test('issueTraceRows and traceTreeText give what langfuse traces --issue and lan
   assert.equal(await traceTreeText(tree, 'nope'), undefined);
 });
 
+test('cutText leaves a short text as it is and cuts a long one with a line that counts what is left out', () => {
+  assert.equal(cutText('short', 4000), 'short');
+  assert.equal(cutText('x'.repeat(4000), 4000), 'x'.repeat(4000));
+  assert.equal(cutText(`${'a'.repeat(4000)}${'b'.repeat(250)}`, 4000), `${'a'.repeat(4000)}\n… [cut, 250 more characters]`);
+});
+
+test('observationDetail has no duration without an end, and the input and output only in full mode, cut', () => {
+  const generation = obs(
+    { id: 'g', traceId: 't', name: 'call-model', type: 'generation', startTime: '2026-01-01T10:00:00.000Z', model: 'claude-x', inputTokens: 100, outputTokens: 20, cost: 0.012, level: 'ERROR', statusMessage: 'boom', input: 'i'.repeat(4100), output: 'done' },
+    4,
+  );
+  const known = ['Name: call-model', 'Type: generation', 'Start: 2026-01-01 10:00:00 UTC', 'Duration: 4.0s', 'Model: claude-x', 'Tokens: 100 in / 20 out', 'Cost: $0.0120', 'Level: ERROR', 'Status message: boom'];
+  assert.deepEqual(observationDetail(generation, 'full'), [...known, `Input:\n${'i'.repeat(4000)}\n… [cut, 100 more characters]`, 'Output:\ndone']);
+  assert.deepEqual(observationDetail(generation, 'metadata'), known);
+  const running = observationDetail({ ...generation, endTime: undefined }, 'metadata');
+  assert.deepEqual(running, known.filter((line) => !line.startsWith('Duration')));
+});
+
+test('observationsToTreeNodes nests the observations under the trace, puts an orphan under the root, orders by start and opens the root and first level', () => {
+  const reader = new FakeLangfuseReader();
+  buildTrace(reader, 't1', '2026-01-01T10:00:00.000Z');
+  reader.rows.push(obs({ id: 'lost', traceId: 't1', parentId: 'gone', name: 'orphan', type: 'span', startTime: '2026-01-01T10:00:20.000Z', endTime: undefined }));
+  const { nodes, expanded } = observationsToTreeNodes('t1', reader.rows, 'full');
+  const shape = (list: TreeNode[]): unknown[] => list.map((node) => [node.id, shape(node.children)]);
+  assert.deepEqual(shape(nodes), [['trace:t1', [['t1a', [['t1c', []], ['t1b', []], ['t1d', [['t1e', []]]]]], ['lost', []]]]]);
+  assert.deepEqual(expanded, ['trace:t1', 't1a', 'lost']);
+  const [root] = nodes;
+  assert.equal(root!.label, 'trace t1');
+  assert.equal(root!.detail, 'Trace: t1\nObservations: 6\nCost: $0.0120');
+  assert.equal(root!.children[0]!.label, 'builder · agent · 12.5s');
+  assert.equal(root!.children[0]!.detail, observationDetail(reader.rows[0]!, 'full').join('\n'));
+  // An observation that has not ended shows no duration.
+  assert.equal(root!.children[1]!.label, 'orphan · span');
+  assert.doesNotMatch(root!.children[1]!.detail, /Duration/);
+});
+
 test('a read for the screen fails with one fixed sentence that never holds a key: off, unreachable, a rejected key, a throw or the time limit', async () => {
   const failing = new FakeLangfuseReader();
   failing.failing = `Langfuse answered 401 to /api/public/projects with pk-lf-public:${SECRET}`;
@@ -369,17 +419,40 @@ test('the Traces section lists the steps of the issue newest first, at most 20, 
   assert.equal(reader.queries.length, 3);
 });
 
-test('"Show the tree" opens a panel with the text of langfuse show for that trace', async () => {
+test('"Show the tree" opens the trace panel: the tree with the root and first level open, an orphan under the root, and the detail of the selected node', async () => {
   const reader = new FakeLangfuseReader();
   const { spec, app, act, shown } = await tracesPanel(reader);
   buildTrace(reader, 'b1', '2026-01-01T10:00:00.000Z');
+  reader.rows.push(obs({ id: 'lost', traceId: 'b1', parentId: 'gone', name: 'orphan', type: 'span', startTime: '2026-01-01T10:00:20.000Z', endTime: undefined, input: 'x'.repeat(5000) }));
   app.runtime.context.dashboard.openSpec(spec.id);
   await settle();
   await act('spec.tree', { trace: 'b1' });
-  const text = (app.surfaces.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text;
-  assert.equal(text, (await showCommand(reader, REPO, { trace: 'b1' })).text);
-  assert.equal(text, `trace b1\n${BUILD_TREE}`);
-  assert.match(shown(TRACE_TREE_SURFACE), /run-command/);
+  type Panel = { tree: { text: string }; trace: { nodes: TreeNode[]; expanded: string[]; selected: string; detail: string } };
+  const panel = (): Panel => app.surfaces.data(TRACE_TREE_SURFACE) as Panel;
+  assert.equal(panel().tree.text, '');
+  assert.deepEqual(panel().trace.expanded, ['trace:b1', 'b1a', 'lost']);
+  assert.deepEqual(
+    panel().trace.nodes[0]!.children.map((node) => node.id),
+    ['b1a', 'lost'],
+  );
+  // The root is selected at first, and its detail is beside the tree.
+  assert.equal(panel().trace.selected, 'trace:b1');
+  assert.equal(panel().trace.detail, 'Trace: b1\nObservations: 6\nCost: $0.0120');
+  const markdown = shown(TRACE_TREE_SURFACE);
+  assert.match(markdown, /^- ▾ \*\*trace b1\*\* \(selected\)$/m);
+  assert.match(markdown, /^ {2}- ▾ builder · agent · 12\.5s$/m);
+  assert.match(markdown, /^ {4}- ▸ run-checks · tool · 4\.0s$/m);
+  assert.doesNotMatch(markdown, /run-command/);
+  assert.match(markdown, /^ {2}- orphan · span$/m);
+
+  // Selecting a node shows its detail: no duration while it has not ended, and the input cut at 4,000 characters.
+  await act('spec.treeSelect', { id: 'lost' });
+  assert.equal(panel().trace.selected, 'lost');
+  assert.doesNotMatch(panel().trace.detail, /Duration/);
+  assert.ok(panel().trace.detail.includes(`Input:\n${'x'.repeat(4000)}\n… [cut, 1000 more characters]`));
+  const selected = shown(TRACE_TREE_SURFACE);
+  assert.match(selected, /^ {2}- \*\*orphan · span\*\* \(selected\)$/m);
+  assert.match(selected, /cut, 1000 more characters/);
   await act('spec.tree', { trace: 'nope' });
   assert.equal((app.surfaces.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text, 'There is no trace nope in Langfuse.');
   await act('surface.close', { surfaceId: TRACE_TREE_SURFACE });
