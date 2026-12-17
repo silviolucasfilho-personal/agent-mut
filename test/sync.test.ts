@@ -111,8 +111,8 @@ async function withLabelledPullRequests(titles: string[]) {
 
 test('a pull request that a sync finds merged or closed loses the label "human needed"; one still open keeps it', async () => {
   const t = await withLabelledPullRequests(['Merged', 'Closed', 'Still open']);
-  // While they are open nothing is asked or removed.
-  assert.deepEqual(t.github.removedLabels, []);
+  // While they are open nothing is asked or removed. (A length check: `deepEqual` with `[]` would narrow the list to `never[]` for the rest of the test.)
+  assert.equal(t.github.removedLabels.length, 0);
 
   // All three leave the open list; the third only stopped saying it closes the issue.
   t.github.open.length = 0;
