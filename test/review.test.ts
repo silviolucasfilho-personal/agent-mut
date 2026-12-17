@@ -261,6 +261,78 @@ test('an approved pull request does not get the label "human needed"', async () 
   await t.run();
   assert.equal(t.github.pullRequestLabels.has(7), false);
   assert.equal(t.github.repoLabels.has('human needed'), false);
+  // Removing the label it does not have is asked, and is no error and no log line.
+  assert.deepEqual(t.github.removedLabels, [{ number: 7, label: 'human needed' }]);
+  assert.doesNotMatch(t.log(), /could not remove the label/);
+});
+
+test('a rejected pull request that is approved later loses the label "human needed"', async () => {
+  const t = reviewing(['review', 'merge']);
+  t.answer('reject', 'Needs a test.');
+  await t.run();
+  assert.deepEqual([...(t.github.pullRequestLabels.get(7) ?? [])], ['human needed']);
+  assert.deepEqual(t.github.removedLabels, []);
+
+  t.store.saveSpec({ ...t.spec(), column: 'build' });
+  t.answer('approve');
+  await t.run();
+  assert.equal(t.github.merged.length, 1);
+  assert.deepEqual([...(t.github.pullRequestLabels.get(7) ?? [])], []);
+});
+
+test('an approved and merged pull request no longer has the label "human needed"', async () => {
+  const t = reviewing(['review', 'merge']);
+  t.github.pullRequestLabels.set(7, new Set(['human needed']));
+  await t.run();
+  assert.deepEqual(t.github.merged, [{ number: 7, headOid: t.headOid }]);
+  assert.deepEqual([...t.github.pullRequestLabels.get(7)!], []);
+});
+
+test('an approved pull request that is not merged loses the label, and the review still says why', async () => {
+  const cases: Array<[string, (t: ReturnType<typeof reviewing>) => void, RegExp]> = [
+    ['draft', (t) => (t.github.open[0]!.draft = true), /It is a draft, so it was not merged\./],
+    ['failing checks', (t) => t.github.statuses.set(7, { checks: 'failing' }), /Its checks are failing, so it was not merged\./],
+  ];
+  for (const [name, setUp, reason] of cases) {
+    const t = reviewing(['review', 'merge']);
+    t.github.pullRequestLabels.set(7, new Set(['human needed']));
+    setUp(t);
+    await t.run();
+    assert.deepEqual(t.github.merged, [], name);
+    assert.deepEqual([...t.github.pullRequestLabels.get(7)!], [], name);
+    assert.match(t.github.reviews[0]!.body, reason, name);
+  }
+});
+
+test('a failure to remove the label is logged once and the review and the merge still happen', async () => {
+  const t = reviewing(['review', 'merge']);
+  t.github.pullRequestLabels.set(7, new Set(['human needed']));
+  t.github.removeLabelFails = 'gh api failed: HTTP 502';
+  await t.run();
+  assert.deepEqual(t.github.merged, [{ number: 7, headOid: t.headOid }]);
+  assert.equal(t.spec().column, 'done');
+  assert.match(t.github.reviews[0]!.body, /Approved .*agent-mut merged it into `main`\./s);
+  assert.equal(t.log().match(/could not remove the label "human needed" from pull request #7: gh api failed: HTTP 502/g)?.length, 1);
+});
+
+test('the label of the pull request and the card\'s mark are apart: a rejection only adds the label, an approval leaves the mark', async () => {
+  const rejected = reviewing(['review', 'merge']);
+  rejected.answer('reject', 'Needs a test.');
+  await rejected.run();
+  assert.deepEqual([...rejected.github.pullRequestLabels.get(7)!], ['human needed']);
+  assert.deepEqual(rejected.github.removedLabels, []);
+  assert.equal(rejected.spec().humanNeeded, undefined);
+
+  // Approved without the merge tool: the pull request loses its label, and a mark set during the review stays on the card.
+  const approved = reviewing(['review']);
+  approved.github.pullRequestLabels.set(7, new Set(['human needed']));
+  approved.llm.worker = () => {
+    approved.store.setHumanNeeded(approved.spec().id, 'a person decides the wording');
+    return { answer: { verdict: 'approve', comment: 'It does what the spec asks.' }, denied: [] };
+  };
+  await approved.run();
+  assert.deepEqual([...approved.github.pullRequestLabels.get(7)!], []);
+  assert.equal(approved.spec().humanNeeded, 'a person decides the wording');
 });
 
 test('an answer that is not a clear approval counts as a rejection', async () => {

@@ -12,6 +12,7 @@ import type { HumanQuestion } from '../core/questions.ts';
 import { AGENT_NAME, normalizeTools } from '../core/store.ts';
 import type { AgentDef, Spec, Store, Tool } from '../core/store.ts';
 import type { GitHub, PullRequest } from '../github/gh.ts';
+import { HUMAN_NEEDED_LABEL, unlabelHumanNeeded } from '../github/labels.ts';
 import { describeReport, syncOnce } from '../github/sync.ts';
 import { assistantRequest, describeAssistant, effectiveAssistant, readAssistantChoice } from './assistant-setting.ts';
 import { ANSWER_SURFACE, ARCHIVE_SURFACE, SETTINGS_SURFACE, agentSurfaceId } from './dashboard.ts';
@@ -391,7 +392,8 @@ const REVIEW_SCHEMA = {
   required: ['verdict', 'comment'],
 };
 
-export const HUMAN_NEEDED_LABEL = 'human needed';
+// They live in `github/labels.ts`, so that the sync uses them too; also exported here, next to `labelHumanNeeded`.
+export { HUMAN_NEEDED_LABEL, unlabelHumanNeeded };
 
 /** Puts the label "human needed" on a rejected pull request, creating the label when the repository has none. */
 export async function labelHumanNeeded(github: GitHub, pullRequest: number): Promise<void> {
@@ -618,6 +620,9 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
   if (!approved) {
     outcome = 'It was not merged.';
   } else {
+    // An approved pull request no longer waits for a person, merged or not (the review says why not); before the merge, so that a failing merge cannot skip it.
+    await unlabelHumanNeeded(github, pullRequest.number, (message) => logStep(context, agent.name, message, context.traceId));
+    commands.push('gh api');
     try {
       const tryMerge = async (): Promise<{ blocked?: string; moved?: number[] }> => {
         const blocked = await mergeBlock(github, agent, pullRequest, oid, files);

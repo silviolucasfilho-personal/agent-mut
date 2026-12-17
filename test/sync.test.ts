@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { normalizeFlow } from '../src/core/flow.ts';
 import { pullRequestToShow } from '../src/core/select.ts';
 import { Store } from '../src/core/store.ts';
-import { parseComments, parseIssues, parseTimeline } from '../src/github/gh.ts';
+import { parseComments, parsePullRequestState, parseIssues, parseTimeline } from '../src/github/gh.ts';
 import type { PullRequest } from '../src/github/gh.ts';
 import { AGENT_ISSUE_LABEL, FLOW_ISSUE_LABEL, changedFields, columnOfIssue, extractJsonBlock, isAgentComment, jsonBlock, syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, ReviewGitHub, settle, tempProject, workspace } from './helpers.ts';
@@ -79,6 +79,82 @@ test('sync keeps the linked pull request of a spec up to date, and the board sho
   github.open.length = 0;
   await syncAll(store, github);
   assert.equal(shown(), undefined);
+});
+
+/** A store with one shared spec per title, each with an open pull request that closes its issue and has the label "human needed". */
+async function withLabelledPullRequests(titles: string[]) {
+  const store = new Store(tempProject());
+  const github = new ReviewGitHub();
+  const specs = titles.map((title) => store.createSpec({ title, body: 'Text.' }));
+  await syncAll(store, github);
+  const numbers = specs.map((_, i) => 7 + i);
+  specs.forEach((spec, i) => {
+    const issue = store.getSpec(spec.id)!.issue!;
+    github.open.push({
+      number: numbers[i]!,
+      url: `https://github.com/owner/project/pull/${numbers[i]}`,
+      title: 'Work',
+      body: `Closes #${issue}`,
+      head: `b${numbers[i]}`,
+      base: 'main',
+      headOid: 'a'.repeat(40),
+      draft: false,
+      fork: false,
+    });
+    github.pullRequestLabels.set(numbers[i]!, new Set(['human needed']));
+  });
+  await syncAll(store, github);
+  const labels = (number: number): string[] => [...(github.pullRequestLabels.get(number) ?? [])];
+  const logged = (pattern: RegExp): number => store.activity().filter((e) => pattern.test(e.message)).length;
+  return { store, github, numbers, labels, logged };
+}
+
+test('a pull request that a sync finds merged or closed loses the label "human needed"; one still open keeps it', async () => {
+  const t = await withLabelledPullRequests(['Merged', 'Closed', 'Still open']);
+  // While they are open nothing is asked or removed.
+  assert.deepEqual(t.github.removedLabels, []);
+
+  // All three leave the open list; the third only stopped saying it closes the issue.
+  t.github.open.length = 0;
+  t.github.pullRequestStates.set(7, 'merged');
+  t.github.pullRequestStates.set(8, 'closed');
+  const report = await syncAll(t.store, t.github);
+
+  assert.deepEqual(t.labels(7), []);
+  assert.deepEqual(t.labels(8), []);
+  assert.deepEqual(t.labels(9), ['human needed']);
+  assert.deepEqual(t.github.removedLabels.map((r) => r.number).sort(), [7, 8]);
+  assert.equal(report.notes.some((note) => /Pull requests of issue/.test(note)), false);
+});
+
+test('a failing state read keeps the label and is logged once; a failing removal is logged once; neither fails the sync', async () => {
+  const unread = await withLabelledPullRequests(['Unread']);
+  unread.github.open.length = 0;
+  unread.github.pullRequestStates.set(7, 'merged');
+  unread.github.pullRequestStateFails = 'gh pr failed: HTTP 502';
+  const first = await syncAll(unread.store, unread.github);
+  assert.deepEqual(unread.labels(7), ['human needed']);
+  assert.deepEqual(unread.github.removedLabels, []);
+  assert.equal(unread.logged(/could not read the state of pull request #7/), 1);
+  assert.equal(first.notes.some((note) => /Pull requests of issue/.test(note)), false);
+
+  const unremoved = await withLabelledPullRequests(['Unremoved']);
+  unremoved.github.open.length = 0;
+  unremoved.github.pullRequestStates.set(7, 'closed');
+  unremoved.github.removeLabelFails = 'gh api failed: HTTP 502';
+  const second = await syncAll(unremoved.store, unremoved.github);
+  assert.deepEqual(unremoved.labels(7), ['human needed']);
+  assert.equal(unremoved.logged(/could not remove the label "human needed" from pull request #7: gh api failed: HTTP 502/), 1);
+  assert.equal(second.notes.some((note) => /Pull requests of issue/.test(note)), false);
+  // The board no longer shows the pull request either way.
+  assert.equal(pullRequestToShow(unremoved.store.specs()[0]!.pullRequests), undefined);
+});
+
+test('the state of a pull request is read from gh', () => {
+  assert.equal(parsePullRequestState('{"state":"OPEN"}'), 'open');
+  assert.equal(parsePullRequestState('{"state":"MERGED"}'), 'merged');
+  assert.equal(parsePullRequestState('{"state":"CLOSED"}'), 'closed');
+  assert.throws(() => parsePullRequestState('{"state":"DRAFT"}'), /unknown pull request state/);
 });
 
 test('issues are read with their assignees', () => {
