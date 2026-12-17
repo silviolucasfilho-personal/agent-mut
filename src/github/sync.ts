@@ -15,6 +15,7 @@ import { AGENT_NAME } from '../core/store.ts';
 import type { AgentDef, Spec, SpecComment, Store } from '../core/store.ts';
 import type { StepRecorder } from '../agents/step-trace.ts';
 import type { GitHub, Issue, IssueComment } from './gh.ts';
+import { HUMAN_NEEDED_LABEL, unlabelHumanNeeded } from './labels.ts';
 import { refreshStanding, roleOfPermission } from './roles.ts';
 
 export const FLOW_ISSUE_LABEL = 'agent-mut:flow';
@@ -471,6 +472,22 @@ async function syncComments(store: Store, github: GitHub, report: SyncReport, ch
   }
 }
 
+/**
+ * A pull request that left the open list of a spec is asked for its state: merged or closed, it loses the label
+ * "human needed"; still open (its description no longer closes the issue), it keeps it. Never throws; a failure is logged once.
+ */
+async function unlabelFinished(store: Store, github: GitHub, number: number): Promise<void> {
+  let state: 'open' | 'merged' | 'closed';
+  try {
+    state = await github.pullRequestState(number);
+  } catch (error) {
+    store.log('sync', `could not read the state of pull request #${number}, so its label "${HUMAN_NEEDED_LABEL}" stays: ${message(error)}`);
+    return;
+  }
+  if (state === 'open') return;
+  await unlabelHumanNeeded(github, number, (text) => store.log('sync', text));
+}
+
 /** Pulls the open pull requests that close each shared spec's issue, for the board. Linking is not changed. */
 async function syncPullRequests(store: Store, github: GitHub, report: SyncReport): Promise<void> {
   for (const spec of store.specs()) {
@@ -480,7 +497,12 @@ async function syncPullRequests(store: Store, github: GitHub, report: SyncReport
       const pullRequests = found.map((pr) => ({ number: pr.number, url: pr.url, open: true })).sort((a, b) => a.number - b.number);
       const latest = store.getSpec(spec.id);
       if (!latest || JSON.stringify(latest.pullRequests ?? []) === JSON.stringify(pullRequests)) continue;
-      store.saveSpec({ ...latest, pullRequests });
+      for (const gone of (latest.pullRequests ?? []).filter((pr) => pr.open && !pullRequests.some((open) => open.number === pr.number))) {
+        await unlabelFinished(store, github, gone.number);
+      }
+      // Read again: the spec may have changed while GitHub was asked.
+      const current = store.getSpec(spec.id);
+      if (current) store.saveSpec({ ...current, pullRequests });
     } catch (error) {
       report.notes.push(`Pull requests of issue #${spec.issue} were not pulled: ${message(error)}`);
     }

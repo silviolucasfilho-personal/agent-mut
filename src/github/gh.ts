@@ -88,6 +88,10 @@ export interface GitHub {
   createLabel(name: string): Promise<void>;
   /** Adds a label to a pull request; one it already has stays as it is. */
   addPullRequestLabel(number: number, label: string): Promise<void>;
+  /** Removes a label from a pull request; a label it does not have, or that the repository does not have, is no error. */
+  removePullRequestLabel(number: number, label: string): Promise<void>;
+  /** Whether a pull request is open, merged or closed without a merge. */
+  pullRequestState(number: number): Promise<'open' | 'merged' | 'closed'>;
   pullRequestStatus(number: number): Promise<PullRequestStatus>;
   /**
    * Merges with a merge commit, only if the head is still `headOid`. Open pull requests
@@ -170,6 +174,13 @@ export function parseIssues(out: string): Issue[] {
     url: row.url,
     assignees: (row.assignees ?? []).map((a) => a.login),
   }));
+}
+
+/** The state of `gh pr view --json state`: `OPEN`, `MERGED` or `CLOSED`. Anything else is an error. */
+export function parsePullRequestState(out: string): 'open' | 'merged' | 'closed' {
+  const state = String((JSON.parse(out) as { state?: unknown } | null)?.state ?? '').toLowerCase();
+  if (state === 'open' || state === 'merged' || state === 'closed') return state;
+  throw new Error(`gh pr view gave an unknown pull request state: ${JSON.stringify(state)}`);
 }
 
 export interface RunResult {
@@ -354,6 +365,17 @@ export class GhCli implements GitHub {
 
   async addPullRequestLabel(number: number, label: string): Promise<void> {
     await this.gh(['pr', 'edit', String(number), '--add-label', label]);
+  }
+
+  async removePullRequestLabel(number: number, label: string): Promise<void> {
+    // `gh api` takes no -R, so the repository is part of the path.
+    const result = await run('gh', ['api', '-X', 'DELETE', `repos/${this.repo}/issues/${number}/labels/${encodeURIComponent(label)}`], { timeoutMs: 60_000 });
+    // A 404 says the label is not on the pull request (or not in the repository): it is not there, as asked. Anything else is a failure.
+    if (result.code !== 0 && !/HTTP 404/.test(result.stderr)) throw new Error(`gh api failed: ${result.stderr.trim() || `exit ${result.code}`}`);
+  }
+
+  async pullRequestState(number: number): Promise<'open' | 'merged' | 'closed'> {
+    return parsePullRequestState(await this.gh(['pr', 'view', String(number), '--json', 'state']));
   }
 
   async pullRequestStatus(number: number): Promise<PullRequestStatus> {

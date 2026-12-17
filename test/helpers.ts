@@ -164,6 +164,28 @@ export class FakeGitHub implements GitHub {
     this.pullRequestLabels.set(number, labels);
   }
 
+  /** Every call of `removePullRequestLabel`, in order, also the failed ones. */
+  readonly removedLabels: Array<{ number: number; label: string }> = [];
+  /** Makes `removePullRequestLabel` fail with this message, as when GitHub cannot be reached. */
+  removeLabelFails: string | undefined;
+
+  async removePullRequestLabel(number: number, label: string): Promise<void> {
+    this.removedLabels.push({ number, label });
+    if (this.removeLabelFails) throw new Error(this.removeLabelFails);
+    // A label that is not there is no error, as on GitHub.
+    this.pullRequestLabels.get(number)?.delete(label);
+  }
+
+  /** The state of each pull request, as a test sets it; one that is not set is open. */
+  readonly pullRequestStates = new Map<number, 'open' | 'merged' | 'closed'>();
+  /** Makes `pullRequestState` fail with this message. */
+  pullRequestStateFails: string | undefined;
+
+  async pullRequestState(number: number): Promise<'open' | 'merged' | 'closed'> {
+    if (this.pullRequestStateFails) throw new Error(this.pullRequestStateFails);
+    return this.pullRequestStates.get(number) ?? 'open';
+  }
+
   async pullRequestStatus(_number: number): Promise<PullRequestStatus> {
     throw new Error('no pull requests here');
   }
@@ -228,6 +250,7 @@ export class ReviewGitHub extends FakeGitHub {
 
   override async mergePullRequest(pullRequest: Pick<PullRequest, 'number' | 'head' | 'base'>, headOid: string): Promise<number[]> {
     this.merged.push({ number: pullRequest.number, headOid });
+    this.pullRequestStates.set(pullRequest.number, 'merged');
     // Pull requests stacked on the merged branch move to its base.
     const stacked = this.open.filter((other) => other.base === pullRequest.head);
     for (const other of stacked) other.base = pullRequest.base;
