@@ -81,6 +81,62 @@ test('sync keeps the linked pull request of a spec up to date, and the board sho
   assert.equal(shown(), undefined);
 });
 
+/** An open pull request that closes `issue`. */
+const pullRequestFor = (number: number, issue: number): PullRequest => ({
+  number,
+  url: `https://github.com/owner/project/pull/${number}`,
+  title: 'Work',
+  body: `Closes #${issue}`,
+  head: `b${number}`,
+  base: 'main',
+  headOid: 'a'.repeat(40),
+  draft: false,
+  fork: false,
+});
+
+test('a pull request that a sync finds merged or closed loses the label "human needed"', async () => {
+  const store = new Store(tempProject());
+  const github = new ReviewGitHub();
+  const login = store.createSpec({ title: 'Login', body: 'Users sign in.' });
+  const logout = store.createSpec({ title: 'Logout', body: 'Users sign out.' });
+  await syncAll(store, github);
+  github.open.push(pullRequestFor(7, store.getSpec(login.id)!.issue!), pullRequestFor(8, store.getSpec(logout.id)!.issue!));
+  github.pullRequestLabels.set(7, new Set(['human needed']));
+  github.pullRequestLabels.set(8, new Set(['human needed', 'bug']));
+  await syncAll(store, github);
+  // Still open: the labels stay.
+  assert.deepEqual([...github.pullRequestLabels.get(7)!], ['human needed']);
+  assert.deepEqual([...github.pullRequestLabels.get(8)!], ['human needed', 'bug']);
+
+  // #7 is merged and #8 is closed: neither is open any more.
+  github.merged.push({ number: 7, headOid: 'a'.repeat(40) });
+  github.open.length = 0;
+  await syncAll(store, github);
+  assert.deepEqual([...github.pullRequestLabels.get(7)!], []);
+  assert.deepEqual([...github.pullRequestLabels.get(8)!], ['bug']);
+  assert.doesNotMatch(store.activity().map((e) => e.message).join('\n'), /could not remove the label/);
+});
+
+test('a failure to remove the label in a sync is logged once and the sync goes on', async () => {
+  const store = new Store(tempProject());
+  const github = new ReviewGitHub();
+  const spec = store.createSpec({ title: 'Login', body: 'Users sign in.' });
+  await syncAll(store, github);
+  github.open.push(pullRequestFor(7, store.getSpec(spec.id)!.issue!));
+  github.pullRequestLabels.set(7, new Set(['human needed']));
+  await syncAll(store, github);
+
+  github.open.length = 0;
+  github.removeLabelFails = true;
+  await syncAll(store, github);
+  // The sync finished: the card no longer shows the pull request.
+  assert.equal(pullRequestToShow(store.getSpec(spec.id)!.pullRequests), undefined);
+  await syncAll(store, github);
+  const failures = store.activity().filter((e) => e.agent === 'sync' && /could not remove the label "human needed" from pull request #7: gh api failed: HTTP 502/.test(e.message));
+  assert.equal(failures.length, 1);
+  assert.deepEqual([...github.pullRequestLabels.get(7)!], ['human needed']);
+});
+
 test('issues are read with their assignees', () => {
   const out = JSON.stringify([
     { number: 3, title: 'A', body: null, labels: [{ name: 'spec' }], state: 'OPEN', updatedAt: 't', url: 'u', assignees: [{ login: 'alice' }, { login: 'bob' }] },

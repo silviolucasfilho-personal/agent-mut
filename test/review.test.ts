@@ -261,6 +261,79 @@ test('an approved pull request does not get the label "human needed"', async () 
   await t.run();
   assert.equal(t.github.pullRequestLabels.has(7), false);
   assert.equal(t.github.repoLabels.has('human needed'), false);
+  // Removing a label the pull request does not have is no failure, and nothing is logged.
+  assert.doesNotMatch(t.log(), /could not remove the label/);
+});
+
+test('a pull request that is rejected, then approved, gets the label "human needed" and loses it again', async () => {
+  const t = reviewing(['review', 'merge']);
+  t.answer('reject', 'Needs a test.');
+  await t.run();
+  assert.deepEqual([...t.github.pullRequestLabels.get(7)!], ['human needed']);
+  // The change is fixed: the card goes back to Build and is moved to Review again.
+  t.store.saveSpec({ ...t.spec(), column: 'build' });
+  t.answer('approve');
+  await t.run();
+  assert.equal(t.github.reviews.length, 2);
+  assert.equal(t.github.merged.length, 1);
+  assert.deepEqual([...t.github.pullRequestLabels.get(7)!], []);
+});
+
+test('approving and merging a pull request takes the label "human needed" off and leaves its other labels', async () => {
+  const t = reviewing(['review', 'merge']);
+  t.github.pullRequestLabels.set(7, new Set(['human needed', 'bug']));
+  await t.run();
+  assert.equal(t.github.merged.length, 1);
+  assert.deepEqual([...t.github.pullRequestLabels.get(7)!], ['bug']);
+});
+
+test('an approved pull request that is not merged loses the label "human needed", and the review still says why', async () => {
+  const cases: Array<[string, (t: ReturnType<typeof reviewing>) => void, RegExp]> = [
+    ['draft', (t) => void (t.github.open[0]!.draft = true), /It is a draft/],
+    ['failing checks', (t) => void t.github.statuses.set(7, { checks: 'failing' }), /checks are failing/],
+  ];
+  for (const [name, arrange, reason] of cases) {
+    const t = reviewing(['review', 'merge']);
+    t.github.pullRequestLabels.set(7, new Set(['human needed']));
+    arrange(t);
+    await t.run();
+    assert.deepEqual(t.github.merged, [], name);
+    assert.deepEqual([...t.github.pullRequestLabels.get(7)!], [], name);
+    assert.match(t.github.reviews[0]!.body, /^\*\*reviewer\*\* \(agent-mut agent\): Approved /, name);
+    assert.match(t.github.reviews[0]!.body, reason, name);
+  }
+});
+
+test('a failure to remove the label "human needed" is logged once and the review and the merge go on', async () => {
+  const t = reviewing(['review', 'merge']);
+  t.github.pullRequestLabels.set(7, new Set(['human needed']));
+  t.github.removeLabelFails = true;
+  await t.run();
+  assert.equal(t.github.reviews.length, 1);
+  assert.equal(t.github.merged.length, 1);
+  assert.equal(t.spec().column, 'done');
+  assert.equal(t.log().match(/could not remove the label "human needed" from pull request #7: gh api failed: HTTP 502/g)?.length, 1);
+});
+
+test('taking the label off an approved pull request leaves the "human needed" mark of the card alone', async () => {
+  const t = reviewing(['review']);
+  t.github.pullRequestLabels.set(7, new Set(['human needed']));
+  // The mark appears while the review runs, as a question would set it.
+  t.llm.worker = () => {
+    t.store.setHumanNeeded(t.spec().id, 'a person picks the wording');
+    return { answer: { verdict: 'approve', comment: 'It does what the spec asks.' }, denied: [] };
+  };
+  await t.run();
+  assert.deepEqual([...t.github.pullRequestLabels.get(7)!], []);
+  assert.equal(t.spec().humanNeeded, 'a person picks the wording');
+});
+
+test('a rejection still labels the pull request and does not mark the card', async () => {
+  const t = reviewing(['review', 'merge']);
+  t.answer('reject', 'Needs a test.');
+  await t.run();
+  assert.deepEqual([...t.github.pullRequestLabels.get(7)!], ['human needed']);
+  assert.equal(t.spec().humanNeeded, undefined);
 });
 
 test('an answer that is not a clear approval counts as a rejection', async () => {

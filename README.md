@@ -258,6 +258,11 @@ An agent has no tools unless you grant them in the *Agents* tab.
 - The merge is a merge commit. Open pull requests that were stacked on the merged
   branch are pointed at the default branch. The branch itself is kept: deleting
   it would close those pull requests.
+- A rejected pull request gets the label `human needed`. The label comes off when
+  the pull request is approved, merged or not (the review says why it was not
+  merged), and when a sync finds that a pull request linked to a spec is no longer
+  open (merged or closed). A failure to remove it is written to the activity log
+  and stops nothing. The spec's own "human needed" mark is not touched.
 - Tools are granted per machine and are not shared. If an agent's instructions
   change on GitHub, the next sync switches its tools off until you review it. An
   agent saved by the assistant has no tools.

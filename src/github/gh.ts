@@ -88,6 +88,8 @@ export interface GitHub {
   createLabel(name: string): Promise<void>;
   /** Adds a label to a pull request; one it already has stays as it is. */
   addPullRequestLabel(number: number, label: string): Promise<void>;
+  /** Removes a label from a pull request; a label it does not have, or one the repository does not have, is no error. */
+  removePullRequestLabel(number: number, label: string): Promise<void>;
   pullRequestStatus(number: number): Promise<PullRequestStatus>;
   /**
    * Merges with a merge commit, only if the head is still `headOid`. Open pull requests
@@ -354,6 +356,14 @@ export class GhCli implements GitHub {
 
   async addPullRequestLabel(number: number, label: string): Promise<void> {
     await this.gh(['pr', 'edit', String(number), '--add-label', label]);
+  }
+
+  async removePullRequestLabel(number: number, label: string): Promise<void> {
+    // To the REST API a pull request is an issue. GitHub answers 404 when the label is not on it or not in the
+    // repository: there is nothing to remove. Every other failure is thrown, for the caller to log.
+    const result = await run('gh', ['api', '-X', 'DELETE', `repos/${this.repo}/issues/${number}/labels/${encodeURIComponent(label)}`], { timeoutMs: 60_000 });
+    if (result.code === 0 || /\bHTTP 404\b/.test(result.stderr)) return;
+    throw new Error(`gh api failed: ${result.stderr.trim() || `exit ${result.code}`}`);
   }
 
   async pullRequestStatus(number: number): Promise<PullRequestStatus> {

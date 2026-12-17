@@ -11,6 +11,8 @@
 import { FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
 import type { Flow } from '../core/flow.ts';
 import { DEFAULT_HARNESS, TOOL_HARNESSES, harnessById } from '../agents/harness.ts';
+// builtin.ts imports this module too; the cycle is safe because neither uses the other while it loads.
+import { unlabelHumanNeeded } from '../agents/builtin.ts';
 import { AGENT_NAME } from '../core/store.ts';
 import type { AgentDef, Spec, SpecComment, Store } from '../core/store.ts';
 import type { StepRecorder } from '../agents/step-trace.ts';
@@ -471,7 +473,10 @@ async function syncComments(store: Store, github: GitHub, report: SyncReport, ch
   }
 }
 
-/** Pulls the open pull requests that close each shared spec's issue, for the board. Linking is not changed. */
+/**
+ * Pulls the open pull requests that close each shared spec's issue, for the board. Linking is not changed.
+ * A pull request that was open at the last sync and is open no longer was merged or closed: it loses the label "human needed".
+ */
 async function syncPullRequests(store: Store, github: GitHub, report: SyncReport): Promise<void> {
   for (const spec of store.specs()) {
     if (spec.issue === undefined) continue;
@@ -480,7 +485,10 @@ async function syncPullRequests(store: Store, github: GitHub, report: SyncReport
       const pullRequests = found.map((pr) => ({ number: pr.number, url: pr.url, open: true })).sort((a, b) => a.number - b.number);
       const latest = store.getSpec(spec.id);
       if (!latest || JSON.stringify(latest.pullRequests ?? []) === JSON.stringify(pullRequests)) continue;
+      const ended = (latest.pullRequests ?? []).filter((pr) => pr.open && !pullRequests.some((open) => open.number === pr.number));
       store.saveSpec({ ...latest, pullRequests });
+      // Never throws: a failure is logged once and the sync goes on.
+      for (const pr of ended) await unlabelHumanNeeded(github, pr.number, (note) => store.log('sync', note));
     } catch (error) {
       report.notes.push(`Pull requests of issue #${spec.issue} were not pulled: ${message(error)}`);
     }

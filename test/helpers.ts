@@ -164,6 +164,15 @@ export class FakeGitHub implements GitHub {
     this.pullRequestLabels.set(number, labels);
   }
 
+  /** Makes removing a label from a pull request fail, as when GitHub cannot be reached. */
+  removeLabelFails = false;
+
+  /** A label the pull request does not have is no error, as on GitHub. */
+  async removePullRequestLabel(number: number, label: string): Promise<void> {
+    if (this.removeLabelFails) throw new Error('gh api failed: HTTP 502');
+    this.pullRequestLabels.get(number)?.delete(label);
+  }
+
   async pullRequestStatus(_number: number): Promise<PullRequestStatus> {
     throw new Error('no pull requests here');
   }

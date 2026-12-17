@@ -404,6 +404,18 @@ export async function labelHumanNeeded(github: GitHub, pullRequest: number): Pro
   await github.addPullRequestLabel(pullRequest, HUMAN_NEEDED_LABEL);
 }
 
+/**
+ * Takes the label "human needed" off a pull request that is approved, merged or closed: it no longer waits on a rejection.
+ * A failure is logged once through `log` and never thrown, so that it cannot fail a review, a merge or a sync.
+ */
+export async function unlabelHumanNeeded(github: GitHub, pullRequest: number, log: (note: string) => void): Promise<void> {
+  try {
+    await github.removePullRequestLabel(pullRequest, HUMAN_NEEDED_LABEL);
+  } catch (error) {
+    log(`could not remove the label "${HUMAN_NEEDED_LABEL}" from pull request #${pullRequest}: ${errorMessage(error)}`);
+  }
+}
+
 /** Why an approved pull request is not merged, or undefined when agent-mut may merge it. */
 async function mergeBlock(github: GitHub, agent: AgentDef, pullRequest: PullRequest, reviewedOid: string, files: string[]): Promise<string | undefined> {
   if (!agent.tools.includes('merge')) return 'Merging is not allowed for this agent, so it was not merged.';
@@ -618,6 +630,10 @@ async function reviewPullRequest(context: Context, spec: Spec, column: Column, a
   if (!approved) {
     outcome = 'It was not merged.';
   } else {
+    // Approved, merged or not: the pull request no longer waits on a rejection. A reason not to merge is in the review.
+    // Done before the merge decision, so that a merge that throws cannot skip it.
+    await unlabelHumanNeeded(github, pullRequest.number, (note) => logStep(context, agent.name, note, context.traceId));
+    commands.push('gh api');
     try {
       const tryMerge = async (): Promise<{ blocked?: string; moved?: number[] }> => {
         const blocked = await mergeBlock(github, agent, pullRequest, oid, files);
