@@ -650,6 +650,13 @@ Every step of a column agent and every model call outside a step is one line of
 append-only, of this machine only, and never shared by sync. It works without
 Langfuse: tokens and cost are what the harness reports, collected either way.
 
+The ledger starts when a workspace first runs with it: it holds no step from before (the step ledger came on
+2026-12-18), and nothing is rebuilt from earlier runs. That older work is in the *Activity* tab (the newest 200
+lines) and, with Langfuse connected, in Langfuse, with tokens and cost. The *Steps* tab, the *History* section of a
+spec and `agent-mut steps` say so: with entries they show "Recorded since 2026-12-18 14:35:05 UTC", the time of the
+oldest entry (UTC, as the rows write it), and an empty ledger (no file, or a file with no entry) says where the
+earlier work is.
+
 - A **step** line: `kind: "step"`, `time` (start) and `ended` (ISO 8601 UTC),
   `seconds` (one decimal), `spec`, `issue`, `title`, `column`, `agent`, `harness`,
   `model`, `run`, `attempt`, `outcome` (`done`, `approved`, `rejected`, `merged`,
@@ -675,7 +682,9 @@ agent-mut steps --agent builder --outcome failed -n 50   # also --card sN, --run
 ```
 
 Filters combine; any of them leaves out the `call` lines. `steps` reads through
-the running workspace when there is one, and the file otherwise.
+the running workspace when there is one, and the file otherwise. Without `--json` it prints the "Recorded since"
+line above the table, "No step matches these filters." when the filters match nothing, and the empty-ledger
+sentence of the *Steps* tab when the ledger holds no entry; it exits with 0 in each case.
 
 The *Steps* tab, between *Activity* and *Insights*, shows the same ledger with the same matching
 (`filterEntries`). Above the list: *Spec* (an issue number, `121` or `#121`, or a card id, `s62`, parsed as
@@ -687,8 +696,11 @@ the count and appears at once when it matches. A row shows the time, the agent (
 title (pressing them opens the spec; a call has none), the column, the outcome as a badge with the History tones,
 the duration, the model calls, the tokens, the cost when reported, and the reason of a step that did not succeed,
 cut at 200 characters. The line above counts every matching row, e.g. "50 of 312 steps · 14 not successful · 2 h
-10 min · 3.4M tokens in / 210k out" ("not successful" is any outcome but `done`, `approved` and `merged`). An
-empty ledger says "No agent has worked yet."; filters that match nothing say "No step matches these filters.".
+10 min · 3.4M tokens in / 210k out" ("not successful" is any outcome but `done`, `approved` and `merged`), and
+under it "Recorded since …" gives the time of the oldest entry of the whole ledger, whatever the filters. An empty
+ledger says "No step has been recorded yet. Steps are recorded from the first start of a workspace that has the step
+ledger; earlier work is in the Activity tab (the newest 200 lines) and, with Langfuse connected, in the Langfuse
+panel."; filters that match nothing say "No step matches these filters.".
 *Show steps* on a per-agent or "what went wrong" row of *Insights* sets that agent or outcome alone as the filter;
 the tab cannot be switched from the server, so the status line says "Filter set: open the Steps tab.".
 
@@ -751,7 +763,10 @@ A totals line sits above the rows, over every step of the spec, not only the 20 
 ```
 
 "Not successful" counts every step whose outcome is not green; the cost is there only when a step reported one.
-A spec without steps shows "No agent has worked on this spec yet." and no totals. The section follows a step that
+When the ledger has entries, the "Recorded since …" line of the whole ledger sits above the rows. A spec without
+steps shows no totals and says "No step of this spec was recorded yet. Steps are recorded from the first start of a
+workspace that has the step ledger." when the ledger is empty, or "No step of this spec was recorded." (under the
+"Recorded since …" line) when it holds other specs' steps only. The section follows a step that
 ends while the panel is open, without touching what you are typing. The answer form of a spec that waits for a
 person shows the row of its last step under the reason. `agent-mut render --spec <id>` prints the section as the
 totals line and a Markdown table with the same columns and limit.

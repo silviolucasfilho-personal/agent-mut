@@ -12,9 +12,9 @@ import { renderReport, runReportData } from '../agents/run-report.ts';
 import { ACTIVITY_PAGE, activityLines, parseActivity } from '../core/activity.ts';
 import { endIteration, iterationStatus, startIteration } from '../core/iteration.ts';
 import { filterEntries, formatEntries, ledgerPath, parseWhole, readLedgerFile } from '../core/ledger.ts';
-import { DEFAULT_STEPS_FILTER, STEPS_PAGE, buildStepsView, stepsMarkdown } from '../core/stepsView.ts';
+import { DEFAULT_STEPS_FILTER, STEPS_EMPTY, STEPS_NO_MATCH, STEPS_PAGE, buildStepsView, stepsMarkdown } from '../core/stepsView.ts';
 import type { LedgerFilter } from '../core/ledger.ts';
-import { historyMarkdown, specHistory } from '../core/specHistory.ts';
+import { historyMarkdown, recordedSince, specHistory } from '../core/specHistory.ts';
 import { insightsJson } from '../core/insights.ts';
 import { insightsText } from '../agents/views/insights.ts';
 import type { Store } from '../core/store.ts';
@@ -469,7 +469,14 @@ export async function steps(ctx: CommandContext): Promise<number> {
   // Through the running workspace when there is one, like `status`; otherwise the file, which is of this machine anyway.
   const entries = (await liveSteps(port, store.projectDir)) ?? readLedgerFile(ledgerPath(store.projectDir)).entries;
   const selected = filterEntries(entries, filter);
-  process.stdout.write(`${values.json ? JSON.stringify(selected, null, 2) : formatEntries(selected)}\n`);
+  if (values.json) {
+    process.stdout.write(`${JSON.stringify(selected, null, 2)}\n`);
+    return 0;
+  }
+  // The sentences and the "Recorded since" line of the Steps tab, so that an empty ledger is not taken for lost work.
+  const body = entries.length === 0 ? STEPS_EMPTY : selected.length === 0 ? STEPS_NO_MATCH : formatEntries(selected);
+  const since = recordedSince(entries);
+  process.stdout.write(`${since ? `${since}\n\n${body}` : body}\n`);
   return 0;
 }
 

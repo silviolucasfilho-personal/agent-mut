@@ -3,7 +3,7 @@
 
 import { filterEntries, parseSpecRef } from './ledger.ts';
 import type { LedgerEntry, LedgerFilter } from './ledger.ts';
-import { MISSING, cell, historyRow, ledgerTotals, totalsLine } from './specHistory.ts';
+import { MISSING, cell, historyRow, ledgerTotals, recordedSince, totalsLine } from './specHistory.ts';
 import type { HistoryRow } from './specHistory.ts';
 
 /** The rows the tab shows at first, and after a filter change. */
@@ -12,7 +12,9 @@ export const STEPS_PAGE = 50;
 export const STEPS_MORE = 200;
 /** The newest runs the Run picker offers. */
 export const STEPS_RUNS = 10;
-export const STEPS_EMPTY = 'No agent has worked yet.';
+/** What the tab says when the ledger holds no entry: work before the ledger existed is elsewhere. The same with or without Langfuse. */
+export const STEPS_EMPTY =
+  'No step has been recorded yet. Steps are recorded from the first start of a workspace that has the step ledger; earlier work is in the Activity tab (the newest 200 lines) and, with Langfuse connected, in the Langfuse panel.';
 export const STEPS_NO_MATCH = 'No step matches these filters.';
 export const SPEC_HINT = 'Enter an issue number or a card id';
 
@@ -47,6 +49,8 @@ export interface StepsView {
   total: number;
   /** "50 of 312 steps · 14 not successful · 2 h 10 min · 3.4M tokens in / 210k out", over every matching row; empty without one. */
   summary: string;
+  /** "Recorded since …" of the whole ledger, whatever the filters; empty when the ledger holds no entry. */
+  since: string;
   /** One of the two empty sentences, or empty. */
   empty: string;
   /** The hint under the Spec field when its text is neither an issue number nor a card id. */
@@ -98,16 +102,18 @@ export function buildStepsView(entries: LedgerEntry[], filter: StepsFilter, coun
     rows,
     total: matching.length,
     summary: matching.length > 0 ? `${rows.length} of ${totalsLine(ledgerTotals(matching))}` : '',
+    since: recordedSince(entries) ?? '',
     empty: entries.length === 0 ? STEPS_EMPTY : matching.length === 0 ? STEPS_NO_MATCH : '',
     hint: valid ? '' : SPEC_HINT,
   };
 }
 
-/** The tab as Markdown, for `agent-mut render --tab steps`: the summary line and one table row per entry, or the empty sentence. */
+/** The tab as Markdown, for `agent-mut render --tab steps`: the summary line, the "Recorded since" line and one table row per entry, or the "Recorded since" line (when there is one) and the empty sentence. */
 export function stepsMarkdown(view: StepsView): string {
-  if (view.empty) return view.empty;
+  const since = view.since ? [view.since, ''] : [];
+  if (view.empty) return [...since, view.empty].join('\n');
   const head = ['Time', 'Agent', 'Spec', 'Column', 'Outcome', 'Duration', 'Model calls', 'Tokens in', 'Tokens out', 'Cost', 'Reason'];
   const rows = view.rows.map((r) => [r.time, cell(r.agent), cell(r.spec), cell(r.column), cell(r.outcome), r.duration, r.calls, r.tokensIn, r.tokensOut, r.cost, cell(r.reason)]);
   const line = (cells: string[]): string => `| ${cells.join(' | ')} |`;
-  return [view.summary, '', line(head), line(head.map(() => '---')), ...rows.map(line)].join('\n');
+  return [view.summary, '', ...since, line(head), line(head.map(() => '---')), ...rows.map(line)].join('\n');
 }

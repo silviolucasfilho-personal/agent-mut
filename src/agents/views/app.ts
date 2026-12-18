@@ -407,6 +407,8 @@ export function stepsTab(ui: Builder, ctx: AppContext): string {
       picker('Outcome', 'outcome', options.outcomes),
       picker('Run', 'run', options.runs),
       ui.add('Text', { text: bind('/steps/summary'), plain: true, variant: 'caption' }, 'steps_summary'),
+      // How far back the ledger goes, so that older work is not taken as missing; no caption, so that the render adds no Markdown.
+      ui.add('Text', { text: bind('/steps/since'), plain: true }, 'steps_since'),
       ui.add('Text', { text: bind('/steps/empty'), plain: true }, 'steps_empty'),
       // A Column, not a List: no rows take no room, also in the Markdown render.
       ui.column(each('/steps/rows', row), {}, 'steps_rows'),

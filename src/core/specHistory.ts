@@ -10,8 +10,10 @@ import { formatCost, formatDuration, formatTokens } from './format.ts';
 export const HISTORY_LIMIT = 20;
 /** A reason longer than this is cut, with `…`. */
 export const HISTORY_REASON = 200;
-/** What the history says when no agent has worked on the spec. */
-export const HISTORY_EMPTY = 'No agent has worked on this spec yet.';
+/** What the history says when the ledger holds no entry at all: the spec may have been worked on before the ledger existed. */
+export const HISTORY_LEDGER_EMPTY = 'No step of this spec was recorded yet. Steps are recorded from the first start of a workspace that has the step ledger.';
+/** What the history says when the ledger has entries, none of them of this spec. */
+export const HISTORY_EMPTY = 'No step of this spec was recorded.';
 /** What a field a ledger line does not have shows. */
 export const MISSING = '–';
 
@@ -63,6 +65,10 @@ export interface HistoryTotals {
 export interface SpecHistory {
   rows: HistoryRow[];
   totals?: HistoryTotals;
+  /** "Recorded since …" (`recordedSince`) of the whole ledger; empty when the ledger holds no entry. */
+  since: string;
+  /** One of the two empty sentences without steps; empty with steps. */
+  empty: string;
 }
 
 const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
@@ -71,15 +77,30 @@ const text = (value: unknown): string => (typeof value === 'string' && value.tri
 /** A reason cut at 200 characters with `…`. */
 export const cutHistoryReason = (reason: string): string => (reason.length > HISTORY_REASON ? `${reason.slice(0, HISTORY_REASON)}…` : reason);
 
+/** A ledger time as a row writes it: `2026-01-01 10:00:05`, in UTC; `–` when the line has none. */
+export const rowTime = (time: unknown): string => (typeof time === 'string' && time ? time.slice(0, 19).replace('T', ' ') : MISSING);
+
+/**
+ * "Recorded since 2026-12-18 14:35:05 UTC": the time of the oldest entry of the whole ledger, written as a row writes
+ * it; undefined for an empty ledger. The smallest time rather than the first line, because a step is appended when it
+ * ends but carries its start as its time.
+ */
+export function recordedSince(entries: LedgerEntry[]): string | undefined {
+  let oldest: string | undefined;
+  for (const entry of entries) {
+    if (typeof entry.time === 'string' && entry.time && (oldest === undefined || entry.time < oldest)) oldest = entry.time;
+  }
+  return oldest === undefined ? undefined : `Recorded since ${rowTime(oldest)} UTC`;
+}
+
 /** One entry as a row; a call (outside a step) shows its name as the agent, one model call, and no column or reason. */
 export function historyRow(entry: LedgerEntry): HistoryRow {
   const step: Partial<StepEntry> = entry.kind === 'step' ? entry : {};
   // Older lines may lack a field: each is checked, so that a row never shows `NaN` or `undefined`.
-  const time = typeof entry.time === 'string' && entry.time ? entry.time.slice(0, 19).replace('T', ' ') : MISSING;
   const input = entry.tokens?.input;
   const output = entry.tokens?.output;
   return {
-    time,
+    time: rowTime(entry.time),
     agent: text(entry.kind === 'step' ? entry.agent : entry.name),
     column: text(step.column),
     outcome: text(entry.outcome),
@@ -109,11 +130,15 @@ export function ledgerTotals(entries: LedgerEntry[]): HistoryTotals {
   return totals;
 }
 
-/** The history of spec `specId` from the ledger's entries: its step lines only, the newest first. */
+/**
+ * The history of spec `specId` from the ledger's entries (all of them): its step lines only, the newest first, the
+ * "Recorded since" line of the whole ledger, and without steps the sentence for an empty ledger or for one with other entries only.
+ */
 export function specHistory(entries: LedgerEntry[], specId: string): SpecHistory {
   const steps = filterEntries(entries, { card: specId, limit: Number.POSITIVE_INFINITY }) as StepEntry[];
-  if (steps.length === 0) return { rows: [] };
-  return { rows: steps.slice(0, HISTORY_LIMIT).map(historyRow), totals: ledgerTotals(steps) };
+  const since = recordedSince(entries) ?? '';
+  if (steps.length === 0) return { rows: [], since, empty: entries.length === 0 ? HISTORY_LEDGER_EMPTY : HISTORY_EMPTY };
+  return { rows: steps.slice(0, HISTORY_LIMIT).map(historyRow), totals: ledgerTotals(steps), since, empty: '' };
 }
 
 /** `12 steps · 3 not successful · 41 min · 1.2M tokens in / 80k out · $4.10`; the cost only when a step reported one. */
@@ -131,9 +156,10 @@ export function totalsLine(totals: HistoryTotals): string {
 /** A table cell: one line, with every character that means something in Markdown (or ends a cell) escaped. */
 export const cell = (value: string): string => value.replace(/\s*\n\s*/g, ' ').replace(/[\\`*_{}[\]<>#|~]/g, '\\$&');
 
-/** The history as Markdown: the totals line, then one table row per step; or the empty-state sentence. */
+/** The history as Markdown: the totals line, the "Recorded since" line, then one table row per step; or the "Recorded since" line (when the ledger has entries) and the empty sentence. */
 export function historyMarkdown(history: SpecHistory): string {
-  if (!history.totals) return HISTORY_EMPTY;
+  const since = history.since ? [history.since, ''] : [];
+  if (!history.totals) return [...since, history.empty].join('\n');
   const head = ['Time', 'Agent', 'Column', 'Outcome', 'Duration', 'Model calls', 'Tokens in', 'Tokens out', 'Cost', 'Reason', 'Trace'];
   const rows = history.rows.map((row) => [
     row.time,
@@ -149,5 +175,5 @@ export function historyMarkdown(history: SpecHistory): string {
     row.traceId ? `\`${row.traceId.replace(/[`|\n]/g, '')}\`` : MISSING,
   ]);
   const line = (cells: string[]): string => `| ${cells.join(' | ')} |`;
-  return [totalsLine(history.totals), '', line(head), line(head.map(() => '---')), ...rows.map(line)].join('\n');
+  return [totalsLine(history.totals), '', ...since, line(head), line(head.map(() => '---')), ...rows.map(line)].join('\n');
 }

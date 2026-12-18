@@ -260,14 +260,23 @@ test('render --spec prints the history as the totals line and a Markdown table, 
 
   const result = await cli(dir, 1, ['render', '--spec', spec.id]);
   assert.equal(result.code, 0, result.stderr);
-  assert.match(result.stdout, /#### History\n\n2 steps · 1 not successful · 1 min · 1\.5k tokens in \/ 950 out\n\n\| Time \| Agent \| Column \| Outcome \|/);
+  assert.match(result.stdout, /#### History\n\n2 steps · 1 not successful · 1 min · 1\.5k tokens in \/ 950 out\n\nRecorded since 2026-01-01 10:00:00 UTC\n\n\| Time \| Agent \| Column \| Outcome \|/);
   assert.match(result.stdout, /\| 2026-01-01 10:05:00 \| builder \| build \| failed \| 15 s \| 2 \| – \| – \| – \| checks failed \| – \|/);
   // Printed once: the panel's own rendering of the section is left out.
   assert.equal(result.stdout.split('#### History').length, 2);
 
   const none = await cli(dir, 1, ['render', '--spec', empty.id]);
   assert.equal(none.code, 0, none.stderr);
-  assert.match(none.stdout, /#### History\n\nNo agent has worked on this spec yet\./);
+  assert.match(none.stdout, /#### History\n\nRecorded since 2026-01-01 10:00:00 UTC\n\nNo step of this spec was recorded\.\n/);
+  assert.doesNotMatch(result.stdout + none.stdout, /No agent has worked/);
+
+  // With an empty ledger: the sentence that says when steps start to be recorded, and no "Recorded since" line.
+  const fresh = tempProject();
+  const first = new Store(fresh).createSpec({ title: 'First' });
+  const unrecorded = await cli(fresh, 1, ['render', '--spec', first.id]);
+  assert.equal(unrecorded.code, 0, unrecorded.stderr);
+  assert.match(unrecorded.stdout, /#### History\n\nNo step of this spec was recorded yet\. Steps are recorded from the first start of a workspace that has the step ledger\.\n/);
+  assert.doesNotMatch(unrecorded.stdout, /Recorded since|No agent has worked/);
 });
 
 test('--help lists chat', async () => {
