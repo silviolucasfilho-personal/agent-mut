@@ -10,9 +10,9 @@ import { filterEntries } from '../core/ledger.ts';
 import { waitingFor } from '../core/select.ts';
 import type { Spec, Store } from '../core/store.ts';
 import { effectiveGuardrails } from '../guardrails/check.ts';
-import { PROMPT_TIMEOUT_MS } from '../langfuse.ts';
-import { TRACES_UNREADABLE, readQuietly, traceRows, traceTreeText } from '../langfuse-commands.ts';
+import { TRACES_UNREADABLE, costNotReadLine, readQuietly, traceRows, traceTreeText } from '../langfuse-commands.ts';
 import type { QuietRead } from '../langfuse-commands.ts';
+import { TRACE_READ_TIMEOUT_MS } from '../langfuse-read.ts';
 import type { LangfuseReader } from '../langfuse-read.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import { renderReport, runReportData } from './run-report.ts';
@@ -193,7 +193,7 @@ const READERS = new Map<string, Reader>([
 export interface TraceSource {
   reader: LangfuseReader | undefined;
   repo: string;
-  /** How long Langfuse may take: 5 seconds, as the other Langfuse reads. */
+  /** How long Langfuse may take: 20 seconds, as the other reads of traces. */
   timeoutMs?: number;
 }
 
@@ -206,19 +206,21 @@ type TraceReader = (source: TraceSource, id: string) => Promise<QuietRead<unknow
 const TRACE_READERS = new Map<string, TraceReader>([
   [
     'traces',
-    ({ reader, repo, timeoutMs = PROMPT_TIMEOUT_MS }, id) => {
+    ({ reader, repo, timeoutMs = TRACE_READ_TIMEOUT_MS }, id) => {
       const issue = issueOf(id);
       if (issue === undefined) return undefined;
-      // The rows of `agent-mut langfuse traces --issue N`: newest first, at most 20.
+      // The rows of `agent-mut langfuse traces --issue N`: newest first, at most 20; with the line of the costs not read, when there are any.
       return readQuietly(reader, async (r) => {
-        const rows = await traceRows(r, repo, { issue });
-        return rows.length > 0 ? rows : undefined;
+        const { rows, costsMissing } = await traceRows(r, repo, { issue });
+        if (rows.length === 0) return undefined;
+        const note = costNotReadLine(costsMissing, rows.length);
+        return note ? { rows, note } : rows;
       }, timeoutMs);
     },
   ],
   [
     'trace',
-    ({ reader, timeoutMs = PROMPT_TIMEOUT_MS }, id) => {
+    ({ reader, timeoutMs = TRACE_READ_TIMEOUT_MS }, id) => {
       if (!id) return undefined;
       // The tree of `agent-mut langfuse show --trace`, cut at 20,000 characters with a `… cut` line.
       return readQuietly(reader, async (r) => {
@@ -256,9 +258,10 @@ export function readLookup(store: Store, lookup: Lookup): LookupResult {
 }
 
 /**
- * Reads one lookup of the chat: `traces` and `trace` from Langfuse through `traces`, waiting at most 5 seconds, the
+ * Reads one lookup of the chat: `traces` and `trace` from Langfuse through `traces`, waiting at most 20 seconds, the
  * other kinds from the store. Never throws. When Langfuse is off, cannot be reached, is too slow or refuses the keys,
- * the result is the fixed sentence of the Traces section: no key and no error text reaches the model.
+ * the result is the fixed sentence of the Traces section, and when it limits reads the rate-limit message: no key and
+ * no error text reaches the model.
  */
 export async function readChatLookup(store: Store, lookup: Lookup, traces: TraceSource): Promise<LookupResult> {
   const read = TRACE_READERS.get(lookup.kind);
@@ -269,7 +272,7 @@ export async function readChatLookup(store: Store, lookup: Lookup, traces: Trace
     const pending = read(traces, id);
     if (pending) {
       const result = await pending;
-      if (!result.ok) return { found: false, label, text: TRACES_UNREADABLE };
+      if (!result.ok) return { found: false, label, text: result.message };
       if (result.value !== undefined) return { found: true, label, text: JSON.stringify(result.value) };
     }
   } catch {

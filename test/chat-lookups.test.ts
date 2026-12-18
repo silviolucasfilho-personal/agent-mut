@@ -265,7 +265,7 @@ test('traces and trace: the rows of `langfuse traces --issue N` (newest 20) and 
 
   const traces = await readChatLookup(store, { kind: 'traces', id: '#92' }, source);
   assert.deepEqual([traces.found, traces.label], [true, 'traces #92']);
-  assert.equal(traces.text, JSON.stringify(await traceRows(reader, REPO, { issue: 92 })));
+  assert.equal(traces.text, JSON.stringify((await traceRows(reader, REPO, { issue: 92 })).rows));
   const rows = JSON.parse(traces.text) as Array<{ traceId: string }>;
   assert.deepEqual([rows.length, rows[0]!.traceId, rows[19]!.traceId], [20, 't24', 't05']);
 
@@ -284,7 +284,7 @@ test('traces and trace: the rows of `langfuse traces --issue N` (newest 20) and 
   assert.equal((await readChatLookup(store, { kind: 'flow', id: '' }, source)).found, true);
 });
 
-test('traces and trace give the fixed sentence when Langfuse is off, throws an error that holds a key, or does not answer within 5 seconds', async () => {
+test('traces and trace give the fixed sentence when Langfuse is off, throws an error that holds a key, or does not answer within 20 seconds', async () => {
   const store = new Store(tempProject());
   const failing = new FakeLangfuseReader();
   failing.failing = 'Langfuse answered 401 to https://langfuse.test/api/public/v2/observations with pk-lf-public:sk-lf-secret';
@@ -298,7 +298,7 @@ test('traces and trace give the fixed sentence when Langfuse is off, throws an e
     for (const lookup of lookups) {
       let done = false;
       const pending = readChatLookup(store, lookup, { reader: new HangingReader(), repo: REPO }).finally(() => (done = true));
-      mock.timers.tick(4_999);
+      mock.timers.tick(19_999);
       await Promise.resolve();
       assert.equal(done, false);
       mock.timers.tick(1);

@@ -279,7 +279,8 @@ test('the Spec panel links to the traces of its issue with the step count, only 
 test('issueTraceRows and traceTreeText give what langfuse traces --issue and langfuse show print, with the link of each trace', async () => {
   const reader = new FakeLangfuseReader();
   issueTraces(reader);
-  const rows = await issueTraceRows(reader, REPO, 7);
+  const { rows, costsMissing } = await issueTraceRows(reader, REPO, 7);
+  assert.equal(costsMissing, 0);
   assert.deepEqual(reader.queries, [{ sessionId: 'owner/project#7', limit: 20 }]);
   assert.equal(rows.length, 20);
   assert.deepEqual(rows[0], {

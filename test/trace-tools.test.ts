@@ -129,7 +129,7 @@ test('list_traces gives the rows of langfuse traces for the same filters: newest
   await tracesCommand(reader, REPO, { card: 's3', step: 'move-card', run: 'r1', outcome: 'blocked', actor: 'user', limit: 3 });
   assert.equal(reader.queries.length, 2);
   assert.deepEqual(reader.queries[0], reader.queries[1]);
-  assert.equal(traceRowsText(await traceRows(reader, REPO, { issue: 7 })), twenty.text);
+  assert.equal(traceRowsText((await traceRows(reader, REPO, { issue: 7 })).rows), twenty.text);
 
   for (const input of [{ issue: '7' }, { issue: 7, shell: 'ls' }, { limit: 2.5 }, 'issue 7']) {
     const result = await execute('list_traces', input);

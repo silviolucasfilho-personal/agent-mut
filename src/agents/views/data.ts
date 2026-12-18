@@ -15,8 +15,8 @@ import { HISTORY_EMPTY, specHistory, totalsLine } from '../../core/specHistory.t
 import type { HistoryRow, OutcomeTone } from '../../core/specHistory.ts';
 import type { StepsView } from '../../core/stepsView.ts';
 import { describeSource } from '../../langfuse.ts';
-import { DEFAULT_TRACE_LIMIT } from '../../langfuse-commands.ts';
-import type { IssueTraceRow, PanelLink } from '../../langfuse-commands.ts';
+import { DEFAULT_TRACE_LIMIT, costNotReadLine } from '../../langfuse-commands.ts';
+import type { IssueTraceRow, PanelLink, TraceList } from '../../langfuse-commands.ts';
 import { effectiveAssistant } from '../assistant-setting.ts';
 import { DEFAULT_HARNESS, harnessById } from '../harness.ts';
 import { describeRun } from '../run.ts';
@@ -395,6 +395,15 @@ export const langfuseTraceRow = (row: IssueTraceRow): JsonObject => ({
   cost: row.cost,
   open: `[Open](${row.url})`,
 });
+
+/**
+ * The `/traces` data of both panels once Langfuse has answered: the line above, the rows, and `costs`, the line under
+ * them, only when some costs could not be read.
+ */
+export function tracesData(state: string, rows: JsonObject[], list: TraceList): JsonObject {
+  const line = costNotReadLine(list.costsMissing, list.rows.length);
+  return line ? { state, rows, costs: line } : { state, rows };
+}
 
 /** The line above the Traces rows once Langfuse has answered. */
 export const langfuseTracesState = (count: number): string =>

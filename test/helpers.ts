@@ -11,6 +11,7 @@ import { Runtime } from '../src/agents/runtime.ts';
 import { Store } from '../src/core/store.ts';
 import type { GenerationEnd, GenerationStart, Langfuse, ObservationStart, PromptResult, StepRecorder, TraceEnd, TraceOptions, TraceRecorder } from '../src/langfuse.ts';
 import type { ContentMode } from '../src/trace-content.ts';
+import { costOf } from '../src/langfuse-read.ts';
 import type { LangfuseReader, Observation, RootQuery } from '../src/langfuse-read.ts';
 import { closesIssue, parseTimeline } from '../src/github/gh.ts';
 import type { Assignments, GitHub, Issue, IssueComment, Label, PullRequest, PullRequestStatus } from '../src/github/gh.ts';
@@ -432,6 +433,11 @@ export class FakeLangfuseReader implements LangfuseReader {
   async projectId(): Promise<string> {
     this.check();
     return 'p1';
+  }
+
+  /** The cost read every time, through `observations`: the fake keeps nothing. */
+  async traceCost(traceId: string, _finished: boolean): Promise<number | undefined> {
+    return costOf(await this.observations(traceId));
   }
 }
 
