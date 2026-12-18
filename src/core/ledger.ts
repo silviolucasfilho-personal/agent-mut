@@ -126,6 +126,25 @@ export function appendLedgerLine(path: string, entry: LedgerEntry): void {
   appendFileSync(path, `${JSON.stringify(entry)}\n`);
 }
 
+/** An issue number or a limit as `agent-mut steps` takes it: a whole number above 0, with or without `#`. Throws otherwise. */
+export function parseWhole(value: string, name: string): number {
+  const parsed = Number(value.replace(/^#/, ''));
+  if (!Number.isInteger(parsed) || parsed < 1) throw new Error(`${name} must be a whole number above 0, not "${value}".`);
+  return parsed;
+}
+
+/** A spec as `--issue` and `--card` take it: `121` or `#121` is an issue, `s62` a card. Empty is no spec; anything else is undefined. */
+export function parseSpecRef(text: string): Pick<LedgerFilter, 'issue' | 'card'> | undefined {
+  const value = text.trim();
+  if (!value) return {};
+  if (/^s\d+$/.test(value)) return { card: value };
+  try {
+    return { issue: parseWhole(value, 'issue') };
+  } catch {
+    return undefined;
+  }
+}
+
 /** The entries that match every filter, newest first, at most `limit`. A filter leaves out the `call` lines: they have no issue, card, agent or run. */
 export function filterEntries(entries: LedgerEntry[], filter: LedgerFilter = {}): LedgerEntry[] {
   const stepsOnly = filter.issue !== undefined || filter.card !== undefined || filter.agent !== undefined || filter.run !== undefined || filter.outcome !== undefined;

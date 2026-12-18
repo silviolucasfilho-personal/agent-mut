@@ -677,6 +677,28 @@ agent-mut steps --agent builder --outcome failed -n 50   # also --card sN, --run
 Filters combine; any of them leaves out the `call` lines. `steps` reads through
 the running workspace when there is one, and the file otherwise.
 
+The *Steps* tab, between *Activity* and *Insights*, shows the same ledger with the same matching
+(`filterEntries`). Above the list: *Spec* (an issue number, `121` or `#121`, or a card id, `s62`, parsed as
+`--issue` is; anything else is not applied and the field says "Enter an issue number or a card id"), and the
+pickers *Agent*, *Outcome* (each value in the whole ledger) and *Run* (the 10 newest runs, and the selected one).
+*Clear filters* sets them back to "All". The filters are kept in memory for the workspace, not across a restart.
+The list is newest first: 50 rows, and *Show more* adds 200; a filter change shows 50 again, a step that ends keeps
+the count and appears at once when it matches. A row shows the time, the agent (or the call's name), the issue and
+title (pressing them opens the spec; a call has none), the column, the outcome as a badge with the History tones,
+the duration, the model calls, the tokens, the cost when reported, and the reason of a step that did not succeed,
+cut at 200 characters. The line above counts every matching row, e.g. "50 of 312 steps · 14 not successful · 2 h
+10 min · 3.4M tokens in / 210k out" ("not successful" is any outcome but `done`, `approved` and `merged`). An
+empty ledger says "No agent has worked yet."; filters that match nothing say "No step matches these filters.".
+*Show steps* on a per-agent or "what went wrong" row of *Insights* sets that agent or outcome alone as the filter;
+the tab cannot be switched from the server, so the status line says "Filter set: open the Steps tab.".
+
+```sh
+agent-mut act steps.filter '{"spec":"#12","agent":"builder","outcome":"","run":""}'   # "" or "All" is every value
+agent-mut act steps.more
+agent-mut act steps.clear
+agent-mut render --tab steps          # no filters, the first 50 rows, as a table
+```
+
 ### Insights
 
 The *Insights* tab, after *Activity*, shows how the agents are doing, from the step ledger alone (no Langfuse
@@ -765,8 +787,24 @@ agent-mut can send every model call to [Langfuse](https://langfuse.com) as a tra
 the agents' instructions from Langfuse prompts. It is on when `LANGFUSE_PUBLIC_KEY`,
 `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` are all set in the environment of the agent-mut
 process and `AGENT_MUT_LANGFUSE` is not `off`. Otherwise nothing is imported, sent or fetched.
-The keys are read from the environment only; they are never stored or shown. The header shows
-`Langfuse: <host>` when it is connected.
+The keys are read from the environment only; they are never stored or shown.
+
+The header's *Langfuse* button, there whether Langfuse is on or off, opens the **Langfuse panel**. When Langfuse is
+off the panel holds only the sentence that says so. Otherwise it has three sections:
+
+- **Prompts:** the rows of `agent-mut langfuse status`, read when the panel opens: per agent, the prompt and version
+  in use, or "local instructions". *Create missing prompts* (admins only) does what `agent-mut langfuse push` does,
+  shows its text and reads the rows again; it never overwrites a prompt.
+- **Traces:** the filters Issue (a whole number), Step, Outcome ("All" or one of the outcomes below) and Run. Nothing
+  is read until *Search*, which lists the rows of `agent-mut langfuse traces` (the newest 20, newest first) with an
+  *Open* link to each trace and *Show the tree*. An empty field and "All" are no filter.
+- **Links:** "Open Langfuse" (the traces page), and with a run or an issue in the filters the page of that run or of
+  that issue's session, as `agent-mut langfuse web` builds them.
+
+Every read of the panel goes through the reads of the Spec panel's Traces section: it waits at most 5 seconds, a
+failure is one fixed sentence, and an answer for a panel closed or searched again since is dropped. `agent-mut render
+--surface langfuse` prints the panel, and `agent-mut act langfuse.traces '{"issue":"121"}'` searches and prints the
+line above the rows.
 
 - **Traces.** A step of a column agent is one trace: an `agent` observation named after the agent, with a
   `call-model` generation below it for each model request (model, the system and user messages, the
@@ -792,7 +830,7 @@ The keys are read from the environment only; they are never stored or shown. The
   stopped by the spec budget (named after the agent). A member's attempt at a change only an admin may make
   is a `blocked` trace too, with actor `user` and the refusal as status message: `change-columns`,
   `change-budgets`, `change-rules`, `change-guardrails`, `change-checks`, `start-run` (other limits than the
-  defaults), `save-agent` and `delete-agent`. These are about no spec, so they go in the session
+  defaults), `save-agent`, `delete-agent` and `push-prompts` (*Create missing prompts* of the Langfuse panel). These are about no spec, so they go in the session
   `<owner>/<repo>:workspace`, are not counted in any spec's `n` and get their trace id from Langfuse.
 - **Sync.** Each spec a sync pulled or pushed and changed is one `sync-spec` trace (a `span`) in the spec's
   session (the session of its new issue for a spec shared for the first time), with `actor` `sync` and
@@ -816,8 +854,8 @@ The keys are read from the environment only; they are never stored or shown. The
 - **Content.** `AGENT_MUT_TRACE_CONTENT=metadata` keeps the text on the machine: no spec text, prompt,
   answer, tool input or output, command output or comment is sent, only names, times, models,
   usage, cost, ids, outcomes and reasons. The default is `full`; any other value counts as
-  `metadata`, with one warning. Secrets are hidden in both modes. The header shows
-  `trace content: <mode>` next to the Langfuse host.
+  `metadata`, with one warning. Secrets are hidden in both modes. The header line shows
+  `trace content: <mode>` while Langfuse is connected.
 - **One generation per request.** Spans of the Anthropic SDK itself (`anthropic.messages.create`) are
   not sent, so a request through the Anthropic API is counted once, in `call-model`.
 - **Prompts.** The instructions of agent `<name>` are the text prompt `agent-mut/<name>` with the
@@ -961,6 +999,7 @@ src/agents/actions/activity.ts     the activity agent: the filter and *Show more
 src/agents/actions/insights.ts     the insights agent: the period of the Insights tab
 src/agents/actions/settings.ts     the settings agent (provider and model of the Ask box) and the surface agent
 src/agents/actions/assistant.ts    the assistant agent behind the Ask box: operations and generated panels
+src/agents/actions/langfuse.ts     the langfuse agent: the Langfuse panel's prompt status, push, trace search and links
 src/agents/steps/shared.ts         what the steps of a column agent share: question schemas, the spec prompt, outcomes
 src/agents/steps/rewrite.ts        the rewrite step of a column agent with no tools or `read`
 src/agents/steps/build.ts          the build step of a column agent with `edit`: commit, checks, publish

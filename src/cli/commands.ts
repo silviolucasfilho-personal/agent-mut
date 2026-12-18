@@ -11,7 +11,8 @@ import { describeRun } from '../agents/run.ts';
 import { renderReport, runReportData } from '../agents/run-report.ts';
 import { ACTIVITY_PAGE, activityLines, parseActivity } from '../core/activity.ts';
 import { endIteration, iterationStatus, startIteration } from '../core/iteration.ts';
-import { filterEntries, formatEntries, ledgerPath, readLedgerFile } from '../core/ledger.ts';
+import { filterEntries, formatEntries, ledgerPath, parseWhole, readLedgerFile } from '../core/ledger.ts';
+import { DEFAULT_STEPS_FILTER, STEPS_PAGE, buildStepsView, stepsMarkdown } from '../core/stepsView.ts';
 import type { LedgerFilter } from '../core/ledger.ts';
 import { historyMarkdown, specHistory } from '../core/specHistory.ts';
 import { insightsJson } from '../core/insights.ts';
@@ -25,8 +26,9 @@ import { renderMarkdown, resolveRefs, surfacesOf } from '../a2ui/markdown.ts';
 import type { SurfaceView } from '../a2ui/markdown.ts';
 import { getPointer } from '../a2ui/protocol.ts';
 import type { Json, JsonObject } from '../a2ui/protocol.ts';
-import { ANSWER_SURFACE, APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE, HEALTH_SURFACE } from '../agents/dashboard.ts';
+import { ANSWER_SURFACE, APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE } from '../agents/dashboard.ts';
 import { showHealth } from '../agents/actions/doctor.ts';
+import { openLangfusePanel } from '../agents/actions/langfuse.ts';
 import { HISTORY_SECTION } from '../agents/views/panels.ts';
 import { pushPrompts, promptStatus } from '../agents/prompts.ts';
 import { stepRecorder } from '../agents/step-trace.ts';
@@ -149,7 +151,7 @@ export async function specNew(ctx: CommandContext): Promise<number> {
 }
 
 export async function render(ctx: CommandContext): Promise<number> {
-  const { values, port, store, github, langfuse, newLlm } = ctx;
+  const { values, port, store, github, langfuse, langfuseReader, newLlm } = ctx;
   const local = (): App => createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse });
   let views: SurfaceView[];
   let source: string;
@@ -172,6 +174,11 @@ export async function render(ctx: CommandContext): Promise<number> {
       history = `#### History\n\n${historyMarkdown(specHistory(store.steps(), spec.id))}`;
     }
     source = `spec ${spec.id}, read from .agent-mut`;
+  } else if (values.tab?.trim().toLowerCase() === 'steps' && values.data === undefined && values.surface === undefined) {
+    // The filters are the workspace's, in memory: here none, and the first 50 rows, as a table.
+    const view = buildStepsView(store.steps(), DEFAULT_STEPS_FILTER, STEPS_PAGE);
+    process.stdout.write(`## Steps\n\n${stepsMarkdown(view)}\n\n_read from .agent-mut/steps.jsonl, with no filters_\n`);
+    return 0;
   } else {
     const live = await liveSnapshot(port, store.projectDir);
     views = surfacesOf(live ?? local().surfaces.snapshot());
@@ -190,6 +197,13 @@ export async function render(ctx: CommandContext): Promise<number> {
       showHealth(app.runtime.context, true);
       views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === HEALTH_SURFACE);
       source = 'the Health panel is not open; `agent-mut act doctor.run` runs the checks';
+    }
+    // The Langfuse panel when it is not open: as it opens, with the prompt status and the links read; no trace is read.
+    if (views.length === 0 && values.surface === LANGFUSE_SURFACE) {
+      const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined });
+      await openLangfusePanel(app.runtime.context);
+      views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === LANGFUSE_SURFACE);
+      source = 'the Langfuse panel is not open; `agent-mut act langfuse.traces \'{"issue":"N"}\'` searches the traces';
     }
     if (views.length === 0) {
       process.stderr.write(`There is no surface "${values.surface}".\n`);
@@ -443,12 +457,8 @@ export async function activity(ctx: CommandContext): Promise<number> {
 
 export async function steps(ctx: CommandContext): Promise<number> {
   const { values, port, store } = ctx;
-  const whole = (value: string | undefined, name: string): number | undefined => {
-    if (value === undefined) return undefined;
-    const parsed = Number(value.replace(/^#/, ''));
-    if (!Number.isInteger(parsed) || parsed < 1) throw new Error(`${name} must be a whole number above 0, not "${value}".`);
-    return parsed;
-  };
+  // The same parser as the Steps tab's Spec field.
+  const whole = (value: string | undefined, name: string): number | undefined => (value === undefined ? undefined : parseWhole(value, name));
   let filter: LedgerFilter;
   try {
     filter = { issue: whole(values.issue, '--issue'), card: values.card, agent: values.agent, run: values.run, outcome: values.outcome, limit: whole(values.limit, '-n') };

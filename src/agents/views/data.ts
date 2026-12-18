@@ -1,5 +1,5 @@
 // The data models of the dashboard: the board, the archived specs, the dependency graph, the run, the counts,
-// the flow, the agents, the activity log, the spec editor and the data of generated screens. Plain functions of
+// the flow, the agents, the activity log, the spec editor, the Langfuse panel and the data of generated screens. Plain functions of
 // what they read, with no state of their own; the dashboard calls them and sends the result to the renderer.
 
 import type { Json, JsonObject } from '../../a2ui/protocol.ts';
@@ -13,7 +13,10 @@ import { questionsToAnswer } from '../../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../../core/select.ts';
 import { HISTORY_EMPTY, specHistory, totalsLine } from '../../core/specHistory.ts';
 import type { HistoryRow, OutcomeTone } from '../../core/specHistory.ts';
+import type { StepsView } from '../../core/stepsView.ts';
 import { describeSource } from '../../langfuse.ts';
+import { DEFAULT_TRACE_LIMIT } from '../../langfuse-commands.ts';
+import type { IssueTraceRow, PanelLink } from '../../langfuse-commands.ts';
 import { effectiveAssistant } from '../assistant-setting.ts';
 import { DEFAULT_HARNESS, harnessById } from '../harness.ts';
 import { describeRun } from '../run.ts';
@@ -240,6 +243,32 @@ function historyRowData(row: HistoryRow, traceUrl: ((traceId: string) => string)
 }
 
 /**
+ * The Steps tab at `/steps`: the summary line, the empty sentence, the Spec hint, the rows with the History section's
+ * badge tones (`open` holds the spec to open, none for a call outside a step), and `showMore` while rows are left.
+ */
+export function stepsData(view: StepsView): JsonObject {
+  return {
+    summary: view.summary,
+    empty: view.empty,
+    hint: view.hint,
+    rows: view.rows.map((row) => ({
+      time: row.time,
+      agent: row.agent,
+      column: row.column,
+      outcome: row.outcome,
+      tone: BADGE_TONES[row.tone],
+      duration: row.duration,
+      calls: `model calls: ${row.calls}`,
+      tokens: `tokens: ${row.tokensIn} in / ${row.tokensOut} out`,
+      cost: row.cost ? `cost: ${row.cost}` : '',
+      reason: row.reason,
+      open: row.specId ? [{ id: row.specId, label: row.spec }] : [],
+    })),
+    showMore: view.rows.length < view.total ? [{ label: 'Show more' }] : [],
+  };
+}
+
+/**
  * The History section of the Spec panel: the totals line (empty without steps), the empty-state sentence (empty with
  * steps), the rows, newest first, and `last`, the newest row alone, for the answer form. Read from the step ledger.
  */
@@ -314,3 +343,62 @@ export function commentData(store: Store, specId: string): JsonObject {
     })),
   };
 }
+
+// The Langfuse panel
+
+/** What the Traces section of the Langfuse panel says until *Search* is pressed: nothing is read before. */
+export const LANGFUSE_SEARCH_FIRST = 'Fill in the filters and press Search to read the traces.';
+/** What the Traces section says when no trace matches the filters. */
+export const NO_TRACES = 'No traces match.';
+
+// A type alias, not an interface, so that it is assignable to the Json the dashboard serves.
+/**
+ * The data of the Langfuse panel: the Prompts rows (`agent-mut langfuse status`, one per agent) with the line above
+ * them, the text of the last push, the filters as typed, the Traces rows (or one line: the read failed, no trace
+ * matches, the Issue is not a number) and the Links. Which answers still count is kept by the dashboard.
+ */
+export type LangfusePanel = {
+  prompts: { state: string; rows: Array<{ agent: string; source: string }> };
+  push: string;
+  filters: { issue: string; step: string; outcome: string[]; run: string };
+  traces: { state: string; rows: JsonObject[] };
+  links: { state: string; text: string };
+};
+
+/** The Langfuse panel as it opens: nothing read yet; with Langfuse on, `reading` shows where a read starts at once. */
+export function langfusePanelData(on: boolean, reading: string): LangfusePanel {
+  return {
+    prompts: { state: on ? reading : '', rows: [] },
+    push: '',
+    filters: { issue: '', step: '', outcome: [''], run: '' },
+    traces: { state: on ? LANGFUSE_SEARCH_FIRST : '', rows: [] },
+    links: { state: on ? reading : '', text: '' },
+  };
+}
+
+/** The Prompts rows from the text of `agent-mut langfuse status`: one per line, the agent before the first `: `, its source after. */
+export function promptRows(status: string): LangfusePanel['prompts']['rows'] {
+  return status.split('\n').map((line) => {
+    const at = line.indexOf(': ');
+    return at < 0 ? { agent: '', source: line } : { agent: line.slice(0, at), source: line.slice(at + 2) };
+  });
+}
+
+/** One row of the Langfuse panel's Traces section: only what the reader returned, and the link to the trace. */
+export const langfuseTraceRow = (row: IssueTraceRow): JsonObject => ({
+  traceId: row.traceId,
+  time: row.time,
+  step: row.step,
+  issue: row.issue,
+  outcome: row.outcome,
+  duration: row.duration,
+  cost: row.cost,
+  open: `[Open](${row.url})`,
+});
+
+/** The line above the Traces rows once Langfuse has answered. */
+export const langfuseTracesState = (count: number): string =>
+  count === 0 ? NO_TRACES : `${count} trace${count === 1 ? '' : 's'}, newest first (at most ${DEFAULT_TRACE_LIMIT}).`;
+
+/** The Links section as one Markdown line: the labels are fixed, the pages are those of `webCommand`. */
+export const linksText = (links: PanelLink[]): string => links.map((link) => `[${link.label}](${link.url})`).join(' · ');

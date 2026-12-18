@@ -1,0 +1,132 @@
+// The built-in agent of the Langfuse panel: what `agent-mut langfuse status | push | traces | web` do, inside the
+// workspace and from the same functions. The prompt status and the traces page are read when the panel opens; the
+// traces only on *Search*. Every read goes through the reads of the Spec panel (`Dashboard.readLangfuse`): it waits at
+// most 5 seconds, a failure is one fixed sentence, and an answer for a panel closed or searched again since is dropped.
+
+import type { JsonObject } from '../../a2ui/protocol.ts';
+import { LANGFUSE_OFF } from '../../langfuse-commands.ts';
+import type { TraceFilters } from '../../langfuse-commands.ts';
+import { LANGFUSE_SURFACE, READING_LANGFUSE } from '../dashboard.ts';
+import { promptStatus, pushPrompts } from '../prompts.ts';
+import { langfuseOf, textOf } from '../runtime.ts';
+import type { Agent, Context } from '../runtime.ts';
+import { requireAdminStep } from '../step-trace.ts';
+import { langfuseTraceRow, langfuseTracesState, linksText, promptRows } from '../views/data.ts';
+import type { LangfusePanel } from '../views/data.ts';
+
+/** What the Traces section says of an Issue that is not a number; nothing is read. */
+export const ISSUE_NOT_A_NUMBER = 'The issue must be a whole number, such as 121.';
+
+/** Reads `agent-mut langfuse status` into the Prompts rows. */
+async function readPrompts(context: Context): Promise<void> {
+  const { dashboard, store } = context;
+  const langfuse = langfuseOf(context);
+  dashboard.setLangfuseData('/prompts/state', READING_LANGFUSE);
+  await dashboard.readLangfuse(
+    'prompts',
+    (reads) => reads.call(() => promptStatus(store, langfuse)),
+    (read) => dashboard.setLangfuseData('/prompts', read.ok ? { state: '', rows: promptRows(read.value) } : { state: read.message, rows: [] }),
+  );
+}
+
+/** Reads the pages of the Links section: the traces page, and the run's and the issue's session when given. */
+async function readLinks(context: Context, options: { issue?: number; run?: string }): Promise<void> {
+  const { dashboard } = context;
+  dashboard.setLangfuseData('/links/state', READING_LANGFUSE);
+  await dashboard.readLangfuse(
+    'links',
+    (reads) => reads.links(options),
+    (read) => dashboard.setLangfuseData('/links', read.ok ? { state: '', text: linksText(read.value) } : { state: read.message, text: '' }),
+  );
+}
+
+/** Opens the Langfuse panel. With Langfuse on it reads the prompt status and the traces page, and no trace. */
+export async function openLangfusePanel(context: Context): Promise<void> {
+  const on = langfuseOf(context).enabled;
+  context.dashboard.openLangfuse(on);
+  if (on) await Promise.all([readPrompts(context), readLinks(context, {})]);
+}
+
+/** Opens the panel when it is closed (an action from `agent-mut act`), its reads going on meanwhile; tells whether Langfuse is on. */
+function ensureOpen(context: Context): boolean {
+  if (!context.surfaces.has(LANGFUSE_SURFACE)) void openLangfusePanel(context).catch(() => {});
+  return langfuseOf(context).enabled;
+}
+
+/** A field of *Search* as text: a number field may send a number, the Outcome picker a list. */
+function fieldText(input: JsonObject, key: string): string {
+  const value = input[key];
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  if (Array.isArray(value)) {
+    const first = value[0];
+    return typeof first === 'string' ? first.trim().slice(0, 200) : '';
+  }
+  return textOf(input, key, 200);
+}
+
+/** The filters of *Search*, as `langfuse traces` takes them: an empty field and "All" are no filter. An Issue that is not a whole number is refused. */
+export function searchFilters(input: JsonObject): { fields: LangfusePanel['filters'] } & ({ filters: TraceFilters } | { error: string }) {
+  const issue = fieldText(input, 'issue');
+  const step = fieldText(input, 'step');
+  const run = fieldText(input, 'run');
+  const picked = fieldText(input, 'outcome');
+  const outcome = picked === 'All' ? '' : picked;
+  const fields = { issue, step, outcome: [outcome], run };
+  const number = Number(issue.replace(/^#/, ''));
+  if (issue && (!/^#?\d+$/.test(issue) || !Number.isSafeInteger(number) || number < 1)) return { fields, error: ISSUE_NOT_A_NUMBER };
+  const filters: TraceFilters = { ...(issue ? { issue: number } : {}), ...(step ? { step } : {}), ...(outcome ? { outcome } : {}), ...(run ? { run } : {}) };
+  return { fields, filters };
+}
+
+export const langfuseAgent: Agent = {
+  name: 'langfuse',
+  description: 'Shows the Langfuse panel: where the instructions come from, the missing prompts, the traces and the links to Langfuse.',
+  actions: {
+    open: (_input, context) => openLangfusePanel(context),
+    // `agent-mut langfuse push`: creates the prompt of every agent that has none, never overwrites one. Admins only.
+    push: async (_input, context) => {
+      const { dashboard, store } = context;
+      // A member is refused before anything is read or created; the refusal is a `blocked` trace.
+      await requireAdminStep(context, 'push-prompts', 'create the missing Langfuse prompts');
+      if (!ensureOpen(context)) return dashboard.status(`⚠ ${LANGFUSE_OFF}`);
+      const langfuse = langfuseOf(context);
+      dashboard.setLangfuseData('/push', READING_LANGFUSE);
+      const read = await dashboard.readLangfuse(
+        'push',
+        (reads) => reads.call(() => pushPrompts(store, langfuse)),
+        (result) => dashboard.setLangfuseData('/push', result.ok ? result.value : result.message),
+      );
+      if (read.ok) {
+        const created = read.value.split('\n').filter((line) => line.endsWith(': created')).length;
+        dashboard.status(`Created ${created} missing prompt${created === 1 ? '' : 's'}; the prompts that exist were left as they are.`);
+      } else dashboard.status(`⚠ ${read.message}`);
+      // The rows show the new state without a second click.
+      await readPrompts(context);
+    },
+    // `agent-mut langfuse traces` with the filters of the panel: the newest 20, newest first, and the links of `langfuse web`.
+    traces: async (input, context) => {
+      const { dashboard } = context;
+      if (!ensureOpen(context)) return dashboard.status(`⚠ ${LANGFUSE_OFF}`);
+      const search = searchFilters(input);
+      dashboard.setLangfuseData('/filters', search.fields);
+      if ('error' in search) {
+        // A search still on its way is dropped: its rows would not match the fields.
+        dashboard.dropLangfuseRead('traces');
+        dashboard.setLangfuseData('/traces', { state: search.error, rows: [] });
+        return dashboard.status(`⚠ ${search.error}`);
+      }
+      const { filters } = search;
+      dashboard.setLangfuseData('/traces', { state: READING_LANGFUSE, rows: [] });
+      const [read] = await Promise.all([
+        dashboard.readLangfuse(
+          'traces',
+          (reads) => reads.traces(filters),
+          (result) => dashboard.setLangfuseData('/traces', result.ok ? { state: langfuseTracesState(result.value.length), rows: result.value.map(langfuseTraceRow) } : { state: result.message, rows: [] }),
+        ),
+        readLinks(context, { issue: filters.issue, run: filters.run }),
+      ]);
+      // The answer of the action: `agent-mut act langfuse.traces` prints this line.
+      dashboard.status(read.ok ? langfuseTracesState(read.value.length) : `⚠ ${read.message}`);
+    },
+  },
+};
