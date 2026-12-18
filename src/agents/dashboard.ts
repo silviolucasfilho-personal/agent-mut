@@ -13,11 +13,12 @@ import type { IssueTraceRow, QuietRead, TraceReads, TreeNode } from '../langfuse
 import { effectiveAssistant } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
-import { DEFAULT_ACTIVITY_VIEW, agentData, archivedData, boardData, commentData, costCell, countData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData } from './views/data.ts';
+import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, agentData, archivedData, boardData, commentData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
 import type { ActivityView } from './views/data.ts';
 import { ARCHIVE_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, answerComponents, chatComponents, confirmArchiveComponents, editorComponents, langfuseComponents, settingsComponents, treeComponents } from './views/panels.ts';
+import type { EditorDeps } from './views/panels.ts';
 import { ACTIVITY_PAGE, agentNames } from '../core/activity.ts';
 import { MAX_LOG } from '../core/store.ts';
 import { insights } from '../core/insights.ts';
@@ -68,6 +69,8 @@ export class Dashboard {
   private readonly info: string;
   private pending = new Set<ChangeKind>();
   private editing: { id: string; updatedAt: string; running: boolean } | undefined;
+  /** The open editor's dependencies as selected now, saved or not, and its picker; reset each time a spec opens. */
+  private deps: EditorDeps = { sel: [], picker: DEFAULT_DEP_PICKER };
   /** The spec whose answer form is open. */
   private answering: string | undefined;
   /** Screen generations that are running now; the renderer shows one loader while this is above zero. */
@@ -171,7 +174,7 @@ export class Dashboard {
     this.refreshHistory();
     const spec = this.editing && this.surfaces.has(EDITOR_SURFACE) ? this.store.getSpec(this.editing.id) : undefined;
     if (!spec) return;
-    this.surfaces.updateComponents(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, spec.id));
+    this.surfaces.updateComponents(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, spec.id, this.deps));
     this.surfaces.setData(EDITOR_SURFACE, '/spec/traces', traceText(spec, this.traceLink));
   }
 
@@ -415,10 +418,55 @@ export class Dashboard {
     const traces = { state: reads ? READING_LANGFUSE : 'Press Refresh to read the steps from Langfuse.', rows: [] };
     // So does the History section: a step that ends replaces `/history` only, never what is typed in `/spec`.
     const history = historyData(this.store, id, this.traceUrl);
-    this.surfaces.create(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, id), { spec: editorData(this.store, spec, this.traceLink), traces, history });
+    // Each spec starts with its saved dependencies and a collapsed picker.
+    this.deps = { sel: [...(spec.dependencies ?? [])], picker: DEFAULT_DEP_PICKER };
+    this.surfaces.create(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, id, this.deps), { spec: editorData(this.store, spec, this.traceLink), traces, history });
     this.editing = { id, updatedAt: spec.updatedAt, running: this.store.running.has(id) };
     // Opening the panel is one of the two moments the traces are read; the other is Refresh. The read never throws.
     if (reads) void this.readTraces(id).catch(() => {});
+  }
+
+  // The Dependencies section of the Spec panel. Nothing is saved until Save, which sends `/spec/depSel`; an action for
+  // a spec that is not open changes nothing. Only the dependency paths are sent, so what is typed in Title, Column and
+  // Spec (Markdown) stays.
+
+  /** Shows or hides the picker (*Add dependency* / *Done adding*). */
+  toggleDepPicker(id: string): void {
+    if (this.editingSpec !== id) return;
+    this.deps = { ...this.deps, picker: { ...this.deps.picker, open: !this.deps.picker.open } };
+    this.showDeps('/spec/depPicker/open', this.deps.picker.open);
+  }
+
+  /** Applies the Filter and *Show Done specs* to the candidates (*Apply*). */
+  applyDepFilter(id: string, filter: string, showDone: boolean): void {
+    if (this.editingSpec !== id) return;
+    this.deps = { ...this.deps, picker: { ...this.deps.picker, filter, showDone } };
+    this.showDeps('/spec/depPicker', depPickerData(this.deps.picker));
+  }
+
+  /** Adds `dep` to the dependencies of the open spec, without saving. */
+  addDep(id: string, dep: string): void {
+    if (this.editingSpec !== id || this.deps.sel.includes(dep)) return;
+    const spec = this.store.getSpec(dep);
+    if (!spec || spec.archived) throw new Error('That spec no longer exists.');
+    if (dep === id) throw new Error('A spec cannot depend on itself.');
+    this.deps = { ...this.deps, sel: [...this.deps.sel, dep] };
+    this.showDeps('/spec/depSel', this.deps.sel);
+  }
+
+  /** Removes `dep` from the dependencies of the open spec, without saving; also a reference to a deleted spec. */
+  removeDep(id: string, dep: string): void {
+    if (this.editingSpec !== id || !this.deps.sel.includes(dep)) return;
+    this.deps = { ...this.deps, sel: this.deps.sel.filter((d) => d !== dep) };
+    this.showDeps('/spec/depSel', this.deps.sel);
+  }
+
+  /** Sets `path` to `value`, then the rows of the section, then the components, which depend on what the rows hold. */
+  private showDeps(path: string, value: Json): void {
+    const id = this.editing!.id;
+    this.surfaces.setData(EDITOR_SURFACE, path, value);
+    this.surfaces.setData(EDITOR_SURFACE, '/spec/deps', dependencyView(this.store, id, this.deps.sel, this.deps.picker));
+    this.surfaces.updateComponents(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, id, this.deps));
   }
 
   /** Opens the chat panel beside the board; when it is open already, it stays the one panel and only its messages are refreshed. */
@@ -542,12 +590,12 @@ export class Dashboard {
     if (!this.editing || !this.surfaces.has(EDITOR_SURFACE)) return;
     const spec = this.store.getSpec(this.editing.id);
     if (!spec || spec.archived) return this.closeSurface(EDITOR_SURFACE);
-    // Also on spec changes: the dependency options list the other specs.
-    this.surfaces.updateComponents(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, spec.id));
     const running = this.store.running.has(spec.id);
     if (spec.updatedAt !== this.editing.updatedAt || running !== this.editing.running) {
       this.editing = { id: spec.id, updatedAt: spec.updatedAt, running };
-      this.surfaces.setData(EDITOR_SURFACE, '/spec', editorData(this.store, spec, this.traceLink));
+      // Reloaded from disk: the dependencies as saved; the picker stays as it was.
+      this.deps = { ...this.deps, sel: [...(spec.dependencies ?? [])] };
+      this.surfaces.setData(EDITOR_SURFACE, '/spec', editorData(this.store, spec, this.traceLink, this.deps.picker));
     } else {
       // New comments must not overwrite what is being typed in the spec fields.
       const data = this.surfaces.data(EDITOR_SURFACE) as { spec?: JsonObject } | undefined;
@@ -565,7 +613,12 @@ export class Dashboard {
         this.surfaces.setData(EDITOR_SURFACE, '/spec/commentsInfo', comments.commentsInfo!);
         this.surfaces.setData(EDITOR_SURFACE, '/spec/comments', comments.comments!);
       }
+      // Other specs' columns, titles and dependencies; `/spec/depSel` and `/spec/depPicker` keep what is not saved.
+      const deps = dependencyView(this.store, spec.id, this.deps.sel, this.deps.picker);
+      if (JSON.stringify(data?.spec?.deps) !== JSON.stringify(deps)) this.surfaces.setData(EDITOR_SURFACE, '/spec/deps', deps);
     }
+    // Also on spec changes: the Dependencies section shows Blocks and "None." from the other specs.
+    this.surfaces.updateComponents(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, spec.id, this.deps));
   }
 
   /**
