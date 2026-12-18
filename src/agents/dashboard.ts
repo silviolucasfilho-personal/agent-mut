@@ -2,7 +2,6 @@
 // and the agents into components and a data model, and keeps them up to date.
 
 import { validateComponents } from '../a2ui/catalog.ts';
-import { Builder, bind, each, event } from '../a2ui/protocol.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { ChangeKind, Spec, Store } from '../core/store.ts';
@@ -10,22 +9,21 @@ import { specProgress } from '../core/progress.ts';
 import { questionsToAnswer } from '../core/questions.ts';
 import { DEFAULT_TRACE_LIMIT, TRACES_UNREADABLE, noSuchTrace } from '../langfuse-commands.ts';
 import type { IssueTraceRow, TraceReads, TreeNode } from '../langfuse-commands.ts';
-import { ASSISTANT_HARNESSES, PROVIDER_NAMES, effectiveAssistant } from './assistant-setting.ts';
-import { API_KEY_MISSING, DEFAULT_HARNESS } from './harness.ts';
+import { effectiveAssistant } from './assistant-setting.ts';
+import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
-import { DEFAULT_ACTIVITY_VIEW, agentData, archivedData, boardData, commentData, countData, editorData, flowData, generatedData, graphData, logData, runData, settingsData, specOrder, traceText } from './views/data.ts';
+import { DEFAULT_ACTIVITY_VIEW, agentData, archivedData, boardData, commentData, countData, editorData, flowData, generatedData, graphData, logData, runData, settingsData, traceText } from './views/data.ts';
 import type { ActivityView } from './views/data.ts';
+import { ARCHIVE_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, answerComponents, chatComponents, confirmArchiveComponents, editorComponents, settingsComponents, treeComponents } from './views/panels.ts';
 import { ACTIVITY_PAGE, agentNames } from '../core/activity.ts';
 import { MAX_LOG } from '../core/store.ts';
 
 export { tracesChoiceLabel } from './views/app.ts';
+export { ARCHIVE_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, chatComponents };
 
 export const APP_SURFACE = 'app';
 export const EDITOR_SURFACE = 'spec_editor';
-export const ARCHIVE_SURFACE = 'archive_confirm';
 export const ANSWER_SURFACE = 'spec_answers';
-export const SETTINGS_SURFACE = 'settings';
-export const TRACE_TREE_SURFACE = 'trace_tree';
 export const CHAT_SURFACE = 'chat';
 export const RUN_REPORT_SURFACE = 'run_report';
 /** The line under the last message of the chat panel while the chat answers. */
@@ -57,73 +55,6 @@ const traceRowData = (row: IssueTraceRow): JsonObject => ({
 
 /** A time as the activity log shows it: `14:03:12`. */
 const clockTime = (time: string): string => new Date(time).toLocaleTimeString('en-GB');
-
-/**
- * The chat panel: the messages of the current conversation (oldest first, the list kept at its end), the answering
- * line, the suggestions of an empty conversation, the field and its buttons. It binds to `/chat` and `/input` only:
- * what shows depends on the data (an empty text and an empty suggestion list take no room), so the components never
- * change. A user message is plain text; the answer is Markdown. Under an answer, each proposal is a card: its title
- * as plain text, its body as Markdown, then the buttons of an open one (`open`), the button of an added one
- * (`added`) or the line of a dismissed one (`state`), each list or text empty when it does not apply.
- */
-export function chatComponents(): Component[] {
-  const ui = new Builder('chat');
-  const which = { message: bind('message'), proposal: bind('proposal') };
-  const decide = ui.row(
-    [
-      ui.add('Button', { child: ui.text(bind('add')), action: event('chat.accept', which), variant: 'primary' }),
-      ui.add('Button', { child: ui.text('Dismiss'), action: event('chat.dismiss', which) }),
-    ],
-    {},
-    'chat_proposal_open',
-  );
-  const added = ui.add('Button', { child: ui.text(bind('label')), action: event('spec.open', { id: bind('id') }) }, 'chat_proposal_added');
-  const proposal = ui.add(
-    'Card',
-    {
-      child: ui.column([
-        // Model output: the title is plain text, the body Markdown that the renderers escape like every answer.
-        ui.add('Text', { text: bind('title'), plain: true, variant: 'h4' }),
-        ui.add('Text', { text: bind('body') }),
-        ui.row(each('open', decide)),
-        ui.row(each('added', added)),
-        ui.add('Text', { text: bind('state'), plain: true, variant: 'caption' }),
-      ]),
-    },
-    'chat_proposal',
-  );
-  const message = ui.add(
-    'Card',
-    {
-      child: ui.column([
-        ui.row([ui.text(bind('author'), 'h5'), ui.text(bind('time'), 'caption')], { align: 'center' }),
-        // Also makes each message a block of its own in the Markdown render, so that an answer keeps its lines.
-        ui.add('Divider'),
-        ui.add('Text', { text: bind('plain'), plain: true }),
-        ui.add('Text', { text: bind('markdown') }),
-        // "Read: spec #92, …" under an answer that looked things up; empty otherwise.
-        ui.add('Text', { text: bind('read'), plain: true, variant: 'caption' }),
-        ui.column(each('proposals', proposal)),
-      ]),
-    },
-    'chat_message',
-  );
-  const suggestion = ui.add('Button', { child: ui.text(bind('text')), action: event('chat.send', { text: bind('text') }) }, 'chat_suggestion');
-  const idea = ui.add('Button', { child: ui.text(bind('text')), action: event('chat.fill', { text: bind('fill') }) }, 'chat_idea');
-  ui.column(
-    [
-      ui.text('Chat', 'h3'),
-      ui.add('List', { children: each('/chat/messages', message), stickToEnd: true }, 'chat_messages'),
-      ui.add('Text', { text: bind('/chat/answering'), variant: 'caption', '@accessibility': { live: 'polite' } }, 'chat_answering'),
-      ui.row([ui.row(each('/chat/suggestions', suggestion)), ui.row(each('/chat/ideas', idea))], {}, 'chat_suggestions'),
-      ui.add('TextField', { label: 'Message', value: bind('/input'), variant: 'longText' }, 'chat_input'),
-      ui.row([ui.button('Send', event('chat.send', { text: bind('/input') }), 'primary'), ui.button('New conversation', event('chat.new'))]),
-    ],
-    {},
-    'root',
-  );
-  return ui.components;
-}
 
 export class Dashboard {
   private readonly store: Store;
@@ -209,7 +140,7 @@ export class Dashboard {
     this.traceLink = link;
     const spec = this.editing && this.surfaces.has(EDITOR_SURFACE) ? this.store.getSpec(this.editing.id) : undefined;
     if (!spec) return;
-    this.surfaces.updateComponents(EDITOR_SURFACE, this.editorComponents(spec.id));
+    this.surfaces.updateComponents(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, spec.id));
     this.surfaces.setData(EDITOR_SURFACE, '/spec/traces', traceText(spec, this.traceLink));
   }
 
@@ -251,7 +182,7 @@ export class Dashboard {
     if (!traceId) throw new Error('Name the trace to show.');
     if (!this.traceReads) return this.status(TRACES_UNREADABLE);
     const count = ++this.treeReadCount;
-    this.surfaces.create(TRACE_TREE_SURFACE, this.treeComponents(), {
+    this.surfaces.create(TRACE_TREE_SURFACE, treeComponents(), {
       tree: { trace: traceId, text: READING_LANGFUSE },
       trace: { nodes: [], expanded: [], selected: '', detail: '' },
     });
@@ -279,35 +210,6 @@ export class Dashboard {
     if (!node) throw new Error('That node is not in the trace tree.');
     this.surfaces.setData(TRACE_TREE_SURFACE, '/trace/selected', node.id);
     this.surfaces.setData(TRACE_TREE_SURFACE, '/trace/detail', node.detail);
-  }
-
-  /**
-   * The tree panel: the `Tree` on the left, the detail of the selected node on the right. Names, inputs and outputs
-   * come from Langfuse, so the detail is plain text.
-   */
-  private treeComponents(): Component[] {
-    const ui = new Builder('tree');
-    ui.column(
-      [
-        ui.text('Trace tree', 'h3'),
-        ui.add('Text', { text: bind('/tree/text'), plain: true }, 'tree_text'),
-        ui.row(
-          [
-            ui.add(
-              'Tree',
-              { nodes: bind('/trace/nodes'), selected: bind('/trace/selected'), expanded: bind('/trace/expanded'), action: event('spec.treeSelect'), weight: 1 },
-              'trace_nodes',
-            ),
-            ui.add('Text', { text: bind('/trace/detail'), plain: true, weight: 1 }, 'trace_detail'),
-          ],
-          { align: 'start' },
-        ),
-        ui.button('Close', event('surface.close', { surfaceId: TRACE_TREE_SURFACE })),
-      ],
-      {},
-      'root',
-    );
-    return ui.components;
   }
 
   /** Remembers the prompt version an agent's step ran on (undefined: local instructions) and shows it in the Agents tab. */
@@ -375,7 +277,7 @@ export class Dashboard {
     if (!spec) throw new Error('That spec no longer exists.');
     if (spec.humanNeeded === undefined) return this.openEditor(id);
     this.closeSurface(EDITOR_SURFACE);
-    this.surfaces.create(ANSWER_SURFACE, this.answerComponents(spec), this.answerData(spec));
+    this.surfaces.create(ANSWER_SURFACE, answerComponents(this.store, spec), this.answerData(spec));
     this.answering = spec.id;
   }
 
@@ -387,7 +289,7 @@ export class Dashboard {
     // The Traces section keeps its data apart from `/spec`, which is replaced when the spec changes.
     const reads = this.traceReads !== undefined && spec.issue !== undefined;
     const traces = { state: reads ? READING_LANGFUSE : 'Press Refresh to read the steps from Langfuse.', rows: [] };
-    this.surfaces.create(EDITOR_SURFACE, this.editorComponents(id), { spec: editorData(this.store, spec, this.traceLink), traces });
+    this.surfaces.create(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, id), { spec: editorData(this.store, spec, this.traceLink), traces });
     this.editing = { id, updatedAt: spec.updatedAt, running: this.store.running.has(id) };
     // Opening the panel is one of the two moments the traces are read; the other is Refresh. The read never throws.
     if (reads) void this.readTraces(id).catch(() => {});
@@ -422,20 +324,7 @@ export class Dashboard {
   confirmArchive(id: string): void {
     const spec = this.store.getSpec(id);
     if (!spec) throw new Error('That spec no longer exists.');
-    const ui = new Builder('archive');
-    ui.column(
-      [
-        ui.text('Archive this spec?', 'h3'),
-        ui.text(`"${spec.title}" leaves the board and its issue is closed as "not planned". You can restore it from the Archived tab.`),
-        ui.row([
-          ui.button('Archive', event('spec.archiveConfirm', { id: bind('/spec/id') }), 'primary'),
-          ui.button('Cancel', event('surface.close', { surfaceId: ARCHIVE_SURFACE })),
-        ]),
-      ],
-      {},
-      'root',
-    );
-    this.surfaces.create(ARCHIVE_SURFACE, ui.components, { spec: { id: spec.id } });
+    this.surfaces.create(ARCHIVE_SURFACE, confirmArchiveComponents(spec), { spec: { id: spec.id } });
   }
 
   /**
@@ -445,33 +334,7 @@ export class Dashboard {
    */
   openSettings(current: string): void {
     const { harness, model } = effectiveAssistant(this.store, this.apiKeySet);
-    const ui = new Builder('settings');
-    ui.column(
-      [
-        ui.text('Settings', 'h3'),
-        ui.text('The provider of the Ask box, of "Draft with the model" and of the screens of the agents you build. Column agents keep their own harness.', 'caption'),
-        ui.add('ChoicePicker', {
-          label: 'Provider',
-          options: ASSISTANT_HARNESSES.map((id) => {
-            const unavailable = id === 'anthropic-api' && !this.apiKeySet ? API_KEY_MISSING : undefined;
-            return { label: unavailable ? `${PROVIDER_NAMES[id]} (${unavailable})` : PROVIDER_NAMES[id], value: id, ...(unavailable ? { disabled: true } : {}) };
-          }),
-          value: bind('/settings/harness'),
-          variant: 'mutuallyExclusive',
-          displayStyle: 'chips',
-        }),
-        ui.text('Through the Anthropic API these calls are billed per token on your key; through the Claude Code CLI they count against its usage limit.', 'caption'),
-        ui.add('TextField', { label: "Model (optional; empty means the provider's default)", value: bind('/settings/model') }),
-        ui.text(bind('/settings/current')),
-        ui.row([
-          ui.button('Save', event('settings.save', { harness: bind('/settings/harness'), model: bind('/settings/model') }), 'primary'),
-          ui.button('Close', event('surface.close', { surfaceId: SETTINGS_SURFACE })),
-        ]),
-      ],
-      {},
-      'root',
-    );
-    this.surfaces.create(SETTINGS_SURFACE, ui.components, { settings: { harness: [harness], model: model ?? '', current } });
+    this.surfaces.create(SETTINGS_SURFACE, settingsComponents(this.apiKeySet), { settings: { harness: [harness], model: model ?? '', current } });
   }
 
   /**
@@ -544,7 +407,7 @@ export class Dashboard {
     const spec = this.store.getSpec(this.editing.id);
     if (!spec || spec.archived) return this.closeSurface(EDITOR_SURFACE);
     // Also on spec changes: the dependency options list the other specs.
-    this.surfaces.updateComponents(EDITOR_SURFACE, this.editorComponents(spec.id));
+    this.surfaces.updateComponents(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, spec.id));
     const running = this.store.running.has(spec.id);
     if (spec.updatedAt !== this.editing.updatedAt || running !== this.editing.running) {
       this.editing = { id: spec.id, updatedAt: spec.updatedAt, running };
@@ -617,167 +480,5 @@ export class Dashboard {
     const answers: JsonObject = {};
     for (const question of questionsToAnswer(spec.humanQuestions)) answers[question.id] = { text: '', pick: [], other: '' };
     return { spec: { id: spec.id }, answers };
-  }
-
-  /**
-   * The answer form: what the person decides, then one box per question. Everything
-   * that a model wrote is a Text with `plain`, a label or an option: never Markdown or markup.
-   */
-  private answerComponents(spec: Spec): Component[] {
-    const ui = new Builder('answers');
-    const column = this.store.flow.columns.find((c) => c.id === spec.column)?.title ?? spec.column;
-    const asked = spec.humanQuestions;
-    const who = asked ? `Asked by ${asked.askedBy} on ${asked.askedAt.slice(0, 10)}` : 'Asked by: not recorded';
-    const plain = (text: string, variant?: string): string => ui.add('Text', { text, plain: true, ...(variant ? { variant } : {}) });
-
-    const boxes = questionsToAnswer(asked).map((question, index) => {
-      const path = `/answers/${question.id}`;
-      const inputs: string[] = [plain(`${index + 1}. ${question.text}`, 'h4')];
-      if (question.kind === 'text') {
-        inputs.push(ui.add('TextField', { label: 'Your answer', value: bind(`${path}/text`), variant: 'longText' }));
-      } else {
-        inputs.push(
-          ui.add('ChoicePicker', {
-            label: question.kind === 'one' ? 'Pick one' : 'Pick any',
-            options: (question.options ?? []).map((option) => ({ label: option, value: option })),
-            value: bind(`${path}/pick`),
-            variant: question.kind === 'one' ? 'mutuallyExclusive' : 'multipleSelection',
-            displayStyle: 'checkbox',
-          }),
-          ui.add('TextField', { label: 'Other (an answer that is not in the list)', value: bind(`${path}/other`), variant: 'shortText' }),
-        );
-      }
-      return ui.add('Card', { child: ui.column(inputs) });
-    });
-
-    ui.column(
-      [
-        ui.text('Answer needed', 'h3'),
-        plain(spec.title, 'h4'),
-        plain(`${spec.id} · ${column} · ${who}`, 'caption'),
-        plain(`Why: ${spec.humanNeeded ?? ''}`),
-        ...boxes,
-        ui.row([
-          ui.button('Send answers', event('spec.answer', { id: bind('/spec/id'), answers: bind('/answers') }), 'primary'),
-          ui.button('Open the full spec', event('spec.edit', { id: bind('/spec/id') })),
-          ui.button('Clear the mark without answering', event('spec.clear', { id: bind('/spec/id') })),
-        ]),
-      ],
-      {},
-      'root',
-    );
-    return ui.components;
-  }
-
-  /**
-   * The Traces section of the Spec panel: only for a spec with an issue while Langfuse is connected. One row per step,
-   * with the outcome word as Langfuse has it (so `blocked` and `failed` read as such), a link to the trace and a
-   * button for its tree. Names and outcomes come from Langfuse, so they are plain text.
-   */
-  private tracesSection(ui: Builder, specId: string): string[] {
-    if (!this.traceReads || this.store.getSpec(specId)?.issue === undefined) return [];
-    const row = ui.add(
-      'Card',
-      {
-        child: ui.row(
-          [
-            ui.add('Text', { text: bind('time'), variant: 'caption' }),
-            ui.add('Text', { text: bind('step'), plain: true, weight: 1 }),
-            ui.add('Text', { text: bind('outcome'), plain: true }),
-            ui.add('Text', { text: bind('duration'), variant: 'caption' }),
-            ui.add('Text', { text: bind('cost'), variant: 'caption' }),
-            ui.add('Text', { text: bind('open') }),
-            ui.button('Show the tree', event('spec.tree', { trace: bind('traceId') }), 'borderless'),
-          ],
-          { align: 'center' },
-        ),
-      },
-      'trace_row',
-    );
-    return [
-      ui.add('Divider'),
-      ui.text('Traces', 'h4'),
-      ui.add('Text', { text: bind('/traces/state'), variant: 'caption' }, 'traces_state'),
-      ui.add('List', { children: each('/traces/rows', row) }, 'traces_list'),
-      ui.button('Refresh', event('spec.traces', { id: bind('/spec/id') })),
-    ];
-  }
-
-  private editorComponents(specId: string): Component[] {
-    const ui = new Builder('editor');
-    const flow = this.store.flow;
-    const others = this.store
-      .specs()
-      .filter((spec) => spec.id !== specId)
-      .sort(specOrder);
-    // References to deleted specs are listed too, so they can be removed.
-    const missing = (this.store.getSpec(specId)?.dependencies ?? []).filter((d) => d !== specId && !this.store.getSpec(d));
-    const options = [
-      ...others.map((other) => ({ label: `${other.id}: ${other.title}`, value: other.id })),
-      ...missing.map((d) => ({ label: `${d}: missing`, value: d })),
-    ];
-    const actions = [
-      ui.button(
-        'Save',
-        event('spec.save', {
-          id: bind('/spec/id'),
-          title: bind('/spec/title'),
-          body: bind('/spec/body'),
-          column: bind('/spec/columnSel'),
-          dependencies: bind('/spec/depSel'),
-        }),
-        'primary',
-      ),
-      ui.button('Clear "human needed"', event('spec.clear', { id: bind('/spec/id') })),
-    ];
-    actions.push(ui.button('Archive', event('spec.archive', { id: bind('/spec/id') })));
-    if (flow.columns.some((column) => column.agent)) {
-      actions.push(ui.button("Run the column's agent", event('spec.run', { id: bind('/spec/id') })));
-    }
-    ui.column(
-      [
-        ui.text('Spec', 'h3'),
-        ui.text(bind('/spec/info'), 'caption'),
-        // What the agent is doing now, as on the board card; plain text, empty (and hidden) when no agent works.
-        ui.add('Text', { text: bind('/spec/progress'), plain: true, variant: 'caption' }, 'spec_progress'),
-        // Always there, so that a spec that gains its issue while the panel is open shows the link at once: the text is
-        // empty (and hidden) unless Langfuse is connected and the spec has an issue.
-        ui.add('Text', { text: bind('/spec/traces'), variant: 'caption' }, 'spec_traces'),
-        ui.add('TextField', { label: 'Title', value: bind('/spec/title') }),
-        ui.add('ChoicePicker', {
-          label: 'Column',
-          options: flow.columns.map((column) => ({ label: column.title, value: column.id })),
-          value: bind('/spec/columnSel'),
-          displayStyle: 'chips',
-        }),
-        ...(options.length > 0
-          ? [
-              ui.add('ChoicePicker', {
-                label: 'Depends on (shown in the Dependencies tab)',
-                options,
-                value: bind('/spec/depSel'),
-                variant: 'multipleSelection',
-                displayStyle: 'chips',
-              }),
-            ]
-          : []),
-        ui.add('TextField', { label: 'Spec (Markdown)', value: bind('/spec/body'), variant: 'longText' }),
-        ui.row(actions),
-        ...this.tracesSection(ui, specId),
-        // The discussion of the issue: shown as pulled from GitHub, with nothing to type into or press.
-        ui.add('Divider'),
-        ui.text('Discussion on GitHub', 'h4'),
-        ui.text(bind('/spec/commentsInfo'), 'caption'),
-        ui.add('List', {
-          children: each(
-            '/spec/comments',
-            ui.add('Card', { child: ui.column([ui.text(bind('header'), 'caption'), ui.text(bind('body'))]) }, 'comment_card'),
-          ),
-        }),
-      ],
-      {},
-      'root',
-    );
-    return ui.components;
   }
 }
