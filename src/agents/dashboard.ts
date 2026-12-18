@@ -12,7 +12,9 @@ import type { IssueTraceRow, TraceReads, TreeNode } from '../langfuse-commands.t
 import { effectiveAssistant } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
-import { DEFAULT_ACTIVITY_VIEW, agentData, archivedData, boardData, commentData, countData, editorData, flowData, generatedData, graphData, healthLabel, historyData, logData, runData, settingsData, traceText } from './views/data.ts';
+import { DEFAULT_ACTIVITY_VIEW, agentData, archivedData, boardData, commentData, countData, editorData, flowData, generatedData, graphData, healthLabel, historyData, logData, runData, settingsData, stepsData, traceText } from './views/data.ts';
+import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
+import type { StepsFilter } from '../core/stepsView.ts';
 import type { ActivityView } from './views/data.ts';
 import { ARCHIVE_SURFACE, HEALTH_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, answerComponents, chatComponents, confirmArchiveComponents, editorComponents, settingsComponents, treeComponents } from './views/panels.ts';
 import { ACTIVITY_PAGE, agentNames } from '../core/activity.ts';
@@ -77,6 +79,11 @@ export class Dashboard {
   private activityView: ActivityView = DEFAULT_ACTIVITY_VIEW;
   /** The agents the Activity tab's picker offers now; a line from another agent rebuilds the components. */
   private logAgents = '';
+  /** The filters of the Steps tab and how many rows it shows; in memory only, for this workspace. */
+  private stepsFilter: StepsFilter = DEFAULT_STEPS_FILTER;
+  private stepsCount = STEPS_PAGE;
+  /** The options the Steps tab's pickers offer now; a change rebuilds the components. */
+  private stepsChoices = '';
   /** The period of the Insights tab; in memory only, so a restart is back to "7 days". */
   private insightsPeriod: Period = DEFAULT_PERIOD;
   /** The workspace clock, in ms: the end of the Insights period. Tests set a fixed one. */
@@ -109,6 +116,8 @@ export class Dashboard {
       run: runData(this.store),
       chat: this.chatData(),
       insights: this.insightsView(),
+      steps: this.stepsView(),
+      stepsFilter: this.stepsFilterData(),
       // No check has run yet: the checks never run on their own.
       healthLabel: healthLabel(undefined),
     });
@@ -287,6 +296,38 @@ export class Dashboard {
     this.surfaces.setData(APP_SURFACE, '/log', logData(this.store, this.activityView));
   }
 
+  // Steps tab
+
+  /** Filters the Steps tab (an invalid Spec text is kept in the field but not applied) and shows 50 rows again. */
+  setStepsFilter(filter: StepsFilter): void {
+    this.stepsFilter = filter;
+    this.stepsCount = STEPS_PAGE;
+    this.surfaces.setData(APP_SURFACE, '/stepsFilter', this.stepsFilterData());
+    this.refreshSteps();
+  }
+
+  /** Shows 200 more rows of the Steps tab, under the same filters. */
+  showMoreSteps(): void {
+    this.stepsCount += STEPS_MORE;
+    this.refreshSteps();
+  }
+
+  /** The filters as the field and the pickers bind them: the text, and a one-item list per picker. */
+  private stepsFilterData(): JsonObject {
+    const { spec, agent, outcome, run } = this.stepsFilter;
+    return { spec, agent: [agent], outcome: [outcome], run: [run] };
+  }
+
+  private stepsView(): JsonObject {
+    return stepsData(buildStepsView(this.store.steps(), this.stepsFilter, this.stepsCount));
+  }
+
+  /** Recomputes `/steps`, keeping the count; the pickers are rebuilt only when their options changed. */
+  private refreshSteps(): void {
+    if (JSON.stringify(stepsOptions(this.store.steps(), this.stepsFilter.run)) !== this.stepsChoices) this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
+    this.surfaces.setData(APP_SURFACE, '/steps', this.stepsView());
+  }
+
   // Insights tab
 
   /** Shows the Insights tab for another period: "24h", "7d", "30d" or "all". */
@@ -426,6 +467,7 @@ export class Dashboard {
     if (kinds.has('steps')) {
       this.refreshHistory();
       this.surfaces.setData(APP_SURFACE, '/insights', this.insightsView());
+      this.refreshSteps();
     }
     // Only a change of the provider setting itself, so that other settings never overwrite what is typed in a generated settings screen.
     if (kinds.has('assistant')) {
@@ -522,7 +564,9 @@ export class Dashboard {
   /** The components of the `app` surface; they are built in `views/app.ts`. */
   private appComponents(): Component[] {
     this.logAgents = agentNames(this.store.activity()).join('\n');
-    return appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet });
+    const choices = stepsOptions(this.store.steps(), this.stepsFilter.run);
+    this.stepsChoices = JSON.stringify(choices);
+    return appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: choices });
   }
 
   /** The values of the answer form: one empty answer per question. */

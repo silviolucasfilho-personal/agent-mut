@@ -1,11 +1,13 @@
 // The components of the main `app` surface: the header, the status card, the Ask box and the tabs
-// Board, Flow, Agents, Activity, Archived, Dependencies and Insights. Plain functions of a context object, with no
+// Board, Flow, Agents, Activity, Archived, Dependencies, Insights and Steps. Plain functions of a context object, with no
 // state of their own; the dashboard calls them and sends the result to the renderer.
 
 import { Builder, bind, each, event } from '../../a2ui/protocol.ts';
 import type { Component } from '../../a2ui/protocol.ts';
 import type { Store } from '../../core/store.ts';
 import { agentNames } from '../../core/activity.ts';
+import { stepsOptions } from '../../core/stepsView.ts';
+import type { StepsOptions } from '../../core/stepsView.ts';
 import { insightsTab } from './insights.ts';
 import { API_KEY_MISSING, HARNESSES, TOOL_HARNESSES, TRACES_API_ONLY, toolUnavailable } from '../harness.ts';
 
@@ -16,6 +18,8 @@ export interface AppContext {
   admin: boolean;
   /** Whether an API harness can be used: the entry point found its key. */
   apiKeySet: boolean;
+  /** What the Steps tab's pickers offer; from the whole ledger with no run selected when left out. */
+  stepsOptions?: StepsOptions;
 }
 
 /**
@@ -68,6 +72,7 @@ export function appComponents(ctx: AppContext): Component[] {
   const archived = archivedTab(ui, ctx);
   const dependencies = dependenciesTab(ui, ctx);
   const insights = insightsTab(ui);
+  const steps = stepsTab(ui, ctx);
 
   const tabs = ui.add(
     'Tabs',
@@ -79,6 +84,7 @@ export function appComponents(ctx: AppContext): Component[] {
         { title: 'Flow', child: flow },
         { title: 'Agents', child: agents },
         { title: 'Activity', child: activity },
+        { title: 'Steps', child: steps },
         { title: 'Insights', child: insights },
       ],
     },
@@ -324,6 +330,70 @@ export function activityTab(ui: Builder, ctx: AppContext): string {
     ui.text(bind('/log/count'), 'caption'),
     ui.row(each('/log/showMore', more)),
   ]);
+}
+
+export function stepsTab(ui: Builder, ctx: AppContext): string {
+  // The filters live at `/stepsFilter`, apart from `/steps`, so that a step that ends never overwrites what is typed.
+  // Each filter sends all four values; the pickers' options are part of the components, so the dashboard rebuilds
+  // them when the ledger gains an agent, an outcome or a run.
+  const filter = { spec: bind('/stepsFilter/spec'), agent: bind('/stepsFilter/agent'), outcome: bind('/stepsFilter/outcome'), run: bind('/stepsFilter/run') };
+  const apply = event('steps.filter', filter);
+  const options = ctx.stepsOptions ?? stepsOptions(ctx.store.steps(), '');
+  const picker = (label: string, key: 'agent' | 'outcome' | 'run', values: string[]): string =>
+    ui.add(
+      'ChoicePicker',
+      { label, options: [{ label: 'All', value: '' }, ...values.map((value) => ({ label: value, value }))], value: filter[key], variant: 'mutuallyExclusive', displayStyle: 'chips', action: apply },
+      `steps_${key}`,
+    );
+  const open = ui.add('Button', { child: ui.add('Text', { text: bind('label'), plain: true }), action: event('spec.open', { id: bind('id') }), variant: 'borderless' }, 'steps_open');
+  const caption = (pointer: string): string => ui.add('Text', { text: bind(pointer), variant: 'caption' });
+  const row = ui.add(
+    'Card',
+    {
+      child: ui.column([
+        ui.row(
+          [
+            caption('time'),
+            ui.add('Text', { text: bind('agent'), plain: true }),
+            ui.row(each('open', open)),
+            ui.add('Text', { text: bind('column'), plain: true, variant: 'caption' }),
+            ui.add('Badge', { text: bind('outcome'), tone: bind('tone') }),
+            caption('duration'),
+            caption('calls'),
+            caption('tokens'),
+            caption('cost'),
+          ],
+          { align: 'center' },
+        ),
+        ui.add('Text', { text: bind('reason'), plain: true, variant: 'caption' }),
+      ]),
+    },
+    'steps_row',
+  );
+  const more = ui.add('Button', { child: ui.text(bind('label')), action: event('steps.more') }, 'steps_more');
+  return ui.column(
+    [
+      ui.row(
+        [
+          ui.add('TextField', { label: 'Spec', placeholder: 'An issue number (121 or #121) or a card id (s62)', value: filter.spec, weight: 1 }, 'steps_spec'),
+          ui.button('Apply', apply),
+          ui.button('Clear filters', event('steps.clear'), 'borderless'),
+        ],
+        { align: 'end' },
+      ),
+      ui.add('Text', { text: bind('/steps/hint'), plain: true, variant: 'caption' }, 'steps_hint'),
+      picker('Agent', 'agent', options.agents),
+      picker('Outcome', 'outcome', options.outcomes),
+      picker('Run', 'run', options.runs),
+      ui.add('Text', { text: bind('/steps/summary'), plain: true, variant: 'caption' }, 'steps_summary'),
+      ui.add('Text', { text: bind('/steps/empty'), plain: true }, 'steps_empty'),
+      // A Column, not a List: no rows take no room, also in the Markdown render.
+      ui.column(each('/steps/rows', row), {}, 'steps_rows'),
+      ui.row(each('/steps/showMore', more)),
+    ],
+    {},
+    'steps_tab',
+  );
 }
 
 export function archivedTab(ui: Builder, _ctx: AppContext): string {

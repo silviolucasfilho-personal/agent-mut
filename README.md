@@ -671,6 +671,28 @@ agent-mut steps --agent builder --outcome failed -n 50   # also --card sN, --run
 Filters combine; any of them leaves out the `call` lines. `steps` reads through
 the running workspace when there is one, and the file otherwise.
 
+The *Steps* tab, between *Activity* and *Insights*, shows the same ledger with the same matching
+(`filterEntries`). Above the list: *Spec* (an issue number, `121` or `#121`, or a card id, `s62`, parsed as
+`--issue` is; anything else is not applied and the field says "Enter an issue number or a card id"), and the
+pickers *Agent*, *Outcome* (each value in the whole ledger) and *Run* (the 10 newest runs, and the selected one).
+*Clear filters* sets them back to "All". The filters are kept in memory for the workspace, not across a restart.
+The list is newest first: 50 rows, and *Show more* adds 200; a filter change shows 50 again, a step that ends keeps
+the count and appears at once when it matches. A row shows the time, the agent (or the call's name), the issue and
+title (pressing them opens the spec; a call has none), the column, the outcome as a badge with the History tones,
+the duration, the model calls, the tokens, the cost when reported, and the reason of a step that did not succeed,
+cut at 200 characters. The line above counts every matching row, e.g. "50 of 312 steps · 14 not successful · 2 h
+10 min · 3.4M tokens in / 210k out" ("not successful" is any outcome but `done`, `approved` and `merged`). An
+empty ledger says "No agent has worked yet."; filters that match nothing say "No step matches these filters.".
+*Show steps* on a per-agent or "what went wrong" row of *Insights* sets that agent or outcome alone as the filter;
+the tab cannot be switched from the server, so the status line says "Filter set: open the Steps tab.".
+
+```sh
+agent-mut act steps.filter '{"spec":"#12","agent":"builder","outcome":"","run":""}'   # "" or "All" is every value
+agent-mut act steps.more
+agent-mut act steps.clear
+agent-mut render --tab steps          # no filters, the first 50 rows, as a table
+```
+
 ### Insights
 
 The *Insights* tab, after *Activity*, shows how the agents are doing, from the step ledger alone (no Langfuse
