@@ -5,6 +5,7 @@
 import { Builder, bind, each, event } from '../../a2ui/protocol.ts';
 import type { Component } from '../../a2ui/protocol.ts';
 import type { Store } from '../../core/store.ts';
+import { agentNames } from '../../core/activity.ts';
 import { API_KEY_MISSING, HARNESSES, TOOL_HARNESSES, TRACES_API_ONLY, toolUnavailable } from '../harness.ts';
 
 /** What the components of the `app` surface read from the dashboard. */
@@ -297,8 +298,25 @@ export function agentsTab(ui: Builder, ctx: AppContext): string {
   ]);
 }
 
-export function activityTab(ui: Builder, _ctx: AppContext): string {
-  return ui.add('List', { children: each('/log', ui.text(bind('line'))) });
+export function activityTab(ui: Builder, ctx: AppContext): string {
+  // The filter is applied by its button (or Enter in the field); the list, the count and "Show more" come from `/log`.
+  // The picker's options are the agents of the log, so the dashboard rebuilds the components when a new one writes.
+  const filter = { text: bind('/activityFilter/text'), agent: bind('/activityFilter/agent') };
+  const agents = [{ label: 'All', value: '' }, ...agentNames(ctx.store.activity()).map((name) => ({ label: name, value: name }))];
+  const more = ui.add('Button', { child: ui.text(bind('label')), action: event('activity.more') }, 'activity_more');
+  return ui.column([
+    ui.add('ChoicePicker', { label: 'Agent', options: agents, value: filter.agent, variant: 'mutuallyExclusive', displayStyle: 'chips' }, 'activity_agent'),
+    ui.row(
+      [
+        ui.add('TextField', { label: 'Filter', placeholder: 'Text in the agent, the message or the trace id', value: filter.text, weight: 1 }, 'activity_filter'),
+        ui.button('Apply filter', event('activity.filter', filter)),
+      ],
+      { align: 'end' },
+    ),
+    ui.add('List', { children: each('/log/rows', ui.text(bind('line'))) }, 'activity_list'),
+    ui.text(bind('/log/count'), 'caption'),
+    ui.row(each('/log/showMore', more)),
+  ]);
 }
 
 export function archivedTab(ui: Builder, _ctx: AppContext): string {

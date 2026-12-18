@@ -2,11 +2,13 @@
 // set-up they share, and calls the function of the command from its `switch`; each function returns the exit code.
 
 import { spawn } from 'node:child_process';
-import { basename } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import type { parseArgs } from 'node:util';
 import { runController, runInProgress } from '../agents/builtin.ts';
 import type { ClaudeCli } from '../agents/llm.ts';
 import { describeRun } from '../agents/run.ts';
+import { ACTIVITY_PAGE, activityLines, parseActivity } from '../core/activity.ts';
 import { endIteration, iterationStatus, startIteration } from '../core/iteration.ts';
 import { filterEntries, formatEntries, ledgerPath, readLedgerFile } from '../core/ledger.ts';
 import type { LedgerFilter } from '../core/ledger.ts';
@@ -358,6 +360,31 @@ export async function iteration(ctx: CommandContext): Promise<number> {
   }
   process.stderr.write('Usage: agent-mut iteration start <title> | end [--outcome <text>] | status\n');
   return 2;
+}
+
+/**
+ * `agent-mut activity`: the lines of `.agent-mut/activity.jsonl`, newest first, matched as the Activity tab matches
+ * them. The running workspace writes every line to that file, so it is read directly.
+ */
+export async function activity(ctx: CommandContext): Promise<number> {
+  const { values, store } = ctx;
+  const raw = values.limit ?? String(ACTIVITY_PAGE);
+  const limit = Number(raw);
+  if (!/^\d+$/.test(raw) || limit < 1) {
+    process.stderr.write(`-n must be a whole number above 0, not "${raw}".\n`);
+    return 2;
+  }
+  let text: string;
+  try {
+    text = readFileSync(join(store.dir, 'activity.jsonl'), 'utf8');
+  } catch (error) {
+    // No line was written yet: nothing to print.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    throw error;
+  }
+  const lines = activityLines(parseActivity(text), { agent: values.agent, text: values.grep, limit, json: values.json === true });
+  if (lines.length > 0) process.stdout.write(`${lines.join('\n')}\n`);
+  return 0;
 }
 
 export async function steps(ctx: CommandContext): Promise<number> {

@@ -4,6 +4,7 @@
 
 import type { Json, JsonObject } from '../../a2ui/protocol.ts';
 import type { Spec, Store } from '../../core/store.ts';
+import { ACTIVITY_PAGE, filterActivity, formatCount } from '../../core/activity.ts';
 import { describeSpecUsage } from '../../core/budget.ts';
 import { specProgress } from '../../core/progress.ts';
 import { DEFAULT_CHECK_TIMEOUT_SECONDS, effectiveBudgets } from '../../core/flow.ts';
@@ -161,18 +162,34 @@ export function agentData(store: Store, promptVersions: ReadonlyMap<string, numb
   }));
 }
 
-export function logData(store: Store): Json {
-  return store
-    .activity()
-    .slice(-60)
-    .reverse()
-    .map((entry) => {
+/** The filter of the Activity tab and how many matching lines it shows; kept in memory by the dashboard. */
+export interface ActivityView {
+  text: string;
+  /** Undefined: every agent ("All"). */
+  agent?: string;
+  shown: number;
+}
+
+export const DEFAULT_ACTIVITY_VIEW: ActivityView = { text: '', shown: ACTIVITY_PAGE };
+
+/**
+ * The Activity tab: the lines that match the filter, newest first, as many as `view.shown`; the count line
+ * ("60 of 187 lines": shown, and matching); and `showMore`, one item while matching lines are left to show.
+ */
+export function logData(store: Store, view: ActivityView = DEFAULT_ACTIVITY_VIEW): JsonObject {
+  const matching = filterActivity(store.activity(), view);
+  const shown = matching.slice(0, view.shown);
+  return {
+    rows: shown.map((entry) => {
       // The trace id of a step is shown as code, so that it reads (and copies) as one word.
       const suffix = entry.traceId ? ` · trace ${entry.traceId}` : '';
       const message = suffix && entry.message.endsWith(suffix) ? entry.message.slice(0, -suffix.length) : entry.message;
       const trace = entry.traceId ? ` · trace \`${entry.traceId}\`` : '';
       return { line: `\`${new Date(entry.time).toLocaleTimeString('en-GB')}\` **${entry.agent}** ${message}${trace}` };
-    });
+    }),
+    count: formatCount(shown.length, matching.length),
+    showMore: shown.length < matching.length ? [{ label: 'Show more' }] : [],
+  };
 }
 
 export function editorData(store: Store, spec: Spec, traceLink: ((spec: Spec) => string | undefined) | undefined): JsonObject {

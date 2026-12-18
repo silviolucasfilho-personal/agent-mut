@@ -8,6 +8,7 @@ import type { Component } from '../a2ui/protocol.ts';
 import { harnessById } from '../agents/harness.ts';
 import { defaultFlow, fallbackColumn, normalizeFlow } from './flow.ts';
 import type { Flow } from './flow.ts';
+import { parseActivity } from './activity.ts';
 import { LEDGER_FILE, appendLedgerLine, readLedgerFile } from './ledger.ts';
 import type { LedgerEntry } from './ledger.ts';
 import { readStoredQuestions } from './questions.ts';
@@ -251,7 +252,8 @@ interface Meta {
 
 export const AGENT_NAME = /^[a-z][a-z0-9-]{1,39}$/;
 const SAFE_ID = /^[a-z0-9_-]+$/i;
-const MAX_LOG = 200;
+/** The activity log holds the newest this many lines, in memory and in `.agent-mut/activity.jsonl`. */
+export const MAX_LOG = 200;
 
 // Documents are stored as Markdown with a header of `key: <JSON value>` lines.
 export function encodeDoc(meta: Record<string, unknown>, body: string): string {
@@ -483,8 +485,10 @@ export class Store extends EventEmitter {
     }
 
     try {
-      const lines = readFileSync(join(this.dir, 'activity.jsonl'), 'utf8').split('\n').filter(Boolean);
-      this.logEntries = lines.slice(-MAX_LOG).map((line) => JSON.parse(line) as LogEntry);
+      // A line that does not parse (one cut off while it was written) is skipped, not the whole log.
+      this.logEntries = parseActivity(readFileSync(join(this.dir, 'activity.jsonl'), 'utf8'))
+        .slice(-MAX_LOG)
+        .map(({ stored: _stored, ...entry }) => entry);
     } catch {
       this.logEntries = [];
     }

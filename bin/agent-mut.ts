@@ -106,6 +106,8 @@ async function main(): Promise<number> {
       return await commands.langfuse(ctx);
     case 'iteration':
       return await commands.iteration(ctx);
+    case 'activity':
+      return await commands.activity(ctx);
     case 'status':
       return await commands.status(ctx);
     case 'steps':

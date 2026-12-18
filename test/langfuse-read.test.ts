@@ -518,6 +518,6 @@ test('the activity log keeps the trace id of a step and the Activity tab shows i
   assert.equal(id, seedTraceId(`${basename(store.projectDir)}:${spec.id}:local:1`));
   assert.equal(store.activity().at(-1)!.traceId, id);
   await settle();
-  const log = (surfaces.data(APP_SURFACE) as { log: Array<{ line: string }> }).log;
+  const log = (surfaces.data(APP_SURFACE) as { log: { rows: Array<{ line: string }> } }).log.rows;
   assert.match(log[0]!.line, new RegExp(`\\*\\*spec\\*\\* made "Login" · trace \`${id}\`$`));
 });
