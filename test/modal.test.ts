@@ -240,6 +240,19 @@ test('the stylesheet centers the modal over a dimmed page, and bounds and scroll
   assert.equal(ruleBody(css, ".modal-panel[data-surface-type='archive_confirm']"), 'width: min(460px, 92vw);');
   // The trace tree dialog is wider on a wide screen, so that the tree and its detail fit side by side.
   assert.match(css, /@media \(min-width: 901px\) \{\s*\.modal-panel\[data-surface-type='trace_tree'\] \{\s*width: min\(960px, 94vw\);\s*\}\s*\}/);
-  // The backdrop is above the status pill and the connection notice.
-  for (const match of css.matchAll(/z-index: (\d+);/g)) assert.ok(Number(match[1]) <= 20, `z-index ${match[1]} is not above the modal`);
+  // The backdrop is above the status pill and the connection notice; only the stack of slow requests is above it.
+  // Comments are dropped, and a rule body holds no braces, so the rules inside an @media block keep their own selector.
+  const rules = css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g);
+  const zIndexes = [...rules].flatMap(([, selector, body]) =>
+    [...body!.matchAll(/z-index: (\d+);/g)].map((match) => ({ selector: selector!.trim(), zIndex: Number(match[1]) })),
+  );
+  assert.equal(zIndexes.length, [...css.matchAll(/z-index: (\d+);/g)].length, 'every z-index in web/style.css is read with its rule');
+  const backdropZIndex = zIndexes.find(({ selector }) => selector === '.modal-backdrop')?.zIndex;
+  assert.equal(backdropZIndex, 20, '.modal-backdrop has z-index 20');
+  const requestStack = zIndexes.filter(({ selector }) => selector === '#request-stack').map(({ zIndex }) => zIndex);
+  assert.deepEqual(requestStack, [25], '#request-stack has z-index 25');
+  assert.ok(requestStack[0]! > backdropZIndex!, '#request-stack is above the modal');
+  for (const { selector, zIndex } of zIndexes) {
+    if (selector !== '#request-stack') assert.ok(zIndex <= 20, `${selector} has z-index ${zIndex}, above the modal`);
+  }
 });
