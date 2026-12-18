@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderMarkdown, resolveRefs, surfacesOf } from '../src/a2ui/markdown.ts';
 import type { SurfaceView } from '../src/a2ui/markdown.ts';
+import type { Component } from '../src/a2ui/protocol.ts';
 import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { createApp, runAndReport } from '../src/server.ts';
 import { Store } from '../src/core/store.ts';
@@ -95,6 +96,18 @@ test('a Tree is an indented list: ▾ for an open node, ▸ for a closed one, no
   assert.equal(renderMarkdown(surface).markdown, ['- ▾ root', '  - ▸ a\\_1', '  - ▾ b', '    - **leaf** (selected)'].join('\n'));
   assert.equal(renderMarkdown(surface, { actions: true }).markdown.split('\n\n')[1], 'Select a node → `pick {"id":"<node id>"}`');
   assert.equal(renderMarkdown({ ...surface, dataModel: {} }).markdown, '_Nothing here._');
+});
+
+test('stickToEnd changes nothing in the Markdown render of a List', () => {
+  const list = { id: 'root', component: 'List', children: { path: '/items', componentId: 'item' } };
+  const surface = (root: Component): SurfaceView => ({
+    surfaceId: 'gen_list',
+    dataModel: { items: [{ text: 'first' }, { text: 'second' }] },
+    components: [root, { id: 'item', component: 'Text', text: { '@path': 'text' } }],
+  });
+  const sticky = renderMarkdown(surface({ ...list, stickToEnd: true })).markdown;
+  assert.equal(sticky, renderMarkdown(surface(list)).markdown);
+  assert.equal(sticky, '- first\n- second');
 });
 
 test('references in an action context are filled in from the data model', () => {

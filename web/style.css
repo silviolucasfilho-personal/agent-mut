@@ -185,6 +185,17 @@ body {
   overflow-x: auto;
 }
 
+/* A list with stickToEnd scrolls on its own, so that the renderer can keep its end in view. */
+.list-stick:not(.list-horizontal) {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.list-stick .card {
+  flex-shrink: 0;
+  min-width: 0;
+}
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -227,6 +238,11 @@ h5.text { font-size: 0.9rem; }
 
 /* A caption with no text yet, such as the link to the traces of a spec without an issue: show nothing. */
 .text-caption:empty {
+  display: none;
+}
+
+/* In a panel, a text with nothing in it takes no room either (a chat message has one plain and one Markdown text). */
+.panel .text:empty {
   display: none;
 }
 

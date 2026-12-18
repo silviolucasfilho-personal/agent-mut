@@ -2,9 +2,13 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { validateComponents } from '../src/a2ui/catalog.ts';
+import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
+import type { SurfaceView } from '../src/a2ui/markdown.ts';
+import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { conversationWindow, workspaceDigest } from '../src/agents/chat.ts';
-import { APP_SURFACE } from '../src/agents/dashboard.ts';
+import { APP_SURFACE, CHAT_ANSWERING, CHAT_SUGGESTIONS, CHAT_SURFACE, chatComponents } from '../src/agents/dashboard.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
 import { Store } from '../src/core/store.ts';
 import type { ChatMessage } from '../src/core/store.ts';
@@ -234,4 +238,143 @@ test('a sync neither creates nor changes an issue because of a conversation', as
   assert.equal(store.unshared(), unshared);
   await syncAll(store, github);
   assert.equal(JSON.stringify([github.issues, github.comments]), before);
+});
+
+// The chat panel
+
+type PanelMessage = { author: string; time: string; plain: string; markdown: string };
+const panelOf = (surfaces: Surfaces) => {
+  const data = surfaces.data(CHAT_SURFACE) as { chat: { messages: PanelMessage[]; answering: string; suggestions: Array<{ text: string }> }; input: string } | undefined;
+  assert.ok(data, 'the chat panel is open');
+  return data;
+};
+const viewOf = (surfaces: Surfaces, id: string): SurfaceView => surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === id)!;
+
+test('the components of the chat panel pass the catalog for an empty, a non-empty and an answering conversation', async () => {
+  assert.deepEqual(validateComponents(chatComponents(), { requireRoot: true }), []);
+  const llm = new HeldLlm();
+  const { surfaces, act } = workspace({ llm });
+  await act('chat.open');
+  const sending = act('chat.send', { text: 'What is blocked?' });
+  await settle();
+  // The panel keeps its components in every state: only its data changes.
+  assert.deepEqual(validateComponents(viewOf(surfaces, CHAT_SURFACE).components, { requireRoot: true }), []);
+  llm.release({ reply: 'Nothing.' });
+  await sending;
+  await settle();
+  assert.deepEqual(validateComponents(viewOf(surfaces, CHAT_SURFACE).components, { requireRoot: true }), []);
+  const list = chatComponents().find((component) => component.id === 'chat_messages')!;
+  assert.equal(list.stickToEnd, true);
+});
+
+test('the Chat button opens one Chat panel beside the board; a second press keeps it, and surface.close closes it', async () => {
+  const { surfaces, act } = workspace();
+  const created: string[] = [];
+  surfaces.on('message', (message: ServerMessage) => {
+    if ('createSurface' in message) created.push(message.createSurface.surfaceId);
+  });
+  assert.match(renderMarkdown(viewOf(surfaces, APP_SURFACE), { actions: true }).markdown, /\[Chat → `chat\.open \{\}`\] · \[Settings → `settings\.open \{\}`\]/);
+  await act('chat.open');
+  await act('chat.open');
+  assert.deepEqual(created, [CHAT_SURFACE]);
+  assert.ok(surfaces.has(APP_SURFACE));
+  assert.match(renderMarkdown(viewOf(surfaces, CHAT_SURFACE)).markdown, /^### Chat\n/);
+  await act('surface.close', { surfaceId: CHAT_SURFACE });
+  assert.equal(surfaces.has(CHAT_SURFACE), false);
+});
+
+test('a sent message shows at once with the answering line and an empty field, then the answer as Markdown; no full-screen loader', async () => {
+  const llm = new HeldLlm();
+  const { store, surfaces, act } = workspace({ llm });
+  const generating: number[] = [];
+  surfaces.on('message', (message: ServerMessage) => {
+    if ('updateDataModel' in message && message.updateDataModel.path === '/generating') generating.push(message.updateDataModel.value as number);
+  });
+  await act('chat.open');
+  surfaces.setData(CHAT_SURFACE, '/input', 'What is blocked?');
+  const sending = act('chat.send', { text: 'What is blocked?' });
+  await settle();
+  let panel = panelOf(surfaces);
+  assert.equal(panel.input, '');
+  assert.deepEqual(panel.chat.messages.map((m) => [m.author, m.plain, m.markdown]), [['You', 'What is blocked?', '']]);
+  assert.equal(panel.chat.messages[0]!.time, new Date(store.chatMessages()[0]!.time).toLocaleTimeString('en-GB'));
+  assert.equal(panel.chat.answering, CHAT_ANSWERING);
+  assert.deepEqual(panel.chat.suggestions, []);
+
+  llm.release({ reply: '**Payments** waits for a person.' });
+  await sending;
+  await settle();
+  panel = panelOf(surfaces);
+  assert.deepEqual(panel.chat.messages.map((m) => [m.author, m.plain, m.markdown]), [
+    ['You', 'What is blocked?', ''],
+    ['agent-mut', '', '**Payments** waits for a person.'],
+  ]);
+  assert.equal(panel.chat.answering, '');
+  assert.deepEqual(generating, []);
+});
+
+test('an empty message keeps the field and adds nothing; a failing call clears the answering line and keeps the message', async () => {
+  const { surfaces, act } = workspace({ llm: new FakeLlm() });
+  await act('chat.open');
+  surfaces.setData(CHAT_SURFACE, '/input', '   ');
+  await act('chat.send', { text: '   ' });
+  await settle();
+  assert.equal(statusOf(surfaces), '⚠ Type a message.');
+  assert.equal(panelOf(surfaces).input, '   ');
+  assert.deepEqual(panelOf(surfaces).chat.messages, []);
+  assert.equal(panelOf(surfaces).chat.suggestions.length, 3);
+
+  await act('chat.send', { text: 'What is blocked?' });
+  await settle();
+  assert.equal(statusOf(surfaces), '⚠ no answer queued');
+  const panel = panelOf(surfaces);
+  assert.deepEqual(panel.chat.messages.map((m) => m.plain), ['What is blocked?']);
+  assert.equal(panel.chat.answering, '');
+  assert.equal(panel.input, '');
+});
+
+test('the suggestions show only while the conversation is empty, and New conversation brings them back', async () => {
+  const { surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'Nothing.' }]) });
+  await act('chat.open');
+  const empty = { messages: [], answering: '', suggestions: CHAT_SUGGESTIONS.map((text) => ({ text })) };
+  assert.deepEqual(panelOf(surfaces).chat, empty);
+  // What a suggestion button sends.
+  await act('chat.send', { text: CHAT_SUGGESTIONS[0] });
+  await settle();
+  assert.deepEqual(panelOf(surfaces).chat.messages.map((m) => m.plain || m.markdown), [CHAT_SUGGESTIONS[0], 'Nothing.']);
+  assert.deepEqual(panelOf(surfaces).chat.suggestions, []);
+  await act('chat.new');
+  await settle();
+  assert.deepEqual(panelOf(surfaces).chat, empty);
+});
+
+test('a change of the conversation outside the panel (as from `agent-mut act chat.send`) updates the open panel, and keeps what is typed', async () => {
+  const { store, surfaces, act } = workspace();
+  await act('chat.open');
+  surfaces.setData(CHAT_SURFACE, '/input', 'half typed');
+  store.setChatBusy(true);
+  store.addChatMessage(message('user', 'From the terminal'));
+  await settle();
+  const panel = panelOf(surfaces);
+  assert.deepEqual(panel.chat.messages.map((m) => [m.author, m.plain]), [['You', 'From the terminal']]);
+  assert.equal(panel.chat.answering, CHAT_ANSWERING);
+  assert.equal(panel.input, 'half typed');
+});
+
+test('the chat panel renders as Markdown with the messages in order, and with actions shows what Send, New conversation and the suggestions send', async () => {
+  const { store, surfaces, act } = workspace();
+  await act('chat.open');
+  const empty = renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown;
+  for (const text of CHAT_SUGGESTIONS) assert.ok(empty.includes(`[${text} → \`chat.send ${JSON.stringify({ text })}\`]`), text);
+  assert.ok(empty.includes('[Send → `chat.send {"text":""}`] · [New conversation → `chat.new {}`]'));
+
+  store.addChatMessage(message('user', 'What is *blocked*?'));
+  store.addChatMessage(message('assistant', '## Blocked\n\n- **Payments** waits.'));
+  store.addChatMessage(message('user', 'And the other one?'));
+  await settle();
+  const markdown = renderMarkdown(viewOf(surfaces, CHAT_SURFACE)).markdown;
+  // The user's text is plain (escaped); the answer keeps its Markdown.
+  const at = ['**You**', 'What is \\*blocked\\*?', '**agent-mut**', '## Blocked\n\n- **Payments** waits.', 'And the other one?'].map((part) => markdown.indexOf(part));
+  assert.ok(at.every((index, i) => index >= 0 && (i === 0 || index > at[i - 1]!)), `out of order: ${at.join(', ')}`);
+  assert.doesNotMatch(markdown, /What is blocked, and why\?/);
 });

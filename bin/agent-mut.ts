@@ -18,7 +18,7 @@ import { renderMarkdown, resolveRefs, surfacesOf } from '../src/a2ui/markdown.ts
 import type { SurfaceView } from '../src/a2ui/markdown.ts';
 import { getPointer } from '../src/a2ui/protocol.ts';
 import type { Json, JsonObject, ServerMessage } from '../src/a2ui/protocol.ts';
-import { ANSWER_SURFACE, APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
+import { ANSWER_SURFACE, APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { realpathSync } from 'node:fs';
 import { pushPrompts, promptStatus } from '../src/agents/prompts.ts';
 import { stepRecorder } from '../src/agents/step-trace.ts';
@@ -372,6 +372,13 @@ async function main(): Promise<number> {
         views = surfacesOf(live ?? local().surfaces.snapshot());
         source = live ? `live from http://127.0.0.1:${port}` : 'read from .agent-mut (the workspace is not running)';
         if (values.surface !== undefined) views = views.filter((view) => view.surfaceId === values.surface);
+        // The chat is read from the files when its panel is not open, so that looking at it opens no panel in a browser.
+        if (views.length === 0 && values.surface === CHAT_SURFACE) {
+          const app = local();
+          app.runtime.context.dashboard.openChat();
+          views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === CHAT_SURFACE);
+          source = 'the current conversation, read from .agent-mut';
+        }
         if (views.length === 0) {
           process.stderr.write(`There is no surface "${values.surface}".\n`);
           return 1;

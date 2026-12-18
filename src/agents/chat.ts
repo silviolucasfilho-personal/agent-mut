@@ -116,6 +116,8 @@ export const chatAgent: Agent = {
   name: 'chat',
   description: 'Answers questions about the flow and the specs from the state of the board, in a conversation. Changes nothing.',
   actions: {
+    // The panel beside the board; it never uses the full-screen loader of `Dashboard.trackGeneration`.
+    open: (_input, { dashboard }) => dashboard.openChat(),
     send: async (input, context) => {
       const { store, dashboard, llm } = context;
       const text = typeof input.text === 'string' ? input.text.trim() : '';
@@ -127,6 +129,8 @@ export const chatAgent: Agent = {
       try {
         const request = { ...chatPrompt(workspaceDigest(store), conversationWindow(store.chatMessages()), text), schema: CHAT_SCHEMA };
         store.addChatMessage({ role: 'user', text, time: new Date().toISOString() });
+        // Accepted: the field of the chat panel is emptied; the panel's answering line follows the busy state.
+        dashboard.clearChatInput();
         dashboard.status('The chat is answering…');
         // No spec is passed anywhere: the call counts against no spec's budget.
         const answer = await tracedGeneration(context, 'chat', assistantRequest(context, request), (call) => llm.json(call));

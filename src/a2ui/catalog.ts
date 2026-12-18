@@ -43,9 +43,11 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
     enums: { justify: JUSTIFY, align: ALIGN },
   },
   List: {
-    description: 'A scrolling list of children.',
+    description:
+      'A scrolling list of children. With stickToEnd: true the list stays scrolled to its end when its items change, ' +
+      'unless the user had scrolled away from the end (a chat, a log).',
     required: ['children'],
-    optional: ['direction', 'align'],
+    optional: ['direction', 'align', 'stickToEnd'],
     childListProps: ['children'],
     enums: { direction: ['vertical', 'horizontal'], align: ALIGN },
   },
