@@ -160,12 +160,16 @@ test('a click on the topmost backdrop closes only the topmost modal, then the on
   assert.deepEqual(closed, ['trace_tree', 'langfuse']);
 });
 
-for (const [below, above] of [
+// Typed as plain strings: deepEqual(closed, [above]) narrows `closed` to the type of `[above]`,
+// and a literal type there would reject the later `closed.push(id)`.
+const STACKS: Array<[below: string, above: string]> = [
   ['spec_editor', 'archive_confirm'],
   ['spec_editor', 'trace_tree'],
   ['langfuse', 'trace_tree'],
   ['chat', 'spec_editor'],
-] as const) {
+];
+
+for (const [below, above] of STACKS) {
   test(`Escape closes ${above} over ${below} first, then ${below} once that is gone`, () => {
     const { doc, closed, place } = page();
     const lower = place(below);
