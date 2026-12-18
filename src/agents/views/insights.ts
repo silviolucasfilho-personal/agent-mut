@@ -84,9 +84,15 @@ export function insightsSections(result: Insights, title: (issue: number) => str
 /** The data of the tab at `/insights`: the period as the picker binds it, and the sections or the empty sentence. */
 export function insightsData(result: Insights, title: (issue: number) => string | undefined, period: Period): JsonObject {
   if (result.empty) return { period: [period], empty: [{ text: INSIGHTS_EMPTY }], sections: [] };
-  const sections = insightsSections(result, title).map((s) => ({
+  // A per-agent row and a "what went wrong" row carry the filter their *Show steps* button sets in the Steps tab.
+  const focus = (section: number, index: number): JsonObject[] => {
+    const agent = section === 1 ? result.perAgent[index]?.agent : undefined;
+    const outcome = section === 3 ? result.wrong[index]?.outcome : undefined;
+    return agent || outcome ? [{ agent: agent ?? '', outcome: outcome ?? '' }] : [];
+  };
+  const sections = insightsSections(result, title).map((s, section) => ({
     title: s.title,
-    lines: s.lines.map((text) => ({ text })),
+    lines: s.lines.map((text, index) => ({ text, steps: focus(section, index) })),
     links: s.links,
     charts: s.charts.map((source) => ({ source })),
   }));
@@ -104,9 +110,11 @@ export function insightsText(result: Insights, title: (issue: number) => string 
 /** The components of the tab; everything below the picker comes from `/insights`. */
 export function insightsTab(ui: Builder): string {
   const line = ui.add('Text', { text: bind('text'), plain: true });
+  const focus = ui.add('Button', { child: ui.text('Show steps'), action: event('steps.focus', { agent: bind('agent'), outcome: bind('outcome') }), variant: 'borderless' }, 'insights_steps');
+  const row = ui.row([ui.add('Text', { text: bind('text'), plain: true }), ui.row(each('steps', focus))], { align: 'center' });
   const link = ui.add('Button', { child: ui.add('Text', { text: bind('text'), plain: true }), action: event('spec.open', { id: bind('id') }), variant: 'borderless' });
   const chart = ui.add('Mermaid', { source: bind('source'), title: 'Steps per day' });
-  const section = ui.column([ui.text(bind('title'), 'h4'), ui.column(each('lines', line)), ui.column(each('links', link)), ui.column(each('charts', chart))]);
+  const section = ui.column([ui.text(bind('title'), 'h4'), ui.column(each('lines', row)), ui.column(each('links', link)), ui.column(each('charts', chart))]);
   return ui.column(
     [
       ui.add(
