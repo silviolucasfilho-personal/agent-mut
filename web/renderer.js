@@ -340,6 +340,8 @@ const renderers = {
       if (locked) return;
       const next = multiple ? (selected.includes(value) ? selected.filter((v) => v !== value) : [...selected, value]) : [value];
       writeBinding(component, scope, surface, next, true);
+      // After the binding is written, so that a context bound to the value sends the new choice.
+      if (component.action) fire(component.action, component, scope, surface);
     };
     const group = el('div', { class: `choices${component.displayStyle === 'chips' ? ' choices-chips' : ''}`, role: 'group' });
     options.forEach((option, index) => {

@@ -14,6 +14,8 @@ import { endIteration, iterationStatus, startIteration } from '../core/iteration
 import { filterEntries, formatEntries, ledgerPath, readLedgerFile } from '../core/ledger.ts';
 import type { LedgerFilter } from '../core/ledger.ts';
 import { historyMarkdown, specHistory } from '../core/specHistory.ts';
+import { insights } from '../core/insights.ts';
+import { insightsText } from '../agents/views/insights.ts';
 import type { Store } from '../core/store.ts';
 import type { GitHub } from '../github/gh.ts';
 import { describeReport, syncAll } from '../github/sync.ts';
@@ -440,6 +442,26 @@ export async function steps(ctx: CommandContext): Promise<number> {
   const entries = (await liveSteps(port, store.projectDir)) ?? readLedgerFile(ledgerPath(store.projectDir)).entries;
   const selected = filterEntries(entries, filter);
   process.stdout.write(`${values.json ? JSON.stringify(selected, null, 2) : formatEntries(selected)}\n`);
+  return 0;
+}
+
+/**
+ * `agent-mut insights [--days N] [--json]`: the figures of the Insights tab for the last N days (7 by default), from the
+ * ledger file and the specs on disk; no running workspace is needed. `--json` prints the object of `insights()`, with
+ * each spec's title added.
+ */
+export async function insightsCommand(ctx: CommandContext): Promise<number> {
+  const { values, store } = ctx;
+  const raw = values.days ?? '7';
+  if (!/^\d+$/.test(raw) || Number(raw) < 1) {
+    process.stderr.write(`--days must be a whole number above 0, not "${raw}".\n`);
+    return 2;
+  }
+  const now = Date.now();
+  const result = insights(readLedgerFile(ledgerPath(store.projectDir)).entries, { since: now - Number(raw) * 86_400_000, now });
+  const title = (issue: number): string | undefined => store.specByIssue(issue)?.title;
+  const json = { ...result, perSpec: result.perSpec.map((row) => ({ ...row, title: title(row.issue) ?? `#${row.issue}` })) };
+  process.stdout.write(`${values.json ? JSON.stringify(json, null, 2) : insightsText(result, title)}\n`);
   return 0;
 }
 

@@ -70,9 +70,9 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
   CheckBox: { description: 'A boolean toggle. value is a two-way data binding.', required: ['label', 'value'], optional: [] },
   ChoicePicker: {
     description:
-      'Pick from options [{label, value, disabled?}]. value is a two-way binding to a list of strings. disabledFor {value: binding to a list, values: [...]} switches the whole picker off while that list holds one of the values.',
+      'Pick from options [{label, value, disabled?}]. value is a two-way binding to a list of strings. disabledFor {value: binding to a list, values: [...]} switches the whole picker off while that list holds one of the values. action, when set, is sent after the choice changes (bind the value in its context to send the new choice).',
     required: ['options', 'value'],
-    optional: ['label', 'variant', 'displayStyle', 'disabledFor'],
+    optional: ['label', 'variant', 'displayStyle', 'disabledFor', 'action'],
     enums: { variant: ['mutuallyExclusive', 'multipleSelection'], displayStyle: ['checkbox', 'chips'] },
   },
   Badge: {

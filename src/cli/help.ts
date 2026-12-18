@@ -21,6 +21,7 @@ Usage:
   agent-mut run report [id] [--json]  Print the report of a run (the last one without an id): merged, waiting, not started, totals
   agent-mut steps [--issue N | --card sN] [--agent NAME] [--run ID] [--outcome X] [-n LIMIT] [--json]
                                  List the step ledger of this machine, newest first (20 by default); works without Langfuse
+  agent-mut insights [--days N] [--json]  Print how the agents are doing over the last N days (7 by default), from the ledger
   agent-mut langfuse push | status  Create the Langfuse prompt of every agent that has none; show where each agent's instructions come from
   agent-mut langfuse traces [--issue N | --card sN] [--step NAME] [--run ID] [--outcome X] [--actor X] [-n LIMIT]
                                  List the traces, newest first (20 by default)
@@ -38,7 +39,7 @@ Options:
   --sync-interval <seconds>  serve: time between automatic syncs (default 60, at least 15)
   --model <name>     Claude Code model for the agents (default: sonnet, or $AGENT_MUT_MODEL);
                      an agent that names its own model, or runs on Pi, uses that
-  --tab <title>      render: only this tab (Board, Flow, Agents, Activity)
+  --tab <title>      render: only this tab (Board, Flow, Agents, Activity, Insights)
   --spec <id|issue>  render: only this spec, opened in the editor (the answer form when it waits for a person)
   --surface <id>     render: only this surface; act: the surface whose data {"@path": …} refers to (default app)
   --actions          render: show the action behind every button, card and column
@@ -51,6 +52,7 @@ Options:
   --grep <text>      activity: only the lines that hold this text (case ignored; plain text, not a pattern)
   --json             activity: each line as stored, one JSON object per line
   --agent <name>, --json  steps: only this agent's steps; print the entries as one JSON array
+  --days <n>, --json insights: the last n days (default 7); print the figures as JSON
   -h, --help         Show this help
 
 Langfuse is on when LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_BASE_URL are set and
@@ -92,5 +94,6 @@ export const OPTIONS = {
   last: { type: 'boolean', default: false },
   open: { type: 'boolean', default: false },
   agent: { type: 'string' },
+  days: { type: 'string' },
   help: { type: 'boolean', short: 'h', default: false },
 } as const;
