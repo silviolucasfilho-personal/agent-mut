@@ -12,7 +12,10 @@ import type { IssueTraceRow, TraceReads, TreeNode } from '../langfuse-commands.t
 import { ASSISTANT_HARNESSES, PROVIDER_NAMES, effectiveAssistant } from './assistant-setting.ts';
 import { API_KEY_MISSING, DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
-import { agentData, archivedData, boardData, commentData, countData, editorData, flowData, generatedData, graphData, logData, runData, settingsData, specOrder, traceText } from './views/data.ts';
+import { DEFAULT_ACTIVITY_VIEW, agentData, archivedData, boardData, commentData, countData, editorData, flowData, generatedData, graphData, logData, runData, settingsData, specOrder, traceText } from './views/data.ts';
+import type { ActivityView } from './views/data.ts';
+import { ACTIVITY_PAGE, agentNames } from '../core/activity.ts';
+import { MAX_LOG } from '../core/store.ts';
 
 export { tracesChoiceLabel } from './views/app.ts';
 
@@ -134,6 +137,10 @@ export class Dashboard {
   private admin = false;
   /** Whether an API harness can be used: the entry point found its key. */
   apiKeySet = false;
+  /** The filter of the Activity tab and how many lines it shows; in memory only, for this workspace. */
+  private activityView: ActivityView = DEFAULT_ACTIVITY_VIEW;
+  /** The agents the Activity tab's picker offers now; a line from another agent rebuilds the components. */
+  private logAgents = '';
 
   constructor(store: Store, surfaces: Surfaces, info: string) {
     this.store = store;
@@ -157,7 +164,8 @@ export class Dashboard {
       counts: countData(this.store),
       flow: flowData(this.store),
       agents: agentData(this.store, this.promptVersions),
-      log: logData(this.store),
+      log: logData(this.store, this.activityView),
+      activityFilter: { text: '', agent: [''] },
       run: runData(this.store),
       chat: this.chatData(),
     });
@@ -330,6 +338,24 @@ export class Dashboard {
     this.surfaces.setData(APP_SURFACE, path, value);
   }
 
+  // Activity tab
+
+  /**
+   * Filters the Activity tab to the lines that hold `text` (case ignored) and, with an agent, to that agent's lines;
+   * it shows the first 60 again. The fields show the filter, also when it came from `agent-mut act`.
+   */
+  setActivityFilter(text: string, agent: string | undefined): void {
+    this.activityView = { text, agent, shown: ACTIVITY_PAGE };
+    this.surfaces.setData(APP_SURFACE, '/activityFilter', { text, agent: [agent ?? ''] });
+    this.surfaces.setData(APP_SURFACE, '/log', logData(this.store, this.activityView));
+  }
+
+  /** Shows every matching line the log holds (it keeps the newest 200), under the same filter. */
+  showMoreActivity(): void {
+    this.activityView = { ...this.activityView, shown: MAX_LOG };
+    this.surfaces.setData(APP_SURFACE, '/log', logData(this.store, this.activityView));
+  }
+
   // Spec editor
 
   /** Opens a spec: the answer form when it waits for a person, otherwise the editor. */
@@ -467,8 +493,10 @@ export class Dashboard {
     const kinds = this.pending;
     this.pending = new Set();
     const structure = kinds.has('flow') || kinds.has('agents');
+    // A line from an agent the Activity tab's picker does not offer yet: its options are part of the components.
+    const newLogAgents = kinds.has('log') && agentNames(this.store.activity()).join('\n') !== this.logAgents;
+    if (structure || newLogAgents) this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
     if (structure) {
-      this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
       this.surfaces.setData(APP_SURFACE, '/flow', flowData(this.store));
       this.surfaces.setData(APP_SURFACE, '/agents', agentData(this.store, this.promptVersions));
     }
@@ -490,7 +518,8 @@ export class Dashboard {
     if (kinds.has('assistant')) {
       for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) this.surfaces.setData(id, '/settings', settingsData(this.store, this.apiKeySet));
     }
-    if (kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', logData(this.store));
+    // The filter is applied again, so a new line shows at once when it matches, and only then.
+    if (kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', logData(this.store, this.activityView));
     if (kinds.has('runs') || kinds.has('specs')) this.surfaces.setData(APP_SURFACE, '/run', runData(this.store));
     if (kinds.has('chat')) {
       this.surfaces.setData(APP_SURFACE, '/chat', this.chatData());
@@ -565,6 +594,7 @@ export class Dashboard {
 
   /** The components of the `app` surface; they are built in `views/app.ts`. */
   private appComponents(): Component[] {
+    this.logAgents = agentNames(this.store.activity()).join('\n');
     return appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet });
   }
 

@@ -12,6 +12,8 @@ Usage:
   agent-mut act <action> [json]  Send an action, as a button of the interface would (context from the argument or stdin)
   agent-mut chat [--new] [<message>]  Ask the chat and print the answer as Markdown (the message from the arguments
                                  or stdin); on a terminal without a message, a conversation: /new, /help, /exit
+  agent-mut activity [--agent NAME] [--grep TEXT] [-n LIMIT] [--json]
+                                 Print the lines of the activity log, newest first (60 by default)
   agent-mut iteration start <title> | end | status  Track work done outside the board as an issue labelled "iteration"
   agent-mut run [start|stop|status]  Let the agents work through the board on their own; stop it; show where it is
   agent-mut langfuse push | status  Create the Langfuse prompt of every agent that has none; show where each agent's instructions come from
@@ -39,6 +41,9 @@ Options:
   --new              chat: start a new conversation first
   --outcome <text>   iteration end: what the work achieved, one paragraph; langfuse traces: only this outcome
   --issue, --card, --step, --run, --actor, --trace, -n, --last, --open  langfuse traces | show | web: see above
+  --agent <name>     activity: only the lines of this agent
+  --grep <text>      activity: only the lines that hold this text (case ignored; plain text, not a pattern)
+  --json             activity: each line as stored, one JSON object per line
   -h, --help         Show this help
 
 Langfuse is on when LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_BASE_URL are set and
@@ -75,6 +80,9 @@ export const OPTIONS = {
   actor: { type: 'string' },
   trace: { type: 'string' },
   limit: { type: 'string', short: 'n' },
+  agent: { type: 'string' },
+  grep: { type: 'string' },
+  json: { type: 'boolean', default: false },
   last: { type: 'boolean', default: false },
   open: { type: 'boolean', default: false },
   help: { type: 'boolean', short: 'h', default: false },
