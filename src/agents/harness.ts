@@ -1,5 +1,6 @@
 // The coding harnesses an agent can run on. Only a harness whose own tools can be
-// switched off completely is offered (Claude Code and Pi). The others are known by
+// switched off completely is offered (Claude Code, Pi and Google Antigravity, whose
+// `--mode plan --sandbox` switches off its write tools). The others are known by
 // id and name, so they can be shown and refused with a reason.
 
 import { accessSync, constants } from 'node:fs';
@@ -27,7 +28,7 @@ export const HARNESSES: Harness[] = [
   { id: 'pi', name: 'Pi', kind: 'cli', program: 'pi' },
   { id: 'anthropic-api', name: 'Anthropic API', kind: 'api', program: '' },
   { id: 'codex', name: 'Codex CLI', kind: 'cli', program: 'codex', unavailable: CANNOT_SWITCH_OFF },
-  { id: 'agy', name: 'Google Antigravity', kind: 'cli', program: 'agy', unavailable: CANNOT_SWITCH_OFF },
+  { id: 'agy', name: 'Google Antigravity', kind: 'cli', program: 'agy' },
   { id: 'opencode', name: 'OpenCode', kind: 'cli', program: 'opencode', unavailable: CANNOT_SWITCH_OFF },
   { id: 'grok', name: 'Grok', kind: 'cli', program: 'grok', unavailable: CANNOT_SWITCH_OFF },
   { id: 'muse', name: 'Muse Code', kind: 'cli', program: 'muse', unavailable: CANNOT_SWITCH_OFF },
@@ -36,8 +37,8 @@ export const HARNESSES: Harness[] = [
 
 export const DEFAULT_HARNESS = 'claude';
 
-/** The harnesses whose agents may have tools: Claude Code has its own, agent-mut supplies them for the API. */
-export const TOOL_HARNESSES: string[] = ['claude', 'anthropic-api'];
+/** The harnesses whose agents may have tools: Claude Code and Google Antigravity have their own, agent-mut supplies them for the API. */
+export const TOOL_HARNESSES: string[] = ['claude', 'anthropic-api', 'agy'];
 
 export function harnessById(id: string): Harness | undefined {
   return HARNESSES.find((harness) => harness.id === id);
@@ -86,7 +87,7 @@ export function checkAgentSave(agent: { harness?: string; tools: Tool[] }, looku
   if (!harness) throw new Error(`Unknown harness "${id}".`);
   if (harness.unavailable) throw new Error(`${harness.name} is ${harness.unavailable}.`);
   if (!TOOL_HARNESSES.includes(harness.id) && agent.tools.length > 0) {
-    throw new Error(`${harness.name} cannot have tools: tools are only for Claude Code and Anthropic API.`);
+    throw new Error(`${harness.name} cannot have tools: tools are only for Claude Code, Google Antigravity and Anthropic API.`);
   }
   const apiOnly = agent.tools.find((tool) => toolUnavailable(harness.id, tool) !== undefined);
   if (apiOnly) throw new Error(`${harness.name} cannot have the ${apiOnly} tool: ${TRACES_API_ONLY}.`);

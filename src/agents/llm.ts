@@ -1,5 +1,6 @@
 // The language model behind the agents. It runs through the local `claude` CLI in
-// headless mode; an agent on Pi runs through `pi`, always without tools. By default every tool is switched off: an agent can only return
+// headless mode; an agent on Pi runs through `pi`, always without tools; an agent on Google Antigravity runs
+// through `agy`, in its `plan` mode (or `accept-edits` with the `edit` tool) inside its sandbox. By default every tool is switched off: an agent can only return
 // JSON, and agent-mut decides what to do with it. An agent that was granted tools
 // gets file tools inside one directory, and nothing else.
 
@@ -18,7 +19,7 @@ export interface LlmRequest {
   schema: Record<string, unknown>;
   /** Ends the request early: the model process is stopped and the call fails. */
   signal?: AbortSignal;
-  /** The harness to run on: `claude` (the default), `pi` or `anthropic-api`. */
+  /** The harness to run on: `claude` (the default), `pi`, `agy` or `anthropic-api`. */
   harness?: string;
   /** The model, passed to the harness as it is. */
   model?: string;
@@ -164,6 +165,88 @@ export async function runPi(request: LlmRequest, spawnProgram: Spawn = run, time
   }
 }
 
+/** The mode Google Antigravity runs in: `plan` cannot change files, `accept-edits` can. */
+export type AgyMode = 'plan' | 'accept-edits';
+
+/** What `agy --output-format json` prints. Every part is optional. */
+export interface AgyOutput {
+  status?: unknown;
+  structured_output?: unknown;
+  response?: unknown;
+  usage?: { input_tokens?: unknown; output_tokens?: unknown; cache_read_tokens?: unknown };
+}
+
+/**
+ * The arguments of Google Antigravity: exactly these, plus `--model` when the agent names one. The prompt
+ * comes last and is attached with `=`, so that `-p` never takes the next flag as its value.
+ */
+export function agyArgs(request: LlmRequest, mode: AgyMode): string[] {
+  const prompt = request.system ? `${request.system}\n\n${request.prompt}` : request.prompt;
+  return [
+    '--no-server',
+    '--disable-slash-commands',
+    '--output-format', 'json',
+    '--json-schema', JSON.stringify(request.schema),
+    '--sandbox',
+    '--mode', mode,
+    ...(request.model ? ['--model', request.model] : []),
+    `-p=${prompt}`,
+  ];
+}
+
+/** The JSON of a text: its last fenced block (```json or ```), else the whole text; undefined when there is none. */
+function jsonInText(text: string): unknown {
+  const blocks = [...text.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```/g)];
+  const block = blocks[blocks.length - 1];
+  try {
+    return JSON.parse(block ? block[1]! : text.trim());
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Google Antigravity's output, with the answer in `structured_output`. When that is missing, the answer is the
+ * JSON in `response`. Fails when the output is not JSON, its `status` is not `SUCCESS`, or there is no answer.
+ */
+export function parseAgyOutput(stdout: string, stderr = ''): AgyOutput {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    parsed = undefined;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`The language model gave no readable answer: ${(stderr || stdout).trim().slice(0, 300)}`);
+  }
+  const output = parsed as AgyOutput;
+  if (output.status !== undefined && output.status !== 'SUCCESS') {
+    const detail = typeof output.response === 'string' ? ` ${output.response.slice(0, 300)}` : '';
+    throw new Error(`The language model failed: status ${String(output.status).slice(0, 100)}${detail}`);
+  }
+  let answer = output.structured_output;
+  if ((answer === undefined || answer === null) && typeof output.response === 'string') answer = jsonInText(output.response);
+  if (answer === undefined || answer === null) throw new Error('The language model failed: no structured answer');
+  return { ...output, structured_output: answer };
+}
+
+/** Runs Google Antigravity in `cwd`, reports its tokens to `onMeta`, and returns its output with the answer in `structured_output`. */
+export async function runAgy(request: LlmRequest, mode: AgyMode, cwd: string, spawnProgram: Spawn, timeoutMs: number): Promise<AgyOutput> {
+  let result;
+  try {
+    result = await spawnProgram('agy', agyArgs(request, mode), { cwd, timeoutMs, signal: request.signal });
+  } catch (error) {
+    const reason = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'Google Antigravity is not installed' : (error as Error).message;
+    throw new Error(`The language model is not available: ${reason}`);
+  }
+  const output = parseAgyOutput(result.stdout, result.stderr);
+  if (output.usage && typeof output.usage === 'object') {
+    const usage = output.usage;
+    request.onMeta?.(metaOf({ usage: { input_tokens: usage.input_tokens, output_tokens: usage.output_tokens, cache_read_input_tokens: usage.cache_read_tokens } }));
+  }
+  return output;
+}
+
 export class ClaudeCli implements Llm {
   readonly name: string;
   private readonly model: string;
@@ -196,6 +279,15 @@ export class ClaudeCli implements Llm {
     const api = this.apiFor(request);
     if (api) return api.json(request);
     if (request.harness === 'pi') return runPi(request, this.spawnProgram);
+    if (request.harness === 'agy') {
+      // `plan` mode can still read files, so it runs in an empty temporary directory that is removed afterwards.
+      const dir = await mkdtemp(join(tmpdir(), 'agent-mut-agy-'));
+      try {
+        return (await runAgy(request, 'plan', dir, this.spawnProgram, 300_000)).structured_output;
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
     // No tools; the working directory is neutral so that no project files are picked up.
     return (await this.invoke(request, ['--tools', ''], tmpdir(), 300_000)).structured_output;
   }
@@ -203,6 +295,11 @@ export class ClaudeCli implements Llm {
   async work(request: WorkRequest): Promise<WorkResult> {
     const api = this.apiFor(request);
     if (api) return api.work(request);
+    if (request.harness === 'agy') {
+      // Inside its sandbox; `plan` cannot change files. Antigravity reports no refused tool calls.
+      const output = await runAgy(request, request.tools === 'edit' ? 'accept-edits' : 'plan', request.cwd, this.spawnProgram, 1_800_000);
+      return { answer: output.structured_output, denied: [] };
+    }
     // Only file tools: no shell, no network. In headless mode the CLI refuses every
     // path outside the working directory, also through symlinks.
     const args =

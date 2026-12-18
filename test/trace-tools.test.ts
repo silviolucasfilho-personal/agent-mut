@@ -72,7 +72,7 @@ test('traces is available on the Anthropic API only: Claude Code and Pi are refu
   assert.throws(() => checkAgentSave({ harness: 'claude', tools: ['read', 'traces'] }, anyProgram), /Claude Code cannot have the traces tool: agent-mut provides the tools only on the Anthropic API\./);
   // Pi has no tools at all, which is said first.
   assert.throws(() => checkAgentSave({ harness: 'pi', tools: ['read', 'traces'] }, anyProgram), /Pi cannot have tools/);
-  assert.equal(tracesChoiceLabel(), 'Read Langfuse traces (not available on Claude Code and Pi: agent-mut provides the tools only on the Anthropic API)');
+  assert.equal(tracesChoiceLabel(), 'Read Langfuse traces (not available on Claude Code, Pi and Google Antigravity: agent-mut provides the tools only on the Anthropic API)');
 });
 
 test('the Agents tab offers traces, off by default, and agent.save stores it only when it is sent', async () => {
