@@ -32,8 +32,8 @@ export const RUN_REPORT_SURFACE = 'run_report';
 /** The line under the last message of the chat panel while the chat answers. */
 export const CHAT_ANSWERING = 'agent-mut is answering…';
 /** What an empty conversation offers to ask; each is sent as it is. */
-export const CHAT_SUGGESTIONS = ['What is blocked, and why?', 'What happened in the last run?', 'What should I look at next?'];
-/** The fourth suggestion of an empty conversation: it fills the field with `fill` instead of sending. */
+export const CHAT_SUGGESTIONS = ['What is blocked, and why?', 'What happened in the last run?', 'What should I look at next?', 'What did the last run cost?'];
+/** The last suggestion of an empty conversation: it fills the field with `fill` instead of sending. */
 export const CHAT_IDEA = { text: 'I have an idea…', fill: 'I have an idea: ' };
 /** What the Traces section and the tree panel show while Langfuse is being read. */
 export const READING_LANGFUSE = 'Reading from Langfuse…';

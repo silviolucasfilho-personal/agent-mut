@@ -115,6 +115,15 @@ function groupBy<T>(items: T[], key: (item: T) => string | undefined): Map<strin
   return groups;
 }
 
+/**
+ * The figures of the last `days` days up to `now` as `agent-mut insights --json` prints them, and as the chat's
+ * `insights` lookup reads them: the object of `insights()` with each spec's title added (`#N` when it is unknown).
+ */
+export function insightsJson(entries: LedgerEntry[], days: number, now: number, title: (issue: number) => string | undefined) {
+  const result = insights(entries, { since: now - days * DAY, now });
+  return { ...result, perSpec: result.perSpec.map((row) => ({ ...row, title: title(row.issue) ?? `#${row.issue}` })) };
+}
+
 /** The figures of the period from every entry of the ledger (older ones too: lead time needs a spec's first step). */
 export function insights(entries: LedgerEntry[], { since, now }: { since?: number; now: number }): Insights {
   const inPeriod = entries.filter((entry) => {

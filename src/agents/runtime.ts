@@ -77,6 +77,7 @@ export const messagesOf = (request: Pick<LlmRequest, 'system' | 'prompt'>): Arra
 /**
  * Runs a model call outside a column agent's step as one trace: a single root generation with a fixed name, with its harness and model.
  * With Langfuse on or off, the call is one `call` line in the step ledger: its name, harness, model, time, outcome, tokens and cost.
+ * `metadata` is added to the trace's own: names and numbers only, never content.
  */
 export async function tracedGeneration<T>(
   context: Context,
@@ -84,6 +85,7 @@ export async function tracedGeneration<T>(
   request: LlmRequest,
   call: (request: LlmRequest) => Promise<T>,
   answerOf: (result: T) => unknown = (result) => result,
+  metadata: Record<string, string> = {},
 ): Promise<T> {
   const langfuse = langfuseOf(context);
   const started = Date.now();
@@ -91,7 +93,7 @@ export async function tracedGeneration<T>(
   let outcome: 'done' | 'failed' = 'failed';
   const sent: LlmRequest = { ...request, onMeta: (reported) => (meta = reported) };
   try {
-    const result = langfuse.enabled ? await tracedCall(langfuse, name, request, () => call(sent), () => meta, answerOf) : await call(sent);
+    const result = langfuse.enabled ? await tracedCall(langfuse, name, request, () => call(sent), () => meta, answerOf, metadata) : await call(sent);
     outcome = 'done';
     return result;
   } finally {
@@ -113,9 +115,17 @@ export async function tracedGeneration<T>(
 }
 
 /** The trace of one model call: a root generation, ended with the answer or the error. */
-function tracedCall<T>(langfuse: Langfuse, name: string, request: LlmRequest, call: () => Promise<T>, metaOf: () => LlmMeta, answerOf: (result: T) => unknown): Promise<T> {
+function tracedCall<T>(
+  langfuse: Langfuse,
+  name: string,
+  request: LlmRequest,
+  call: () => Promise<T>,
+  metaOf: () => LlmMeta,
+  answerOf: (result: T) => unknown,
+  extra: Record<string, string>,
+): Promise<T> {
   const input = messagesOf(request);
-  const metadata = { step: name, actor: 'user', harness: request.harness ?? DEFAULT_HARNESS, model: request.model ?? 'default' };
+  const metadata = { ...extra, step: name, actor: 'user', harness: request.harness ?? DEFAULT_HARNESS, model: request.model ?? 'default' };
   return langfuse.trace({ name, type: 'generation', input, metadata }, async (recorder) => {
     const generation = recorder.generation({ input, model: request.model });
     try {

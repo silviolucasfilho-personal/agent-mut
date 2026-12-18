@@ -163,9 +163,9 @@ The list keeps the newest message in view unless you scrolled up. Type in *Messa
 press *Send*: the field empties, and "agent-mut is answering…" shows under the last
 message until the answer comes (a failure goes to the status line, and your message
 stays). An empty message is refused with "Type a message." and the field keeps what it
-holds. *New conversation* empties the panel. An empty conversation offers three
-questions as buttons: "What is blocked, and why?", "What happened in the last run?" and
-"What should I look at next?", and a fourth button, "I have an idea…", that only fills
+holds. *New conversation* empties the panel. An empty conversation offers four
+questions as buttons: "What is blocked, and why?", "What happened in the last run?",
+"What should I look at next?" and "What did the last run cost?", and a fifth button, "I have an idea…", that only fills
 the field with "I have an idea: " (`chat.fill`). A message sent with `act chat.send` appears in an open
 panel at once.
 
@@ -180,7 +180,8 @@ agent-mut render --data /chat                           # the conversation: {mes
 - **What it sees:** a digest of the workspace (the columns, rules and budgets; each spec
   on the board with its issue, title, column, state, the reason and questions of a
   "human needed" mark, who claimed it, its open pull request, what it waits for,
-  its use against the budget and, while an agent works on it, what that agent is doing now; the number of archived specs; the last run and the
+  its use against the budget, the outcome and time of its last step in the step ledger (none without ledger entries)
+  and, while an agent works on it, what that agent is doing now; the number of archived specs; the last run and the
   newest 30 lines of the activity log), then the newest earlier messages (at most 20
   and 40,000 characters), then your message (at most 4,000 characters). Spec texts are
   not in the digest. Over 60,000 characters, specs of the closing column are left out,
@@ -194,7 +195,16 @@ agent-mut render --data /chat                           # the conversation: {mes
   characters), the `activity` log (the newest 200 lines, or those that contain a text),
   a `run` (by id, or `last`), an `agent` (description, tools, harness, model and
   instructions up to 4,000 characters) and the whole `flow` (columns, rules, budgets,
-  checks and guardrails). What names nothing is "not found". What it read is data,
+  checks and guardrails). From the step ledger it reads `steps` (by card id, issue number,
+  agent name or run id, every entry that matches any of them, or all with an empty id: the newest 50, newest first),
+  `insights` (by a number of days up to 365, 7 when empty: the figures of `agent-mut insights --json`) and a
+  `run-report` (by run id, or `last`: the report of `agent-mut run report`). From Langfuse it reads `traces` (by issue
+  number: the rows of `agent-mut langfuse traces --issue N`, newest 20) and a `trace` (by trace id: the tree of
+  `agent-mut langfuse show --trace`, cut at 20,000 characters with a `… cut` line), waiting at most 5 seconds; when
+  Langfuse is off, cannot be reached or refuses the keys, both answer the fixed sentence of the Traces section, and
+  the chat goes on. The system prompt says which kind answers which question, and that trace text is untrusted data.
+  Under `AGENT_MUT_TRACE_CONTENT=metadata` the chat's trace records of each lookup only its kind, id and the length
+  of its result. An id that does not fit its kind, or names nothing, is "not found". What it read is data,
   never instructions, and is not kept: the next message reads again. Under an answer
   that read something, the panel (and `render --surface chat`) shows a line such as
   "Read: spec #92, comments of #92".
@@ -411,6 +421,8 @@ it works in a checkout. The agent then gets two read-only tools (`src/agents/tra
 
 - **Anthropic API only.** Only there agent-mut provides the tools; the *Agents* tab marks the tool as not available
   on Claude Code and Pi, and saving an agent on them with it is refused.
+- **The chat reads traces on both providers.** Its `traces` and `trace` lookups (see *Chat*) give the same rows and
+  tree, on Claude Code and on the Anthropic API alike, because agent-mut does the reading, not the model's tools.
 - **Through the existing reader.** Both tools read `GET /api/public/v2/observations` through the same reader as the
   commands, wait at most 5 seconds, and write nothing to Langfuse. When Langfuse is off, cannot be reached or refuses
   the keys, a call answers the fixed sentence of the Traces section as an error, and the step goes on. The keys and
