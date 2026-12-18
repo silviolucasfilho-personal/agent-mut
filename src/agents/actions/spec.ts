@@ -107,6 +107,8 @@ export const specAgent: Agent = {
     edit: (input, { dashboard }) => dashboard.openEditor(textOf(input, 'id', 60)),
     // The Traces section of the Spec panel: Refresh reads the issue's steps again; "Show the tree" opens one step's tree.
     traces: (input, { dashboard }) => dashboard.readTraces(textOf(input, 'id', 60)),
+    // *Show costs*: the same rows with their costs, within the budget of the cost reads.
+    traceCosts: (input, { dashboard }) => dashboard.readTraces(textOf(input, 'id', 60), true),
     tree: (input, { dashboard }) => dashboard.showTraceTree(textOf(input, 'trace', 100)),
     // A node selected in that tree: its detail is shown beside the tree.
     treeSelect: (input, { dashboard }) => dashboard.selectTraceNode(textOf(input, 'id', 200)),

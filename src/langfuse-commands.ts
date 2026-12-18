@@ -4,7 +4,7 @@
 // functions (`issueTraceRows`, and `traceTreeNodes` beside `traceTreeText` for its trace panel), wrapped by `panelReads` so that a failure is one fixed sentence, as does the Langfuse panel, and
 // so do the `list_traces` and `get_trace` tools of an agent (`agents/trace-tools.ts`).
 
-import { RateLimited, TRACE_READ_TIMEOUT_MS, costOf, readerFailure } from './langfuse-read.ts';
+import { RateLimited, TRACE_READ_TIMEOUT_MS, costOf, readTraceCosts, readerFailure } from './langfuse-read.ts';
 import type { LangfuseReader, Observation, RootQuery } from './langfuse-read.ts';
 import { runUrl, sessionUrl, traceUrl, tracesUrl } from './langfuse-links.ts';
 import { traceSession } from './trace-step.ts';
@@ -48,11 +48,15 @@ export interface WebOptions {
   run?: string;
 }
 
-/** `work`, or an error once `timeoutMs` has passed without its answer. */
-async function within<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+/** A read ended because its time ran out. It carries no text: no URL, header or key. */
+export class TimedOut extends Error {}
+
+/** `work`, or `TimedOut` once `timeoutMs` has passed without its answer; `work` as it is without a time limit. */
+async function within<T>(work: Promise<T>, timeoutMs: number | undefined): Promise<T> {
+  if (timeoutMs === undefined) return work;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('Langfuse did not answer in time')), timeoutMs);
+    timer = setTimeout(() => reject(new TimedOut()), timeoutMs);
   });
   try {
     return await Promise.race([work, late]);
@@ -63,14 +67,15 @@ async function within<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
 
 /**
  * Runs `work` with the reader, waiting at most `timeoutMs` when given; no reader, or a reader that throws, is exit
- * code 1 and one sentence: the rate-limit message when Langfuse is limiting reads.
+ * code 1 and one sentence: the rate-limit message when Langfuse is limiting reads, `TRACES_SLOW` when the time ran out.
  */
 async function withReader(reader: LangfuseReader | undefined, work: (reader: LangfuseReader) => Promise<CommandResult>, timeoutMs?: number): Promise<CommandResult> {
   if (!reader) return { code: 1, text: LANGFUSE_OFF };
   try {
-    return await (timeoutMs === undefined ? work(reader) : within(work(reader), timeoutMs));
+    return await within(work(reader), timeoutMs);
   } catch (error) {
     if (error instanceof RateLimited) return { code: 1, text: rateLimitMessage(error.retryAfterSeconds) };
+    if (error instanceof TimedOut) return { code: 1, text: TRACES_SLOW };
     return { code: 1, text: `Langfuse could not be reached (${readerFailure(reader, error)}).` };
   }
 }
@@ -124,7 +129,8 @@ export interface TraceRow {
   /** The outcome word as Langfuse has it (`done`, `blocked`, `failed`, ...), `-` when there is none. */
   outcome: string;
   duration: string;
-  cost: string;
+  /** Only when the costs were asked for: `$0.0120`, or `-` when it was not read or none was reported. */
+  cost?: string;
 }
 
 /** A row of an issue's traces in the Spec panel: a `TraceRow` with the trace's page in Langfuse. */
@@ -132,89 +138,95 @@ export interface IssueTraceRow extends TraceRow {
   url: string;
 }
 
-/** A list of traces and how many of their costs could not be read (those rows show `-`). */
+/** A list of traces; with `costs` when they were asked for: how many of the rows' costs were read (the others show `-`). */
 export interface TraceList<R extends TraceRow = TraceRow> {
   rows: R[];
-  costsMissing: number;
+  costs?: { read: number; total: number };
 }
 
-/** Most cost reads in flight at once for one list: Langfuse lets only a few of a burst through. */
-export const COST_READS_AT_ONCE = 3;
-
-/** `fn` over `items`, at most `limit` at a time, the results in the order of `items`. */
-export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = new Array<R>(items.length);
-  let next = 0;
-  const worker = async (): Promise<void> => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await fn(items[index]!);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
+/** How a list is read: with `cost`, the costs too; with `timeoutMs`, the list must arrive within it and the costs stop at it. */
+export interface ListOptions {
+  cost?: boolean;
+  timeoutMs?: number;
 }
 
-/** The line under a list when some costs could not be read; undefined when all were. */
-export const costNotReadLine = (missing: number, total: number): string | undefined => (missing > 0 ? `Cost not read for ${missing} of ${total} traces.` : undefined);
+/** What the chat's `traces` lookup and the `list_traces` tool say once, next to rows read without their costs. */
+export const COSTS_NOT_READ = 'costs not read';
+
+/** What the note under a list asks for, in the Langfuse panel, a spec's Traces section and the command line. */
+const AGAIN = { panel: 'Press Search again', section: 'Press Show costs again', command: 'Run it again' } as const;
+
+export type NotePlace = keyof typeof AGAIN;
+
+/** The note under a list whose costs were not all read; undefined when all were. */
+export const costNote = (read: number, total: number, where: NotePlace): string | undefined =>
+  read >= total ? undefined : `Cost read for ${read} of ${total} traces. ${AGAIN[where]} for the rest.`;
+
+/** The roots that match, newest first, at most `filters.limit` (20 by default): one request (more only past 100 rows). */
+async function listRoots(reader: LangfuseReader, repo: string, filters: TraceFilters): Promise<Observation[]> {
+  const limit = filters.limit ?? DEFAULT_TRACE_LIMIT;
+  return (await reader.roots(rootQuery(repo, filters, limit))).sort(newestFirst).slice(0, limit);
+}
+
+const rowOf = (root: Observation): TraceRow => ({
+  traceId: root.traceId,
+  time: timeOf(root.startTime),
+  step: root.metadata.step ?? root.name,
+  issue: root.metadata.issue ? `#${root.metadata.issue}` : (root.metadata.card ?? '-'),
+  outcome: root.metadata.outcome ?? '-',
+  duration: durationOf(root),
+});
+
+/** `rows`, one per root, as they are; with `cost`, also their costs, read by `readTraceCosts` until `deadline` at the latest. */
+async function withCosts<R extends TraceRow>(reader: LangfuseReader, roots: Observation[], rows: R[], options: ListOptions, deadline: number): Promise<TraceList<R>> {
+  if (!options.cost) return { rows };
+  // A step's cost is on its generations, below the root.
+  const { costs, read, total } = await readTraceCosts(reader, roots.map((root) => ({ traceId: root.traceId, finished: root.endTime !== undefined })), { deadline });
+  return { rows: rows.map((row, index) => ({ ...row, cost: costText(costs[index]) })), costs: { read, total } };
+}
 
 /**
  * The traces that match, newest first, at most `filters.limit` (20 by default): what `langfuse traces` prints, as data.
- * The costs are read three at a time; a cost that cannot be read is `-` and counted in `costsMissing`, never a failure.
+ * The list is one request and has no costs; with `cost` they are read within their budget, and a cost not read is `-`,
+ * never a failure. With `timeoutMs`, a list that has not arrived by then throws `TimedOut`.
  */
-export async function traceRows(reader: LangfuseReader, repo: string, filters: TraceFilters): Promise<TraceList> {
-  const limit = filters.limit ?? DEFAULT_TRACE_LIMIT;
-  const roots = (await reader.roots(rootQuery(repo, filters, limit))).sort(newestFirst).slice(0, limit);
-  let costsMissing = 0;
-  // A step's cost is on its generations, below the root.
-  const costs = await mapLimit(roots, COST_READS_AT_ONCE, async (root) => {
-    try {
-      return await reader.traceCost(root.traceId, root.endTime !== undefined);
-    } catch {
-      costsMissing++;
-      return undefined;
-    }
-  });
-  const rows = roots.map((root, index) => ({
-    traceId: root.traceId,
-    time: timeOf(root.startTime),
-    step: root.metadata.step ?? root.name,
-    issue: root.metadata.issue ? `#${root.metadata.issue}` : (root.metadata.card ?? '-'),
-    outcome: root.metadata.outcome ?? '-',
-    duration: durationOf(root),
-    cost: costText(costs[index]),
-  }));
-  return { rows, costsMissing };
+export async function traceRows(reader: LangfuseReader, repo: string, filters: TraceFilters, options: ListOptions = {}): Promise<TraceList> {
+  const deadline = Date.now() + (options.timeoutMs ?? TRACE_READ_TIMEOUT_MS);
+  const roots = await within(listRoots(reader, repo, filters), options.timeoutMs);
+  return withCosts(reader, roots, roots.map(rowOf), options, deadline);
 }
 
 /** The traces of issue `issue`, as `langfuse traces --issue N` lists them (newest first, at most 20), each with its page in Langfuse. */
-export function issueTraceRows(reader: LangfuseReader, repo: string, issue: number): Promise<TraceList<IssueTraceRow>> {
-  return linkedTraceRows(reader, repo, { issue });
+export function issueTraceRows(reader: LangfuseReader, repo: string, issue: number, options: ListOptions = {}): Promise<TraceList<IssueTraceRow>> {
+  return linkedTraceRows(reader, repo, { issue }, options);
 }
 
-/** The traces that match the filters, as `langfuse traces` lists them (newest first, at most 20), each with its page in Langfuse. */
-export async function linkedTraceRows(reader: LangfuseReader, repo: string, filters: TraceFilters): Promise<TraceList<IssueTraceRow>> {
-  const [list, projectId] = await Promise.all([traceRows(reader, repo, filters), reader.projectId()]);
+/** The traces that match the filters, as `traceRows` reads them, each with its page in Langfuse (the project id is asked once). */
+export async function linkedTraceRows(reader: LangfuseReader, repo: string, filters: TraceFilters, options: ListOptions = {}): Promise<TraceList<IssueTraceRow>> {
+  const deadline = Date.now() + (options.timeoutMs ?? TRACE_READ_TIMEOUT_MS);
+  const [roots, projectId] = await within(Promise.all([listRoots(reader, repo, filters), reader.projectId()]), options.timeoutMs);
   const project = { baseUrl: reader.baseUrl, projectId };
-  return { rows: list.rows.map((row) => ({ ...row, url: traceUrl(project, row.traceId) })), costsMissing: list.costsMissing };
+  return withCosts(reader, roots, roots.map((root) => ({ ...rowOf(root), url: traceUrl(project, root.traceId) })), options, deadline);
 }
 
-/** The rows as `langfuse traces` prints them: a table with a header, or one sentence when there are none. */
+/** The rows as `langfuse traces` prints them: a table with a header (a COST column only when the costs were read), or one sentence when there are none. */
 export function traceRowsText(rows: TraceRow[]): string {
   if (rows.length === 0) return 'No traces match.';
-  const cells = rows.map((row) => [row.time, row.step, row.issue, row.outcome, row.duration, row.cost, row.traceId]);
-  return table([['TIME (UTC)', 'STEP', 'ISSUE', 'OUTCOME', 'DURATION', 'COST', 'TRACE'], ...cells]);
+  const cost = rows.some((row) => row.cost !== undefined);
+  const cells = rows.map((row) => [row.time, row.step, row.issue, row.outcome, row.duration, ...(cost ? [row.cost ?? '-'] : []), row.traceId]);
+  return table([['TIME (UTC)', 'STEP', 'ISSUE', 'OUTCOME', 'DURATION', ...(cost ? ['COST'] : []), 'TRACE'], ...cells]);
 }
 
-/** The text of `traceRowsText`, with the line that counts the costs not read under it when there are any. */
+/** The text of `langfuse traces`: `traceRowsText`, with the note under it when some costs were not read. */
 export function traceListText(list: TraceList): string {
-  const line = costNotReadLine(list.costsMissing, list.rows.length);
-  return line ? `${traceRowsText(list.rows)}\n${line}` : traceRowsText(list.rows);
+  const note = list.costs && costNote(list.costs.read, list.costs.total, 'command');
+  return note ? `${traceRowsText(list.rows)}\n${note}` : traceRowsText(list.rows);
 }
 
-/** `agent-mut langfuse traces`: the traces that match, newest first, at most `limit` (20 by default). */
-export function tracesCommand(reader: LangfuseReader | undefined, repo: string, filters: TraceFilters): Promise<CommandResult> {
-  return withReader(reader, async (r) => ({ code: 0, text: traceListText(await traceRows(r, repo, filters)) }), TRACE_READ_TIMEOUT_MS);
+/** `agent-mut langfuse traces`: the traces that match, newest first, at most `limit` (20 by default); their costs with `cost`. */
+export function tracesCommand(reader: LangfuseReader | undefined, repo: string, filters: TraceFilters, options: { cost?: boolean } = {}): Promise<CommandResult> {
+  // The list keeps its own 20 seconds, so that the costs stop at them and the rows are still printed.
+  return withReader(reader, async (r) => ({ code: 0, text: traceListText(await traceRows(r, repo, filters, { cost: options.cost, timeoutMs: TRACE_READ_TIMEOUT_MS })) }));
 }
 
 /** One line of the tree: name, type, duration, model, tokens, cost, level and status message, what is known. */
@@ -360,7 +372,11 @@ export async function traceTreeNodes(reader: LangfuseReader, traceId: string, co
   return observationsToTreeNodes(traceId, observations, contentMode);
 }
 
-/** What the Spec panel says when the traces cannot be read, whatever the cause: fixed, so that no key, URL or header of an error reaches the screen. */
+/**
+ * What the Spec panel says when the traces cannot be read because Langfuse is off, cannot be reached or refused the
+ * keys (the time limit and the rate limit have sentences of their own): fixed, so that no key, URL or header of an
+ * error reaches the screen.
+ */
 export const TRACES_UNREADABLE = 'The traces could not be read: Langfuse is off, cannot be reached, or refused the keys.';
 
 /** What every place that reads traces says when Langfuse refuses for its rate limit; N is kept between 1 and 120. */
@@ -369,21 +385,33 @@ export function rateLimitMessage(seconds: number): string {
   return `Langfuse is limiting reads (30 per minute for this key). Try again in ${n} second${n === 1 ? '' : 's'}.`;
 }
 
-/** The sentence of a failed read: the rate-limit message for `RateLimited` (only its number is used), `TRACES_UNREADABLE` for anything else. */
-export const traceReadError = (error: unknown): string => (error instanceof RateLimited ? rateLimitMessage(error.retryAfterSeconds) : TRACES_UNREADABLE);
+/** What every place that reads traces says when the time ran out before Langfuse answered: the keys are fine. */
+export const TRACES_SLOW = 'Langfuse is slow to answer (20 seconds). Try again.';
+
+/**
+ * The sentence of a failed read: the rate-limit message for `RateLimited` (only its number is used), `TRACES_SLOW` for
+ * `TimedOut`, `TRACES_UNREADABLE` for anything else.
+ */
+export const traceReadError = (error: unknown): string =>
+  error instanceof RateLimited ? rateLimitMessage(error.retryAfterSeconds) : error instanceof TimedOut ? TRACES_SLOW : TRACES_UNREADABLE;
 
 /** A read for the screen: the value, or the one sentence to show instead. */
 export type QuietRead<T> = { ok: true; value: T } | { ok: false; message: string };
 
 /**
- * Runs `work` with the reader and waits at most `timeoutMs` (20 seconds, retry waits included). No reader, a reader
- * that throws (unreachable, a rejected key) and the time limit all give `TRACES_UNREADABLE`, and Langfuse's rate limit
- * the sentence of `rateLimitMessage`: never the error.
+ * Runs `work` with the reader and waits at most `timeoutMs` (20 seconds, retry waits included). No reader and a reader
+ * that throws (unreachable, a rejected key) give `TRACES_UNREADABLE`, the time limit `TRACES_SLOW`, and Langfuse's rate
+ * limit the sentence of `rateLimitMessage`: never the error.
  */
-export async function readQuietly<T>(reader: LangfuseReader | undefined, work: (reader: LangfuseReader) => Promise<T>, timeoutMs = TRACE_READ_TIMEOUT_MS): Promise<QuietRead<T>> {
+export function readQuietly<T>(reader: LangfuseReader | undefined, work: (reader: LangfuseReader) => Promise<T>, timeoutMs = TRACE_READ_TIMEOUT_MS): Promise<QuietRead<T>> {
+  return quietly(reader, (r) => within(work(r), timeoutMs));
+}
+
+/** As `readQuietly`, for a `work` that keeps its own time limit: a list whose costs stop at it while its rows are kept. */
+async function quietly<T>(reader: LangfuseReader | undefined, work: (reader: LangfuseReader) => Promise<T>): Promise<QuietRead<T>> {
   if (!reader) return { ok: false, message: TRACES_UNREADABLE };
   try {
-    return { ok: true, value: await within(work(reader), timeoutMs) };
+    return { ok: true, value: await work(reader) };
   } catch (error) {
     return { ok: false, message: traceReadError(error) };
   }
@@ -391,14 +419,14 @@ export async function readQuietly<T>(reader: LangfuseReader | undefined, work: (
 
 /** The reads of the Spec panel's Traces section and of the Langfuse panel. None throws. */
 export interface TraceReads {
-  /** The rows of an issue, newest first, at most 20. */
-  rows(issue: number): Promise<QuietRead<TraceList<IssueTraceRow>>>;
+  /** The rows of an issue, newest first, at most 20; with `cost`, their costs too. */
+  rows(issue: number, cost?: boolean): Promise<QuietRead<TraceList<IssueTraceRow>>>;
   /** The tree text of `langfuse show` for one trace; undefined when there is no such trace. */
   tree(traceId: string): Promise<QuietRead<string | undefined>>;
   /** The nodes of the trace panel's `Tree` for one trace, and the ids that start open; undefined when there is no such trace. */
   nodes(traceId: string): Promise<QuietRead<{ nodes: TreeNode[]; expanded: string[] } | undefined>>;
-  /** The rows of `langfuse traces` with these filters, newest first, at most 20, each with its page: the Langfuse panel's search. */
-  traces(filters: TraceFilters): Promise<QuietRead<TraceList<IssueTraceRow>>>;
+  /** The rows of `langfuse traces` with these filters, newest first, at most 20, each with its page: the Langfuse panel's search; with `cost`, their costs too. */
+  traces(filters: TraceFilters, cost?: boolean): Promise<QuietRead<TraceList<IssueTraceRow>>>;
   /** The pages of `langfuse web` for the Langfuse panel: the traces page, then the run's and the issue's session when given. */
   links(options: { issue?: number; run?: string }): Promise<QuietRead<PanelLink[]>>;
   /** Another Langfuse call of a panel (the prompt status, the push), under the same time limit and the same one sentence. */
@@ -431,10 +459,11 @@ async function panelLinks(reader: LangfuseReader, repo: string, options: { issue
  */
 export function panelReads(reader: LangfuseReader | undefined, repo: () => string, timeoutMs = TRACE_READ_TIMEOUT_MS, content: ContentMode = DEFAULT_CONTENT_MODE): TraceReads {
   return {
-    rows: (issue) => readQuietly(reader, (r) => issueTraceRows(r, repo(), issue), timeoutMs),
+    // A list keeps the time limit itself, so that its costs stop at it and its rows are still shown.
+    rows: (issue, cost = false) => quietly(reader, (r) => issueTraceRows(r, repo(), issue, { cost, timeoutMs })),
     tree: (traceId) => readQuietly(reader, (r) => traceTreeText(r, traceId), timeoutMs),
     nodes: (traceId) => readQuietly(reader, (r) => traceTreeNodes(r, traceId, content), timeoutMs),
-    traces: (filters) => readQuietly(reader, (r) => linkedTraceRows(r, repo(), { ...filters, limit: DEFAULT_TRACE_LIMIT }), timeoutMs),
+    traces: (filters, cost = false) => quietly(reader, (r) => linkedTraceRows(r, repo(), { ...filters, limit: DEFAULT_TRACE_LIMIT }, { cost, timeoutMs })),
     links: (options) => readQuietly(reader, (r) => panelLinks(r, repo(), options), timeoutMs),
     call: <T>(work: () => Promise<T>) => readQuietly(reader, () => work(), timeoutMs),
   };

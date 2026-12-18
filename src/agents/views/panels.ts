@@ -58,7 +58,7 @@ export function langfuseComponents(on: boolean): Component[] {
     },
     'langfuse_trace_row',
   );
-  const filters = { issue: bind('/filters/issue'), step: bind('/filters/step'), outcome: bind('/filters/outcome'), run: bind('/filters/run') };
+  const filters = { issue: bind('/filters/issue'), step: bind('/filters/step'), outcome: bind('/filters/outcome'), run: bind('/filters/run'), showCost: bind('/filters/showCost') };
   ui.column(
     [
       ui.text('Langfuse', 'h3'),
@@ -83,10 +83,12 @@ export function langfuseComponents(on: boolean): Component[] {
         { label: 'Outcome', options: [{ label: 'All', value: '' }, ...TRACE_OUTCOMES.map((outcome) => ({ label: outcome, value: outcome }))], value: filters.outcome, variant: 'mutuallyExclusive', displayStyle: 'chips' },
         'langfuse_outcome',
       ),
+      // Off each time the panel opens: the costs take a request per trace, the list only one.
+      ui.add('CheckBox', { label: 'Show cost', value: filters.showCost }, 'langfuse_show_cost'),
       ui.button('Search', event('langfuse.traces', filters), 'primary'),
       ui.add('Text', { text: bind('/traces/state'), plain: true, variant: 'caption', '@accessibility': { live: 'polite' } }, 'langfuse_traces_state'),
       ui.column(each('/traces/rows', trace), {}, 'langfuse_traces'),
-      // Empty, and so hidden, unless some costs could not be read.
+      // Empty, and so hidden, unless "Show cost" was on and some costs were not read.
       ui.add('Text', { text: bind('/traces/costs'), plain: true, variant: 'caption' }, 'langfuse_traces_costs'),
       ui.add('Divider'),
       ui.text('Links', 'h4'),
@@ -317,7 +319,7 @@ export function answerComponents(store: Store, spec: Spec): Component[] {
 /**
  * The Traces section of the Spec panel: only for a spec with an issue while Langfuse is connected. One row per step,
  * with the outcome word as Langfuse has it (so `blocked` and `failed` read as such), a link to the trace and a
- * button for its tree. Names and outcomes come from Langfuse, so they are plain text.
+ * button for its tree; the cost only after *Show costs*. Names and outcomes come from Langfuse, so they are plain text.
  */
 export function tracesSection(store: Store, traceReads: TraceReads | undefined, ui: Builder, specId: string): string[] {
   if (!traceReads || store.getSpec(specId)?.issue === undefined) return [];
@@ -339,14 +341,17 @@ export function tracesSection(store: Store, traceReads: TraceReads | undefined, 
     },
     'trace_row',
   );
+  // One item in `/traces/showCosts` while the section lists a row, none otherwise: the button is there only then.
+  const showCosts = ui.add('Button', { child: ui.text('Show costs'), action: event('spec.traceCosts', { id: bind('id') }) }, 'traces_show_costs');
   return [
     ui.add('Divider'),
     ui.text('Traces', 'h4'),
     ui.add('Text', { text: bind('/traces/state'), variant: 'caption' }, 'traces_state'),
     ui.add('List', { children: each('/traces/rows', row) }, 'traces_list'),
-    // Empty, and so hidden, unless some costs could not be read.
+    // Empty, and so hidden, unless *Show costs* was pressed and some costs were not read.
     ui.add('Text', { text: bind('/traces/costs'), variant: 'caption' }, 'traces_costs'),
     ui.button('Refresh', event('spec.traces', { id: bind('/spec/id') })),
+    ui.row(each('/traces/showCosts', showCosts), {}, 'traces_costs_button'),
   ];
 }
 

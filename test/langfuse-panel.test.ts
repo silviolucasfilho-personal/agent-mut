@@ -12,7 +12,7 @@ import { langfuseOf } from '../src/agents/runtime.ts';
 import { appComponents } from '../src/agents/views/app.ts';
 import { LANGFUSE_SEARCH_FIRST, NO_TRACES, promptRows } from '../src/agents/views/data.ts';
 import { langfuseComponents } from '../src/agents/views/panels.ts';
-import { LANGFUSE_OFF, TRACES_UNREADABLE, panelReads, webCommand } from '../src/langfuse-commands.ts';
+import { LANGFUSE_OFF, TRACES_SLOW, TRACES_UNREADABLE, panelReads, webCommand } from '../src/langfuse-commands.ts';
 import type { WebOptions } from '../src/langfuse-commands.ts';
 import type { Observation, RootQuery } from '../src/langfuse-read.ts';
 import { runAndReport } from '../src/server.ts';
@@ -65,7 +65,7 @@ class GatedReader extends FakeLangfuseReader {
 type Panel = {
   prompts: { state: string; rows: Array<{ agent: string; source: string }> };
   push: string;
-  filters: { issue: string; step: string; outcome: string[]; run: string };
+  filters: { issue: string; step: string; outcome: string[]; run: string; showCost: boolean };
   traces: { state: string; rows: Array<Record<string, string>> };
   links: { state: string; text: string };
 };
@@ -165,7 +165,9 @@ test('Search with an issue and a run shows the newest 20 traces, newest first, a
     rows.map((row) => row.traceId),
     Array.from({ length: 20 }, (_, i) => `t${String(24 - i).padStart(2, '0')}`),
   );
-  assert.deepEqual(rows[0], { traceId: 't24', time: '2026-01-01 10:24:00', step: 'builder', issue: '#7', outcome: 'done', duration: '2.0s', cost: '-', open: '[Open](https://langfuse.test/project/p1/traces/t24)' });
+  // Without "Show cost" the rows have no cost and nothing but the list is read.
+  assert.deepEqual(rows[0], { traceId: 't24', time: '2026-01-01 10:24:00', step: 'builder', issue: '#7', outcome: 'done', duration: '2.0s', open: '[Open](https://langfuse.test/project/p1/traces/t24)' });
+  assert.equal(s.panel().filters.showCost, false);
   const links = [`[Open Langfuse](${await urlOf(s.reader, {})})`, `[Open the run](${await urlOf(s.reader, { run: 'r1' })})`, `[Open the session of issue #7](${await urlOf(s.reader, { issue: 7 })})`];
   assert.deepEqual(s.panel().links, { state: '', text: links.join(' · ') });
   // The answer of the action, which `agent-mut act langfuse.traces` prints.
@@ -206,13 +208,13 @@ test('a reader that fails with a key in its error shows TRACES_UNREADABLE, and n
   }
 });
 
-test('a reader slower than the time limit shows TRACES_UNREADABLE', async () => {
+test('a reader slower than the time limit shows TRACES_SLOW, not TRACES_UNREADABLE', async () => {
   const s = space(new HangingReader(), { timeoutMs: 30 });
   await s.act('langfuse.open');
-  assert.deepEqual(s.panel().links, { state: TRACES_UNREADABLE, text: '' });
-  await s.act('langfuse.traces', { issue: '7' });
-  assert.deepEqual(s.panel().traces, { state: TRACES_UNREADABLE, rows: [] });
-  assert.equal(statusOf(s.surfaces), `⚠ ${TRACES_UNREADABLE}`);
+  assert.deepEqual(s.panel().links, { state: TRACES_SLOW, text: '' });
+  await s.act('langfuse.traces', { issue: '7', showCost: true });
+  assert.deepEqual(s.panel().traces, { state: TRACES_SLOW, rows: [] });
+  assert.equal(statusOf(s.surfaces), `⚠ ${TRACES_SLOW}`);
 });
 
 test('an answer for a panel that was searched again, or closed, does not change it', async () => {

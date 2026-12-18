@@ -9,6 +9,7 @@ import { recordStep } from '../src/agents/step-trace.ts';
 import { Store } from '../src/core/store.ts';
 import {
   LANGFUSE_OFF,
+  TRACES_SLOW,
   TRACES_UNREADABLE,
   cutText,
   issueTraceRows,
@@ -71,7 +72,7 @@ test('the links of a trace, a session, a run and the traces page; the session is
   assert.equal(runUrl(project, 'r1'), 'https://langfuse.test/project/p1/sessions/run%3Ar1');
 });
 
-test('langfuse traces --issue lists newest first, at most 20 rows by default, with step, issue, outcome, duration and cost', async () => {
+test('langfuse traces --issue lists newest first, at most 20 rows by default, with step, issue, outcome, duration, and cost with --cost', async () => {
   const reader = new FakeLangfuseReader();
   issueTraces(reader);
   const result = await tracesCommand(reader, REPO, { issue: 7 });
@@ -79,9 +80,13 @@ test('langfuse traces --issue lists newest first, at most 20 rows by default, wi
   assert.deepEqual(reader.queries, [{ sessionId: 'owner/project#7', limit: 20 }]);
   const lines = result.text.split('\n');
   assert.equal(lines.length, 21);
-  assert.match(lines[0]!, /^TIME \(UTC\)\s+STEP\s+ISSUE\s+OUTCOME\s+DURATION\s+COST\s+TRACE$/);
-  assert.match(lines[1]!, /^2026-01-01 10:24:00 {2}move-card {2}#7 {5}done {5}2\.0s {6}\$0\.5000 {2}t24$/);
+  assert.match(lines[0]!, /^TIME \(UTC\)\s+STEP\s+ISSUE\s+OUTCOME\s+DURATION\s+TRACE$/);
+  assert.match(lines[1]!, /^2026-01-01 10:24:00 {2}move-card {2}#7 {5}done {5}2\.0s {6}t24$/);
   assert.match(lines[20]!, /t05$/);
+  const costed = (await tracesCommand(reader, REPO, { issue: 7 }, { cost: true })).text.split('\n');
+  assert.equal(costed.length, 21, 'every cost was read: no note');
+  assert.match(costed[0]!, /^TIME \(UTC\)\s+STEP\s+ISSUE\s+OUTCOME\s+DURATION\s+COST\s+TRACE$/);
+  assert.match(costed[1]!, /^2026-01-01 10:24:00 {2}move-card {2}#7 {5}done {5}2\.0s {6}\$0\.5000 {2}t24$/);
 
   const five = await tracesCommand(reader, REPO, { issue: 7, limit: 5 });
   assert.equal(five.text.split('\n').length, 6);
@@ -279,20 +284,15 @@ test('the Spec panel links to the traces of its issue with the step count, only 
 test('issueTraceRows and traceTreeText give what langfuse traces --issue and langfuse show print, with the link of each trace', async () => {
   const reader = new FakeLangfuseReader();
   issueTraces(reader);
-  const { rows, costsMissing } = await issueTraceRows(reader, REPO, 7);
-  assert.equal(costsMissing, 0);
+  const { rows, costs } = await issueTraceRows(reader, REPO, 7);
+  assert.equal(costs, undefined);
   assert.deepEqual(reader.queries, [{ sessionId: 'owner/project#7', limit: 20 }]);
   assert.equal(rows.length, 20);
-  assert.deepEqual(rows[0], {
-    traceId: 't24',
-    time: '2026-01-01 10:24:00',
-    step: 'move-card',
-    issue: '#7',
-    outcome: 'done',
-    duration: '2.0s',
-    cost: '$0.5000',
-    url: 'https://langfuse.test/project/p1/traces/t24',
-  });
+  const first = { traceId: 't24', time: '2026-01-01 10:24:00', step: 'move-card', issue: '#7', outcome: 'done', duration: '2.0s', url: 'https://langfuse.test/project/p1/traces/t24' };
+  assert.deepEqual(rows[0], first);
+  const costed = await issueTraceRows(reader, REPO, 7, { cost: true });
+  assert.deepEqual(costed.costs, { read: 20, total: 20 });
+  assert.deepEqual(costed.rows[0], { ...first, cost: '$0.5000' });
   assert.deepEqual(
     rows.map((row) => row.traceId),
     Array.from({ length: 20 }, (_, i) => `t${String(24 - i).padStart(2, '0')}`),
@@ -347,7 +347,7 @@ test('observationsToTreeNodes nests the observations under the trace, puts an or
   assert.doesNotMatch(root!.children[1]!.detail, /Duration/);
 });
 
-test('a read for the screen fails with one fixed sentence that never holds a key: off, unreachable, a rejected key, a throw or the time limit', async () => {
+test('a read for the screen fails with one fixed sentence that never holds a key: off, unreachable, a rejected key, a throw; the time limit has its own', async () => {
   const failing = new FakeLangfuseReader();
   failing.failing = `Langfuse answered 401 to /api/public/projects with pk-lf-public:${SECRET}`;
   const results = [
@@ -356,13 +356,14 @@ test('a read for the screen fails with one fixed sentence that never holds a key
     await readQuietly(new FakeLangfuseReader(), () => {
       throw new Error(`boom ${SECRET}`);
     }),
-    await readQuietly(new HangingReader(), (r) => r.roots({ limit: 1 }), 20),
     await panelReads(undefined, () => REPO).rows(7),
     await panelReads(failing, () => REPO).rows(7),
     await panelReads(failing, () => REPO).tree('t1'),
   ];
   for (const result of results) assert.deepEqual(result, { ok: false, message: TRACES_UNREADABLE });
   assert.doesNotMatch(TRACES_UNREADABLE, /sk-lf|pk-lf|\n/);
+  assert.deepEqual(await readQuietly(new HangingReader(), (r) => r.roots({ limit: 1 }), 20), { ok: false, message: TRACES_SLOW });
+  assert.doesNotMatch(TRACES_SLOW, /sk-lf|pk-lf|\n/);
   assert.deepEqual(await readQuietly(new FakeLangfuseReader(), (r) => r.projectId()), { ok: true, value: 'p1' });
 });
 
@@ -396,8 +397,8 @@ test('the Traces section lists the steps of the issue newest first, at most 20, 
   const { rows, state } = traces();
   assert.equal(rows.length, 20);
   assert.match(state, /^20 steps, newest first/);
-  assert.deepEqual(rows[0], { traceId: 'tb', time: '2026-01-01 10:30:00', step: 'move-card', outcome: 'blocked', duration: '2.0s', cost: '-', open: '[Open](https://langfuse.test/project/p1/traces/tb)' });
-  assert.deepEqual(rows[1], { traceId: 't24', time: '2026-01-01 10:24:00', step: 'move-card', outcome: 'done', duration: '2.0s', cost: '$0.5000', open: '[Open](https://langfuse.test/project/p1/traces/t24)' });
+  assert.deepEqual(rows[0], { traceId: 'tb', time: '2026-01-01 10:30:00', step: 'move-card', outcome: 'blocked', duration: '2.0s', open: '[Open](https://langfuse.test/project/p1/traces/tb)' });
+  assert.deepEqual(rows[1], { traceId: 't24', time: '2026-01-01 10:24:00', step: 'move-card', outcome: 'done', duration: '2.0s', open: '[Open](https://langfuse.test/project/p1/traces/t24)' });
   assert.equal(rows[19]!.traceId, 't06');
   const markdown = shown();
   assert.match(markdown, /^#### Traces$/m);
@@ -418,6 +419,13 @@ test('the Traces section lists the steps of the issue newest first, at most 20, 
   assert.equal(reader.queries.length, 3);
   await settle();
   assert.equal(reader.queries.length, 3);
+
+  // Show costs reads the rows again with their costs: a step without a generation has none.
+  assert.ok(shown().includes('Show costs'));
+  await act('spec.traceCosts', { id: spec.id });
+  assert.deepEqual([traces().rows[0]!.cost, traces().rows[1]!.cost], ['-', '$0.5000']);
+  assert.equal('costs' in traces(), false, 'every cost was read: no note');
+  assert.ok(shown().includes('0.5000'));
 });
 
 test('"Show the tree" opens the trace panel: the tree with the root and first level open, an orphan under the root, and the detail of the selected node', async () => {
@@ -489,7 +497,7 @@ test('a Langfuse that never answers leaves the panel usable and shows the senten
   assert.ok(surfaces.has(EDITOR_SURFACE));
   assert.equal(traces().state, READING_LANGFUSE);
   await new Promise((resolve) => setTimeout(resolve, 80));
-  assert.equal(traces().state, TRACES_UNREADABLE);
+  assert.equal(traces().state, TRACES_SLOW);
 });
 
 test('no Traces section and no read for a spec without an issue, or while Langfuse is off', async () => {

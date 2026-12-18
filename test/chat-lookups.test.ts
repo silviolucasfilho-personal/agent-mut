@@ -8,7 +8,7 @@ import { runReport } from '../src/agents/run-report.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
 import { Store } from '../src/core/store.ts';
 import type { RunRecord } from '../src/core/store.ts';
-import { TRACES_UNREADABLE, showCommand, traceRows } from '../src/langfuse-commands.ts';
+import { COSTS_NOT_READ, TRACES_SLOW, TRACES_UNREADABLE, showCommand, traceRows } from '../src/langfuse-commands.ts';
 import type { Observation } from '../src/langfuse-read.ts';
 import { FakeLangfuseReader, tempProject } from './helpers.ts';
 
@@ -265,8 +265,9 @@ test('traces and trace: the rows of `langfuse traces --issue N` (newest 20) and 
 
   const traces = await readChatLookup(store, { kind: 'traces', id: '#92' }, source);
   assert.deepEqual([traces.found, traces.label], [true, 'traces #92']);
-  assert.equal(traces.text, JSON.stringify((await traceRows(reader, REPO, { issue: 92 })).rows));
-  const rows = JSON.parse(traces.text) as Array<{ traceId: string }>;
+  assert.equal(traces.text, JSON.stringify({ rows: (await traceRows(reader, REPO, { issue: 92 })).rows, note: COSTS_NOT_READ }));
+  const { rows } = JSON.parse(traces.text) as { rows: Array<{ traceId: string; cost?: string }> };
+  assert.ok(rows.every((row) => row.cost === undefined));
   assert.deepEqual([rows.length, rows[0]!.traceId, rows[19]!.traceId], [20, 't24', 't05']);
 
   const short = await readChatLookup(store, { kind: 'trace', id: 't03' }, source);
@@ -284,7 +285,7 @@ test('traces and trace: the rows of `langfuse traces --issue N` (newest 20) and 
   assert.equal((await readChatLookup(store, { kind: 'flow', id: '' }, source)).found, true);
 });
 
-test('traces and trace give the fixed sentence when Langfuse is off, throws an error that holds a key, or does not answer within 20 seconds', async () => {
+test('traces and trace give the fixed sentence when Langfuse is off or throws an error that holds a key, and TRACES_SLOW when it does not answer within 20 seconds', async () => {
   const store = new Store(tempProject());
   const failing = new FakeLangfuseReader();
   failing.failing = 'Langfuse answered 401 to https://langfuse.test/api/public/v2/observations with pk-lf-public:sk-lf-secret';
@@ -302,7 +303,7 @@ test('traces and trace give the fixed sentence when Langfuse is off, throws an e
       await Promise.resolve();
       assert.equal(done, false);
       mock.timers.tick(1);
-      assert.deepEqual(await pending, unreadable(lookup));
+      assert.deepEqual(await pending, { ...unreadable(lookup), text: TRACES_SLOW });
     }
   } finally {
     mock.timers.reset();
