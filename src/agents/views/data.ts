@@ -6,6 +6,7 @@ import type { Json, JsonObject } from '../../a2ui/protocol.ts';
 import type { Spec, Store } from '../../core/store.ts';
 import { ACTIVITY_PAGE, filterActivity, formatCount } from '../../core/activity.ts';
 import { describeSpecUsage } from '../../core/budget.ts';
+import { specProgress } from '../../core/progress.ts';
 import { DEFAULT_CHECK_TIMEOUT_SECONDS, effectiveBudgets } from '../../core/flow.ts';
 import { questionsToAnswer } from '../../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../../core/select.ts';
@@ -76,6 +77,8 @@ export function boardData(store: Store): JsonObject {
       claim: spec.assignees && spec.assignees.length > 0 ? `claimed by ${spec.assignees.join(', ')}` : '',
       state: running ? 'agent working' : waiting ? `human needed · ${waitingText}` : spec.dirty ? 'not shared' : 'shared',
       tone: running ? 'busy' : waiting || spec.dirty ? 'warn' : 'ok',
+      // What the agent is doing now, e.g. `builder · call-model · request 7 · edit_file src/x.ts · 3 min`; shown as plain text, empty when no agent works.
+      progress: running ? specProgress(store, spec.id) : '',
     });
   }
   return board;
@@ -202,6 +205,8 @@ export function editorData(store: Store, spec: Spec, traceLink: ((spec: Spec) =>
     columnSel: [spec.column],
     depSel: spec.dependencies ?? [],
     info: where + state + waiting + used,
+    // The progress line of the board card, under the info line; plain text, because a path may hold Markdown characters.
+    progress: running ? specProgress(store, spec.id) : '',
     traces: traceText(spec, traceLink),
     ...commentData(store, spec.id),
   };

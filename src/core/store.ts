@@ -13,6 +13,10 @@ import { LEDGER_FILE, appendLedgerLine, readLedgerFile } from './ledger.ts';
 import type { LedgerEntry } from './ledger.ts';
 import { readStoredQuestions } from './questions.ts';
 import type { HumanQuestions } from './questions.ts';
+import type { Progress } from './progress.ts';
+
+/** The surfaces hear of a spec's progress at most once in this many ms; the last report of the interval is sent at its end. */
+export const PROGRESS_INTERVAL_MS = 1000;
 
 /** A pull request linked to a spec's issue, as the last sync saw it. Read-only in agent-mut. */
 export interface LinkedPullRequest {
@@ -348,6 +352,10 @@ export class Store extends EventEmitter {
   private readonly usageMap = new Map<string, SpecUsage>();
   /** Ids of specs that an agent is working on right now (not persisted). */
   readonly running = new Set<string>();
+  /** What the agent of each running spec is doing now. In memory only: never written to a file, never shared. */
+  private readonly progressMap = new Map<string, Progress>();
+  /** The throttle of each spec's `progress` event: the timer of the running interval, and whether a report waits for its end. */
+  private readonly progressWindows = new Map<string, { timer: ReturnType<typeof setTimeout>; waiting: boolean }>();
   /** The messages of the current chat conversation. */
   private chatLog: ChatMessage[] = [];
   /** Whether the chat is answering now (not persisted: a call does not survive a restart). */
@@ -696,6 +704,49 @@ export class Store extends EventEmitter {
     if (running) this.running.add(specId);
     else this.running.delete(specId);
     this.emit('change', 'specs');
+  }
+
+  // Progress: what the agent of a running spec is doing now, in memory only. Listeners hear of it through the
+  // `progress` event (with the spec id), at most once a second per spec, never through `change`: nothing is saved.
+
+  /** Reports the phase and detail of a spec's agent. `since` stays while the phase stays, and starts again with a new one. */
+  setProgress(specId: string, agent: string, phase?: string, detail?: string): void {
+    const at = Date.now();
+    const before = this.progressMap.get(specId);
+    const since = before && before.agent === agent && before.phase === phase ? before.since : at;
+    this.progressMap.set(specId, { agent, ...(phase ? { phase } : {}), ...(detail ? { detail } : {}), since, updated: at });
+    this.notifyProgress(specId);
+  }
+
+  progressOf(specId: string): Progress | undefined {
+    const progress = this.progressMap.get(specId);
+    return progress ? { ...progress } : undefined;
+  }
+
+  /** Forgets a spec's progress when its step ends; a report still waiting is dropped, and listeners hear of it once. */
+  clearProgress(specId: string): void {
+    const open = this.progressWindows.get(specId);
+    if (open) clearTimeout(open.timer);
+    this.progressWindows.delete(specId);
+    if (this.progressMap.delete(specId)) this.emit('progress', specId);
+  }
+
+  /** The first report of an interval is sent at once; the later ones become one send at the end of the interval, with the latest state. */
+  private notifyProgress(specId: string): void {
+    const open = this.progressWindows.get(specId);
+    if (open) {
+      open.waiting = true;
+      return;
+    }
+    const timer = setTimeout(() => {
+      const ended = this.progressWindows.get(specId);
+      this.progressWindows.delete(specId);
+      if (ended?.waiting) this.notifyProgress(specId);
+    }, PROGRESS_INTERVAL_MS);
+    // A waiting report never keeps the process alive.
+    (timer as { unref?: () => void }).unref?.();
+    this.progressWindows.set(specId, { timer, waiting: false });
+    this.emit('progress', specId);
   }
 
   // Agents

@@ -47,6 +47,11 @@ export interface WorkRequest extends LlmRequest {
   tools: 'read' | 'edit';
   /** The Langfuse tools of an agent granted `traces`. Only the Anthropic API offers them; the CLIs ignore them. */
   traceTools?: TraceTools;
+  /**
+   * Called with what the tool loop is doing: `request N` at each request, `request N · tool path` at each tool call
+   * (see `toolDetail`). Only the Anthropic API reports; the CLIs ignore it.
+   */
+  onProgress?: (detail: string) => void;
 }
 
 export interface WorkResult {

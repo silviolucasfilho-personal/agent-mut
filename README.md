@@ -177,8 +177,8 @@ agent-mut render --data /chat                           # the conversation: {mes
 
 - **What it sees:** a digest of the workspace (the columns, rules and budgets; each spec
   on the board with its issue, title, column, state, the reason and questions of a
-  "human needed" mark, who claimed it, its open pull request, what it waits for and
-  its use against the budget; the number of archived specs; the last run and the
+  "human needed" mark, who claimed it, its open pull request, what it waits for,
+  its use against the budget and, while an agent works on it, what that agent is doing now; the number of archived specs; the last run and the
   newest 30 lines of the activity log), then the newest earlier messages (at most 20
   and 40,000 characters), then your message (at most 4,000 characters). Spec texts are
   not in the digest. Over 60,000 characters, specs of the closing column are left out,
@@ -614,6 +614,31 @@ agent-mut steps --agent builder --outcome failed -n 50   # also --card sN, --run
 Filters combine; any of them leaves out the `call` lines. `steps` reads through
 the running workspace when there is one, and the file otherwise.
 
+### What an agent is doing now
+
+While a column agent works, its card on the board shows one line under its badges, and the Spec panel shows
+the same line under its info line:
+
+```
+builder · call-model · request 7 · edit_file src/agents/chat.ts · 3 min
+```
+
+- The agent, then the phase: the names of the step's trace observations (see "Traces" under *Langfuse*). A
+  build goes through `checkout-branch`, `call-model`, `commit-change`, `run-install`, `run-checks` (with the
+  command that runs), `publish-branch` and `open-pull-request`; a review through `fetch-pull-request`,
+  `call-model`, `merge-pull-request` and `post-review`; a rewrite has `call-model` only. A step that has not
+  named a phase yet shows the agent and the minutes.
+- On the Anthropic API, `call-model` says which request of the tool loop runs (`request 7`) and the tool it
+  calls with its `path` or `pattern` argument. Nothing else of a call is shown: no file content and no text of
+  the model. On Claude Code and Pi the phase has no detail.
+- The minutes are the whole minutes since the phase began; they move once a second while the step runs.
+- A path is shown as plain text, never as Markdown, and cut at 120 characters with `…`.
+- `agent-mut status` prints the line under each working spec, and `agent-mut run status` one line per working
+  spec, both through the running workspace. The chat's digest has it for a running spec.
+- The line is kept in memory only: it is gone when the step ends, also when it fails or is stopped, and nothing
+  of it is written to `.agent-mut/` or shared. The interface hears of a spec's progress at most once a second;
+  the last report of a second is sent when the second ends.
+
 ## Langfuse
 
 agent-mut can send every model call to [Langfuse](https://langfuse.com) as a trace and read
@@ -841,6 +866,7 @@ src/cli/                           helpers of bin/agent-mut.ts: help text and op
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
 src/core/activity.ts               the matching of the activity log, shared by the Activity tab and `agent-mut activity`
 src/core/ledger.ts                 the step ledger `.agent-mut/steps.jsonl`: its entries, read, append, filters and table
+src/core/progress.ts               what a working agent is doing now: the progress of a running spec and its line
 src/a2ui/                          protocol types, the catalog and its validator, surface state
 src/a2ui/markdown.ts               the Markdown renderer behind `agent-mut render`
 src/core/                          the flow model and the local store

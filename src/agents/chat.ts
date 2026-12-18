@@ -5,6 +5,7 @@
 
 import type { JsonObject } from '../a2ui/protocol.ts';
 import { effectiveBudgets } from '../core/flow.ts';
+import { specProgress } from '../core/progress.ts';
 import { pullRequestToShow, waitingFor } from '../core/select.ts';
 import type { ChatMessage, ChatProposal, Spec, Store } from '../core/store.ts';
 import { createSpec } from './actions/spec.ts';
@@ -46,12 +47,15 @@ export function workspaceDigest(store: Store): string {
   const byId = new Map(board.map((spec) => [spec.id, spec]));
   const entry = (spec: Spec) => {
     const state = specState(store, spec);
+    // What the agent of a running spec is doing now, as the board card shows it.
+    const progress = store.running.has(spec.id) ? specProgress(store, spec.id) : '';
     return {
       id: spec.id,
       issue: spec.issue ?? null,
       title: spec.title,
       column: flow.columns.find((column) => column.id === spec.column)?.title ?? spec.column,
       state,
+      ...(progress ? { progress } : {}),
       ...(spec.humanNeeded !== undefined ? { humanNeeded: { reason: spec.humanNeeded, questions: (spec.humanQuestions?.questions ?? []).map((q) => q.text) } } : {}),
       claimedBy: spec.assignees ?? [],
       pullRequest: pullRequestToShow(spec.pullRequests)?.number ?? null,
