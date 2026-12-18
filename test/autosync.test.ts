@@ -7,7 +7,7 @@ import { syncAll, syncOnce } from '../src/github/sync.ts';
 import { Store } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
-import { anyProgram, FakeGitHub, FakeLlm, tempProject } from './helpers.ts';
+import { anyProgram, FakeGitHub, FakeLlm, tempProject, until } from './helpers.ts';
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const specIssues = (github: FakeGitHub) => github.issues.filter((issue) => issue.labels.includes('spec'));
@@ -38,7 +38,8 @@ test('a sync runs at the start and then on every interval, saying nothing when n
   await syncAll(store, github);
   const logged = store.activity().length;
   auto.start();
-  await wait(140);
+  // A fourth start means the first three syncs have finished, so whatever they logged is in the activity.
+  await until(() => auto.runs >= 4);
   assert.ok(auto.runs >= 3, `ran ${auto.runs} times`);
   assert.equal(store.activity().length, logged);
 });
@@ -111,20 +112,24 @@ test('while GitHub fails the wait grows, the failure is reported once, and a cha
     return labels(input);
   };
   auto.start();
-  await wait(15);
+  await until(() => auto.failing);
   assert.equal(auto.runs, 1);
   assert.equal(auto.failing, true);
 
-  // The next attempt is 40 ms away; a local change at 15 ms does not bring it forward.
+  // The next attempt is 40 ms away; a local change now does not bring it forward.
   store.createSpec({ title: 'Login' });
+  // Stays: it checks that no sync happens within the settle time of the change, which only a fixed wait can show.
   await wait(15);
   assert.equal(auto.runs, 1);
+  // Stays: the upper bound checks that the attempts do not come too often while GitHub fails, over a fixed time.
   await wait(150);
+  // The lower bound is a count that must be reached: on a busy machine the timers fire late.
+  await until(() => auto.runs >= 3);
   assert.ok(auto.runs >= 3 && auto.runs <= 5, `ran ${auto.runs} times`);
   assert.deepEqual(state.problems, ['Automatic sync could not reach GitHub: offline']);
 
   down = false;
-  await wait(80);
+  await until(() => !auto.failing);
   assert.equal(auto.failing, false);
   assert.equal(specIssues(github).length, 1);
 });

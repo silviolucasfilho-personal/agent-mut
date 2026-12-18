@@ -13,7 +13,7 @@ import type { LlmRequest } from '../src/agents/llm.ts';
 import { Store } from '../src/core/store.ts';
 import type { ChatMessage } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
-import { FakeGitHub, FakeLlm, RecordingLangfuse, settle, tempProject, tracesNamed, workspace } from './helpers.ts';
+import { FakeGitHub, FakeLlm, RecordingLangfuse, settle, tempProject, tracesNamed, until, workspace } from './helpers.ts';
 
 const statusOf = (surfaces: Surfaces): string => (surfaces.data(APP_SURFACE) as { status: string }).status;
 const chatOf = (surfaces: Surfaces) => (surfaces.data(APP_SURFACE) as { chat: { messages: Array<{ who: string; text: string; time: string }>; busy: boolean } }).chat;
@@ -147,6 +147,8 @@ test('chat.send answers in the status line, and the second prompt holds the firs
   assert.doesNotMatch(prompt, /<lookups>|No more lookups/);
 
   await settle();
+  // Until the dashboard's flush has put the four messages in /chat (issue #143).
+  await until(() => chatOf(surfaces).messages.length >= 4);
   const chat = chatOf(surfaces);
   assert.deepEqual(chat.messages.map((m) => [m.who, m.text]), [
     ['user', 'What is blocked?'],

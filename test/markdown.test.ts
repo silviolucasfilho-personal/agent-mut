@@ -6,7 +6,7 @@ import type { Component } from '../src/a2ui/protocol.ts';
 import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { createApp, runAndReport } from '../src/server.ts';
 import { Store } from '../src/core/store.ts';
-import { anyProgram, FakeLlm, settle, tempProject, workspace } from './helpers.ts';
+import { anyProgram, FakeLlm, settle, tempProject, until, workspace } from './helpers.ts';
 
 const view = (surfaces: { snapshot(): Parameters<typeof surfacesOf>[0] }, id: string): SurfaceView => {
   const found = surfacesOf(surfaces.snapshot()).find((surface) => surface.surfaceId === id);
@@ -19,6 +19,8 @@ test('the board is rendered as Markdown with a heading per column and a line per
   const spec = store.createSpec({ title: 'Login' });
   await act('spec.move', { card: spec.id, column: 'build' });
   await settle();
+  // Until the dashboard's flush has put the card in its column (issue #143).
+  await until(() => /### Build \(1\/3\)\n\n- Login/.test(renderMarkdown(view(surfaces, APP_SURFACE), { tab: 'Board' }).markdown));
 
   const { markdown, tabFound } = renderMarkdown(view(surfaces, APP_SURFACE), { tab: 'Board' });
   assert.equal(tabFound, true);

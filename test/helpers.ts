@@ -476,5 +476,43 @@ export function workspace(options: { llm?: Llm; github?: GitHub; dir?: string; l
   return { store, surfaces, dashboard, runtime, act };
 }
 
-/** Waits until the dashboard has flushed and background agents have had a turn. */
-export const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 15));
+// Taken when this module loads, so that a test that mocks the timers does not change how settle() and until() wait.
+const realSetTimeout = globalThis.setTimeout;
+const realSetImmediate = globalThis.setImmediate;
+const now = performance.now.bind(performance);
+
+/** The least time settle() takes, in ms (issue #143: 80 calls, so about 35 ms more each stays far under 10 s for the suite). */
+const SETTLE_MIN_MS = 50;
+/** The least number of rounds of settle(), each one turn of setImmediate and one of setTimeout(0). */
+const SETTLE_MIN_ROUNDS = 5;
+
+/**
+ * Waits until the dashboard has flushed and background agents have had a turn: it turns the event loop
+ * (setImmediate, then setTimeout(0)) for at least SETTLE_MIN_ROUNDS rounds and SETTLE_MIN_MS in total,
+ * instead of sleeping once, so that pending work still runs on a busy machine.
+ */
+export async function settle(): Promise<void> {
+  const start = now();
+  for (let rounds = 1; ; rounds++) {
+    await new Promise<void>((resolve) => realSetImmediate(() => resolve()));
+    await new Promise<void>((resolve) => realSetTimeout(() => resolve(), 0));
+    if (rounds >= SETTLE_MIN_ROUNDS && now() - start >= SETTLE_MIN_MS) return;
+  }
+}
+
+/** Resolves as soon as `check()` returns true, checking every 5 ms; rejects once `timeoutMs` has passed. */
+export function until(check: () => boolean, { timeoutMs = 2000 }: { timeoutMs?: number } = {}): Promise<void> {
+  const start = now();
+  return new Promise<void>((resolve, reject) => {
+    const poll = (): void => {
+      try {
+        if (check()) resolve();
+        else if (now() - start >= timeoutMs) reject(new Error(`until: condition not met within ${timeoutMs} ms`));
+        else realSetTimeout(poll, 5);
+      } catch (error) {
+        reject(error);
+      }
+    };
+    poll();
+  });
+}
