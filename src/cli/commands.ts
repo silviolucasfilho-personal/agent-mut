@@ -14,7 +14,7 @@ import { endIteration, iterationStatus, startIteration } from '../core/iteration
 import { filterEntries, formatEntries, ledgerPath, readLedgerFile } from '../core/ledger.ts';
 import type { LedgerFilter } from '../core/ledger.ts';
 import { historyMarkdown, specHistory } from '../core/specHistory.ts';
-import { insights } from '../core/insights.ts';
+import { insightsJson } from '../core/insights.ts';
 import { insightsText } from '../agents/views/insights.ts';
 import type { Store } from '../core/store.ts';
 import type { GitHub } from '../github/gh.ts';
@@ -457,11 +457,9 @@ export async function insightsCommand(ctx: CommandContext): Promise<number> {
     process.stderr.write(`--days must be a whole number above 0, not "${raw}".\n`);
     return 2;
   }
-  const now = Date.now();
-  const result = insights(readLedgerFile(ledgerPath(store.projectDir)).entries, { since: now - Number(raw) * 86_400_000, now });
   const title = (issue: number): string | undefined => store.specByIssue(issue)?.title;
-  const json = { ...result, perSpec: result.perSpec.map((row) => ({ ...row, title: title(row.issue) ?? `#${row.issue}` })) };
-  process.stdout.write(`${values.json ? JSON.stringify(json, null, 2) : insightsText(result, title)}\n`);
+  const json = insightsJson(readLedgerFile(ledgerPath(store.projectDir)).entries, Number(raw), Date.now(), title);
+  process.stdout.write(`${values.json ? JSON.stringify(json, null, 2) : insightsText(json, title)}\n`);
   return 0;
 }
 
