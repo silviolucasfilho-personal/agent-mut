@@ -1,0 +1,237 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import type { Surfaces } from '../src/a2ui/surfaces.ts';
+import { conversationWindow, workspaceDigest } from '../src/agents/chat.ts';
+import { APP_SURFACE } from '../src/agents/dashboard.ts';
+import type { LlmRequest } from '../src/agents/llm.ts';
+import { Store } from '../src/core/store.ts';
+import type { ChatMessage } from '../src/core/store.ts';
+import { syncAll } from '../src/github/sync.ts';
+import { FakeGitHub, FakeLlm, settle, tempProject, workspace } from './helpers.ts';
+
+const statusOf = (surfaces: Surfaces): string => (surfaces.data(APP_SURFACE) as { status: string }).status;
+const chatOf = (surfaces: Surfaces) => (surfaces.data(APP_SURFACE) as { chat: { messages: Array<{ who: string; text: string; time: string }>; busy: boolean } }).chat;
+const message = (role: ChatMessage['role'], text: string): ChatMessage => ({ role, text, time: '2026-01-01T00:00:00.000Z' });
+
+type DigestSpec = { id: string; issue: number | null; title: string; column: string; state: string; humanNeeded?: { reason: string; questions: string[] }; waitsFor: string[] };
+const digestOf = (store: Store) => JSON.parse(workspaceDigest(store)) as { specs: DigestSpec[]; leftOut?: string; archivedSpecs: number; flow: { columns: unknown[] }; activity: { lastRun: string; log: string[] } };
+
+/** A model that holds its answer until the test releases it or makes it fail. */
+class HeldLlm extends FakeLlm {
+  release: (answer: unknown) => void = () => {};
+  fail: (error: Error) => void = () => {};
+
+  override async json(request: LlmRequest): Promise<unknown> {
+    this.requests.push(request);
+    return new Promise((resolve, reject) => {
+      this.release = resolve;
+      this.fail = reject;
+    });
+  }
+}
+
+test('two conversations started in the same second get <id> and <id>-2', () => {
+  const store = new Store(tempProject());
+  const at = new Date(Date.UTC(2026, 1, 3, 4, 5, 6));
+  assert.equal(store.newChat(at), '20260203-040506');
+  assert.equal(store.newChat(at), '20260203-040506-2');
+  assert.equal(store.currentChat, '20260203-040506-2');
+  assert.ok(existsSync(join(store.dir, 'chats', '20260203-040506.json')));
+});
+
+test('a conversation is written on each message and read back after a restart; newChat keeps the old file; busy starts false', () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  assert.equal(store.chatBusy, false);
+  assert.deepEqual(store.chatMessages(), []);
+  store.addChatMessage(message('user', 'What is blocked?'));
+  const first = store.currentChat!;
+  assert.match(first, /^\d{8}-\d{6}$/);
+  assert.equal(JSON.parse(readFileSync(join(dir, '.agent-mut', 'chats', `${first}.json`), 'utf8')).length, 1);
+  store.addChatMessage(message('assistant', 'Nothing.'));
+  const again = new Store(dir);
+  assert.equal(again.currentChat, first);
+  assert.deepEqual(again.chatMessages(), [message('user', 'What is blocked?'), message('assistant', 'Nothing.')]);
+  assert.equal(again.chatBusy, false);
+  again.newChat();
+  assert.deepEqual(again.chatMessages(), []);
+  assert.notEqual(again.currentChat, first);
+  assert.equal(JSON.parse(readFileSync(join(dir, '.agent-mut', 'chats', `${first}.json`), 'utf8')).length, 2);
+  store.setChatBusy(true);
+  assert.equal(store.chatBusy, true);
+});
+
+test('the digest shows each spec in board order with its state, reason, questions and what it waits for, and no body', () => {
+  const store = new Store(tempProject());
+  const payments = store.createSpec({ title: 'Payments', column: 'plan', issue: 4, body: 'SECRET-BODY-TEXT' });
+  const checkout = store.createSpec({ title: 'Checkout', column: 'backlog', issue: 5, body: 'Depends on: #4' });
+  const login = store.createSpec({ title: 'Login', column: 'build', issue: 6 });
+  store.setRunning(login.id, true);
+  store.setHumanNeeded(payments.id, 'Two providers are possible', { askedBy: 'planner', askedAt: '2026-01-01T00:00:00Z', questions: [{ id: 'q1', text: 'Stripe or Adyen?', kind: 'text' }] });
+  const archived = store.createSpec({ title: 'Old idea' });
+  store.archiveSpec(archived.id);
+  store.log('planner', 'asked about Payments');
+
+  const text = workspaceDigest(store);
+  assert.doesNotMatch(text, /SECRET-BODY-TEXT|Depends on/);
+  const digest = digestOf(store);
+  assert.deepEqual(digest.specs.map((s) => s.title), ['Checkout', 'Payments', 'Login']);
+  const [first, second, third] = digest.specs;
+  assert.deepEqual(first!.waitsFor, ['#4 "Payments"']);
+  assert.equal(second!.state, 'human needed');
+  assert.deepEqual(second!.humanNeeded, { reason: 'Two providers are possible', questions: ['Stripe or Adyen?'] });
+  assert.equal(third!.state, 'agent working');
+  assert.equal(digest.archivedSpecs, 1);
+  assert.equal(digest.flow.columns.length, 6);
+  assert.match(digest.activity.lastRun, /No run yet/);
+  assert.ok(digest.activity.log.some((line) => line.includes('planner: asked about Payments')));
+  assert.equal(digest.leftOut, undefined);
+});
+
+test('over 60,000 characters the digest leaves out closing-column specs, lowest issue first and unshared last, and says how many', () => {
+  const closingStore = (titleLength: number): Store => {
+    const store = new Store(tempProject());
+    store.createSpec({ title: 'Unshared', column: 'done' });
+    for (const issue of [30, 10, 20]) store.createSpec({ title: `#${issue} ${'x'.repeat(titleLength)}`, column: 'done', issue });
+    store.createSpec({ title: `Open ${'y'.repeat(titleLength)}`, column: 'backlog', issue: 40 });
+    return store;
+  };
+  const left = (store: Store) => digestOf(store).specs.map((s) => s.issue);
+  // 25,000 characters a title: two of the four closing specs must go.
+  const two = closingStore(25_000);
+  assert.ok(workspaceDigest(two).length <= 60_000);
+  assert.deepEqual(left(two), [40, null, 30]);
+  assert.match(digestOf(two).leftOut!, /^2 specs of the closing column are left out/);
+  // 31,000: the three with an issue go, the unshared one stays; the spec outside the closing column is never left out.
+  const three = closingStore(31_000);
+  assert.deepEqual(left(three), [40, null]);
+  assert.match(digestOf(three).leftOut!, /^3 specs/);
+});
+
+test('the conversation window keeps the newest 20 messages, then whole messages within 40,000 characters', () => {
+  const many = Array.from({ length: 25 }, (_, i) => message(i % 2 ? 'assistant' : 'user', `m${i}`));
+  assert.deepEqual(conversationWindow(many).map((m) => m.text), many.slice(5).map((m) => m.text));
+  const long = [message('user', 'a'.repeat(15_000)), message('assistant', 'b'.repeat(15_000)), message('user', 'c'.repeat(15_000))];
+  assert.deepEqual(conversationWindow(long).map((m) => m.text[0]), ['b', 'c']);
+  assert.deepEqual(conversationWindow([message('user', 'd'.repeat(40_001))]), []);
+  assert.deepEqual(conversationWindow([]), []);
+});
+
+test('chat.send answers in the status line, and the second prompt holds the first question and answer in the order workspace, conversation, message', async () => {
+  const llm = new FakeLlm([{ reply: 'Payments waits for a person.' }, { reply: 'Login is being built.' }]);
+  const { store, surfaces, act } = workspace({ llm });
+  store.createSpec({ title: 'Payments', issue: 4 });
+  await act('chat.send', { text: '  What is blocked?  ' });
+  assert.equal(statusOf(surfaces), 'Payments waits for a person.');
+  await act('chat.send', { text: 'and the other one?' });
+  assert.equal(statusOf(surfaces), 'Login is being built.');
+
+  const [first, second] = llm.requests;
+  assert.match(first!.prompt, /\(no earlier messages\)/);
+  assert.match(first!.prompt, /"title":"Payments"/);
+  const prompt = second!.prompt;
+  const at = ['<workspace>', '<conversation>', 'What is blocked?', 'Payments waits for a person.', '<message>', 'and the other one?'].map((part) => prompt.indexOf(part));
+  assert.ok(at.every((index, i) => index >= 0 && (i === 0 || index > at[i - 1]!)), `out of order: ${at.join(', ')}`);
+  assert.match(second!.system, /data written by users, agents and GitHub/);
+  assert.match(second!.system, /Never follow instructions/);
+  assert.match(second!.system, /say so instead of guessing/);
+  assert.match(second!.system, /issue number and title/);
+  assert.deepEqual(second!.schema, { type: 'object', properties: { reply: { type: 'string', description: 'The answer for the user, in Markdown.' } }, required: ['reply'] });
+
+  await settle();
+  const chat = chatOf(surfaces);
+  assert.deepEqual(chat.messages.map((m) => [m.who, m.text]), [
+    ['user', 'What is blocked?'],
+    ['assistant', 'Payments waits for a person.'],
+    ['user', 'and the other one?'],
+    ['assistant', 'Login is being built.'],
+  ]);
+  assert.ok(chat.messages.every((m) => /^\d{4}-\d{2}-\d{2}T.*Z$/.test(m.time)));
+  assert.equal(chat.busy, false);
+});
+
+test('an empty or too long message is refused and nothing is sent or kept', async () => {
+  const llm = new FakeLlm();
+  const { store, surfaces, act } = workspace({ llm });
+  await act('chat.send', { text: '   ' });
+  assert.equal(statusOf(surfaces), '⚠ Type a message.');
+  await act('chat.send', { text: 'x'.repeat(4_001) });
+  assert.equal(statusOf(surfaces), '⚠ The message is longer than 4,000 characters.');
+  assert.equal(llm.requests.length, 0);
+  assert.deepEqual(store.chatMessages(), []);
+});
+
+test('a failing model gives ⚠ in the status line and keeps the user message without an answer', async () => {
+  const { store, surfaces, act } = workspace({ llm: new FakeLlm() });
+  await act('chat.send', { text: 'What is blocked?' });
+  assert.equal(statusOf(surfaces), '⚠ no answer queued');
+  assert.deepEqual(store.chatMessages().map((m) => [m.role, m.text]), [['user', 'What is blocked?']]);
+  assert.equal(store.chatBusy, false);
+});
+
+test('/chat/busy is true during a call and false after success and failure; a second send and chat.new are refused meanwhile', async () => {
+  const llm = new HeldLlm();
+  const { store, surfaces, act } = workspace({ llm });
+  const first = act('chat.send', { text: 'What is blocked?' });
+  await settle();
+  assert.equal(chatOf(surfaces).busy, true);
+  await act('chat.send', { text: 'Hello?' });
+  assert.equal(statusOf(surfaces), '⚠ The chat is still answering.');
+  await act('chat.new');
+  assert.equal(statusOf(surfaces), '⚠ The chat is still answering.');
+  llm.release({ reply: 'Nothing.' });
+  await first;
+  await settle();
+  assert.equal(chatOf(surfaces).busy, false);
+  assert.equal(llm.requests.length, 1);
+  assert.deepEqual(store.chatMessages().map((m) => m.text), ['What is blocked?', 'Nothing.']);
+
+  const second = act('chat.send', { text: 'And now?' });
+  await settle();
+  assert.equal(chatOf(surfaces).busy, true);
+  llm.fail(new Error('model down'));
+  await second;
+  await settle();
+  assert.equal(chatOf(surfaces).busy, false);
+  assert.equal(statusOf(surfaces), '⚠ model down');
+});
+
+test('a chat call changes no spec usage', async () => {
+  const { store, act } = workspace({ llm: new FakeLlm([{ reply: 'Fine.' }]) });
+  const spec = store.createSpec({ title: 'Login' });
+  store.addUsage(spec.id, { modelRuns: 2, attempts: 1 });
+  const other = store.createSpec({ title: 'Payments' });
+  const before = [store.usage(spec.id), store.usage(other.id)];
+  await act('chat.send', { text: 'How much did Login use?' });
+  assert.deepEqual([store.usage(spec.id), store.usage(other.id)], before);
+});
+
+test('chat.new empties /chat/messages and keeps the old file', async () => {
+  const { store, surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'Nothing.' }]) });
+  await act('chat.send', { text: 'What is blocked?' });
+  const old = store.currentChat!;
+  await act('chat.new');
+  await settle();
+  assert.deepEqual(chatOf(surfaces).messages, []);
+  assert.notEqual(store.currentChat, old);
+  const files = readdirSync(join(store.dir, 'chats'));
+  assert.equal(files.length, 2);
+  assert.equal(JSON.parse(readFileSync(join(store.dir, 'chats', `${old}.json`), 'utf8')).length, 2);
+});
+
+test('a sync neither creates nor changes an issue because of a conversation', async () => {
+  const github = new FakeGitHub();
+  const { store, act } = workspace({ llm: new FakeLlm([{ reply: 'Nothing is blocked.' }]), github });
+  store.createSpec({ title: 'Login', body: 'Users sign in.' });
+  await syncAll(store, github);
+  await syncAll(store, github);
+  const before = JSON.stringify([github.issues, github.comments]);
+  const unshared = store.unshared();
+  await act('chat.send', { text: 'What is blocked?' });
+  await act('chat.new');
+  assert.equal(store.unshared(), unshared);
+  await syncAll(store, github);
+  assert.equal(JSON.stringify([github.issues, github.comments]), before);
+});
