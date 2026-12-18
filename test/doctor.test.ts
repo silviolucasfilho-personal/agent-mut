@@ -17,6 +17,8 @@ import {
   exitCode,
   formatJson,
   formatText,
+  repoOfRemote,
+  repoOfRemotes,
   runDoctor,
   stateReader,
 } from '../src/cli/doctor.ts';
@@ -81,7 +83,7 @@ const fakeDeps = (overrides: Partial<DoctorDeps> = {}): DoctorDeps => ({
   has: () => true,
   env: {},
   github: { repo: 'owner/project', role: async () => 'admin' },
-  state: fakeState({ 'meta.json': '{}', 'activity.jsonl': '{"agent":"x"}\n', 'runs/r1.json': '{"id":"r1"}' }),
+  state: fakeState({ 'meta.json': '{}', 'activity.jsonl': '{"agent":"x"}\n', 'steps.jsonl': '{"kind":"call"}\n', 'runs/r1.json': '{"id":"r1"}' }),
   platform: 'linux',
   nodeVersion: '22.18.0',
   gitRepo: async () => true,
@@ -211,12 +213,40 @@ test('workspace: always ok, with the port, automatic sync and the changes not sh
 });
 
 test('state: readable files are ok; an unreadable or broken file fails', () => {
-  assert.equal(checkState(fakeDeps()).found, '3 files in .agent-mut/ can be read, the run records included');
+  assert.equal(checkState(fakeDeps()).found, '4 files in .agent-mut/ can be read; the step ledger steps.jsonl included');
   const state = fakeState({ 'meta.json': '{}', 'flow.json': '{not json', 'runs/r1.json': new Error('EACCES: permission denied') });
   const result = checkState(fakeDeps({ state }));
   assert.equal(result.level, 'fail');
   assert.match(result.found, /flow\.json is not valid JSON/);
   assert.match(result.found, /runs\/r1\.json cannot be read: EACCES/);
+});
+
+test('state: the step ledger is read; an unreadable one fails, a bad line does not', () => {
+  const withLedger = (ledger: string | Error): Check => checkState(fakeDeps({ state: fakeState({ 'meta.json': '{}', 'steps.jsonl': ledger }) }));
+  assert.deepEqual(withLedger('{"kind":"call"}\n'), { name: 'state', level: 'ok', found: '2 files in .agent-mut/ can be read; the step ledger steps.jsonl included' });
+  // The ledger skips a line it cannot parse and goes on, as the store does with activity.jsonl.
+  assert.equal(withLedger('{"kind":"call"}\n{broken\n').level, 'ok');
+  const unreadable = withLedger(new Error('EACCES: permission denied'));
+  assert.equal(unreadable.level, 'fail');
+  assert.match(unreadable.found, /steps\.jsonl cannot be read: EACCES/);
+  assert.equal(checkState(fakeDeps({ state: fakeState({ 'meta.json': '{}' }) })).found, '1 file in .agent-mut/ can be read; no step ledger yet');
+});
+
+test('the repository of the clone comes from its GitHub remotes, upstream first', () => {
+  assert.equal(repoOfRemote('git@github.com:owner/project.git'), 'owner/project');
+  assert.equal(repoOfRemote('https://github.com/owner/my.project'), 'owner/my.project');
+  assert.equal(repoOfRemote('ssh://git@github.com/owner/project.git'), 'owner/project');
+  assert.equal(repoOfRemote('https://gitlab.com/owner/project.git'), undefined);
+  const remotes = [
+    'origin\tgit@github.com:me/fork.git (fetch)',
+    'origin\tgit@github.com:me/fork.git (push)',
+    'upstream\thttps://github.com/owner/project.git (fetch)',
+    'mirror\thttps://gitlab.com/owner/project.git (fetch)',
+  ].join('\n');
+  assert.equal(repoOfRemotes(remotes), 'owner/project');
+  assert.equal(repoOfRemotes('origin\tgit@github.com:me/fork.git (fetch)\n'), 'me/fork');
+  assert.equal(repoOfRemotes('mirror\thttps://gitlab.com/owner/project.git (fetch)\n'), undefined);
+  assert.equal(repoOfRemotes(''), undefined);
 });
 
 test('no key value appears in the text or the json output', async () => {

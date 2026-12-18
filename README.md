@@ -39,10 +39,12 @@ or `ANTHROPIC_API_KEY` of each harness the agents of the columns use (the key's 
 printed); the provider of the Ask box and the chat; that every column names an agent that exists
 and that the flow can build, publish, review and merge; a sandbox program (`sandbox-exec` on
 macOS, `bwrap` on Linux) when checks are declared; Langfuse; the workspace (port, automatic
-sync, changes not shared); and that the files in `.agent-mut/` can be read. It prints one line
-per check, `ok`, `warn` or `fail`, with an indented line that says what to do; `--json` prints
-the list as `[{ name, level, found, todo? }]`. GitHub and Langfuse get one read each, of at most
-5 seconds. It exits with 1 when a check fails, and with 0 when there are only warnings.
+sync, changes not shared); and that the files in `.agent-mut/` can be read, the step ledger
+`steps.jsonl` included. It prints one line per check, `ok`, `warn` or `fail`, with an indented
+line that says what to do; `--json` prints the list as `[{ name, level, found, todo? }]`. The
+repository is `--repo`, else the one of a GitHub remote of the clone (read with `git`, without a
+network call), else the saved one. GitHub and Langfuse get one read each, of at most 5 seconds.
+It exits with 1 when a check fails, and with 0 when there are only warnings.
 
 ```
 agent-mut [serve]            start the workspace

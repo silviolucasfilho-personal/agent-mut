@@ -8,9 +8,10 @@ import { join } from 'node:path';
 import { PROVIDER_NAMES } from '../agents/assistant-setting.ts';
 import { DEFAULT_HARNESS, ensureInstalled, harnessById, onPath } from '../agents/harness.ts';
 import type { ProgramLookup } from '../agents/harness.ts';
+import { LEDGER_FILE } from '../core/ledger.ts';
 import { Store } from '../core/store.ts';
 import type { AgentDef, Tool } from '../core/store.ts';
-import { GhCli, run } from '../github/gh.ts';
+import { run } from '../github/gh.ts';
 import type { Role } from '../github/roles.ts';
 import { hostOf, langfuseConfig, scrubSecrets } from '../langfuse.ts';
 import { liveSnapshot } from './live.ts';
@@ -234,20 +235,22 @@ export async function checkWorkspace(deps: DoctorDeps): Promise<Check> {
   );
 }
 
-const STATE_FILES = ['meta.json', 'flow.json', 'usage.json', 'activity.jsonl'];
-/** The run records in `runs/` are the ledger of the steps of each run. */
+/** The state files at the top of `.agent-mut/`, the step ledger included. */
+const STATE_FILES = ['meta.json', 'flow.json', 'usage.json', 'activity.jsonl', LEDGER_FILE];
 const STATE_DIRS = ['specs', 'agents', 'runs', 'comments', 'chats'];
 
 export function checkState(deps: DoctorDeps): Check {
   let count = 0;
+  let ledger = false;
   const problems: string[] = [];
   const readOne = (path: string): void => {
     try {
       const text = deps.state.read(path);
       if (text === undefined) return;
+      // A bad line of a `.jsonl` file is skipped by the store and the ledger, which go on: only the reading counts there.
       if (path.endsWith('.json')) JSON.parse(text);
-      if (path.endsWith('.jsonl')) for (const line of text.split('\n')) if (line.trim()) JSON.parse(line);
       count++;
+      if (path === LEDGER_FILE) ledger = true;
     } catch (error) {
       // A parse error quotes the text: it is left out.
       problems.push(error instanceof SyntaxError ? `${path} is not valid JSON` : `${path} cannot be read: ${message(error)}`);
@@ -264,7 +267,8 @@ export function checkState(deps: DoctorDeps): Check {
   if (problems.length > 0) {
     return check('state', 'fail', `in .agent-mut/: ${problems.join('; ')}`, 'Check the permissions of these files, or restore them from a backup: agent-mut cannot use them as they are.');
   }
-  return check('state', 'ok', count === 0 ? 'no state yet in .agent-mut/' : `${count} files in .agent-mut/ can be read, the run records included`);
+  if (count === 0) return check('state', 'ok', 'no state yet in .agent-mut/');
+  return check('state', 'ok', `${count} ${count === 1 ? 'file' : 'files'} in .agent-mut/ can be read; ${ledger ? `the step ledger ${LEDGER_FILE} included` : 'no step ledger yet'}`);
 }
 
 /** Environment variables whose values never reach the output. */
@@ -323,6 +327,35 @@ export function ghDoctorClient(repo: string): DoctorGitHub {
   };
 }
 
+/** The `owner/name` of a GitHub remote URL (`git@github.com:o/n.git`, `https://github.com/o/n`, `ssh://git@github.com/o/n.git`), or undefined. */
+export function repoOfRemote(url: string): string | undefined {
+  return /^(?:git@github\.com:|(?:https?|ssh|git):\/\/(?:[^@/]+@)?github\.com(?::\d+)?\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(url.trim())?.[1];
+}
+
+/**
+ * The repository of the clone from the output of `git remote -v`, without a network call: of the GitHub remotes,
+ * `upstream`, then `github`, then `origin` (the order `gh` uses), then the first one. Undefined when there is none.
+ */
+export function repoOfRemotes(remotes: string): string | undefined {
+  const found = new Map<string, string>();
+  for (const line of remotes.split('\n')) {
+    const [name, url] = line.trim().split(/\s+/);
+    const repo = url === undefined ? undefined : repoOfRemote(url);
+    if (name && repo && !found.has(name)) found.set(name, repo);
+  }
+  return found.get('upstream') ?? found.get('github') ?? found.get('origin') ?? [...found.values()][0];
+}
+
+/** The output of `git remote -v` in `cwd`; empty when git cannot tell. A local read: no network. */
+async function gitRemotes(cwd: string): Promise<string> {
+  try {
+    const result = await run('git', ['remote', '-v'], { cwd, timeoutMs: 5000 });
+    return result.code === 0 ? result.stdout : '';
+  } catch {
+    return '';
+  }
+}
+
 /** The command: builds the real dependencies without creating anything, prints the report and returns the exit code. */
 export async function doctor(options: { cwd: string; port: number; repo?: string; noGithub: boolean; json: boolean }): Promise<number> {
   const print = (checks: Check[]): number => {
@@ -335,8 +368,9 @@ export async function doctor(options: { cwd: string; port: number; repo?: string
   } catch (error) {
     return print([check('state', 'fail', `.agent-mut/ cannot be read: ${message(error)}`, 'Check the permissions of the files in .agent-mut/, or restore them from a backup.')]);
   }
-  // As the other commands find it, without saving it: --repo, else the repository of the directory, else the saved one.
-  const repo = options.noGithub ? undefined : (options.repo ?? (await GhCli.detectRepo(options.cwd)) ?? store.repo);
+  // As the other commands find it, without saving it: --repo, else the repository of the clone, else the saved one.
+  // The clone's is read from its git remotes, not with `gh repo view`: the reach of `repos/<repo>` stays the only GitHub read.
+  const repo = options.noGithub ? undefined : (options.repo ?? repoOfRemotes(await gitRemotes(options.cwd)) ?? store.repo);
   const deps: DoctorDeps = {
     store,
     has: onPath,
