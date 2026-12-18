@@ -508,6 +508,42 @@ in it, and are shared by sync. With no rules, a card moves to any column.
   `{"rules":{"allowedMoves":{"review":["build","done"]},"requiredConditions":{"done":["all_criteria_checked"]}}}`.
   Column ids must belong to the flow.
 
+## Observability
+
+### The step ledger
+
+Every step of a column agent and every model call outside a step is one line of
+`.agent-mut/steps.jsonl`, written when it ends, however it ends. The file is
+append-only, of this machine only, and never shared by sync. It works without
+Langfuse: tokens and cost are what the harness reports, collected either way.
+
+- A **step** line: `kind: "step"`, `time` (start) and `ended` (ISO 8601 UTC),
+  `seconds` (one decimal), `spec`, `issue`, `title`, `column`, `agent`, `harness`,
+  `model`, `run`, `attempt`, `outcome` (`done`, `approved`, `rejected`, `merged`,
+  `blocked`, `human-needed`, `budget-stopped`, `failed`), `reason` (when it did not
+  end `done`, `approved` or `merged`, at most 500 characters), `modelCalls`,
+  `tokens` (`input`, `output`, `cacheRead`, `cacheWrite`), `cost` (USD, as
+  reported), `traceId` and `branch`. A step the spec budget refused before it
+  started is a `blocked` line with no tokens, `modelCalls: 0` and `seconds: 0`.
+- A **call** line (the Ask box, the chat, an agent draft, an action on an agent's
+  screen): `kind: "call"`, `time`, `seconds`, `name` (`assistant`, `chat`,
+  `agent-draft`, `agent-action`), `harness`, `model`, `outcome` (`done` or
+  `failed`), `tokens` and `cost`.
+- A part the harness does not report is left out: Pi reports nothing, the
+  Anthropic API no cost. No text of a spec, a prompt or an answer is written,
+  only names, ids, numbers, outcomes and reasons.
+- A line that cannot be written, or a line of the file that cannot be read, is
+  noted once in the activity log; the work goes on.
+
+```sh
+agent-mut steps                       # newest first: time, agent, issue, outcome, duration, model calls, tokens in/out, cost
+agent-mut steps --issue 12 --json     # the lines of issue 12, as one JSON array
+agent-mut steps --agent builder --outcome failed -n 50   # also --card sN, --run ID
+```
+
+Filters combine; any of them leaves out the `call` lines. `steps` reads through
+the running workspace when there is one, and the file otherwise.
+
 ## Langfuse
 
 agent-mut can send every model call to [Langfuse](https://langfuse.com) as a trace and read
@@ -731,6 +767,7 @@ src/langfuse-commands.ts           `agent-mut langfuse traces | show | web`, and
 src/cli/commands.ts                the commands, one function each: a new command goes here and is wired into the `switch` in bin/agent-mut.ts
 src/cli/                           helpers of bin/agent-mut.ts: help text and options, the Anthropic API and GitHub connections, the client of the running workspace
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
+src/core/ledger.ts                 the step ledger `.agent-mut/steps.jsonl`: its entries, read, append, filters and table
 src/a2ui/                          protocol types, the catalog and its validator, surface state
 src/a2ui/markdown.ts               the Markdown renderer behind `agent-mut render`
 src/core/                          the flow model and the local store
