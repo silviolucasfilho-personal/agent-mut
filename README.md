@@ -885,6 +885,7 @@ src/agents/assistant-setting.ts    the provider of the Ask box, agent drafts and
 src/agents/dashboard.ts            generates the interface from the flow, specs and agents
 src/agents/views/app.ts            the components of the main `app` surface: header, status, Ask box and the tabs
 src/agents/views/data.ts           the data models of the board, the tabs, the spec editor and the generated screens
+src/agents/views/panels.ts         the components of the panels: chat, trace tree, answer form, spec editor, archive and settings
 src/agents/harness.ts              the harnesses, the install check and the save check
 src/agents/anthropic-api.ts        the Anthropic API provider: one request, or the tool loop
 src/agents/api-tools.ts            the confined file tools of an agent on an API
