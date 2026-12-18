@@ -15,6 +15,7 @@ import type { GitHub, PullRequest } from '../github/gh.ts';
 import { HUMAN_NEEDED_LABEL, unlabelHumanNeeded } from '../github/labels.ts';
 import { describeReport, syncOnce } from '../github/sync.ts';
 import { assistantRequest, describeAssistant, effectiveAssistant, readAssistantChoice } from './assistant-setting.ts';
+import { chatAgent } from './chat.ts';
 import { ANSWER_SURFACE, ARCHIVE_SURFACE, SETTINGS_SURFACE, agentSurfaceId } from './dashboard.ts';
 import type { Llm, LlmMeta, LlmRequest } from './llm.ts';
 import { describeSource, promptName, resolveInstructions } from '../langfuse.ts';
@@ -1701,4 +1702,4 @@ const surfaceAgent: Agent = {
   },
 };
 
-export const builtinAgents: Agent[] = [flowAgent, budgetAgent, rulesAgent, guardrailsAgent, checksAgent, specAgent, runAgent, agentBuilder, syncAgent, settingsAgent, assistant, surfaceAgent];
+export const builtinAgents: Agent[] = [flowAgent, budgetAgent, rulesAgent, guardrailsAgent, checksAgent, specAgent, runAgent, agentBuilder, syncAgent, settingsAgent, assistant, chatAgent, surfaceAgent];

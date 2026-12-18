@@ -2,7 +2,7 @@
 // through git: the sync agent shares it through GitHub issues.
 
 import { EventEmitter } from 'node:events';
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Component } from '../a2ui/protocol.ts';
 import { harnessById } from '../agents/harness.ts';
@@ -150,7 +150,24 @@ export interface LogEntry {
   traceId?: string;
 }
 
-export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings' | 'runs' | 'assistant';
+export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings' | 'runs' | 'assistant' | 'chat';
+
+/** One message of a chat conversation, kept in `.agent-mut/chats/<id>.json`. `time` is ISO 8601 UTC. */
+export interface ChatMessage {
+  role: 'user' | 'assistant';
+  text: string;
+  time: string;
+}
+
+/** The id of a conversation started at `date`: its UTC time as `YYYYMMDD-HHMMSS`. */
+export const chatIdOf = (date: Date): string => date.toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
+
+function readChat(raw: unknown): ChatMessage[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (m): m is ChatMessage => m !== null && typeof m === 'object' && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string' && typeof m.time === 'string',
+  );
+}
 
 /** The providers of the calls that are not a column agent's step: the Ask box, agent drafts and agent screens. */
 export type AssistantHarness = 'claude' | 'anthropic-api';
@@ -195,6 +212,8 @@ interface Meta {
   assistant: AssistantSetting;
   /** The open iteration, if any. Kept on this machine so that a later process can end it. */
   iteration?: OpenIteration;
+  /** The id of the current chat conversation, if any. Conversations are local; never shared. */
+  currentChat?: string;
 }
 
 export const AGENT_NAME = /^[a-z][a-z0-9-]{1,39}$/;
@@ -298,6 +317,10 @@ export class Store extends EventEmitter {
   private readonly usageMap = new Map<string, SpecUsage>();
   /** Ids of specs that an agent is working on right now (not persisted). */
   readonly running = new Set<string>();
+  /** The messages of the current chat conversation. */
+  private chatLog: ChatMessage[] = [];
+  /** Whether the chat is answering now (not persisted: a call does not survive a restart). */
+  private chatBusyValue = false;
 
   constructor(projectDir: string) {
     super();
@@ -307,6 +330,7 @@ export class Store extends EventEmitter {
     mkdirSync(join(this.dir, 'agents'), { recursive: true });
     mkdirSync(join(this.dir, 'runs'), { recursive: true });
     mkdirSync(join(this.dir, 'comments'), { recursive: true });
+    mkdirSync(join(this.dir, 'chats'), { recursive: true });
 
     const firstRun = readJson(join(this.dir, 'meta.json')) === undefined;
     const savedMeta = (readJson(join(this.dir, 'meta.json')) ?? {}) as Partial<Meta>;
@@ -320,7 +344,9 @@ export class Store extends EventEmitter {
       autoSync: savedMeta.autoSync !== false,
       assistant: readAssistant(savedMeta.assistant),
       iteration: readIteration(savedMeta.iteration),
+      currentChat: typeof savedMeta.currentChat === 'string' && SAFE_ID.test(savedMeta.currentChat) ? savedMeta.currentChat : undefined,
     };
+    if (this.meta.currentChat) this.chatLog = readChat(readJson(join(this.dir, 'chats', `${this.meta.currentChat}.json`)));
 
     try {
       this.flowValue = normalizeFlow(readJson(join(this.dir, 'flow.json')));
@@ -700,6 +726,58 @@ export class Store extends EventEmitter {
   setIteration(iteration: OpenIteration | undefined): void {
     this.meta.iteration = iteration;
     this.writeMeta();
+  }
+
+  // Chat: conversations of this machine, in `.agent-mut/chats/`; sync never reads them
+
+  get currentChat(): string | undefined {
+    return this.meta.currentChat;
+  }
+
+  /** The messages of the current conversation, oldest first; empty when there is none. */
+  chatMessages(): ChatMessage[] {
+    return [...this.chatLog];
+  }
+
+  /** Adds a message to the current conversation, starting one when there is none, and writes its file. */
+  addChatMessage(message: ChatMessage): void {
+    if (!this.meta.currentChat) this.startChat(new Date());
+    this.chatLog.push({ role: message.role, text: message.text, time: message.time });
+    this.writeChat();
+    this.emit('change', 'chat');
+  }
+
+  /** Starts an empty conversation and makes it current; the file of the old one is kept. Returns the new id. */
+  newChat(now = new Date()): string {
+    const id = this.startChat(now);
+    this.emit('change', 'chat');
+    return id;
+  }
+
+  get chatBusy(): boolean {
+    return this.chatBusyValue;
+  }
+
+  setChatBusy(busy: boolean): void {
+    if (busy === this.chatBusyValue) return;
+    this.chatBusyValue = busy;
+    this.emit('change', 'chat');
+  }
+
+  /** The id is the UTC start time; `-2`, `-3`, … are added when that file already exists. */
+  private startChat(now: Date): string {
+    const base = chatIdOf(now);
+    let id = base;
+    for (let n = 2; existsSync(join(this.dir, 'chats', `${id}.json`)); n++) id = `${base}-${n}`;
+    this.meta.currentChat = id;
+    this.chatLog = [];
+    this.writeChat();
+    this.writeMeta();
+    return id;
+  }
+
+  private writeChat(): void {
+    writeAtomic(join(this.dir, 'chats', `${this.meta.currentChat}.json`), JSON.stringify(this.chatLog, null, 2) + '\n');
   }
 
   /** Describes everything that GitHub does not have yet; empty when all is shared. */

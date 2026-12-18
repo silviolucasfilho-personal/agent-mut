@@ -94,6 +94,7 @@ export class Dashboard {
       agents: this.agentData(),
       log: this.logData(),
       run: this.runData(),
+      chat: this.chatData(),
     });
     this.store.on('change', (kind: ChangeKind) => {
       // Many changes in one turn (a sync, for example) become one refresh.
@@ -442,6 +443,7 @@ export class Dashboard {
     }
     if (kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', this.logData());
     if (kinds.has('runs') || kinds.has('specs')) this.surfaces.setData(APP_SURFACE, '/run', this.runData());
+    if (kinds.has('chat')) this.surfaces.setData(APP_SURFACE, '/chat', this.chatData());
   }
 
   private refreshEditor(structure: boolean): void {
@@ -520,6 +522,11 @@ export class Dashboard {
 
   private runData(): JsonObject {
     return { summary: describeRun(this.store.runs().at(-1), this.store) };
+  }
+
+  /** The current chat conversation and whether it is answering; `who` is the message's role. */
+  private chatData(): JsonObject {
+    return { messages: this.store.chatMessages().map((m) => ({ who: m.role, text: m.text, time: m.time })), busy: this.store.chatBusy };
   }
 
   private countData(): JsonObject {

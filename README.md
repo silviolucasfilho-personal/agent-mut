@@ -108,6 +108,35 @@ the folder into another project's `.claude/skills/` to use it there.
 7. **Sync.** The workspace shares everything and pulls what others changed on its
    own; *Sync with GitHub* does it at once.
 
+## Chat
+
+The chat is a conversation with the workspace: *"What is blocked and why?"*, *"What
+happened in the last run?"*, *"And the other one?"*. It remembers what was said and
+answers from the real state of the board.
+
+```sh
+agent-mut act chat.send '{"text":"What is blocked?"}'   # prints the reply
+agent-mut act chat.new                                  # starts an empty conversation
+agent-mut render --data /chat                           # the conversation: {messages: [{who, text, time}], busy}
+```
+
+- **What it sees:** a digest of the workspace (the columns, rules and budgets; each spec
+  on the board with its issue, title, column, state, the reason and questions of a
+  "human needed" mark, who claimed it, its open pull request, what it waits for and
+  its use against the budget; the number of archived specs; the last run and the
+  newest 30 lines of the activity log), then the newest earlier messages (at most 20
+  and 40,000 characters), then your message (at most 4,000 characters). Spec texts are
+  not in the digest. Over 60,000 characters, specs of the closing column are left out,
+  lowest issue first, and the digest says how many.
+- **It changes nothing.** It creates, changes and moves no spec, column or agent; use
+  the Ask box for that. Its calls run on the provider of the Ask box (a Langfuse trace
+  named `chat`) and count against no spec's budget. One answer at a time: a message
+  sent while it answers is refused with "The chat is still answering."
+- **Where it is kept:** each conversation in `.agent-mut/chats/<id>.json` (the id is the
+  UTC start time, `YYYYMMDD-HHMMSS`), the current one named in `.agent-mut/meta.json`.
+  `chat.new` keeps the old file. Conversations stay on this machine: sync never
+  reads or shares them.
+
 ## Harnesses
 
 An agent runs on a coding harness, chosen in the *Agents* tab with an optional model
