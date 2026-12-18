@@ -8,6 +8,7 @@ import type { parseArgs } from 'node:util';
 import { runController, runInProgress } from '../agents/builtin.ts';
 import type { ClaudeCli } from '../agents/llm.ts';
 import { describeRun } from '../agents/run.ts';
+import { renderReport, runReportData } from '../agents/run-report.ts';
 import { ACTIVITY_PAGE, activityLines, parseActivity } from '../core/activity.ts';
 import { endIteration, iterationStatus, startIteration } from '../core/iteration.ts';
 import { filterEntries, formatEntries, ledgerPath, readLedgerFile } from '../core/ledger.ts';
@@ -254,8 +255,9 @@ export async function act(ctx: CommandContext): Promise<number> {
 export async function run(ctx: CommandContext): Promise<number> {
   const { values, positionals, port, store, github, langfuse, langfuseReader, newLlm } = ctx;
   const verb = positionals[1] ?? 'status';
+  if (verb === 'report') return runReportCommand(store, positionals[2], values.json === true);
   if (!['start', 'stop', 'status'].includes(verb)) {
-    process.stderr.write('Usage: agent-mut run [start|stop|status] [--max-specs <n>] [--max-rounds <n>] [--max-parallel <n>]\n');
+    process.stderr.write('Usage: agent-mut run [start|stop|status] [--max-specs <n>] [--max-rounds <n>] [--max-parallel <n>] | run report [id] [--json]\n');
     return 2;
   }
   const context: JsonObject = {};
@@ -288,6 +290,21 @@ export async function run(ctx: CommandContext): Promise<number> {
     await controller.idle();
     process.stdout.write(`${describeRun(controller.current, store, 12)}\n`);
   }
+  return 0;
+}
+
+/**
+ * `agent-mut run report [id] [--json]`: the report of a run (the newest start without an id), built from its record in
+ * `.agent-mut/runs/` and the step ledger. A running workspace writes both files, so they are read directly.
+ */
+function runReportCommand(store: Store, id: string | undefined, json: boolean): number {
+  const run = id === undefined ? store.latestRuns(1)[0] : store.getRun(id);
+  if (!run) {
+    process.stderr.write(id === undefined ? 'No run yet.\n' : `No run ${id}.\n`);
+    return 1;
+  }
+  const data = runReportData(run, store.steps(), store.allSpecs(), store.flow);
+  process.stdout.write(`${json ? JSON.stringify(data, null, 2) : renderReport(data)}\n`);
   return 0;
 }
 

@@ -27,6 +27,7 @@ export const ANSWER_SURFACE = 'spec_answers';
 export const SETTINGS_SURFACE = 'settings';
 export const TRACE_TREE_SURFACE = 'trace_tree';
 export const CHAT_SURFACE = 'chat';
+export const RUN_REPORT_SURFACE = 'run_report';
 /** The line under the last message of the chat panel while the chat answers. */
 export const CHAT_ANSWERING = 'agent-mut is answering…';
 /** What an empty conversation offers to ask; each is sent as it is. */
@@ -412,7 +413,7 @@ export class Dashboard {
   closeSurface(surfaceId: string): void {
     if (surfaceId === EDITOR_SURFACE) this.editing = undefined;
     if (surfaceId === ANSWER_SURFACE) this.answering = undefined;
-    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId === SETTINGS_SURFACE || surfaceId === TRACE_TREE_SURFACE || surfaceId === CHAT_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
+    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId === SETTINGS_SURFACE || surfaceId === TRACE_TREE_SURFACE || surfaceId === CHAT_SURFACE || surfaceId === RUN_REPORT_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
       this.surfaces.delete(surfaceId);
     }
   }

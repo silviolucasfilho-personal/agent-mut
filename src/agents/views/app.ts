@@ -117,6 +117,8 @@ export function boardTab(ui: Builder, ctx: AppContext): string {
         ui.add('Text', { text: bind('/run/summary'), weight: 1 }, 'run_summary'),
         ui.button('Start run', event('run.start'), 'primary'),
         ui.button('Stop run', event('run.stop')),
+        // Fixed ids, so that the generated ids of the rest of the surface stay as they were.
+        ui.add('Button', { child: ui.add('Text', { text: 'Report' }, 'run_report_label'), action: event('run.report') }, 'run_report_button'),
       ],
       { align: 'center' },
       'run_row',
