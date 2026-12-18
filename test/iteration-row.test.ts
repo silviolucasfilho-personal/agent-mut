@@ -26,6 +26,7 @@ interface AppData {
   iteration: { status: string; title: string; outcome: string };
 }
 
+const openIteration = (space: Space) => space.store.iteration;
 const data = (space: Space): AppData => space.surfaces.data(APP_SURFACE) as unknown as AppData;
 const app = (space: Space) => surfacesOf(space.surfaces.snapshot()).find((view) => view.surfaceId === APP_SURFACE)!;
 /** The Board tab as `agent-mut render --tab board --actions` prints it. */
@@ -138,7 +139,8 @@ test('a GitHub or git failure shows the message with ⚠, and the row keeps its 
   space.dashboard.setAppData('/iteration/outcome', 'Done.');
   await space.act('iteration.end', { outcome: 'Done.' });
   assert.equal(data(space).status, '⚠ gh issue close failed: HTTP 502');
-  assert.equal(space.store.iteration?.title, 'Tidy');
+  // Read through a function: the earlier `assert.equal(..., undefined)` narrowed the property to `undefined`.
+  assert.equal(openIteration(space)?.title, 'Tidy');
   assert.equal(data(space).iteration.outcome, 'Done.');
   assert.match(board(space), /\[End iteration → `iteration\.end \{"outcome":"Done\."\}`\]/);
 });
