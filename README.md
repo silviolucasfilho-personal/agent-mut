@@ -1109,6 +1109,12 @@ src/core/                          the flow model and the local store
 src/github/                        `gh` wrapper, the issue sync and its automatic schedule
 ```
 
+The tabs of one browser share one stream (`web/stream.js`): the tab that holds the Web Lock `agent-mut-stream` opens
+`/a2ui/stream` and passes each message to the other tabs over the `BroadcastChannel` `agent-mut-stream`, and a new tab
+shows the open surfaces at once from that tab's state. So many open tabs do not use up the 6 connections a browser
+opens to the workspace, and reloads and clicks do not wait. When that tab closes or reloads, it closes its stream and
+another open tab takes over. A browser without `BroadcastChannel` or Web Locks opens one stream per tab, as before.
+
 The catalog (`GET /a2ui/catalog.json`) is a subset of the A2UI basic catalog —
 Text, Image, Row, Column, List, Card, Tabs, Divider, Button, TextField, CheckBox,
 ChoicePicker — plus `Badge`, `Mermaid`, `Tree`, `KanbanColumn` and `KanbanCard`.

@@ -5,13 +5,14 @@
 import { buildMermaidNode, createMermaidEngine, mermaidTheme } from './mermaid.js';
 import { closeTopmostOnEscape, placeSurface } from './modal.js';
 import { createRequestStack } from './requests.js';
+import { startStream } from './stream.js';
 import { toggleExpanded, treeKey, visibleRows } from './tree.js';
 
 const APP_SURFACE = 'app';
 const DRAG_TYPE = 'application/x-agent-mut-card';
 const MAX_DEPTH = 40;
 
-/** surfaceId -> { id, components: Map, data, host, body, ui: Map } */
+/** surfaceId -> { id, catalogId, components: Map, data, host, body, ui: Map } */
 const surfaces = new Map();
 const appHost = document.getElementById('app');
 const panelsHost = document.getElementById('panels');
@@ -680,7 +681,8 @@ function render(surface) {
   }
 }
 
-function createSurface({ surfaceId, components = [], dataModel = {} }) {
+function createSurface({ surfaceId, catalogId, components = [], dataModel = {} }) {
+  // A surface that is already open is replaced, never shown twice (a snapshot or a new stream sends it again).
   deleteSurface(surfaceId);
   const body = el('div', { class: 'surface' });
   let host;
@@ -692,7 +694,7 @@ function createSurface({ surfaceId, components = [], dataModel = {} }) {
     const close = el('button', { type: 'button', class: 'panel-close', 'aria-label': 'Close panel', title: 'Close panel' }, '✕');
     host = placeSurface(document, panelsHost, surfaceId, el('aside', { class: 'panel' }, close, body), () => closeSurface(surfaceId));
   }
-  const surface = { id: surfaceId, components: new Map(components.map((c) => [c.id, c])), data: dataModel ?? {}, host, body, ui: new Map() };
+  const surface = { id: surfaceId, catalogId, components: new Map(components.map((c) => [c.id, c])), data: dataModel ?? {}, host, body, ui: new Map() };
   host.querySelector('.panel-close')?.addEventListener('click', () => closeSurface(surfaceId));
   surfaces.set(surfaceId, surface);
   document.body.classList.toggle('has-panels', panelsHost.childElementCount > 0);
@@ -745,17 +747,29 @@ function syncLoader() {
   requests.syncPendingActions(data?.pendingActions);
 }
 
-const stream = new EventSource('/a2ui/stream');
-stream.onopen = () => {
-  connection.hidden = true;
-};
-stream.onerror = () => {
-  connection.hidden = false;
-};
-stream.onmessage = (event) => {
-  try {
-    handle(JSON.parse(event.data));
-  } catch (error) {
-    console.error('agent-mut: could not apply a message', error);
-  }
-};
+/** One createSurface message per open surface, from its current state, in the shape the server sends. */
+function getSnapshot() {
+  return [...surfaces.values()].map((surface) => ({
+    version: '1.0',
+    createSurface: { surfaceId: surface.id, catalogId: surface.catalogId, components: [...surface.components.values()], dataModel: surface.data },
+  }));
+}
+
+// One stream for all the tabs of this browser (see stream.js).
+startStream({
+  EventSource,
+  BroadcastChannel: typeof BroadcastChannel === 'function' ? BroadcastChannel : undefined,
+  locks: typeof navigator !== 'undefined' && navigator.locks ? navigator.locks : undefined,
+  target: window,
+  onMessage: (data) => {
+    try {
+      handle(JSON.parse(data));
+    } catch (error) {
+      console.error('agent-mut: could not apply a message', error);
+    }
+  },
+  onStatus: (status) => {
+    connection.hidden = status === 'open';
+  },
+  getSnapshot,
+});
