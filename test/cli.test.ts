@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { EDITOR_SURFACE } from '../src/agents/dashboard.ts';
+import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { createApp } from '../src/server.ts';
 import { Store } from '../src/core/store.ts';
 import { anyProgram, FakeLlm, settle, tempProject, workspace } from './helpers.ts';
@@ -19,9 +19,9 @@ function cli(cwd: string, port: number, args: string[], input = ''): Promise<{ c
   });
 }
 
-async function start(dir: string) {
+async function start(dir: string, llm = new FakeLlm()) {
   const store = new Store(dir);
-  const app = createApp({ store, llm: new FakeLlm(), github: undefined, lookup: anyProgram });
+  const app = createApp({ store, llm, github: undefined, lookup: anyProgram });
   await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   const address = app.server.address();
   assert.ok(address && typeof address === 'object');
@@ -134,6 +134,67 @@ test('an iteration started in one process is ended in another', async () => {
   assert.equal(ended.code, 0, ended.stderr);
   assert.equal(new Store(dir).iteration, undefined);
   assert.equal((await cli(dir, 1, ['iteration', 'end'])).code, 1);
+});
+
+test('chat through a running workspace prints the answer, shows in its /chat data, and the printed accept command adds the proposal', async (t) => {
+  const dir = tempProject();
+  const llm = new FakeLlm([
+    { reply: 'Nothing is blocked.', lookups: [], proposals: [] },
+    { reply: 'Here is a plan.', lookups: [], proposals: [{ title: 'Export', body: 'Build **Export**.' }] },
+  ]);
+  const { app, store, port } = await start(dir, llm);
+  t.after(() => app.server.close());
+
+  // Several arguments are one message; stdin is not read when there is one.
+  const asked = await cli(dir, port, ['chat', 'What', 'is', 'blocked?'], 'not this');
+  assert.equal(asked.code, 0, asked.stderr);
+  assert.equal(asked.stdout, 'Nothing is blocked.\n');
+  await settle();
+  const chat = (app.surfaces.data(APP_SURFACE) as { chat: { messages: Array<{ who: string; text: string }> } }).chat;
+  assert.deepEqual(chat.messages.map((m) => [m.who, m.text]), [['user', 'What is blocked?'], ['assistant', 'Nothing is blocked.']]);
+
+  // A piped message, trimmed.
+  const piped = await cli(dir, port, ['chat'], '  Any ideas?\n');
+  assert.equal(piped.code, 0, piped.stderr);
+  assert.ok(piped.stdout.startsWith('Here is a plan.\n\n### Proposal 1: Export\n\nBuild **Export**.'), piped.stdout);
+  assert.equal(store.chatMessages()[2]!.text, 'Any ideas?');
+  const command = /`agent-mut act chat\.accept '([^']+)'`/.exec(piped.stdout);
+  assert.ok(command, piped.stdout);
+  assert.equal(command[1], '{"message":3,"proposal":0}');
+  const accepted = await cli(dir, port, ['act', 'chat.accept', command[1]!]);
+  assert.equal(accepted.code, 0, accepted.stderr);
+  assert.deepEqual(store.specs().map((spec) => spec.title), ['Export']);
+});
+
+test('chat exits 1 with the reason when the model fails, 2 with the usage without a message, and --new sends into a new conversation', async (t) => {
+  const dir = tempProject();
+  const llm = new FakeLlm();
+  const { app, store, port } = await start(dir, llm);
+  t.after(() => app.server.close());
+
+  const failed = await cli(dir, port, ['chat', 'Hello?']);
+  assert.equal(failed.code, 1);
+  assert.equal(failed.stdout, '');
+  assert.match(failed.stderr, /no answer queued/);
+
+  const empty = await cli(dir, port, ['chat'], '  \n');
+  assert.equal(empty.code, 2);
+  assert.match(empty.stderr, /Usage: agent-mut chat/);
+
+  llm.answers.push({ reply: 'First.' }, { reply: 'Fresh.' });
+  assert.equal((await cli(dir, port, ['chat', 'One'])).code, 0);
+  const old = store.currentChat;
+  const fresh = await cli(dir, port, ['chat', '--new', 'Two']);
+  assert.equal(fresh.code, 0, fresh.stderr);
+  assert.equal(fresh.stdout, 'Fresh.\n');
+  assert.notEqual(store.currentChat, old);
+  assert.deepEqual(store.chatMessages().map((m) => m.text), ['Two', 'Fresh.']);
+});
+
+test('--help lists chat', async () => {
+  const result = await cli(tempProject(), 1, ['--help']);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /agent-mut chat \[--new\] \[<message>\]/);
 });
 
 test('spec.create keeps the editor by default and takes a body and open: false', async () => {
