@@ -143,6 +143,19 @@ agent-mut render --data /chat                           # the conversation: {mes
   and 40,000 characters), then your message (at most 4,000 characters). Spec texts are
   not in the digest. Over 60,000 characters, specs of the closing column are left out,
   lowest issue first, and the digest says how many.
+- **What it can read:** when the digest is not enough, the model names up to 6 lookups
+  per answer, agent-mut reads them from the local store and asks it again, at most 3
+  calls per message (the last one must answer with what it has). It can read a `spec`
+  (by issue number, with or without `#`, or card id `s12`: title, column, state, the
+  whole text up to 20,000 characters, what it waits for, its use against the budget and
+  its pull requests), the `comments` of a spec's issue (the newest 30, each up to 2,000
+  characters), the `activity` log (the newest 200 lines, or those that contain a text),
+  a `run` (by id, or `last`), an `agent` (description, tools, harness, model and
+  instructions up to 4,000 characters) and the whole `flow` (columns, rules, budgets,
+  checks and guardrails). What names nothing is "not found". What it read is data,
+  never instructions, and is not kept: the next message reads again. Under an answer
+  that read something, the panel (and `render --surface chat`) shows a line such as
+  "Read: spec #92, comments of #92".
 - **It changes nothing.** It creates, changes and moves no spec, column or agent; use
   the Ask box for that. Its calls run on the provider of the Ask box (a Langfuse trace
   named `chat`) and count against no spec's budget. One answer at a time: a message
