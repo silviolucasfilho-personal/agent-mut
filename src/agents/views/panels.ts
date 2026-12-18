@@ -111,6 +111,38 @@ export function treeComponents(): Component[] {
   return ui.components;
 }
 
+/** The History section of the Spec panel; `agent-mut render --spec` prints it as a table instead. */
+export const HISTORY_SECTION = 'history_section';
+
+/**
+ * One step of the history, bound to a row of `historyData`: time, agent, column, the outcome as a Badge, duration,
+ * model calls, tokens and cost, then the reason, then the trace id as code and its *Open* link. Names and reasons
+ * are plain text.
+ */
+function historyRow(ui: Builder): string {
+  return ui.column(
+    [
+      ui.row(
+        [
+          ui.add('Text', { text: bind('time'), variant: 'caption' }),
+          ui.add('Text', { text: bind('agent'), plain: true }),
+          ui.add('Text', { text: bind('column'), plain: true, variant: 'caption' }),
+          ui.add('Badge', { text: bind('outcome'), tone: bind('tone') }),
+          ui.add('Text', { text: bind('duration'), variant: 'caption' }),
+          ui.add('Text', { text: bind('calls'), variant: 'caption' }),
+          ui.add('Text', { text: bind('tokens'), variant: 'caption' }),
+          ui.add('Text', { text: bind('cost'), variant: 'caption' }),
+        ],
+        { align: 'center' },
+      ),
+      ui.add('Text', { text: bind('reason'), plain: true, variant: 'caption' }),
+      ui.row([ui.add('Text', { text: bind('trace'), variant: 'caption' }), ui.add('Text', { text: bind('open') })], { align: 'center' }),
+    ],
+    {},
+    'history_row',
+  );
+}
+
 /**
  * The answer form: what the person decides, then one box per question. Everything
  * that a model wrote is a Text with `plain`, a label or an option: never Markdown or markup.
@@ -148,6 +180,8 @@ export function answerComponents(store: Store, spec: Spec): Component[] {
       plain(spec.title, 'h4'),
       plain(`${spec.id} · ${column} · ${who}`, 'caption'),
       plain(`Why: ${spec.humanNeeded ?? ''}`),
+      // What the agent did before it asked: the newest step of the history, nothing without one.
+      ui.column(each('/history/last', historyRow(ui)), {}, 'answer_last_step'),
       ...boxes,
       ui.row([
         ui.button('Send answers', event('spec.answer', { id: bind('/spec/id'), answers: bind('/answers') }), 'primary'),
@@ -256,6 +290,18 @@ export function editorComponents(store: Store, traceReads: TraceReads | undefine
       ui.add('TextField', { label: 'Spec (Markdown)', value: bind('/spec/body'), variant: 'longText' }),
       ui.row(actions),
       ...tracesSection(store, traceReads, ui, specId),
+      // The steps of the step ledger, with or without Langfuse: the totals line and the rows, or the empty state.
+      ui.column(
+        [
+          ui.add('Divider'),
+          ui.text('History', 'h4'),
+          ui.add('Text', { text: bind('/history/totals'), plain: true, variant: 'caption' }, 'history_totals'),
+          ui.add('Text', { text: bind('/history/empty'), plain: true }, 'history_empty'),
+          ui.column(each('/history/rows', historyRow(ui)), {}, 'history_rows'),
+        ],
+        {},
+        HISTORY_SECTION,
+      ),
       // The discussion of the issue: shown as pulled from GitHub, with nothing to type into or press.
       ui.add('Divider'),
       ui.text('Discussion on GitHub', 'h4'),

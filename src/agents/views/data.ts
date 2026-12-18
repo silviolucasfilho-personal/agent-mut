@@ -10,6 +10,8 @@ import { specProgress } from '../../core/progress.ts';
 import { DEFAULT_CHECK_TIMEOUT_SECONDS, effectiveBudgets } from '../../core/flow.ts';
 import { questionsToAnswer } from '../../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../../core/select.ts';
+import { HISTORY_EMPTY, specHistory, totalsLine } from '../../core/specHistory.ts';
+import type { HistoryRow, OutcomeTone } from '../../core/specHistory.ts';
 import { describeSource } from '../../langfuse.ts';
 import { effectiveAssistant } from '../assistant-setting.ts';
 import { DEFAULT_HARNESS, harnessById } from '../harness.ts';
@@ -210,6 +212,40 @@ export function editorData(store: Store, spec: Spec, traceLink: ((spec: Spec) =>
     traces: traceText(spec, traceLink),
     ...commentData(store, spec.id),
   };
+}
+
+/** The tones the renderer's `Badge` has (`web/style.css`). */
+type BadgeTone = 'ok' | 'warn' | 'busy' | '';
+/** The Badge tone of an outcome: the Badge has no error tone, so `failed` is `warn`. */
+const BADGE_TONES: Record<OutcomeTone, BadgeTone> = { ok: 'ok', warn: 'warn', error: 'warn', '': '' };
+
+/** One row of the History section and of the answer form: the step's fields, its Badge tone, its trace id as code and its *Open* link. */
+function historyRowData(row: HistoryRow, traceUrl: ((traceId: string) => string) | undefined): JsonObject {
+  return {
+    time: row.time,
+    agent: row.agent,
+    column: row.column,
+    outcome: row.outcome,
+    tone: BADGE_TONES[row.tone],
+    duration: row.duration,
+    calls: `model calls: ${row.calls}`,
+    tokens: `tokens: ${row.tokensIn} in / ${row.tokensOut} out`,
+    cost: `cost: ${row.cost}`,
+    reason: row.reason,
+    trace: row.traceId ? `trace \`${row.traceId.replace(/`/g, '')}\`` : '',
+    // Only once the Langfuse link is known (`Dashboard.setTraceLink`).
+    open: row.traceId && traceUrl ? `[Open](${traceUrl(row.traceId)})` : '',
+  };
+}
+
+/**
+ * The History section of the Spec panel: the totals line (empty without steps), the empty-state sentence (empty with
+ * steps), the rows, newest first, and `last`, the newest row alone, for the answer form. Read from the step ledger.
+ */
+export function historyData(store: Store, specId: string, traceUrl: ((traceId: string) => string) | undefined): JsonObject {
+  const history = specHistory(store.steps(), specId);
+  const rows = history.rows.map((row) => historyRowData(row, traceUrl));
+  return { totals: history.totals ? totalsLine(history.totals) : '', empty: history.totals ? '' : HISTORY_EMPTY, rows, last: rows.slice(0, 1) };
 }
 
 export function commentData(store: Store, specId: string): JsonObject {
