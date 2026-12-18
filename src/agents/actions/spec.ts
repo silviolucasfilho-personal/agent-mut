@@ -1,0 +1,198 @@
+// The built-in agent that owns the specs: it creates, edits, moves, archives and restores them,
+// records a person's answers, and applies the rules of the flow when a spec changes.
+
+import { checkMove } from '../../core/flow.ts';
+import { questionsToAnswer } from '../../core/questions.ts';
+import type { HumanQuestion } from '../../core/questions.ts';
+import type { Spec } from '../../core/store.ts';
+import type { GitHub } from '../../github/gh.ts';
+import { syncOnce } from '../../github/sync.ts';
+import { ANSWER_SURFACE, ARCHIVE_SURFACE } from '../dashboard.ts';
+import { recordStep, stepRecorder } from '../step-trace.ts';
+import { errorMessage, textOf } from '../runtime.ts';
+import type { Agent, Context } from '../runtime.ts';
+import { isRecord, now } from '../steps/shared.ts';
+import { runColumnAgent } from '../steps/column.ts';
+
+/** Changes a spec and applies the rules of the flow: column limits and column agents. */
+export function changeSpec(context: Context, id: string, patch: { title?: string; body?: string; column?: string; dependencies?: string[] }): Spec {
+  const { store } = context;
+  const spec = store.getSpec(id);
+  if (!spec) throw new Error('That spec no longer exists.');
+  const title = patch.title ?? spec.title;
+  const body = patch.body ?? spec.body;
+  const column = patch.column ?? spec.column;
+  if (!title) throw new Error('A spec needs a title.');
+  const target = store.flow.columns.find((c) => c.id === column);
+  if (!target) throw new Error(`There is no column "${column}".`);
+  const moved = column !== spec.column;
+  // The spec itself and new unknown ids are dropped. A stored reference to a deleted spec stays until it is removed.
+  const dependencies = patch.dependencies
+    ? [...new Set(patch.dependencies)].filter((d) => d !== id && (store.getSpec(d) || spec.dependencies?.includes(d)))
+    : (spec.dependencies ?? []);
+  const depsChanged = JSON.stringify(dependencies) !== JSON.stringify(spec.dependencies ?? []);
+  if (!moved && !depsChanged && title === spec.title && body === spec.body) return spec;
+  // The rules of the flow: a refused move changes nothing, so the card stays where it is. The refusal is a blocked trace.
+  const refuse = (reason: string): never => {
+    void recordStep(context, spec, 'move-card', { outcome: 'blocked', reason, metadata: { to_column: column } });
+    throw new Error(reason);
+  };
+  if (moved) {
+    const check = checkMove(store.flow, { body }, spec.column, column);
+    if (!check.allowed) refuse(check.message);
+  }
+  if (moved && target.wipLimit && store.specs().filter((s) => s.column === column).length >= target.wipLimit) {
+    refuse(`"${target.title}" already holds its limit of ${target.wipLimit} specs.`);
+  }
+  // Moving the card is one of the ways a person clears the "human needed" mark.
+  const next: Spec = { ...spec, title, body, column, dependencies: dependencies.length > 0 ? dependencies : undefined, dirty: true, updatedAt: now(), ...(moved ? { humanNeeded: undefined, humanQuestions: undefined } : {}) };
+  store.saveSpec(next);
+  // Each step is traced once it is done, with the spec as it was at the start.
+  if (moved) void recordStep(context, spec, 'move-card', { outcome: 'done', metadata: { to_column: column }, log: { agent: 'spec', message: `moved "${title}" to ${target.title}` } });
+  const changed = [title !== spec.title && 'title', body !== spec.body && 'body', depsChanged && 'dependencies'].filter((field): field is string => typeof field === 'string');
+  if (changed.length > 0) void recordStep(context, spec, 'edit-spec', { outcome: 'done', metadata: { changed: changed.join(',') }, input: { title, text: body } });
+  if (moved && target.agent) void runColumnAgent(context, id);
+  return next;
+}
+
+// ---------------------------------------------------------------------------
+// spec: creates, edits and moves specs.
+
+/** Shares an archive or restore with GitHub at once, so the issue is closed or reopened. Returns a sentence for the status line. */
+async function shareNow(context: Context, github: GitHub | undefined): Promise<string> {
+  if (!github) return ' Sync to share it.';
+  try {
+    const report = await syncOnce(context.store, github, { record: stepRecorder(context) });
+    context.autoSync?.succeeded();
+    return report.notes.length > 0 ? ` ${report.notes.join(' ')}` : ' Shared with GitHub.';
+  } catch (error) {
+    return ` It was not shared yet (${errorMessage(error)}); sync to retry.`;
+  }
+}
+
+/** What a person answered to one question, as text; empty when nothing was answered. Only the options that were offered count. */
+function answerTo(question: HumanQuestion, given: unknown): string {
+  const entry: Record<string, unknown> = isRecord(given) ? given : { text: given };
+  const words = (value: unknown, max: number): string => (typeof value === 'string' ? value.trim().slice(0, max) : '');
+  if (question.kind === 'text') return words(entry.text, 2000);
+  const picked = (Array.isArray(entry.pick) ? entry.pick : [entry.pick]).filter((p): p is string => typeof p === 'string' && (question.options ?? []).includes(p));
+  const chosen = question.kind === 'one' ? picked.slice(0, 1) : [...new Set(picked)];
+  return [...chosen, words(entry.other, 500)].filter(Boolean).join(', ');
+}
+
+export const specAgent: Agent = {
+  name: 'spec',
+  description: 'Creates, edits and moves specs.',
+  actions: {
+    create: (input, context) => {
+      const { store, dashboard } = context;
+      const title = textOf(input, 'title', 200);
+      if (!title) throw new Error('Type a title for the new spec.');
+      const body = typeof input.body === 'string' ? input.body.slice(0, 60_000) : undefined;
+      const spec = store.createSpec({ title, body });
+      void recordStep(context, spec, 'create-spec', { outcome: 'done', input: { title, text: body }, log: { agent: 'spec', message: `created "${title}"` } });
+      dashboard.setAppData('/draft/title', '');
+      // The command line asks not to open the editor in somebody's browser.
+      if (input.open !== false) dashboard.openSpec(spec.id);
+      dashboard.status(`Created "${title}". Write the spec, then sync to share it as an issue.`);
+    },
+    open: (input, { dashboard }) => dashboard.openSpec(textOf(input, 'id', 60)),
+    // The plain editor, also for a spec that waits for a person ("Open the full spec" in the answer form).
+    edit: (input, { dashboard }) => dashboard.openEditor(textOf(input, 'id', 60)),
+    // The Traces section of the Spec panel: Refresh reads the issue's steps again; "Show the tree" opens one step's tree.
+    traces: (input, { dashboard }) => dashboard.readTraces(textOf(input, 'id', 60)),
+    tree: (input, { dashboard }) => dashboard.showTraceTree(textOf(input, 'trace', 100)),
+    // A node selected in that tree: its detail is shown beside the tree.
+    treeSelect: (input, { dashboard }) => dashboard.selectTraceNode(textOf(input, 'id', 200)),
+    // A person answers the questions of a marked spec: the answers go to the spec and its issue, and the mark is cleared.
+    answer: (input, context) => {
+      const { store, dashboard } = context;
+      const spec = store.getSpec(textOf(input, 'id', 60));
+      if (!spec) throw new Error('That spec no longer exists.');
+      if (spec.humanNeeded === undefined) throw new Error(`"${spec.title}" is not marked "human needed".`);
+      const given = isRecord(input.answers) ? input.answers : {};
+      const questions = questionsToAnswer(spec.humanQuestions);
+      const answers = questions.map((question) => answerTo(question, given[question.id]));
+      if (answers.every((answer) => !answer)) throw new Error('Answer at least one question, or clear the mark without answering.');
+      const day = now().slice(0, 10);
+      const quote = (text: string): string => text.split('\n').map((line) => (line ? `> ${line}` : '>')).join('\n');
+      const section = [
+        `## Answers (${day})`,
+        ...questions.map((question, index) => `${quote(`Q${index + 1}: ${question.text}`)}\n>\n${quote(`A: ${answers[index] || 'not answered'}`)}`),
+      ].join('\n\n');
+      store.saveSpec({
+        ...spec,
+        body: `${spec.body.trimEnd()}\n\n${section}\n`.trimStart(),
+        pendingComments: [...spec.pendingComments, section],
+        humanNeeded: undefined,
+        humanQuestions: undefined,
+        dirty: true,
+        updatedAt: now(),
+      });
+      if (store.usage(spec.id).stoppedBy) store.resetUsage(spec.id);
+      void recordStep(context, spec, 'answer-questions', {
+        outcome: 'done',
+        metadata: { answered: answers.filter(Boolean).length, questions: answers.length },
+        input: section,
+        log: { agent: 'spec', message: `recorded the answers to "${spec.title}" and cleared the "human needed" mark` },
+      });
+      dashboard.closeSurface(ANSWER_SURFACE);
+      dashboard.status(`Recorded ${answers.filter(Boolean).length} of ${answers.length} answers for "${spec.title}". The column's agent looks at it again on the next run.`);
+    },
+    move: (input, context) => {
+      changeSpec(context, textOf(input, 'card', 60), { column: textOf(input, 'column', 60) });
+    },
+    save: (input, context) => {
+      const selected = Array.isArray(input.column) ? input.column[0] : input.column;
+      const body = typeof input.body === 'string' ? input.body.slice(0, 60_000) : undefined;
+      const spec = changeSpec(context, textOf(input, 'id', 60), {
+        title: textOf(input, 'title', 200),
+        body,
+        column: typeof selected === 'string' ? selected : undefined,
+        // Absent from the action: the stored dependencies stay as they are.
+        dependencies: Array.isArray(input.dependencies) ? input.dependencies.filter((d): d is string => typeof d === 'string') : undefined,
+      });
+      context.dashboard.status(`Saved "${spec.title}".`);
+    },
+    run: async (input, context) => {
+      const spec = context.store.getSpec(textOf(input, 'id', 60));
+      const column = context.store.flow.columns.find((c) => c.id === spec?.column);
+      if (!spec || !column) throw new Error('That spec no longer exists.');
+      if (!column.agent) throw new Error(`The column "${column.title}" has no agent. Assign one in the Flow tab.`);
+      if (!context.store.getAgent(column.agent)) throw new Error(`The agent "${column.agent}" no longer exists.`);
+      if (spec.humanNeeded !== undefined) throw new Error(`"${spec.title}" is marked "human needed" (${spec.humanNeeded}). Clear the mark first.`);
+      context.dashboard.status(`${column.agent} is working on "${spec.title}"…`);
+      void runColumnAgent(context, spec.id);
+    },
+    // Asks first: nothing changes until `archiveConfirm`.
+    archive: (input, { dashboard }) => dashboard.confirmArchive(textOf(input, 'id', 60)),
+    archiveConfirm: async (input, context) => {
+      const { store, dashboard, github } = context;
+      const spec = store.archiveSpec(textOf(input, 'id', 60));
+      dashboard.closeSurface(ARCHIVE_SURFACE);
+      void recordStep(context, spec, 'archive-spec', { outcome: 'done', log: { agent: 'spec', message: `archived "${spec.title}"` } });
+      dashboard.status(`Archived "${spec.title}".${await shareNow(context, github)}`);
+    },
+    restore: async (input, context) => {
+      const { store, dashboard, github } = context;
+      const spec = store.getSpec(textOf(input, 'id', 60));
+      if (!spec?.archived) throw new Error('That spec is not archived.');
+      const restored = store.restoreSpec(spec.id);
+      const first = store.flow.columns.find((c) => c.id === restored.column);
+      store.log('spec', `restored "${restored.title}" to ${first?.title ?? restored.column}`);
+      dashboard.status(`Restored "${restored.title}" to ${first?.title ?? restored.column}.${await shareNow(context, github)}`);
+    },
+    // A person clears the "human needed" mark, for example after answering the question.
+    clear: (input, context) => {
+      const { store, dashboard } = context;
+      const spec = store.getSpec(textOf(input, 'id', 60));
+      if (!spec) throw new Error('That spec no longer exists.');
+      if (spec.humanNeeded === undefined) return dashboard.status(`"${spec.title}" is not marked "human needed".`);
+      store.setHumanNeeded(spec.id, undefined);
+      // A person resuming a spec that a limit stopped starts its count again.
+      if (store.usage(spec.id).stoppedBy) store.resetUsage(spec.id);
+      void recordStep(context, spec, 'clear-human-needed', { outcome: 'done', log: { agent: 'spec', message: `cleared the "human needed" mark of "${spec.title}"` } });
+      dashboard.status(`Cleared the mark of "${spec.title}". A run takes it up again.`);
+    },
+  },
+};

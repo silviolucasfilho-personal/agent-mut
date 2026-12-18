@@ -648,6 +648,9 @@ browser (web/renderer.js)          A2UI renderer: no application logic
 src/server.ts                      loopback HTTP server
 src/agents/runtime.ts              routes each action `<agent>.<verb>` to its agent
 src/agents/builtin.ts              flow · spec · agent (the builder) · sync · settings · assistant
+src/agents/actions/flow.ts         the flow agents: columns, budgets, rules, guardrails and checks
+src/agents/actions/spec.ts         the spec agent and `changeSpec`: create, edit, move, answer, archive, restore
+src/agents/actions/run.ts          the run agent and the run controller of each workspace
 src/agents/steps/shared.ts         what the steps of a column agent share: question schemas, the spec prompt, outcomes
 src/agents/steps/rewrite.ts        the rewrite step of a column agent with no tools or `read`
 src/agents/steps/build.ts          the build step of a column agent with `edit`: commit, checks, publish
