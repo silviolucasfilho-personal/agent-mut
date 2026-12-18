@@ -10,6 +10,8 @@ Usage:
   agent-mut status               Print the board
   agent-mut render               Print the interface as Markdown (from the running workspace when there is one)
   agent-mut act <action> [json]  Send an action, as a button of the interface would (context from the argument or stdin)
+  agent-mut chat [--new] [<message>]  Ask the chat and print the answer as Markdown (the message from the arguments
+                                 or stdin); on a terminal without a message, a conversation: /new, /help, /exit
   agent-mut iteration start <title> | end | status  Track work done outside the board as an issue labelled "iteration"
   agent-mut run [start|stop|status]  Let the agents work through the board on their own; stop it; show where it is
   agent-mut steps [--issue N | --card sN] [--agent NAME] [--run ID] [--outcome X] [-n LIMIT] [--json]
@@ -36,6 +38,7 @@ Options:
   --surface <id>     render: only this surface; act: the surface whose data {"@path": …} refers to (default app)
   --actions          render: show the action behind every button, card and column
   --data <pointer>   render: print the data at this JSON Pointer instead, as JSON
+  --new              chat: start a new conversation first
   --outcome <text>   iteration end: what the work achieved, one paragraph; langfuse traces, steps: only this outcome
   --issue, --card, --step, --run, --actor, --trace, -n, --last, --open  langfuse traces | show | web: see above
   --agent <name>, --json  steps: only this agent's steps; print the entries as one JSON array
@@ -66,6 +69,7 @@ export const OPTIONS = {
   surface: { type: 'string' },
   actions: { type: 'boolean', default: false },
   data: { type: 'string' },
+  new: { type: 'boolean', default: false },
   outcome: { type: 'string' },
   issue: { type: 'string' },
   card: { type: 'string' },

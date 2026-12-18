@@ -39,6 +39,7 @@ agent-mut spec new <title>   create a spec (the body is read from stdin when pip
 agent-mut status             print the board
 agent-mut render             print the interface as Markdown
 agent-mut act <action> [json]  send an action, as a button of the interface would
+agent-mut chat [--new] [message]  ask the chat; without a message, on a terminal, a conversation
 agent-mut run [start|stop|status]  let the agents work through the board on their own
 agent-mut iteration start <title> | end [--outcome <text>] | status  track work done outside the board as an issue labelled `iteration`
 agent-mut langfuse traces | show | web  read the traces back from Langfuse (see "Find the traces of an issue in Langfuse")
@@ -46,7 +47,7 @@ agent-mut langfuse traces | show | web  read the traces back from Langfuse (see 
   --no-auto-sync  --sync-interval <seconds>  --max-specs <n>  --max-rounds <n>  --max-parallel <n>
 ```
 
-`sync`, `spec new`, `status`, `render` and `act` talk to the running workspace when
+`sync`, `spec new`, `status`, `render`, `act` and `chat` talk to the running workspace when
 there is one for the project on `--port`, so they share one live state: a spec made
 with `spec new` appears in the open board at once. When no workspace runs, they work
 on the files in `.agent-mut/`, and a workspace started later shows the result.
@@ -73,10 +74,32 @@ agent-mut act flow.add '{"title": "QA", "columns": {"@path": "/flow/columns"}}'
 refuse. `{"@path": "/pointer"}` in a context is replaced by the current value at
 that place of the interface's data, as a button does.
 
+`agent-mut chat` asks the board, in the conversation that the browser's chat panel
+shows as current:
+
+```sh
+agent-mut chat "What is blocked, and why?"                # prints the answer as Markdown
+echo "what is blocked?" | agent-mut chat                  # the message from stdin
+agent-mut chat --new "I have an idea: export as CSV"      # in a new conversation
+agent-mut act chat.accept '{"message":3,"proposal":0}'    # adds a proposal; the answer prints this line
+agent-mut chat                                            # on a terminal: a conversation
+```
+
+It prints the reply, then "Read: …" when the chat looked something up, then each
+proposal with its title, its body and the `agent-mut act chat.accept` command that adds
+it. It exits with 1 and the reason on stderr when the chat fails, and with 2 and the
+usage when there is no message and no terminal. Several arguments are one message; a
+message argument wins over stdin. On a terminal without a message, it prints the last 6
+messages with their role, then sends each line you type and prints the answer, until
+the end of input or `/exit`; `/new` starts a new conversation and `/help` lists these
+commands. Empty lines and other `/` commands are not sent, and a failing message prints
+its reason without ending the conversation. `--new` starts a new conversation first,
+and then no earlier messages are printed.
+
 The repository carries a Claude Code skill, `.claude/skills/agent-mut/SKILL.md`,
-that uses these two commands: ask Claude Code to "show the board" or "move 6 to
-Plan", or type `/agent-mut`, and the interface is drawn in the conversation. Copy
-the folder into another project's `.claude/skills/` to use it there.
+that uses these commands: ask Claude Code to "show the board", "move 6 to Plan" or
+"what is blocked?", or type `/agent-mut`, and the interface is drawn in the
+conversation. Copy the folder into another project's `.claude/skills/` to use it there.
 
 ## The flow
 

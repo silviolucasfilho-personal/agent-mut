@@ -1,0 +1,210 @@
+// `agent-mut chat`: the conversation of the chat panel, in the terminal. One message (from the arguments or piped
+// stdin) is sent and its answer printed as Markdown; on a terminal without a message, a loop reads one line after
+// the other. Like `act`, it goes through the workspace running for the project when there is one, so that the
+// browser's panel shows the same conversation, and works on the files in `.agent-mut/` otherwise.
+
+import { createInterface } from 'node:readline';
+import type { JsonObject } from '../a2ui/protocol.ts';
+import { APP_SURFACE } from '../agents/dashboard.ts';
+import { Store } from '../core/store.ts';
+import type { ChatMessage } from '../core/store.ts';
+import { createApp, runAndReport } from '../server.ts';
+import type { App } from '../server.ts';
+import type { CommandContext } from './commands.ts';
+import { anthropicApi } from './connect.ts';
+import { liveSnapshot, postAction, stdinText } from './live.ts';
+
+export const CHAT_USAGE = 'Usage: agent-mut chat [--new] [<message>]  (the message may be piped on stdin; on a terminal without one, a conversation starts)\n';
+/** What `/help` prints in the loop. */
+export const LOOP_HELP = ['/new   start a new conversation', '/help  list these commands', '/exit  end the chat (so does the end of input)'].join('\n');
+export const NEW_CONVERSATION = 'A new conversation has started.';
+/** The earlier messages the loop prints when it starts. */
+export const HISTORY = 6;
+
+/** An answer of the chat: its index in the conversation, as `chat.accept` names it, and what the panel shows under it. */
+export interface ChatAnswer {
+  message: number;
+  reply: string;
+  read: string[];
+  proposals: Array<{ title: string; body: string }>;
+}
+
+/** What the command needs from the chat. A refusal or failure is thrown with its reason. */
+export interface ChatClient {
+  send(text: string): Promise<ChatAnswer>;
+  newConversation(): Promise<void>;
+  /** The newest `count` messages of the current conversation, oldest first. */
+  history(count: number): Promise<ChatMessage[]>;
+}
+
+/** How a client reaches the chat: runs one of its actions (throwing the refusal) and reads the current conversation. */
+interface ChatTransport {
+  act(name: string, context: JsonObject): Promise<void>;
+  messages(): ChatMessage[];
+}
+
+const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** Throws the reason of a status line that is a refusal (`⚠ …`). */
+function throwRefusal(status: string | null | undefined): void {
+  if (status?.startsWith('⚠')) throw new Error(status.replace(/^⚠\s*/, ''));
+}
+
+function clientOf(transport: ChatTransport): ChatClient {
+  return {
+    send: async (text) => {
+      await transport.act('chat.send', { text });
+      const messages = transport.messages();
+      const message = messages.length - 1;
+      const answer = messages[message];
+      if (!answer || answer.role !== 'assistant') throw new Error('The chat gave no answer.');
+      return { message, reply: answer.text, read: answer.read ?? [], proposals: (answer.proposals ?? []).map(({ title, body }) => ({ title, body })) };
+    },
+    newConversation: () => transport.act('chat.new', {}),
+    history: async (count) => (count > 0 ? transport.messages().slice(-count) : []),
+  };
+}
+
+/** The chat of a workspace in this process, on the files in `.agent-mut/`. */
+export function localChat(app: App): ChatClient {
+  return clientOf({
+    act: async (name, context) => throwRefusal((await runAndReport(app.runtime, { name, context: context as never })).status),
+    messages: () => app.runtime.context.store.chatMessages(),
+  });
+}
+
+/** The chat of the workspace running for `projectDir` on `port`. */
+export function workspaceChat(port: number, projectDir: string): ChatClient {
+  return clientOf({
+    act: async (name, context) => {
+      const { report, error } = await postAction(port, APP_SURFACE, name, context);
+      if (!report) throw new Error(error ?? 'The workspace did not answer.');
+      throwRefusal(report.status);
+    },
+    // The workspace writes each message to `.agent-mut/chats/` before it reports the action, so the files hold the answer.
+    messages: () => new Store(projectDir).chatMessages(),
+  });
+}
+
+/** An answer as Markdown: the reply, "Read: …" when something was looked up, then each proposal with the command that adds it. */
+export function formatAnswer(answer: ChatAnswer): string {
+  const parts = [answer.reply];
+  if (answer.read.length > 0) parts.push(`Read: ${answer.read.join(', ')}`);
+  answer.proposals.forEach((proposal, index) => {
+    const context = JSON.stringify({ message: answer.message, proposal: index });
+    parts.push(`### Proposal ${index + 1}: ${proposal.title}\n\n${proposal.body}\n\nAdd it: \`agent-mut act chat.accept '${context}'\``);
+  });
+  return parts.join('\n\n');
+}
+
+/** Sends one message (into a new conversation when `fresh`) and prints the answer; 0, or 1 with the reason on `errorOutput`. */
+export async function sendOnce(client: ChatClient, text: string, options: { fresh?: boolean }, output: NodeJS.WritableStream, errorOutput: NodeJS.WritableStream): Promise<number> {
+  try {
+    if (options.fresh) await client.newConversation();
+    output.write(`${formatAnswer(await client.send(text))}\n`);
+    return 0;
+  } catch (error) {
+    errorOutput.write(`${reasonOf(error)}\n`);
+    return 1;
+  }
+}
+
+/**
+ * The conversation in a terminal: prints the newest messages (none when `fresh` starts a new conversation), then
+ * reads a line, sends it and prints the answer, until the end of input or `/exit`. `/new` and `/help` are handled
+ * here; other lines that start with `/` and empty lines are not sent. A failing message prints its reason on
+ * `errorOutput` and the loop goes on. Returns 0.
+ */
+export async function runChatLoop(
+  client: ChatClient,
+  input: NodeJS.ReadableStream,
+  output: NodeJS.WritableStream,
+  errorOutput: NodeJS.WritableStream,
+  options: { fresh?: boolean } = {},
+): Promise<number> {
+  try {
+    if (options.fresh) {
+      await client.newConversation();
+      output.write(`${NEW_CONVERSATION}\n\n`);
+    } else {
+      for (const message of await client.history(HISTORY)) output.write(`${message.role}: ${message.text}\n\n`);
+    }
+  } catch (error) {
+    errorOutput.write(`${reasonOf(error)}\n`);
+    return 1;
+  }
+  output.write('Type a message, or /help.\n');
+  const lines = createInterface({ input, output, prompt: '> ' });
+  // Lines typed while an answer is awaited wait in this queue.
+  const queue: string[] = [];
+  let closed = false;
+  let wake: () => void = () => {};
+  lines.on('line', (line: string) => {
+    queue.push(line);
+    wake();
+  });
+  lines.on('close', () => {
+    closed = true;
+    wake();
+  });
+  // Ctrl-C ends the conversation like the end of input.
+  lines.on('SIGINT', () => lines.close());
+  const next = async (): Promise<string | undefined> => {
+    while (queue.length === 0 && !closed) {
+      await new Promise<void>((resolve) => {
+        wake = () => resolve();
+      });
+    }
+    return queue.shift();
+  };
+  for (;;) {
+    if (!closed) lines.prompt();
+    const line = await next();
+    if (line === undefined) break;
+    const text = line.trim();
+    if (text === '') continue;
+    if (text === '/exit') break;
+    if (text === '/help') {
+      output.write(`${LOOP_HELP}\n`);
+      continue;
+    }
+    if (text === '/new') {
+      try {
+        await client.newConversation();
+        output.write(`${NEW_CONVERSATION}\n`);
+      } catch (error) {
+        errorOutput.write(`${reasonOf(error)}\n`);
+      }
+      continue;
+    }
+    if (text.startsWith('/')) {
+      output.write(`Unknown command ${text}. Type /help for the commands.\n`);
+      continue;
+    }
+    try {
+      output.write(`${formatAnswer(await client.send(text))}\n\n`);
+    } catch (error) {
+      errorOutput.write(`${reasonOf(error)}\n`);
+    }
+  }
+  if (!closed) lines.close();
+  return 0;
+}
+
+export async function chat(ctx: CommandContext): Promise<number> {
+  const { values, positionals, port, store, github, langfuse, newLlm } = ctx;
+  const terminal = process.stdin.isTTY === true;
+  // A message argument wins: stdin is then not read.
+  let text = positionals.slice(1).join(' ').trim();
+  if (!text && !terminal) text = await stdinText();
+  if (!text && !terminal) {
+    process.stderr.write(CHAT_USAGE);
+    return 2;
+  }
+  const client = (await liveSnapshot(port, store.projectDir))
+    ? workspaceChat(port, store.projectDir)
+    : localChat(createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse }));
+  const fresh = values.new === true;
+  if (!text) return await runChatLoop(client, process.stdin, process.stdout, process.stderr, { fresh });
+  return await sendOnce(client, text, { fresh }, process.stdout, process.stderr);
+}
