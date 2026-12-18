@@ -112,6 +112,8 @@ async function main(): Promise<number> {
       return await commands.status(ctx);
     case 'steps':
       return await commands.steps(ctx);
+    case 'insights':
+      return await commands.insightsCommand(ctx);
     default:
       process.stderr.write(`Unknown command: ${command}\n\n${HELP}`);
       return 2;

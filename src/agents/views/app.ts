@@ -1,11 +1,12 @@
 // The components of the main `app` surface: the header, the status card, the Ask box and the tabs
-// Board, Flow, Agents, Activity, Archived and Dependencies. Plain functions of a context object, with no
+// Board, Flow, Agents, Activity, Archived, Dependencies and Insights. Plain functions of a context object, with no
 // state of their own; the dashboard calls them and sends the result to the renderer.
 
 import { Builder, bind, each, event } from '../../a2ui/protocol.ts';
 import type { Component } from '../../a2ui/protocol.ts';
 import type { Store } from '../../core/store.ts';
 import { agentNames } from '../../core/activity.ts';
+import { insightsTab } from './insights.ts';
 import { API_KEY_MISSING, HARNESSES, TOOL_HARNESSES, TRACES_API_ONLY, toolUnavailable } from '../harness.ts';
 
 /** What the components of the `app` surface read from the dashboard. */
@@ -64,6 +65,7 @@ export function appComponents(ctx: AppContext): Component[] {
   const activity = activityTab(ui, ctx);
   const archived = archivedTab(ui, ctx);
   const dependencies = dependenciesTab(ui, ctx);
+  const insights = insightsTab(ui);
 
   const tabs = ui.add(
     'Tabs',
@@ -75,6 +77,7 @@ export function appComponents(ctx: AppContext): Component[] {
         { title: 'Flow', child: flow },
         { title: 'Agents', child: agents },
         { title: 'Activity', child: activity },
+        { title: 'Insights', child: insights },
       ],
     },
     'main_tabs',

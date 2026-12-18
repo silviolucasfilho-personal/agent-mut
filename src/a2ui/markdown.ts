@@ -175,7 +175,7 @@ class Renderer {
           return `${selected.includes(this.value(option.value, scope)) ? marks[0] : marks[1]} ${label}`;
         });
         const label = oneLine(this.text(component.label, scope));
-        return `${label ? `**${label}:** ` : ''}${options.join(' ')}`;
+        return `${label ? `**${label}:** ` : ''}${options.join(' ')}${this.action(component.action, scope)}`;
       }
       case 'KanbanCard': {
         const body = typeof component.child === 'string' ? this.inline(component.child, scope, depth + 1) : '';

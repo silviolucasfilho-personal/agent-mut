@@ -17,6 +17,9 @@ import type { ActivityView } from './views/data.ts';
 import { ARCHIVE_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, answerComponents, chatComponents, confirmArchiveComponents, editorComponents, settingsComponents, treeComponents } from './views/panels.ts';
 import { ACTIVITY_PAGE, agentNames } from '../core/activity.ts';
 import { MAX_LOG } from '../core/store.ts';
+import { insights } from '../core/insights.ts';
+import { DEFAULT_PERIOD, insightsData, periodSince } from './views/insights.ts';
+import type { Period } from './views/insights.ts';
 
 export { tracesChoiceLabel } from './views/app.ts';
 export { ARCHIVE_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, chatComponents };
@@ -74,6 +77,10 @@ export class Dashboard {
   private activityView: ActivityView = DEFAULT_ACTIVITY_VIEW;
   /** The agents the Activity tab's picker offers now; a line from another agent rebuilds the components. */
   private logAgents = '';
+  /** The period of the Insights tab; in memory only, so a restart is back to "7 days". */
+  private insightsPeriod: Period = DEFAULT_PERIOD;
+  /** The workspace clock, in ms: the end of the Insights period. Tests set a fixed one. */
+  clock: () => number = Date.now;
 
   constructor(store: Store, surfaces: Surfaces, info: string) {
     this.store = store;
@@ -101,6 +108,7 @@ export class Dashboard {
       activityFilter: { text: '', agent: [''] },
       run: runData(this.store),
       chat: this.chatData(),
+      insights: this.insightsView(),
     });
     this.store.on('change', (kind: ChangeKind) => {
       // Many changes in one turn (a sync, for example) become one refresh.
@@ -277,6 +285,21 @@ export class Dashboard {
     this.surfaces.setData(APP_SURFACE, '/log', logData(this.store, this.activityView));
   }
 
+  // Insights tab
+
+  /** Shows the Insights tab for another period: "24h", "7d", "30d" or "all". */
+  setInsightsPeriod(period: Period): void {
+    this.insightsPeriod = period;
+    this.surfaces.setData(APP_SURFACE, '/insights', this.insightsView());
+  }
+
+  /** The figures of the Insights tab, computed now from every ledger entry; titles come from the specs. */
+  private insightsView(): JsonObject {
+    const now = this.clock();
+    const result = insights(this.store.steps(), { since: periodSince(this.insightsPeriod, now), now });
+    return insightsData(result, (issue) => this.store.specByIssue(issue)?.title, this.insightsPeriod);
+  }
+
   // Spec editor
 
   /** Opens a spec: the answer form when it waits for a person, otherwise the editor. */
@@ -398,7 +421,10 @@ export class Dashboard {
       // The form goes away once the mark is gone (answered, cleared, or the card moved); what is typed is never overwritten.
       if (this.answering && this.surfaces.has(ANSWER_SURFACE) && this.store.getSpec(this.answering)?.humanNeeded === undefined) this.closeSurface(ANSWER_SURFACE);
     }
-    if (kinds.has('steps')) this.refreshHistory();
+    if (kinds.has('steps')) {
+      this.refreshHistory();
+      this.surfaces.setData(APP_SURFACE, '/insights', this.insightsView());
+    }
     // Only a change of the provider setting itself, so that other settings never overwrite what is typed in a generated settings screen.
     if (kinds.has('assistant')) {
       for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) this.surfaces.setData(id, '/settings', settingsData(this.store, this.apiKeySet));

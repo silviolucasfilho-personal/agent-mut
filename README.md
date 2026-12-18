@@ -58,6 +58,7 @@ agent-mut chat [--new] [message]  ask the chat; without a message, on a terminal
 agent-mut run [start|stop|status]  let the agents work through the board on their own
 agent-mut run report [id] [--json]  what a run did, on one page (see "The report of a run")
 agent-mut activity [--agent NAME] [--grep TEXT] [-n LIMIT] [--json]  print the activity log, newest first (see "The activity log")
+agent-mut insights [--days N] [--json]  how the agents are doing over the last N days, from the step ledger (see "Insights")
 agent-mut iteration start <title> | end [--outcome <text>] | status  track work done outside the board as an issue labelled `iteration`
 agent-mut langfuse traces | show | web  read the traces back from Langfuse (see "Find the traces of an issue in Langfuse")
   --port <n>  --repo <owner/name>  --no-github  --model <name>
@@ -77,7 +78,7 @@ conversation of a coding agent:
 
 ```sh
 agent-mut render                  # everything: header, status, the four tabs, open panels
-agent-mut render --tab board      # one tab: board, flow, agents or activity
+agent-mut render --tab board      # one tab: board, flow, agents, activity or insights
 agent-mut render --spec 6         # one spec, by issue number or by card id (s3), with its history as a table
 agent-mut render --actions        # also what every button, card and column sends
 agent-mut render --data /flow/columns   # a part of the interface's data, as JSON
@@ -650,6 +651,41 @@ agent-mut steps --agent builder --outcome failed -n 50   # also --card sN, --run
 Filters combine; any of them leaves out the `call` lines. `steps` reads through
 the running workspace when there is one, and the file otherwise.
 
+### Insights
+
+The *Insights* tab, after *Activity*, shows how the agents are doing, from the step ledger alone (no Langfuse
+needed). *Period* picks "24 hours", "7 days" (the default), "30 days" or "All" (`insights.period`); the choice is
+kept in memory for the workspace, so a restart is back to "7 days". An entry belongs to the period when it ended in
+it. The figures follow a step that ends while the tab is open. With no step and no call in the period, the tab says
+"No agent steps in this period." Otherwise it has six sections:
+
+- **Totals:** the steps; the share that ended `done`, `approved` or `merged`; the steps that asked for a person
+  (`human-needed`); the time the agents worked (the sum of the step durations); their model calls; their tokens in
+  and out; their cost; and the model calls outside steps (the Ask box, the chat, ...), counted by name.
+- **Per agent:** one row per agent, most steps first: steps, share successful, median and longest duration (the
+  median of an even count is the mean of the two middle values), tokens and cost.
+- **Per spec:** the 10 specs with the most tokens (in + out), ties to the lower issue: issue and title (pressing the
+  row opens the spec), steps, time, tokens, cost and the outcome of its last step. Steps without an issue are left
+  out; a spec whose title is not found shows as `#N`.
+- **What went wrong:** the steps that ended `failed`, `blocked`, `budget-stopped`, `rejected` or `human-needed`,
+  grouped by outcome and the first 80 characters of the reason ("(no reason)" without one), with the count and the
+  time (UTC) of the last one; the 10 most frequent groups, ties to the most recent.
+- **Lead time:** for each spec merged in the period, from the start of its first step ever (also before the period)
+  to the end of the step that merged it: the median, the shortest, the longest, and how many specs.
+- **Steps per day:** a bar chart with one bar per UTC calendar day the period touches (the last 30 days for "All").
+
+Money is only what the harness reports (Claude Code does; the Anthropic API and Pi do not): "$1.20" when every step
+reported a cost, "$1.20 (12 of 40 steps)" when only some did, and "not reported" when none did.
+
+```sh
+agent-mut render --tab insights
+agent-mut act insights.period '{"period":"30d"}'    # 24h, 7d, 30d or all
+agent-mut insights                                  # the last 7 days, as text, from the ledger file; no workspace needed
+agent-mut insights --days 1 --json                  # the figures as JSON, with each spec's title
+```
+
+`--days` takes a whole number above 0 (7 by default); anything else prints an error and exits with 2.
+
 ### The history of a spec
 
 The Spec panel has a **History** section above the comments: the steps the ledger holds for the spec, newest first,
@@ -896,6 +932,7 @@ src/agents/actions/run.ts          the run agent and the run controller of each 
 src/agents/actions/agents.ts       the agent builder: draft, save, edit and delete the agents of the columns
 src/agents/actions/sync.ts         the sync agent: sync with GitHub, automatic sync on or off
 src/agents/actions/activity.ts     the activity agent: the filter and *Show more* of the Activity tab
+src/agents/actions/insights.ts     the insights agent: the period of the Insights tab
 src/agents/actions/settings.ts     the settings agent (provider and model of the Ask box) and the surface agent
 src/agents/actions/assistant.ts    the assistant agent behind the Ask box: operations and generated panels
 src/agents/steps/shared.ts         what the steps of a column agent share: question schemas, the spec prompt, outcomes
@@ -928,6 +965,8 @@ src/core/activity.ts               the matching of the activity log, shared by t
 src/core/ledger.ts                 the step ledger `.agent-mut/steps.jsonl`: its entries, read, append, filters and table
 src/core/specHistory.ts            the history of a spec from the ledger: rows, totals, totals line and Markdown
 src/core/format.ts                 how the observability views write token counts, durations and cost
+src/core/insights.ts               the figures of the Insights tab and `agent-mut insights`, from the ledger
+src/agents/views/insights.ts       the Insights tab: period picker, sections, chart, and the same rows as text
 src/core/progress.ts               what a working agent is doing now: the progress of a running spec and its line
 src/a2ui/                          protocol types, the catalog and its validator, surface state
 src/a2ui/markdown.ts               the Markdown renderer behind `agent-mut render`
@@ -942,6 +981,9 @@ ChoicePicker — plus `Badge`, `Mermaid`, `Tree`, `KanbanColumn` and `KanbanCard
 `List` takes an optional `stickToEnd: true`: the browser keeps such a list scrolled to its end when its items
 change, unless the user had scrolled away from the end (more than a few pixels). The chat panel uses it;
 `agent-mut render` ignores it.
+
+`ChoicePicker` takes an optional `action`, sent after the choice changes; bind the picker's value in its context to
+send the new choice. The Insights tab's *Period* uses it.
 
 `Tree` draws a collapsible tree. `nodes` is a list of `{ id, label, detail?, children? }` (a literal or a data
 binding), `selected` is the id of the selected node, two-way bound to the data model, and `expanded` lists the ids
