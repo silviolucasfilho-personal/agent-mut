@@ -178,6 +178,14 @@ export interface ChatMessage {
   read?: string[];
   /** Of an answer: the specs it proposed; absent when it proposed none. */
   proposals?: ChatProposal[];
+  /** Of an answer: the screen it rendered, which *Open screen* shows again; absent when it has none. */
+  screen?: ChatScreen;
+}
+
+/** A screen the chat rendered: its button's title and its A2UI components, checked against the catalog before it was kept. */
+export interface ChatScreen {
+  title: string;
+  components: Component[];
 }
 
 /** A spec the chat proposed: `open` until a person adds it (`added`, with the id of the new card) or dismisses it. */
@@ -199,11 +207,21 @@ const chatProposalOf = (raw: unknown): ChatProposal | undefined => {
   return { title, body, state, ...(state === 'added' && typeof card === 'string' ? { card } : {}) };
 };
 
-/** The message as it is kept: `read` and `proposals` only when they list something. */
+/** A stored screen, or undefined when it is not one: a title and a non-empty list of components. */
+const chatScreenOf = (raw: unknown): ChatScreen | undefined => {
+  if (raw === null || typeof raw !== 'object') return undefined;
+  const { title, components } = raw as Record<string, unknown>;
+  if (typeof title !== 'string' || !Array.isArray(components) || components.length === 0) return undefined;
+  if (!components.every((c) => c !== null && typeof c === 'object' && !Array.isArray(c))) return undefined;
+  return { title, components: components as Component[] };
+};
+
+/** The message as it is kept: `read` and `proposals` only when they list something, `screen` only when it is one. */
 const chatMessageOf = (m: ChatMessage): ChatMessage => {
   const read = Array.isArray(m.read) ? m.read.filter((label): label is string => typeof label === 'string') : [];
   const proposals = Array.isArray(m.proposals) ? m.proposals.map(chatProposalOf).filter((p): p is ChatProposal => p !== undefined) : [];
-  return { role: m.role, text: m.text, time: m.time, ...(read.length > 0 ? { read } : {}), ...(proposals.length > 0 ? { proposals } : {}) };
+  const screen = chatScreenOf(m.screen);
+  return { role: m.role, text: m.text, time: m.time, ...(read.length > 0 ? { read } : {}), ...(proposals.length > 0 ? { proposals } : {}), ...(screen ? { screen } : {}) };
 };
 
 function readChat(raw: unknown): ChatMessage[] {

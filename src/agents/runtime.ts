@@ -9,6 +9,7 @@ import { UsageSum, roundSeconds } from '../core/ledger.ts';
 import type { Store } from '../core/store.ts';
 import type { AutoSync } from '../github/autosync.ts';
 import type { GitHub } from '../github/gh.ts';
+import { SCREEN_ACTIONS, screenRefused } from './actions/screen.ts';
 import type { ChecksOptions } from './checks.ts';
 import type { Dashboard } from './dashboard.ts';
 import { assistantRequest } from './assistant-setting.ts';
@@ -208,6 +209,8 @@ export class Runtime {
    * Runs an action. Failures are reported in the interface and the activity log, never thrown.
    * An action from a surface that a user-built agent declared goes to that agent only: the
    * owner is the one recorded when the surface was registered, and the action name is not used.
+   * An action from a generated screen without an owner (the Ask box's or the chat's) runs only when it is in
+   * `SCREEN_ACTIONS`; any other is refused, logged and named in the status line.
    * The action shows in the app's `/pendingActions` until it has finished, so the renderer can show the slow ones.
    */
   dispatch(action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string }): Promise<void> {
@@ -222,6 +225,12 @@ export class Runtime {
       const received = { name: action.name, context: action.context ?? {} };
       for (const listener of this.agentListeners) listener(owner, received);
       await this.runOwner(owner, received);
+      return;
+    }
+    // A generated screen without an owner (the Ask box's or the chat's) may only send the actions its rules name.
+    if (action.surfaceId !== undefined && dashboard.isGeneratedSurface(action.surfaceId) && !SCREEN_ACTIONS.includes(action.name)) {
+      store.log('runtime', `refused the action \`${action.name.slice(0, 80)}\` from the generated screen ${action.surfaceId.slice(0, 80)}`);
+      dashboard.status(`⚠ ${screenRefused(action.name.slice(0, 80))}`);
       return;
     }
     const entry = this.handlers.get(action.name);

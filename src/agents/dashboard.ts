@@ -36,7 +36,7 @@ export const RUN_REPORT_SURFACE = 'run_report';
 /** The line under the last message of the chat panel while the chat answers. */
 export const CHAT_ANSWERING = 'agent-mut is answering…';
 /** What an empty conversation offers to ask; each is sent as it is. */
-export const CHAT_SUGGESTIONS = ['What is blocked, and why?', 'What happened in the last run?', 'What should I look at next?', 'What did the last run cost?'];
+export const CHAT_SUGGESTIONS = ['What is blocked, and why?', 'What happened in the last run?', 'What should I look at next?', 'What did the last run cost?', 'Show the specs in Review as a table'];
 /** The last suggestion of an empty conversation: it fills the field with `fill` instead of sending. */
 export const CHAT_IDEA = { text: 'I have an idea…', fill: 'I have an idea: ' };
 /** What the Traces section and the tree panel show while Langfuse is being read. */
@@ -559,6 +559,15 @@ export class Dashboard {
     return surfaceId;
   }
 
+  /**
+   * Whether a surface is a generated screen without an owner (the Ask box's or the chat's): `showGenerated` gives
+   * those, and only those, an id that starts with `gen_`. Its actions are limited to `SCREEN_ACTIONS`. A surface of a
+   * user-built agent (`agent_*`) is not one.
+   */
+  isGeneratedSurface(surfaceId: string): boolean {
+    return surfaceId.startsWith(GENERATED_PREFIX);
+  }
+
   /** The data model that generated surfaces can bind to. */
   generatedData(): JsonObject {
     return generatedData(this.store, this.apiKeySet);
@@ -667,9 +676,10 @@ export class Dashboard {
 
   /**
    * The conversation as the chat panel shows it: who wrote each message and when, its text as `plain` (the user's)
-   * or `markdown` (the answer) with the other one empty, `read` ("Read: spec #92, …" or empty), the answering line,
-   * the proposals of an answer, the answering line, and the suggestions while it is empty. A message and a proposal
-   * are named by their index in the stored conversation, as `chat.accept` and `chat.dismiss` look them up.
+   * or `markdown` (the answer) with the other one empty, `read` ("Read: spec #92, …" or empty), `screen` (the
+   * *Open screen* button of an answer with a screen, or empty), the proposals of an answer, the answering line, and
+   * the suggestions while it is empty. A message and a proposal are named by their index in the stored conversation,
+   * as `chat.accept`, `chat.dismiss` and `chat.screen` look them up.
    */
   private chatPanelData(): JsonObject {
     const messages = this.store.chatMessages();
@@ -685,7 +695,8 @@ export class Dashboard {
           added: p.state === 'added' && p.card ? [{ label: `Added as ${p.card}`, id: p.card }] : [],
           state: p.state === 'dismissed' ? 'Dismissed' : '',
         }));
-        return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text, read, proposals };
+        const screen = m.screen ? [{ message: index, label: `Open screen: ${m.screen.title}` }] : [];
+        return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text, read, screen, proposals };
       }),
       answering: this.store.chatBusy ? CHAT_ANSWERING : '',
       suggestions: messages.length === 0 ? CHAT_SUGGESTIONS.map((text) => ({ text })) : [],

@@ -141,7 +141,8 @@ export function healthComponents(): Component[] {
  * The chat panel: the messages of the current conversation (oldest first, the list kept at its end), the answering
  * line, the suggestions of an empty conversation, the field and its buttons. It binds to `/chat` and `/input` only:
  * what shows depends on the data (an empty text and an empty suggestion list take no room), so the components never
- * change. A user message is plain text; the answer is Markdown. Under an answer, each proposal is a card: its title
+ * change. A user message is plain text; the answer is Markdown. An answer that rendered a screen has an *Open screen*
+ * button under its text (`screen`, a one-item list, empty otherwise). Under an answer, each proposal is a card: its title
  * as plain text, its body as Markdown, then the buttons of an open one (`open`), the button of an added one
  * (`added`) or the line of a dismissed one (`state`), each list or text empty when it does not apply.
  */
@@ -171,6 +172,12 @@ export function chatComponents(): Component[] {
     },
     'chat_proposal',
   );
+  // The title is model output: plain text.
+  const openScreen = ui.add(
+    'Button',
+    { child: ui.add('Text', { text: bind('label'), plain: true }), action: event('chat.screen', { message: bind('message') }) },
+    'chat_open_screen',
+  );
   const message = ui.add(
     'Card',
     {
@@ -180,6 +187,8 @@ export function chatComponents(): Component[] {
         ui.add('Divider'),
         ui.add('Text', { text: bind('plain'), plain: true }),
         ui.add('Text', { text: bind('markdown') }),
+        // "Open screen: <title>" under an answer that rendered a screen; an empty list otherwise.
+        ui.row(each('screen', openScreen)),
         // "Read: spec #92, …" under an answer that looked things up; empty otherwise.
         ui.add('Text', { text: bind('read'), plain: true, variant: 'caption' }),
         ui.column(each('proposals', proposal)),

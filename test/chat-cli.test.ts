@@ -58,6 +58,17 @@ test('formatAnswer prints the reply, a Read line with the items separated by com
   );
 });
 
+test('an answer with a screen prints "Screen: <title>" after the Read line; the client gives the title and the loop history shows it', async () => {
+  assert.equal(formatAnswer({ message: 1, reply: 'The table lists them.', read: ['flow'], proposals: [], screen: 'Specs in Review' }), 'The table lists them.\n\nRead: flow\n\nScreen: Specs in Review');
+  const components = [{ id: 'root', component: 'Text', text: 'Hi' }];
+  const { client } = local([{ reply: 'Here it is.', lookups: [], proposals: [], screen: { title: 'Hello', components } }, { reply: 'Plain.' }]);
+  assert.deepEqual(await client.send('Show it'), { message: 1, reply: 'Here it is.', read: [], proposals: [], screen: 'Hello' });
+  assert.deepEqual(await client.send('And?'), { message: 3, reply: 'Plain.', read: [], proposals: [] });
+  const out = sink();
+  assert.equal(await runChatLoop(client, lines(), out.stream, sink().stream), 0);
+  assert.ok(out.text().includes('assistant: Here it is.\nScreen: Hello\n\n'), out.text());
+});
+
 test('the in-process client answers with the index chat.accept takes, lists the newest messages and starts a new conversation', async () => {
   const { store, client } = local([{ reply: 'First.' }, proposing('Export')]);
   assert.deepEqual(await client.send('Hello?'), { message: 1, reply: 'First.', read: [], proposals: [] });
