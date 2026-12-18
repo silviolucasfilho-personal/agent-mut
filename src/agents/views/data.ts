@@ -13,6 +13,7 @@ import { questionsToAnswer } from '../../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../../core/select.ts';
 import { HISTORY_EMPTY, specHistory, totalsLine } from '../../core/specHistory.ts';
 import type { HistoryRow, OutcomeTone } from '../../core/specHistory.ts';
+import type { StepsView } from '../../core/stepsView.ts';
 import { describeSource } from '../../langfuse.ts';
 import { DEFAULT_TRACE_LIMIT } from '../../langfuse-commands.ts';
 import type { IssueTraceRow, PanelLink } from '../../langfuse-commands.ts';
@@ -238,6 +239,32 @@ function historyRowData(row: HistoryRow, traceUrl: ((traceId: string) => string)
     trace: row.traceId ? `trace \`${row.traceId.replace(/`/g, '')}\`` : '',
     // Only once the Langfuse link is known (`Dashboard.setTraceLink`).
     open: row.traceId && traceUrl ? `[Open](${traceUrl(row.traceId)})` : '',
+  };
+}
+
+/**
+ * The Steps tab at `/steps`: the summary line, the empty sentence, the Spec hint, the rows with the History section's
+ * badge tones (`open` holds the spec to open, none for a call outside a step), and `showMore` while rows are left.
+ */
+export function stepsData(view: StepsView): JsonObject {
+  return {
+    summary: view.summary,
+    empty: view.empty,
+    hint: view.hint,
+    rows: view.rows.map((row) => ({
+      time: row.time,
+      agent: row.agent,
+      column: row.column,
+      outcome: row.outcome,
+      tone: BADGE_TONES[row.tone],
+      duration: row.duration,
+      calls: `model calls: ${row.calls}`,
+      tokens: `tokens: ${row.tokensIn} in / ${row.tokensOut} out`,
+      cost: row.cost ? `cost: ${row.cost}` : '',
+      reason: row.reason,
+      open: row.specId ? [{ id: row.specId, label: row.spec }] : [],
+    })),
+    showMore: view.rows.length < view.total ? [{ label: 'Show more' }] : [],
   };
 }
 
