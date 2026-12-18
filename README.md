@@ -703,6 +703,7 @@ src/agents/step-trace.ts           the Langfuse traces of the steps of a spec th
 src/langfuse-read.ts               reads traces back from Langfuse (v2 observations, project id)
 src/langfuse-links.ts              the Langfuse pages of a trace, a session and a run
 src/langfuse-commands.ts           `agent-mut langfuse traces | show | web`, and the reads of the Spec panel's Traces section
+src/cli/commands.ts                the commands, one function each: a new command goes here and is wired into the `switch` in bin/agent-mut.ts
 src/cli/                           helpers of bin/agent-mut.ts: help text and options, the Anthropic API and GitHub connections, the client of the running workspace
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
 src/a2ui/                          protocol types, the catalog and its validator, surface state
