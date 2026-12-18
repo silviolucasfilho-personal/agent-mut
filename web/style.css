@@ -92,6 +92,13 @@ body {
   }
 }
 
+/* With a trace tree open (the Tree renders as .tree), the panels are wider, so that the tree and its detail fit side by side. */
+@media (min-width: 901px) {
+  #panels:has(.tree) {
+    --panel-width: min(860px, 56vw);
+  }
+}
+
 /* A small status pill: clicks pass through it, so the dashboard stays usable. */
 #generating {
   position: fixed;
@@ -392,6 +399,10 @@ a {
   align-items: baseline;
   gap: 4px;
   border-radius: 4px;
+  /* Not the padding shorthand: the renderer indents each level with an inline padding-left. */
+  padding-top: 4px;
+  padding-bottom: 4px;
+  line-height: 1.4;
 }
 
 .tree-item:focus-visible {
@@ -418,6 +429,48 @@ a {
 .tree-label {
   cursor: pointer;
   overflow-wrap: anywhere;
+}
+
+/* The trace tree panel: the row that holds the Tree and, as its last child, the detail of the selected node. */
+.row:has(> .tree) {
+  gap: 14px;
+  align-items: stretch;
+  /* .row wraps; 38% + 62% + the gap would put the detail under the tree. */
+  flex-wrap: nowrap;
+}
+
+/* Each pane is bounded and scrolls on its own, so long inputs and outputs do not stretch the panel. */
+.row:has(> .tree) > .tree {
+  flex: 1 1 38%;
+  min-width: 240px;
+  max-height: 68vh;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.row:has(> .tree) > :last-child {
+  flex: 1 1 62%;
+  min-width: 0;
+  max-height: 68vh;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--sunken);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 900px) {
+  .row:has(> .tree) {
+    flex-direction: column;
+  }
 }
 
 .dep-node {

@@ -944,7 +944,9 @@ is missing is shown under the trace. The section reads when the panel opens and 
 waits at most 20 seconds (a short rate limit is waited out once), and shows one sentence when Langfuse cannot be
 read, is slow to answer, or is limiting reads (the messages of *Langfuse*); `agent-mut act spec.traces '{"id":"s3"}'`,
 `spec.traceCosts '{"id":"s3"}'`, `spec.tree '{"trace":"<id>"}'` and `spec.treeSelect '{"id":"<observation id>"}'` do
-the same.
+the same. The tree panel shows the trace id under its heading. On a screen wider than 900 pixels the panels are wider
+while a tree is shown, with the tree and the details side by side; on a narrower one they are one above the other.
+Each scrolls on its own, at most 68% of the window high.
 
 In the Langfuse UI, open *Tracing → Traces* and add filters:
 
