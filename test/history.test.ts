@@ -37,7 +37,7 @@ interface HistoryView {
   rows: Array<Record<string, string>>;
   last: Array<Record<string, string>>;
 }
-const history = (space: ReturnType<typeof workspace>, surface = EDITOR_SURFACE): HistoryView => (space.surfaces.data(surface) as { history: HistoryView }).history;
+const history = (space: ReturnType<typeof workspace>, surface = EDITOR_SURFACE): HistoryView => (space.surfaces.data(surface) as unknown as { history: HistoryView }).history;
 
 // ---------------------------------------------------------------------------
 // The module.
