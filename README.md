@@ -160,8 +160,8 @@ default), Pi (`pi`) and the Anthropic API (`anthropic-api`). Saving an agent, an
 running one, fails when its program is not on the PATH (the API has none).
 
 The Anthropic API runs an agent through the API instead of a CLI. It needs
-`ANTHROPIC_API_KEY` in the environment of the agent-mut process; only `bin/agent-mut.ts`
-reads it, and it loads `@anthropic-ai/sdk` only when the key is set. Without the key the
+`ANTHROPIC_API_KEY` in the environment of the agent-mut process; only `src/cli/connect.ts`,
+called by `bin/agent-mut.ts`, reads it, and it loads `@anthropic-ai/sdk` only when the key is set. Without the key the
 harness is listed as "not available: ANTHROPIC_API_KEY is not set" and a step of an agent
 on it fails with that reason. The model is the agent's own, else `AGENT_MUT_API_MODEL`,
 else `claude-opus-5-5`. An agent without tools makes one request; an agent with tools runs
@@ -688,6 +688,7 @@ src/agents/step-trace.ts           the Langfuse traces of the steps of a spec th
 src/langfuse-read.ts               reads traces back from Langfuse (v2 observations, project id)
 src/langfuse-links.ts              the Langfuse pages of a trace, a session and a run
 src/langfuse-commands.ts           `agent-mut langfuse traces | show | web`, and the reads of the Spec panel's Traces section
+src/cli/                           helpers of bin/agent-mut.ts: help text and options, the Anthropic API and GitHub connections, the client of the running workspace
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
 src/a2ui/                          protocol types, the catalog and its validator, surface state
 src/a2ui/markdown.ts               the Markdown renderer behind `agent-mut render`
