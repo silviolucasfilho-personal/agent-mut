@@ -417,6 +417,7 @@ export function editorComponents(store: Store, traceReads: TraceReads | undefine
           ui.add('Divider'),
           ui.text('History', 'h4'),
           ui.add('Text', { text: bind('/history/totals'), plain: true, variant: 'caption' }, 'history_totals'),
+          ui.add('Text', { text: bind('/history/since'), plain: true }, 'history_since'),
           ui.add('Text', { text: bind('/history/empty'), plain: true }, 'history_empty'),
           ui.column(each('/history/rows', historyRow(ui)), {}, 'history_rows'),
         ],

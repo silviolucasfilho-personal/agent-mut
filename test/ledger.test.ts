@@ -371,7 +371,9 @@ test('agent-mut steps --issue N --json reads through the running workspace, and 
 
   const table = await cli(dir, 1, ['steps', '--agent', 'builder', '--outcome', 'failed']);
   assert.equal(table.code, 0, table.stderr);
-  assert.equal(table.stdout.trim().split('\n').length, 2);
+  // The "Recorded since" line of the whole ledger, a blank line, the head and the one row.
+  assert.equal(table.stdout.trim().split('\n').length, 4);
+  assert.equal(table.stdout.split('\n')[0], 'Recorded since 2026-01-01 10:01:00 UTC');
   assert.match(table.stdout, /builder\s+#12\s+failed/);
 
   const bad = await cli(dir, 1, ['steps', '--issue', 'x']);

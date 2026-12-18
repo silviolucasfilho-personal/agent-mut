@@ -11,7 +11,7 @@ import { specProgress } from '../../core/progress.ts';
 import { DEFAULT_CHECK_TIMEOUT_SECONDS, effectiveBudgets } from '../../core/flow.ts';
 import { questionsToAnswer } from '../../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../../core/select.ts';
-import { HISTORY_EMPTY, specHistory, totalsLine } from '../../core/specHistory.ts';
+import { specHistory, totalsLine } from '../../core/specHistory.ts';
 import type { HistoryRow, OutcomeTone } from '../../core/specHistory.ts';
 import type { StepsView } from '../../core/stepsView.ts';
 import { describeSource } from '../../langfuse.ts';
@@ -243,12 +243,14 @@ function historyRowData(row: HistoryRow, traceUrl: ((traceId: string) => string)
 }
 
 /**
- * The Steps tab at `/steps`: the summary line, the empty sentence, the Spec hint, the rows with the History section's
- * badge tones (`open` holds the spec to open, none for a call outside a step), and `showMore` while rows are left.
+ * The Steps tab at `/steps`: the summary line, the "Recorded since" line, the empty sentence, the Spec hint, the rows
+ * with the History section's badge tones (`open` holds the spec to open, none for a call outside a step), and
+ * `showMore` while rows are left.
  */
 export function stepsData(view: StepsView): JsonObject {
   return {
     summary: view.summary,
+    since: view.since,
     empty: view.empty,
     hint: view.hint,
     rows: view.rows.map((row) => ({
@@ -269,13 +271,14 @@ export function stepsData(view: StepsView): JsonObject {
 }
 
 /**
- * The History section of the Spec panel: the totals line (empty without steps), the empty-state sentence (empty with
- * steps), the rows, newest first, and `last`, the newest row alone, for the answer form. Read from the step ledger.
+ * The History section of the Spec panel: the totals line (empty without steps), the "Recorded since" line (empty for
+ * an empty ledger), the empty-state sentence (empty with steps), the rows, newest first, and `last`, the newest row
+ * alone, for the answer form. Read from the step ledger.
  */
 export function historyData(store: Store, specId: string, traceUrl: ((traceId: string) => string) | undefined): JsonObject {
   const history = specHistory(store.steps(), specId);
   const rows = history.rows.map((row) => historyRowData(row, traceUrl));
-  return { totals: history.totals ? totalsLine(history.totals) : '', empty: history.totals ? '' : HISTORY_EMPTY, rows, last: rows.slice(0, 1) };
+  return { totals: history.totals ? totalsLine(history.totals) : '', since: history.since, empty: history.empty, rows, last: rows.slice(0, 1) };
 }
 
 /** What the Health panel shows before any check has run in this workspace. */

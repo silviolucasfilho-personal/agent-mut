@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import { ANSWER_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
-import { HISTORY_EMPTY, historyMarkdown, outcomeTone, specHistory, totalsLine } from '../src/core/specHistory.ts';
+import { validateComponents } from '../src/a2ui/catalog.ts';
+import { HISTORY_EMPTY, HISTORY_LEDGER_EMPTY, historyMarkdown, outcomeTone, specHistory, totalsLine } from '../src/core/specHistory.ts';
 import { settle, workspace } from './helpers.ts';
 
 const at = (minute: number): string => new Date(Date.UTC(2026, 0, 1, 10, minute)).toISOString();
@@ -33,6 +34,7 @@ const three = (spec = 's1'): StepEntry[] => [
 
 interface HistoryView {
   totals: string;
+  since: string;
   empty: string;
   rows: Array<Record<string, string>>;
   last: Array<Record<string, string>>;
@@ -96,14 +98,27 @@ test('a reason longer than 200 characters is cut to 200 with …', () => {
   assert.equal(specHistory([step({ outcome: 'failed', reason: 'y'.repeat(200) })], 's1').rows[0]!.reason, 'y'.repeat(200));
 });
 
-test('the Markdown is the totals line and a table, or the empty-state sentence', () => {
+test('the Markdown is the totals line, the "Recorded since" line and a table, or the empty-state sentence', () => {
   const lines = historyMarkdown(specHistory(three(), 's1')).split('\n');
   assert.equal(lines[0], '3 steps · 2 not successful · 41 min · 1.2M tokens in / 80k out · $4.10');
-  assert.equal(lines[2], '| Time | Agent | Column | Outcome | Duration | Model calls | Tokens in | Tokens out | Cost | Reason | Trace |');
-  assert.equal(lines.length, 7);
-  assert.equal(lines[5], '| 2026-01-01 10:01:00 | builder | build | blocked | 15 min | 1 | 200k | 30k | $2.10 | budget \\| reached | – |');
-  assert.equal(lines[6], '| 2026-01-01 10:00:00 | builder | build | done | 10 min | 1 | 1.0M | 50k | $2.00 | – | `abc` |');
-  assert.equal(historyMarkdown(specHistory([], 's1')), HISTORY_EMPTY);
+  assert.equal(lines[2], 'Recorded since 2026-01-01 10:00:00 UTC');
+  assert.equal(lines[4], '| Time | Agent | Column | Outcome | Duration | Model calls | Tokens in | Tokens out | Cost | Reason | Trace |');
+  assert.equal(lines.length, 9);
+  assert.equal(lines[7], '| 2026-01-01 10:01:00 | builder | build | blocked | 15 min | 1 | 200k | 30k | $2.10 | budget \\| reached | – |');
+  assert.equal(lines[8], '| 2026-01-01 10:00:00 | builder | build | done | 10 min | 1 | 1.0M | 50k | $2.00 | – | `abc` |');
+  assert.equal(historyMarkdown(specHistory([], 's1')), HISTORY_LEDGER_EMPTY);
+  assert.equal(historyMarkdown(specHistory(three('s2'), 's1')), `Recorded since 2026-01-01 10:00:00 UTC\n\n${HISTORY_EMPTY}`);
+});
+
+test('without steps of the spec, the sentence says whether the ledger is empty or holds other specs only', () => {
+  assert.deepEqual(specHistory([], 's1'), { rows: [], since: '', empty: HISTORY_LEDGER_EMPTY });
+  // The "Recorded since" line is of the whole ledger: here the oldest entry is of another spec.
+  const others = specHistory([step({ spec: 's2', time: at(5) }), step({ spec: 's3', time: at(3) })], 's1');
+  assert.deepEqual(others, { rows: [], since: 'Recorded since 2026-01-01 10:03:00 UTC', empty: HISTORY_EMPTY });
+  const own = specHistory([step({ spec: 's2', time: at(3) }), step({ time: at(5) })], 's1');
+  assert.deepEqual([own.since, own.empty, own.rows.length], ['Recorded since 2026-01-01 10:03:00 UTC', '', 1]);
+  for (const sentence of [HISTORY_LEDGER_EMPTY, HISTORY_EMPTY]) assert.doesNotMatch(sentence, /No agent has worked/);
+  assert.ok(HISTORY_LEDGER_EMPTY.startsWith('No step of this spec was recorded yet.'));
 });
 
 // ---------------------------------------------------------------------------
@@ -129,8 +144,22 @@ test('the History section shows the rows and the totals, and the empty state wit
   assert.ok(markdown.indexOf('#### History') < markdown.indexOf('#### Discussion on GitHub'));
 
   space.dashboard.openEditor(other.id);
-  assert.deepEqual({ ...history(space), rows: history(space).rows.length }, { totals: '', empty: HISTORY_EMPTY, rows: 0, last: [] });
-  assert.match(renderMarkdown(surfacesOf(space.surfaces.snapshot()).find((view) => view.surfaceId === EDITOR_SURFACE)!).markdown, /No agent has worked on this spec yet\./);
+  const since = 'Recorded since 2026-01-01 10:00:00 UTC';
+  assert.deepEqual({ ...history(space), rows: history(space).rows.length }, { totals: '', since, empty: HISTORY_EMPTY, rows: 0, last: [] });
+  const otherMarkdown = renderMarkdown(surfacesOf(space.surfaces.snapshot()).find((view) => view.surfaceId === EDITOR_SURFACE)!).markdown;
+  assert.ok(otherMarkdown.indexOf(since) >= 0 && otherMarkdown.indexOf(since) < otherMarkdown.indexOf(HISTORY_EMPTY));
+  assert.doesNotMatch(otherMarkdown, /No agent has worked/);
+  assert.deepEqual(validateComponents(surfacesOf(space.surfaces.snapshot()).find((view) => view.surfaceId === EDITOR_SURFACE)!.components, { requireRoot: true }), []);
+});
+
+test('with an empty ledger the History section says that steps are recorded from the first start with the ledger', () => {
+  const space = workspace();
+  const spec = space.store.createSpec({ title: 'Login' });
+  space.dashboard.openEditor(spec.id);
+  assert.deepEqual({ ...history(space), rows: history(space).rows.length }, { totals: '', since: '', empty: HISTORY_LEDGER_EMPTY, rows: 0, last: [] });
+  const markdown = renderMarkdown(surfacesOf(space.surfaces.snapshot()).find((view) => view.surfaceId === EDITOR_SURFACE)!).markdown;
+  assert.ok(markdown.includes(HISTORY_LEDGER_EMPTY));
+  assert.doesNotMatch(markdown, /Recorded since|No agent has worked/);
 });
 
 test('a trace id shows as code, and the Open link only once the trace link is set', async () => {
