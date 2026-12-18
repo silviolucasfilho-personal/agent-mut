@@ -349,15 +349,18 @@ export class Store extends EventEmitter {
   /** Whether the chat is answering now (not persisted: a call does not survive a restart). */
   private chatBusyValue = false;
 
-  constructor(projectDir: string) {
+  /**
+   * `readOnly` (for `agent-mut doctor`) creates no directory and writes no file while loading: a new workspace is
+   * seeded in memory only. Its caller must not call a method that saves.
+   */
+  constructor(projectDir: string, options: { readOnly?: boolean } = {}) {
     super();
     this.projectDir = projectDir;
     this.dir = join(projectDir, '.agent-mut');
-    mkdirSync(join(this.dir, 'specs'), { recursive: true });
-    mkdirSync(join(this.dir, 'agents'), { recursive: true });
-    mkdirSync(join(this.dir, 'runs'), { recursive: true });
-    mkdirSync(join(this.dir, 'comments'), { recursive: true });
-    mkdirSync(join(this.dir, 'chats'), { recursive: true });
+    if (!options.readOnly) {
+      for (const sub of ['specs', 'agents', 'runs', 'comments', 'chats']) mkdirSync(join(this.dir, sub), { recursive: true });
+    }
+    const list = (sub: string): string[] => (existsSync(join(this.dir, sub)) ? readdirSync(join(this.dir, sub)) : []);
 
     const firstRun = readJson(join(this.dir, 'meta.json')) === undefined;
     const savedMeta = (readJson(join(this.dir, 'meta.json')) ?? {}) as Partial<Meta>;
@@ -381,7 +384,7 @@ export class Store extends EventEmitter {
       this.flowValue = defaultFlow();
     }
 
-    for (const file of readdirSync(join(this.dir, 'specs'))) {
+    for (const file of list('specs')) {
       if (!file.endsWith('.md')) continue;
       const { meta, body } = decodeDoc(readFileSync(join(this.dir, 'specs', file), 'utf8'));
       const id = file.slice(0, -3);
@@ -417,14 +420,14 @@ export class Store extends EventEmitter {
       });
     }
 
-    for (const file of readdirSync(join(this.dir, 'comments'))) {
+    for (const file of list('comments')) {
       const id = file.slice(0, -5);
       if (!file.endsWith('.json') || !SAFE_ID.test(id)) continue;
       const saved = readJson(join(this.dir, 'comments', file));
       if (Array.isArray(saved)) this.commentMap.set(id, saved as SpecComment[]);
     }
 
-    for (const file of readdirSync(join(this.dir, 'runs'))) {
+    for (const file of list('runs')) {
       if (!file.endsWith('.json')) continue;
       const run = readJson(join(this.dir, 'runs', file)) as RunRecord | undefined;
       if (run && typeof run.id === 'string' && SAFE_ID.test(run.id) && Array.isArray(run.steps) && Array.isArray(run.specs)) this.runMap.set(run.id, run);
@@ -444,7 +447,7 @@ export class Store extends EventEmitter {
       }
     }
 
-    for (const file of readdirSync(join(this.dir, 'agents'))) {
+    for (const file of list('agents')) {
       if (!file.endsWith('.md')) continue;
       const { meta, body } = decodeDoc(readFileSync(join(this.dir, 'agents', file), 'utf8'));
       const name = file.slice(0, -3);
@@ -472,7 +475,9 @@ export class Store extends EventEmitter {
       this.logEntries = [];
     }
 
-    if (firstRun) {
+    if (firstRun && options.readOnly) {
+      for (const agent of SEED_AGENTS) this.agentMap.set(agent.name, { ...agent });
+    } else if (firstRun) {
       for (const agent of SEED_AGENTS) this.saveAgent({ ...agent });
       this.writeFlow();
       this.writeMeta();

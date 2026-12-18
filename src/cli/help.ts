@@ -5,6 +5,8 @@ export const HELP = `agent-mut - spec-driven flows on GitHub issues, with agent-
 
 Usage:
   agent-mut [serve]              Start the local workspace and print its address
+  agent-mut doctor [--json]      Check that this machine and workspace can do what the flow asks, and say what to fix;
+                                 exits with 1 when a check fails. Run it first when something does not work
   agent-mut sync                 Share and pull specs, the flow and the agents through GitHub issues
   agent-mut spec new <title>     Create a spec in the first column (reads the body from stdin when piped)
   agent-mut status               Print the board
@@ -37,6 +39,7 @@ Options:
   --actions          render: show the action behind every button, card and column
   --data <pointer>   render: print the data at this JSON Pointer instead, as JSON
   --new              chat: start a new conversation first
+  --json             doctor: print the checks as a JSON list of {name, level, found, todo?}
   --outcome <text>   iteration end: what the work achieved, one paragraph; langfuse traces: only this outcome
   --issue, --card, --step, --run, --actor, --trace, -n, --last, --open  langfuse traces | show | web: see above
   -h, --help         Show this help
@@ -67,6 +70,7 @@ export const OPTIONS = {
   actions: { type: 'boolean', default: false },
   data: { type: 'string' },
   new: { type: 'boolean', default: false },
+  json: { type: 'boolean', default: false },
   outcome: { type: 'string' },
   issue: { type: 'string' },
   card: { type: 'string' },

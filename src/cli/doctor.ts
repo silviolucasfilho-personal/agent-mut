@@ -1,0 +1,360 @@
+// `agent-mut doctor`: checks, before a run, that this machine and this workspace can do what the flow asks, and says
+// what to do about each problem. Every check takes what it inspects as an argument (`DoctorDeps`), so that the tests
+// pass fakes and never start a program, reach the network or touch the disk. Nothing here writes: no file, no issue,
+// no setting.
+
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { PROVIDER_NAMES } from '../agents/assistant-setting.ts';
+import { DEFAULT_HARNESS, ensureInstalled, harnessById, onPath } from '../agents/harness.ts';
+import type { ProgramLookup } from '../agents/harness.ts';
+import { Store } from '../core/store.ts';
+import type { AgentDef, Tool } from '../core/store.ts';
+import { GhCli, run } from '../github/gh.ts';
+import type { Role } from '../github/roles.ts';
+import { hostOf, langfuseConfig, scrubSecrets } from '../langfuse.ts';
+import { liveSnapshot } from './live.ts';
+
+export type Level = 'ok' | 'warn' | 'fail';
+
+/** One line of the report. `todo` says what to do; it is set whenever the level is not `ok`. */
+export interface Check {
+  name: string;
+  level: Level;
+  found: string;
+  todo?: string;
+}
+
+/** What the checks read of the store: a `Store` outside the tests. */
+export type DoctorStore = Pick<Store, 'flow' | 'getAgent' | 'assistantSetting' | 'autoSync' | 'unshared'>;
+
+/** The GitHub repository as doctor sees it: one read tells whether it can be reached and the user's role. */
+export interface DoctorGitHub {
+  readonly repo: string;
+  role(signal: AbortSignal): Promise<Role>;
+}
+
+/** Reads `.agent-mut/`. `read` gives undefined for a file that does not exist; both throw when it cannot be read. */
+export interface StateReader {
+  list(dir: string): string[];
+  read(path: string): string | undefined;
+}
+
+export type Fetch = (url: string, init: { headers: Record<string, string>; signal: AbortSignal }) => Promise<{ ok: boolean; status: number }>;
+
+export interface DoctorDeps {
+  store: DoctorStore;
+  /** Whether a program is on the PATH. */
+  has: ProgramLookup;
+  env: Record<string, string | undefined>;
+  /** Null without GitHub: no repository configured, or `--no-github`. */
+  github: DoctorGitHub | null;
+  state: StateReader;
+  platform: NodeJS.Platform;
+  /** As `process.versions.node`. */
+  nodeVersion: string;
+  gitRepo: () => Promise<boolean>;
+  fetch: Fetch;
+  workspace: { port: number; running: () => Promise<boolean> };
+  /** The limit of one network read; 5 seconds when left out. */
+  timeoutMs?: number;
+}
+
+const check = (name: string, level: Level, found: string, todo?: string): Check => ({ name, level, found, ...(todo !== undefined && level !== 'ok' ? { todo } : {}) });
+
+const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** The work, given up with an error when it has not answered within `ms`. */
+async function withLimit<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      stop.abort();
+      reject(new Error(`no answer within ${ms / 1000} seconds`));
+    }, ms);
+  });
+  try {
+    return await Promise.race([work(stop.signal), limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The agents named by the columns of the flow, once each, in column order: the ones a run hands specs to. */
+function columnAgents(store: DoctorStore): AgentDef[] {
+  const names = new Set(store.flow.columns.map((column) => column.agent).filter((name): name is string => name !== undefined));
+  return [...names].map((name) => store.getAgent(name)).filter((agent): agent is AgentDef => agent !== undefined);
+}
+
+const withTool = (agents: AgentDef[], tool: Tool): AgentDef[] => agents.filter((agent) => agent.tools.includes(tool));
+const namesOf = (agents: AgentDef[]): string => agents.map((agent) => agent.name).join(', ');
+
+/** Why the harness cannot be used on this machine (its program, or the API key), or undefined when it can. Never the key's value. */
+function providerProblem(harnessId: string, deps: DoctorDeps): string | undefined {
+  if (harnessById(harnessId)?.kind === 'api') return deps.env.ANTHROPIC_API_KEY?.trim() ? undefined : 'ANTHROPIC_API_KEY is not set.';
+  try {
+    ensureInstalled(harnessId, deps.has);
+    return undefined;
+  } catch (error) {
+    return message(error);
+  }
+}
+
+export async function checkNodeAndGit(deps: DoctorDeps): Promise<Check[]> {
+  const [major = 0, minor = 0] = deps.nodeVersion.replace(/^v/, '').split('.').map(Number);
+  const nodeOk = major > 22 || (major === 22 && minor >= 18);
+  return [
+    nodeOk
+      ? check('node', 'ok', `Node ${deps.nodeVersion}`)
+      : check('node', 'fail', `Node ${deps.nodeVersion} is older than 22.18`, 'Install Node 22.18 or newer: agent-mut runs its TypeScript sources directly.'),
+    (await deps.gitRepo())
+      ? check('git', 'ok', 'the project is a git repository')
+      : check('git', 'fail', 'the project is not a git repository', 'Run agent-mut in a clone of the repository: agents with tools work on branches of it.'),
+  ];
+}
+
+export async function checkGitHub(deps: DoctorDeps): Promise<Check> {
+  const { github } = deps;
+  if (!github) {
+    return check('github', 'warn', 'working locally: no GitHub repository is configured, or --no-github', 'To share through issues, run in a clone that `gh` can reach, or pass --repo <owner/name>.');
+  }
+  const todo = 'Install gh (https://cli.github.com) and run `gh auth login`, or check the repository name and the network; --no-github works locally.';
+  if (!deps.has('gh')) return check('github', 'fail', `${github.repo} is configured, but \`gh\` is not installed`, todo);
+  try {
+    const role = await withLimit(deps.timeoutMs ?? 5000, (signal) => github.role(signal));
+    return check('github', 'ok', `${github.repo} can be reached; your role: ${role}`);
+  } catch (error) {
+    return check('github', 'fail', `${github.repo} cannot be reached: ${message(error)}`, todo);
+  }
+}
+
+/** One check per harness that the agents of the columns use. */
+export function checkHarnesses(deps: DoctorDeps): Check[] {
+  const users = new Map<string, string[]>();
+  for (const agent of columnAgents(deps.store)) {
+    const id = agent.harness ?? DEFAULT_HARNESS;
+    users.set(id, [...(users.get(id) ?? []), agent.name]);
+  }
+  if (users.size === 0) return [check('harness', 'ok', 'no column has an agent')];
+  return [...users].map(([id, agents]) => {
+    const harness = harnessById(id);
+    const api = harness?.kind === 'api';
+    const problem = providerProblem(id, deps);
+    if (!problem) return check(`harness ${id}`, 'ok', `${api ? 'ANTHROPIC_API_KEY is set' : `\`${harness?.program}\` is on the PATH`}; used by ${agents.join(', ')}`);
+    const todo = api ? 'Set ANTHROPIC_API_KEY in the environment, or give these agents another harness.' : `Install ${harness?.name ?? id}, or give these agents another harness.`;
+    return check(`harness ${id}`, 'fail', `${problem} Used by ${agents.join(', ')}.`, todo);
+  });
+}
+
+/** The provider of the Ask box and the chat; runs work without it, so a missing one only warns. */
+export function checkAssistant(deps: DoctorDeps): Check {
+  const harness = deps.store.assistantSetting().harness ?? (deps.env.ANTHROPIC_API_KEY?.trim() ? 'anthropic-api' : 'claude');
+  const problem = providerProblem(harness, deps);
+  if (!problem) return check('ask box and chat', 'ok', `${PROVIDER_NAMES[harness]} is available`);
+  return check('ask box and chat', 'warn', `${PROVIDER_NAMES[harness]}: ${problem}`, 'Install Claude Code, or set ANTHROPIC_API_KEY, or pick another provider in the settings. Runs work without it.');
+}
+
+export function checkColumns(deps: DoctorDeps): Check {
+  const { columns } = deps.store.flow;
+  const missing = columns.filter((column) => column.agent !== undefined && !deps.store.getAgent(column.agent));
+  if (missing.length === 0) return check('columns', 'ok', `${columns.length} columns, ${columns.filter((column) => column.agent).length} with an agent`);
+  return check(
+    'columns',
+    'fail',
+    missing.map((column) => `${column.title} names the agent ${column.agent}, which does not exist`).join('; '),
+    'Create the agent in the Agents tab, or pick another agent for the column in the Flow tab.',
+  );
+}
+
+/** Whether the flow can work end to end: one warning per gap. */
+export function checkFlow(deps: DoctorDeps): Check[] {
+  const agents = columnAgents(deps.store);
+  const builders = withTool(agents, 'edit');
+  const reviewers = withTool(agents, 'review');
+  const unpublished = builders.filter((agent) => !agent.tools.includes('publish'));
+  const unmerged = reviewers.filter((agent) => !agent.tools.includes('merge'));
+  const gaps: Check[] = [];
+  if (builders.length === 0) gaps.push(check('flow', 'warn', 'no agent in a column has change files: nothing is built', 'Grant "Change files on a branch" to an agent and put it in a column.'));
+  if (unpublished.length > 0) {
+    gaps.push(check('flow', 'warn', `${namesOf(unpublished)} builds but has no publish: no pull request is opened`, `Grant "Push the branch and open a pull request" to ${namesOf(unpublished)}.`));
+  }
+  if (reviewers.length === 0) gaps.push(check('flow', 'warn', 'no agent in a column has review: no pull request is reviewed', 'Grant "Review the spec\'s pull request" to an agent and put it in a column.'));
+  if (unmerged.length > 0) {
+    gaps.push(check('flow', 'warn', `${namesOf(unmerged)} reviews but has no merge: a person must merge`, `Grant "Merge a pull request it approved" to ${namesOf(unmerged)}, or merge the approved pull requests yourself.`));
+  }
+  return gaps.length > 0 ? gaps : [check('flow', 'ok', `${namesOf(builders)} builds and publishes; ${namesOf(reviewers)} reviews and merges`)];
+}
+
+/** The sandbox program of each platform; the checks never run without one. */
+const SANDBOX: Partial<Record<NodeJS.Platform, string>> = { darwin: 'sandbox-exec', linux: 'bwrap' };
+
+export function checkSandbox(deps: DoctorDeps): Check {
+  const checks = deps.store.flow.checks;
+  const count = (checks?.install.length ?? 0) + (checks?.commands.length ?? 0);
+  const runners = withTool(columnAgents(deps.store), 'run');
+  if (count === 0) {
+    if (runners.length === 0) return check('checks', 'ok', 'no checks declared');
+    return check('checks', 'warn', `${namesOf(runners)} has the run tool, but the flow declares no checks`, 'Declare the checks in the Flow tab, or take the run tool away.');
+  }
+  const program = SANDBOX[deps.platform];
+  if (program && deps.has(program)) return check('checks', 'ok', `${count} checks declared; sandbox \`${program}\` is installed`);
+  const todo =
+    program === 'bwrap'
+      ? 'Install bubblewrap (`bwrap`), e.g. `sudo apt install bubblewrap`: the checks never run without a sandbox.'
+      : program
+        ? '`sandbox-exec` comes with macOS: make sure /usr/bin is on the PATH.'
+        : 'Run the agents on macOS (`sandbox-exec`) or Linux (`bwrap`): the checks never run without a sandbox.';
+  return check('checks', 'fail', `${count} checks declared, but ${program ? `\`${program}\` is not installed` : `there is no sandbox program on ${deps.platform}`}`, todo);
+}
+
+export async function checkLangfuse(deps: DoctorDeps): Promise<Check> {
+  const config = langfuseConfig(deps.env);
+  if (!config) return check('langfuse', 'ok', 'off');
+  const host = hostOf(config.baseUrl) ?? 'Langfuse';
+  try {
+    const auth = Buffer.from(`${config.publicKey}:${config.secretKey}`).toString('base64');
+    const url = `${config.baseUrl.replace(/\/+$/, '')}/api/public/projects`;
+    const response = await withLimit(deps.timeoutMs ?? 5000, (signal) => deps.fetch(url, { headers: { authorization: `Basic ${auth}` }, signal }));
+    if (!response.ok) throw new Error(`it answered ${response.status}`);
+    return check('langfuse', 'ok', `connected to ${host}`);
+  } catch (error) {
+    return check('langfuse', 'warn', `${host} cannot be reached: ${message(error)}`, 'Check LANGFUSE_BASE_URL, the Langfuse keys and the network. Runs go on without traces.');
+  }
+}
+
+/** Always ok: a stopped workspace or changes not shared do not block a run. */
+export async function checkWorkspace(deps: DoctorDeps): Promise<Check> {
+  const running = await deps.workspace.running().catch(() => false);
+  const unshared = deps.store.unshared().split('\n').filter(Boolean).length;
+  return check(
+    'workspace',
+    'ok',
+    `${running ? 'running' : 'not running'} on port ${deps.workspace.port}; automatic sync ${deps.store.autoSync ? 'on' : 'off'}; ${unshared} ${unshared === 1 ? 'change' : 'changes'} not shared`,
+  );
+}
+
+const STATE_FILES = ['meta.json', 'flow.json', 'usage.json', 'activity.jsonl'];
+/** The run records in `runs/` are the ledger of the steps of each run. */
+const STATE_DIRS = ['specs', 'agents', 'runs', 'comments', 'chats'];
+
+export function checkState(deps: DoctorDeps): Check {
+  let count = 0;
+  const problems: string[] = [];
+  const readOne = (path: string): void => {
+    try {
+      const text = deps.state.read(path);
+      if (text === undefined) return;
+      if (path.endsWith('.json')) JSON.parse(text);
+      if (path.endsWith('.jsonl')) for (const line of text.split('\n')) if (line.trim()) JSON.parse(line);
+      count++;
+    } catch (error) {
+      // A parse error quotes the text: it is left out.
+      problems.push(error instanceof SyntaxError ? `${path} is not valid JSON` : `${path} cannot be read: ${message(error)}`);
+    }
+  };
+  for (const file of STATE_FILES) readOne(file);
+  for (const dir of STATE_DIRS) {
+    try {
+      for (const file of deps.state.list(dir)) if (file.endsWith('.md') || file.endsWith('.json')) readOne(`${dir}/${file}`);
+    } catch (error) {
+      problems.push(`${dir}/ cannot be read: ${message(error)}`);
+    }
+  }
+  if (problems.length > 0) {
+    return check('state', 'fail', `in .agent-mut/: ${problems.join('; ')}`, 'Check the permissions of these files, or restore them from a backup: agent-mut cannot use them as they are.');
+  }
+  return check('state', 'ok', count === 0 ? 'no state yet in .agent-mut/' : `${count} files in .agent-mut/ can be read, the run records included`);
+}
+
+/** Environment variables whose values never reach the output. */
+const SECRET_NAME = /KEY|SECRET|TOKEN|PASSWORD/i;
+
+/** Every check, in the order of the report. */
+export async function runDoctor(deps: DoctorDeps): Promise<Check[]> {
+  const checks = [
+    ...(await checkNodeAndGit(deps)),
+    await checkGitHub(deps),
+    ...checkHarnesses(deps),
+    checkAssistant(deps),
+    checkColumns(deps),
+    ...checkFlow(deps),
+    checkSandbox(deps),
+    await checkLangfuse(deps),
+    await checkWorkspace(deps),
+    checkState(deps),
+  ];
+  // The texts are built from names only; an error message that quotes a key is cleaned all the same.
+  const secrets = Object.entries(deps.env)
+    .filter(([name, value]) => SECRET_NAME.test(name) && value !== undefined && value.trim().length >= 8)
+    .map(([, value]) => value!.trim());
+  return checks.map((c) => check(c.name, c.level, scrubSecrets(c.found, secrets), c.todo === undefined ? undefined : scrubSecrets(c.todo, secrets)));
+}
+
+/** One line per check; when the level is not ok, a second, indented line says what to do. */
+export function formatText(checks: Check[]): string {
+  return checks.map((c) => `${c.level.padEnd(4)}  ${c.name}: ${c.found}\n${c.level !== 'ok' && c.todo ? `      ${c.todo}\n` : ''}`).join('');
+}
+
+export const formatJson = (checks: Check[]): string => `${JSON.stringify(checks, null, 2)}\n`;
+
+/** 1 when a check fails; warnings alone give 0. */
+export const exitCode = (checks: Check[]): number => (checks.some((c) => c.level === 'fail') ? 1 : 0);
+
+/** The state files of `.agent-mut/` in `dir`, read only. */
+export function stateReader(dir: string): StateReader {
+  return {
+    list: (sub) => (existsSync(join(dir, sub)) ? readdirSync(join(dir, sub)) : []),
+    read: (path) => (existsSync(join(dir, path)) ? readFileSync(join(dir, path), 'utf8') : undefined),
+  };
+}
+
+/** The repository through `gh`: one read of `repos/<repo>`, whose answer holds the signed-in user's permissions. */
+export function ghDoctorClient(repo: string): DoctorGitHub {
+  return {
+    repo,
+    async role(signal) {
+      // `gh api` takes no -R: the repository is part of the path.
+      const result = await run('gh', ['api', `repos/${repo}`, '--jq', '.permissions'], { signal });
+      if (result.code !== 0) throw new Error(result.stderr.trim().split('\n')[0] || `gh api exited with ${result.code}`);
+      const permissions = JSON.parse(result.stdout.trim() || '{}') as Record<string, unknown>;
+      return permissions.admin === true || permissions.maintain === true ? 'admin' : 'member';
+    },
+  };
+}
+
+/** The command: builds the real dependencies without creating anything, prints the report and returns the exit code. */
+export async function doctor(options: { cwd: string; port: number; repo?: string; noGithub: boolean; json: boolean }): Promise<number> {
+  const print = (checks: Check[]): number => {
+    process.stdout.write(options.json ? formatJson(checks) : formatText(checks));
+    return exitCode(checks);
+  };
+  let store: Store;
+  try {
+    store = new Store(options.cwd, { readOnly: true });
+  } catch (error) {
+    return print([check('state', 'fail', `.agent-mut/ cannot be read: ${message(error)}`, 'Check the permissions of the files in .agent-mut/, or restore them from a backup.')]);
+  }
+  // As the other commands find it, without saving it: --repo, else the repository of the directory, else the saved one.
+  const repo = options.noGithub ? undefined : (options.repo ?? (await GhCli.detectRepo(options.cwd)) ?? store.repo);
+  const deps: DoctorDeps = {
+    store,
+    has: onPath,
+    env: process.env,
+    github: repo ? ghDoctorClient(repo) : null,
+    state: stateReader(store.dir),
+    platform: process.platform,
+    nodeVersion: process.versions.node,
+    gitRepo: async () => {
+      try {
+        const result = await run('git', ['rev-parse', '--is-inside-work-tree'], { cwd: options.cwd, timeoutMs: 5000 });
+        return result.code === 0 && result.stdout.trim() === 'true';
+      } catch {
+        return false;
+      }
+    },
+    fetch: (url, init) => fetch(url, init),
+    workspace: { port: options.port, running: async () => (await liveSnapshot(options.port, options.cwd)) !== undefined },
+  };
+  return print(await runDoctor(deps));
+}

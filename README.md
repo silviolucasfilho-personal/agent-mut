@@ -32,8 +32,21 @@ node /path/to/agent-mut/bin/agent-mut.ts
 
 Open <http://127.0.0.1:4747>.
 
+When something does not work, run `agent-mut doctor` first. It checks, without changing
+anything, what a run needs: Node 22.18 or newer and a git repository; `gh`, the repository and
+your role (a warning "working locally" without a repository or with `--no-github`); the program
+or `ANTHROPIC_API_KEY` of each harness the agents of the columns use (the key's value is never
+printed); the provider of the Ask box and the chat; that every column names an agent that exists
+and that the flow can build, publish, review and merge; a sandbox program (`sandbox-exec` on
+macOS, `bwrap` on Linux) when checks are declared; Langfuse; the workspace (port, automatic
+sync, changes not shared); and that the files in `.agent-mut/` can be read. It prints one line
+per check, `ok`, `warn` or `fail`, with an indented line that says what to do; `--json` prints
+the list as `[{ name, level, found, todo? }]`. GitHub and Langfuse get one read each, of at most
+5 seconds. It exits with 1 when a check fails, and with 0 when there are only warnings.
+
 ```
 agent-mut [serve]            start the workspace
+agent-mut doctor [--json]    check that everything a run needs is in place, and say what to fix
 agent-mut sync               share and pull through GitHub issues
 agent-mut spec new <title>   create a spec (the body is read from stdin when piped)
 agent-mut status             print the board
@@ -752,6 +765,7 @@ src/langfuse-read.ts               reads traces back from Langfuse (v2 observati
 src/langfuse-links.ts              the Langfuse pages of a trace, a session and a run
 src/langfuse-commands.ts           `agent-mut langfuse traces | show | web`, and the reads of the Spec panel's Traces section
 src/cli/commands.ts                the commands, one function each: a new command goes here and is wired into the `switch` in bin/agent-mut.ts
+src/cli/doctor.ts                  `agent-mut doctor`: the read-only checks of the workspace, run before the shared set-up
 src/cli/                           helpers of bin/agent-mut.ts: help text and options, the Anthropic API and GitHub connections, the client of the running workspace
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
 src/a2ui/                          protocol types, the catalog and its validator, surface state
