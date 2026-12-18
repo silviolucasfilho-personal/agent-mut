@@ -198,7 +198,8 @@ export function logData(store: Store, view: ActivityView = DEFAULT_ACTIVITY_VIEW
   };
 }
 
-export function editorData(store: Store, spec: Spec, traceLink: ((spec: Spec) => string | undefined) | undefined): JsonObject {
+export function editorData(store: Store, spec: Spec, traceLink: ((spec: Spec) => string | undefined) | undefined, picker: DepPicker = DEFAULT_DEP_PICKER): JsonObject {
+  const depSel = [...(spec.dependencies ?? [])];
   const running = store.running.has(spec.id);
   const where = spec.issue === undefined ? 'Not shared yet: sync to create its GitHub issue.' : `Issue [#${spec.issue}](${spec.url ?? ''})`;
   const state = running ? ' An agent is working on it.' : spec.dirty && spec.issue !== undefined ? ' Has changes that are not shared yet.' : '';
@@ -209,13 +210,82 @@ export function editorData(store: Store, spec: Spec, traceLink: ((spec: Spec) =>
     title: spec.title,
     body: spec.body,
     columnSel: [spec.column],
-    depSel: spec.dependencies ?? [],
+    depSel,
+    depPicker: depPickerData(picker),
+    deps: dependencyView(store, spec.id, depSel, picker),
     info: where + state + waiting + used,
     // The progress line of the board card, under the info line; plain text, because a path may hold Markdown characters.
     progress: running ? specProgress(store, spec.id) : '',
     traces: traceText(spec, traceLink),
     ...commentData(store, spec.id),
   };
+}
+
+// The Dependencies section of the Spec panel
+
+/** The picker of the Dependencies section: shown or not, the filter applied with *Apply*, and whether Done specs show. */
+export interface DepPicker {
+  open: boolean;
+  filter: string;
+  showDone: boolean;
+}
+
+/** The picker as each spec opens: collapsed, no filter, Done specs hidden. */
+export const DEFAULT_DEP_PICKER: DepPicker = { open: false, filter: '', showDone: false };
+
+/** At most this many candidates show in the picker. */
+export const MAX_DEP_CANDIDATES = 20;
+
+/** The picker at `/spec/depPicker`, with `input`, what the Filter field and the *Show Done specs* box hold until *Apply*. */
+export function depPickerData(picker: DepPicker): JsonObject {
+  return { open: picker.open, filter: picker.filter, showDone: picker.showDone, input: { filter: picker.filter, showDone: picker.showDone } };
+}
+
+/** How the Dependencies section names a spec: `#12` when it has an issue, else its id (`s7`). */
+export const specRef = (spec: Spec): string => (spec.issue === undefined ? spec.id : `#${spec.issue}`);
+
+/** The tone of a dependency's column Badge: `warn` for a missing spec, `ok` in the last column, `warn` when it waits for a person. */
+export function depBadgeTone(store: Store, spec: Spec | undefined): BadgeTone {
+  if (!spec) return 'warn';
+  if (spec.column === store.flow.columns.at(-1)?.id) return 'ok';
+  return spec.humanNeeded === undefined ? '' : 'warn';
+}
+
+// Type aliases, not interfaces, so that they are assignable to the Json the dashboard serves.
+/** One row of the Dependencies section: the reference and title, the column as a Badge, and the spec to open (none when it is missing). */
+export type DepRow = { id: string; label: string; column: string; tone: BadgeTone; open: Array<{ id: string }> };
+/** What the Dependencies section shows, at `/spec/deps`. */
+export type DependencyView = { selected: DepRow[]; blocks: DepRow[]; candidates: DepRow[]; caption: string };
+
+function depRow(store: Store, spec: Spec): DepRow {
+  const column = store.flow.columns.find((c) => c.id === spec.column)?.title ?? spec.column;
+  return { id: spec.id, label: `${specRef(spec)} ${spec.title}`, column, tone: depBadgeTone(store, spec), open: [{ id: spec.id }] };
+}
+
+/**
+ * The Dependencies section of the spec `specId`, from the dependencies selected now (`depSel`, saved or not) and the
+ * picker: the selected rows in their order (a deleted spec is `sN (missing)`); the specs on the board whose saved
+ * dependencies hold `specId` (Blocks); and the candidates, in board order: the other specs on the board that are not
+ * selected, without the last column unless `showDone`, matched by the trimmed filter (case ignored) against `#N`,
+ * `sN` and the title, at most 20. The caption gives the number of matches and of candidates before the filter.
+ */
+export function dependencyView(store: Store, specId: string, depSel: string[], picker: DepPicker): DependencyView {
+  const selected = depSel.map((id): DepRow => {
+    const spec = store.getSpec(id);
+    return spec ? depRow(store, spec) : { id, label: `${id} (missing)`, column: 'missing', tone: 'warn', open: [] };
+  });
+  const others = store
+    .specs()
+    .filter((spec) => spec.id !== specId)
+    .sort(specOrder);
+  const blocks = others.filter((spec) => spec.dependencies?.includes(specId)).map((spec) => depRow(store, spec));
+  const last = store.flow.columns.at(-1)?.id;
+  const pool = others.filter((spec) => !depSel.includes(spec.id) && (picker.showDone || spec.column !== last));
+  const needle = picker.filter.trim().toLowerCase();
+  const matching = pool.filter((spec) => [spec.id, spec.issue === undefined ? '' : `#${spec.issue}`, spec.title].some((text) => text.toLowerCase().includes(needle)));
+  const narrow = matching.length > MAX_DEP_CANDIDATES ? ' (narrow with Filter)' : '';
+  const caption = `Showing ${matching.length} of ${pool.length} ${picker.showDone ? 'specs' : 'active specs'}${narrow}`;
+  return { selected, blocks, candidates: matching.slice(0, MAX_DEP_CANDIDATES).map((spec) => depRow(store, spec)), caption };
 }
 
 /** The tones the renderer's `Badge` has (`web/style.css`). */

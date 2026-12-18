@@ -11,7 +11,8 @@ import type { TraceReads } from '../../langfuse-commands.ts';
 import type { Outcome } from '../../trace-step.ts';
 import { ASSISTANT_HARNESSES, PROVIDER_NAMES } from '../assistant-setting.ts';
 import { API_KEY_MISSING } from '../harness.ts';
-import { specOrder } from './data.ts';
+import { DEFAULT_DEP_PICKER, dependencyView } from './data.ts';
+import type { DepPicker, DependencyView } from './data.ts';
 
 export const ARCHIVE_SURFACE = 'archive_confirm';
 export const SETTINGS_SURFACE = 'settings';
@@ -355,19 +356,47 @@ export function tracesSection(store: Store, traceReads: TraceReads | undefined, 
   ];
 }
 
-export function editorComponents(store: Store, traceReads: TraceReads | undefined, specId: string): Component[] {
+/** The dependencies of the open editor as selected now (`/spec/depSel`, saved or not) and its picker. */
+export interface EditorDeps {
+  sel: string[];
+  picker: DepPicker;
+}
+
+/**
+ * The Dependencies section of the Spec panel, bound to `/spec/deps` (`dependencyView`): Depends on (or "None."), Blocks
+ * when other specs depend on this one, the *Add dependency* button and, while the picker is open, its Filter, *Show
+ * Done specs*, the count and the candidates. What shows is decided from `deps`, so the dashboard sends the components
+ * again when they change. *Open* shows on a row only when its `open` list holds the spec, so not for a missing one.
+ */
+function dependencySection(ui: Builder, view: DependencyView, picker: DepPicker): string[] {
+  const row = (buttons: string[], id: string): string =>
+    ui.row([ui.add('Text', { text: bind('label'), plain: true, weight: 1 }), ui.add('Badge', { text: bind('column'), tone: bind('tone') }), ...buttons], { align: 'center' }, id);
+  const open = (): string => ui.button('Open', event('spec.open', { id: bind('id') }), 'borderless');
+  const section = [ui.text('Dependencies', 'h4'), ui.text('Depends on', 'h5')];
+  if (view.selected.length === 0) section.push(ui.text('None.', 'caption'));
+  else {
+    const remove = ui.button('Remove', event('spec.depRemove', { id: bind('/spec/id'), dep: bind('id') }), 'borderless');
+    section.push(ui.column(each('/spec/deps/selected', row([ui.row(each('open', open())), remove], 'dep_selected_row')), {}, 'deps_selected'));
+  }
+  if (view.blocks.length > 0) section.push(ui.text('Blocks', 'h5'), ui.column(each('/spec/deps/blocks', row([open()], 'dep_blocks_row')), {}, 'deps_blocks'));
+  section.push(ui.button(picker.open ? 'Done adding' : 'Add dependency', event('spec.depToggle', { id: bind('/spec/id') })));
+  if (!picker.open) return section;
+  const input = { filter: bind('/spec/depPicker/input/filter'), showDone: bind('/spec/depPicker/input/showDone') };
+  const add = ui.button('Add', event('spec.depAdd', { id: bind('/spec/id'), dep: bind('id') }), 'borderless');
+  section.push(
+    ui.row([ui.add('TextField', { label: 'Filter', value: input.filter }, 'deps_filter'), ui.button('Apply', event('spec.depFilter', { id: bind('/spec/id'), ...input }))], { align: 'end' }),
+    ui.add('CheckBox', { label: 'Show Done specs', value: input.showDone }, 'deps_show_done'),
+    ui.add('Text', { text: bind('/spec/deps/caption'), plain: true, variant: 'caption' }, 'deps_caption'),
+    ui.column(each('/spec/deps/candidates', row([add], 'dep_candidate_row')), {}, 'deps_candidates'),
+  );
+  return section;
+}
+
+export function editorComponents(store: Store, traceReads: TraceReads | undefined, specId: string, deps?: EditorDeps): Component[] {
   const ui = new Builder('editor');
   const flow = store.flow;
-  const others = store
-    .specs()
-    .filter((spec) => spec.id !== specId)
-    .sort(specOrder);
-  // References to deleted specs are listed too, so they can be removed.
-  const missing = (store.getSpec(specId)?.dependencies ?? []).filter((d) => d !== specId && !store.getSpec(d));
-  const options = [
-    ...others.map((other) => ({ label: `${other.id}: ${other.title}`, value: other.id })),
-    ...missing.map((d) => ({ label: `${d}: missing`, value: d })),
-  ];
+  const sel = deps?.sel ?? store.getSpec(specId)?.dependencies ?? [];
+  const picker = deps?.picker ?? DEFAULT_DEP_PICKER;
   const actions = [
     ui.button(
       'Save',
@@ -402,17 +431,7 @@ export function editorComponents(store: Store, traceReads: TraceReads | undefine
         value: bind('/spec/columnSel'),
         displayStyle: 'chips',
       }),
-      ...(options.length > 0
-        ? [
-            ui.add('ChoicePicker', {
-              label: 'Depends on (shown in the Dependencies tab)',
-              options,
-              value: bind('/spec/depSel'),
-              variant: 'multipleSelection',
-              displayStyle: 'chips',
-            }),
-          ]
-        : []),
+      ...dependencySection(ui, dependencyView(store, specId, sel, picker), picker),
       ui.add('TextField', { label: 'Spec (Markdown)', value: bind('/spec/body'), variant: 'longText' }),
       ui.row(actions),
       ...tracesSection(store, traceReads, ui, specId),

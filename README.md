@@ -154,11 +154,20 @@ conversation. Copy the folder into another project's `.claude/skills/` to use it
    board. The *Archived* tab lists archived specs; *Restore* reopens the issue and
    puts the card back in the first column (Backlog). Only issues closed as "not
    planned" count as archived, so issues closed as completed stay in Done.
-   **See how specs depend on each other.** In a spec's editor, pick the specs it
-   *Depends on*. The read-only *Dependencies* tab draws every spec, in every column,
+   **See how specs depend on each other.** The *Dependencies* section of a spec's
+   editor lists what it *Depends on* ("None." without any), each with its reference
+   (`#12`, or `s7` without an issue), title, column, *Open* and *Remove*, and under
+   *Blocks* the specs whose saved dependencies name it. *Add dependency* opens a
+   picker (*Done adding* closes it): type in *Filter* (part of `#12`, `s7` or the
+   title, any case) and press *Apply*; specs in the last column show only with
+   *Show Done specs*. It lists at most 20 candidates with *Add*, under a line such as
+   "Showing 35 of 70 active specs (narrow with Filter)". *Add* and *Remove* change
+   the editor only; *Save* stores them (`spec.depAdd`, `spec.depRemove`,
+   `spec.depToggle` and `spec.depFilter` take the spec's `id`, and `dep`, or
+   `filter` and `showDone`). The read-only *Dependencies* tab draws every spec, in every column,
    as a graph with its title and column: an arrow points from a spec to the spec it
    depends on, and selecting a spec opens it. Specs in a dependency cycle are
-   marked in red. A dependency on a deleted spec shows as "missing" (it cannot be
+   marked in red. A dependency on a deleted spec shows as "sN (missing)" (it cannot be
    opened) and stays in the editor's list until you remove it.
 7. **Sync.** The workspace shares everything and pulls what others changed on its
    own; *Sync with GitHub* does it at once.

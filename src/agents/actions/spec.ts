@@ -162,6 +162,11 @@ export const specAgent: Agent = {
       });
       context.dashboard.status(`Saved "${spec.title}".`);
     },
+    // The Dependencies section of the Spec panel: these change `/spec/depSel` and the picker only; Save persists them.
+    depToggle: (input, { dashboard }) => dashboard.toggleDepPicker(textOf(input, 'id', 60)),
+    depFilter: (input, { dashboard }) => dashboard.applyDepFilter(textOf(input, 'id', 60), textOf(input, 'filter', 200), input.showDone === true),
+    depAdd: (input, { dashboard }) => dashboard.addDep(textOf(input, 'id', 60), textOf(input, 'dep', 60)),
+    depRemove: (input, { dashboard }) => dashboard.removeDep(textOf(input, 'id', 60), textOf(input, 'dep', 60)),
     run: async (input, context) => {
       const spec = context.store.getSpec(textOf(input, 'id', 60));
       const column = context.store.flow.columns.find((c) => c.id === spec?.column);
