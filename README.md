@@ -135,7 +135,9 @@ conversation. Copy the folder into another project's `.claude/skills/` to use it
 
 ## The flow
 
-1. **Write a spec.** Type a title in *New spec*, then write the spec in the panel.
+1. **Write a spec.** Type a title in *New spec*, then write the spec in the panel. A spec (its editor, its answer
+   form and the archive confirmation) opens as a dialog centered over the board, while the other panels (Chat,
+   Settings, Langfuse, …) stay on the right; ✕, a click outside the dialog or Escape closes it.
 2. **Move it across the board.** Drag the card, or pick a column in the panel.
    When a spec enters a column that has an agent, the agent rewrites the spec and
    leaves a comment for the team. The default flow is

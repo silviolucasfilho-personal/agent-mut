@@ -3,6 +3,7 @@
 // createSurface / updateComponents / updateDataModel / deleteSurface messages.
 
 import { buildMermaidNode, createMermaidEngine, mermaidTheme } from './mermaid.js';
+import { closeTopmostOnEscape, placeSurface } from './modal.js';
 import { toggleExpanded, treeKey, visibleRows } from './tree.js';
 
 const APP_SURFACE = 'app';
@@ -676,13 +677,12 @@ function createSurface({ surfaceId, components = [], dataModel = {} }) {
     host = body;
     appHost.replaceChildren(body);
   } else {
-    // Every other surface is a panel that the user can close.
+    // Every other surface is a panel that the user can close: a modal over the board for a spec (see modal.js), else in #panels.
     const close = el('button', { type: 'button', class: 'panel-close', 'aria-label': 'Close panel', title: 'Close panel' }, '✕');
-    host = el('aside', { class: 'panel' }, close, body);
-    panelsHost.prepend(host);
+    host = placeSurface(document, panelsHost, surfaceId, el('aside', { class: 'panel' }, close, body), () => closeSurface(surfaceId));
   }
   const surface = { id: surfaceId, components: new Map(components.map((c) => [c.id, c])), data: dataModel ?? {}, host, body, ui: new Map() };
-  host.querySelector('.panel-close')?.addEventListener('click', () => sendAction(surface, 'renderer', 'surface.close', { surfaceId }));
+  host.querySelector('.panel-close')?.addEventListener('click', () => closeSurface(surfaceId));
   surfaces.set(surfaceId, surface);
   document.body.classList.toggle('has-panels', panelsHost.childElementCount > 0);
   render(surface);
@@ -695,6 +695,15 @@ function deleteSurface(surfaceId) {
   surfaces.delete(surfaceId);
   document.body.classList.toggle('has-panels', panelsHost.childElementCount > 0);
 }
+
+/** Asks the agents to close a surface; they answer with deleteSurface. */
+function closeSurface(surfaceId) {
+  const surface = surfaces.get(surfaceId);
+  if (surface) sendAction(surface, 'renderer', 'surface.close', { surfaceId });
+}
+
+// Escape closes the topmost modal only; with no modal open it does nothing.
+document.addEventListener('keydown', (event) => closeTopmostOnEscape(document, event, closeSurface));
 
 function handle(message) {
   if (message.createSurface) {
