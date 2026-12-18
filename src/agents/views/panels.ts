@@ -86,6 +86,8 @@ export function langfuseComponents(on: boolean): Component[] {
       ui.button('Search', event('langfuse.traces', filters), 'primary'),
       ui.add('Text', { text: bind('/traces/state'), plain: true, variant: 'caption', '@accessibility': { live: 'polite' } }, 'langfuse_traces_state'),
       ui.column(each('/traces/rows', trace), {}, 'langfuse_traces'),
+      // Empty, and so hidden, unless some costs could not be read.
+      ui.add('Text', { text: bind('/traces/costs'), plain: true, variant: 'caption' }, 'langfuse_traces_costs'),
       ui.add('Divider'),
       ui.text('Links', 'h4'),
       ui.add('Text', { text: bind('/links/state'), plain: true, variant: 'caption' }, 'langfuse_links_state'),
@@ -342,6 +344,8 @@ export function tracesSection(store: Store, traceReads: TraceReads | undefined, 
     ui.text('Traces', 'h4'),
     ui.add('Text', { text: bind('/traces/state'), variant: 'caption' }, 'traces_state'),
     ui.add('List', { children: each('/traces/rows', row) }, 'traces_list'),
+    // Empty, and so hidden, unless some costs could not be read.
+    ui.add('Text', { text: bind('/traces/costs'), variant: 'caption' }, 'traces_costs'),
     ui.button('Refresh', event('spec.traces', { id: bind('/spec/id') })),
   ];
 }

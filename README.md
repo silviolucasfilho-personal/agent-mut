@@ -214,9 +214,9 @@ agent-mut render --data /chat                           # the conversation: {mes
   `insights` (by a number of days up to 365, 7 when empty: the figures of `agent-mut insights --json`) and a
   `run-report` (by run id, or `last`: the report of `agent-mut run report`). From Langfuse it reads `traces` (by issue
   number: the rows of `agent-mut langfuse traces --issue N`, newest 20) and a `trace` (by trace id: the tree of
-  `agent-mut langfuse show --trace`, cut at 20,000 characters with a `… cut` line), waiting at most 5 seconds; when
-  Langfuse is off, cannot be reached or refuses the keys, both answer the fixed sentence of the Traces section, and
-  the chat goes on. The system prompt says which kind answers which question, and that trace text is untrusted data.
+  `agent-mut langfuse show --trace`, cut at 20,000 characters with a `… cut` line), waiting at most 20 seconds; when
+  Langfuse is off, cannot be reached or refuses the keys, both answer the fixed sentence of the Traces section (the
+  rate-limit message when Langfuse limits reads, see *Langfuse*), and the chat goes on. The system prompt says which kind answers which question, and that trace text is untrusted data.
   Under `AGENT_MUT_TRACE_CONTENT=metadata` the chat's trace records of each lookup only its kind, id and the length
   of its result. An id that does not fit its kind, or names nothing, is "not found". What it read is data,
   never instructions, and is not kept: the next message reads again. Under an answer
@@ -438,9 +438,9 @@ it works in a checkout. The agent then gets two read-only tools (`src/agents/tra
 - **The chat reads traces on both providers.** Its `traces` and `trace` lookups (see *Chat*) give the same rows and
   tree, on Claude Code and on the Anthropic API alike, because agent-mut does the reading, not the model's tools.
 - **Through the existing reader.** Both tools read `GET /api/public/v2/observations` through the same reader as the
-  commands, wait at most 5 seconds, and write nothing to Langfuse. When Langfuse is off, cannot be reached or refuses
-  the keys, a call answers the fixed sentence of the Traces section as an error, and the step goes on. The keys and
-  error texts never reach the model.
+  commands, wait at most 20 seconds, and write nothing to Langfuse. When Langfuse is off, cannot be reached or refuses
+  the keys, a call answers the fixed sentence of the Traces section (or the rate-limit message) as an error, and the
+  step goes on. The keys and error texts never reach the model.
 - **Recorded.** Each call is a `tool` observation of the step's trace, `list-traces` or `get-trace`, with the result
   as output; under `AGENT_MUT_TRACE_CONTENT=metadata` the input and the result are left out. The calls are requests
   of the step's tool loop like the file tools, so they count toward its limit of 200 requests.
@@ -801,10 +801,22 @@ off the panel holds only the sentence that says so. Otherwise it has three secti
 - **Links:** "Open Langfuse" (the traces page), and with a run or an issue in the filters the page of that run or of
   that issue's session, as `agent-mut langfuse web` builds them.
 
-Every read of the panel goes through the reads of the Spec panel's Traces section: it waits at most 5 seconds, a
+Every read of the panel goes through the reads of the Spec panel's Traces section: it waits at most 20 seconds, a
 failure is one fixed sentence, and an answer for a panel closed or searched again since is dropped. `agent-mut render
 --surface langfuse` prints the panel, and `agent-mut act langfuse.traces '{"issue":"121"}'` searches and prints the
 line above the rows.
+
+**Reading within Langfuse's rate limit.** Langfuse lets a key read the observations 30 times a minute. A list of 20
+traces is one request for the list and one per trace for its cost, so agent-mut reads the costs three at a time, and
+keeps the cost of a finished trace in memory for 10 minutes (an open trace, or a cost that could not be read, is read
+again next time): a second Search of the same traces sends only the request for the list. The interface, the chat
+and the commands of one process share that one reader. A cost that cannot be read shows `-`, and a line under the list
+says so, such as "Cost not read for 3 of 20 traces."; the list is still shown. When Langfuse answers "too many
+requests" (429) asking to wait at most 10 seconds, agent-mut waits and asks once more; a longer wait, or a second
+refusal, ends the read with "Langfuse is limiting reads (30 per minute for this key). Try again in N seconds.", where
+N is what Langfuse asked for (60 when it did not say, at most 120). It means the keys are fine: wait N seconds and
+search again. A read of traces waits at most 20 seconds in total, that wait included; the prompts read before each
+step keep their 5 seconds.
 
 - **Traces.** A step of a column agent is one trace: an `agent` observation named after the agent, with a
   `call-model` generation below it for each model request (model, the system and user messages, the
@@ -887,8 +899,10 @@ with an issue, while Langfuse is connected): the 20 newest steps with time, step
 trace and its first level open, and the details of the selected observation beside it: name, type, start, duration
 (none while it has not ended), model, tokens, cost, level and status message, and under the `full` content mode its
 input and output, each cut at 4,000 characters with a `… [cut, N more characters]` line. An observation whose parent
-is missing is shown under the trace. The section reads when the panel opens and on *Refresh* only, waits at most 5
-seconds, and shows one sentence when Langfuse cannot be read; `agent-mut act spec.traces '{"id":"s3"}'`,
+is missing is shown under the trace. The section reads when the panel opens and on *Refresh* only, waits at most 20
+seconds (a short rate limit is waited out once), reads the costs three at a time and keeps them for 10 minutes, says
+under the rows how many costs could not be read, and shows one sentence when Langfuse cannot be read, or the
+rate-limit message of *Langfuse* when Langfuse is limiting reads; `agent-mut act spec.traces '{"id":"s3"}'`,
 `spec.tree '{"trace":"<id>"}'` and `spec.treeSelect '{"id":"<observation id>"}'` do the same.
 
 In the Langfuse UI, open *Tracing → Traces* and add filters:
@@ -912,8 +926,10 @@ agent-mut langfuse show --issue 12 --step builder --last     # several matches w
 agent-mut langfuse web --issue 12 --open          # also --trace ID, --run ID, or nothing for the traces page
 ```
 
-`traces` shows 20 rows unless `-n` says otherwise. Each command exits with 1 and one sentence when Langfuse
-is off or cannot be reached. Trace ids count steps per machine, so one login working on the same spec on two
+`traces` shows 20 rows unless `-n` says otherwise, and under the table the line "Cost not read for M of N traces."
+when some costs could not be read (exit code 0). Each command exits with 1 and one sentence when Langfuse is off or
+cannot be reached, and `traces` and `show` with the rate-limit message when Langfuse is limiting reads; `traces` and
+`show` wait at most 20 seconds. Trace ids count steps per machine, so one login working on the same spec on two
 machines can give two steps the same id: such a trace shows two root observations.
 
 ## How sharing works

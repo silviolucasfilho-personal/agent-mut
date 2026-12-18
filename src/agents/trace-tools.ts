@@ -1,13 +1,13 @@
 // The Langfuse tools of an agent that runs through an API and was granted `traces`: `list_traces` and `get_trace`.
 // One duty: reading traces back, through the same `LangfuseReader` and the same functions as `agent-mut langfuse
 // traces | show`; there is no second client, parser or tree here. Read-only: nothing is written to Langfuse. Every
-// failure (Langfuse off, unreachable, a rejected key, the 5 second limit) is the fixed sentence of `readQuietly`, so
-// no key, URL or error text reaches the model. Each call is a `tool` observation of the step's trace.
+// failure (Langfuse off, unreachable, a rejected key, the 20 second limit, the rate limit) is a fixed sentence of
+// `readQuietly`, so no key, URL or error text reaches the model. Each call is a `tool` observation of the step's trace.
 
-import { PROMPT_TIMEOUT_MS } from '../langfuse.ts';
 import type { StepRecorder } from '../langfuse.ts';
-import { DEFAULT_TRACE_LIMIT, TRACES_UNREADABLE, noSuchTrace, readQuietly, traceRows, traceRowsText, traceTreeText } from '../langfuse-commands.ts';
+import { DEFAULT_TRACE_LIMIT, TRACES_UNREADABLE, noSuchTrace, readQuietly, traceListText, traceRows, traceTreeText } from '../langfuse-commands.ts';
 import type { TraceFilters } from '../langfuse-commands.ts';
+import { TRACE_READ_TIMEOUT_MS } from '../langfuse-read.ts';
 import type { LangfuseReader } from '../langfuse-read.ts';
 import { outcomeLevel, tracedPart } from '../trace-step.ts';
 import type { TracePart } from '../trace-step.ts';
@@ -115,7 +115,7 @@ export interface TraceTools {
  * The two tools over `reader` (undefined when Langfuse is off: every call then answers the fixed sentence) for the
  * repository `repo` (`<owner>/<repo>`, which names the sessions). Each call is recorded below `recorder`, when there is one.
  */
-export function createTraceTools(reader: LangfuseReader | undefined, repo: string, recorder?: Pick<StepRecorder, 'step'>, timeoutMs = PROMPT_TIMEOUT_MS): TraceTools {
+export function createTraceTools(reader: LangfuseReader | undefined, repo: string, recorder?: Pick<StepRecorder, 'step'>, timeoutMs = TRACE_READ_TIMEOUT_MS): TraceTools {
   const unreadable: ToolResult = { text: TRACES_UNREADABLE, isError: true };
 
   const run = async (name: string, input: unknown): Promise<ToolResult> => {
@@ -123,12 +123,12 @@ export function createTraceTools(reader: LangfuseReader | undefined, repo: strin
       const filters = filtersOf(input);
       if (typeof filters === 'string') return { text: `invalid input: ${filters}`, isError: true };
       const read = await readQuietly(reader, (r) => traceRows(r, repo, filters), timeoutMs);
-      return read.ok ? { text: traceRowsText(read.value), isError: false } : unreadable;
+      return read.ok ? { text: traceListText(read.value), isError: false } : { text: read.message, isError: true };
     }
     const trace = traceIdOf(input);
     if (typeof trace === 'string') return { text: `invalid input: ${trace}`, isError: true };
     const read = await readQuietly(reader, (r) => traceTreeText(r, trace.id), timeoutMs);
-    if (!read.ok) return unreadable;
+    if (!read.ok) return { text: read.message, isError: true };
     return read.value === undefined ? { text: noSuchTrace(trace.id), isError: true } : { text: cutTree(read.value), isError: false };
   };
 

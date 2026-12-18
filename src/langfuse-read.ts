@@ -2,10 +2,44 @@
 // The commands see only the `LangfuseReader` interface, so that the tests use a fake and nothing is ever sent.
 // The real reader is plain HTTP over the public API: `GET /api/public/v2/observations` (the v1 trace endpoints are
 // being removed on Langfuse Cloud) and `GET /api/public/projects`, as `agent-mux` does. All parsing of the API's
-// answers lives here, so that a change of its shape is fixed in one place.
+// answers lives here, so that a change of its shape is fixed in one place. Langfuse allows 30 reads a minute: a short
+// rate limit (429) is waited out once, and the cost of a finished trace is kept in memory for 10 minutes.
 
-import { PROMPT_TIMEOUT_MS, scrubSecrets } from './langfuse.ts';
+import { scrubSecrets } from './langfuse.ts';
 import type { LangfuseConfig } from './langfuse.ts';
+
+/** How long a read that lists or shows traces waits in total, retry waits included. */
+export const TRACE_READ_TIMEOUT_MS = 20_000;
+/** The longest `Retry-After` of a 429 that is waited out, once; a longer one fails the request. */
+export const MAX_RETRY_WAIT_SECONDS = 10;
+/** The `Retry-After` assumed when a 429 has none, or one that is not a number of seconds. */
+export const DEFAULT_RETRY_AFTER_SECONDS = 60;
+/** How long the cost of a finished trace is kept. */
+export const COST_CACHE_MS = 10 * 60_000;
+/** Most costs kept: the oldest goes first. */
+const MAX_COSTS_KEPT = 1000;
+
+/** Langfuse refused a read for its rate limit. It carries only the number of seconds to wait: no URL, header or key. */
+export class RateLimited extends Error {
+  readonly retryAfterSeconds: number;
+
+  constructor(retryAfterSeconds: number) {
+    super('Langfuse is limiting reads');
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+/** The seconds of a `Retry-After` header: whole seconds, a fraction rounded up; anything else (missing, an HTTP date) is 60. */
+export function parseRetryAfter(header: string | null | undefined): number {
+  const value = (header ?? '').trim();
+  return /^\d+(\.\d+)?$/.test(value) ? Math.ceil(Number(value)) : DEFAULT_RETRY_AFTER_SECONDS;
+}
+
+/** The cost of a trace: the sum over its observations, undefined when none has one. */
+export function costOf(observations: Observation[]): number | undefined {
+  const costs = observations.map((o) => o.cost).filter((cost): cost is number => cost !== undefined);
+  return costs.length === 0 ? undefined : costs.reduce((sum, cost) => sum + cost, 0);
+}
 
 /** One observation as the commands use it. */
 export interface Observation {
@@ -55,6 +89,11 @@ export interface LangfuseReader {
   observations(traceId: string, options?: { content?: boolean }): Promise<Observation[]>;
   /** The id of the project the keys belong to. */
   projectId(): Promise<string>;
+  /**
+   * The cost of one trace, summed over its observations; undefined when none has one. The real reader keeps the cost
+   * of a `finished` trace (its root has an end time) for 10 minutes; an open trace and a failed read are read again.
+   */
+  traceCost(traceId: string, finished: boolean): Promise<number | undefined>;
 }
 
 const OBSERVATIONS = '/api/public/v2/observations';
@@ -128,18 +167,42 @@ function filterOf(query: RootQuery): unknown[] {
 
 const newestFirst = (a: Observation, b: Observation): number => b.startTime.localeCompare(a.startTime);
 
-/** The reader over the public API, with the keys of `config`. Each request waits at most `timeoutMs`; the project id is asked once. */
-export function createLangfuseReader(config: LangfuseConfig, fetcher: typeof fetch = fetch, timeoutMs = PROMPT_TIMEOUT_MS): LangfuseReader {
+/** What the tests replace: the wait before a retry and the clock of the cost cache. */
+export interface ReaderClock {
+  wait?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The reader over the public API, with the keys of `config`. Each request waits at most `timeoutMs`; the project id
+ * is asked once. A 429 with a `Retry-After` of at most 10 seconds is sent once more after that wait; a longer one, one
+ * without the header, or a second 429 throws `RateLimited`.
+ */
+export function createLangfuseReader(config: LangfuseConfig, fetcher: typeof fetch = fetch, timeoutMs = TRACE_READ_TIMEOUT_MS, clock: ReaderClock = {}): LangfuseReader {
   const baseUrl = config.baseUrl.replace(/\/+$/, '');
   const secrets = [config.secretKey, config.publicKey];
   const authorization = `Basic ${Buffer.from(`${config.publicKey}:${config.secretKey}`).toString('base64')}`;
+  const wait = clock.wait ?? sleep;
+  const now = clock.now ?? Date.now;
 
   const get = async (path: string, params: Record<string, string> = {}): Promise<Record<string, unknown>> => {
     const url = new URL(`${baseUrl}${path}`);
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-    const response = await fetcher(url, { headers: { authorization, accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
-    if (!response.ok) throw new Error(`Langfuse answered ${response.status} to ${path}`);
-    return record(await response.json());
+    for (let attempt = 1; ; attempt++) {
+      const response = await fetcher(url, { headers: { authorization, accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
+      if (response.status === 429) {
+        // Only the number leaves the answer: the response itself is dropped.
+        const seconds = parseRetryAfter(response.headers.get('retry-after'));
+        void response.body?.cancel().catch(() => {});
+        if (attempt > 1 || seconds > MAX_RETRY_WAIT_SECONDS) throw new RateLimited(seconds);
+        await wait(seconds * 1000);
+        continue;
+      }
+      if (!response.ok) throw new Error(`Langfuse answered ${response.status} to ${path}`);
+      return record(await response.json());
+    }
   };
 
   /** Reads pages until `limit` observations are kept or the cursor ends. */
@@ -158,6 +221,12 @@ export function createLangfuseReader(config: LangfuseConfig, fetcher: typeof fet
     return found.slice(0, limit);
   };
 
+  const observations = (traceId: string, options: { content?: boolean } = {}): Promise<Observation[]> =>
+    pages({ traceId, ...(options.content ? { fields: CONTENT_FIELDS } : {}) }, MAX_TRACE_OBSERVATIONS, (o) => o.traceId === traceId);
+
+  /** The costs of finished traces read so far, by trace id, in memory only: numbers and the time they were read. */
+  const costs = new Map<string, { cost: number | undefined; at: number }>();
+
   let project: Promise<string> | undefined;
   return {
     baseUrl,
@@ -173,8 +242,18 @@ export function createLangfuseReader(config: LangfuseConfig, fetcher: typeof fet
         Object.entries(query.metadata ?? {}).every(([key, value]) => o.metadata[key] === value);
       return (await pages(params, query.limit, matches)).sort(newestFirst);
     },
-    async observations(traceId, options = {}) {
-      return pages({ traceId, ...(options.content ? { fields: CONTENT_FIELDS } : {}) }, MAX_TRACE_OBSERVATIONS, (o) => o.traceId === traceId);
+    observations,
+    async traceCost(traceId, finished) {
+      const kept = costs.get(traceId);
+      if (kept && now() - kept.at < COST_CACHE_MS) return kept.cost;
+      costs.delete(traceId);
+      // A failed read throws before anything is kept, so it is read again next time.
+      const cost = costOf(await observations(traceId));
+      if (finished) {
+        if (costs.size >= MAX_COSTS_KEPT) costs.delete(costs.keys().next().value!);
+        costs.set(traceId, { cost, at: now() });
+      }
+      return cost;
     },
     projectId() {
       if (project) return project;

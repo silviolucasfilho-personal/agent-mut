@@ -13,7 +13,7 @@ import type { IssueTraceRow, QuietRead, TraceReads, TreeNode } from '../langfuse
 import { effectiveAssistant } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
-import { DEFAULT_ACTIVITY_VIEW, agentData, archivedData, boardData, commentData, countData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText } from './views/data.ts';
+import { DEFAULT_ACTIVITY_VIEW, agentData, archivedData, boardData, commentData, countData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
 import type { ActivityView } from './views/data.ts';
@@ -189,7 +189,7 @@ export class Dashboard {
   /**
    * Reads the traces of the open spec's issue into the Traces section. Called when the panel opens and on Refresh,
    * never on its own. The panel is not held up: it shows "Reading from Langfuse…" until the answer comes, and a
-   * failure is the one sentence of `TRACES_UNREADABLE`, inside the section only.
+   * failure is one sentence (`TRACES_UNREADABLE`, or the rate-limit message), inside the section only.
    */
   async readTraces(id: string): Promise<void> {
     const spec = this.store.getSpec(id);
@@ -201,7 +201,7 @@ export class Dashboard {
     this.surfaces.setData(EDITOR_SURFACE, '/traces', { state: READING_LANGFUSE, rows: [] });
     const read = await this.traceReads.rows(spec.issue);
     if (count !== this.traceReadCount || this.editingSpec !== id) return;
-    this.surfaces.setData(EDITOR_SURFACE, '/traces', read.ok ? { state: tracesState(read.value.length), rows: read.value.map(traceRowData) } : { state: read.message, rows: [] });
+    this.surfaces.setData(EDITOR_SURFACE, '/traces', read.ok ? tracesData(tracesState(read.value.rows.length), read.value.rows.map(traceRowData), read.value) : { state: read.message, rows: [] });
   }
 
   /**
@@ -270,8 +270,8 @@ export class Dashboard {
 
   /**
    * One read of the Langfuse panel, through the reads of the Spec panel (`setTraceReads`): each waits at most their
-   * time limit (5 seconds), and a failure, the time limit or Langfuse without reads is the one sentence of
-   * `TRACES_UNREADABLE`, never the error. `show` gets the answer only when the panel is still the one that asked: it
+   * time limit (20 seconds), and a failure, the time limit or Langfuse without reads is the one sentence of
+   * `TRACES_UNREADABLE` (the rate-limit message when Langfuse limits reads), never the error. `show` gets the answer only when the panel is still the one that asked: it
    * was not closed or opened again, and no newer read of the same `kind` started since. The answer is returned either way.
    */
   async readLangfuse<T>(kind: string, read: (reads: TraceReads) => Promise<QuietRead<T>>, show: (result: QuietRead<T>) => void): Promise<QuietRead<T>> {

@@ -1,7 +1,7 @@
 // The built-in agent of the Langfuse panel: what `agent-mut langfuse status | push | traces | web` do, inside the
 // workspace and from the same functions. The prompt status and the traces page are read when the panel opens; the
 // traces only on *Search*. Every read goes through the reads of the Spec panel (`Dashboard.readLangfuse`): it waits at
-// most 5 seconds, a failure is one fixed sentence, and an answer for a panel closed or searched again since is dropped.
+// most 20 seconds, a failure is one fixed sentence, and an answer for a panel closed or searched again since is dropped.
 
 import type { JsonObject } from '../../a2ui/protocol.ts';
 import { LANGFUSE_OFF } from '../../langfuse-commands.ts';
@@ -11,7 +11,7 @@ import { promptStatus, pushPrompts } from '../prompts.ts';
 import { langfuseOf, textOf } from '../runtime.ts';
 import type { Agent, Context } from '../runtime.ts';
 import { requireAdminStep } from '../step-trace.ts';
-import { langfuseTraceRow, langfuseTracesState, linksText, promptRows } from '../views/data.ts';
+import { langfuseTraceRow, langfuseTracesState, linksText, promptRows, tracesData } from '../views/data.ts';
 import type { LangfusePanel } from '../views/data.ts';
 
 /** What the Traces section says of an Issue that is not a number; nothing is read. */
@@ -121,12 +121,16 @@ export const langfuseAgent: Agent = {
         dashboard.readLangfuse(
           'traces',
           (reads) => reads.traces(filters),
-          (result) => dashboard.setLangfuseData('/traces', result.ok ? { state: langfuseTracesState(result.value.length), rows: result.value.map(langfuseTraceRow) } : { state: result.message, rows: [] }),
+          (result) =>
+            dashboard.setLangfuseData(
+              '/traces',
+              result.ok ? tracesData(langfuseTracesState(result.value.rows.length), result.value.rows.map(langfuseTraceRow), result.value) : { state: result.message, rows: [] },
+            ),
         ),
         readLinks(context, { issue: filters.issue, run: filters.run }),
       ]);
       // The answer of the action: `agent-mut act langfuse.traces` prints this line.
-      dashboard.status(read.ok ? langfuseTracesState(read.value.length) : `⚠ ${read.message}`);
+      dashboard.status(read.ok ? langfuseTracesState(read.value.rows.length) : `⚠ ${read.message}`);
     },
   },
 };
