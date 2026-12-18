@@ -8,15 +8,16 @@ import { checkMove, effectiveBudgets } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
 import { sanitizeQuestions } from '../core/questions.ts';
 import type { HumanQuestion, HumanQuestions } from '../core/questions.ts';
-import { CLAIM_HOURS, claimActivity, dependencyCycles, isStale, nextSpec, skipReason } from '../core/select.ts';
+import { CLAIM_HOURS, claimActivity, dependencyCycles, isStale, nextSpec, skipReason, waitingFor } from '../core/select.ts';
 import type { Selection } from '../core/select.ts';
-import type { RunLimits, RunRecord, Spec, Store } from '../core/store.ts';
+import type { RunLimits, RunRecord, RunSkip, Spec, Store } from '../core/store.ts';
 import type { TraceRecorder } from '../langfuse.ts';
 import { RUN_STEP, runTrace, seedTraceId, stepMetadata } from '../trace-step.ts';
 import type { Outcome, RunDecision } from '../trace-step.ts';
 import { branchLastCommit, branchName, pruneStaleWorktrees } from './repo.ts';
 import type { Context } from './runtime.ts';
 import { errorMessage, langfuseOf } from './runtime.ts';
+import { runReportData } from './run-report.ts';
 import { recordStep, signedInLogin } from './step-trace.ts';
 
 export const DEFAULT_LIMITS: RunLimits = { maxSpecs: 10, maxRounds: 3, maxParallelBuilds: 1 };
@@ -210,14 +211,24 @@ export class RunController {
   }
 
   /** Records, once per spec and reason, why the run leaves a spec alone that is not done. */
-  private noteSkips(selection: Selection, noted: Set<string>): void {
-    if (!this.recorder) return;
+  private noteSkips(runId: string, selection: Selection, noted: Set<string>): void {
     for (const spec of selection.specs) {
       const reason = selection.skip?.has(spec.id) ? undefined : skipReason(spec, selection);
       if (!reason || noted.has(`${spec.id}:${reason}`)) continue;
       noted.add(`${spec.id}:${reason}`);
-      this.decide('skip-spec', spec, { reason });
+      this.skip(runId, spec, reason, reason === 'dependency' ? waitingFor(spec, selection.specs, selection.flow) : undefined);
     }
+  }
+
+  /** Keeps in the run record why the run left a spec alone (one entry per spec, the newest reason), and records the decision in the trace. */
+  private skip(runId: string, spec: Spec, reason: RunSkip['reason'], waitsFor?: string[]): void {
+    const { store } = this.context;
+    const run = store.getRun(runId);
+    if (run) {
+      const entry: RunSkip = { spec: spec.id, ...(spec.issue !== undefined ? { issue: spec.issue } : {}), reason, ...(waitsFor && waitsFor.length > 0 ? { waitsFor } : {}) };
+      store.saveRun({ ...run, skipped: [...(run.skipped ?? []).filter((s) => s.spec !== spec.id), entry] });
+    }
+    this.decide('skip-spec', spec, { reason });
   }
 
   // The loop
@@ -249,7 +260,7 @@ export class RunController {
       const specs = store.specs();
       const selection: Selection = { flow: store.flow, specs, skip: new Set([...handled, ...store.running, ...inflight.keys()]), ...(await this.claimsSeen(specs)) };
       const next = nextSpec(selection);
-      this.noteSkips(selection, skipped);
+      this.noteSkips(runId, selection, skipped);
       if (!next) {
         // Something that is working may unblock a dependent spec when it ends.
         if (inflight.size > 0) {
@@ -269,7 +280,8 @@ export class RunController {
           reason = `the limit of ${run.limits.maxSpecs} specs per run was reached`;
           break;
         }
-        store.saveRun({ ...run, specs: [...run.specs, next.id] });
+        // The record is read again: the skips and steps noted since `run` was read stay in it.
+        store.saveRun({ ...store.getRun(runId)!, specs: [...run.specs, next.id] });
       }
       handled.add(next.id);
       store.saveRun({ ...store.getRun(runId)!, current: next.id });
@@ -547,7 +559,7 @@ export class RunController {
       const names = others.map((a) => a.login);
       if (others.length > 0 && !isStale(this.clock(), claimActivity(before, names), commit)) {
         this.step(runId, `left alone: ${names.join(', ')} has claimed it`, spec.id);
-        this.decide('skip-spec', spec, { reason: 'claimed' });
+        this.skip(runId, spec, 'claimed');
         return false;
       }
       const taken = others.length > 0;
@@ -569,7 +581,7 @@ export class RunController {
         await github.unassign(issue, login);
         this.setAssignees(spec.id, after.assignees.map((a) => a.login).filter((a) => a !== login));
         this.step(runId, `gave it back: ${holders.join(', ')} claimed it first`, spec.id);
-        this.decide('skip-spec', spec, { reason: 'claimed' });
+        this.skip(runId, spec, 'claimed');
         return false;
       }
       this.setAssignees(spec.id, after.assignees.some((a) => a.login === login) ? after.assignees.map((a) => a.login) : [...after.assignees.map((a) => a.login), login]);
@@ -642,6 +654,8 @@ export class RunController {
       const mark = spec?.humanNeeded ? ` It waits for a person: ${spec.humanNeeded}` : '';
       this.comment(id, `**agent-mut run ${runId}** ${status}: ${reason}. This run used ${ended.use.agentRuns} agent runs in ${seconds}s. The spec is in ${column}.${mark}`);
     }
-    dashboard.status(describeRun(ended, store));
+    const report = runReportData(ended, store.steps(), store.allSpecs(), store.flow);
+    store.log('run', `run ${runId} ended: ${report.merged.length} merged, ${report.waiting.length} waiting for a person, ${report.notStarted.length} not started`);
+    dashboard.status(`${describeRun(ended, store)} · Report: \`agent-mut run report ${runId}\``);
   }
 }

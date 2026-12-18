@@ -83,6 +83,14 @@ export interface RunStep {
   commands?: string[];
 }
 
+/** A spec a run left alone, and why; `waitsFor` lists what a `dependency` skip waits for (spec ids, or `#<issue>` off the board). */
+export interface RunSkip {
+  spec: string;
+  issue?: number;
+  reason: 'marked' | 'claimed' | 'dependency';
+  waitsFor?: string[];
+}
+
 /** One autonomous run, kept in `.agent-mut/runs/<id>.json`. */
 export interface RunRecord {
   id: string;
@@ -98,6 +106,8 @@ export interface RunRecord {
   use: { agentRuns: number; seconds: number; /** Absent in records written before budgets. */ modelRuns?: number };
   /** Why the run ended. */
   stopReason?: string;
+  /** The specs the run left alone, one entry per spec with the newest reason. Absent in records written before the run report. */
+  skipped?: RunSkip[];
 }
 
 /** What the agents of one spec have used so far; it is compared with the spec budget. */
@@ -687,6 +697,11 @@ export class Store extends EventEmitter {
   /** Every run, the oldest first. */
   runs(): RunRecord[] {
     return [...this.runMap.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  }
+
+  /** The runs, the newest start time first; at most `limit` of them. */
+  latestRuns(limit = Infinity): RunRecord[] {
+    return this.runs().reverse().slice(0, limit);
   }
 
   getRun(id: string): RunRecord | undefined {

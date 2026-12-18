@@ -18,6 +18,7 @@ Usage:
                                  Print the lines of the activity log, newest first (60 by default)
   agent-mut iteration start <title> | end | status  Track work done outside the board as an issue labelled "iteration"
   agent-mut run [start|stop|status]  Let the agents work through the board on their own; stop it; show where it is
+  agent-mut run report [id] [--json]  Print the report of a run (the last one without an id): merged, waiting, not started, totals
   agent-mut steps [--issue N | --card sN] [--agent NAME] [--run ID] [--outcome X] [-n LIMIT] [--json]
                                  List the step ledger of this machine, newest first (20 by default); works without Langfuse
   agent-mut langfuse push | status  Create the Langfuse prompt of every agent that has none; show where each agent's instructions come from

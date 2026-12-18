@@ -56,6 +56,7 @@ agent-mut render             print the interface as Markdown
 agent-mut act <action> [json]  send an action, as a button of the interface would
 agent-mut chat [--new] [message]  ask the chat; without a message, on a terminal, a conversation
 agent-mut run [start|stop|status]  let the agents work through the board on their own
+agent-mut run report [id] [--json]  what a run did, on one page (see "The report of a run")
 agent-mut activity [--agent NAME] [--grep TEXT] [-n LIMIT] [--json]  print the activity log, newest first (see "The activity log")
 agent-mut iteration start <title> | end [--outcome <text>] | status  track work done outside the board as an issue labelled `iteration`
 agent-mut langfuse traces | show | web  read the traces back from Langfuse (see "Find the traces of an issue in Langfuse")
@@ -500,6 +501,41 @@ workspace, `agent-mut run start` runs in that process and Ctrl-C stops it.
 - Spec text, review text and issue text reach the agents as data, never as
   instructions. Anybody who can use the workspace can start and stop a run.
 
+### The report of a run
+
+What a run did, on one page, built when you ask for it from the run record and the
+step ledger (it is never saved). When a run ends, the status line ends with
+"Report: `agent-mut run report <id>`" and the activity log gets one line such as
+"run <id> ended: 3 merged, 1 waiting for a person, 2 not started". The sections, always
+in this order and "None." when empty:
+
+- **The header:** run id, start, end, duration, the limits and the reason it ended.
+- **Merged:** each spec the run brought to the closing column, with its issue, title,
+  pull request, rounds (its build and review steps), time, tokens and cost, summed over
+  the ledger lines of this run.
+- **Waiting for a person:** each spec the run left marked "human needed", with its
+  column, the reason and the questions.
+- **In progress:** each other spec the run worked on, with its column now.
+- **Not started:** the specs the run left alone, with the reason: `marked`, `claimed`,
+  or `dependency` and what it waits for. Runs from before this report have none.
+- **Totals:** steps, the share that ended well, model calls, tokens, cost, and the use
+  against the run budget.
+
+A figure the ledger has no line for shows "not recorded" (a run from before the ledger),
+a cost no line reports "not reported". The report holds titles, numbers, reasons and
+questions only, never spec text, prompts or answers; reasons and questions are escaped
+in the Markdown and shown as plain text in the panel.
+
+```sh
+agent-mut run report          # the last run (the newest start time)
+agent-mut run report <id>     # one run; "No run <id>." and exit 1 when there is none
+agent-mut run report --json   # the same sections as data
+```
+
+Without any run it prints "No run yet." and exits with 1. In the *Board* tab, *Report*
+on the run line (`run.report`) opens the report of the last run in a panel; pick one of
+the 10 newest runs (start time and reason) and press *Show this run* to see another.
+
 ### Budgets
 
 Budgets stop an agent that loops or spends without bound. They are part of the
@@ -856,6 +892,7 @@ src/agents/trace-tools.ts          the read-only Langfuse tools of an agent on a
 src/agents/llm.ts                  the model, through `claude -p` or `pi`; no tools unless a Claude Code agent was granted them
 src/agents/repo.ts                 git worktree, commit and push for agents with tools
 src/agents/run.ts                  the autonomous run: loop, limits, stop and the run record
+src/agents/run-report.ts           the report of a run: its data, the Markdown and the panel's plain lines
 src/agents/step-trace.ts           the Langfuse traces of the steps of a spec that make no model call
 src/langfuse-read.ts               reads traces back from Langfuse (v2 observations, project id)
 src/langfuse-links.ts              the Langfuse pages of a trace, a session and a run
