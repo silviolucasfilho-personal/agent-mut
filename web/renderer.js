@@ -677,7 +677,7 @@ function createSurface({ surfaceId, components = [], dataModel = {} }) {
     host = body;
     appHost.replaceChildren(body);
   } else {
-    // Every other surface is a panel that the user can close: a modal over the board for a spec (see modal.js), else in #panels.
+    // Every other surface is a panel that the user can close, opened as a modal over the board (see modal.js).
     const close = el('button', { type: 'button', class: 'panel-close', 'aria-label': 'Close panel', title: 'Close panel' }, '✕');
     host = placeSurface(document, panelsHost, surfaceId, el('aside', { class: 'panel' }, close, body), () => closeSurface(surfaceId));
   }

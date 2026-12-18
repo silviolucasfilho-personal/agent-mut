@@ -135,9 +135,11 @@ conversation. Copy the folder into another project's `.claude/skills/` to use it
 
 ## The flow
 
-1. **Write a spec.** Type a title in *New spec*, then write the spec in the panel. A spec (its editor, its answer
-   form and the archive confirmation) opens as a dialog centered over the board, while the other panels (Chat,
-   Settings, Langfuse, …) stay on the right; ✕, a click outside the dialog or Escape closes it.
+1. **Write a spec.** Type a title in *New spec*, then write the spec in the panel. Every panel (a spec's
+   editor, its answer form and the archive confirmation, but also Chat, Settings, Health, Langfuse, the trace tree,
+   the run report and the panels made by *Ask*) opens as a dialog centered over the board, so the board keeps its
+   full width; a dialog opened from another one stacks above it. ✕, a click outside the dialog or Escape closes the
+   topmost dialog only.
 2. **Move it across the board.** Drag the card, or pick a column in the panel.
    When a spec enters a column that has an agent, the agent rewrites the spec and
    leaves a comment for the team. The default flow is
@@ -180,8 +182,8 @@ The chat is a conversation with the workspace: *"What is blocked and why?"*, *"W
 happened in the last run?"*, *"And the other one?"*. It remembers what was said and
 answers from the real state of the board.
 
-The *Chat* button in the header opens the conversation as a panel beside the board, which
-stays usable while you move between tabs; pressing it again keeps the one panel, and ✕
+The *Chat* button in the header opens the conversation as a panel in a dialog over the
+board; pressing it again keeps the one panel, and ✕, a click outside it or Escape
 closes it. The panel shows the messages oldest first, each with who wrote it ("You" or
 "agent-mut") and the time; your text is shown as you typed it, the answer as Markdown.
 The list keeps the newest message in view unless you scrolled up. Type in *Message* and
@@ -946,8 +948,8 @@ is missing is shown under the trace. The section reads when the panel opens and 
 waits at most 20 seconds (a short rate limit is waited out once), and shows one sentence when Langfuse cannot be
 read, is slow to answer, or is limiting reads (the messages of *Langfuse*); `agent-mut act spec.traces '{"id":"s3"}'`,
 `spec.traceCosts '{"id":"s3"}'`, `spec.tree '{"trace":"<id>"}'` and `spec.treeSelect '{"id":"<observation id>"}'` do
-the same. The tree panel shows the trace id under its heading. On a screen wider than 900 pixels the panels are wider
-while a tree is shown, with the tree and the details side by side; on a narrower one they are one above the other.
+the same. The tree panel shows the trace id under its heading. On a screen wider than 900 pixels the tree's dialog is
+wider (up to 960 pixels), with the tree and the details side by side; on a narrower one they are one above the other.
 Each scrolls on its own, at most 68% of the window high.
 
 In the Langfuse UI, open *Tracing → Traces* and add filters:

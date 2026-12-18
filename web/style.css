@@ -180,7 +180,8 @@ body {
   color: var(--text);
 }
 
-/* A spec (editor, answer form, archive confirmation) opens as a centered modal over the board, above #panels. */
+/* Every panel (spec, chat, settings, health, Langfuse, trace tree, report, generated panels) opens as a centered modal
+   over the board, so #panels stays empty and hidden. */
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -202,6 +203,13 @@ body {
 
 .modal-panel[data-surface-type='archive_confirm'] {
   width: min(460px, 92vw);
+}
+
+/* The trace tree is wider on a wide screen, so that the tree and its detail fit side by side. */
+@media (min-width: 901px) {
+  .modal-panel[data-surface-type='trace_tree'] {
+    width: min(960px, 94vw);
+  }
 }
 
 /* Layout components */

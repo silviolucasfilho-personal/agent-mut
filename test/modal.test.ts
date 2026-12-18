@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { MODAL_SURFACES, closeTopmostOnEscape, placeSurface, topmostModal } from '../web/modal.js';
+import { closeTopmostOnEscape, placeSurface, topmostModal } from '../web/modal.js';
 
 type Listener = (event: { target: FakeElement }) => void;
 
@@ -83,11 +83,21 @@ function keyEvent(key: string) {
   return event;
 }
 
-test('spec_editor, spec_answers and archive_confirm are the modal surfaces', () => {
-  assert.deepEqual([...MODAL_SURFACES].sort(), ['archive_confirm', 'spec_answers', 'spec_editor']);
-});
+const SURFACES = [
+  'spec_editor',
+  'spec_answers',
+  'archive_confirm',
+  'chat',
+  'settings',
+  'health',
+  'langfuse',
+  'trace_tree',
+  'run_report',
+  'gen_1',
+  'agent_draft',
+];
 
-for (const surfaceId of ['spec_editor', 'spec_answers']) {
+for (const surfaceId of SURFACES) {
   test(`${surfaceId} opens as a modal: a backdrop dialog appended to the body, and #panels is left untouched`, () => {
     const { body, panelsHost, place } = page();
     const { panel, host } = place(surfaceId);
@@ -101,30 +111,18 @@ for (const surfaceId of ['spec_editor', 'spec_answers']) {
     // The panel keeps its .panel class, so its ✕ and styles stay, and gets .modal-panel.
     assert.ok(panel.classList.contains('panel'));
     assert.ok(panel.classList.contains('modal-panel'));
-    assert.equal(panel.dataset.surfaceType, undefined, 'only archive_confirm is marked');
+    assert.equal(panel.dataset.surfaceType, surfaceId, 'the stylesheet can size the dialog by its surface');
     // #panels stays empty, so the renderer's has-panels toggle (panelsHost.childElementCount > 0) stays off.
     assert.equal(panelsHost.children.length, 0);
   });
 }
 
-test('the other panels still go first into #panels, and the body is left untouched', () => {
-  const { body, panelsHost, place } = page();
-  for (const surfaceId of ['chat', 'settings', 'health', 'langfuse', 'trace_tree', 'run_report', 'gen_1', 'agent_draft']) {
-    const { panel, host } = place(surfaceId);
-    assert.equal(host, panel, `${surfaceId} is its own host`);
-    assert.equal(panelsHost.children[0], panel, `${surfaceId} is the first panel`);
-    assert.equal(panel.classList.contains('modal-panel'), false);
-  }
-  assert.equal(panelsHost.children.length, 8);
-  assert.equal(body.children.length, 1);
-});
-
-test('a spec opened with a side panel open is a modal, and the side panel stays in #panels', () => {
-  const { body, panelsHost, place } = page();
-  const chat = place('chat');
-  const editor = place('spec_editor');
-  assert.deepEqual(panelsHost.children, [chat.panel]);
-  assert.equal(body.children.at(-1), editor.host);
+test('every panel opened at once is a modal on the body, and #panels stays empty', () => {
+  const { body, doc, panelsHost, place } = page();
+  const hosts = SURFACES.map((surfaceId) => place(surfaceId).host);
+  assert.deepEqual(body.children.slice(1), hosts);
+  assert.equal(panelsHost.children.length, 0);
+  assert.equal(topmostModal(doc), 'agent_draft');
 });
 
 test('archive_confirm over spec_editor stacks above it and is marked for its narrow width', () => {
@@ -148,26 +146,45 @@ test('a click on the backdrop closes its modal, a click inside the panel does no
   assert.deepEqual(closed, ['spec_editor']);
 });
 
-test('Escape closes the topmost modal only, then the one below it once that is gone', () => {
+test('a click on the topmost backdrop closes only the topmost modal, then the one below it once that is gone', () => {
   const { doc, closed, place } = page();
-  place('chat');
-  const editor = place('spec_editor');
-  const archive = place('archive_confirm');
-  const escape = keyEvent('Escape');
-  assert.equal(closeTopmostOnEscape(doc, escape, (id) => closed.push(id)), true);
-  assert.equal(escape.prevented, true);
-  assert.deepEqual(closed, ['archive_confirm']);
+  const langfuse = place('langfuse');
+  const tree = place('trace_tree');
+  assert.equal(topmostModal(doc), 'trace_tree');
+  tree.host.click(tree.host);
+  assert.deepEqual(closed, ['trace_tree']);
   // The agents answer with deleteSurface, which removes the backdrop.
-  archive.host.remove();
-  closeTopmostOnEscape(doc, keyEvent('Escape'), (id) => closed.push(id));
-  assert.deepEqual(closed, ['archive_confirm', 'spec_editor']);
-  editor.host.remove();
-  assert.equal(topmostModal(doc), undefined);
+  tree.host.remove();
+  assert.equal(topmostModal(doc), 'langfuse');
+  langfuse.host.click(langfuse.host);
+  assert.deepEqual(closed, ['trace_tree', 'langfuse']);
 });
+
+for (const [below, above] of [
+  ['spec_editor', 'archive_confirm'],
+  ['spec_editor', 'trace_tree'],
+  ['langfuse', 'trace_tree'],
+  ['chat', 'spec_editor'],
+] as const) {
+  test(`Escape closes ${above} over ${below} first, then ${below} once that is gone`, () => {
+    const { doc, closed, place } = page();
+    const lower = place(below);
+    const upper = place(above);
+    const escape = keyEvent('Escape');
+    assert.equal(closeTopmostOnEscape(doc, escape, (id) => closed.push(id)), true);
+    assert.equal(escape.prevented, true);
+    assert.deepEqual(closed, [above]);
+    // The agents answer with deleteSurface, which removes the backdrop.
+    upper.host.remove();
+    closeTopmostOnEscape(doc, keyEvent('Escape'), (id) => closed.push(id));
+    assert.deepEqual(closed, [above, below]);
+    lower.host.remove();
+    assert.equal(topmostModal(doc), undefined);
+  });
+}
 
 test('Escape with no modal open, or another key, does nothing', () => {
   const { doc, closed, place } = page();
-  place('chat');
   const escape = keyEvent('Escape');
   assert.equal(closeTopmostOnEscape(doc, escape, (id) => closed.push(id)), false);
   assert.equal(escape.prevented, false);
@@ -217,6 +234,8 @@ test('the stylesheet centers the modal over a dimmed page, and bounds and scroll
     assert.ok(panel.includes(declaration), `.modal-panel has ${declaration}`);
   }
   assert.equal(ruleBody(css, ".modal-panel[data-surface-type='archive_confirm']"), 'width: min(460px, 92vw);');
+  // The trace tree dialog is wider on a wide screen, so that the tree and its detail fit side by side.
+  assert.match(css, /@media \(min-width: 901px\) \{\s*\.modal-panel\[data-surface-type='trace_tree'\] \{\s*width: min\(960px, 94vw\);\s*\}\s*\}/);
   // The backdrop is above the status pill and the connection notice.
   for (const match of css.matchAll(/z-index: (\d+);/g)) assert.ok(Number(match[1]) <= 20, `z-index ${match[1]} is not above the modal`);
 });
