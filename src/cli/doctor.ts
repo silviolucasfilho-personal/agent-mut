@@ -59,6 +59,8 @@ export interface DoctorDeps {
   workspace: { port: number; running: () => Promise<boolean> };
   /** The limit of one network read; 5 seconds when left out. */
   timeoutMs?: number;
+  /** Set when the checks run inside the workspace (its Health panel): the workspace check then says "this workspace" without asking the port. */
+  insideWorkspace?: boolean;
 }
 
 const check = (name: string, level: Level, found: string, todo?: string): Check => ({ name, level, found, ...(todo !== undefined && level !== 'ok' ? { todo } : {}) });
@@ -226,13 +228,12 @@ export async function checkLangfuse(deps: DoctorDeps): Promise<Check> {
 
 /** Always ok: a stopped workspace or changes not shared do not block a run. */
 export async function checkWorkspace(deps: DoctorDeps): Promise<Check> {
-  const running = await deps.workspace.running().catch(() => false);
+  // Inside the workspace, running the check proves that it runs: the port is not asked.
+  const where = deps.insideWorkspace
+    ? 'this workspace'
+    : `${(await deps.workspace.running().catch(() => false)) ? 'running' : 'not running'} on port ${deps.workspace.port}`;
   const unshared = deps.store.unshared().split('\n').filter(Boolean).length;
-  return check(
-    'workspace',
-    'ok',
-    `${running ? 'running' : 'not running'} on port ${deps.workspace.port}; automatic sync ${deps.store.autoSync ? 'on' : 'off'}; ${unshared} ${unshared === 1 ? 'change' : 'changes'} not shared`,
-  );
+  return check('workspace', 'ok', `${where}; automatic sync ${deps.store.autoSync ? 'on' : 'off'}; ${unshared} ${unshared === 1 ? 'change' : 'changes'} not shared`);
 }
 
 /** The state files at the top of `.agent-mut/`, the step ledger included. */
@@ -356,6 +357,16 @@ async function gitRemotes(cwd: string): Promise<string> {
   }
 }
 
+/** Whether `cwd` is inside a git work tree; false when git cannot tell. A local read: no network. */
+export async function gitRepoAt(cwd: string): Promise<boolean> {
+  try {
+    const result = await run('git', ['rev-parse', '--is-inside-work-tree'], { cwd, timeoutMs: 5000 });
+    return result.code === 0 && result.stdout.trim() === 'true';
+  } catch {
+    return false;
+  }
+}
+
 /** The command: builds the real dependencies without creating anything, prints the report and returns the exit code. */
 export async function doctor(options: { cwd: string; port: number; repo?: string; noGithub: boolean; json: boolean }): Promise<number> {
   const print = (checks: Check[]): number => {
@@ -379,14 +390,7 @@ export async function doctor(options: { cwd: string; port: number; repo?: string
     state: stateReader(store.dir),
     platform: process.platform,
     nodeVersion: process.versions.node,
-    gitRepo: async () => {
-      try {
-        const result = await run('git', ['rev-parse', '--is-inside-work-tree'], { cwd: options.cwd, timeoutMs: 5000 });
-        return result.code === 0 && result.stdout.trim() === 'true';
-      } catch {
-        return false;
-      }
-    },
+    gitRepo: () => gitRepoAt(options.cwd),
     fetch: (url, init) => fetch(url, init),
     workspace: { port: options.port, running: async () => (await liveSnapshot(options.port, options.cwd)) !== undefined },
   };

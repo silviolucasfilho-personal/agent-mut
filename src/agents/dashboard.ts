@@ -12,9 +12,9 @@ import type { IssueTraceRow, TraceReads, TreeNode } from '../langfuse-commands.t
 import { effectiveAssistant } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
-import { DEFAULT_ACTIVITY_VIEW, agentData, archivedData, boardData, commentData, countData, editorData, flowData, generatedData, graphData, historyData, logData, runData, settingsData, traceText } from './views/data.ts';
+import { DEFAULT_ACTIVITY_VIEW, agentData, archivedData, boardData, commentData, countData, editorData, flowData, generatedData, graphData, healthLabel, historyData, logData, runData, settingsData, traceText } from './views/data.ts';
 import type { ActivityView } from './views/data.ts';
-import { ARCHIVE_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, answerComponents, chatComponents, confirmArchiveComponents, editorComponents, settingsComponents, treeComponents } from './views/panels.ts';
+import { ARCHIVE_SURFACE, HEALTH_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, answerComponents, chatComponents, confirmArchiveComponents, editorComponents, settingsComponents, treeComponents } from './views/panels.ts';
 import { ACTIVITY_PAGE, agentNames } from '../core/activity.ts';
 import { MAX_LOG } from '../core/store.ts';
 import { insights } from '../core/insights.ts';
@@ -22,7 +22,7 @@ import { DEFAULT_PERIOD, insightsData, periodSince } from './views/insights.ts';
 import type { Period } from './views/insights.ts';
 
 export { tracesChoiceLabel } from './views/app.ts';
-export { ARCHIVE_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, chatComponents };
+export { ARCHIVE_SURFACE, HEALTH_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, chatComponents };
 
 export const APP_SURFACE = 'app';
 export const EDITOR_SURFACE = 'spec_editor';
@@ -109,6 +109,8 @@ export class Dashboard {
       run: runData(this.store),
       chat: this.chatData(),
       insights: this.insightsView(),
+      // No check has run yet: the checks never run on their own.
+      healthLabel: healthLabel(undefined),
     });
     this.store.on('change', (kind: ChangeKind) => {
       // Many changes in one turn (a sync, for example) become one refresh.
@@ -348,7 +350,7 @@ export class Dashboard {
   closeSurface(surfaceId: string): void {
     if (surfaceId === EDITOR_SURFACE) this.editing = undefined;
     if (surfaceId === ANSWER_SURFACE) this.answering = undefined;
-    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId === SETTINGS_SURFACE || surfaceId === TRACE_TREE_SURFACE || surfaceId === CHAT_SURFACE || surfaceId === RUN_REPORT_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
+    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId === SETTINGS_SURFACE || surfaceId === TRACE_TREE_SURFACE || surfaceId === CHAT_SURFACE || surfaceId === RUN_REPORT_SURFACE || surfaceId === HEALTH_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
       this.surfaces.delete(surfaceId);
     }
   }

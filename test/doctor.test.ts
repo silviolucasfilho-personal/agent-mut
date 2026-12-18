@@ -22,76 +22,11 @@ import {
   runDoctor,
   stateReader,
 } from '../src/cli/doctor.ts';
-import type { Check, DoctorDeps, StateReader } from '../src/cli/doctor.ts';
-import type { Checks, Flow } from '../src/core/flow.ts';
+import type { Check } from '../src/cli/doctor.ts';
 import { Store } from '../src/core/store.ts';
-import type { AgentDef, AssistantSetting, Tool } from '../src/core/store.ts';
+import type { AgentDef } from '../src/core/store.ts';
+import { agent, fakeDeps, fakeState, fakeStore, flowWith, team } from './doctor-fakes.ts';
 import { tempProject } from './helpers.ts';
-
-const agent = (name: string, tools: Tool[] = [], harness?: string): AgentDef => ({ name, description: '', instructions: '', tools, harness, dirty: false });
-const team = (): AgentDef[] => [agent('builder', ['read', 'edit', 'run', 'publish']), agent('reviewer', ['read', 'review', 'merge'])];
-const CHECKS: Checks = { install: [], commands: [['npm', 'test']], timeoutSeconds: 600 };
-
-/** Backlog, one column per agent, Done. */
-const flowWith = (agents: AgentDef[], checks?: Checks): Flow => ({
-  name: 'Test',
-  columns: [{ id: 'backlog', title: 'Backlog' }, ...agents.map((a, i) => ({ id: `c${i}`, title: a.name, agent: a.name })), { id: 'done', title: 'Done', closes: true }],
-  ...(checks ? { checks } : {}),
-});
-
-/** A store with the read methods doctor uses, and the methods of the real store that save, which record each call. */
-function fakeStore(options: { agents?: AgentDef[]; flow?: Flow; assistant?: AssistantSetting; autoSync?: boolean; unshared?: string } = {}) {
-  const agents = options.agents ?? team();
-  const writes: string[] = [];
-  const write = (name: string) => (): void => void writes.push(name);
-  return {
-    writes,
-    flow: options.flow ?? flowWith(agents, CHECKS),
-    autoSync: options.autoSync ?? true,
-    getAgent: (name: string) => agents.find((a) => a.name === name),
-    assistantSetting: (): AssistantSetting => options.assistant ?? {},
-    unshared: () => options.unshared ?? '',
-    setFlow: write('setFlow'),
-    setRepo: write('setRepo'),
-    createSpec: write('createSpec'),
-    saveSpec: write('saveSpec'),
-    saveAgent: write('saveAgent'),
-    deleteAgent: write('deleteAgent'),
-    saveRun: write('saveRun'),
-    addUsage: write('addUsage'),
-    setAutoSync: write('setAutoSync'),
-    setAssistant: write('setAssistant'),
-    log: write('log'),
-  };
-}
-
-/** The state files as paths relative to `.agent-mut/`; an Error is a file that cannot be read. */
-function fakeState(files: Record<string, string | Error>): StateReader {
-  return {
-    list: (dir) => Object.keys(files).filter((p) => p.startsWith(`${dir}/`)).map((p) => p.slice(dir.length + 1)),
-    read: (path) => {
-      const content = files[path];
-      if (content instanceof Error) throw content;
-      return content;
-    },
-  };
-}
-
-/** A healthy machine: every check is ok. */
-const fakeDeps = (overrides: Partial<DoctorDeps> = {}): DoctorDeps => ({
-  store: fakeStore(),
-  has: () => true,
-  env: {},
-  github: { repo: 'owner/project', role: async () => 'admin' },
-  state: fakeState({ 'meta.json': '{}', 'activity.jsonl': '{"agent":"x"}\n', 'steps.jsonl': '{"kind":"call"}\n', 'runs/r1.json': '{"id":"r1"}' }),
-  platform: 'linux',
-  nodeVersion: '22.18.0',
-  gitRepo: async () => true,
-  fetch: async () => ({ ok: true, status: 200 }),
-  workspace: { port: 4747, running: async () => false },
-  timeoutMs: 50,
-  ...overrides,
-});
 
 const LANGFUSE = { LANGFUSE_PUBLIC_KEY: 'pk-lf-public-1234', LANGFUSE_SECRET_KEY: 'sk-lf-secret-5678', LANGFUSE_BASE_URL: 'https://cloud.langfuse.com' };
 
@@ -210,6 +145,14 @@ test('workspace: always ok, with the port, automatic sync and the changes not sh
   const store = fakeStore({ autoSync: false, unshared: 'spec:s1\nspec:s2' });
   const result = await checkWorkspace(fakeDeps({ store, workspace: { port: 4800, running: async () => true } }));
   assert.deepEqual(result, { name: 'workspace', level: 'ok', found: 'running on port 4800; automatic sync off; 2 changes not shared' });
+});
+
+test('workspace: inside the workspace it says "this workspace" and never asks the port', async () => {
+  let asked = false;
+  const workspace = { port: 4800, running: async () => ((asked = true), false) };
+  const result = await checkWorkspace(fakeDeps({ workspace, insideWorkspace: true }));
+  assert.deepEqual(result, { name: 'workspace', level: 'ok', found: 'this workspace; automatic sync on; 0 changes not shared' });
+  assert.equal(asked, false);
 });
 
 test('state: readable files are ok; an unreadable or broken file fails', () => {

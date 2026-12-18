@@ -14,6 +14,42 @@ import { specOrder } from './data.ts';
 export const ARCHIVE_SURFACE = 'archive_confirm';
 export const SETTINGS_SURFACE = 'settings';
 export const TRACE_TREE_SURFACE = 'trace_tree';
+export const HEALTH_SURFACE = 'health';
+
+/**
+ * The Health panel: the checks of `agent-mut doctor`, run inside the workspace. It binds to `/health` (`healthData`):
+ * the state line ("Not checked yet." or "Checking…"), the summary line, then one row per check with its level as a
+ * Badge, its name, what was found and, when the level is not ok, what to do. The texts of the checks are plain
+ * text (`plain: true`, which the Markdown renderer escapes), never Markdown. The components never change.
+ */
+export function healthComponents(): Component[] {
+  const ui = new Builder('health');
+  const row = ui.add(
+    'Card',
+    {
+      child: ui.column([
+        ui.row([ui.add('Badge', { text: bind('level'), tone: bind('tone') }), ui.add('Text', { text: bind('name'), plain: true, variant: 'h5' })], { align: 'center' }),
+        ui.add('Text', { text: bind('found'), plain: true }),
+        // Empty, and so hidden, when the level is ok.
+        ui.add('Text', { text: bind('todo'), plain: true, variant: 'caption' }),
+      ]),
+    },
+    'health_row',
+  );
+  ui.column(
+    [
+      ui.text('Health', 'h3'),
+      ui.add('Text', { text: bind('/health/state'), plain: true, '@accessibility': { live: 'polite' } }, 'health_state'),
+      ui.add('Text', { text: bind('/health/summary'), plain: true }, 'health_summary'),
+      // A Column, not a List: no rows take no room, also in the Markdown render.
+      ui.column(each('/health/rows', row), {}, 'health_rows'),
+      ui.row([ui.button('Check again', event('doctor.run'), 'primary'), ui.button('Close', event('surface.close', { surfaceId: HEALTH_SURFACE }))]),
+    ],
+    {},
+    'root',
+  );
+  return ui.components;
+}
 
 /**
  * The chat panel: the messages of the current conversation (oldest first, the list kept at its end), the answering
