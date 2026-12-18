@@ -489,7 +489,8 @@ const renderers = {
       redraw(id);
       fire(component.action, component, scope, surface, { id });
     };
-    const tree = el('div', { class: 'tree', role: 'tree', 'aria-label': 'Tree' });
+    // The key lets render() keep the scroll position of a tall tree when a node is selected.
+    const tree = el('div', { class: 'tree', role: 'tree', 'aria-label': 'Tree', dataset: { key } });
     for (const row of rows) {
       const toggle = () => {
         state.expanded = toggleExpanded(state.expanded, row.id);

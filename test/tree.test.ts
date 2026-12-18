@@ -55,6 +55,8 @@ test('Tree is in the catalog, and the renderer draws it with the helpers, the tr
   const renderer = await readFile(new URL('../web/renderer.js', import.meta.url), 'utf8');
   assert.match(renderer, /import \{ toggleExpanded, treeKey, visibleRows \} from '\.\/tree\.js'/);
   for (const part of ["role: 'tree'", "role: 'treeitem'", "'aria-expanded'", "'aria-level'", "'aria-selected'"]) assert.ok(renderer.includes(part), part);
+  // The tree element has a key, so render() keeps its scroll position when a node is selected.
+  assert.ok(renderer.includes("class: 'tree', role: 'tree', 'aria-label': 'Tree', dataset: { key } }"), 'the tree element has dataset.key');
 });
 
 test('the trace tree panel has a header row, the trace id, and the tree and detail panes in a split row that the stylesheet widens and bounds', async () => {
