@@ -41,6 +41,8 @@ export function appComponents(ctx: AppContext): Component[] {
       ui.button('Settings', event('settings.open'), 'borderless'),
       // "Health", or "Health · N failed" after a check with failures (`healthLabel`). Fixed ids keep the generated ids as they were.
       ui.add('Button', { child: ui.add('Text', { text: bind('/healthLabel') }, 'health_label'), action: event('doctor.run'), variant: 'borderless' }, 'health_button'),
+      // Shown with Langfuse on and off: the panel says when it is off.
+      ui.add('Button', { child: ui.add('Text', { text: 'Langfuse' }, 'langfuse_label'), action: event('langfuse.open'), variant: 'borderless' }, 'langfuse_button'),
     ],
     { align: 'center' },
   );

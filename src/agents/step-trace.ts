@@ -178,7 +178,7 @@ export function recordWorkspaceStep(context: Context, name: AdminStep, step: Ste
 }
 
 /** The steps only an admin may take, each with its fixed name: a member's refusal of one is a `blocked` trace. */
-export type AdminStep = 'change-columns' | 'change-budgets' | 'change-rules' | 'change-guardrails' | 'change-checks' | 'start-run' | 'save-agent' | 'delete-agent';
+export type AdminStep = 'change-columns' | 'change-budgets' | 'change-rules' | 'change-guardrails' | 'change-checks' | 'start-run' | 'save-agent' | 'delete-agent' | 'push-prompts';
 
 /**
  * `requireAdmin` that records its refusal first, once, as a `blocked` trace named `name` (actor `user`, the refusal
