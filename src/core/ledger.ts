@@ -1,0 +1,196 @@
+// The step ledger: `.agent-mut/steps.jsonl`, one JSON object per line, appended on this machine and never
+// shared. One `step` line per finished step of a column agent and one `call` line per model call outside a step.
+// Only names, ids, numbers, outcomes and reasons go in, never the text of a spec, a prompt or an answer.
+
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import type { LlmMeta } from '../agents/llm.ts';
+import type { Outcome } from '../trace-step.ts';
+
+export const LEDGER_FILE = 'steps.jsonl';
+
+/** The tokens of a step or a call, summed over its model calls; a part the harness never reported is left out. */
+export interface LedgerTokens {
+  input?: number;
+  output?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+}
+
+/** One finished step of a column agent. `time` is its start and `ended` its end, ISO 8601 UTC. */
+export interface StepEntry {
+  kind: 'step';
+  time: string;
+  ended: string;
+  seconds: number;
+  spec: string;
+  issue?: number;
+  title: string;
+  column: string;
+  agent: string;
+  harness: string;
+  model?: string;
+  run?: string;
+  attempt: number;
+  outcome: Outcome;
+  /** Why a step did not end `done`, `approved` or `merged`, cut at 500 characters. */
+  reason?: string;
+  modelCalls: number;
+  tokens?: LedgerTokens;
+  /** In the unit the harness reports (USD). */
+  cost?: number;
+  traceId?: string;
+  branch?: string;
+  pullRequest?: number;
+}
+
+/** One model call outside a step: the Ask box, the chat, an agent draft, an action on an agent's screen. */
+export interface CallEntry {
+  kind: 'call';
+  time: string;
+  seconds: number;
+  name: string;
+  harness: string;
+  model?: string;
+  outcome: 'done' | 'failed';
+  tokens?: LedgerTokens;
+  cost?: number;
+}
+
+export type LedgerEntry = StepEntry | CallEntry;
+
+/** What `agent-mut steps` selects; every filter that is set must match. */
+export interface LedgerFilter {
+  issue?: number;
+  card?: string;
+  agent?: string;
+  run?: string;
+  outcome?: string;
+  /** At most this many entries; 20 by default. */
+  limit?: number;
+}
+
+export const DEFAULT_LIMIT = 20;
+const MAX_REASON = 500;
+
+export const ledgerPath = (projectDir: string): string => join(projectDir, '.agent-mut', LEDGER_FILE);
+
+/** A duration in milliseconds as seconds, rounded to one decimal. */
+export const roundSeconds = (ms: number): number => Math.round(Math.max(0, ms) / 100) / 10;
+
+/** A reason cut at 500 characters. */
+export const cutReason = (reason: string): string => reason.slice(0, MAX_REASON);
+
+/** Whether a parsed line has the shape of an entry: the fields the filters and the table read. */
+function isEntry(value: unknown): value is LedgerEntry {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const e = value as Record<string, unknown>;
+  if (typeof e.time !== 'string' || typeof e.seconds !== 'number' || typeof e.outcome !== 'string') return false;
+  if (e.kind === 'step') return typeof e.spec === 'string' && typeof e.agent === 'string' && typeof e.modelCalls === 'number';
+  return e.kind === 'call' && typeof e.name === 'string';
+}
+
+/** The entries of the file's text; a line that is not a valid entry is skipped and counted. */
+export function parseLedger(text: string): { entries: LedgerEntry[]; skipped: number } {
+  const entries: LedgerEntry[] = [];
+  let skipped = 0;
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      skipped++;
+      continue;
+    }
+    if (isEntry(value)) entries.push(value);
+    else skipped++;
+  }
+  return { entries, skipped };
+}
+
+/** Reads the ledger file; a missing (or unreadable) file is an empty ledger. */
+export function readLedgerFile(path: string): { entries: LedgerEntry[]; skipped: number } {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch {
+    return { entries: [], skipped: 0 };
+  }
+  return parseLedger(text);
+}
+
+/** Appends one line; the directory is made when it is missing. Throws when the file cannot be written. */
+export function appendLedgerLine(path: string, entry: LedgerEntry): void {
+  mkdirSync(dirname(path), { recursive: true });
+  appendFileSync(path, `${JSON.stringify(entry)}\n`);
+}
+
+/** The entries that match every filter, newest first, at most `limit`. A filter leaves out the `call` lines: they have no issue, card, agent or run. */
+export function filterEntries(entries: LedgerEntry[], filter: LedgerFilter = {}): LedgerEntry[] {
+  const stepsOnly = filter.issue !== undefined || filter.card !== undefined || filter.agent !== undefined || filter.run !== undefined || filter.outcome !== undefined;
+  const matched = entries.filter((e) => {
+    if (e.kind !== 'step') return !stepsOnly;
+    return (
+      (filter.issue === undefined || e.issue === filter.issue) &&
+      (filter.card === undefined || e.spec === filter.card) &&
+      (filter.agent === undefined || e.agent === filter.agent) &&
+      (filter.run === undefined || e.run === filter.run) &&
+      (filter.outcome === undefined || e.outcome === filter.outcome)
+    );
+  });
+  // Reversed first, so that of two entries with the same time the one appended later comes first (the sort is stable).
+  return matched
+    .reverse()
+    .sort((a, b) => b.time.localeCompare(a.time))
+    .slice(0, filter.limit ?? DEFAULT_LIMIT);
+}
+
+/** The entries as a table: time, agent (the call's name for a call), issue, outcome, duration, model calls, tokens in/out, cost. */
+export function formatEntries(entries: LedgerEntry[]): string {
+  if (entries.length === 0) return 'No steps recorded.';
+  const number = (value: unknown): string => (typeof value === 'number' ? String(value) : '-');
+  const rows = [
+    ['time', 'agent', 'issue', 'outcome', 'duration', 'calls', 'tokens in/out', 'cost'],
+    ...entries.map((e) => [
+      e.time.slice(0, 19).replace('T', ' '),
+      e.kind === 'step' ? e.agent : e.name,
+      e.kind === 'step' ? (e.issue !== undefined ? `#${e.issue}` : e.spec) : '-',
+      e.outcome,
+      `${e.seconds.toFixed(1)}s`,
+      e.kind === 'step' ? String(e.modelCalls) : '1',
+      e.tokens ? `${number(e.tokens.input)}/${number(e.tokens.output)}` : '-',
+      typeof e.cost === 'number' ? `$${e.cost.toFixed(4)}` : '-',
+    ]),
+  ];
+  const widths = rows[0]!.map((_, column) => Math.max(...rows.map((row) => row[column]!.length)));
+  return rows.map((row) => row.map((cell, column) => cell.padEnd(widths[column]!)).join('  ').trimEnd()).join('\n');
+}
+
+/** Sums what the harness reported over the model calls of a step: each `add` is one call, with what it reported (maybe nothing). */
+export class UsageSum {
+  private calls = 0;
+  private readonly tokens: LedgerTokens = {};
+  private cost: number | undefined;
+
+  add(meta: LlmMeta = {}): void {
+    this.calls++;
+    const parts: Array<[keyof LedgerTokens, number | undefined]> = [
+      ['input', meta.usage?.input],
+      ['output', meta.usage?.output],
+      ['cacheRead', meta.usage?.cache_read_input_tokens],
+      ['cacheWrite', meta.usage?.cache_creation_input_tokens],
+    ];
+    for (const [key, value] of parts) if (typeof value === 'number') this.tokens[key] = (this.tokens[key] ?? 0) + value;
+    if (typeof meta.cost === 'number') this.cost = (this.cost ?? 0) + meta.cost;
+  }
+
+  /** The number of calls, and the tokens and cost when any call reported them. */
+  result(): { modelCalls: number; tokens?: LedgerTokens; cost?: number } {
+    return {
+      modelCalls: this.calls,
+      ...(Object.keys(this.tokens).length > 0 ? { tokens: { ...this.tokens } } : {}),
+      ...(this.cost !== undefined ? { cost: this.cost } : {}),
+    };
+  }
+}

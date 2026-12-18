@@ -3,6 +3,7 @@
 
 import type { JsonObject, UserAction } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
+import { UsageSum, roundSeconds } from '../core/ledger.ts';
 import type { Store } from '../core/store.ts';
 import type { AutoSync } from '../github/autosync.ts';
 import type { GitHub } from '../github/gh.ts';
@@ -70,7 +71,10 @@ export const messagesOf = (request: Pick<LlmRequest, 'system' | 'prompt'>): Arra
   { role: 'user', content: request.prompt },
 ];
 
-/** Runs a model call outside a column agent's step as one trace: a single root generation with a fixed name, with its harness and model. */
+/**
+ * Runs a model call outside a column agent's step as one trace: a single root generation with a fixed name, with its harness and model.
+ * With Langfuse on or off, the call is one `call` line in the step ledger: its name, harness, model, time, outcome, tokens and cost.
+ */
 export async function tracedGeneration<T>(
   context: Context,
   name: string,
@@ -79,14 +83,41 @@ export async function tracedGeneration<T>(
   answerOf: (result: T) => unknown = (result) => result,
 ): Promise<T> {
   const langfuse = langfuseOf(context);
-  if (!langfuse.enabled) return call(request);
+  const started = Date.now();
+  let meta: LlmMeta = {};
+  let outcome: 'done' | 'failed' = 'failed';
+  const sent: LlmRequest = { ...request, onMeta: (reported) => (meta = reported) };
+  try {
+    const result = langfuse.enabled ? await tracedCall(langfuse, name, request, () => call(sent), () => meta, answerOf) : await call(sent);
+    outcome = 'done';
+    return result;
+  } finally {
+    const usage = new UsageSum();
+    usage.add(meta);
+    const { modelCalls: _calls, ...sums } = usage.result();
+    const model = request.model ?? meta.model;
+    context.store.appendStep({
+      kind: 'call',
+      time: new Date(started).toISOString(),
+      seconds: roundSeconds(Date.now() - started),
+      name,
+      harness: request.harness ?? DEFAULT_HARNESS,
+      ...(model ? { model } : {}),
+      outcome,
+      ...sums,
+    });
+  }
+}
+
+/** The trace of one model call: a root generation, ended with the answer or the error. */
+function tracedCall<T>(langfuse: Langfuse, name: string, request: LlmRequest, call: () => Promise<T>, metaOf: () => LlmMeta, answerOf: (result: T) => unknown): Promise<T> {
   const input = messagesOf(request);
   const metadata = { step: name, actor: 'user', harness: request.harness ?? DEFAULT_HARNESS, model: request.model ?? 'default' };
   return langfuse.trace({ name, type: 'generation', input, metadata }, async (recorder) => {
     const generation = recorder.generation({ input, model: request.model });
-    let meta: LlmMeta = {};
     try {
-      const result = await call({ ...request, onMeta: (reported) => (meta = reported) });
+      const result = await call();
+      const meta = metaOf();
       generation.end({ output: answerOf(result), ...meta, model: meta.model ?? request.model });
       recorder.end({ output: answerOf(result), outcome: 'done' });
       return result;

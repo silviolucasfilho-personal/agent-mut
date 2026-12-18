@@ -8,6 +8,8 @@ import { runController, runInProgress } from '../agents/builtin.ts';
 import type { ClaudeCli } from '../agents/llm.ts';
 import { describeRun } from '../agents/run.ts';
 import { endIteration, iterationStatus, startIteration } from '../core/iteration.ts';
+import { filterEntries, formatEntries, ledgerPath, readLedgerFile } from '../core/ledger.ts';
+import type { LedgerFilter } from '../core/ledger.ts';
 import type { Store } from '../core/store.ts';
 import type { GitHub } from '../github/gh.ts';
 import { describeReport, syncAll } from '../github/sync.ts';
@@ -26,7 +28,7 @@ import { showCommand, tracesCommand, webCommand } from '../langfuse-commands.ts'
 import type { CommandResult } from '../langfuse-commands.ts';
 import type { OPTIONS } from './help.ts';
 import { anthropicApi } from './connect.ts';
-import { liveBoard, liveSnapshot, postAction, printBoard, stdinText } from './live.ts';
+import { liveBoard, liveSnapshot, liveSteps, postAction, printBoard, stdinText } from './live.ts';
 
 /** What `main` hands to every command: the parsed arguments and the shared set-up. */
 export interface CommandContext {
@@ -353,6 +355,28 @@ export async function iteration(ctx: CommandContext): Promise<number> {
   }
   process.stderr.write('Usage: agent-mut iteration start <title> | end [--outcome <text>] | status\n');
   return 2;
+}
+
+export async function steps(ctx: CommandContext): Promise<number> {
+  const { values, port, store } = ctx;
+  const whole = (value: string | undefined, name: string): number | undefined => {
+    if (value === undefined) return undefined;
+    const parsed = Number(value.replace(/^#/, ''));
+    if (!Number.isInteger(parsed) || parsed < 1) throw new Error(`${name} must be a whole number above 0, not "${value}".`);
+    return parsed;
+  };
+  let filter: LedgerFilter;
+  try {
+    filter = { issue: whole(values.issue, '--issue'), card: values.card, agent: values.agent, run: values.run, outcome: values.outcome, limit: whole(values.limit, '-n') };
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    return 2;
+  }
+  // Through the running workspace when there is one, like `status`; otherwise the file, which is of this machine anyway.
+  const entries = (await liveSteps(port, store.projectDir)) ?? readLedgerFile(ledgerPath(store.projectDir)).entries;
+  const selected = filterEntries(entries, filter);
+  process.stdout.write(`${values.json ? JSON.stringify(selected, null, 2) : formatEntries(selected)}\n`);
+  return 0;
 }
 
 export async function status(ctx: CommandContext): Promise<number> {

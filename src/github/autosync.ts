@@ -101,7 +101,8 @@ export class AutoSync {
   }
 
   private readonly onChange = (kind: string): void => {
-    if (kind === 'log' || this.running || !this.on) return;
+    // The activity log and the step ledger are never shared.
+    if (kind === 'log' || kind === 'steps' || this.running || !this.on) return;
     this.settle();
   };
 
