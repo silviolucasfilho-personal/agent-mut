@@ -56,6 +56,7 @@ agent-mut render             print the interface as Markdown
 agent-mut act <action> [json]  send an action, as a button of the interface would
 agent-mut chat [--new] [message]  ask the chat; without a message, on a terminal, a conversation
 agent-mut run [start|stop|status]  let the agents work through the board on their own
+agent-mut activity [--agent NAME] [--grep TEXT] [-n LIMIT] [--json]  print the activity log, newest first (see "The activity log")
 agent-mut iteration start <title> | end [--outcome <text>] | status  track work done outside the board as an issue labelled `iteration`
 agent-mut langfuse traces | show | web  read the traces back from Langfuse (see "Find the traces of an issue in Langfuse")
   --port <n>  --repo <owner/name>  --no-github  --model <name>
@@ -548,6 +549,37 @@ in it, and are shared by sync. With no rules, a card moves to any column.
 
 ## Observability
 
+### The activity log
+
+Every agent writes what it does to the activity log, `.agent-mut/activity.jsonl`. The log keeps the newest 200
+lines, in memory and in the file; older lines are dropped, and keeping more is not part of this version.
+
+The *Activity* tab shows the log newest first. Above the list, *Agent* picks one agent ("All" is every agent; it
+lists each agent that wrote a line of the log, and gains a name as soon as a new agent writes) and *Filter* takes a
+text; *Apply filter*, or Enter in the field, applies both (`activity.filter`). A line shows when it is written by the
+chosen agent and holds the text, case ignored, in its agent's name, its message or its trace id. The text is plain
+text, never a pattern: `.*` finds the lines that hold `.*`. An empty text shows every line. The filter is kept in
+memory for the workspace (not across a restart); a new line that matches appears at once, and one that does not stays
+hidden.
+
+The tab shows 60 lines and, under the list, a count such as "60 of 187 lines": the lines shown, and the lines that
+match the filter. *Show more* (`activity.more`) shows every matching line the log holds, and is hidden when all of
+them are shown; changing the filter shows 60 again.
+
+```sh
+agent-mut act activity.filter '{"text":"failed","agent":"builder"}'   # "agent": "" or "All" is every agent
+agent-mut act activity.more
+agent-mut activity                                    # the newest 60 lines: time, agent, message, trace id
+agent-mut activity --agent builder --grep failed -n 5
+agent-mut activity --json -n 200                      # each line as stored, one JSON object per line
+```
+
+`agent-mut activity` reads `.agent-mut/activity.jsonl`, also while a workspace runs, and matches `--agent` and
+`--grep` exactly as the tab's *Agent* and *Filter* do (both use `src/core/activity.ts`). `-n` (60 by default) must be
+a whole number above 0, otherwise the command prints an error and exits with 2; it shows no more than the log holds.
+Without a log it prints nothing and exits with 0. A line of the file that does not parse is skipped, here and in the
+tab.
+
 ### The step ledger
 
 Every step of a column agent and every model call outside a step is one line of
@@ -780,6 +812,7 @@ src/agents/actions/spec.ts         the spec agent and `changeSpec`: create, edit
 src/agents/actions/run.ts          the run agent and the run controller of each workspace
 src/agents/actions/agents.ts       the agent builder: draft, save, edit and delete the agents of the columns
 src/agents/actions/sync.ts         the sync agent: sync with GitHub, automatic sync on or off
+src/agents/actions/activity.ts     the activity agent: the filter and *Show more* of the Activity tab
 src/agents/actions/settings.ts     the settings agent (provider and model of the Ask box) and the surface agent
 src/agents/actions/assistant.ts    the assistant agent behind the Ask box: operations and generated panels
 src/agents/steps/shared.ts         what the steps of a column agent share: question schemas, the spec prompt, outcomes
@@ -806,6 +839,7 @@ src/cli/commands.ts                the commands, one function each: a new comman
 src/cli/doctor.ts                  `agent-mut doctor`: the read-only checks of the workspace, run before the shared set-up
 src/cli/                           helpers of bin/agent-mut.ts: help text and options, the Anthropic API and GitHub connections, the client of the running workspace
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
+src/core/activity.ts               the matching of the activity log, shared by the Activity tab and `agent-mut activity`
 src/core/ledger.ts                 the step ledger `.agent-mut/steps.jsonl`: its entries, read, append, filters and table
 src/a2ui/                          protocol types, the catalog and its validator, surface state
 src/a2ui/markdown.ts               the Markdown renderer behind `agent-mut render`
