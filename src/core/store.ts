@@ -157,16 +157,24 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   text: string;
   time: string;
+  /** Of an answer: what the chat read for it, as short labels such as `spec #92`; absent when it read nothing. */
+  read?: string[];
 }
 
 /** The id of a conversation started at `date`: its UTC time as `YYYYMMDD-HHMMSS`. */
 export const chatIdOf = (date: Date): string => date.toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
 
+/** The message as it is kept: `read` only when it lists something. */
+const chatMessageOf = (m: ChatMessage): ChatMessage => {
+  const read = Array.isArray(m.read) ? m.read.filter((label): label is string => typeof label === 'string') : [];
+  return { role: m.role, text: m.text, time: m.time, ...(read.length > 0 ? { read } : {}) };
+};
+
 function readChat(raw: unknown): ChatMessage[] {
   if (!Array.isArray(raw)) return [];
-  return raw.filter(
-    (m): m is ChatMessage => m !== null && typeof m === 'object' && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string' && typeof m.time === 'string',
-  );
+  return raw
+    .filter((m): m is ChatMessage => m !== null && typeof m === 'object' && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string' && typeof m.time === 'string')
+    .map(chatMessageOf);
 }
 
 /** The providers of the calls that are not a column agent's step: the Ask box, agent drafts and agent screens. */
@@ -742,7 +750,7 @@ export class Store extends EventEmitter {
   /** Adds a message to the current conversation, starting one when there is none, and writes its file. */
   addChatMessage(message: ChatMessage): void {
     if (!this.meta.currentChat) this.startChat(new Date());
-    this.chatLog.push({ role: message.role, text: message.text, time: message.time });
+    this.chatLog.push(chatMessageOf(message));
     this.writeChat();
     this.emit('change', 'chat');
   }

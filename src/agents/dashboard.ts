@@ -68,6 +68,8 @@ export function chatComponents(): Component[] {
         ui.add('Divider'),
         ui.add('Text', { text: bind('plain'), plain: true }),
         ui.add('Text', { text: bind('markdown') }),
+        // "Read: spec #92, …" under an answer that looked things up; empty otherwise.
+        ui.add('Text', { text: bind('read'), plain: true, variant: 'caption' }),
       ]),
     },
     'chat_message',
@@ -497,14 +499,16 @@ export class Dashboard {
 
   /**
    * The conversation as the chat panel shows it: who wrote each message and when, its text as `plain` (the user's)
-   * or `markdown` (the answer) with the other one empty, the answering line, and the suggestions while it is empty.
+   * or `markdown` (the answer) with the other one empty, `read` ("Read: spec #92, …" or empty), the answering line,
+   * and the suggestions while it is empty.
    */
   private chatPanelData(): JsonObject {
     const messages = this.store.chatMessages();
     return {
       messages: messages.map((m) => {
         const user = m.role === 'user';
-        return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text };
+        const read = m.read && m.read.length > 0 ? `Read: ${m.read.join(', ')}` : '';
+        return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text, read };
       }),
       answering: this.store.chatBusy ? CHAT_ANSWERING : '',
       suggestions: messages.length === 0 ? CHAT_SUGGESTIONS.map((text) => ({ text })) : [],
