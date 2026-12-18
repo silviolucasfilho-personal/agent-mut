@@ -651,6 +651,7 @@ src/agents/builtin.ts              flow · spec · agent (the builder) · sync �
 src/agents/steps/shared.ts         what the steps of a column agent share: question schemas, the spec prompt, outcomes
 src/agents/steps/rewrite.ts        the rewrite step of a column agent with no tools or `read`
 src/agents/steps/build.ts          the build step of a column agent with `edit`: commit, checks, publish
+src/agents/steps/review.ts         the review step of a column agent with `review`: merge the base, review, merge, label
 src/agents/assistant-setting.ts    the provider of the Ask box, agent drafts and agent screens
 src/agents/dashboard.ts            generates the interface from the flow, specs and agents
 src/agents/harness.ts              the harnesses, the install check and the save check
