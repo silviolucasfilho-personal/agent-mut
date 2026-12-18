@@ -13,7 +13,7 @@ import type { IssueTraceRow, QuietRead, TraceReads, TreeNode } from '../langfuse
 import { effectiveAssistant } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
-import { DEFAULT_ACTIVITY_VIEW, agentData, archivedData, boardData, commentData, countData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData } from './views/data.ts';
+import { DEFAULT_ACTIVITY_VIEW, agentData, archivedData, boardData, commentData, costCell, countData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
 import type { ActivityView } from './views/data.ts';
@@ -55,7 +55,7 @@ const traceRowData = (row: IssueTraceRow): JsonObject => ({
   step: row.step,
   outcome: row.outcome,
   duration: row.duration,
-  cost: row.cost,
+  ...costCell(row),
   open: `[Open](${row.url})`,
 });
 
@@ -187,21 +187,28 @@ export class Dashboard {
   }
 
   /**
-   * Reads the traces of the open spec's issue into the Traces section. Called when the panel opens and on Refresh,
-   * never on its own. The panel is not held up: it shows "Reading from Langfuse…" until the answer comes, and a
-   * failure is one sentence (`TRACES_UNREADABLE`, or the rate-limit message), inside the section only.
+   * Reads the traces of the open spec's issue into the Traces section, without their costs. Called when the panel
+   * opens and on Refresh, never on its own; with `cost` (*Show costs*) it reads the rows again with their costs and
+   * the note when some were not read. The panel is not held up: it shows "Reading from Langfuse…" until the answer
+   * comes, and a failure is one sentence (`TRACES_UNREADABLE`, `TRACES_SLOW` or the rate-limit message), inside the
+   * section only.
    */
-  async readTraces(id: string): Promise<void> {
+  async readTraces(id: string, cost = false): Promise<void> {
     const spec = this.store.getSpec(id);
     if (!spec) throw new Error('That spec no longer exists.');
     if (!this.traceReads) return this.status(TRACES_UNREADABLE);
     // Only the open panel has a section to fill.
     if (this.editingSpec !== id || spec.issue === undefined) return;
     const count = ++this.traceReadCount;
-    this.surfaces.setData(EDITOR_SURFACE, '/traces', { state: READING_LANGFUSE, rows: [] });
-    const read = await this.traceReads.rows(spec.issue);
+    // The rows stay while their costs are read.
+    if (cost) this.surfaces.setData(EDITOR_SURFACE, '/traces/state', READING_LANGFUSE);
+    else this.surfaces.setData(EDITOR_SURFACE, '/traces', { state: READING_LANGFUSE, rows: [] });
+    const read = await this.traceReads.rows(spec.issue, cost);
     if (count !== this.traceReadCount || this.editingSpec !== id) return;
-    this.surfaces.setData(EDITOR_SURFACE, '/traces', read.ok ? tracesData(tracesState(read.value.rows.length), read.value.rows.map(traceRowData), read.value) : { state: read.message, rows: [] });
+    if (!read.ok) return this.surfaces.setData(EDITOR_SURFACE, '/traces', { state: read.message, rows: [] });
+    const { rows } = read.value;
+    const data = tracesData(tracesState(rows.length), rows.map(traceRowData), read.value, 'section');
+    this.surfaces.setData(EDITOR_SURFACE, '/traces', { ...data, showCosts: rows.length > 0 ? [{ id }] : [] });
   }
 
   /**
@@ -270,8 +277,8 @@ export class Dashboard {
 
   /**
    * One read of the Langfuse panel, through the reads of the Spec panel (`setTraceReads`): each waits at most their
-   * time limit (20 seconds), and a failure, the time limit or Langfuse without reads is the one sentence of
-   * `TRACES_UNREADABLE` (the rate-limit message when Langfuse limits reads), never the error. `show` gets the answer only when the panel is still the one that asked: it
+   * time limit (20 seconds), and a failure or Langfuse without reads is the one sentence of `TRACES_UNREADABLE`
+   * (`TRACES_SLOW` for the time limit, the rate-limit message when Langfuse limits reads), never the error. `show` gets the answer only when the panel is still the one that asked: it
    * was not closed or opened again, and no newer read of the same `kind` started since. The answer is returned either way.
    */
   async readLangfuse<T>(kind: string, read: (reads: TraceReads) => Promise<QuietRead<T>>, show: (result: QuietRead<T>) => void): Promise<QuietRead<T>> {

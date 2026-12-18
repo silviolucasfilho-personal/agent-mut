@@ -19,6 +19,26 @@ export const COST_CACHE_MS = 10 * 60_000;
 /** Most costs kept: the oldest goes first. */
 const MAX_COSTS_KEPT = 1000;
 
+/** The longest the costs of one list are read. */
+export const COST_READ_MS = 12_000;
+/** The most HTTP requests the costs of one list may send: second pages and a retry count, answers from the cache do not. */
+export const COST_READ_REQUESTS = 25;
+/** The most cost reads in flight at once for one list: Langfuse lets only a few of a burst through. */
+export const COST_READS_AT_ONCE = 3;
+
+/** A cost read stopped before a request because its budget was spent: nothing was sent. */
+export class BudgetSpent extends Error {
+  constructor() {
+    super('The budget of the cost read is spent');
+  }
+}
+
+/** What the cost reads of one list may still send: `take()` is asked before each HTTP request; `signal` ends those in flight. */
+export interface RequestBudget {
+  take(): boolean;
+  signal?: AbortSignal;
+}
+
 /** Langfuse refused a read for its rate limit. It carries only the number of seconds to wait: no URL, header or key. */
 export class RateLimited extends Error {
   readonly retryAfterSeconds: number;
@@ -92,8 +112,9 @@ export interface LangfuseReader {
   /**
    * The cost of one trace, summed over its observations; undefined when none has one. The real reader keeps the cost
    * of a `finished` trace (its root has an end time) for 10 minutes; an open trace and a failed read are read again.
+   * With `budget`, each HTTP request asks it first and `BudgetSpent` is thrown when it says no; a kept cost asks nothing.
    */
-  traceCost(traceId: string, finished: boolean): Promise<number | undefined>;
+  traceCost(traceId: string, finished: boolean, budget?: RequestBudget): Promise<number | undefined>;
 }
 
 const OBSERVATIONS = '/api/public/v2/observations';
@@ -187,11 +208,14 @@ export function createLangfuseReader(config: LangfuseConfig, fetcher: typeof fet
   const wait = clock.wait ?? sleep;
   const now = clock.now ?? Date.now;
 
-  const get = async (path: string, params: Record<string, string> = {}): Promise<Record<string, unknown>> => {
+  const get = async (path: string, params: Record<string, string> = {}, budget?: RequestBudget): Promise<Record<string, unknown>> => {
     const url = new URL(`${baseUrl}${path}`);
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
     for (let attempt = 1; ; attempt++) {
-      const response = await fetcher(url, { headers: { authorization, accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
+      // Every request of a budget counts, the retry of a 429 too.
+      if (budget && !budget.take()) throw new BudgetSpent();
+      const signal = budget?.signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), budget.signal]) : AbortSignal.timeout(timeoutMs);
+      const response = await fetcher(url, { headers: { authorization, accept: 'application/json' }, signal });
       if (response.status === 429) {
         // Only the number leaves the answer: the response itself is dropped.
         const seconds = parseRetryAfter(response.headers.get('retry-after'));
@@ -206,11 +230,11 @@ export function createLangfuseReader(config: LangfuseConfig, fetcher: typeof fet
   };
 
   /** Reads pages until `limit` observations are kept or the cursor ends. */
-  const pages = async (params: Record<string, string>, limit: number, keep: (o: Observation) => boolean = () => true): Promise<Observation[]> => {
+  const pages = async (params: Record<string, string>, limit: number, keep: (o: Observation) => boolean = () => true, budget?: RequestBudget): Promise<Observation[]> => {
     const found: Observation[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES && found.length < limit; page++) {
-      const body = await get(OBSERVATIONS, { fields: FIELDS, ...params, limit: String(Math.min(PAGE_SIZE, limit - found.length)), ...(cursor ? { cursor } : {}) });
+      const body = await get(OBSERVATIONS, { fields: FIELDS, ...params, limit: String(Math.min(PAGE_SIZE, limit - found.length)), ...(cursor ? { cursor } : {}) }, budget);
       for (const raw of Array.isArray(body.data) ? body.data : []) {
         const observation = parseObservation(raw);
         if (observation && keep(observation)) found.push(observation);
@@ -221,8 +245,8 @@ export function createLangfuseReader(config: LangfuseConfig, fetcher: typeof fet
     return found.slice(0, limit);
   };
 
-  const observations = (traceId: string, options: { content?: boolean } = {}): Promise<Observation[]> =>
-    pages({ traceId, ...(options.content ? { fields: CONTENT_FIELDS } : {}) }, MAX_TRACE_OBSERVATIONS, (o) => o.traceId === traceId);
+  const observations = (traceId: string, options: { content?: boolean } = {}, budget?: RequestBudget): Promise<Observation[]> =>
+    pages({ traceId, ...(options.content ? { fields: CONTENT_FIELDS } : {}) }, MAX_TRACE_OBSERVATIONS, (o) => o.traceId === traceId, budget);
 
   /** The costs of finished traces read so far, by trace id, in memory only: numbers and the time they were read. */
   const costs = new Map<string, { cost: number | undefined; at: number }>();
@@ -243,12 +267,12 @@ export function createLangfuseReader(config: LangfuseConfig, fetcher: typeof fet
       return (await pages(params, query.limit, matches)).sort(newestFirst);
     },
     observations,
-    async traceCost(traceId, finished) {
+    async traceCost(traceId, finished, budget) {
       const kept = costs.get(traceId);
       if (kept && now() - kept.at < COST_CACHE_MS) return kept.cost;
       costs.delete(traceId);
-      // A failed read throws before anything is kept, so it is read again next time.
-      const cost = costOf(await observations(traceId));
+      // A failed read, or one stopped by its budget after a first page, throws before anything is kept, so it is read again next time.
+      const cost = costOf(await observations(traceId, {}, budget));
       if (finished) {
         if (costs.size >= MAX_COSTS_KEPT) costs.delete(costs.keys().next().value!);
         costs.set(traceId, { cost, at: now() });
@@ -270,6 +294,82 @@ export function createLangfuseReader(config: LangfuseConfig, fetcher: typeof fet
       return asked;
     },
   };
+}
+
+/** The limits of one cost phase; each is left out for its default. */
+export interface CostBudget {
+  /** The time (of `now`) the phase must end by, whatever is left of its 12 seconds: the end of the list's own read. */
+  deadline?: number;
+  maxMs?: number;
+  maxRequests?: number;
+  concurrency?: number;
+  /** The clock, in ms: `Date.now` unless given. */
+  now?: () => number;
+}
+
+/** The costs of a list, in its order (undefined: not read, or no observation has one), and how many of `total` were read. */
+export interface TraceCosts {
+  costs: Array<number | undefined>;
+  read: number;
+  total: number;
+}
+
+/**
+ * Reads the costs of `traces` within a budget: the costs already kept first (they send nothing), then the others at most
+ * 3 at a time, until 12 seconds have passed, the deadline is reached or 25 HTTP requests were sent, whichever comes
+ * first. Then the requests still in flight are aborted and what was read is returned; a cost that was not read is never
+ * an error. The one function behind every list that shows costs: the panels and the command call it through `traceRows`.
+ */
+export function readTraceCosts(reader: LangfuseReader, traces: ReadonlyArray<{ traceId: string; finished: boolean }>, budget: CostBudget = {}): Promise<TraceCosts> {
+  const now = budget.now ?? Date.now;
+  const end = Math.min(now() + (budget.maxMs ?? COST_READ_MS), budget.deadline ?? Infinity);
+  const maxRequests = budget.maxRequests ?? COST_READ_REQUESTS;
+  const costs = new Array<number | undefined>(traces.length).fill(undefined);
+  const read = new Array<boolean>(traces.length).fill(false);
+  const controller = new AbortController();
+  let sent = 0;
+  let over = false;
+  const kept: RequestBudget = { take: () => false };
+  const live: RequestBudget = {
+    take: () => {
+      if (over || sent >= maxRequests || now() >= end) return false;
+      sent++;
+      return true;
+    },
+    signal: controller.signal,
+  };
+  const readOne = async (index: number, use: RequestBudget): Promise<void> => {
+    const trace = traces[index]!;
+    try {
+      const cost = await reader.traceCost(trace.traceId, trace.finished, use);
+      if (!over) [costs[index], read[index]] = [cost, true];
+    } catch {
+      // Not read (the budget, the rate limit, a failure): the row shows `-`.
+    }
+  };
+  return new Promise((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (): void => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      controller.abort();
+      resolve({ costs: [...costs], read: read.filter(Boolean).length, total: traces.length });
+    };
+    timer = setTimeout(finish, Math.max(0, end - now()));
+    void (async () => {
+      await Promise.all(traces.map((_, index) => readOne(index, kept)));
+      let next = 0;
+      const worker = async (): Promise<void> => {
+        while (!over && next < traces.length) {
+          const index = next++;
+          if (!read[index]) await readOne(index, live);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(budget.concurrency ?? COST_READS_AT_ONCE, traces.length) }, worker));
+      finish();
+    })();
+  });
 }
 
 /** The message of a reader's failure, without the keys. */

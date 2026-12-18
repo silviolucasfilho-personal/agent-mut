@@ -15,8 +15,8 @@ import { specHistory, totalsLine } from '../../core/specHistory.ts';
 import type { HistoryRow, OutcomeTone } from '../../core/specHistory.ts';
 import type { StepsView } from '../../core/stepsView.ts';
 import { describeSource } from '../../langfuse.ts';
-import { DEFAULT_TRACE_LIMIT, costNotReadLine } from '../../langfuse-commands.ts';
-import type { IssueTraceRow, PanelLink, TraceList } from '../../langfuse-commands.ts';
+import { DEFAULT_TRACE_LIMIT, costNote } from '../../langfuse-commands.ts';
+import type { IssueTraceRow, NotePlace, PanelLink, TraceList } from '../../langfuse-commands.ts';
 import { effectiveAssistant } from '../assistant-setting.ts';
 import { DEFAULT_HARNESS, harnessById } from '../harness.ts';
 import { describeRun } from '../run.ts';
@@ -363,7 +363,8 @@ export const NO_TRACES = 'No traces match.';
 export type LangfusePanel = {
   prompts: { state: string; rows: Array<{ agent: string; source: string }> };
   push: string;
-  filters: { issue: string; step: string; outcome: string[]; run: string };
+  /** The filters of Traces; `showCost` is the "Show cost" box, off each time the panel opens. */
+  filters: { issue: string; step: string; outcome: string[]; run: string; showCost: boolean };
   traces: { state: string; rows: JsonObject[] };
   links: { state: string; text: string };
 };
@@ -373,7 +374,7 @@ export function langfusePanelData(on: boolean, reading: string): LangfusePanel {
   return {
     prompts: { state: on ? reading : '', rows: [] },
     push: '',
-    filters: { issue: '', step: '', outcome: [''], run: '' },
+    filters: { issue: '', step: '', outcome: [''], run: '', showCost: false },
     traces: { state: on ? LANGFUSE_SEARCH_FIRST : '', rows: [] },
     links: { state: on ? reading : '', text: '' },
   };
@@ -395,17 +396,20 @@ export const langfuseTraceRow = (row: IssueTraceRow): JsonObject => ({
   issue: row.issue,
   outcome: row.outcome,
   duration: row.duration,
-  cost: row.cost,
+  ...costCell(row),
   open: `[Open](${row.url})`,
 });
 
+/** The cost cell of a row: none when the costs were not read, so that the column stays empty. */
+export const costCell = (row: IssueTraceRow): JsonObject => (row.cost === undefined ? {} : { cost: row.cost });
+
 /**
- * The `/traces` data of both panels once Langfuse has answered: the line above, the rows, and `costs`, the line under
- * them, only when some costs could not be read.
+ * The `/traces` data of both panels once Langfuse has answered: the line above, the rows, and `costs`, the note under
+ * them, only when the costs were read and some were not; `where` names what to press for the rest.
  */
-export function tracesData(state: string, rows: JsonObject[], list: TraceList): JsonObject {
-  const line = costNotReadLine(list.costsMissing, list.rows.length);
-  return line ? { state, rows, costs: line } : { state, rows };
+export function tracesData(state: string, rows: JsonObject[], list: TraceList, where: NotePlace): JsonObject {
+  const note = list.costs && costNote(list.costs.read, list.costs.total, where);
+  return note ? { state, rows, costs: note } : { state, rows };
 }
 
 /** The line above the Traces rows once Langfuse has answered. */

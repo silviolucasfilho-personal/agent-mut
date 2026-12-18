@@ -65,7 +65,7 @@ function fieldText(input: JsonObject, key: string): string {
 }
 
 /** The filters of *Search*, as `langfuse traces` takes them: an empty field and "All" are no filter. An Issue that is not a whole number is refused. */
-export function searchFilters(input: JsonObject): { fields: LangfusePanel['filters'] } & ({ filters: TraceFilters } | { error: string }) {
+export function searchFilters(input: JsonObject): { fields: Omit<LangfusePanel['filters'], 'showCost'> } & ({ filters: TraceFilters } | { error: string }) {
   const issue = fieldText(input, 'issue');
   const step = fieldText(input, 'step');
   const run = fieldText(input, 'run');
@@ -103,12 +103,14 @@ export const langfuseAgent: Agent = {
       // The rows show the new state without a second click.
       await readPrompts(context);
     },
-    // `agent-mut langfuse traces` with the filters of the panel: the newest 20, newest first, and the links of `langfuse web`.
+    // `agent-mut langfuse traces` with the filters of the panel: the newest 20, newest first, and the links of `langfuse web`;
+    // their costs only with "Show cost".
     traces: async (input, context) => {
       const { dashboard } = context;
       if (!ensureOpen(context)) return dashboard.status(`⚠ ${LANGFUSE_OFF}`);
       const search = searchFilters(input);
-      dashboard.setLangfuseData('/filters', search.fields);
+      const showCost = input.showCost === true;
+      dashboard.setLangfuseData('/filters', { ...search.fields, showCost });
       if ('error' in search) {
         // A search still on its way is dropped: its rows would not match the fields.
         dashboard.dropLangfuseRead('traces');
@@ -120,11 +122,11 @@ export const langfuseAgent: Agent = {
       const [read] = await Promise.all([
         dashboard.readLangfuse(
           'traces',
-          (reads) => reads.traces(filters),
+          (reads) => reads.traces(filters, showCost),
           (result) =>
             dashboard.setLangfuseData(
               '/traces',
-              result.ok ? tracesData(langfuseTracesState(result.value.rows.length), result.value.rows.map(langfuseTraceRow), result.value) : { state: result.message, rows: [] },
+              result.ok ? tracesData(langfuseTracesState(result.value.rows.length), result.value.rows.map(langfuseTraceRow), result.value, 'panel') : { state: result.message, rows: [] },
             ),
         ),
         readLinks(context, { issue: filters.issue, run: filters.run }),

@@ -15,7 +15,7 @@ import type { WorkRequest, WorkResult } from '../src/agents/llm.ts';
 import { MAX_TREE_TEXT, UNTRUSTED_NOTE, createTraceTools } from '../src/agents/trace-tools.ts';
 import { normalizeTools } from '../src/core/store.ts';
 import type { Tool } from '../src/core/store.ts';
-import { TRACES_UNREADABLE, showCommand, traceRows, traceRowsText, tracesCommand } from '../src/langfuse-commands.ts';
+import { COSTS_NOT_READ, TRACES_SLOW, TRACES_UNREADABLE, showCommand, traceRows, traceRowsText, tracesCommand } from '../src/langfuse-commands.ts';
 import type { Observation } from '../src/langfuse-read.ts';
 import type { ContentMode } from '../src/trace-content.ts';
 import { FakeGitHub, FakeLangfuseReader, FakeLlm, RecordingLangfuse, anyProgram, contentIn, tempProject, tracesNamed, workspace } from './helpers.ts';
@@ -109,18 +109,20 @@ test('list_traces gives the rows of langfuse traces for the same filters: newest
   issueTraces(reader, 60);
   const { execute } = createTraceTools(reader, REPO);
 
+  // The table of the command without --cost, and once the line that says the costs were not read.
   const twenty = await execute('list_traces', { issue: 7 });
   assert.equal(twenty.isError, false);
-  assert.equal(twenty.text, (await tracesCommand(reader, REPO, { issue: 7 })).text);
+  assert.equal(twenty.text, `${(await tracesCommand(reader, REPO, { issue: 7 })).text}\n${COSTS_NOT_READ}`);
   const lines = twenty.text.split('\n');
-  assert.equal(lines.length, 21);
+  assert.equal(lines.length, 22);
   assert.match(lines[1]!, /t59$/);
   assert.match(lines[20]!, /t40$/);
+  assert.doesNotMatch(twenty.text, /COST|\$0/);
 
   const capped = await execute('list_traces', { issue: 7, limit: 500 });
-  assert.equal(capped.text, (await tracesCommand(reader, REPO, { issue: 7, limit: 50 })).text);
-  assert.equal(capped.text.split('\n').length, 51);
-  assert.equal((await execute('list_traces', { issue: 7, limit: 0 })).text.split('\n').length, 2);
+  assert.equal(capped.text, `${(await tracesCommand(reader, REPO, { issue: 7, limit: 50 })).text}\n${COSTS_NOT_READ}`);
+  assert.equal(capped.text.split('\n').length, 52);
+  assert.equal((await execute('list_traces', { issue: 7, limit: 0 })).text.split('\n').length, 3);
   assert.equal((await execute('list_traces', { issue: 99 })).text, 'No traces match.');
 
   // Each filter reaches the reader as the command's does.
@@ -129,7 +131,7 @@ test('list_traces gives the rows of langfuse traces for the same filters: newest
   await tracesCommand(reader, REPO, { card: 's3', step: 'move-card', run: 'r1', outcome: 'blocked', actor: 'user', limit: 3 });
   assert.equal(reader.queries.length, 2);
   assert.deepEqual(reader.queries[0], reader.queries[1]);
-  assert.equal(traceRowsText((await traceRows(reader, REPO, { issue: 7 })).rows), twenty.text);
+  assert.equal(`${traceRowsText((await traceRows(reader, REPO, { issue: 7 })).rows)}\n${COSTS_NOT_READ}`, twenty.text);
 
   for (const input of [{ issue: '7' }, { issue: 7, shell: 'ls' }, { limit: 2.5 }, 'issue 7']) {
     const result = await execute('list_traces', input);
@@ -167,15 +169,16 @@ test('get_trace gives the tree text of langfuse show, cut at 20,000 characters w
   assert.deepEqual(await execute('write_trace', { trace: 'short' }), { text: 'unknown tool write_trace', isError: true });
 });
 
-test('a throwing reader, a hanging reader and Langfuse off give the fixed sentence with is_error, never an error text or a key', async () => {
+test('a throwing reader, a hanging reader and Langfuse off give a fixed sentence with is_error, never an error text or a key', async () => {
   const failing = new FakeLangfuseReader();
   failing.failing = `Langfuse answered 401 to https://langfuse.test/api/public/v2/observations with pk-lf-public:${SECRET}`;
   const readers = [failing, new HangingReader(), undefined];
   for (const reader of readers) {
     const { execute } = createTraceTools(reader, REPO, undefined, 20);
+    const text = reader instanceof HangingReader ? TRACES_SLOW : TRACES_UNREADABLE;
     for (const [name, input] of [['list_traces', { issue: 7 }], ['get_trace', { trace: 't1' }]] as const) {
       const result = await execute(name, input);
-      assert.deepEqual(result, { text: TRACES_UNREADABLE, isError: true }, `${name} with ${reader ? reader.constructor.name : 'no reader'}`);
+      assert.deepEqual(result, { text, isError: true }, `${name} with ${reader ? reader.constructor.name : 'no reader'}`);
     }
   }
   assert.doesNotMatch(TRACES_UNREADABLE, /sk-lf|pk-lf|https?:/);
@@ -229,7 +232,7 @@ test('through the API, the trace tools follow the file tools only when the reque
   assert.equal(granted.calls.length, 2);
   assert.deepEqual(granted.calls[0]!.tools.map((t: { name: string }) => t.name), ['read_file', 'list_files', 'search_files', 'list_traces', 'get_trace']);
   const [answered] = granted.calls[1]!.messages[2].content;
-  assert.deepEqual(answered, { type: 'tool_result', tool_use_id: 't1', content: (await tracesCommand(reader, REPO, { issue: 7 })).text });
+  assert.deepEqual(answered, { type: 'tool_result', tool_use_id: 't1', content: `${(await tracesCommand(reader, REPO, { issue: 7 })).text}\n${COSTS_NOT_READ}` });
 });
 
 // The column agent's step
@@ -291,7 +294,7 @@ test('a column agent gets the trace tools only with traces on the Anthropic API;
 
   const granted = await step('anthropic-api', ['read', 'traces']);
   assert.deepEqual(granted.request.traceTools!.tools.map((tool) => tool.name), ['list_traces', 'get_trace']);
-  assert.deepEqual(granted.llm.results, [{ text: (await tracesCommand(granted.reader, REPO, { issue: 7 })).text, isError: false }]);
+  assert.deepEqual(granted.llm.results, [{ text: `${(await tracesCommand(granted.reader, REPO, { issue: 7 })).text}\n${COSTS_NOT_READ}`, isError: false }]);
 });
 
 test('the calls are tool observations of the step; under metadata content they carry no result text', async () => {

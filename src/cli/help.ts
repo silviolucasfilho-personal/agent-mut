@@ -23,8 +23,8 @@ Usage:
                                  List the step ledger of this machine, newest first (20 by default); works without Langfuse
   agent-mut insights [--days N] [--json]  Print how the agents are doing over the last N days (7 by default), from the ledger
   agent-mut langfuse push | status  Create the Langfuse prompt of every agent that has none; show where each agent's instructions come from
-  agent-mut langfuse traces [--issue N | --card sN] [--step NAME] [--run ID] [--outcome X] [--actor X] [-n LIMIT]
-                                 List the traces, newest first (20 by default)
+  agent-mut langfuse traces [--issue N | --card sN] [--step NAME] [--run ID] [--outcome X] [--actor X] [-n LIMIT] [--cost]
+                                 List the traces, newest first (20 by default); --cost also reads their costs
   agent-mut langfuse show --trace ID | --issue N --step NAME [--last]  Print the observation tree of one trace
   agent-mut langfuse web [--issue N | --trace ID | --run ID] [--open]  Print (and open) the Langfuse page
 
@@ -47,7 +47,7 @@ Options:
   --new              chat: start a new conversation first
   --json             doctor: print the checks as a JSON list of {name, level, found, todo?}
   --outcome <text>   iteration end: what the work achieved, one paragraph; langfuse traces, steps: only this outcome
-  --issue, --card, --step, --run, --actor, --trace, -n, --last, --open  langfuse traces | show | web: see above
+  --issue, --card, --step, --run, --actor, --trace, -n, --last, --open, --cost  langfuse traces | show | web: see above
   --agent <name>     activity: only the lines of this agent
   --grep <text>      activity: only the lines that hold this text (case ignored; plain text, not a pattern)
   --json             activity: each line as stored, one JSON object per line
@@ -92,6 +92,7 @@ export const OPTIONS = {
   limit: { type: 'string', short: 'n' },
   grep: { type: 'string' },
   last: { type: 'boolean', default: false },
+  cost: { type: 'boolean', default: false },
   open: { type: 'boolean', default: false },
   agent: { type: 'string' },
   days: { type: 'string' },

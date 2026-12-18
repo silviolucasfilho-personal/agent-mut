@@ -10,7 +10,7 @@ import { filterEntries } from '../core/ledger.ts';
 import { waitingFor } from '../core/select.ts';
 import type { Spec, Store } from '../core/store.ts';
 import { effectiveGuardrails } from '../guardrails/check.ts';
-import { TRACES_UNREADABLE, costNotReadLine, readQuietly, traceRows, traceTreeText } from '../langfuse-commands.ts';
+import { COSTS_NOT_READ, TRACES_UNREADABLE, readQuietly, traceRows, traceTreeText } from '../langfuse-commands.ts';
 import type { QuietRead } from '../langfuse-commands.ts';
 import { TRACE_READ_TIMEOUT_MS } from '../langfuse-read.ts';
 import type { LangfuseReader } from '../langfuse-read.ts';
@@ -209,12 +209,10 @@ const TRACE_READERS = new Map<string, TraceReader>([
     ({ reader, repo, timeoutMs = TRACE_READ_TIMEOUT_MS }, id) => {
       const issue = issueOf(id);
       if (issue === undefined) return undefined;
-      // The rows of `agent-mut langfuse traces --issue N`: newest first, at most 20; with the line of the costs not read, when there are any.
+      // The rows of `agent-mut langfuse traces --issue N`: newest first, at most 20, one request; the costs are not read (`steps` has them).
       return readQuietly(reader, async (r) => {
-        const { rows, costsMissing } = await traceRows(r, repo, { issue });
-        if (rows.length === 0) return undefined;
-        const note = costNotReadLine(costsMissing, rows.length);
-        return note ? { rows, note } : rows;
+        const { rows } = await traceRows(r, repo, { issue });
+        return rows.length === 0 ? undefined : { rows, note: COSTS_NOT_READ };
       }, timeoutMs);
     },
   ],
@@ -259,9 +257,9 @@ export function readLookup(store: Store, lookup: Lookup): LookupResult {
 
 /**
  * Reads one lookup of the chat: `traces` and `trace` from Langfuse through `traces`, waiting at most 20 seconds, the
- * other kinds from the store. Never throws. When Langfuse is off, cannot be reached, is too slow or refuses the keys,
- * the result is the fixed sentence of the Traces section, and when it limits reads the rate-limit message: no key and
- * no error text reaches the model.
+ * other kinds from the store. Never throws. When Langfuse is off, cannot be reached or refuses the keys, the result is
+ * the fixed sentence of the Traces section, when it is too slow `TRACES_SLOW`, and when it limits reads the rate-limit
+ * message: no key and no error text reaches the model.
  */
 export async function readChatLookup(store: Store, lookup: Lookup, traces: TraceSource): Promise<LookupResult> {
   const read = TRACE_READERS.get(lookup.kind);

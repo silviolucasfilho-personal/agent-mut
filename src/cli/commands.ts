@@ -372,7 +372,7 @@ export async function langfuse(ctx: CommandContext): Promise<number> {
     const repo = github?.repo ?? store.repo ?? basename(store.projectDir);
     let result: CommandResult;
     if (verb === 'traces') {
-      result = await tracesCommand(langfuseReader, repo, { issue, card: values.card, step: values.step, run: values.run, outcome: values.outcome, actor: values.actor, limit });
+      result = await tracesCommand(langfuseReader, repo, { issue, card: values.card, step: values.step, run: values.run, outcome: values.outcome, actor: values.actor, limit }, { cost: values.cost });
     } else if (verb === 'show') {
       result = await showCommand(langfuseReader, repo, { trace: values.trace, issue, step: values.step, last: values.last });
     } else {

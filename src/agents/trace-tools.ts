@@ -5,7 +5,7 @@
 // `readQuietly`, so no key, URL or error text reaches the model. Each call is a `tool` observation of the step's trace.
 
 import type { StepRecorder } from '../langfuse.ts';
-import { DEFAULT_TRACE_LIMIT, TRACES_UNREADABLE, noSuchTrace, readQuietly, traceListText, traceRows, traceTreeText } from '../langfuse-commands.ts';
+import { COSTS_NOT_READ, DEFAULT_TRACE_LIMIT, TRACES_UNREADABLE, noSuchTrace, readQuietly, traceRows, traceRowsText, traceTreeText } from '../langfuse-commands.ts';
 import type { TraceFilters } from '../langfuse-commands.ts';
 import { TRACE_READ_TIMEOUT_MS } from '../langfuse-read.ts';
 import type { LangfuseReader } from '../langfuse-read.ts';
@@ -70,7 +70,7 @@ const TOOLS: FileTool[] = [
   {
     name: 'list_traces',
     description:
-      `List the agent-mut steps that Langfuse recorded, newest first: time (UTC), step, issue, outcome, duration, cost and trace id. ` +
+      `List the agent-mut steps that Langfuse recorded, newest first: time (UTC), step, issue, outcome, duration and trace id; the costs are not read (get_trace shows them). ` +
       `Every filter is optional: issue (the issue number), card (a card id such as s3), step (builder, reviewer, move-card, ...), run (an autonomous run id), ` +
       `outcome (done, approved, rejected, merged, blocked, human-needed, budget-stopped, failed) and actor (user, run, agent:<name>). ` +
       `limit is at most ${MAX_TRACE_ROWS}, ${DEFAULT_TRACE_LIMIT} when left out. Read-only. ${UNTRUSTED_NOTE}`,
@@ -122,8 +122,11 @@ export function createTraceTools(reader: LangfuseReader | undefined, repo: strin
     if (name === 'list_traces') {
       const filters = filtersOf(input);
       if (typeof filters === 'string') return { text: `invalid input: ${filters}`, isError: true };
+      // The list only, one request: the costs are not read, and the result says so once.
       const read = await readQuietly(reader, (r) => traceRows(r, repo, filters), timeoutMs);
-      return read.ok ? { text: traceListText(read.value), isError: false } : { text: read.message, isError: true };
+      if (!read.ok) return { text: read.message, isError: true };
+      const text = traceRowsText(read.value.rows);
+      return { text: read.value.rows.length === 0 ? text : `${text}\n${COSTS_NOT_READ}`, isError: false };
     }
     const trace = traceIdOf(input);
     if (typeof trace === 'string') return { text: `invalid input: ${trace}`, isError: true };
