@@ -1,10 +1,13 @@
 // chat: a conversation with the workspace about the flow and the specs. Each message is at most three model
-// calls that answer from a digest of the board and what the model asked to read (`chat-lookups.ts`); the chat
-// creates, changes and moves nothing.
+// calls that answer from a digest of the board and what the model asked to read (`chat-lookups.ts`). An answer
+// may propose specs; the chat itself creates, changes and moves nothing: a proposal becomes a spec only through
+// `chat.accept`, a person's button.
 
+import type { JsonObject } from '../a2ui/protocol.ts';
 import { effectiveBudgets } from '../core/flow.ts';
 import { pullRequestToShow, waitingFor } from '../core/select.ts';
-import type { ChatMessage, Spec, Store } from '../core/store.ts';
+import type { ChatMessage, ChatProposal, Spec, Store } from '../core/store.ts';
+import { createSpec } from './actions/spec.ts';
 import { assistantRequest } from './assistant-setting.ts';
 import { MAX_LOOKUPS, lookupsOf, nameOf, readLookup, renderLookupsBlock, specState } from './chat-lookups.ts';
 import type { LookupResult } from './chat-lookups.ts';
@@ -21,6 +24,13 @@ export const CHAT_BUSY = 'The chat is still answering.';
 export const MAX_CALLS = 3;
 /** What the last call of a message is told. */
 export const LAST_CALL = 'No more lookups are possible for this message: answer with what you have. Lookups you name now are ignored.';
+/** The limits of the proposals of one answer. */
+export const MAX_PROPOSALS = 5;
+export const PROPOSAL_TITLE = 200;
+export const PROPOSAL_BODY = 8_000;
+export const NO_PROPOSAL = 'That proposal does not exist.';
+export const PROPOSAL_ADDED = 'That proposal was already added.';
+export const PROPOSAL_DISMISSED = 'That proposal was dismissed.';
 
 const idNumber = (spec: Spec): number => Number(spec.id.slice(1)) || 0;
 
@@ -93,7 +103,8 @@ export function conversationWindow(messages: ChatMessage[]): ChatMessage[] {
 
 export const CHAT_SYSTEM = [
   'You are the chat of agent-mut, a local workspace for spec-driven development on a kanban board. Specs are Markdown documents shared as GitHub issues; the flow is the ordered list of board columns, and a column may have an agent that works on each spec that enters it.',
-  'Answer the message in <message> about the flow, the specs and what happened recently. You cannot create, change or move anything: you only answer.',
+  'Answer the message in <message> about the flow, the specs and what happened recently. You cannot create, change or move anything: you answer, and you may propose specs in "proposals". A proposal becomes a spec only when the user adds it.',
+  `Ideas: when the user talks over an idea of what to build next, discuss it first and ask about what is unclear. Look on the board for specs that already cover the idea, and name them instead of proposing a duplicate. Propose when the user asks for it or when the idea is concrete enough to write down. A proposal has a title (at most ${PROPOSAL_TITLE} characters) and a body in Markdown (at most ${PROPOSAL_BODY} characters) that says what should be built and why, in the user's terms, and lists the open points. Split an idea that is too large for one pull request into several proposals (at most ${MAX_PROPOSALS}) and say in the reply in which order they go. Leave "proposals" empty otherwise.`,
   'Answer from the digest in <workspace> and what you read in <lookups>. When neither holds the answer, say so instead of guessing.',
   `When the digest is not enough, name what to read in "lookups" (at most ${MAX_LOOKUPS}) instead of answering: agent-mut reads them, adds the results to <lookups> and asks you again; the reply of such an answer is not shown. At most ${MAX_CALLS} calls per message. Leave "lookups" empty when you answer.`,
   'Lookups ({kind, id}): spec (id: an issue number such as 92, or a card id such as s12): its title, column, state, whole text, what it waits for, its use against the budget and its pull requests. comments (same id): the newest comments of its issue. activity (id: empty, or text to look for): the newest lines of the activity log. run (id: a run id, or "last"): when, limits, why it ended and its steps. agent (id: its name): description, tools, harness, model and instructions. flow (id empty): columns, rules, budgets, checks and guardrails. What cannot be read gives "not found".',
@@ -115,8 +126,8 @@ export function chatPrompt(digest: string, window: ChatMessage[], text: string, 
   };
 }
 
-// No operations: the chat only answers, or names what it wants to read. `lookups` is required (empty when unused)
-// so that a provider that wants every field required accepts the schema.
+// No operations: the chat answers, names what it wants to read, or proposes specs. `lookups` and `proposals` are
+// required (empty when unused) so that a provider that wants every field required accepts the schema.
 const CHAT_SCHEMA = {
   type: 'object',
   properties: {
@@ -130,17 +141,65 @@ const CHAT_SCHEMA = {
         required: ['kind', 'id'],
       },
     },
+    proposals: {
+      type: 'array',
+      description: `Specs to propose, at most ${MAX_PROPOSALS}; empty when there is nothing to propose.`,
+      items: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: `At most ${PROPOSAL_TITLE} characters.` },
+          body: { type: 'string', description: `Markdown, at most ${PROPOSAL_BODY} characters: what should be built and why, in the user's terms, with the open points listed.` },
+        },
+        required: ['title', 'body'],
+      },
+    },
   },
-  required: ['reply', 'lookups'],
+  required: ['reply', 'lookups', 'proposals'],
 };
 
 /** The trimmed reply of an answer, or ''. */
 const replyOf = (answer: unknown): string =>
   answer !== null && typeof answer === 'object' && typeof (answer as { reply?: unknown }).reply === 'string' ? (answer as { reply: string }).reply.trim() : '';
 
+/** `text` cut to `max` code points, so that no surrogate pair is split. */
+const cut = (text: string, max: number): string => {
+  const points = [...text];
+  return points.length > max ? points.slice(0, max).join('') : text;
+};
+
+/**
+ * The proposals of an answer as they are kept: the first 5 that have a title and a body, the title cut to 200 and
+ * the body to 8,000 characters, each `open`. Anything that is not a list gives none.
+ */
+export function normalizeProposals(raw: unknown): ChatProposal[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((p): p is { title: string; body: string } => p !== null && typeof p === 'object' && typeof p.title === 'string' && p.title.trim() !== '' && typeof p.body === 'string')
+    .slice(0, MAX_PROPOSALS)
+    .map((p) => ({ title: cut(p.title.trim(), PROPOSAL_TITLE), body: cut(p.body.trim(), PROPOSAL_BODY), state: 'open' as const }));
+}
+
+const proposalsOf = (answer: unknown): ChatProposal[] =>
+  normalizeProposals(answer !== null && typeof answer === 'object' ? (answer as { proposals?: unknown }).proposals : undefined);
+
+/**
+ * The proposal that `chat.accept` and `chat.dismiss` name by `message` and `proposal` (indices in the current
+ * conversation, as the panel counts them), when it is still open; otherwise the refusal. Like `spec.create`, it
+ * asks for no role: every user may create a spec.
+ */
+function openProposal(store: Store, input: JsonObject): { message: number; proposal: number; found: ChatProposal } {
+  const { message, proposal } = input;
+  if (typeof message !== 'number' || typeof proposal !== 'number' || !Number.isInteger(message) || !Number.isInteger(proposal)) throw new Error(NO_PROPOSAL);
+  const found = store.chatMessages()[message]?.proposals?.[proposal];
+  if (!found) throw new Error(NO_PROPOSAL);
+  if (found.state === 'added') throw new Error(PROPOSAL_ADDED);
+  if (found.state === 'dismissed') throw new Error(PROPOSAL_DISMISSED);
+  return { message, proposal, found };
+}
+
 export const chatAgent: Agent = {
   name: 'chat',
-  description: 'Answers questions about the flow and the specs from the state of the board, in a conversation. Changes nothing.',
+  description: 'Answers questions about the flow and the specs from the state of the board, in a conversation, and proposes specs that a person may add. Changes nothing by itself.',
   actions: {
     // The panel beside the board; it never uses the full-screen loader of `Dashboard.trackGeneration`.
     open: (_input, { dashboard }) => dashboard.openChat(),
@@ -163,6 +222,7 @@ export const chatAgent: Agent = {
         const results: LookupResult[] = [];
         const read: string[] = [];
         let reply = '';
+        let proposals: ChatProposal[] = [];
         for (let call = 1; call <= MAX_CALLS; call++) {
           const last = call === MAX_CALLS;
           const request = { ...chatPrompt(digest, window, text, results.length > 0 ? renderLookupsBlock(results) : '', last), schema: CHAT_SCHEMA };
@@ -171,6 +231,7 @@ export const chatAgent: Agent = {
           const lookups = last ? [] : lookupsOf(answer);
           if (lookups.length === 0) {
             reply = replyOf(answer);
+            proposals = proposalsOf(answer);
             break;
           }
           for (const lookup of lookups) {
@@ -180,7 +241,8 @@ export const chatAgent: Agent = {
           }
         }
         if (!reply) throw new Error('The model gave no reply.');
-        store.addChatMessage({ role: 'assistant', text: reply, time: new Date().toISOString(), ...(read.length > 0 ? { read } : {}) });
+        // Proposals are only kept: nothing is created until a person adds one.
+        store.addChatMessage({ role: 'assistant', text: reply, time: new Date().toISOString(), ...(read.length > 0 ? { read } : {}), ...(proposals.length > 0 ? { proposals } : {}) });
         dashboard.status(reply);
       } finally {
         store.setChatBusy(false);
@@ -190,6 +252,22 @@ export const chatAgent: Agent = {
       if (store.chatBusy) throw new Error(CHAT_BUSY);
       store.newChat();
       dashboard.status('A new conversation has started.');
+    },
+    // A suggestion that starts a message instead of sending one ("I have an idea…"): it only fills the field.
+    fill: (input, { dashboard }) => dashboard.fillChatInput(typeof input.text === 'string' ? input.text.slice(0, MAX_MESSAGE) : ''),
+    // Adds a proposal to the first column as `spec.create` does, without opening the editor. No model call.
+    accept: (input, context) => {
+      const { store, dashboard } = context;
+      const { message, proposal, found } = openProposal(store, input);
+      const spec = createSpec(context, found.title, found.body);
+      store.setChatProposal(message, proposal, 'added', spec.id);
+      const column = store.flow.columns.find((c) => c.id === spec.column)?.title ?? spec.column;
+      dashboard.status(`Added "${spec.title}" to ${column} as ${spec.id}.`);
+    },
+    dismiss: (input, { store, dashboard }) => {
+      const { message, proposal, found } = openProposal(store, input);
+      store.setChatProposal(message, proposal, 'dismissed');
+      dashboard.status(`Dismissed "${found.title}".`);
     },
   },
 };

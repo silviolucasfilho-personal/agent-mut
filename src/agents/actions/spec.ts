@@ -55,6 +55,13 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
   return next;
 }
 
+/** Creates a spec in the first column: the `create-spec` step is recorded and the activity log gets its line. Opens nothing. */
+export function createSpec(context: Context, title: string, body: string | undefined): Spec {
+  const spec = context.store.createSpec({ title, body });
+  void recordStep(context, spec, 'create-spec', { outcome: 'done', input: { title, text: body }, log: { agent: 'spec', message: `created "${title}"` } });
+  return spec;
+}
+
 // ---------------------------------------------------------------------------
 // spec: creates, edits and moves specs.
 
@@ -85,12 +92,11 @@ export const specAgent: Agent = {
   description: 'Creates, edits and moves specs.',
   actions: {
     create: (input, context) => {
-      const { store, dashboard } = context;
+      const { dashboard } = context;
       const title = textOf(input, 'title', 200);
       if (!title) throw new Error('Type a title for the new spec.');
       const body = typeof input.body === 'string' ? input.body.slice(0, 60_000) : undefined;
-      const spec = store.createSpec({ title, body });
-      void recordStep(context, spec, 'create-spec', { outcome: 'done', input: { title, text: body }, log: { agent: 'spec', message: `created "${title}"` } });
+      const spec = createSpec(context, title, body);
       dashboard.setAppData('/draft/title', '');
       // The command line asks not to open the editor in somebody's browser.
       if (input.open !== false) dashboard.openSpec(spec.id);
