@@ -1,0 +1,32 @@
+// The built-in agent that shares the workspace through GitHub issues: it runs a sync
+// and turns automatic sync on or off for this machine.
+
+import { describeReport, syncOnce } from '../../github/sync.ts';
+import { stepRecorder } from '../step-trace.ts';
+import type { Agent } from '../runtime.ts';
+
+// ---------------------------------------------------------------------------
+// sync: shares everything through GitHub issues.
+
+export const syncAgent: Agent = {
+  name: 'sync',
+  description: 'Shares specs, the flow and the agents through GitHub issues.',
+  actions: {
+    run: async (_input, context) => {
+      const { store, dashboard, github, autoSync } = context;
+      if (!github) throw new Error('No GitHub repository was found. Run agent-mut inside a repository that `gh` can reach.');
+      dashboard.status(`Syncing with ${github.repo}…`);
+      const summary = describeReport(await syncOnce(store, github, { record: stepRecorder(context) }));
+      store.log('sync', summary);
+      dashboard.status(summary);
+      autoSync?.succeeded();
+    },
+    // Turns automatic sync on or off; the choice is kept for this machine.
+    auto: (input, { dashboard, autoSync }) => {
+      if (!autoSync) throw new Error('No GitHub repository was found, so there is nothing to sync with.');
+      const on = typeof input.on === 'boolean' ? input.on : !autoSync.on;
+      autoSync.setOn(on);
+      dashboard.status(on ? 'Automatic sync is on.' : 'Automatic sync is off. Use "Sync with GitHub" to share and pull.');
+    },
+  },
+};
