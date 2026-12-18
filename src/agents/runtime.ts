@@ -208,8 +208,13 @@ export class Runtime {
    * Runs an action. Failures are reported in the interface and the activity log, never thrown.
    * An action from a surface that a user-built agent declared goes to that agent only: the
    * owner is the one recorded when the surface was registered, and the action name is not used.
+   * The action shows in the app's `/pendingActions` until it has finished, so the renderer can show the slow ones.
    */
-  async dispatch(action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string }): Promise<void> {
+  dispatch(action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string }): Promise<void> {
+    return this.context.dashboard.trackAction(action.name.slice(0, 80), () => this.run(action));
+  }
+
+  private async run(action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string }): Promise<void> {
     const { store, dashboard, surfaces } = this.context;
     const owner = action.surfaceId === undefined ? undefined : surfaces.ownerOf(action.surfaceId);
     if (owner !== undefined) {

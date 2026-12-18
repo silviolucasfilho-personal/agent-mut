@@ -127,6 +127,7 @@ export class Dashboard {
       stepsFilter: this.stepsFilterData(),
       // No check has run yet: the checks never run on their own.
       healthLabel: healthLabel(undefined),
+      pendingActions: [],
     });
     this.store.on('change', (kind: ChangeKind) => {
       // Many changes in one turn (a sync, for example) become one refresh.
@@ -320,6 +321,31 @@ export class Dashboard {
   private setGenerating(count: number): void {
     this.generating = count;
     this.surfaces.setData(APP_SURFACE, '/generating', count);
+  }
+
+  /** The actions that run now, by id; the renderer shows a pill for each one that runs 300 ms or more. */
+  private readonly actions = new Map<number, { id: number; name: string; startedAt: number }>();
+  private actionCount = 0;
+
+  /**
+   * Runs an action and keeps it in `/pendingActions` of the app (`{ id, name, startedAt }`) until it settles, also
+   * when it fails. The result and the error are passed on as they are.
+   */
+  async trackAction<T>(name: string, work: () => Promise<T>): Promise<T> {
+    const id = ++this.actionCount;
+    this.actions.set(id, { id, name, startedAt: Date.now() });
+    this.showActions();
+    try {
+      return await work();
+    } finally {
+      this.actions.delete(id);
+      this.showActions();
+    }
+  }
+
+  private showActions(): void {
+    // An action may come before the app surface exists; then there is nothing to show it on.
+    if (this.surfaces.has(APP_SURFACE)) this.surfaces.setData(APP_SURFACE, '/pendingActions', [...this.actions.values()]);
   }
 
   /** The spec that is open in the editor. */
