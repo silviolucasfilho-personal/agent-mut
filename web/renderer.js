@@ -224,6 +224,12 @@ const renderers = {
   List(component, scope, surface, depth) {
     const node = flexContainer(component.direction === 'horizontal' ? 'list list-horizontal' : 'list', component, scope, surface, depth);
     if (node.childElementCount === 0) node.append(el('p', { class: 'empty' }, 'Nothing here yet.'));
+    // `stickToEnd`: render() keeps the list scrolled to its end, unless the user had scrolled away from it.
+    if (component.stickToEnd === true) {
+      node.classList.add('list-stick');
+      node.dataset.key = keyOf(component, scope);
+      node.dataset.stickEnd = '';
+    }
     return node;
   },
 
@@ -611,12 +617,21 @@ function renderComponent(id, scope, surface, depth = 0) {
 
 // --- Surfaces ---------------------------------------------------------------
 
+/** Whether a scrolling node shows its end, within a few pixels: its right end for a horizontal list, its bottom otherwise. */
+function isAtEnd(node) {
+  const STICK_SLACK = 8;
+  if (node.classList.contains('list-horizontal')) return node.scrollWidth - node.scrollLeft - node.clientWidth <= STICK_SLACK;
+  return node.scrollHeight - node.scrollTop - node.clientHeight <= STICK_SLACK;
+}
+
 /** Rebuilds a surface, keeping keyboard focus, the caret and scroll positions. */
 function render(surface) {
   const active = surface.body.contains(document.activeElement) ? document.activeElement : null;
   const focusKey = active?.dataset.key;
   const caret = active && 'selectionStart' in active && active.type !== 'number' ? [active.selectionStart, active.selectionEnd] : null;
   const scrolls = [...surface.body.querySelectorAll('[data-key]')].filter((n) => n.scrollTop > 0).map((n) => [n.dataset.key, n.scrollTop]);
+  // Measured before the update: whether each list with `stickToEnd` was at (or within a few pixels of) its end.
+  const atEnd = new Map([...surface.body.querySelectorAll('[data-stick-end]')].map((n) => [n.dataset.key, { end: isAtEnd(n), left: n.scrollLeft }]));
 
   const root = surface.components.has('root') ? renderComponent('root', '', surface) : el('p', { class: 'empty' }, 'Waiting for the agents…');
   surface.body.replaceChildren(root);
@@ -625,6 +640,15 @@ function render(surface) {
   for (const [key, top] of scrolls) {
     const node = find(key);
     if (node) node.scrollTop = top;
+  }
+  // A list that is new, or was at its end, goes to its end; one the user scrolled away from keeps its position.
+  for (const node of surface.body.querySelectorAll('[data-stick-end]')) {
+    const before = atEnd.get(node.dataset.key);
+    const horizontal = node.classList.contains('list-horizontal');
+    if (before && !before.end) {
+      if (horizontal) node.scrollLeft = before.left;
+    } else if (horizontal) node.scrollLeft = node.scrollWidth;
+    else node.scrollTop = node.scrollHeight;
   }
   if (focusKey) {
     const node = find(focusKey);

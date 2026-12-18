@@ -23,6 +23,11 @@ export const ARCHIVE_SURFACE = 'archive_confirm';
 export const ANSWER_SURFACE = 'spec_answers';
 export const SETTINGS_SURFACE = 'settings';
 export const TRACE_TREE_SURFACE = 'trace_tree';
+export const CHAT_SURFACE = 'chat';
+/** The line under the last message of the chat panel while the chat answers. */
+export const CHAT_ANSWERING = 'agent-mut is answering…';
+/** What an empty conversation offers to ask; each is sent as it is. */
+export const CHAT_SUGGESTIONS = ['What is blocked, and why?', 'What happened in the last run?', 'What should I look at next?'];
 /** What the Traces section and the tree panel show while Langfuse is being read. */
 export const READING_LANGFUSE = 'Reading from Langfuse…';
 export const GENERATED_PREFIX = 'gen_';
@@ -54,6 +59,46 @@ const traceRowData = (row: IssueTraceRow): JsonObject => ({
   cost: row.cost,
   open: `[Open](${row.url})`,
 });
+
+/** A time as the activity log shows it: `14:03:12`. */
+const clockTime = (time: string): string => new Date(time).toLocaleTimeString('en-GB');
+
+/**
+ * The chat panel: the messages of the current conversation (oldest first, the list kept at its end), the answering
+ * line, the suggestions of an empty conversation, the field and its buttons. It binds to `/chat` and `/input` only:
+ * what shows depends on the data (an empty text and an empty suggestion list take no room), so the components never
+ * change. A user message is plain text; the answer is Markdown.
+ */
+export function chatComponents(): Component[] {
+  const ui = new Builder('chat');
+  const message = ui.add(
+    'Card',
+    {
+      child: ui.column([
+        ui.row([ui.text(bind('author'), 'h5'), ui.text(bind('time'), 'caption')], { align: 'center' }),
+        // Also makes each message a block of its own in the Markdown render, so that an answer keeps its lines.
+        ui.add('Divider'),
+        ui.add('Text', { text: bind('plain'), plain: true }),
+        ui.add('Text', { text: bind('markdown') }),
+      ]),
+    },
+    'chat_message',
+  );
+  const suggestion = ui.add('Button', { child: ui.text(bind('text')), action: event('chat.send', { text: bind('text') }) }, 'chat_suggestion');
+  ui.column(
+    [
+      ui.text('Chat', 'h3'),
+      ui.add('List', { children: each('/chat/messages', message), stickToEnd: true }, 'chat_messages'),
+      ui.add('Text', { text: bind('/chat/answering'), variant: 'caption', '@accessibility': { live: 'polite' } }, 'chat_answering'),
+      ui.row(each('/chat/suggestions', suggestion), {}, 'chat_suggestions'),
+      ui.add('TextField', { label: 'Message', value: bind('/input'), variant: 'longText' }, 'chat_input'),
+      ui.row([ui.button('Send', event('chat.send', { text: bind('/input') }), 'primary'), ui.button('New conversation', event('chat.new'))]),
+    ],
+    {},
+    'root',
+  );
+  return ui.components;
+}
 
 export class Dashboard {
   private readonly store: Store;
@@ -299,10 +344,21 @@ export class Dashboard {
     if (reads) void this.readTraces(id).catch(() => {});
   }
 
+  /** Opens the chat panel beside the board; when it is open already, it stays the one panel and only its messages are refreshed. */
+  openChat(): void {
+    if (this.surfaces.has(CHAT_SURFACE)) return this.surfaces.setData(CHAT_SURFACE, '/chat', this.chatPanelData());
+    this.surfaces.create(CHAT_SURFACE, chatComponents(), { chat: this.chatPanelData(), input: '' });
+  }
+
+  /** Empties the field of the chat panel once a message is accepted. */
+  clearChatInput(): void {
+    if (this.surfaces.has(CHAT_SURFACE)) this.surfaces.setData(CHAT_SURFACE, '/input', '');
+  }
+
   closeSurface(surfaceId: string): void {
     if (surfaceId === EDITOR_SURFACE) this.editing = undefined;
     if (surfaceId === ANSWER_SURFACE) this.answering = undefined;
-    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId === SETTINGS_SURFACE || surfaceId === TRACE_TREE_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
+    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId === SETTINGS_SURFACE || surfaceId === TRACE_TREE_SURFACE || surfaceId === CHAT_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
       this.surfaces.delete(surfaceId);
     }
   }
@@ -443,7 +499,11 @@ export class Dashboard {
     }
     if (kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', this.logData());
     if (kinds.has('runs') || kinds.has('specs')) this.surfaces.setData(APP_SURFACE, '/run', this.runData());
-    if (kinds.has('chat')) this.surfaces.setData(APP_SURFACE, '/chat', this.chatData());
+    if (kinds.has('chat')) {
+      this.surfaces.setData(APP_SURFACE, '/chat', this.chatData());
+      // Only `/chat`: what is typed in the field stays.
+      if (this.surfaces.has(CHAT_SURFACE)) this.surfaces.setData(CHAT_SURFACE, '/chat', this.chatPanelData());
+    }
   }
 
   private refreshEditor(structure: boolean): void {
@@ -527,6 +587,22 @@ export class Dashboard {
   /** The current chat conversation and whether it is answering; `who` is the message's role. */
   private chatData(): JsonObject {
     return { messages: this.store.chatMessages().map((m) => ({ who: m.role, text: m.text, time: m.time })), busy: this.store.chatBusy };
+  }
+
+  /**
+   * The conversation as the chat panel shows it: who wrote each message and when, its text as `plain` (the user's)
+   * or `markdown` (the answer) with the other one empty, the answering line, and the suggestions while it is empty.
+   */
+  private chatPanelData(): JsonObject {
+    const messages = this.store.chatMessages();
+    return {
+      messages: messages.map((m) => {
+        const user = m.role === 'user';
+        return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text };
+      }),
+      answering: this.store.chatBusy ? CHAT_ANSWERING : '',
+      suggestions: messages.length === 0 ? CHAT_SUGGESTIONS.map((text) => ({ text })) : [],
+    };
   }
 
   private countData(): JsonObject {
@@ -641,6 +717,7 @@ export class Dashboard {
         // The label says the current state; pressing it switches.
         ui.add('Button', { child: ui.text(bind('/autoSync')), action: event('sync.auto'), variant: 'borderless' }, 'auto_sync'),
         ui.button('Sync with GitHub', event('sync.run'), 'primary'),
+        ui.button('Chat', event('chat.open'), 'borderless'),
         ui.button('Settings', event('settings.open'), 'borderless'),
       ],
       { align: 'center' },

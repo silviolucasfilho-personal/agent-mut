@@ -114,9 +114,24 @@ The chat is a conversation with the workspace: *"What is blocked and why?"*, *"W
 happened in the last run?"*, *"And the other one?"*. It remembers what was said and
 answers from the real state of the board.
 
+The *Chat* button in the header opens the conversation as a panel beside the board, which
+stays usable while you move between tabs; pressing it again keeps the one panel, and ✕
+closes it. The panel shows the messages oldest first, each with who wrote it ("You" or
+"agent-mut") and the time; your text is shown as you typed it, the answer as Markdown.
+The list keeps the newest message in view unless you scrolled up. Type in *Message* and
+press *Send*: the field empties, and "agent-mut is answering…" shows under the last
+message until the answer comes (a failure goes to the status line, and your message
+stays). An empty message is refused with "Type a message." and the field keeps what it
+holds. *New conversation* empties the panel. An empty conversation offers three
+questions as buttons: "What is blocked, and why?", "What happened in the last run?" and
+"What should I look at next?". A message sent with `act chat.send` appears in an open
+panel at once.
+
 ```sh
+agent-mut act chat.open                                 # opens the panel in the browser
 agent-mut act chat.send '{"text":"What is blocked?"}'   # prints the reply
 agent-mut act chat.new                                  # starts an empty conversation
+agent-mut render --surface chat                         # the conversation as Markdown (--actions: what the buttons send)
 agent-mut render --data /chat                           # the conversation: {messages: [{who, text, time}], busy}
 ```
 
@@ -683,6 +698,10 @@ src/github/                        `gh` wrapper, the issue sync and its automati
 The catalog (`GET /a2ui/catalog.json`) is a subset of the A2UI basic catalog —
 Text, Image, Row, Column, List, Card, Tabs, Divider, Button, TextField, CheckBox,
 ChoicePicker — plus `Badge`, `Mermaid`, `Tree`, `KanbanColumn` and `KanbanCard`.
+
+`List` takes an optional `stickToEnd: true`: the browser keeps such a list scrolled to its end when its items
+change, unless the user had scrolled away from the end (more than a few pixels). The chat panel uses it;
+`agent-mut render` ignores it.
 
 `Tree` draws a collapsible tree. `nodes` is a list of `{ id, label, detail?, children? }` (a literal or a data
 binding), `selected` is the id of the selected node, two-way bound to the data model, and `expanded` lists the ids

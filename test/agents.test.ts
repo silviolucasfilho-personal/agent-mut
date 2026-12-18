@@ -215,5 +215,8 @@ test('the server streams A2UI, takes actions and refuses other sites', async (t)
   assert.equal(messages[1].createSurface.dataModel.spec.title, 'Login');
 
   assert.match(await (await fetch(base)).text(), /renderer\.js/);
-  assert.equal((await (await fetch(`${base}/a2ui/catalog.json`)).json()).catalogId, 'urn:agent-mut:catalog:v1');
+  const catalog = await (await fetch(`${base}/a2ui/catalog.json`)).json();
+  assert.equal(catalog.catalogId, 'urn:agent-mut:catalog:v1');
+  assert.ok(catalog.components.List.optional.includes('stickToEnd'));
+  assert.match(catalog.components.List.description, /stickToEnd/);
 });

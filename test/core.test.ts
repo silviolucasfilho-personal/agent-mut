@@ -103,6 +103,17 @@ test('validateComponents accepts valid trees and explains invalid ones', () => {
   assert.deepEqual(validateComponents('nope'), ['components must be a non-empty array']);
 });
 
+test('List takes an optional stickToEnd; an unknown property is still rejected', () => {
+  const list = (props: Record<string, boolean>) => [
+    { id: 'root', component: 'List', children: { path: '/items', componentId: 'item' }, ...props },
+    { id: 'item', component: 'Text', text: { '@path': 'text' } },
+  ];
+  assert.deepEqual(validateComponents(list({ stickToEnd: true }), { requireRoot: true }), []);
+  assert.deepEqual(validateComponents(list({}), { requireRoot: true }), []);
+  assert.match(validateComponents(list({ stickToTop: true }), { requireRoot: true }).join(), /List has no property `stickToTop`/);
+  assert.ok(COMPONENTS.List!.optional.includes('stickToEnd'));
+});
+
 test('Mermaid needs a source and takes an optional title', () => {
   const diagram = { id: 'root', component: 'Mermaid', source: 'flowchart TD\n  A --> B', title: 'Flow' };
   assert.deepEqual(validateComponents([diagram], { requireRoot: true }), []);
