@@ -59,7 +59,7 @@ test('Tree is in the catalog, and the renderer draws it with the helpers, the tr
   assert.ok(renderer.includes("class: 'tree', role: 'tree', 'aria-label': 'Tree', dataset: { key } }"), 'the tree element has dataset.key');
 });
 
-test('the trace tree panel has a header row, the trace id, and the tree and detail panes in a split row that the stylesheet widens and bounds', async () => {
+test('the trace tree panel has its heading, the trace id, and the tree and detail panes in a split row that the stylesheet widens and bounds', async () => {
   const components = treeComponents();
   assert.deepEqual(validateComponents(components, { requireRoot: true }), []);
   const byId = new Map(components.map((component) => [component.id, component]));
@@ -75,10 +75,11 @@ test('the trace tree panel has a header row, the trace id, and the tree and deta
   assert.ok(trace, 'a Text bound to /tree/trace');
   assert.equal(trace.variant, 'caption');
   assert.equal(trace.plain, true);
-  // The header row: the heading and Close, at both ends.
-  const header = components.find((component) => component.component === 'Row' && component.justify === 'spaceBetween');
-  assert.ok(header, 'a header Row with justify spaceBetween');
-  assert.equal(header.align, 'center');
+  // The heading only: the ✕ of the panel closes it, so there is no Close button to collide with it.
+  const header = components.find((component) => component.component === 'Text' && component.text === 'Trace tree');
+  assert.ok(header, 'a Trace tree heading');
+  assert.equal(header.variant, 'h3');
+  assert.equal(components.some((component) => component.component === 'Button'), false, 'no Close button');
   const root = byId.get('root')!;
   assert.deepEqual((root.children as string[]).slice(0, 2), [header.id, trace.id]);
   assert.equal((root.children as string[]).at(-1), 'trace_tree_split');

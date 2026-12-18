@@ -205,16 +205,16 @@ export function chatComponents(): Component[] {
 }
 
 /**
- * The tree panel: a header row with the heading and *Close*, the trace id and the state line, then the `Tree` on the
- * left and the detail of the selected node on the right. Names, inputs and outputs come from Langfuse, so the detail
- * is plain text. The two panes have no `weight`: web/style.css sizes them (a wider panel, each pane scrolling on its
- * own), and an inline `flex` would override it.
+ * The tree panel: the heading (no *Close* button: the panel has the ✕ of every panel, top right), the trace id and
+ * the state line, then the `Tree` on the left and the detail of the selected node on the right. Names, inputs and
+ * outputs come from Langfuse, so the detail is plain text. The two panes have no `weight`: web/style.css sizes them
+ * (a wider panel, each pane scrolling on its own), and an inline `flex` would override it.
  */
 export function treeComponents(): Component[] {
   const ui = new Builder('tree');
   ui.column(
     [
-      ui.row([ui.text('Trace tree', 'h3'), ui.button('Close', event('surface.close', { surfaceId: TRACE_TREE_SURFACE }))], { justify: 'spaceBetween', align: 'center' }),
+      ui.text('Trace tree', 'h3'),
       ui.add('Text', { text: bind('/tree/trace'), variant: 'caption', plain: true }, 'tree_trace'),
       ui.add('Text', { text: bind('/tree/text'), plain: true }, 'tree_text'),
       ui.row(
