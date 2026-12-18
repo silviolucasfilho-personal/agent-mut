@@ -647,10 +647,14 @@ browser (web/renderer.js)          A2UI renderer: no application logic
    ▼  POST /a2ui/message: {"version":"1.0","action":{name, surfaceId, sourceComponentId, timestamp, context}}
 src/server.ts                      loopback HTTP server
 src/agents/runtime.ts              routes each action `<agent>.<verb>` to its agent
-src/agents/builtin.ts              flow · spec · agent (the builder) · sync · settings · assistant
+src/agents/builtin.ts              the list of the built-in agents, in the order they are registered
 src/agents/actions/flow.ts         the flow agents: columns, budgets, rules, guardrails and checks
 src/agents/actions/spec.ts         the spec agent and `changeSpec`: create, edit, move, answer, archive, restore
 src/agents/actions/run.ts          the run agent and the run controller of each workspace
+src/agents/actions/agents.ts       the agent builder: draft, save, edit and delete the agents of the columns
+src/agents/actions/sync.ts         the sync agent: sync with GitHub, automatic sync on or off
+src/agents/actions/settings.ts     the settings agent (provider and model of the Ask box) and the surface agent
+src/agents/actions/assistant.ts    the assistant agent behind the Ask box: operations and generated panels
 src/agents/steps/shared.ts         what the steps of a column agent share: question schemas, the spec prompt, outcomes
 src/agents/steps/rewrite.ts        the rewrite step of a column agent with no tools or `read`
 src/agents/steps/build.ts          the build step of a column agent with `edit`: commit, checks, publish
