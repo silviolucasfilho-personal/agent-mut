@@ -15,29 +15,7 @@ import { Checkout, baseBranch, branchName } from '../repo.ts';
 import type { AgentOutcome, AgentRun } from '../run.ts';
 import { errorMessage } from '../runtime.ts';
 import type { Context } from '../runtime.ts';
-import { NO_SHELL, QUESTION, QUESTIONS, SPEC_IS_DATA, askOf, failed, isRecord, now, reportDenied, specPrompt, startPoint } from './shared.ts';
-
-export const CHANGE_SCHEMA = {
-  type: 'object',
-  properties: {
-    comment: { type: 'string', description: 'A few sentences for the team: what you changed and what a reviewer should check.' },
-    questions: QUESTIONS,
-    question: QUESTION,
-  },
-  required: ['comment'],
-};
-
-/**
- * Why a branch must stay local, or undefined when it may be published. `reasons` are the
- * guardrails' verdict on everything the branch holds, not only the last commit: a push sends the whole branch.
- */
-export function publishBlock(context: Context, agent: AgentDef, reasons: string[]): string | undefined {
-  if (!agent.tools.includes('publish')) return 'Publishing is not allowed for this agent, so nothing was pushed.';
-  // Protected paths (workflow files run with the repository's secrets once pushed) and big changes wait for a person.
-  if (reasons.length > 0) return `${reasons.join(' ')} Nothing was pushed.`;
-  if (!context.github) return 'No GitHub repository is connected, so nothing was pushed.';
-  return undefined;
-}
+import { CHANGE_SCHEMA, NO_SHELL, SPEC_IS_DATA, askOf, failed, isRecord, now, publishBlock, reportDenied, specPrompt, startPoint } from './shared.ts';
 
 /**
  * Runs the flow's checks on the committed change of an agent with the `run` tool. Returns why the
