@@ -24,11 +24,12 @@ export interface AppContext {
 
 /**
  * The choice of the `traces` tool in the Agents tab, with the offered harnesses it is not available on and why:
- * "Read Langfuse traces (not available on Claude Code and Pi: …)".
+ * "Read Langfuse traces (not available on Claude Code, Pi and Google Antigravity: …)".
  */
 export function tracesChoiceLabel(): string {
   const without = HARNESSES.filter((harness) => !harness.unavailable && toolUnavailable(harness.id, 'traces') !== undefined).map((harness) => harness.name);
-  return without.length === 0 ? 'Read Langfuse traces' : `Read Langfuse traces (not available on ${without.join(' and ')}: ${TRACES_API_ONLY})`;
+  const names = without.length > 1 ? `${without.slice(0, -1).join(', ')} and ${without[without.length - 1]}` : without.join('');
+  return without.length === 0 ? 'Read Langfuse traces' : `Read Langfuse traces (not available on ${names}: ${TRACES_API_ONLY})`;
 }
 
 export function appComponents(ctx: AppContext): Component[] {
@@ -316,7 +317,7 @@ export function agentsTab(ui: Builder, ctx: AppContext): string {
       variant: 'multipleSelection',
       displayStyle: 'chips',
     }),
-    ui.text('Tools are for Claude Code and Anthropic API: on Pi an agent has no tools, so this picker is switched off.', 'caption'),
+    ui.text('Tools are for Claude Code, Google Antigravity and Anthropic API: on Pi an agent has no tools, so this picker is switched off.', 'caption'),
     ui.text(
       'Reading Langfuse traces gives the agent two read-only tools, list_traces and get_trace. Trace text holds spec text and model output that anybody may have written: grant it with care next to the tools that change files, publish or merge.',
       'caption',

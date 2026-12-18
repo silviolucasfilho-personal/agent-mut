@@ -16,7 +16,7 @@ their own interface.
 - Node.js 22.18 or newer (the TypeScript sources run directly, with no build step)
 - [`gh`](https://cli.github.com), signed in, for sharing through GitHub issues
 - [`claude`](https://claude.com/claude-code) for the agents that use a language model
-  (or `pi` for agents on Pi)
+  (or `pi` for agents on Pi, `agy` for agents on Google Antigravity)
 
 Without `gh` the workspace works locally. Without `claude`, everything works except
 the column agents, the assistant and "Draft with the model" (with `ANTHROPIC_API_KEY` set,
@@ -267,8 +267,8 @@ agent-mut act chat.dismiss '{"message":3,"proposal":1}'
 ## Harnesses
 
 An agent runs on a coding harness, chosen in the *Agents* tab with an optional model
-that is passed to the harness as it is. Three are offered: Claude Code (`claude`, the
-default), Pi (`pi`) and the Anthropic API (`anthropic-api`). Saving an agent, and
+that is passed to the harness as it is. Four are offered: Claude Code (`claude`, the
+default), Pi (`pi`), Google Antigravity (`agy`) and the Anthropic API (`anthropic-api`). Saving an agent, and
 running one, fails when its program is not on the PATH (the API has none).
 
 The Anthropic API runs an agent through the API instead of a CLI. It needs
@@ -290,12 +290,20 @@ the JSON object, because the API's strict output format cannot describe free key
 decodes it back. A string that is not a JSON object fails the call, naming the field. Schemas
 without such parts are sent unchanged; the CLIs always get the original schema.
 
-Tools are for Claude Code and the Anthropic API. An agent on Pi has no tools: it rewrites spec
+Tools are for Claude Code, Google Antigravity and the Anthropic API. An agent on Pi has no tools: it rewrites spec
 text, and Pi is started with all its own tools, extensions, skills and MCP servers
 switched off, in an empty temporary directory. Saving a Pi agent with tools is
 refused, and an agent that arrives through sync on Pi has its tools dropped.
 
-Codex CLI, Google Antigravity, OpenCode, Grok, Muse Code and Cursor CLI are listed as
+Google Antigravity is started as `agy --no-server --disable-slash-commands --output-format json
+--json-schema <schema> --sandbox --mode <mode> [--model <model>] -p=<prompt>`, where the prompt is
+the agent's instructions, a blank line and the task. Without tools it runs in `plan` mode in an
+empty temporary directory that is removed afterwards (5 minutes at most); with `read` it runs in
+`plan` mode in the checkout, and with `edit` in `accept-edits` mode (30 minutes at most). The answer
+is its `structured_output`, else the JSON in its `response`. It reports tokens but no cost, and no
+refused tool calls.
+
+Codex CLI, OpenCode, Grok, Muse Code and Cursor CLI are listed as
 not available yet, because their own tools cannot be switched off. An agent cannot be
 saved on them; one that arrives through sync with one of them keeps its local harness,
 with a note in the activity log. The harness and model travel through the agent's
@@ -443,7 +451,7 @@ it works in a checkout. The agent then gets two read-only tools (`src/agents/tra
 - `get_trace {trace}`: the tree of `agent-mut langfuse show --trace`, cut at 20,000 characters with a `… cut` line.
 
 - **Anthropic API only.** Only there agent-mut provides the tools; the *Agents* tab marks the tool as not available
-  on Claude Code and Pi, and saving an agent on them with it is refused.
+  on Claude Code, Pi and Google Antigravity, and saving an agent on them with it is refused.
 - **The chat reads traces on both providers.** Its `traces` and `trace` lookups (see *Chat*) give the same rows and
   tree, on Claude Code and on the Anthropic API alike, because agent-mut does the reading, not the model's tools.
 - **Through the existing reader.** Both tools read `GET /api/public/v2/observations` through the same reader as the
@@ -679,7 +687,7 @@ earlier work is.
   `agent-draft`, `agent-action`), `harness`, `model`, `outcome` (`done` or
   `failed`), `tokens` and `cost`.
 - A part the harness does not report is left out: Pi reports nothing, the
-  Anthropic API no cost. No text of a spec, a prompt or an answer is written,
+  Anthropic API and Google Antigravity no cost. No text of a spec, a prompt or an answer is written,
   only names, ids, numbers, outcomes and reasons.
 - A line that cannot be written, or a line of the file that cannot be read, is
   noted once in the activity log; the work goes on.
@@ -743,7 +751,7 @@ it. The figures follow a step that ends while the tab is open. With no step and 
   to the end of the step that merged it: the median, the shortest, the longest, and how many specs.
 - **Steps per day:** a bar chart with one bar per UTC calendar day the period touches (the last 30 days for "All").
 
-Money is only what the harness reports (Claude Code does; the Anthropic API and Pi do not): "$1.20" when every step
+Money is only what the harness reports (Claude Code does; the Anthropic API, Pi and Google Antigravity do not): "$1.20" when every step
 reported a cost, "$1.20 (12 of 40 steps)" when only some did, and "not reported" when none did.
 
 ```sh
@@ -796,7 +804,7 @@ builder · call-model · request 7 · edit_file src/agents/chat.ts · 3 min
   named a phase yet shows the agent and the minutes.
 - On the Anthropic API, `call-model` says which request of the tool loop runs (`request 7`) and the tool it
   calls with its `path` or `pattern` argument. Nothing else of a call is shown: no file content and no text of
-  the model. On Claude Code and Pi the phase has no detail.
+  the model. On Claude Code, Pi and Google Antigravity the phase has no detail.
 - The minutes are the whole minutes since the phase began; they move once a second while the step runs.
 - A path is shown as plain text, never as Markdown, and cut at 120 characters with `…`.
 - `agent-mut status` prints the line under each working spec, and `agent-mut run status` one line per working

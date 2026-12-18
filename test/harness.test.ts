@@ -12,10 +12,10 @@ import { FakeGitHub, FakeLlm, anyProgram, tempProject, workspace } from './helpe
 
 const only = (...programs: string[]) => (program: string): boolean => programs.includes(program);
 
-test('six harnesses are known but not offered, each with the reason', () => {
-  assert.deepEqual(HARNESSES.filter((h) => !h.unavailable).map((h) => h.id), ['claude', 'pi', 'anthropic-api']);
+test('five harnesses are known but not offered, each with the reason', () => {
+  assert.deepEqual(HARNESSES.filter((h) => !h.unavailable).map((h) => h.id), ['claude', 'pi', 'anthropic-api', 'agy']);
   assert.deepEqual(HARNESSES.filter((h) => h.kind === 'api').map((h) => h.id), ['anthropic-api']);
-  assert.deepEqual(HARNESSES.filter((h) => h.unavailable).map((h) => h.id), ['codex', 'agy', 'opencode', 'grok', 'muse', 'cursor-agent']);
+  assert.deepEqual(HARNESSES.filter((h) => h.unavailable).map((h) => h.id), ['codex', 'opencode', 'grok', 'muse', 'cursor-agent']);
   assert.match(harnessById('codex')!.unavailable!, /tools cannot be switched off/);
 });
 
@@ -31,10 +31,18 @@ test('saving checks the harness, the tools and the program, in that order', () =
   assert.doesNotThrow(() => checkAgentSave({ harness: 'pi', tools: [] }, only('pi')));
   assert.throws(() => checkAgentSave({ harness: 'pi', tools: [] }, only('claude')), /Pi is not installed/);
   assert.throws(() => checkAgentSave({ harness: 'codex', tools: [] }, anyProgram), /Codex CLI is not available yet: its tools cannot be switched off/);
-  assert.throws(() => checkAgentSave({ harness: 'pi', tools: ['read'] }, anyProgram), /tools are only for Claude Code and Anthropic API/);
+  assert.throws(() => checkAgentSave({ harness: 'pi', tools: ['read'] }, anyProgram), /tools are only for Claude Code, Google Antigravity and Anthropic API/);
   // The API has no program on the PATH, and its agents may have tools.
   assert.doesNotThrow(() => checkAgentSave({ harness: 'anthropic-api', tools: ['read', 'edit', 'run', 'publish', 'review', 'merge'] }, only()));
   assert.throws(() => checkAgentSave({ harness: 'nope', tools: [] }, anyProgram), /Unknown harness/);
+});
+
+test('an agent on Google Antigravity may read and edit, but not read traces', () => {
+  assert.doesNotThrow(() => checkAgentSave({ harness: 'agy', tools: [] }, only('agy')));
+  assert.doesNotThrow(() => checkAgentSave({ harness: 'agy', tools: ['read'] }, only('agy')));
+  assert.doesNotThrow(() => checkAgentSave({ harness: 'agy', tools: ['read', 'edit'] }, only('agy')));
+  assert.throws(() => checkAgentSave({ harness: 'agy', tools: ['read', 'traces'] }, anyProgram), /Google Antigravity cannot have the traces tool: agent-mut provides the tools only on the Anthropic API/);
+  assert.throws(() => checkAgentSave({ harness: 'agy', tools: ['read'] }, only('claude')), /Google Antigravity is not installed/);
 });
 
 const form = (extra: Record<string, unknown>) => ({ name: 'writer', description: 'Writes.', instructions: 'Write the spec.', ...extra });
@@ -55,7 +63,7 @@ test('the Agents form saves Claude Code and Pi agents, refuses the rest, and loo
   assert.deepEqual(space.store.getAgent('writer')!.tools, ['read']);
 
   await space.act('agent.save', form({ harness: ['pi'], tools: ['read'] }));
-  assert.match(failures(space), /Pi cannot have tools: tools are only for Claude Code and Anthropic API/);
+  assert.match(failures(space), /Pi cannot have tools: tools are only for Claude Code, Google Antigravity and Anthropic API/);
   assert.equal(space.store.getAgent('writer')!.harness, undefined);
 
   await space.act('agent.save', form({ harness: ['anthropic-api'], tools: ['read', 'edit'] }));

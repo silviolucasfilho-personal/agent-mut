@@ -282,7 +282,7 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
       // Only an admin's edit changes an agent; otherwise the local agent stays and a new one is not created.
       if (!(await editedByAdmin(store, github, issue, 'agent'))) continue;
       // Tools are granted locally. Instructions that changed elsewhere must be read before they act on the repository again.
-      // Only Claude Code and Anthropic API agents have tools.
+      // Only Claude Code, Google Antigravity and Anthropic API agents have tools.
       const hasTools = TOOL_HARNESSES.includes(harness ?? DEFAULT_HARNESS);
       const keepTools = local !== undefined && local.instructions === instructions && hasTools;
       if (local && local.tools.length > 0 && !keepTools) {
