@@ -208,6 +208,27 @@ test('chat exits 1 with the reason when the model fails, 2 with the usage withou
   assert.deepEqual(store.chatMessages().map((m) => m.text), ['Two', 'Fresh.']);
 });
 
+test('render --spec prints the history as the totals line and a Markdown table, or the empty state', async () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  const spec = store.createSpec({ title: 'Login' });
+  const empty = store.createSpec({ title: 'Logout' });
+  const base = { kind: 'step', ended: '2026-01-01T10:00:00.000Z', spec: spec.id, title: 'Login', column: 'build', agent: 'builder', harness: 'claude', attempt: 1, modelCalls: 2 } as const;
+  store.appendStep({ ...base, time: '2026-01-01T10:00:00.000Z', seconds: 45, outcome: 'done', tokens: { input: 1500, output: 950 } });
+  store.appendStep({ ...base, time: '2026-01-01T10:05:00.000Z', seconds: 15, outcome: 'failed', reason: 'checks failed' });
+
+  const result = await cli(dir, 1, ['render', '--spec', spec.id]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /#### History\n\n2 steps · 1 not successful · 1 min · 1\.5k tokens in \/ 950 out\n\n\| Time \| Agent \| Column \| Outcome \|/);
+  assert.match(result.stdout, /\| 2026-01-01 10:05:00 \| builder \| build \| failed \| 15 s \| 2 \| – \| – \| – \| checks failed \| – \|/);
+  // Printed once: the panel's own rendering of the section is left out.
+  assert.equal(result.stdout.split('#### History').length, 2);
+
+  const none = await cli(dir, 1, ['render', '--spec', empty.id]);
+  assert.equal(none.code, 0, none.stderr);
+  assert.match(none.stdout, /#### History\n\nNo agent has worked on this spec yet\./);
+});
+
 test('--help lists chat', async () => {
   const result = await cli(tempProject(), 1, ['--help']);
   assert.equal(result.code, 0, result.stderr);

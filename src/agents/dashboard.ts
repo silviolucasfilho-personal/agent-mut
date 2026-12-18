@@ -12,7 +12,7 @@ import type { IssueTraceRow, TraceReads, TreeNode } from '../langfuse-commands.t
 import { effectiveAssistant } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
-import { DEFAULT_ACTIVITY_VIEW, agentData, archivedData, boardData, commentData, countData, editorData, flowData, generatedData, graphData, logData, runData, settingsData, traceText } from './views/data.ts';
+import { DEFAULT_ACTIVITY_VIEW, agentData, archivedData, boardData, commentData, countData, editorData, flowData, generatedData, graphData, historyData, logData, runData, settingsData, traceText } from './views/data.ts';
 import type { ActivityView } from './views/data.ts';
 import { ARCHIVE_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, answerComponents, chatComponents, confirmArchiveComponents, editorComponents, settingsComponents, treeComponents } from './views/panels.ts';
 import { ACTIVITY_PAGE, agentNames } from '../core/activity.ts';
@@ -135,9 +135,17 @@ export class Dashboard {
   /** The page of a spec's Langfuse session; set once Langfuse is connected and the project id is known. */
   private traceLink: ((spec: Spec) => string | undefined) | undefined;
 
-  /** Shows "Traces of this issue" in the Spec panel from now on, with `link` giving the page of a spec's session. */
-  setTraceLink(link: (spec: Spec) => string | undefined): void {
+  /** The page of a trace in Langfuse, for the *Open* link of the History rows; set with the trace link. */
+  private traceUrl: ((traceId: string) => string) | undefined;
+
+  /**
+   * Shows "Traces of this issue" in the Spec panel from now on, with `link` giving the page of a spec's session, and
+   * with `traceUrl` an *Open* link on each History row that has a trace id.
+   */
+  setTraceLink(link: (spec: Spec) => string | undefined, traceUrl?: (traceId: string) => string): void {
     this.traceLink = link;
+    this.traceUrl = traceUrl;
+    this.refreshHistory();
     const spec = this.editing && this.surfaces.has(EDITOR_SURFACE) ? this.store.getSpec(this.editing.id) : undefined;
     if (!spec) return;
     this.surfaces.updateComponents(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, spec.id));
@@ -277,7 +285,7 @@ export class Dashboard {
     if (!spec) throw new Error('That spec no longer exists.');
     if (spec.humanNeeded === undefined) return this.openEditor(id);
     this.closeSurface(EDITOR_SURFACE);
-    this.surfaces.create(ANSWER_SURFACE, answerComponents(this.store, spec), this.answerData(spec));
+    this.surfaces.create(ANSWER_SURFACE, answerComponents(this.store, spec), { ...this.answerData(spec), history: historyData(this.store, spec.id, this.traceUrl) });
     this.answering = spec.id;
   }
 
@@ -289,7 +297,9 @@ export class Dashboard {
     // The Traces section keeps its data apart from `/spec`, which is replaced when the spec changes.
     const reads = this.traceReads !== undefined && spec.issue !== undefined;
     const traces = { state: reads ? READING_LANGFUSE : 'Press Refresh to read the steps from Langfuse.', rows: [] };
-    this.surfaces.create(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, id), { spec: editorData(this.store, spec, this.traceLink), traces });
+    // So does the History section: a step that ends replaces `/history` only, never what is typed in `/spec`.
+    const history = historyData(this.store, id, this.traceUrl);
+    this.surfaces.create(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, id), { spec: editorData(this.store, spec, this.traceLink), traces, history });
     this.editing = { id, updatedAt: spec.updatedAt, running: this.store.running.has(id) };
     // Opening the panel is one of the two moments the traces are read; the other is Refresh. The read never throws.
     if (reads) void this.readTraces(id).catch(() => {});
@@ -388,6 +398,7 @@ export class Dashboard {
       // The form goes away once the mark is gone (answered, cleared, or the card moved); what is typed is never overwritten.
       if (this.answering && this.surfaces.has(ANSWER_SURFACE) && this.store.getSpec(this.answering)?.humanNeeded === undefined) this.closeSurface(ANSWER_SURFACE);
     }
+    if (kinds.has('steps')) this.refreshHistory();
     // Only a change of the provider setting itself, so that other settings never overwrite what is typed in a generated settings screen.
     if (kinds.has('assistant')) {
       for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) this.surfaces.setData(id, '/settings', settingsData(this.store, this.apiKeySet));
@@ -430,6 +441,17 @@ export class Dashboard {
         this.surfaces.setData(EDITOR_SURFACE, '/spec/comments', comments.comments!);
       }
     }
+  }
+
+  /**
+   * Shows the ledger's steps in the History section of the open Spec panel and in the last-step row of the open answer
+   * form. Like `refreshEditor` with comments, it sets `/history` only, so what is typed in the spec fields or the
+   * answers stays.
+   */
+  private refreshHistory(): void {
+    const id = this.editingSpec;
+    if (id) this.surfaces.setData(EDITOR_SURFACE, '/history', historyData(this.store, id, this.traceUrl));
+    if (this.answering && this.surfaces.has(ANSWER_SURFACE)) this.surfaces.setData(ANSWER_SURFACE, '/history', historyData(this.store, this.answering, this.traceUrl));
   }
 
   // Data models

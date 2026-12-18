@@ -17,7 +17,7 @@ import { Runtime, langfuseOf } from './agents/runtime.ts';
 import { noopLangfuse } from './langfuse.ts';
 import type { Langfuse } from './langfuse.ts';
 import { panelReads } from './langfuse-commands.ts';
-import { sessionUrl } from './langfuse-links.ts';
+import { sessionUrl, traceUrl } from './langfuse-links.ts';
 import type { LangfuseReader } from './langfuse-read.ts';
 import { stepRecorder, traceRepo } from './agents/step-trace.ts';
 import { traceSession } from './trace-step.ts';
@@ -144,7 +144,12 @@ export function createApp(options: {
     // The Traces section reads through the same functions as `agent-mut langfuse traces | show`; the keys stay here.
     dashboard.setTraceReads(panelReads(reader, () => traceRepo(runtime.context), undefined, langfuse.content ?? DEFAULT_CONTENT_MODE));
     void reader.projectId().then(
-      (projectId) => dashboard.setTraceLink((spec) => (spec.issue === undefined ? undefined : sessionUrl({ baseUrl: reader.baseUrl, projectId }, traceSession(traceRepo(runtime.context), spec)))),
+      (projectId) =>
+        dashboard.setTraceLink(
+          (spec) => (spec.issue === undefined ? undefined : sessionUrl({ baseUrl: reader.baseUrl, projectId }, traceSession(traceRepo(runtime.context), spec))),
+          // The *Open* link of a History row, built as the Traces section builds its own.
+          (traceId) => traceUrl({ baseUrl: reader.baseUrl, projectId }, traceId),
+        ),
       () => {},
     );
   }

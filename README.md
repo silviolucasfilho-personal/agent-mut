@@ -78,7 +78,7 @@ conversation of a coding agent:
 ```sh
 agent-mut render                  # everything: header, status, the four tabs, open panels
 agent-mut render --tab board      # one tab: board, flow, agents or activity
-agent-mut render --spec 6         # one spec, by issue number or by card id (s3)
+agent-mut render --spec 6         # one spec, by issue number or by card id (s3), with its history as a table
 agent-mut render --actions        # also what every button, card and column sends
 agent-mut render --data /flow/columns   # a part of the interface's data, as JSON
 
@@ -650,6 +650,28 @@ agent-mut steps --agent builder --outcome failed -n 50   # also --card sN, --run
 Filters combine; any of them leaves out the `call` lines. `steps` reads through
 the running workspace when there is one, and the file otherwise.
 
+### The history of a spec
+
+The Spec panel has a **History** section above the comments: the steps the ledger holds for the spec, newest first,
+the newest 20. It needs no Langfuse. Each row shows the time (UTC), the agent, the column, the outcome as a badge,
+the duration, the model calls, the tokens in and out, the cost when it was reported, and the reason, cut at 200
+characters with `…`; a field a ledger line does not have shows `–`. `done`, `approved` and `merged` are green;
+`blocked`, `human-needed`, `rejected`, `budget-stopped` and `failed` are amber (the badge has no red), and any
+other outcome is plain. A step with a trace id shows it as code, with an *Open* link to the trace once Langfuse is
+connected and its project is known.
+
+A totals line sits above the rows, over every step of the spec, not only the 20 shown:
+
+```
+12 steps · 3 not successful · 41 min · 1.2M tokens in / 80k out · $4.10
+```
+
+"Not successful" counts every step whose outcome is not green; the cost is there only when a step reported one.
+A spec without steps shows "No agent has worked on this spec yet." and no totals. The section follows a step that
+ends while the panel is open, without touching what you are typing. The answer form of a spec that waits for a
+person shows the row of its last step under the reason. `agent-mut render --spec <id>` prints the section as the
+totals line and a Markdown table with the same columns and limit.
+
 ### What an agent is doing now
 
 While a column agent works, its card on the board shows one line under its badges, and the Spec panel shows
@@ -904,6 +926,8 @@ src/cli/                           helpers of bin/agent-mut.ts: help text and op
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
 src/core/activity.ts               the matching of the activity log, shared by the Activity tab and `agent-mut activity`
 src/core/ledger.ts                 the step ledger `.agent-mut/steps.jsonl`: its entries, read, append, filters and table
+src/core/specHistory.ts            the history of a spec from the ledger: rows, totals, totals line and Markdown
+src/core/format.ts                 how the observability views write token counts, durations and cost
 src/core/progress.ts               what a working agent is doing now: the progress of a running spec and its line
 src/a2ui/                          protocol types, the catalog and its validator, surface state
 src/a2ui/markdown.ts               the Markdown renderer behind `agent-mut render`

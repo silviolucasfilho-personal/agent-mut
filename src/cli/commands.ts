@@ -13,6 +13,7 @@ import { ACTIVITY_PAGE, activityLines, parseActivity } from '../core/activity.ts
 import { endIteration, iterationStatus, startIteration } from '../core/iteration.ts';
 import { filterEntries, formatEntries, ledgerPath, readLedgerFile } from '../core/ledger.ts';
 import type { LedgerFilter } from '../core/ledger.ts';
+import { historyMarkdown, specHistory } from '../core/specHistory.ts';
 import type { Store } from '../core/store.ts';
 import type { GitHub } from '../github/gh.ts';
 import { describeReport, syncAll } from '../github/sync.ts';
@@ -23,6 +24,7 @@ import type { SurfaceView } from '../a2ui/markdown.ts';
 import { getPointer } from '../a2ui/protocol.ts';
 import type { Json, JsonObject } from '../a2ui/protocol.ts';
 import { ANSWER_SURFACE, APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE } from '../agents/dashboard.ts';
+import { HISTORY_SECTION } from '../agents/views/panels.ts';
 import { pushPrompts, promptStatus } from '../agents/prompts.ts';
 import { stepRecorder } from '../agents/step-trace.ts';
 import type { Langfuse } from '../langfuse.ts';
@@ -148,6 +150,7 @@ export async function render(ctx: CommandContext): Promise<number> {
   const local = (): App => createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse });
   let views: SurfaceView[];
   let source: string;
+  let history: string | undefined;
   if (values.spec !== undefined) {
     // A spec is read from the files (the running workspace saves every change), so
     // that looking at one does not open a panel in somebody's browser.
@@ -160,6 +163,11 @@ export async function render(ctx: CommandContext): Promise<number> {
     const app = local();
     app.runtime.context.dashboard.openSpec(spec.id);
     views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === EDITOR_SURFACE || view.surfaceId === ANSWER_SURFACE);
+    // The History section is printed as a table after the panel, from the same rows, instead of as the panel draws it.
+    if (values.data === undefined) {
+      views = views.map(withoutHistory);
+      history = `#### History\n\n${historyMarkdown(specHistory(store.steps(), spec.id))}`;
+    }
     source = `spec ${spec.id}, read from .agent-mut`;
   } else {
     const live = await liveSnapshot(port, store.projectDir);
@@ -197,8 +205,17 @@ export async function render(ctx: CommandContext): Promise<number> {
   const parts = shown.map((item) =>
     item.view.surfaceId === APP_SURFACE || shown.length === 1 ? item.markdown : `---\n\n**Panel \`${item.view.surfaceId}\`**\n\n${item.markdown}`,
   );
+  if (history !== undefined) parts.push(history);
   process.stdout.write(`${parts.join('\n\n')}\n\n_${source}_\n`);
   return 0;
+}
+
+/** A surface without the Spec panel's History section, which `render --spec` prints as a table of its own. */
+function withoutHistory(view: SurfaceView): SurfaceView {
+  const components = view.components.map((component) =>
+    component.id === 'root' && Array.isArray(component.children) ? { ...component, children: component.children.filter((child) => child !== HISTORY_SECTION) } : component,
+  );
+  return { ...view, components };
 }
 
 export async function act(ctx: CommandContext): Promise<number> {
