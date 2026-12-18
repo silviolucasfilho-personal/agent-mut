@@ -2,33 +2,19 @@
 // agent-mut command line.
 
 import { parseArgs } from 'node:util';
-import { runController, runInProgress } from '../src/agents/builtin.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
-import { describeRun } from '../src/agents/run.ts';
-import { endIteration, iterationStatus, startIteration } from '../src/core/iteration.ts';
 import { Store } from '../src/core/store.ts';
 import { describeReport, syncAll } from '../src/github/sync.ts';
-import { createApp, runAndReport } from '../src/server.ts';
-import type { ActionReport, App } from '../src/server.ts';
-import { renderMarkdown, resolveRefs, surfacesOf } from '../src/a2ui/markdown.ts';
-import type { SurfaceView } from '../src/a2ui/markdown.ts';
-import { getPointer } from '../src/a2ui/protocol.ts';
-import type { Json, JsonObject } from '../src/a2ui/protocol.ts';
-import { ANSWER_SURFACE, APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
-import { pushPrompts, promptStatus } from '../src/agents/prompts.ts';
 import { stepRecorder } from '../src/agents/step-trace.ts';
 import { guarded, langfuseConfig, noopLangfuse, scrubSecrets } from '../src/langfuse.ts';
 import type { Langfuse } from '../src/langfuse.ts';
 import { contentModeOf } from '../src/trace-content.ts';
 import { createLangfuseReader } from '../src/langfuse-read.ts';
 import type { LangfuseReader } from '../src/langfuse-read.ts';
-import { showCommand, tracesCommand, webCommand } from '../src/langfuse-commands.ts';
-import type { CommandResult } from '../src/langfuse-commands.ts';
-import { spawn } from 'node:child_process';
-import { basename } from 'node:path';
 import { HELP, OPTIONS } from '../src/cli/help.ts';
 import { anthropicApi, connect, connectAnthropic } from '../src/cli/connect.ts';
-import { liveBoard, liveSnapshot, postAction, printBoard, stdinText } from '../src/cli/live.ts';
+import * as commands from '../src/cli/commands.ts';
+import type { CommandContext } from '../src/cli/commands.ts';
 
 // The only place that reads the environment for Langfuse. Every other module receives the client.
 let langfuse: Langfuse = noopLangfuse;
@@ -94,317 +80,26 @@ async function main(): Promise<number> {
     }
   };
 
+  const ctx: CommandContext = { values, positionals, port, store, github, langfuse, langfuseReader, newLlm, safeLangfuse, closeLangfuse, shareNow };
   switch (command) {
-    case 'serve': {
-      if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        process.stderr.write(`Invalid port: ${values.port}\n`);
-        return 2;
-      }
-      const interval = Number(values['sync-interval']);
-      if (!Number.isFinite(interval) || interval < 15) {
-        process.stderr.write(`Invalid --sync-interval: ${values['sync-interval']} (seconds, at least 15)\n`);
-        return 2;
-      }
-      const app = createApp({
-        store,
-        llm: newLlm(values.model),
-        apiKeySet: anthropicApi !== undefined,
-        github,
-        langfuse,
-        // The Spec panel links to an issue's traces once the reader knows the project id, and lists them in its Traces section.
-        reader: langfuse.enabled ? langfuseReader : undefined,
-        // The flag switches it off for this run only; the saved choice stays as it is.
-        autoSync: { intervalMs: interval * 1000, ...(values['no-auto-sync'] ? { enabled: false } : {}) },
-      });
-      app.server.on('error', (error: NodeJS.ErrnoException) => {
-        const reason = error.code === 'EADDRINUSE' ? `port ${port} is already in use; choose another with --port` : error.message;
-        process.stderr.write(`agent-mut could not start: ${reason}\n`);
-        process.exit(1);
-      });
-      // Loopback only: the workspace is for this machine.
-      app.server.listen(port, '127.0.0.1', () => {
-        process.stdout.write(`agent-mut is running at http://127.0.0.1:${port}\n`);
-        const auto = app.autoSync?.on ? `, syncing on its own every ${interval} seconds` : ', syncing only when asked';
-        process.stdout.write(github ? `Sharing through issues of ${github.repo}${auto}\n` : 'No GitHub repository found: working locally\n');
-        app.autoSync?.start();
-      });
-      // The workspace stops on a signal: the traces still waiting are sent first.
-      for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-        process.once(signal, () => void closeLangfuse().finally(() => process.exit(0)));
-      }
-      return await new Promise<number>(() => {});
-    }
-    case 'sync': {
-      if (await liveSnapshot(port, store.projectDir)) {
-        const { report, error } = await postAction(port, APP_SURFACE, 'sync.run', {});
-        if (!report) {
-          process.stderr.write(`${error}\n`);
-          return 1;
-        }
-        process.stdout.write(`${report.status ?? 'Done.'}\n`);
-        return report.status?.startsWith('⚠') ? 1 : 0;
-      }
-      if (!github) {
-        process.stderr.write('No GitHub repository was found. Run inside a repository that `gh` can reach, or pass --repo.\n');
-        return 1;
-      }
-      const report = await syncAll(store, github, { record: stepRecorder({ store, github, langfuse }) });
-      process.stdout.write(`${describeReport(report)}\n`);
-      return report.notes.length > 0 ? 1 : 0;
-    }
-    case 'spec': {
-      const title = positionals.slice(2).join(' ').trim();
-      if (positionals[1] !== 'new' || !title) {
-        process.stderr.write('Usage: agent-mut spec new <title>\n');
-        return 2;
-      }
-      const body = await stdinText();
-      if (await liveSnapshot(port, store.projectDir)) {
-        // The running workspace owns the state: it creates the spec, saves it and shows it.
-        const { report, error } = await postAction(port, APP_SURFACE, 'spec.create', { title, body, open: false });
-        if (!report || report.status?.startsWith('⚠')) {
-          process.stderr.write(`${error ?? report?.status}\n`);
-          return 1;
-        }
-        process.stdout.write(`${report.status ?? 'Done.'}\n`);
-        return 0;
-      }
-      const spec = store.createSpec({ title, body });
-      process.stdout.write(`Created ${spec.id} "${spec.title}" in ${store.flow.columns[0]!.title}.\n`);
-      const shared = await shareNow();
-      process.stdout.write(shared ? `${shared}\n` : 'Run `agent-mut sync` to share it.\n');
-      return 0;
-    }
-    case 'render': {
-      const local = (): App => createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse });
-      let views: SurfaceView[];
-      let source: string;
-      if (values.spec !== undefined) {
-        // A spec is read from the files (the running workspace saves every change), so
-        // that looking at one does not open a panel in somebody's browser.
-        const key = values.spec.trim().replace(/^#/, '');
-        const spec = /^\d+$/.test(key) ? store.specByIssue(Number(key)) : store.getSpec(key);
-        if (!spec) {
-          process.stderr.write(`There is no spec "${values.spec}". Use its id (s3) or its issue number (6).\n`);
-          return 1;
-        }
-        const app = local();
-        app.runtime.context.dashboard.openSpec(spec.id);
-        views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === EDITOR_SURFACE || view.surfaceId === ANSWER_SURFACE);
-        source = `spec ${spec.id}, read from .agent-mut`;
-      } else {
-        const live = await liveSnapshot(port, store.projectDir);
-        views = surfacesOf(live ?? local().surfaces.snapshot());
-        source = live ? `live from http://127.0.0.1:${port}` : 'read from .agent-mut (the workspace is not running)';
-        if (values.surface !== undefined) views = views.filter((view) => view.surfaceId === values.surface);
-        // The chat is read from the files when its panel is not open, so that looking at it opens no panel in a browser.
-        if (views.length === 0 && values.surface === CHAT_SURFACE) {
-          const app = local();
-          app.runtime.context.dashboard.openChat();
-          views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === CHAT_SURFACE);
-          source = 'the current conversation, read from .agent-mut';
-        }
-        if (views.length === 0) {
-          process.stderr.write(`There is no surface "${values.surface}".\n`);
-          return 1;
-        }
-      }
-      if (values.data !== undefined) {
-        const value = getPointer(views[0]!.dataModel, values.data);
-        if (value === undefined) {
-          process.stderr.write(`There is no data at ${values.data}.\n`);
-          return 1;
-        }
-        process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
-        return 0;
-      }
-      const rendered = views.map((view) => ({ view, ...renderMarkdown(view, { tab: values.tab, actions: values.actions }) }));
-      if (values.tab !== undefined && !rendered.some((item) => item.tabFound)) {
-        process.stderr.write(`There is no tab "${values.tab}".\n`);
-        return 1;
-      }
-      // With a tab asked for, the panels beside the main surface are left out.
-      const shown = values.tab === undefined ? rendered : rendered.filter((item) => item.tabFound);
-      const parts = shown.map((item) =>
-        item.view.surfaceId === APP_SURFACE || shown.length === 1 ? item.markdown : `---\n\n**Panel \`${item.view.surfaceId}\`**\n\n${item.markdown}`,
-      );
-      process.stdout.write(`${parts.join('\n\n')}\n\n_${source}_\n`);
-      return 0;
-    }
-    case 'act': {
-      const name = positionals[1];
-      const raw = positionals[2] ?? (await stdinText());
-      if (!name) {
-        process.stderr.write('Usage: agent-mut act <action> [json context]\n');
-        return 2;
-      }
-      let context: Json;
-      try {
-        context = raw ? (JSON.parse(raw) as Json) : {};
-      } catch {
-        process.stderr.write('The context is not valid JSON.\n');
-        return 2;
-      }
-      if (context === null || typeof context !== 'object' || Array.isArray(context)) {
-        process.stderr.write('The context must be a JSON object.\n');
-        return 2;
-      }
-      const surfaceId = values.surface ?? APP_SURFACE;
-      const dataOf = (views: SurfaceView[]): Json => views.find((view) => view.surfaceId === surfaceId)?.dataModel ?? {};
-      const live = await liveSnapshot(port, store.projectDir);
-      let report: ActionReport;
-      let shared: string | undefined;
-      if (live) {
-        const posted = await postAction(port, surfaceId, name, resolveRefs(context, dataOf(surfacesOf(live))));
-        if (!posted.report) {
-          process.stderr.write(`${posted.error}\n`);
-          return 1;
-        }
-        report = posted.report;
-      } else {
-        // The reader serves the Traces section and the `traces` tools of the agents this action starts.
-        const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined });
-        if (!app.runtime.has(name)) {
-          process.stderr.write(`unknown action: ${name}\n`);
-          return 1;
-        }
-        const resolved = resolveRefs(context, dataOf(surfacesOf(app.surfaces.snapshot())));
-        report = await runAndReport(app.runtime, { name, context: resolved as never });
-        // Nobody is left to finish the work once this process ends, so wait for the agents.
-        while (store.running.size > 0 || runInProgress(app.runtime.context)) await new Promise((resolve) => setTimeout(resolve, 200));
-        report.running = 0;
-        // A running workspace would share the change on its own; here it is done at once.
-        if (name !== 'sync.run' && !report.status?.startsWith('⚠')) shared = await shareNow();
-      }
-      const working = report.running > 0 ? ` An agent is still working on ${report.running} spec${report.running === 1 ? '' : 's'}; render again to see the result.` : '';
-      process.stdout.write(`${report.status ?? 'Done.'}${working}${shared ? `\n${shared}` : ''}\n`);
-      return report.status?.startsWith('⚠') ? 1 : 0;
-    }
-    case 'run': {
-      const verb = positionals[1] ?? 'status';
-      if (!['start', 'stop', 'status'].includes(verb)) {
-        process.stderr.write('Usage: agent-mut run [start|stop|status] [--max-specs <n>] [--max-rounds <n>] [--max-parallel <n>]\n');
-        return 2;
-      }
-      const context: JsonObject = {};
-      if (verb === 'start') {
-        if (values['max-specs'] !== undefined) context.maxSpecs = Number(values['max-specs']);
-        if (values['max-rounds'] !== undefined) context.maxRounds = Number(values['max-rounds']);
-        if (values['max-parallel'] !== undefined) context.maxParallelBuilds = Number(values['max-parallel']);
-      }
-      if (await liveSnapshot(port, store.projectDir)) {
-        // The running workspace owns the run: start, stop and status are its actions.
-        const { report, error } = await postAction(port, APP_SURFACE, `run.${verb}`, context);
-        if (!report) {
-          process.stderr.write(`${error}\n`);
-          return 1;
-        }
-        process.stdout.write(`${report.status ?? 'Done.'}\n`);
-        return report.status?.startsWith('⚠') ? 1 : 0;
-      }
-      const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined });
-      const report = await runAndReport(app.runtime, { name: `run.${verb}`, context });
-      process.stdout.write(`${report.status ?? 'Done.'}\n`);
-      if (report.status?.startsWith('⚠')) return 1;
-      if (verb === 'start') {
-        // Nobody else owns the run: this process works until it ends, and Ctrl-C stops it cleanly.
-        const controller = runController(app.runtime.context);
-        process.once('SIGINT', () => void controller.stop());
-        await controller.idle();
-        process.stdout.write(`${describeRun(controller.current, store, 12)}\n`);
-      }
-      return 0;
-    }
-    case 'langfuse': {
-      const verb = positionals[1];
-      if (verb === 'traces' || verb === 'show' || verb === 'web') {
-        const whole = (value: string | undefined, name: string): number | undefined => {
-          if (value === undefined) return undefined;
-          const parsed = Number(value.replace(/^#/, ''));
-          if (!Number.isInteger(parsed) || parsed < 1) throw new Error(`${name} must be a whole number above 0, not "${value}".`);
-          return parsed;
-        };
-        let issue: number | undefined;
-        let limit: number | undefined;
-        try {
-          issue = whole(values.issue, '--issue');
-          limit = whole(values.limit, '-n');
-        } catch (error) {
-          process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-          return 2;
-        }
-        // The sessions are named after `<owner>/<repo>`, as the traces are (see `traceRepo`).
-        const repo = github?.repo ?? store.repo ?? basename(store.projectDir);
-        let result: CommandResult;
-        if (verb === 'traces') {
-          result = await tracesCommand(langfuseReader, repo, { issue, card: values.card, step: values.step, run: values.run, outcome: values.outcome, actor: values.actor, limit });
-        } else if (verb === 'show') {
-          result = await showCommand(langfuseReader, repo, { trace: values.trace, issue, step: values.step, last: values.last });
-        } else {
-          result = await webCommand(langfuseReader, repo, { issue, trace: values.trace, run: values.run });
-        }
-        (result.code === 0 ? process.stdout : process.stderr).write(`${result.text}\n`);
-        if (result.code === 0 && result.url && values.open) {
-          // The system's own opener; the link is printed either way.
-          const [program, args]: [string, string[]] =
-            process.platform === 'darwin' ? ['open', [result.url]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', result.url]] : ['xdg-open', [result.url]];
-          const opener = spawn(program, args, { stdio: 'ignore', detached: true });
-          opener.on('error', () => process.stderr.write(`Could not open the page with ${program}.\n`));
-          opener.unref();
-        }
-        return result.code;
-      }
-      if (verb !== 'push' && verb !== 'status') {
-        process.stderr.write('Usage: agent-mut langfuse push | status | traces | show | web\n');
-        return 2;
-      }
-      const safe = safeLangfuse();
-      process.stdout.write(`${verb === 'push' ? await pushPrompts(store, safe) : await promptStatus(store, safe)}\n`);
-      return 0;
-    }
-    case 'iteration': {
-      const verb = positionals[1];
-      if (verb === 'status') {
-        process.stdout.write(`${iterationStatus(store)}\n`);
-        return 0;
-      }
-      const title = positionals.slice(2).join(' ').trim();
-      if (verb === 'start' && title) {
-        const result = await startIteration(store, github, title);
-        process.stdout.write(`${result.message}\n`);
-        return result.ok ? 0 : 1;
-      }
-      if (verb === 'end') {
-        const result = await endIteration(store, github, values.outcome);
-        process.stdout.write(`${result.message}\n`);
-        return result.ok ? 0 : 1;
-      }
-      process.stderr.write('Usage: agent-mut iteration start <title> | end [--outcome <text>] | status\n');
-      return 2;
-    }
-    case 'status': {
-      const live = await liveSnapshot(port, store.projectDir);
-      if (live) {
-        printBoard(liveBoard(live));
-        return 0;
-      }
-      printBoard(
-        store.flow.columns.map((column) => ({
-          column: column.title,
-          agent: column.agent,
-          specs: store
-            .specs()
-            .filter((spec) => spec.column === column.id)
-            .map((spec) => ({
-              ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
-              title: spec.title,
-              dirty: spec.dirty === true,
-              waiting: spec.humanNeeded === undefined ? undefined : `human needed: ${spec.humanNeeded}`,
-            })),
-        })),
-      );
-      return 0;
-    }
+    case 'serve':
+      return await commands.serve(ctx);
+    case 'sync':
+      return await commands.sync(ctx);
+    case 'spec':
+      return await commands.specNew(ctx);
+    case 'render':
+      return await commands.render(ctx);
+    case 'act':
+      return await commands.act(ctx);
+    case 'run':
+      return await commands.run(ctx);
+    case 'langfuse':
+      return await commands.langfuse(ctx);
+    case 'iteration':
+      return await commands.iteration(ctx);
+    case 'status':
+      return await commands.status(ctx);
     default:
       process.stderr.write(`Unknown command: ${command}\n\n${HELP}`);
       return 2;
