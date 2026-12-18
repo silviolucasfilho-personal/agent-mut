@@ -25,7 +25,8 @@ import { renderMarkdown, resolveRefs, surfacesOf } from '../a2ui/markdown.ts';
 import type { SurfaceView } from '../a2ui/markdown.ts';
 import { getPointer } from '../a2ui/protocol.ts';
 import type { Json, JsonObject } from '../a2ui/protocol.ts';
-import { ANSWER_SURFACE, APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE } from '../agents/dashboard.ts';
+import { ANSWER_SURFACE, APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE, HEALTH_SURFACE } from '../agents/dashboard.ts';
+import { showHealth } from '../agents/actions/doctor.ts';
 import { HISTORY_SECTION } from '../agents/views/panels.ts';
 import { pushPrompts, promptStatus } from '../agents/prompts.ts';
 import { stepRecorder } from '../agents/step-trace.ts';
@@ -182,6 +183,13 @@ export async function render(ctx: CommandContext): Promise<number> {
       app.runtime.context.dashboard.openChat();
       views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === CHAT_SURFACE);
       source = 'the current conversation, read from .agent-mut';
+    }
+    // The Health panel when it is not open: its empty state, with *Check again*. Nothing is checked and no panel opens in a browser.
+    if (views.length === 0 && values.surface === HEALTH_SURFACE) {
+      const app = local();
+      showHealth(app.runtime.context, true);
+      views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === HEALTH_SURFACE);
+      source = 'the Health panel is not open; `agent-mut act doctor.run` runs the checks';
     }
     if (views.length === 0) {
       process.stderr.write(`There is no surface "${values.surface}".\n`);

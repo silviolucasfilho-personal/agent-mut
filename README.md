@@ -46,6 +46,14 @@ repository is `--repo`, else the one of a GitHub remote of the clone (read with 
 network call), else the saved one. GitHub and Langfuse get one read each, of at most 5 seconds.
 It exits with 1 when a check fails, and with 0 when there are only warnings.
 
+In the browser, the *Health* button in the header, next to *Settings*, runs the same checks inside the running
+workspace, with its own keys, programs and GitHub connection, and opens a panel: the line "9 ok · 2 warnings · 1 failed ·
+checked at 14:03:12", then one row per check with its level, what was found and what to do. The workspace check reads
+"this workspace". *Check again* runs them again; a press while they run starts no second run. The button reads
+*Health · N failed* after a check with failures. The checks never run on their own, and the result is kept in memory
+only. `agent-mut act doctor.run` runs them and prints the summary line; `agent-mut render --surface health` prints the
+panel ("Not checked yet." before any check).
+
 ```
 agent-mut [serve]            start the workspace
 agent-mut doctor [--json]    check that everything a run needs is in place, and say what to fix

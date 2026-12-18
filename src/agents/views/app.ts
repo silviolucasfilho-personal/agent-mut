@@ -39,6 +39,8 @@ export function appComponents(ctx: AppContext): Component[] {
       ui.button('Sync with GitHub', event('sync.run'), 'primary'),
       ui.button('Chat', event('chat.open'), 'borderless'),
       ui.button('Settings', event('settings.open'), 'borderless'),
+      // "Health", or "Health · N failed" after a check with failures (`healthLabel`). Fixed ids keep the generated ids as they were.
+      ui.add('Button', { child: ui.add('Text', { text: bind('/healthLabel') }, 'health_label'), action: event('doctor.run'), variant: 'borderless' }, 'health_button'),
     ],
     { align: 'center' },
   );

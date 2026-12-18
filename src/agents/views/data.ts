@@ -3,6 +3,7 @@
 // what they read, with no state of their own; the dashboard calls them and sends the result to the renderer.
 
 import type { Json, JsonObject } from '../../a2ui/protocol.ts';
+import type { Check, Level } from '../../cli/doctor.ts';
 import type { Spec, Store } from '../../core/store.ts';
 import { ACTIVITY_PAGE, filterActivity, formatCount } from '../../core/activity.ts';
 import { describeSpecUsage } from '../../core/budget.ts';
@@ -246,6 +247,61 @@ export function historyData(store: Store, specId: string, traceUrl: ((traceId: s
   const history = specHistory(store.steps(), specId);
   const rows = history.rows.map((row) => historyRowData(row, traceUrl));
   return { totals: history.totals ? totalsLine(history.totals) : '', empty: history.totals ? '' : HISTORY_EMPTY, rows, last: rows.slice(0, 1) };
+}
+
+/** What the Health panel shows before any check has run in this workspace. */
+export const HEALTH_NOT_CHECKED = 'Not checked yet.';
+/** What the Health panel shows, in place of the rows, while the checks run. */
+export const HEALTH_CHECKING = 'Checking…';
+
+/** The checks of `agent-mut doctor` as the Health panel holds them: whether they run now, and the last result with its time in ms. */
+export interface HealthState {
+  running: boolean;
+  last?: { checks: Check[]; at: number };
+}
+
+/** How many checks have each level. */
+export function levelCounts(checks: Check[]): Record<Level, number> {
+  const counts: Record<Level, number> = { ok: 0, warn: 0, fail: 0 };
+  for (const check of checks) counts[check.level]++;
+  return counts;
+}
+
+/** The summary line of the Health panel, always with the three counts: "9 ok · 2 warnings · 1 failed · checked at 14:03:12" (local time). */
+export function healthSummary(checks: Check[], at: number): string {
+  const { ok, warn, fail } = levelCounts(checks);
+  return `${ok} ok · ${warn} ${warn === 1 ? 'warning' : 'warnings'} · ${fail} failed · checked at ${new Date(at).toLocaleTimeString('en-GB')}`;
+}
+
+/**
+ * The Badge tone of a level. `validateComponents` accepts any tone, but the renderer's Badge has no error tone
+ * (`web/style.css` has ok, warn and busy), so `fail` is `warn`, as `failed` is in the History section.
+ */
+export const levelTone = (level: Level): BadgeTone => (level === 'ok' ? 'ok' : 'warn');
+
+/** The label of the header button: "Health · 2 failed" when the last check had failures, else "Health". Warnings do not count. */
+export function healthLabel(checks: Check[] | undefined): string {
+  const failed = checks ? levelCounts(checks).fail : 0;
+  return failed > 0 ? `Health · ${failed} failed` : 'Health';
+}
+
+/**
+ * The data of the Health panel: `state` ("Not checked yet.", "Checking…" or empty once there is a result), the summary
+ * line, and one row per check in the order of `runDoctor`, with what to do only when the level is not ok.
+ */
+export function healthData(health: HealthState): JsonObject {
+  if (health.running || !health.last) return { state: health.running ? HEALTH_CHECKING : HEALTH_NOT_CHECKED, summary: '', rows: [] };
+  return {
+    state: '',
+    summary: healthSummary(health.last.checks, health.last.at),
+    rows: health.last.checks.map((check) => ({
+      level: check.level,
+      tone: levelTone(check.level),
+      name: check.name,
+      found: check.found,
+      todo: check.level === 'ok' ? '' : (check.todo ?? ''),
+    })),
+  };
 }
 
 export function commentData(store: Store, specId: string): JsonObject {
