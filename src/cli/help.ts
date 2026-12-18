@@ -1,0 +1,77 @@
+// The help text of the agent-mut command line and the definitions of its options, as `parseArgs` takes them.
+// `bin/agent-mut.ts` prints the one and parses with the other.
+
+export const HELP = `agent-mut - spec-driven flows on GitHub issues, with agent-generated interfaces
+
+Usage:
+  agent-mut [serve]              Start the local workspace and print its address
+  agent-mut sync                 Share and pull specs, the flow and the agents through GitHub issues
+  agent-mut spec new <title>     Create a spec in the first column (reads the body from stdin when piped)
+  agent-mut status               Print the board
+  agent-mut render               Print the interface as Markdown (from the running workspace when there is one)
+  agent-mut act <action> [json]  Send an action, as a button of the interface would (context from the argument or stdin)
+  agent-mut iteration start <title> | end | status  Track work done outside the board as an issue labelled "iteration"
+  agent-mut run [start|stop|status]  Let the agents work through the board on their own; stop it; show where it is
+  agent-mut langfuse push | status  Create the Langfuse prompt of every agent that has none; show where each agent's instructions come from
+  agent-mut langfuse traces [--issue N | --card sN] [--step NAME] [--run ID] [--outcome X] [--actor X] [-n LIMIT]
+                                 List the traces, newest first (20 by default)
+  agent-mut langfuse show --trace ID | --issue N --step NAME [--last]  Print the observation tree of one trace
+  agent-mut langfuse web [--issue N | --trace ID | --run ID] [--open]  Print (and open) the Langfuse page
+
+Options:
+  --max-specs <n>    run start: most specs in one run (default 10)
+  --max-rounds <n>   run start: most build-and-review rounds per spec (default 3)
+  --max-parallel <n> run start: most specs worked on at the same time (default 1)
+  --port <number>    Port for serve (default 4747)
+  --repo <owner/name>  GitHub repository (default: the repository of the current directory)
+  --no-github        Work without GitHub
+  --no-auto-sync     Do not sync on its own in this run (serve, act, spec new)
+  --sync-interval <seconds>  serve: time between automatic syncs (default 60, at least 15)
+  --model <name>     Claude Code model for the agents (default: sonnet, or $AGENT_MUT_MODEL);
+                     an agent that names its own model, or runs on Pi, uses that
+  --tab <title>      render: only this tab (Board, Flow, Agents, Activity)
+  --spec <id|issue>  render: only this spec, opened in the editor (the answer form when it waits for a person)
+  --surface <id>     render: only this surface; act: the surface whose data {"@path": …} refers to (default app)
+  --actions          render: show the action behind every button, card and column
+  --data <pointer>   render: print the data at this JSON Pointer instead, as JSON
+  --outcome <text>   iteration end: what the work achieved, one paragraph; langfuse traces: only this outcome
+  --issue, --card, --step, --run, --actor, --trace, -n, --last, --open  langfuse traces | show | web: see above
+  -h, --help         Show this help
+
+Langfuse is on when LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_BASE_URL are set and
+AGENT_MUT_LANGFUSE is not "off": every model call is traced and agents read their instructions from
+the Langfuse prompt agent-mut/<name>. The keys are read from the environment only.
+AGENT_MUT_TRACE_CONTENT=metadata sends no spec text, prompt, answer or output, only names, times,
+models, usage, cost, ids and outcomes (default: full).
+
+Agents can run through the Anthropic API when ANTHROPIC_API_KEY is set (model: the agent's own,
+else $AGENT_MUT_API_MODEL, else claude-opus-5-5). The key is read from the environment only.
+`;
+
+export const OPTIONS = {
+  port: { type: 'string', default: '4747' },
+  repo: { type: 'string' },
+  'no-github': { type: 'boolean', default: false },
+  'no-auto-sync': { type: 'boolean', default: false },
+  'sync-interval': { type: 'string', default: '60' },
+  model: { type: 'string' },
+  'max-specs': { type: 'string' },
+  'max-rounds': { type: 'string' },
+  'max-parallel': { type: 'string' },
+  tab: { type: 'string' },
+  spec: { type: 'string' },
+  surface: { type: 'string' },
+  actions: { type: 'boolean', default: false },
+  data: { type: 'string' },
+  outcome: { type: 'string' },
+  issue: { type: 'string' },
+  card: { type: 'string' },
+  step: { type: 'string' },
+  run: { type: 'string' },
+  actor: { type: 'string' },
+  trace: { type: 'string' },
+  limit: { type: 'string', short: 'n' },
+  last: { type: 'boolean', default: false },
+  open: { type: 'boolean', default: false },
+  help: { type: 'boolean', short: 'h', default: false },
+} as const;

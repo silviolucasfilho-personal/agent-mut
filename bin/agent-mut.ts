@@ -3,23 +3,18 @@
 
 import { parseArgs } from 'node:util';
 import { runController, runInProgress } from '../src/agents/builtin.ts';
-import type { ApiClient } from '../src/agents/anthropic-api.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
-import type { Llm } from '../src/agents/llm.ts';
 import { describeRun } from '../src/agents/run.ts';
 import { endIteration, iterationStatus, startIteration } from '../src/core/iteration.ts';
 import { Store } from '../src/core/store.ts';
-import { GhCli } from '../src/github/gh.ts';
-import type { GitHub } from '../src/github/gh.ts';
 import { describeReport, syncAll } from '../src/github/sync.ts';
 import { createApp, runAndReport } from '../src/server.ts';
 import type { ActionReport, App } from '../src/server.ts';
 import { renderMarkdown, resolveRefs, surfacesOf } from '../src/a2ui/markdown.ts';
 import type { SurfaceView } from '../src/a2ui/markdown.ts';
 import { getPointer } from '../src/a2ui/protocol.ts';
-import type { Json, JsonObject, ServerMessage } from '../src/a2ui/protocol.ts';
+import type { Json, JsonObject } from '../src/a2ui/protocol.ts';
 import { ANSWER_SURFACE, APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
-import { realpathSync } from 'node:fs';
 import { pushPrompts, promptStatus } from '../src/agents/prompts.ts';
 import { stepRecorder } from '../src/agents/step-trace.ts';
 import { guarded, langfuseConfig, noopLangfuse, scrubSecrets } from '../src/langfuse.ts';
@@ -31,53 +26,9 @@ import { showCommand, tracesCommand, webCommand } from '../src/langfuse-commands
 import type { CommandResult } from '../src/langfuse-commands.ts';
 import { spawn } from 'node:child_process';
 import { basename } from 'node:path';
-
-const HELP = `agent-mut - spec-driven flows on GitHub issues, with agent-generated interfaces
-
-Usage:
-  agent-mut [serve]              Start the local workspace and print its address
-  agent-mut sync                 Share and pull specs, the flow and the agents through GitHub issues
-  agent-mut spec new <title>     Create a spec in the first column (reads the body from stdin when piped)
-  agent-mut status               Print the board
-  agent-mut render               Print the interface as Markdown (from the running workspace when there is one)
-  agent-mut act <action> [json]  Send an action, as a button of the interface would (context from the argument or stdin)
-  agent-mut iteration start <title> | end | status  Track work done outside the board as an issue labelled "iteration"
-  agent-mut run [start|stop|status]  Let the agents work through the board on their own; stop it; show where it is
-  agent-mut langfuse push | status  Create the Langfuse prompt of every agent that has none; show where each agent's instructions come from
-  agent-mut langfuse traces [--issue N | --card sN] [--step NAME] [--run ID] [--outcome X] [--actor X] [-n LIMIT]
-                                 List the traces, newest first (20 by default)
-  agent-mut langfuse show --trace ID | --issue N --step NAME [--last]  Print the observation tree of one trace
-  agent-mut langfuse web [--issue N | --trace ID | --run ID] [--open]  Print (and open) the Langfuse page
-
-Options:
-  --max-specs <n>    run start: most specs in one run (default 10)
-  --max-rounds <n>   run start: most build-and-review rounds per spec (default 3)
-  --max-parallel <n> run start: most specs worked on at the same time (default 1)
-  --port <number>    Port for serve (default 4747)
-  --repo <owner/name>  GitHub repository (default: the repository of the current directory)
-  --no-github        Work without GitHub
-  --no-auto-sync     Do not sync on its own in this run (serve, act, spec new)
-  --sync-interval <seconds>  serve: time between automatic syncs (default 60, at least 15)
-  --model <name>     Claude Code model for the agents (default: sonnet, or $AGENT_MUT_MODEL);
-                     an agent that names its own model, or runs on Pi, uses that
-  --tab <title>      render: only this tab (Board, Flow, Agents, Activity)
-  --spec <id|issue>  render: only this spec, opened in the editor (the answer form when it waits for a person)
-  --surface <id>     render: only this surface; act: the surface whose data {"@path": …} refers to (default app)
-  --actions          render: show the action behind every button, card and column
-  --data <pointer>   render: print the data at this JSON Pointer instead, as JSON
-  --outcome <text>   iteration end: what the work achieved, one paragraph; langfuse traces: only this outcome
-  --issue, --card, --step, --run, --actor, --trace, -n, --last, --open  langfuse traces | show | web: see above
-  -h, --help         Show this help
-
-Langfuse is on when LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_BASE_URL are set and
-AGENT_MUT_LANGFUSE is not "off": every model call is traced and agents read their instructions from
-the Langfuse prompt agent-mut/<name>. The keys are read from the environment only.
-AGENT_MUT_TRACE_CONTENT=metadata sends no spec text, prompt, answer or output, only names, times,
-models, usage, cost, ids and outcomes (default: full).
-
-Agents can run through the Anthropic API when ANTHROPIC_API_KEY is set (model: the agent's own,
-else $AGENT_MUT_API_MODEL, else claude-opus-5-5). The key is read from the environment only.
-`;
+import { HELP, OPTIONS } from '../src/cli/help.ts';
+import { anthropicApi, connect, connectAnthropic } from '../src/cli/connect.ts';
+import { liveBoard, liveSnapshot, postAction, printBoard, stdinText } from '../src/cli/live.ts';
 
 // The only place that reads the environment for Langfuse. Every other module receives the client.
 let langfuse: Langfuse = noopLangfuse;
@@ -103,22 +54,6 @@ async function connectLangfuse(): Promise<void> {
   }
 }
 
-// The only place that reads the environment for the Anthropic API. Every other module receives the client.
-let anthropicApi: Llm | undefined;
-
-async function connectAnthropic(): Promise<void> {
-  const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) return;
-  try {
-    // Loaded only now: without the key nothing of the SDK is imported.
-    const { default: Anthropic } = await import('@anthropic-ai/sdk');
-    const { AnthropicApi } = await import('../src/agents/anthropic-api.ts');
-    anthropicApi = new AnthropicApi(new Anthropic({ apiKey }) as unknown as ApiClient, Anthropic, process.env.AGENT_MUT_API_MODEL || undefined);
-  } catch (error) {
-    process.stderr.write(`The Anthropic API is not available, going on without it: ${scrubSecrets(error instanceof Error ? error.message : String(error), [apiKey])}\n`);
-  }
-}
-
 /** The language model of the commands: Claude Code, Pi, and the Anthropic API when its key is set. */
 const newLlm = (model: string | undefined): ClaudeCli => new ClaudeCli(model, undefined, anthropicApi);
 
@@ -132,120 +67,10 @@ async function closeLangfuse(): Promise<void> {
   await safe.shutdown?.();
 }
 
-async function connect(store: Store, repoOption: string | undefined, enabled: boolean): Promise<GitHub | undefined> {
-  if (!enabled) return undefined;
-  const repo = repoOption ?? (await GhCli.detectRepo(process.cwd())) ?? store.repo;
-  if (!repo) return undefined;
-  if (repo !== store.repo) store.setRepo(repo);
-  return new GhCli(repo);
-}
-
-/** The surfaces of the workspace running for this project on `port`, if there is one. */
-async function liveSnapshot(port: number, projectDir: string): Promise<ServerMessage[] | undefined> {
-  try {
-    const response = await fetch(`http://127.0.0.1:${port}/a2ui/snapshot`, { signal: AbortSignal.timeout(1500) });
-    if (!response.ok) return undefined;
-    const body = (await response.json()) as { project?: unknown; messages?: unknown };
-    // Another project's workspace may be listening on this port.
-    if (typeof body.project !== 'string' || realpathSync(body.project) !== realpathSync(projectDir)) return undefined;
-    return Array.isArray(body.messages) ? (body.messages as ServerMessage[]) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Posts an action to the workspace on `port` and waits for its report; `error` is set when the workspace refuses it. */
-async function postAction(port: number, surfaceId: string, name: string, context: Json): Promise<{ report?: ActionReport; error?: string }> {
-  let response: Response;
-  try {
-    response = await fetch(`http://127.0.0.1:${port}/a2ui/message?wait=1`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ version: '1.0', action: { name, surfaceId, context } }),
-    });
-  } catch (error) {
-    return { error: `The workspace on port ${port} stopped answering (${error instanceof Error ? error.message : String(error)}). Nothing was changed.` };
-  }
-  const answer = (await response.json().catch(() => ({}))) as ActionReport & { error?: string };
-  if (!response.ok) return { error: answer.error ?? `The workspace answered ${response.status}` };
-  return { report: answer };
-}
-
-interface BoardLine {
-  column: string;
-  agent?: string;
-  specs: Array<{ ref: string; title: string; dirty: boolean; working?: boolean; waiting?: string }>;
-}
-
-function printBoard(lines: BoardLine[]): void {
-  for (const line of lines) {
-    process.stdout.write(`${line.column}${line.agent ? ` (${line.agent})` : ''}: ${line.specs.length}\n`);
-    for (const spec of line.specs) process.stdout.write(`  ${spec.ref}  ${spec.title}${spec.working ? '  [agent working]' : spec.waiting ? `  [${spec.waiting}]` : spec.dirty ? '  [not shared]' : ''}\n`);
-  }
-}
-
-/** The board as the running workspace shows it. */
-function liveBoard(live: ServerMessage[]): BoardLine[] {
-  const data = surfacesOf(live).find((view) => view.surfaceId === APP_SURFACE)?.dataModel ?? {};
-  const columns = getPointer(data, '/flow/columns');
-  const board = getPointer(data, '/board');
-  const cardsOf = (id: string): Json[] => {
-    const cards = board && typeof board === 'object' && !Array.isArray(board) ? board[id] : undefined;
-    return Array.isArray(cards) ? cards : [];
-  };
-  const text = (value: Json | undefined): string => (typeof value === 'string' ? value : '');
-  return (Array.isArray(columns) ? columns : []).map((column) => {
-    const c = column as { [key: string]: Json };
-    const selected = Array.isArray(c.agentSel) ? text(c.agentSel[0]) : '';
-    return {
-      column: text(c.title),
-      agent: selected && selected !== 'none' ? selected : undefined,
-      specs: cardsOf(text(c.id)).map((card) => {
-        const k = card as { [key: string]: Json };
-        const state = text(k.state);
-        return { ref: text(k.ref), title: text(k.title), dirty: state === 'not shared', working: state === 'agent working', waiting: state.startsWith('human needed') ? state : undefined };
-      }),
-    };
-  });
-}
-
-async function stdinText(): Promise<string> {
-  if (process.stdin.isTTY) return '';
-  let text = '';
-  for await (const chunk of process.stdin) text += chunk;
-  return text.trim();
-}
-
 async function main(): Promise<number> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: {
-      port: { type: 'string', default: '4747' },
-      repo: { type: 'string' },
-      'no-github': { type: 'boolean', default: false },
-      'no-auto-sync': { type: 'boolean', default: false },
-      'sync-interval': { type: 'string', default: '60' },
-      model: { type: 'string' },
-      'max-specs': { type: 'string' },
-      'max-rounds': { type: 'string' },
-      'max-parallel': { type: 'string' },
-      tab: { type: 'string' },
-      spec: { type: 'string' },
-      surface: { type: 'string' },
-      actions: { type: 'boolean', default: false },
-      data: { type: 'string' },
-      outcome: { type: 'string' },
-      issue: { type: 'string' },
-      card: { type: 'string' },
-      step: { type: 'string' },
-      run: { type: 'string' },
-      actor: { type: 'string' },
-      trace: { type: 'string' },
-      limit: { type: 'string', short: 'n' },
-      last: { type: 'boolean', default: false },
-      open: { type: 'boolean', default: false },
-      help: { type: 'boolean', short: 'h', default: false },
-    },
+    options: OPTIONS,
   });
   if (values.help) {
     process.stdout.write(HELP);
