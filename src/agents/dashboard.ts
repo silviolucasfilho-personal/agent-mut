@@ -6,17 +6,13 @@ import { Builder, bind, each, event } from '../a2ui/protocol.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { ChangeKind, Spec, Store } from '../core/store.ts';
-import { describeSpecUsage } from '../core/budget.ts';
-import { DEFAULT_CHECK_TIMEOUT_SECONDS, effectiveBudgets } from '../core/flow.ts';
 import { questionsToAnswer } from '../core/questions.ts';
-import { dependencyGraph, pullRequestToShow } from '../core/select.ts';
-import { describeSource } from '../langfuse.ts';
 import { DEFAULT_TRACE_LIMIT, TRACES_UNREADABLE, noSuchTrace } from '../langfuse-commands.ts';
 import type { IssueTraceRow, TraceReads, TreeNode } from '../langfuse-commands.ts';
 import { ASSISTANT_HARNESSES, PROVIDER_NAMES, effectiveAssistant } from './assistant-setting.ts';
-import { API_KEY_MISSING, DEFAULT_HARNESS, harnessById } from './harness.ts';
-import { describeRun } from './run.ts';
+import { API_KEY_MISSING, DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
+import { agentData, archivedData, boardData, commentData, countData, editorData, flowData, generatedData, graphData, logData, runData, settingsData, specOrder, traceText } from './views/data.ts';
 
 export { tracesChoiceLabel } from './views/app.ts';
 
@@ -36,8 +32,6 @@ export const READING_LANGFUSE = 'Reading from Langfuse…';
 export const GENERATED_PREFIX = 'gen_';
 export const AGENT_PREFIX = 'agent_';
 export const agentSurfaceId = (agent: string): string => `${AGENT_PREFIX}${agent.replace(/-/g, '_')}`;
-
-const specOrder = (a: Spec, b: Spec): number => Number(a.id.slice(1)) - Number(b.id.slice(1)) || a.id.localeCompare(b.id);
 
 /** The line above the rows of the Traces section once Langfuse has answered. */
 const tracesState = (count: number): string =>
@@ -125,14 +119,14 @@ export class Dashboard {
       prompt: '',
       draft: { title: '' },
       agentDraft: { name: '', description: '', instructions: '', tools: [], harness: [DEFAULT_HARNESS], model: '' },
-      board: this.boardData(),
-      archived: this.archivedData(),
-      graph: this.graphData(),
-      counts: this.countData(),
-      flow: this.flowData(),
-      agents: this.agentData(),
-      log: this.logData(),
-      run: this.runData(),
+      board: boardData(this.store),
+      archived: archivedData(this.store),
+      graph: graphData(this.store),
+      counts: countData(this.store),
+      flow: flowData(this.store),
+      agents: agentData(this.store, this.promptVersions),
+      log: logData(this.store),
+      run: runData(this.store),
       chat: this.chatData(),
     });
     this.store.on('change', (kind: ChangeKind) => {
@@ -165,15 +159,7 @@ export class Dashboard {
     const spec = this.editing && this.surfaces.has(EDITOR_SURFACE) ? this.store.getSpec(this.editing.id) : undefined;
     if (!spec) return;
     this.surfaces.updateComponents(EDITOR_SURFACE, this.editorComponents(spec.id));
-    this.surfaces.setData(EDITOR_SURFACE, '/spec/traces', this.traceText(spec));
-  }
-
-  /** The link to the traces of a spec's issue and the number of its steps traced on this machine (`n`); empty without a link. */
-  private traceText(spec: Spec): string {
-    const url = this.traceLink?.(spec);
-    if (!url) return '';
-    const steps = spec.traceCount ?? 0;
-    return `[Traces of this issue](${url}) · ${steps} step${steps === 1 ? '' : 's'} traced on this machine`;
+    this.surfaces.setData(EDITOR_SURFACE, '/spec/traces', traceText(spec, this.traceLink));
   }
 
   /** The reads of the Traces section; set by the server only when Langfuse is connected, so that the section is hidden otherwise. */
@@ -277,7 +263,7 @@ export class Dashboard {
   setPromptVersion(agent: string, version: number | undefined): void {
     if (version === undefined) this.promptVersions.delete(agent);
     else this.promptVersions.set(agent, version);
-    this.surfaces.setData(APP_SURFACE, '/agents', this.agentData());
+    this.surfaces.setData(APP_SURFACE, '/agents', agentData(this.store, this.promptVersions));
   }
 
   /**
@@ -285,7 +271,7 @@ export class Dashboard {
    * screen; after a refused move the store is unchanged, so this puts the card back.
    */
   redrawBoard(): void {
-    this.surfaces.setData(APP_SURFACE, '/board', this.boardData());
+    this.surfaces.setData(APP_SURFACE, '/board', boardData(this.store));
   }
 
   /** Runs a screen generation and keeps the count of pending ones, also when it fails. */
@@ -332,7 +318,7 @@ export class Dashboard {
     // The Traces section keeps its data apart from `/spec`, which is replaced when the spec changes.
     const reads = this.traceReads !== undefined && spec.issue !== undefined;
     const traces = { state: reads ? READING_LANGFUSE : 'Press Refresh to read the steps from Langfuse.', rows: [] };
-    this.surfaces.create(EDITOR_SURFACE, this.editorComponents(id), { spec: this.editorData(spec), traces });
+    this.surfaces.create(EDITOR_SURFACE, this.editorComponents(id), { spec: editorData(this.store, spec, this.traceLink), traces });
     this.editing = { id, updatedAt: spec.updatedAt, running: this.store.running.has(id) };
     // Opening the panel is one of the two moments the traces are read; the other is Refresh. The read never throws.
     if (reads) void this.readTraces(id).catch(() => {});
@@ -436,32 +422,7 @@ export class Dashboard {
 
   /** The data model that generated surfaces can bind to. */
   generatedData(): JsonObject {
-    const flow = this.store.flow;
-    const specs = this.store.specs().sort(specOrder);
-    return {
-      specs: specs.map((spec) => ({
-        id: spec.id,
-        title: spec.title,
-        body: spec.body,
-        column: spec.column,
-        columnTitle: flow.columns.find((c) => c.id === spec.column)?.title ?? spec.column,
-        issue: spec.issue === undefined ? 'local' : `#${spec.issue}`,
-        shared: !spec.dirty,
-      })),
-      columns: flow.columns.map((column) => ({
-        id: column.id,
-        title: column.title,
-        agent: column.agent ?? '',
-        count: specs.filter((spec) => spec.column === column.id).length,
-      })),
-      settings: this.settingsData(),
-    };
-  }
-
-  /** The provider setting as generated screens see it; `harness` is a one-item list, as a ChoicePicker binds it. */
-  private settingsData(): JsonObject {
-    const { harness, model } = effectiveAssistant(this.store, this.apiKeySet);
-    return { harness: [harness], model: model ?? '', apiAvailable: this.apiKeySet };
+    return generatedData(this.store, this.apiKeySet);
   }
 
   private flush(): void {
@@ -470,14 +431,14 @@ export class Dashboard {
     const structure = kinds.has('flow') || kinds.has('agents');
     if (structure) {
       this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
-      this.surfaces.setData(APP_SURFACE, '/flow', this.flowData());
-      this.surfaces.setData(APP_SURFACE, '/agents', this.agentData());
+      this.surfaces.setData(APP_SURFACE, '/flow', flowData(this.store));
+      this.surfaces.setData(APP_SURFACE, '/agents', agentData(this.store, this.promptVersions));
     }
     if (structure || kinds.has('specs')) {
-      this.surfaces.setData(APP_SURFACE, '/board', this.boardData());
-      this.surfaces.setData(APP_SURFACE, '/archived', this.archivedData());
-      this.surfaces.setData(APP_SURFACE, '/graph', this.graphData());
-      this.surfaces.setData(APP_SURFACE, '/counts', this.countData());
+      this.surfaces.setData(APP_SURFACE, '/board', boardData(this.store));
+      this.surfaces.setData(APP_SURFACE, '/archived', archivedData(this.store));
+      this.surfaces.setData(APP_SURFACE, '/graph', graphData(this.store));
+      this.surfaces.setData(APP_SURFACE, '/counts', countData(this.store));
       const generated = this.generatedData();
       for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) {
         this.surfaces.setData(id, '/specs', generated.specs!);
@@ -489,10 +450,10 @@ export class Dashboard {
     }
     // Only a change of the provider setting itself, so that other settings never overwrite what is typed in a generated settings screen.
     if (kinds.has('assistant')) {
-      for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) this.surfaces.setData(id, '/settings', this.settingsData());
+      for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) this.surfaces.setData(id, '/settings', settingsData(this.store, this.apiKeySet));
     }
-    if (kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', this.logData());
-    if (kinds.has('runs') || kinds.has('specs')) this.surfaces.setData(APP_SURFACE, '/run', this.runData());
+    if (kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', logData(this.store));
+    if (kinds.has('runs') || kinds.has('specs')) this.surfaces.setData(APP_SURFACE, '/run', runData(this.store));
     if (kinds.has('chat')) {
       this.surfaces.setData(APP_SURFACE, '/chat', this.chatData());
       // Only `/chat`: what is typed in the field stays.
@@ -509,17 +470,17 @@ export class Dashboard {
     const running = this.store.running.has(spec.id);
     if (spec.updatedAt !== this.editing.updatedAt || running !== this.editing.running) {
       this.editing = { id: spec.id, updatedAt: spec.updatedAt, running };
-      this.surfaces.setData(EDITOR_SURFACE, '/spec', this.editorData(spec));
+      this.surfaces.setData(EDITOR_SURFACE, '/spec', editorData(this.store, spec, this.traceLink));
     } else {
       // New comments must not overwrite what is being typed in the spec fields.
       const data = this.surfaces.data(EDITOR_SURFACE) as { spec?: JsonObject } | undefined;
       // The use against the budget changes while an agent works; the info line is read-only text.
-      const info = this.editorData(spec).info!;
+      const info = editorData(this.store, spec, this.traceLink).info!;
       if (data?.spec?.info !== info) this.surfaces.setData(EDITOR_SURFACE, '/spec/info', info);
       // The step count grows with every traced step.
-      const traces = this.traceText(spec);
+      const traces = traceText(spec, this.traceLink);
       if (data?.spec?.traces !== traces) this.surfaces.setData(EDITOR_SURFACE, '/spec/traces', traces);
-      const comments = this.commentData(spec.id);
+      const comments = commentData(this.store, spec.id);
       if (JSON.stringify(data?.spec?.comments) !== JSON.stringify(comments.comments)) {
         this.surfaces.setData(EDITOR_SURFACE, '/spec/commentsInfo', comments.commentsInfo!);
         this.surfaces.setData(EDITOR_SURFACE, '/spec/comments', comments.comments!);
@@ -528,55 +489,6 @@ export class Dashboard {
   }
 
   // Data models
-
-  private boardData(): JsonObject {
-    const board: JsonObject = {};
-    for (const column of this.store.flow.columns) board[column.id] = [];
-    for (const spec of this.store.specs().sort(specOrder)) {
-      const cards = board[spec.column];
-      if (!Array.isArray(cards)) continue;
-      const running = this.store.running.has(spec.id);
-      const waiting = spec.humanNeeded !== undefined;
-      // A mark without questions still asks one: what should happen next.
-      const asked = questionsToAnswer(spec.humanQuestions).length;
-      const waitingText = `${asked} question${asked === 1 ? '' : 's'}`;
-      const pullRequest = pullRequestToShow(spec.pullRequests);
-      cards.push({
-        id: spec.id,
-        title: spec.title,
-        ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
-        // A Markdown link, empty when there is no open pull request.
-        pr: pullRequest ? `PR [#${pullRequest.number}](${pullRequest.url})` : '',
-        // Who has claimed the spec; empty when nobody.
-        claim: spec.assignees && spec.assignees.length > 0 ? `claimed by ${spec.assignees.join(', ')}` : '',
-        state: running ? 'agent working' : waiting ? `human needed · ${waitingText}` : spec.dirty ? 'not shared' : 'shared',
-        tone: running ? 'busy' : waiting || spec.dirty ? 'warn' : 'ok',
-      });
-    }
-    return board;
-  }
-
-  private archivedData(): Json {
-    return this.store
-      .archivedSpecs()
-      .sort(specOrder)
-      .map((spec) => ({
-        id: spec.id,
-        title: spec.title,
-        ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
-        state: spec.dirty ? 'not shared' : 'shared',
-        tone: spec.dirty ? 'warn' : 'ok',
-      }));
-  }
-
-  private graphData(): JsonObject {
-    const { nodes, edges } = dependencyGraph(this.store.specs().sort(specOrder), this.store.flow);
-    return { nodes, edges };
-  }
-
-  private runData(): JsonObject {
-    return { summary: describeRun(this.store.runs().at(-1), this.store) };
-  }
 
   /** The current chat conversation and whether it is answering; `who` is the message's role. */
   private chatData(): JsonObject {
@@ -596,105 +508,6 @@ export class Dashboard {
       }),
       answering: this.store.chatBusy ? CHAT_ANSWERING : '',
       suggestions: messages.length === 0 ? CHAT_SUGGESTIONS.map((text) => ({ text })) : [],
-    };
-  }
-
-  private countData(): JsonObject {
-    const counts: JsonObject = {};
-    for (const column of this.store.flow.columns) {
-      const count = this.store.specs().filter((spec) => spec.column === column.id).length;
-      counts[column.id] = column.wipLimit ? `${count}/${column.wipLimit}` : String(count);
-    }
-    return counts;
-  }
-
-  private flowData(): JsonObject {
-    const checks = this.store.flow.checks;
-    // One command per line; a command with an argument that holds a space is written as a JSON list.
-    const lines = (commands: string[][] = []): string => commands.map((c) => (c.some((arg) => /\s/.test(arg)) ? JSON.stringify(c) : c.join(' '))).join('\n');
-    return {
-      newTitle: '',
-      checks: {
-        install: lines(checks?.install),
-        commands: lines(checks?.commands),
-        timeoutSeconds: String(checks?.timeoutSeconds ?? DEFAULT_CHECK_TIMEOUT_SECONDS),
-        summary: checks
-          ? `Install: ${lines(checks.install).split('\n').filter(Boolean).join('; ') || 'none'}. Checks: ${lines(checks.commands).split('\n').filter(Boolean).join('; ') || 'none'}. Time limit ${checks.timeoutSeconds} seconds per command.`
-          : 'No checks are declared: an agent with the run tool publishes without any check.',
-      },
-      rules: this.store.flow.columns.map((column) => {
-        const rules = this.store.flow.rules;
-        return {
-          id: column.id,
-          title: column.title,
-          restrict: rules?.allowedMoves[column.id] !== undefined,
-          targets: rules?.allowedMoves[column.id] ?? [],
-          criteria: rules?.requiredConditions[column.id]?.includes('all_criteria_checked') === true,
-        };
-      }),
-      columns: this.store.flow.columns.map((column) => ({
-        id: column.id,
-        title: column.title,
-        agentSel: [column.agent ?? 'none'],
-        wip: column.wipLimit ? String(column.wipLimit) : '',
-        closes: column.closes === true,
-      })),
-    };
-  }
-
-  private agentData(): Json {
-    return this.store.agents().map((agent) => ({
-      name: agent.name,
-      description: agent.description || 'No description.',
-      tools: agent.tools.length > 0 ? `tools: ${agent.tools.join(', ')}` : 'no tools',
-      harness: harnessById(agent.harness ?? DEFAULT_HARNESS)?.name ?? 'Claude Code',
-      toolsTone: agent.tools.includes('publish') || agent.tools.includes('merge') ? 'warn' : agent.tools.length > 0 ? 'busy' : '',
-      state: agent.dirty || agent.issue === undefined ? 'not shared' : `shared in #${agent.issue}`,
-      tone: agent.dirty || agent.issue === undefined ? 'warn' : 'ok',
-      instructions: `Instructions: ${describeSource(agent.name, this.promptVersions.get(agent.name))}`,
-    }));
-  }
-
-  private logData(): Json {
-    return this.store
-      .activity()
-      .slice(-60)
-      .reverse()
-      .map((entry) => {
-        // The trace id of a step is shown as code, so that it reads (and copies) as one word.
-        const suffix = entry.traceId ? ` · trace ${entry.traceId}` : '';
-        const message = suffix && entry.message.endsWith(suffix) ? entry.message.slice(0, -suffix.length) : entry.message;
-        const trace = entry.traceId ? ` · trace \`${entry.traceId}\`` : '';
-        return { line: `\`${new Date(entry.time).toLocaleTimeString('en-GB')}\` **${entry.agent}** ${message}${trace}` };
-      });
-  }
-
-  private editorData(spec: Spec): JsonObject {
-    const running = this.store.running.has(spec.id);
-    const where = spec.issue === undefined ? 'Not shared yet: sync to create its GitHub issue.' : `Issue [#${spec.issue}](${spec.url ?? ''})`;
-    const state = running ? ' An agent is working on it.' : spec.dirty && spec.issue !== undefined ? ' Has changes that are not shared yet.' : '';
-    const waiting = spec.humanNeeded === undefined ? '' : ` Human needed: ${spec.humanNeeded}. Clear the mark or move the card when it is answered.`;
-    const used = ` ${describeSpecUsage(this.store.usage(spec.id), effectiveBudgets(this.store.flow).spec)}`;
-    return {
-      id: spec.id,
-      title: spec.title,
-      body: spec.body,
-      columnSel: [spec.column],
-      depSel: spec.dependencies ?? [],
-      info: where + state + waiting + used,
-      traces: this.traceText(spec),
-      ...this.commentData(spec.id),
-    };
-  }
-
-  private commentData(specId: string): JsonObject {
-    const comments = this.store.comments(specId);
-    return {
-      commentsInfo: comments.length === 0 ? 'No comments on the issue yet. They are pulled when you sync.' : 'Read-only: comments are pulled from the issue when you sync.',
-      comments: comments.map((c) => ({
-        header: `**${c.author}**${c.agent ? ' · agent' : ''} · ${c.createdAt}`,
-        body: c.body,
-      })),
     };
   }
 
