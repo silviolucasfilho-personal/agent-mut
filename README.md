@@ -84,6 +84,11 @@ field *Outcome* and an *End iteration* button when one is (`iteration.end {"outc
 An iteration started or ended with `agent-mut iteration` while the workspace runs goes through it and shows in the
 row at once.
 
+In the browser, an action that the workspace has not answered after 300 ms (`sync.run`, `doctor.run`, `chat.send`…)
+shows a small pill at the bottom right with a spinner and the action's name, then `name · 2s` once a second has passed.
+Actions running together get a pill each, stacked with the oldest at the bottom; a pill goes when its action is
+answered or fails. Clicks pass through the pills, and the *Generating screen…* pill sits above them.
+
 ## Without a browser
 
 The interface is A2UI, so the browser is only one way to draw it. `agent-mut
@@ -1046,7 +1051,7 @@ public as the repository's issues are.
 ## Architecture
 
 ```
-browser (web/renderer.js)          A2UI renderer: no application logic
+browser (web/renderer.js)          A2UI renderer: no application logic; web/requests.js draws the pills of the slow actions
    ▲  server-sent events: createSurface / updateComponents / updateDataModel / deleteSurface
    ▼  POST /a2ui/message: {"version":"1.0","action":{name, surfaceId, sourceComponentId, timestamp, context}}
 src/server.ts                      loopback HTTP server

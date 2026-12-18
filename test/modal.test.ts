@@ -217,6 +217,9 @@ test('the stylesheet centers the modal over a dimmed page, and bounds and scroll
     assert.ok(panel.includes(declaration), `.modal-panel has ${declaration}`);
   }
   assert.equal(ruleBody(css, ".modal-panel[data-surface-type='archive_confirm']"), 'width: min(460px, 92vw);');
-  // The backdrop is above the status pill and the connection notice.
-  for (const match of css.matchAll(/z-index: (\d+);/g)) assert.ok(Number(match[1]) <= 20, `z-index ${match[1]} is not above the modal`);
+  // The backdrop is above the status pill and the connection notice. Only #request-stack, which clicks pass through,
+  // is above it, so that the pills of the actions sent from a modal stay in sight.
+  const outsideRequestStack = css.replace(/^#request-stack\s*\{[^}]*\}/m, '');
+  for (const match of outsideRequestStack.matchAll(/z-index: (\d+);/g)) assert.ok(Number(match[1]) <= 20, `z-index ${match[1]} is not above the modal`);
+  assert.ok(ruleBody(css, '#request-stack')?.includes('pointer-events: none;'), 'clicks pass through #request-stack');
 });

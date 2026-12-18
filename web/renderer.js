@@ -4,6 +4,7 @@
 
 import { buildMermaidNode, createMermaidEngine, mermaidTheme } from './mermaid.js';
 import { closeTopmostOnEscape, placeSurface } from './modal.js';
+import { createRequestTracker } from './requests.js';
 import { toggleExpanded, treeKey, visibleRows } from './tree.js';
 
 const APP_SURFACE = 'app';
@@ -16,6 +17,8 @@ const appHost = document.getElementById('app');
 const panelsHost = document.getElementById('panels');
 const connection = document.getElementById('connection');
 const generating = document.getElementById('generating');
+/** The actions sent with sendAction that are still waiting for an answer: a pill each in #request-stack once slow. */
+const requests = createRequestTracker({ doc: document, stack: document.getElementById('request-stack'), root: document.documentElement });
 
 // --- JSON Pointer -----------------------------------------------------------
 
@@ -82,7 +85,7 @@ function post(message) {
 }
 
 function sendAction(surface, sourceComponentId, name, context) {
-  return post({ action: { name, surfaceId: surface.id, sourceComponentId, timestamp: new Date().toISOString(), context } });
+  return requests.track(name, () => post({ action: { name, surfaceId: surface.id, sourceComponentId, timestamp: new Date().toISOString(), context } }));
 }
 
 /** Runs a component's action: {event: {name, context}}. */
