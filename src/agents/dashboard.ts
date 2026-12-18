@@ -559,6 +559,15 @@ export class Dashboard {
     return surfaceId;
   }
 
+  /**
+   * Whether a surface is a generated screen without an owner (the Ask box's or the chat's): `showGenerated` gives
+   * those, and only those, an id that starts with `gen_`. Its actions are limited to `SCREEN_ACTIONS`. A surface of a
+   * user-built agent (`agent_*`) is not one.
+   */
+  isGeneratedSurface(surfaceId: string): boolean {
+    return surfaceId.startsWith(GENERATED_PREFIX);
+  }
+
   /** The data model that generated surfaces can bind to. */
   generatedData(): JsonObject {
     return generatedData(this.store, this.apiKeySet);

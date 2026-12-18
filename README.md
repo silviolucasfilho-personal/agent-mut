@@ -153,7 +153,8 @@ conversation. Copy the folder into another project's `.claude/skills/` to use it
    Grant it tools if it should work in the repository (see below).
 5. **Ask for an interface.** *"Show a panel with the specs that are not shared
    yet."* The assistant answers with A2UI components, which are checked against the
-   catalog before they reach the screen.
+   catalog before they reach the screen. Its buttons may only open a spec, sync or save the
+   settings (see *Screens in the chat*); the chat can render screens too.
 6. **Archive a spec you no longer want.** Open the spec and press *Archive*; after
    you confirm, its issue is closed as "not planned" and the card leaves the
    board. The *Archived* tab lists archived specs; *Restore* reopens the issue and
@@ -285,7 +286,11 @@ line is its progress; there is no full-screen loader). The reply still says in a
 two what the screen shows. The model gets the same rules as the Ask box: the catalog, the data
 model of a generated panel and the actions its buttons may send (`spec.open`, `sync.run`,
 `settings.save`); the screen goes through the same path as the Ask box's, so the chat gains no
-operation that changes the workspace.
+operation that changes the workspace. This limit is checked: a generated screen of the Ask box or
+the chat may send only these three actions and `surface.close` (closing it). Any other action from
+it changes nothing, is logged in the activity log, and the status line says "This screen may not
+send the action "…"." Screens of agents you built are not limited this way: their actions go to
+that agent.
 
 The screen is kept with the answer, also after a restart, and an *Open screen: …* button (with its title)
 under the answer opens it again (`chat.screen` with the message's index). For a message
@@ -1095,6 +1100,7 @@ src/agents/actions/activity.ts     the activity agent: the filter and *Show more
 src/agents/actions/insights.ts     the insights agent: the period of the Insights tab
 src/agents/actions/settings.ts     the settings agent (provider and model of the Ask box) and the surface agent
 src/agents/actions/assistant.ts    the assistant agent behind the Ask box: operations and generated panels
+src/agents/actions/screen.ts       the rules of a generated screen and the actions its buttons may send
 src/agents/actions/langfuse.ts     the langfuse agent: the Langfuse panel's prompt status, push, trace search and links
 src/agents/steps/shared.ts         what the steps of a column agent share: question schemas, the spec prompt, outcomes
 src/agents/steps/rewrite.ts        the rewrite step of a column agent with no tools or `read`

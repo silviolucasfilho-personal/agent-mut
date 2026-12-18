@@ -7,10 +7,10 @@ import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import type { SurfaceView } from '../src/a2ui/markdown.ts';
 import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
-import { assistantSystem, screenRules } from '../src/agents/actions/assistant.ts';
+import { SCREEN_ACTIONS, assistantSystem, screenRefused, screenRules } from '../src/agents/actions/assistant.ts';
 import { CHAT_SYSTEM, LAST_CALL, NO_SCREEN, SCREEN_SIZE, conversationWindow, normalizeProposals, normalizeScreen, screenNote, workspaceDigest } from '../src/agents/chat.ts';
 import { readLookup } from '../src/agents/chat-lookups.ts';
-import { APP_SURFACE, CHAT_ANSWERING, CHAT_IDEA, CHAT_SUGGESTIONS, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, chatComponents } from '../src/agents/dashboard.ts';
+import { APP_SURFACE, CHAT_ANSWERING, CHAT_IDEA, CHAT_SUGGESTIONS, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, agentSurfaceId, chatComponents } from '../src/agents/dashboard.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
 import { Store } from '../src/core/store.ts';
@@ -830,4 +830,68 @@ test('chat.screen opens the stored screen again, also after a restart; a message
   const restarted = generatedOf(again.surfaces);
   assert.equal(restarted.length, 1);
   assert.deepEqual(viewOf(again.surfaces, restarted[0]!).components, table);
+});
+
+// The actions of a generated screen: the Ask box's and the chat's alike, limited to the list the rules name.
+
+test('the actions a generated screen may send are the ones its rules name, and closing', () => {
+  assert.deepEqual(SCREEN_ACTIONS, ['spec.open', 'sync.run', 'settings.save', 'surface.close']);
+  for (const name of ['spec.open', 'sync.run', 'settings.save']) assert.ok(screenRules().includes(`"name":"${name}"`), name);
+  assert.equal(screenRefused('chat.accept'), 'This screen may not send the action "chat.accept".');
+});
+
+/** A workspace with an open generated screen (from the chat, or from the Ask box), a spec and an open proposal. */
+async function withScreen(from: 'chat' | 'ask') {
+  const answers: unknown[] = [{ ...showing(table), proposals: [{ title: 'Export', body: 'Build it.' }] }, { reply: 'ok', operations: [{ op: 'showSurface', components: table }] }];
+  const app = workspace({ llm: new FakeLlm(from === 'chat' ? answers : answers.slice(1)) });
+  const spec = app.store.createSpec({ title: 'Login' });
+  if (from === 'chat') await app.act('chat.send', { text: 'Show the specs in Review as a table' });
+  else await app.act('assistant.prompt', { prompt: 'Show the specs in Review as a table' });
+  const surfaceId = generatedOf(app.surfaces)[0]!;
+  const press = (name: string, context: Record<string, unknown> = {}) => app.runtime.dispatch({ name, context: context as never, surfaceId });
+  return { ...app, spec, surfaceId, press };
+}
+
+for (const from of ['chat', 'ask'] as const) {
+  test(`a ${from === 'chat' ? 'chat' : 'Ask box'} screen may not send chat.accept or spec.move: nothing changes, it is logged and the status line says so`, async () => {
+    const { store, surfaces, spec, surfaceId, press } = await withScreen(from);
+    const specs = store.specs().length;
+    await press('spec.move', { card: spec.id, column: 'plan' });
+    assert.equal(statusOf(surfaces), '⚠ This screen may not send the action "spec.move".');
+    assert.equal(store.getSpec(spec.id)!.column, store.flow.columns[0]!.id);
+    await press('chat.accept', { message: 1, proposal: 0 });
+    assert.equal(statusOf(surfaces), '⚠ This screen may not send the action "chat.accept".');
+    assert.equal(store.specs().length, specs);
+    if (from === 'chat') assert.equal(store.chatMessages()[1]!.proposals![0]!.state, 'open');
+    const refused = store.activity().filter((line) => line.agent === 'runtime').map((line) => line.message);
+    assert.deepEqual(refused, [`refused the action \`spec.move\` from the generated screen ${surfaceId}`, `refused the action \`chat.accept\` from the generated screen ${surfaceId}`]);
+    assert.ok(surfaces.has(surfaceId));
+  });
+
+  test(`a ${from === 'chat' ? 'chat' : 'Ask box'} screen may still open a spec, sync, save the settings and close itself`, async () => {
+    const { store, surfaces, spec, surfaceId, press } = await withScreen(from);
+    await press('spec.open', { id: spec.id });
+    assert.ok(surfaces.has(EDITOR_SURFACE));
+    // Without GitHub the sync itself fails, which shows that it ran.
+    await press('sync.run');
+    assert.match(statusOf(surfaces), /No GitHub repository was found/);
+    await press('settings.save', { harness: ['claude'], model: 'opus' });
+    assert.deepEqual(store.assistantSetting(), { harness: 'claude', model: 'opus' });
+    await press('surface.close', { surfaceId });
+    assert.equal(surfaces.has(surfaceId), false);
+  });
+}
+
+test("the actions of a user-built agent's screen are not limited: they still go to that agent", async () => {
+  const llm = new FakeLlm([{ reply: 'done' }]);
+  const { surfaces, runtime, act } = workspace({ llm });
+  const screen = [
+    { id: 'root', component: 'Column', children: ['go'] },
+    { id: 'label', component: 'Text', text: 'Go' },
+    { id: 'go', component: 'Button', child: 'label', action: { event: { name: 'helper.go', context: {} } } },
+  ];
+  await act('agent.save', { name: 'helper', description: 'Helps.', instructions: 'Help.', tools: [], interface: screen });
+  await runtime.dispatch({ name: 'spec.move', context: {}, surfaceId: agentSurfaceId('helper') });
+  assert.equal(llm.requests.length, 1);
+  assert.doesNotMatch(statusOf(surfaces), /may not send/);
 });

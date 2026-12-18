@@ -1,7 +1,7 @@
 // The built-in agent behind the Ask box: it turns a request in plain language into operations
 // on the flow, specs, agents and settings, and into generated interfaces.
 
-import { catalogInstructions, validateComponents } from '../../a2ui/catalog.ts';
+import { validateComponents } from '../../a2ui/catalog.ts';
 import type { Component } from '../../a2ui/protocol.ts';
 import { assistantRequest } from '../assistant-setting.ts';
 import { recordStep, requireAdminStep } from '../step-trace.ts';
@@ -12,6 +12,7 @@ import { applyFlow } from './flow.ts';
 import { changeSpec } from './spec.ts';
 import { AGENTS_RULE, saveAgent } from './agents.ts';
 import { saveAssistant, settingsLine } from './settings.ts';
+import { screenRules } from './screen.ts';
 
 // ---------------------------------------------------------------------------
 // assistant: turns a request in plain language into operations and interfaces.
@@ -59,17 +60,9 @@ const ASSISTANT_SCHEMA = {
   required: ['reply', 'operations'],
 };
 
-/**
- * The rules of a generated screen: the catalog, the data model of a generated panel and the actions its buttons may
- * send. The Ask box (for `showSurface`) and the chat (for its `screen`) both give these to the model.
- */
-export function screenRules(): string {
-  return [
-    catalogInstructions(),
-    'The data model of the panel is {"specs":[{"id","title","body","column","columnTitle","issue","shared"}],"columns":[{"id","title","agent","count"}],"settings":{"harness":["claude" or "anthropic-api"],"model","apiAvailable"}} and stays up to date; bind to it instead of copying values, e.g. a List with children {"path":"/specs","componentId":"spec_row"}. `settings.harness` is a one-item list, so a ChoicePicker binds to it directly; `apiAvailable` is false when the Anthropic API has no key.',
-    'Buttons may send these actions: {"event":{"name":"spec.open","context":{"id":{"@path":"id"}}}} opens a spec; {"event":{"name":"sync.run","context":{}}} syncs with GitHub; {"event":{"name":"settings.save","context":{"harness":{"@path":"/settings/harness"},"model":{"@path":"/settings/model"}}}} saves the provider and model.',
-  ].join('\n');
-}
+// The rules of a generated screen and the actions its buttons may send live in a leaf module, so that `Runtime.run`
+// checks the same list without importing this agent; the Ask box and the chat get the rules from here.
+export { SCREEN_ACTIONS, screenRefused, screenRules } from './screen.ts';
 
 export function assistantSystem(): string {
   return [
