@@ -385,25 +385,35 @@ export async function langfuse(ctx: CommandContext): Promise<number> {
 }
 
 export async function iteration(ctx: CommandContext): Promise<number> {
-  const { values, positionals, store, github } = ctx;
+  const { values, positionals, port, store, github } = ctx;
   const verb = positionals[1];
+  const title = positionals.slice(2).join(' ').trim();
+  if (verb !== 'status' && verb !== 'end' && !(verb === 'start' && title)) {
+    process.stderr.write('Usage: agent-mut iteration start <title> | end [--outcome <text>] | status\n');
+    return 2;
+  }
+  const live = await liveSnapshot(port, store.projectDir);
   if (verb === 'status') {
-    process.stdout.write(`${iterationStatus(store)}\n`);
+    // The running workspace's row, when there is one: it is the one that keeps the open iteration.
+    const shown = live ? getPointer(surfacesOf(live).find((view) => view.surfaceId === APP_SURFACE)?.dataModel ?? {}, '/iteration/status') : undefined;
+    process.stdout.write(`${typeof shown === 'string' ? shown : iterationStatus(store)}\n`);
     return 0;
   }
-  const title = positionals.slice(2).join(' ').trim();
-  if (verb === 'start' && title) {
-    const result = await startIteration(store, github, title);
-    process.stdout.write(`${result.message}\n`);
-    return result.ok ? 0 : 1;
+  if (live) {
+    // The running workspace owns the open iteration: it starts or ends it and shows it in the Board tab's row at once.
+    const context: JsonObject = verb === 'start' ? { title } : { outcome: values.outcome ?? '' };
+    const { report, error } = await postAction(port, APP_SURFACE, `iteration.${verb}`, context);
+    if (!report) {
+      process.stderr.write(`${error}\n`);
+      return 1;
+    }
+    process.stdout.write(`${report.status ?? 'Done.'}\n`);
+    return report.status?.startsWith('⚠') ? 1 : 0;
   }
-  if (verb === 'end') {
-    const result = await endIteration(store, github, values.outcome);
-    process.stdout.write(`${result.message}\n`);
-    return result.ok ? 0 : 1;
-  }
-  process.stderr.write('Usage: agent-mut iteration start <title> | end [--outcome <text>] | status\n');
-  return 2;
+  // No workspace runs: the files are the state.
+  const result = verb === 'start' ? await startIteration(store, github, title) : await endIteration(store, github, values.outcome);
+  process.stdout.write(`${result.message}\n`);
+  return result.ok ? 0 : 1;
 }
 
 /**

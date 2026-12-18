@@ -128,6 +128,7 @@ export function boardTab(ui: Builder, ctx: AppContext): string {
       { align: 'center' },
       'run_row',
     ),
+    iterationRow(ui, ctx),
     ui.row(
       [
         ui.add('TextField', { label: 'New spec', placeholder: 'What should be built?', value: bind('/draft/title'), weight: 1 }),
@@ -137,6 +138,24 @@ export function boardTab(ui: Builder, ctx: AppContext): string {
     ),
     ui.row(columns, { align: 'stretch' }, 'board_row'),
   ]);
+}
+
+/**
+ * The iteration row of the Board tab: work done outside the board (`agent-mut iteration`). The status line is plain
+ * text, since the title is the user's; the field and button start an iteration when none is open, and end the open
+ * one otherwise. The dashboard rebuilds the components when that changes. Fixed ids, so that the generated ids of the
+ * rest of the surface stay as they were.
+ */
+export function iterationRow(ui: Builder, ctx: AppContext): string {
+  const open = ctx.store.iteration !== undefined;
+  const status = ui.add('Text', { text: bind('/iteration/status'), plain: true, weight: 1 }, 'iteration_status');
+  const field = open
+    ? ui.add('TextField', { label: 'Outcome', placeholder: 'What did it achieve? One paragraph.', value: bind('/iteration/outcome'), weight: 1 }, 'iteration_outcome')
+    : ui.add('TextField', { label: 'Iteration', placeholder: 'What are you working on outside the board?', value: bind('/iteration/title'), weight: 1 }, 'iteration_title');
+  const button = open
+    ? ui.add('Button', { child: ui.add('Text', { text: 'End iteration' }, 'iteration_end_label'), action: event('iteration.end', { outcome: bind('/iteration/outcome') }) }, 'iteration_end_button')
+    : ui.add('Button', { child: ui.add('Text', { text: 'Start iteration' }, 'iteration_start_label'), action: event('iteration.start', { title: bind('/iteration/title') }) }, 'iteration_start_button');
+  return ui.row([status, field, button], { align: 'end' }, 'iteration_row');
 }
 
 export function flowTab(ui: Builder, ctx: AppContext): string {

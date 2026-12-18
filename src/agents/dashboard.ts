@@ -5,6 +5,7 @@ import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { ChangeKind, Spec, Store } from '../core/store.ts';
+import { iterationStatus } from '../core/iteration.ts';
 import { specProgress } from '../core/progress.ts';
 import { questionsToAnswer } from '../core/questions.ts';
 import { DEFAULT_TRACE_LIMIT, TRACES_UNREADABLE, noSuchTrace } from '../langfuse-commands.ts';
@@ -77,6 +78,8 @@ export class Dashboard {
   private activityView: ActivityView = DEFAULT_ACTIVITY_VIEW;
   /** The agents the Activity tab's picker offers now; a line from another agent rebuilds the components. */
   private logAgents = '';
+  /** Whether an iteration was open when the components were built: the iteration row shows the end controls then. */
+  private iterationOpen = false;
   /** The period of the Insights tab; in memory only, so a restart is back to "7 days". */
   private insightsPeriod: Period = DEFAULT_PERIOD;
   /** The workspace clock, in ms: the end of the Insights period. Tests set a fixed one. */
@@ -107,6 +110,7 @@ export class Dashboard {
       log: logData(this.store, this.activityView),
       activityFilter: { text: '', agent: [''] },
       run: runData(this.store),
+      iteration: { status: iterationStatus(this.store), title: '', outcome: '' },
       chat: this.chatData(),
       insights: this.insightsView(),
       // No check has run yet: the checks never run on their own.
@@ -404,7 +408,11 @@ export class Dashboard {
     const structure = kinds.has('flow') || kinds.has('agents');
     // A line from an agent the Activity tab's picker does not offer yet: its options are part of the components.
     const newLogAgents = kinds.has('log') && agentNames(this.store.activity()).join('\n') !== this.logAgents;
-    if (structure || newLogAgents) this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
+    // An iteration started or ended: the Board tab's iteration row switches its field and button.
+    const iterationSwitched = kinds.has('settings') && (this.store.iteration !== undefined) !== this.iterationOpen;
+    if (structure || newLogAgents || iterationSwitched) this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
+    // Only the status line: what is typed in the row's fields stays.
+    if (kinds.has('settings')) this.surfaces.setData(APP_SURFACE, '/iteration/status', iterationStatus(this.store));
     if (structure) {
       this.surfaces.setData(APP_SURFACE, '/flow', flowData(this.store));
       this.surfaces.setData(APP_SURFACE, '/agents', agentData(this.store, this.promptVersions));
@@ -522,6 +530,7 @@ export class Dashboard {
   /** The components of the `app` surface; they are built in `views/app.ts`. */
   private appComponents(): Component[] {
     this.logAgents = agentNames(this.store.activity()).join('\n');
+    this.iterationOpen = this.store.iteration !== undefined;
     return appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet });
   }
 

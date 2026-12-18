@@ -13,6 +13,7 @@ import { assistant } from './actions/assistant.ts';
 import { activityAgent } from './actions/activity.ts';
 import { insightsAgent } from './actions/insights.ts';
 import { doctorAgent } from './actions/doctor.ts';
+import { iterationAgent } from './actions/iteration.ts';
 
 // ---------------------------------------------------------------------------
 // Column agents: user-defined agents that work on a spec.
@@ -31,4 +32,4 @@ export { runColumnAgent, runColumnAgentOutcome } from './steps/column.ts';
 export { changeSpec } from './actions/spec.ts';
 export { runController, runInProgress } from './actions/run.ts';
 
-export const builtinAgents: Agent[] = [flowAgent, budgetAgent, rulesAgent, guardrailsAgent, checksAgent, specAgent, runAgent, agentBuilder, syncAgent, settingsAgent, assistant, chatAgent, surfaceAgent, activityAgent, insightsAgent, doctorAgent];
+export const builtinAgents: Agent[] = [flowAgent, budgetAgent, rulesAgent, guardrailsAgent, checksAgent, specAgent, runAgent, agentBuilder, syncAgent, settingsAgent, assistant, chatAgent, surfaceAgent, activityAgent, insightsAgent, doctorAgent, iterationAgent];
