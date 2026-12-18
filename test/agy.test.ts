@@ -108,7 +108,8 @@ test('Google Antigravity: the usage goes to onMeta as input, output and cache-re
   const stdout = success({ ok: true }, { usage: { input_tokens: 120, output_tokens: 30, cache_read_tokens: 7 } });
   const output = await runAgy({ ...request, onMeta: (meta) => metas.push(meta) }, 'plan', tmpdir(), fake(stdout), 1000);
   assert.deepEqual(output.structured_output, { ok: true });
-  assert.deepEqual(metas, [{ usage: { input: 120, output: 30, cache_read_input_tokens: 7 } }]);
+  const expected: LlmMeta[] = [{ usage: { input: 120, output: 30, cache_read_input_tokens: 7 } }];
+  assert.deepEqual(metas, expected);
 
   // Without usage, onMeta is not called.
   await runAgy({ ...request, onMeta: (meta) => metas.push(meta) }, 'plan', tmpdir(), fake(success({ ok: true })), 1000);
