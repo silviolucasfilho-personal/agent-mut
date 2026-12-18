@@ -368,11 +368,13 @@ test('with content mode metadata no spec text, prompt, answer or output reaches 
   assert.deepEqual([tracesNamed(fake, 'edit-spec')[0]!.options.metadata.changed, tracesNamed(fake, 'edit-spec')[0]!.end?.outcome], ['body', 'done']);
 });
 
-test('the header shows the content mode when Langfuse is on', () => {
+test('the header shows the content mode when Langfuse is on; the host gave way to the Langfuse button', () => {
   const fake = new RecordingLangfuse();
   fake.content = 'metadata';
   const app = createApp({ store: new Store(tempProject()), llm: new FakeLlm(), github: undefined, lookup: anyProgram, langfuse: fake });
-  assert.match((app.surfaces.data(APP_SURFACE) as { info: string }).info, / · Langfuse: langfuse\.test · trace content: metadata$/);
+  const info = (app.surfaces.data(APP_SURFACE) as { info: string }).info;
+  assert.match(info, / · trace content: metadata$/);
+  assert.doesNotMatch(info, /Langfuse: /);
 });
 
 test('a recording client that throws neither fails a step nor delays it', async () => {

@@ -105,7 +105,8 @@ export function createApp(options: {
   const { store, llm, github } = options;
   const surfaces = new Surfaces();
   const langfuse = options.langfuse ?? noopLangfuse;
-  const connected = langfuse.enabled && langfuse.host ? ` · Langfuse: ${langfuse.host} · ${describeContentMode(langfuse.content ?? DEFAULT_CONTENT_MODE)}` : '';
+  // The *Langfuse* button of the header opens the rest; the line keeps the content mode.
+  const connected = langfuse.enabled && langfuse.host ? ` · ${describeContentMode(langfuse.content ?? DEFAULT_CONTENT_MODE)}` : '';
   const apiKeySet = options.apiKeySet ?? false;
   // When the API answers the Ask box, the header says so instead of the CLI's model.
   const info = (): string => {

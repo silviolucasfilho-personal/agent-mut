@@ -8,15 +8,15 @@ import type { ChangeKind, Spec, Store } from '../core/store.ts';
 import { specProgress } from '../core/progress.ts';
 import { questionsToAnswer } from '../core/questions.ts';
 import { DEFAULT_TRACE_LIMIT, TRACES_UNREADABLE, noSuchTrace } from '../langfuse-commands.ts';
-import type { IssueTraceRow, TraceReads, TreeNode } from '../langfuse-commands.ts';
+import type { IssueTraceRow, QuietRead, TraceReads, TreeNode } from '../langfuse-commands.ts';
 import { effectiveAssistant } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
-import { DEFAULT_ACTIVITY_VIEW, agentData, archivedData, boardData, commentData, countData, editorData, flowData, generatedData, graphData, healthLabel, historyData, logData, runData, settingsData, stepsData, traceText } from './views/data.ts';
+import { DEFAULT_ACTIVITY_VIEW, agentData, archivedData, boardData, commentData, countData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
 import type { ActivityView } from './views/data.ts';
-import { ARCHIVE_SURFACE, HEALTH_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, answerComponents, chatComponents, confirmArchiveComponents, editorComponents, settingsComponents, treeComponents } from './views/panels.ts';
+import { ARCHIVE_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, answerComponents, chatComponents, confirmArchiveComponents, editorComponents, langfuseComponents, settingsComponents, treeComponents } from './views/panels.ts';
 import { ACTIVITY_PAGE, agentNames } from '../core/activity.ts';
 import { MAX_LOG } from '../core/store.ts';
 import { insights } from '../core/insights.ts';
@@ -24,7 +24,7 @@ import { DEFAULT_PERIOD, insightsData, periodSince } from './views/insights.ts';
 import type { Period } from './views/insights.ts';
 
 export { tracesChoiceLabel } from './views/app.ts';
-export { ARCHIVE_SURFACE, HEALTH_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, chatComponents };
+export { ARCHIVE_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, chatComponents };
 
 export const APP_SURFACE = 'app';
 export const EDITOR_SURFACE = 'spec_editor';
@@ -239,6 +239,45 @@ export class Dashboard {
     this.surfaces.setData(TRACE_TREE_SURFACE, '/trace/detail', node.detail);
   }
 
+  // Langfuse panel
+
+  /** Counts the openings and closings of the Langfuse panel: an answer for an earlier panel is dropped. */
+  private langfuseOpened = 0;
+  /** The number of the newest read of each kind (`prompts`, `push`, `traces`, `links`) of the Langfuse panel. */
+  private readonly langfuseReads = new Map<string, number>();
+
+  /** Opens the Langfuse panel with nothing read yet; with Langfuse off it holds the one sentence of `LANGFUSE_OFF`. */
+  openLangfuse(on: boolean): void {
+    this.langfuseOpened++;
+    this.surfaces.create(LANGFUSE_SURFACE, langfuseComponents(on), langfusePanelData(on, READING_LANGFUSE));
+  }
+
+  /** Sets a value of the Langfuse panel while it is open; nothing when it is closed. */
+  setLangfuseData(path: string, value: Json): void {
+    if (this.surfaces.has(LANGFUSE_SURFACE)) this.surfaces.setData(LANGFUSE_SURFACE, path, value);
+  }
+
+  /** Starts a read of `kind`: the answer of an earlier one is dropped from now on. Returns the number of the read. */
+  dropLangfuseRead(kind: string): number {
+    const count = (this.langfuseReads.get(kind) ?? 0) + 1;
+    this.langfuseReads.set(kind, count);
+    return count;
+  }
+
+  /**
+   * One read of the Langfuse panel, through the reads of the Spec panel (`setTraceReads`): each waits at most their
+   * time limit (5 seconds), and a failure, the time limit or Langfuse without reads is the one sentence of
+   * `TRACES_UNREADABLE`, never the error. `show` gets the answer only when the panel is still the one that asked: it
+   * was not closed or opened again, and no newer read of the same `kind` started since. The answer is returned either way.
+   */
+  async readLangfuse<T>(kind: string, read: (reads: TraceReads) => Promise<QuietRead<T>>, show: (result: QuietRead<T>) => void): Promise<QuietRead<T>> {
+    const opened = this.langfuseOpened;
+    const count = this.dropLangfuseRead(kind);
+    const result: QuietRead<T> = this.traceReads ? await read(this.traceReads) : { ok: false, message: TRACES_UNREADABLE };
+    if (opened === this.langfuseOpened && count === this.langfuseReads.get(kind) && this.surfaces.has(LANGFUSE_SURFACE)) show(result);
+    return result;
+  }
+
   /** Remembers the prompt version an agent's step ran on (undefined: local instructions) and shows it in the Agents tab. */
   setPromptVersion(agent: string, version: number | undefined): void {
     if (version === undefined) this.promptVersions.delete(agent);
@@ -391,7 +430,8 @@ export class Dashboard {
   closeSurface(surfaceId: string): void {
     if (surfaceId === EDITOR_SURFACE) this.editing = undefined;
     if (surfaceId === ANSWER_SURFACE) this.answering = undefined;
-    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId === SETTINGS_SURFACE || surfaceId === TRACE_TREE_SURFACE || surfaceId === CHAT_SURFACE || surfaceId === RUN_REPORT_SURFACE || surfaceId === HEALTH_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
+    if (surfaceId === LANGFUSE_SURFACE) this.langfuseOpened++;
+    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId === SETTINGS_SURFACE || surfaceId === TRACE_TREE_SURFACE || surfaceId === CHAT_SURFACE || surfaceId === RUN_REPORT_SURFACE || surfaceId === HEALTH_SURFACE || surfaceId === LANGFUSE_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
       this.surfaces.delete(surfaceId);
     }
   }

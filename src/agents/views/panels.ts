@@ -1,12 +1,14 @@
 // The components of the panels beside the board: chat, trace tree, answer form, spec editor (with its Traces
-// section), archive confirmation and settings. Plain functions of what they read, with no state of their own;
+// section), archive confirmation, settings, Health and Langfuse. Plain functions of what they read, with no state of their own;
 // the dashboard calls them and sends the result to the renderer.
 
 import { Builder, bind, each, event } from '../../a2ui/protocol.ts';
 import type { Component } from '../../a2ui/protocol.ts';
 import type { Spec, Store } from '../../core/store.ts';
 import { questionsToAnswer } from '../../core/questions.ts';
+import { LANGFUSE_OFF } from '../../langfuse-commands.ts';
 import type { TraceReads } from '../../langfuse-commands.ts';
+import type { Outcome } from '../../trace-step.ts';
 import { ASSISTANT_HARNESSES, PROVIDER_NAMES } from '../assistant-setting.ts';
 import { API_KEY_MISSING } from '../harness.ts';
 import { specOrder } from './data.ts';
@@ -15,6 +17,85 @@ export const ARCHIVE_SURFACE = 'archive_confirm';
 export const SETTINGS_SURFACE = 'settings';
 export const TRACE_TREE_SURFACE = 'trace_tree';
 export const HEALTH_SURFACE = 'health';
+export const LANGFUSE_SURFACE = 'langfuse';
+
+/** The outcomes the README names, in its order: the choices of the Langfuse panel's Outcome filter after "All". */
+export const TRACE_OUTCOMES: Outcome[] = ['done', 'approved', 'rejected', 'merged', 'blocked', 'human-needed', 'budget-stopped', 'failed'];
+
+/**
+ * The Langfuse panel. With Langfuse off it is the one sentence of `LANGFUSE_OFF`. Otherwise three sections bound to
+ * `LangfusePanel`: Prompts (one row per agent, *Create missing prompts* and the text of the push), Traces (the
+ * filters, *Search*, one row per trace with its *Open* link and *Show the tree*) and Links. What comes from Langfuse
+ * or from a field is plain text; the links are Markdown built from fixed labels.
+ */
+export function langfuseComponents(on: boolean): Component[] {
+  const ui = new Builder('langfuse');
+  if (!on) {
+    ui.column([ui.add('Text', { text: LANGFUSE_OFF, plain: true }, 'langfuse_off')], {}, 'root');
+    return ui.components;
+  }
+  const prompt = ui.add(
+    'Card',
+    { child: ui.row([ui.add('Text', { text: bind('agent'), plain: true, variant: 'h5' }), ui.add('Text', { text: bind('source'), plain: true, weight: 1 })], { align: 'center' }) },
+    'langfuse_prompt_row',
+  );
+  const trace = ui.add(
+    'Card',
+    {
+      child: ui.row(
+        [
+          ui.add('Text', { text: bind('time'), variant: 'caption' }),
+          ui.add('Text', { text: bind('step'), plain: true, weight: 1 }),
+          ui.add('Text', { text: bind('issue'), plain: true, variant: 'caption' }),
+          ui.add('Text', { text: bind('outcome'), plain: true }),
+          ui.add('Text', { text: bind('duration'), variant: 'caption' }),
+          ui.add('Text', { text: bind('cost'), variant: 'caption' }),
+          ui.add('Text', { text: bind('open') }),
+          ui.button('Show the tree', event('spec.tree', { trace: bind('traceId') }), 'borderless'),
+        ],
+        { align: 'center' },
+      ),
+    },
+    'langfuse_trace_row',
+  );
+  const filters = { issue: bind('/filters/issue'), step: bind('/filters/step'), outcome: bind('/filters/outcome'), run: bind('/filters/run') };
+  ui.column(
+    [
+      ui.text('Langfuse', 'h3'),
+      ui.text('Prompts', 'h4'),
+      ui.add('Text', { text: bind('/prompts/state'), plain: true, variant: 'caption' }, 'langfuse_prompts_state'),
+      // A Column, not a List: no rows take no room, also in the Markdown render.
+      ui.column(each('/prompts/rows', prompt), {}, 'langfuse_prompts'),
+      ui.button('Create missing prompts', event('langfuse.push')),
+      ui.add('Text', { text: bind('/push'), plain: true }, 'langfuse_push'),
+      ui.add('Divider'),
+      ui.text('Traces', 'h4'),
+      ui.row(
+        [
+          ui.add('TextField', { label: 'Issue', value: filters.issue, variant: 'number' }, 'langfuse_issue'),
+          ui.add('TextField', { label: 'Step', value: filters.step }, 'langfuse_step'),
+          ui.add('TextField', { label: 'Run', value: filters.run }, 'langfuse_run'),
+        ],
+        { align: 'end' },
+      ),
+      ui.add(
+        'ChoicePicker',
+        { label: 'Outcome', options: [{ label: 'All', value: '' }, ...TRACE_OUTCOMES.map((outcome) => ({ label: outcome, value: outcome }))], value: filters.outcome, variant: 'mutuallyExclusive', displayStyle: 'chips' },
+        'langfuse_outcome',
+      ),
+      ui.button('Search', event('langfuse.traces', filters), 'primary'),
+      ui.add('Text', { text: bind('/traces/state'), plain: true, variant: 'caption', '@accessibility': { live: 'polite' } }, 'langfuse_traces_state'),
+      ui.column(each('/traces/rows', trace), {}, 'langfuse_traces'),
+      ui.add('Divider'),
+      ui.text('Links', 'h4'),
+      ui.add('Text', { text: bind('/links/state'), plain: true, variant: 'caption' }, 'langfuse_links_state'),
+      ui.add('Text', { text: bind('/links/text') }, 'langfuse_links'),
+    ],
+    {},
+    'root',
+  );
+  return ui.components;
+}
 
 /**
  * The Health panel: the checks of `agent-mut doctor`, run inside the workspace. It binds to `/health` (`healthData`):

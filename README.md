@@ -781,8 +781,24 @@ agent-mut can send every model call to [Langfuse](https://langfuse.com) as a tra
 the agents' instructions from Langfuse prompts. It is on when `LANGFUSE_PUBLIC_KEY`,
 `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` are all set in the environment of the agent-mut
 process and `AGENT_MUT_LANGFUSE` is not `off`. Otherwise nothing is imported, sent or fetched.
-The keys are read from the environment only; they are never stored or shown. The header shows
-`Langfuse: <host>` when it is connected.
+The keys are read from the environment only; they are never stored or shown.
+
+The header's *Langfuse* button, there whether Langfuse is on or off, opens the **Langfuse panel**. When Langfuse is
+off the panel holds only the sentence that says so. Otherwise it has three sections:
+
+- **Prompts:** the rows of `agent-mut langfuse status`, read when the panel opens: per agent, the prompt and version
+  in use, or "local instructions". *Create missing prompts* (admins only) does what `agent-mut langfuse push` does,
+  shows its text and reads the rows again; it never overwrites a prompt.
+- **Traces:** the filters Issue (a whole number), Step, Outcome ("All" or one of the outcomes below) and Run. Nothing
+  is read until *Search*, which lists the rows of `agent-mut langfuse traces` (the newest 20, newest first) with an
+  *Open* link to each trace and *Show the tree*. An empty field and "All" are no filter.
+- **Links:** "Open Langfuse" (the traces page), and with a run or an issue in the filters the page of that run or of
+  that issue's session, as `agent-mut langfuse web` builds them.
+
+Every read of the panel goes through the reads of the Spec panel's Traces section: it waits at most 5 seconds, a
+failure is one fixed sentence, and an answer for a panel closed or searched again since is dropped. `agent-mut render
+--surface langfuse` prints the panel, and `agent-mut act langfuse.traces '{"issue":"121"}'` searches and prints the
+line above the rows.
 
 - **Traces.** A step of a column agent is one trace: an `agent` observation named after the agent, with a
   `call-model` generation below it for each model request (model, the system and user messages, the
@@ -808,7 +824,7 @@ The keys are read from the environment only; they are never stored or shown. The
   stopped by the spec budget (named after the agent). A member's attempt at a change only an admin may make
   is a `blocked` trace too, with actor `user` and the refusal as status message: `change-columns`,
   `change-budgets`, `change-rules`, `change-guardrails`, `change-checks`, `start-run` (other limits than the
-  defaults), `save-agent` and `delete-agent`. These are about no spec, so they go in the session
+  defaults), `save-agent`, `delete-agent` and `push-prompts` (*Create missing prompts* of the Langfuse panel). These are about no spec, so they go in the session
   `<owner>/<repo>:workspace`, are not counted in any spec's `n` and get their trace id from Langfuse.
 - **Sync.** Each spec a sync pulled or pushed and changed is one `sync-spec` trace (a `span`) in the spec's
   session (the session of its new issue for a spec shared for the first time), with `actor` `sync` and
@@ -832,8 +848,8 @@ The keys are read from the environment only; they are never stored or shown. The
 - **Content.** `AGENT_MUT_TRACE_CONTENT=metadata` keeps the text on the machine: no spec text, prompt,
   answer, tool input or output, command output or comment is sent, only names, times, models,
   usage, cost, ids, outcomes and reasons. The default is `full`; any other value counts as
-  `metadata`, with one warning. Secrets are hidden in both modes. The header shows
-  `trace content: <mode>` next to the Langfuse host.
+  `metadata`, with one warning. Secrets are hidden in both modes. The header line shows
+  `trace content: <mode>` while Langfuse is connected.
 - **One generation per request.** Spans of the Anthropic SDK itself (`anthropic.messages.create`) are
   not sent, so a request through the Anthropic API is counted once, in `call-model`.
 - **Prompts.** The instructions of agent `<name>` are the text prompt `agent-mut/<name>` with the
@@ -977,6 +993,7 @@ src/agents/actions/activity.ts     the activity agent: the filter and *Show more
 src/agents/actions/insights.ts     the insights agent: the period of the Insights tab
 src/agents/actions/settings.ts     the settings agent (provider and model of the Ask box) and the surface agent
 src/agents/actions/assistant.ts    the assistant agent behind the Ask box: operations and generated panels
+src/agents/actions/langfuse.ts     the langfuse agent: the Langfuse panel's prompt status, push, trace search and links
 src/agents/steps/shared.ts         what the steps of a column agent share: question schemas, the spec prompt, outcomes
 src/agents/steps/rewrite.ts        the rewrite step of a column agent with no tools or `read`
 src/agents/steps/build.ts          the build step of a column agent with `edit`: commit, checks, publish

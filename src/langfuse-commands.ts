@@ -1,7 +1,7 @@
 // `agent-mut langfuse traces | show | web`: what Langfuse recorded, read back through a `LangfuseReader`. Each command
 // formats what the reader gives and never touches the network itself. Langfuse off (no reader) or a failing reader
 // ends a command with exit code 1 and one sentence. The Traces section of the Spec panel reads through the same
-// functions (`issueTraceRows`, and `traceTreeNodes` beside `traceTreeText` for its trace panel), wrapped by `panelReads` so that a failure is one fixed sentence, and
+// functions (`issueTraceRows`, and `traceTreeNodes` beside `traceTreeText` for its trace panel), wrapped by `panelReads` so that a failure is one fixed sentence, as does the Langfuse panel, and
 // so do the `list_traces` and `get_trace` tools of an agent (`agents/trace-tools.ts`).
 
 import { PROMPT_TIMEOUT_MS } from './langfuse.ts';
@@ -140,8 +140,13 @@ export async function traceRows(reader: LangfuseReader, repo: string, filters: T
 }
 
 /** The traces of issue `issue`, as `langfuse traces --issue N` lists them (newest first, at most 20), each with its page in Langfuse. */
-export async function issueTraceRows(reader: LangfuseReader, repo: string, issue: number): Promise<IssueTraceRow[]> {
-  const [rows, projectId] = await Promise.all([traceRows(reader, repo, { issue }), reader.projectId()]);
+export function issueTraceRows(reader: LangfuseReader, repo: string, issue: number): Promise<IssueTraceRow[]> {
+  return linkedTraceRows(reader, repo, { issue });
+}
+
+/** The traces that match the filters, as `langfuse traces` lists them (newest first, at most 20), each with its page in Langfuse. */
+export async function linkedTraceRows(reader: LangfuseReader, repo: string, filters: TraceFilters): Promise<IssueTraceRow[]> {
+  const [rows, projectId] = await Promise.all([traceRows(reader, repo, filters), reader.projectId()]);
   const project = { baseUrl: reader.baseUrl, projectId };
   return rows.map((row) => ({ ...row, url: traceUrl(project, row.traceId) }));
 }
@@ -326,7 +331,7 @@ export async function readQuietly<T>(reader: LangfuseReader | undefined, work: (
   }
 }
 
-/** The two reads of the Spec panel's Traces section. Neither throws. */
+/** The reads of the Spec panel's Traces section and of the Langfuse panel. None throws. */
 export interface TraceReads {
   /** The rows of an issue, newest first, at most 20. */
   rows(issue: number): Promise<QuietRead<IssueTraceRow[]>>;
@@ -334,6 +339,30 @@ export interface TraceReads {
   tree(traceId: string): Promise<QuietRead<string | undefined>>;
   /** The nodes of the trace panel's `Tree` for one trace, and the ids that start open; undefined when there is no such trace. */
   nodes(traceId: string): Promise<QuietRead<{ nodes: TreeNode[]; expanded: string[] } | undefined>>;
+  /** The rows of `langfuse traces` with these filters, newest first, at most 20, each with its page: the Langfuse panel's search. */
+  traces(filters: TraceFilters): Promise<QuietRead<IssueTraceRow[]>>;
+  /** The pages of `langfuse web` for the Langfuse panel: the traces page, then the run's and the issue's session when given. */
+  links(options: { issue?: number; run?: string }): Promise<QuietRead<PanelLink[]>>;
+  /** Another Langfuse call of a panel (the prompt status, the push), under the same time limit and the same one sentence. */
+  call<T>(work: () => Promise<T>): Promise<QuietRead<T>>;
+}
+
+/** A link of the Langfuse panel: a fixed label and the page `webCommand` gives. */
+export type PanelLink = { label: string; url: string };
+
+/** The pages of the Langfuse panel's Links section, from `webCommand`; throws a fixed error when one cannot be built. */
+async function panelLinks(reader: LangfuseReader, repo: string, options: { issue?: number; run?: string }): Promise<PanelLink[]> {
+  const pages: Array<{ label: string; web: WebOptions }> = [{ label: 'Open Langfuse', web: {} }];
+  if (options.run !== undefined) pages.push({ label: 'Open the run', web: { run: options.run } });
+  if (options.issue !== undefined) pages.push({ label: `Open the session of issue #${options.issue}`, web: { issue: options.issue } });
+  return Promise.all(
+    pages.map(async (page) => {
+      const result = await webCommand(reader, repo, page.web);
+      // The text of a failure may quote the error: only the fixed sentence of the panel is shown.
+      if (result.code !== 0 || result.url === undefined) throw new Error('The page could not be built.');
+      return { label: page.label, url: result.url };
+    }),
+  );
 }
 
 /**
@@ -345,6 +374,9 @@ export function panelReads(reader: LangfuseReader | undefined, repo: () => strin
     rows: (issue) => readQuietly(reader, (r) => issueTraceRows(r, repo(), issue), timeoutMs),
     tree: (traceId) => readQuietly(reader, (r) => traceTreeText(r, traceId), timeoutMs),
     nodes: (traceId) => readQuietly(reader, (r) => traceTreeNodes(r, traceId, content), timeoutMs),
+    traces: (filters) => readQuietly(reader, (r) => linkedTraceRows(r, repo(), { ...filters, limit: DEFAULT_TRACE_LIMIT }), timeoutMs),
+    links: (options) => readQuietly(reader, (r) => panelLinks(r, repo(), options), timeoutMs),
+    call: <T>(work: () => Promise<T>) => readQuietly(reader, () => work(), timeoutMs),
   };
 }
 

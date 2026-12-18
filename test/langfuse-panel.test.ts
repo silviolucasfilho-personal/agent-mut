@@ -1,0 +1,277 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import { validateComponents } from '../src/a2ui/catalog.ts';
+import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
+import type { Surfaces } from '../src/a2ui/surfaces.ts';
+import { ISSUE_NOT_A_NUMBER, searchFilters } from '../src/agents/actions/langfuse.ts';
+import { APP_SURFACE, LANGFUSE_SURFACE, READING_LANGFUSE, TRACE_TREE_SURFACE } from '../src/agents/dashboard.ts';
+import { promptStatus } from '../src/agents/prompts.ts';
+import { langfuseOf } from '../src/agents/runtime.ts';
+import { appComponents } from '../src/agents/views/app.ts';
+import { LANGFUSE_SEARCH_FIRST, NO_TRACES, promptRows } from '../src/agents/views/data.ts';
+import { langfuseComponents } from '../src/agents/views/panels.ts';
+import { LANGFUSE_OFF, TRACES_UNREADABLE, panelReads, webCommand } from '../src/langfuse-commands.ts';
+import type { WebOptions } from '../src/langfuse-commands.ts';
+import type { Observation, RootQuery } from '../src/langfuse-read.ts';
+import { runAndReport } from '../src/server.ts';
+import { FakeGitHub, FakeLangfuseReader, RecordingLangfuse, tempProject, until, workspace } from './helpers.ts';
+
+const REPO = 'owner/project';
+const SECRET = 'sk-lf-secret';
+const PUBLIC = 'pk-lf-public-1234';
+
+/** 25 `builder` traces of issue #7 in run r1, one a minute, and one blocked `move-card` of issue #8. */
+function addTraces(reader: FakeLangfuseReader): void {
+  for (let i = 0; i < 25; i++) {
+    const minute = String(i).padStart(2, '0');
+    reader.rows.push({
+      id: `r${minute}`,
+      traceId: `t${minute}`,
+      name: 'builder',
+      type: 'agent',
+      startTime: `2026-01-01T10:${minute}:00.000Z`,
+      endTime: `2026-01-01T10:${minute}:02.000Z`,
+      sessionId: `${REPO}#7`,
+      metadata: { step: 'builder', issue: '7', outcome: 'done', run: 'r1' },
+    });
+  }
+  reader.rows.push({ id: 'x', traceId: 'x1', name: 'move-card', type: 'span', startTime: '2026-01-01T11:00:00.000Z', sessionId: `${REPO}#8`, metadata: { step: 'move-card', issue: '8', outcome: 'blocked' } });
+}
+
+/** A reader whose lists and project id never answer, as a Langfuse that hangs. */
+class HangingReader extends FakeLangfuseReader {
+  override roots(_query: RootQuery): Promise<Observation[]> {
+    return new Promise(() => {});
+  }
+
+  override projectId(): Promise<string> {
+    return new Promise(() => {});
+  }
+}
+
+/** A reader whose lists wait for `gate`, when one is set as the list is asked for. */
+class GatedReader extends FakeLangfuseReader {
+  gate: Promise<void> | undefined;
+
+  override async roots(query: RootQuery): Promise<Observation[]> {
+    const gate = this.gate;
+    if (gate) await gate;
+    return super.roots(query);
+  }
+}
+
+type Panel = {
+  prompts: { state: string; rows: Array<{ agent: string; source: string }> };
+  push: string;
+  filters: { issue: string; step: string; outcome: string[]; run: string };
+  traces: { state: string; rows: Array<Record<string, string>> };
+  links: { state: string; text: string };
+};
+
+const markdownOf = (surfaces: Surfaces, surfaceId: string, actions = false): string =>
+  renderMarkdown(surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === surfaceId)!, { actions }).markdown;
+const statusOf = (surfaces: Surfaces): string => (surfaces.data(APP_SURFACE) as { status: string }).status;
+
+/** A workspace with Langfuse on (a recording client) and the Spec panel's reads over `reader`. */
+function space(reader: FakeLangfuseReader = new FakeLangfuseReader(), options: { github?: FakeGitHub; timeoutMs?: number } = {}) {
+  const fake = new RecordingLangfuse();
+  const ws = workspace({ langfuse: fake, reader, github: options.github });
+  ws.dashboard.setTraceReads(panelReads(reader, () => REPO, options.timeoutMs ?? 2000));
+  const panel = (): Panel => ws.surfaces.data(LANGFUSE_SURFACE) as Panel;
+  return { ...ws, fake, reader, panel, markdown: (actions = false) => markdownOf(ws.surfaces, LANGFUSE_SURFACE, actions) };
+}
+
+const urlOf = async (reader: FakeLangfuseReader, options: WebOptions): Promise<string> => (await webCommand(reader, REPO, options)).url!;
+
+test('the header has a Langfuse button that opens the panel; with Langfuse off the panel holds only LANGFUSE_OFF', async () => {
+  const { store, act, surfaces } = workspace();
+  const header = appComponents({ store, admin: false, apiKeySet: false });
+  assert.deepEqual(validateComponents(header, { requireRoot: true }), []);
+  assert.deepEqual(header.find((c) => c.id === 'langfuse_button')!.action, { event: { name: 'langfuse.open', context: {} } });
+  for (const on of [true, false]) assert.deepEqual(validateComponents(langfuseComponents(on), { requireRoot: true }), []);
+
+  await act('langfuse.open');
+  assert.ok(surfaces.has(LANGFUSE_SURFACE));
+  // The sentence is plain text: the Markdown render escapes its underscores.
+  assert.equal(markdownOf(surfaces, LANGFUSE_SURFACE), LANGFUSE_OFF.replace(/_/g, '\\_'));
+  await act('langfuse.traces', { issue: '7' });
+  assert.equal(statusOf(surfaces), `⚠ ${LANGFUSE_OFF}`);
+});
+
+test('with Langfuse on, opening the panel shows the rows of langfuse status and the traces page, and reads no trace', async () => {
+  const s = space();
+  s.fake.prompts.set('agent-mut/planner', { text: 'Plan.', version: 4, type: 'text' });
+  await s.act('langfuse.open');
+  assert.ok(s.surfaces.has(LANGFUSE_SURFACE));
+  const status = await promptStatus(s.store, langfuseOf(s.runtime.context));
+  assert.deepEqual(s.panel().prompts, { state: '', rows: promptRows(status) });
+  assert.deepEqual(s.panel().prompts.rows, [
+    { agent: 'planner', source: 'Langfuse agent-mut/planner v4' },
+    { agent: 'spec-writer', source: 'local instructions' },
+  ]);
+  assert.equal(s.reader.queries.length, 0, 'no trace is read before Search');
+  assert.equal(s.panel().traces.state, LANGFUSE_SEARCH_FIRST);
+  assert.deepEqual(s.panel().links, { state: '', text: `[Open Langfuse](${await urlOf(s.reader, {})})` });
+  const markdown = s.markdown();
+  for (const heading of ['Prompts', 'Traces', 'Links']) assert.match(markdown, new RegExp(`^#### ${heading}$`, 'm'));
+  assert.ok(markdown.includes('[Create missing prompts]'), markdown);
+  assert.ok(markdown.includes('Open Langfuse'), markdown);
+});
+
+test('Create missing prompts creates only the missing ones, leaves the others as they are and reloads the rows', async () => {
+  const s = space();
+  s.fake.prompts.set('agent-mut/planner', { text: 'Plan.', version: 4, type: 'text' });
+  await s.act('langfuse.open');
+  await s.act('langfuse.push');
+  assert.deepEqual(
+    s.fake.created.map((prompt) => prompt.name),
+    ['agent-mut/spec-writer'],
+  );
+  assert.deepEqual(s.fake.prompts.get('agent-mut/planner'), { text: 'Plan.', version: 4, type: 'text' });
+  assert.equal(s.panel().push, 'agent-mut/planner: exists (v4), left as it is\nagent-mut/spec-writer: created');
+  assert.deepEqual(
+    s.panel().prompts.rows.map((row) => row.source),
+    ['Langfuse agent-mut/planner v4', 'Langfuse agent-mut/spec-writer v1'],
+  );
+  assert.match(statusOf(s.surfaces), /^Created 1 missing prompt;/);
+});
+
+test('a member who presses Create missing prompts is refused and nothing is created', async () => {
+  const github = new FakeGitHub();
+  github.permissions.set('carol', 'write');
+  github.user = 'carol';
+  const s = space(new FakeLangfuseReader(), { github });
+  await s.act('langfuse.open');
+  await s.act('langfuse.push');
+  assert.deepEqual(s.fake.created, []);
+  assert.equal(s.panel().push, '');
+  assert.match(statusOf(s.surfaces), /^⚠ Only an admin can create the missing Langfuse prompts/);
+  // Reading stays open to a member.
+  await s.act('langfuse.traces', { issue: '7' });
+  assert.equal(s.reader.queries.length, 1);
+});
+
+test('Search with an issue and a run shows the newest 20 traces, newest first, and the links of webCommand', async () => {
+  const s = space();
+  addTraces(s.reader);
+  await s.act('langfuse.open');
+  await s.act('langfuse.traces', { issue: '7', step: '', outcome: ['All'], run: 'r1' });
+  assert.deepEqual(s.reader.queries, [{ sessionId: `${REPO}#7`, metadata: { run: 'r1' }, limit: 20 }]);
+  const { state, rows } = s.panel().traces;
+  assert.equal(state, '20 traces, newest first (at most 20).');
+  assert.deepEqual(
+    rows.map((row) => row.traceId),
+    Array.from({ length: 20 }, (_, i) => `t${String(24 - i).padStart(2, '0')}`),
+  );
+  assert.deepEqual(rows[0], { traceId: 't24', time: '2026-01-01 10:24:00', step: 'builder', issue: '#7', outcome: 'done', duration: '2.0s', cost: '-', open: '[Open](https://langfuse.test/project/p1/traces/t24)' });
+  const links = [`[Open Langfuse](${await urlOf(s.reader, {})})`, `[Open the run](${await urlOf(s.reader, { run: 'r1' })})`, `[Open the session of issue #7](${await urlOf(s.reader, { issue: 7 })})`];
+  assert.deepEqual(s.panel().links, { state: '', text: links.join(' · ') });
+  // The answer of the action, which `agent-mut act langfuse.traces` prints.
+  assert.equal(statusOf(s.surfaces), state);
+  assert.equal((await runAndReport(s.runtime, { name: 'langfuse.traces', context: { issue: '121' } })).status, NO_TRACES);
+  assert.deepEqual(s.panel().traces, { state: NO_TRACES, rows: [] });
+  assert.deepEqual(s.panel().links.text, [links[0], `[Open the session of issue #121](${await urlOf(s.reader, { issue: 121 })})`].join(' · '));
+});
+
+test('a non-numeric Issue shows a message and reads nothing; empty fields and "All" are no filter', async () => {
+  const s = space();
+  await s.act('langfuse.open');
+  for (const issue of ['abc', '12.5', '0', '-3']) {
+    await s.act('langfuse.traces', { issue });
+    assert.deepEqual(s.panel().traces, { state: ISSUE_NOT_A_NUMBER, rows: [] }, issue);
+  }
+  assert.equal(s.reader.queries.length, 0);
+  assert.deepEqual(searchFilters({ issue: '', step: ' ', outcome: ['All'], run: '' }), { fields: { issue: '', step: '', outcome: [''], run: '' }, filters: {} });
+  assert.deepEqual(searchFilters({ issue: 12, step: 'builder', outcome: ['failed'], run: 'r2' }), {
+    fields: { issue: '12', step: 'builder', outcome: ['failed'], run: 'r2' },
+    filters: { issue: 12, step: 'builder', outcome: 'failed', run: 'r2' },
+  });
+  assert.deepEqual(searchFilters({ issue: '#12' }), { fields: { issue: '#12', step: '', outcome: [''], run: '' }, filters: { issue: 12 } });
+});
+
+test('a reader that fails with a key in its error shows TRACES_UNREADABLE, and no key reaches the data or the render', async () => {
+  const failing = new FakeLangfuseReader();
+  failing.failing = `Langfuse answered 401 for ${PUBLIC}:${SECRET}`;
+  const s = space(failing);
+  s.fake.failing = `HTTP 401 for ${PUBLIC}:${SECRET}`;
+  await s.act('langfuse.open');
+  await s.act('langfuse.traces', { issue: '7', run: 'r1' });
+  assert.deepEqual(s.panel().traces, { state: TRACES_UNREADABLE, rows: [] });
+  assert.deepEqual(s.panel().links, { state: TRACES_UNREADABLE, text: '' });
+  await s.act('langfuse.push');
+  for (const output of [JSON.stringify(s.surfaces.data(LANGFUSE_SURFACE)), s.markdown(), s.markdown(true), statusOf(s.surfaces)]) {
+    for (const leak of [SECRET, PUBLIC, '401']) assert.ok(!output.includes(leak), `${leak} in ${output}`);
+  }
+});
+
+test('a reader slower than the time limit shows TRACES_UNREADABLE', async () => {
+  const s = space(new HangingReader(), { timeoutMs: 30 });
+  await s.act('langfuse.open');
+  assert.deepEqual(s.panel().links, { state: TRACES_UNREADABLE, text: '' });
+  await s.act('langfuse.traces', { issue: '7' });
+  assert.deepEqual(s.panel().traces, { state: TRACES_UNREADABLE, rows: [] });
+  assert.equal(statusOf(s.surfaces), `⚠ ${TRACES_UNREADABLE}`);
+});
+
+test('an answer for a panel that was searched again, or closed, does not change it', async () => {
+  const reader = new GatedReader();
+  addTraces(reader);
+  const s = space(reader);
+  await s.act('langfuse.open');
+  let release = (): void => {};
+  const hold = (): Promise<void> => new Promise<void>((resolve) => (release = () => resolve()));
+
+  reader.gate = hold();
+  const first = s.act('langfuse.traces', { issue: '7' });
+  await until(() => s.panel().traces.state === READING_LANGFUSE);
+  reader.gate = undefined;
+  await s.act('langfuse.traces', { issue: '8' });
+  assert.deepEqual(s.panel().traces.rows.map((row) => row.traceId), ['x1']);
+  release();
+  await first;
+  assert.deepEqual(s.panel().traces.rows.map((row) => row.traceId), ['x1']);
+
+  reader.gate = hold();
+  const late = s.act('langfuse.traces', { issue: '7' });
+  await until(() => s.panel().traces.state === READING_LANGFUSE);
+  await s.act('surface.close', { surfaceId: LANGFUSE_SURFACE });
+  assert.equal(s.surfaces.has(LANGFUSE_SURFACE), false);
+  reader.gate = undefined;
+  await s.act('langfuse.open');
+  release();
+  await late;
+  assert.deepEqual(s.panel().traces, { state: LANGFUSE_SEARCH_FIRST, rows: [] });
+});
+
+test('Show the tree on a trace row opens the existing trace tree panel', async () => {
+  const s = space();
+  addTraces(s.reader);
+  await s.act('langfuse.open');
+  await s.act('langfuse.traces', { issue: '7' });
+  assert.ok(s.markdown(true).includes('spec.tree {"trace":"t24"}'));
+  await s.act('spec.tree', { trace: s.panel().traces.rows[0]!.traceId! });
+  assert.ok(s.surfaces.has(TRACE_TREE_SURFACE));
+  assert.equal((s.surfaces.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text, '');
+});
+
+const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
+
+function cli(cwd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    execFile('node', [bin, ...args, '--port', '1', '--no-github'], { cwd, env: { ...process.env, AGENT_MUT_LANGFUSE: 'off' } }, (error, stdout, stderr) => {
+      resolve({ code: error ? Number((error as { code?: number }).code ?? 1) : 0, stdout, stderr });
+    });
+  });
+}
+
+test('agent-mut render --surface langfuse prints the panel and agent-mut act langfuse.traces answers, here with Langfuse off', async () => {
+  const dir = tempProject();
+  const render = await cli(dir, ['render', '--surface', 'langfuse']);
+  assert.equal(render.code, 0, render.stderr);
+  assert.ok(render.stdout.includes(LANGFUSE_OFF.replace(/_/g, '\\_')), render.stdout);
+  const act = await cli(dir, ['act', 'langfuse.traces', '{"issue":"121"}']);
+  assert.equal(act.code, 1, act.stderr);
+  assert.ok(act.stdout.includes(LANGFUSE_OFF), act.stdout);
+});
