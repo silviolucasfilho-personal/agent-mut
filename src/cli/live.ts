@@ -56,14 +56,23 @@ export async function postAction(port: number, surfaceId: string, name: string, 
 interface BoardLine {
   column: string;
   agent?: string;
-  specs: Array<{ ref: string; title: string; dirty: boolean; working?: boolean; waiting?: string }>;
+  /** `progress`: what the agent of a working spec is doing now, as its board card shows it; only the running workspace knows it. */
+  specs: Array<{ ref: string; title: string; dirty: boolean; working?: boolean; waiting?: string; progress?: string }>;
 }
 
 export function printBoard(lines: BoardLine[]): void {
   for (const line of lines) {
     process.stdout.write(`${line.column}${line.agent ? ` (${line.agent})` : ''}: ${line.specs.length}\n`);
-    for (const spec of line.specs) process.stdout.write(`  ${spec.ref}  ${spec.title}${spec.working ? '  [agent working]' : spec.waiting ? `  [${spec.waiting}]` : spec.dirty ? '  [not shared]' : ''}\n`);
+    for (const spec of line.specs) {
+      process.stdout.write(`  ${spec.ref}  ${spec.title}${spec.working ? '  [agent working]' : spec.waiting ? `  [${spec.waiting}]` : spec.dirty ? '  [not shared]' : ''}\n`);
+      if (spec.working && spec.progress) process.stdout.write(`      ${spec.progress}\n`);
+    }
   }
+}
+
+/** One line per spec an agent works on, with what it is doing now: `  #12  builder · call-model · request 7 · 3 min`. */
+export function workingLines(lines: BoardLine[]): string[] {
+  return lines.flatMap((line) => line.specs.filter((spec) => spec.working && spec.progress).map((spec) => `  ${spec.ref}  ${spec.progress}`));
 }
 
 /** The board as the running workspace shows it. */
@@ -85,7 +94,14 @@ export function liveBoard(live: ServerMessage[]): BoardLine[] {
       specs: cardsOf(text(c.id)).map((card) => {
         const k = card as { [key: string]: Json };
         const state = text(k.state);
-        return { ref: text(k.ref), title: text(k.title), dirty: state === 'not shared', working: state === 'agent working', waiting: state.startsWith('human needed') ? state : undefined };
+        return {
+          ref: text(k.ref),
+          title: text(k.title),
+          dirty: state === 'not shared',
+          working: state === 'agent working',
+          waiting: state.startsWith('human needed') ? state : undefined,
+          ...(text(k.progress) ? { progress: text(k.progress) } : {}),
+        };
       }),
     };
   });

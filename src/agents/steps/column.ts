@@ -9,7 +9,7 @@ import type { Llm, LlmMeta, LlmRequest } from '../llm.ts';
 import { describeSource, resolveInstructions } from '../../langfuse.ts';
 import type { ResolvedInstructions, TraceRecorder } from '../../langfuse.ts';
 import { agentActor, outcomeLevel, seedTraceId, stepTrace } from '../../trace-step.ts';
-import type { Outcome } from '../../trace-step.ts';
+import type { Outcome, StepPhase } from '../../trace-step.ts';
 import { logStep, recordStep, signedInLogin, traceRepo } from '../step-trace.ts';
 import { branchName } from '../repo.ts';
 import { DEFAULT_HARNESS, ensureInstalled, toolUnavailable } from '../harness.ts';
@@ -49,6 +49,9 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
   const attemptNumber = store.addUsage(specId, { attempts: 1 }).attempts;
 
   store.setRunning(specId, true);
+  // The board shows the agent at once; the step names its phases as they begin. Cleared in the `finally` below.
+  store.setProgress(specId, agent.name);
+  const progress = (phase: StepPhase, detail?: string): void => store.setProgress(specId, agent.name, phase, detail);
   const started = Date.now();
   const began = new Date(started).toISOString();
   store.log(agent.name, `started on "${spec.title}"`);
@@ -74,6 +77,7 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
     counted += seconds * 1000;
     return store.addUsage(specId, { seconds });
   };
+  // `spend` changes the spec's usage every second, so the board and the Spec panel are built again: the minutes of the progress line move without a new report.
   const timer = setInterval(() => {
     const usage = spend();
     timeStop ??= specLimitReached({ ...usage, modelRuns: 0, attempts: 0 }, budget, 'modelRun');
@@ -84,7 +88,7 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
   const usage = new UsageSum();
   const attempt = async (recorder: TraceRecorder, traceId: string | undefined): Promise<AgentOutcome> => {
     // The lines the agent writes in the activity log during its step end with the step's trace id.
-    const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent, usage, { recorder, prompt: resolved.handle }), trace: recorder, traceId };
+    const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent, usage, { recorder, prompt: resolved.handle }, progress), trace: recorder, traceId, progress };
     try {
       // Once per run; nothing deeper checks again.
       ensureInstalled(agent.harness ?? DEFAULT_HARNESS, context.lookup);
@@ -155,6 +159,8 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
     clearInterval(timer);
     run.signal?.removeEventListener('abort', forward);
     spend();
+    // However the step ended (done, failed or stopped), the board shows no stale line.
+    store.clearProgress(specId);
     store.setRunning(specId, false);
     ledgerStep(context, { spec, column: column.id, agent, run, attempt: attemptNumber, started, ended: Date.now(), ...describeOutcome(result), usage, traceId: stepTraceId });
   }
@@ -238,16 +244,32 @@ function noteInstructions(context: Context, agent: AgentDef, resolved: ResolvedI
 }
 
 /** The model, checked against the budgets and counted before every call. Check and count are one step, so two agents never pass a limit together. */
-function meteredLlm(context: Context, specId: string, runId: string | undefined, agent: AgentDef, usage: UsageSum, observe?: { recorder: TraceRecorder; prompt?: unknown }): Llm {
+function meteredLlm(
+  context: Context,
+  specId: string,
+  runId: string | undefined,
+  agent: AgentDef,
+  usage: UsageSum,
+  observe?: { recorder: TraceRecorder; prompt?: unknown },
+  progress?: (phase: StepPhase, detail?: string) => void,
+): Llm {
   const { store, llm: base } = context;
   // The harness and model of the agent travel with each request; a Claude Code agent without a model sends nothing extra.
   const own = { ...(agent.harness && agent.harness !== DEFAULT_HARNESS ? { harness: agent.harness } : {}), ...(agent.model ? { model: agent.model } : {}) };
   // Only an agent granted `traces` on a harness that offers it gets the Langfuse tools; every other agent's request is as before.
   const traces = agent.tools.includes('traces') && toolUnavailable(agent.harness ?? DEFAULT_HARNESS, 'traces') === undefined;
+  // Every model call of the step is the phase `call-model`; the tool loop of the API reports its requests and tool calls as its detail.
+  const modelProgress = (detail?: string): void => progress?.('call-model', detail);
   const llm: Llm = {
     name: base.name,
-    json: (request) => base.json({ ...own, ...request }),
-    work: (request) => base.work({ ...own, ...request, ...(traces ? { traceTools: createTraceTools(context.reader, traceRepo(context), observe?.recorder) } : {}) }),
+    json: (request) => {
+      modelProgress();
+      return base.json({ ...own, ...request });
+    },
+    work: (request) => {
+      modelProgress();
+      return base.work({ ...own, ...request, onProgress: modelProgress, ...(traces ? { traceTools: createTraceTools(context.reader, traceRepo(context), observe?.recorder) } : {}) });
+    },
   };
   // Every model call of the step is a `call-model` generation below the step's observation when it is observed;
   // what the harness reports is added to the step's sums in every case.

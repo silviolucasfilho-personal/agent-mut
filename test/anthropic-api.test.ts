@@ -282,6 +282,20 @@ test('work: a loop of requests with exact shapes, tool results in one user messa
   assert.equal('cost' in metas[0]!, false);
 });
 
+test('work: reports each request and each tool call with the tool and its path or pattern, never content or model text', async () => {
+  const cwd = project();
+  const { client } = fakeClient([
+    toolUse({ id: 't1', name: 'write_file', input: { path: 'new.txt', content: 'FILE CONTENT' } }),
+    toolUse({ id: 't2', name: 'list_files', input: { pattern: '*.txt' } }, { id: 't3', name: 'search_files', input: { text: 'SEARCHED', glob: '**' } }),
+    message({ content: [{ type: 'text', text: '{"body":"MODEL TEXT"}' }] }),
+  ]);
+  const details: string[] = [];
+  const result = await new AnthropicApi(client, Anthropic).work({ system: 'S', prompt: 'P', schema, cwd, tools: 'edit', onProgress: (detail) => details.push(detail) });
+  assert.deepEqual(result.answer, { body: 'MODEL TEXT' });
+  assert.deepEqual(details, ['request 1', 'request 1 · write_file new.txt', 'request 2', 'request 2 · list_files *.txt', 'request 2 · search_files', 'request 3']);
+  assert.doesNotMatch(details.join('\n'), /FILE CONTENT|SEARCHED|MODEL TEXT/);
+});
+
 test('work: with read the writing tools are not in the request, and a writing call the model makes anyway is refused', async () => {
   const cwd = project();
   const { client, calls } = fakeClient([toolUse({ id: 't1', name: 'write_file', input: { path: 'new.txt', content: 'x' } }), message()]);

@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { ChecksOptions } from '../src/agents/checks.ts';
 import { Checkout, branchName, pruneStaleWorktrees } from '../src/agents/repo.ts';
+import { boardData } from '../src/agents/views/data.ts';
 import { Store, normalizeTools } from '../src/core/store.ts';
 import type { Tool } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
 import type { Langfuse } from '../src/langfuse.ts';
-import { FakeGitHub, FakeLlm, RecordingLangfuse, contentIn, tempProject, tracesNamed, workspace } from './helpers.ts';
+import { FakeGitHub, FakeLlm, RecordingLangfuse, contentIn, settle, tempProject, tracesNamed, workspace } from './helpers.ts';
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
@@ -624,6 +625,56 @@ test('a build that checks, publishes and opens a pull request is one trace with 
   assert.equal(trace.observations[2]!.metadata.files, '1');
   assert.equal(trace.observations[6]!.metadata.pull_request, '1');
   assert.equal(trace.end?.outcome, 'done');
+});
+
+/** Records the phases a step reports, once each time a new one begins. */
+function recordPhases(store: Store): string[] {
+  const phases: string[] = [];
+  const set = store.setProgress.bind(store);
+  store.setProgress = (id: string, agent: string, phase?: string, detail?: string): void => {
+    if (phase && phases.at(-1) !== phase) phases.push(phase);
+    set(id, agent, phase, detail);
+  };
+  return phases;
+}
+
+test('during a build the card shows the phase and the detail, the phases follow the trace, and the line is gone afterwards', async () => {
+  const w = checked([0]);
+  const phases = recordPhases(w.store);
+  const worker = w.llm.worker;
+  let shown: unknown;
+  w.llm.worker = (request) => {
+    // As the API's tool loop reports; the CLIs never do.
+    request.onProgress?.('request 1 · write_file greeting.txt');
+    shown = (boardData(w.store).build as Array<{ id: string; progress: string }>).find((c) => c.id === w.spec().id)?.progress;
+    return worker(request);
+  };
+  await w.run();
+  await settle();
+  assert.equal(shown, 'builder · call-model · request 1 · write_file greeting.txt · 0 min');
+  assert.deepEqual(phases, ['checkout-branch', 'call-model', 'commit-change', 'run-install', 'run-checks', 'publish-branch', 'open-pull-request']);
+  assert.equal(w.github.pullRequests.length, 1);
+  assert.equal(w.store.progressOf(w.spec().id), undefined);
+  const board = (w.surfaces.data('app') as { board: Record<string, Array<{ id: string; progress: string }>> }).board;
+  assert.equal(Object.values(board).flat().find((c) => c.id === w.spec().id)?.progress, '');
+  // Nothing about progress is kept in `.agent-mut/`.
+  const root = join(w.dir, '.agent-mut');
+  for (const file of readdirSync(root, { recursive: true }) as string[]) {
+    if (!statSync(join(root, file)).isFile()) continue;
+    assert.doesNotMatch(readFileSync(join(root, file), 'utf8'), /write_file greeting\.txt|call-model|"since"/, file);
+  }
+});
+
+test('after a step that fails, the progress of its spec is gone', async () => {
+  const w = building(['read', 'edit']);
+  w.llm.worker = (request) => {
+    request.onProgress?.('request 1');
+    throw new Error('the model broke');
+  };
+  await w.run();
+  assert.match(w.log(), /failed on "Add a greeting"/);
+  assert.equal(w.store.running.size, 0);
+  assert.equal(w.store.progressOf(w.spec().id), undefined);
 });
 
 test('a failed check is a run-command with its exit code and level ERROR, below a failed run-install', async () => {

@@ -166,7 +166,8 @@ export async function reviewPullRequest(context: Context, spec: Spec, column: Co
   if (!github) throw new Error('no GitHub repository is connected, so there is no pull request to review');
   if (spec.issue === undefined) throw new Error('the spec has no issue yet, so no pull request can refer to it');
   const issue = spec.issue;
-  // The parts outside the model are child observations of the step, in the order they happen.
+  // The parts outside the model are child observations of the step, in the order they happen; each one is also the phase the board shows.
+  context.progress?.('fetch-pull-request');
   const found = await tracedPart(
     context.trace,
     'fetch-pull-request',
@@ -260,6 +261,7 @@ export async function reviewPullRequest(context: Context, spec: Spec, column: Co
         return blocked ? { blocked } : { moved: await github.mergePullRequest(pullRequest, oid) };
       };
       // Only an agent that may merge has a merge part in its trace; a rule that stops the merge makes it `blocked`.
+      if (agent.tools.includes('merge')) context.progress?.('merge-pull-request');
       const tried = agent.tools.includes('merge')
         ? await tracedPart(context.trace, 'merge-pull-request', { metadata: stepMetadata({ pull_request: pullRequest.number, branch: pullRequest.head }) }, tryMerge, (result) =>
             result.blocked ? { metadata: { outcome: 'blocked' }, ...outcomeLevel('blocked', result.blocked) } : { metadata: { outcome: 'merged' } },
@@ -287,6 +289,7 @@ export async function reviewPullRequest(context: Context, spec: Spec, column: Co
   }
   const review = `${approved ? 'Approved' : 'Changes requested'} at \`${oid.slice(0, 7)}\`. ${comment}`;
   const posted = `**${agent.name}** (agent-mut agent): ${review}\n\n${outcome}`;
+  context.progress?.('post-review');
   await tracedPart(context.trace, 'post-review', { input: posted, metadata: stepMetadata({ pull_request: pullRequest.number }) }, () => github.commentPullRequest(pullRequest.number, posted), () => ({
     metadata: { outcome: approved ? 'approved' : 'rejected' },
   })).catch((error) => logStep(context, agent.name, `could not comment on pull request #${pullRequest.number}: ${errorMessage(error)}`, context.traceId));

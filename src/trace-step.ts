@@ -82,6 +82,8 @@ export type BuildPart = 'checkout-branch' | 'run-install' | 'run-checks' | 'comm
 export type ReviewPart = 'fetch-pull-request' | 'post-review' | 'merge-pull-request' | 'retarget-stacked-pull-requests';
 /** The calls of the Langfuse tools of an agent granted `traces`, as child observations of type `tool`. */
 export type TracePart = 'list-traces' | 'get-trace';
+/** What the board shows of a running step: the part outside the model that runs now, or `call-model` while the model works. */
+export type StepPhase = BuildPart | ReviewPart | 'call-model';
 /** Every child name; `run-command` is one command below `run-install` or `run-checks`. */
 export type StepPart = BuildPart | ReviewPart | TracePart | 'run-command';
 

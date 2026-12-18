@@ -90,6 +90,8 @@ export function boardTab(ui: Builder, ctx: AppContext): string {
   const cardBody = ui.column([
     ui.text(bind('title')),
     ui.row([ui.add('Badge', { text: bind('ref') }), ui.add('Badge', { text: bind('state'), tone: bind('tone') })]),
+    // What the agent is doing now: plain text, since a path may hold Markdown characters. A fixed id keeps the generated ids as they were.
+    ui.add('Text', { text: bind('progress'), plain: true, variant: 'caption' }, 'card_progress'),
     ui.text(bind('pr')),
     ui.text(bind('claim')),
   ]);

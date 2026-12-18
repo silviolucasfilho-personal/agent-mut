@@ -14,6 +14,7 @@ import { DEFAULT_HARNESS } from './harness.ts';
 import type { ProgramLookup } from './harness.ts';
 import { guarded, noopLangfuse } from '../langfuse.ts';
 import type { Langfuse, TraceRecorder } from '../langfuse.ts';
+import type { StepPhase } from '../trace-step.ts';
 import type { LangfuseReader } from '../langfuse-read.ts';
 import type { Llm, LlmMeta, LlmRequest } from './llm.ts';
 
@@ -26,6 +27,8 @@ export interface Context {
   trace?: TraceRecorder;
   /** The trace id of that step, set with `trace` when the step is traced: the agent's log lines end with it. */
   traceId?: string;
+  /** Reports the part of the column agent's step that runs now (the name of its trace observation) to the board; set only inside that step. */
+  progress?: (phase: StepPhase, detail?: string) => void;
   store: Store;
   surfaces: Surfaces;
   dashboard: Dashboard;

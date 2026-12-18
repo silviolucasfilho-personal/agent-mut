@@ -28,7 +28,7 @@ import { showCommand, tracesCommand, webCommand } from '../langfuse-commands.ts'
 import type { CommandResult } from '../langfuse-commands.ts';
 import type { OPTIONS } from './help.ts';
 import { anthropicApi } from './connect.ts';
-import { liveBoard, liveSnapshot, liveSteps, postAction, printBoard, stdinText } from './live.ts';
+import { liveBoard, liveSnapshot, liveSteps, postAction, printBoard, stdinText, workingLines } from './live.ts';
 
 /** What `main` hands to every command: the parsed arguments and the shared set-up. */
 export interface CommandContext {
@@ -262,7 +262,8 @@ export async function run(ctx: CommandContext): Promise<number> {
     if (values['max-rounds'] !== undefined) context.maxRounds = Number(values['max-rounds']);
     if (values['max-parallel'] !== undefined) context.maxParallelBuilds = Number(values['max-parallel']);
   }
-  if (await liveSnapshot(port, store.projectDir)) {
+  const live = await liveSnapshot(port, store.projectDir);
+  if (live) {
     // The running workspace owns the run: start, stop and status are its actions.
     const { report, error } = await postAction(port, APP_SURFACE, `run.${verb}`, context);
     if (!report) {
@@ -270,6 +271,8 @@ export async function run(ctx: CommandContext): Promise<number> {
       return 1;
     }
     process.stdout.write(`${report.status ?? 'Done.'}\n`);
+    // What each working agent is doing now, from the board as the workspace shows it: only it knows.
+    if (verb === 'status') for (const line of workingLines(liveBoard(live))) process.stdout.write(`${line}\n`);
     return report.status?.startsWith('⚠') ? 1 : 0;
   }
   const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined });

@@ -4,6 +4,7 @@
 // loop are the file tools, and the Langfuse tools of an agent granted `traces` when the request carries them.
 
 import type Anthropic from '@anthropic-ai/sdk';
+import { toolDetail } from '../core/progress.ts';
 import { createFileTools } from './api-tools.ts';
 import type { Llm, LlmMeta, LlmRequest, WorkRequest, WorkResult } from './llm.ts';
 
@@ -172,6 +173,7 @@ export class AnthropicApi implements Llm {
     try {
       for (let sent = 0; sent < MAX_REQUESTS; sent++) {
         if (stop.signal.aborted) throw new Stopped(why);
+        request.onProgress?.(toolDetail(sent + 1));
         const body: Body = {
           model: request.model ?? this.model,
           max_tokens: 64000,
@@ -192,6 +194,8 @@ export class AnthropicApi implements Llm {
         const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
         for (const block of response.content) {
           if (block.type !== 'tool_use') continue;
+          // Only the tool's name and its `path` or `pattern`: never file content or the text of the model.
+          request.onProgress?.(toolDetail(sent + 1, block.name, block.input));
           const result = traces?.has(block.name) ? await traces.execute(block.name, block.input) : files.execute(block.name, block.input);
           if (result.denied) denied.push(result.denied);
           results.push({ type: 'tool_result', tool_use_id: block.id, content: result.text, ...(result.isError ? { is_error: true } : {}) });

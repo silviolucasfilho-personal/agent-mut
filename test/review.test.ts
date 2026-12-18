@@ -131,6 +131,20 @@ test('an approved pull request into the default branch is merged, commented and 
   assert.equal(git(t.dir, 'status', '--porcelain'), '');
 });
 
+test('the phases of a review are shown in the order of its trace, and the line is gone afterwards', async () => {
+  const t = reviewing(['review', 'merge']);
+  const phases: string[] = [];
+  const set = t.store.setProgress.bind(t.store);
+  t.store.setProgress = (id: string, agent: string, phase?: string, detail?: string): void => {
+    if (phase && phases.at(-1) !== phase) phases.push(phase);
+    set(id, agent, phase, detail);
+  };
+  await t.run();
+  assert.equal(t.github.merged.length, 1);
+  assert.deepEqual(phases, ['fetch-pull-request', 'call-model', 'merge-pull-request', 'post-review']);
+  assert.equal(t.store.progressOf(t.spec().id), undefined);
+});
+
 test('a merged pull request whose move to Done a rule refuses leaves the card in place and logs why', async () => {
   const t = reviewing(['review', 'merge']);
   t.store.setFlow({ ...t.store.flow, rules: readRules({ requiredConditions: { done: ['all_criteria_checked'] } }, t.store.flow.columns) }, { dirty: true });

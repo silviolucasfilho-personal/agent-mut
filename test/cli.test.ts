@@ -63,6 +63,23 @@ test('status prints the same through the workspace as from the files', async (t)
   assert.match((await cli(dir, port, ['status'])).stdout, /local {2}Login {2}\[agent working\]/);
 });
 
+test('run status and status print what a working agent is doing now', async (t) => {
+  const dir = tempProject();
+  const { app, store, port } = await start(dir);
+  t.after(() => app.server.close());
+  const spec = store.createSpec({ title: 'Login' });
+  store.setRunning(spec.id, true);
+  store.setProgress(spec.id, 'builder', 'call-model', 'request 7 · edit_file src/agents/chat.ts');
+  t.after(() => store.clearProgress(spec.id));
+  await settle();
+
+  const run = await cli(dir, port, ['run', 'status']);
+  assert.equal(run.code, 0, run.stderr);
+  assert.match(run.stdout, /^ {2}local {2}builder · call-model · request 7 · edit_file src\/agents\/chat\.ts · 0 min$/m);
+  const status = await cli(dir, port, ['status']);
+  assert.match(status.stdout, /local {2}Login {2}\[agent working\]\n {6}builder · call-model · request 7 · edit_file src\/agents\/chat\.ts · 0 min\n/);
+});
+
 test('act through a running workspace changes its state and reports refusals', async (t) => {
   const dir = tempProject();
   const { app, store, port } = await start(dir);

@@ -6,6 +6,7 @@ import { Builder, bind, each, event } from '../a2ui/protocol.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { ChangeKind, Spec, Store } from '../core/store.ts';
+import { specProgress } from '../core/progress.ts';
 import { questionsToAnswer } from '../core/questions.ts';
 import { DEFAULT_TRACE_LIMIT, TRACES_UNREADABLE, noSuchTrace } from '../langfuse-commands.ts';
 import type { IssueTraceRow, TraceReads, TreeNode } from '../langfuse-commands.ts';
@@ -166,6 +167,15 @@ export class Dashboard {
       if (this.pending.size === 0) setImmediate(() => this.flush());
       this.pending.add(kind);
     });
+    // The store sends a spec's progress at most once a second; it is shown at once.
+    this.store.on('progress', () => this.showProgress());
+  }
+
+  /** Shows what the agents are doing now: the cards of the board and the progress line of the open Spec panel. */
+  private showProgress(): void {
+    this.surfaces.setData(APP_SURFACE, '/board', boardData(this.store));
+    const id = this.editingSpec;
+    if (id) this.surfaces.setData(EDITOR_SURFACE, '/spec/progress', this.store.running.has(id) ? specProgress(this.store, id) : '');
   }
 
   /** Shows the flow rules editor to admins only; the server refuses a member anyway. */
@@ -515,6 +525,9 @@ export class Dashboard {
       // The use against the budget changes while an agent works; the info line is read-only text.
       const info = editorData(this.store, spec, this.traceLink).info!;
       if (data?.spec?.info !== info) this.surfaces.setData(EDITOR_SURFACE, '/spec/info', info);
+      // Its minutes move with the usage, once a second while an agent works.
+      const progress = this.store.running.has(spec.id) ? specProgress(this.store, spec.id) : '';
+      if (data?.spec?.progress !== progress) this.surfaces.setData(EDITOR_SURFACE, '/spec/progress', progress);
       // The step count grows with every traced step.
       const traces = traceText(spec, this.traceLink);
       if (data?.spec?.traces !== traces) this.surfaces.setData(EDITOR_SURFACE, '/spec/traces', traces);
@@ -694,6 +707,8 @@ export class Dashboard {
       [
         ui.text('Spec', 'h3'),
         ui.text(bind('/spec/info'), 'caption'),
+        // What the agent is doing now, as on the board card; plain text, empty (and hidden) when no agent works.
+        ui.add('Text', { text: bind('/spec/progress'), plain: true, variant: 'caption' }, 'spec_progress'),
         // Always there, so that a spec that gains its issue while the panel is open shows the link at once: the text is
         // empty (and hidden) unless Langfuse is connected and the spec has an issue.
         ui.add('Text', { text: bind('/spec/traces'), variant: 'caption' }, 'spec_traces'),

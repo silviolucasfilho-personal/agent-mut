@@ -10,6 +10,7 @@ import { checksObserver, stepMetadata, tracedPart } from '../../trace-step.ts';
 import { logStep } from '../step-trace.ts';
 import { homedir } from 'node:os';
 import { commandText, describeCheckResults, failureFeedback, runChecks, withCheckResults } from '../checks.ts';
+import { cutText } from '../../core/progress.ts';
 import type { CheckStep } from '../checks.ts';
 import { Checkout, baseBranch, branchName } from '../repo.ts';
 import type { AgentOutcome, AgentRun } from '../run.ts';
@@ -29,7 +30,13 @@ async function verifyChange(context: Context, spec: Spec, agent: AgentDef, check
   const checked = async () => {
     if (!store.flow.checks) return { status: 'none' as const };
     try {
-      return await runChecks(checkout, store.flow.checks, { lookup: context.lookup, hidden: [homedir(), store.projectDir], ...context.checks, onCommand: observer.command });
+      // The board shows `run-install`, or `run-checks` with the command that runs.
+      const onCommand: typeof observer.command = (step, command) => {
+        if (step === 'install') context.progress?.('run-install');
+        else context.progress?.('run-checks', cutText(commandText(command)));
+        return observer.command(step, command);
+      };
+      return await runChecks(checkout, store.flow.checks, { lookup: context.lookup, hidden: [homedir(), store.projectDir], ...context.checks, onCommand });
     } catch (error) {
       // Checks that throw still end their open `run-install` or `run-checks` observation, as failed.
       observer.close(errorMessage(error).slice(0, 300));
@@ -68,6 +75,8 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
   const branch = branchName(spec);
   // The parts outside the model are child observations of the step, in the order they happen.
   const onBranch = { metadata: stepMetadata({ branch }) };
+  // Each part also becomes the phase the board shows, as it begins.
+  context.progress?.('checkout-branch');
   const checkout = await tracedPart(context.trace, 'checkout-branch', onBranch, async () => Checkout.open(store.projectDir, spec.id, branch, await startPoint(context, run)));
   if (checkout.restarted) logStep(context, agent.name, `restarted the stale empty branch \`${branch}\` from the current code for "${spec.title}"`, context.traceId);
   let comment: string;
@@ -107,6 +116,7 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
       asked = askOf(result.answer);
 
       const reference = spec.issue === undefined ? '' : `Spec: #${spec.issue}\n`;
+      context.progress?.('commit-change');
       const committed = await tracedPart(
         context.trace,
         'commit-change',
@@ -156,8 +166,10 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
             // A stop is honoured until the push; from there the pull request is opened, so that nothing is left half published.
             if (run.signal?.aborted) throw new Error('stopped before publishing');
             try {
+              context.progress?.('publish-branch');
               await tracedPart(context.trace, 'publish-branch', onBranch, () => checkout.push());
               commands.push('git push');
+              context.progress?.('open-pull-request');
               const pullRequest = await tracedPart(
                 context.trace,
                 'open-pull-request',
