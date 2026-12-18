@@ -4,6 +4,7 @@
 
 import { buildMermaidNode, createMermaidEngine, mermaidTheme } from './mermaid.js';
 import { closeTopmostOnEscape, placeSurface } from './modal.js';
+import { createRequestStack } from './requests.js';
 import { toggleExpanded, treeKey, visibleRows } from './tree.js';
 
 const APP_SURFACE = 'app';
@@ -16,6 +17,9 @@ const appHost = document.getElementById('app');
 const panelsHost = document.getElementById('panels');
 const connection = document.getElementById('connection');
 const generating = document.getElementById('generating');
+/** The pills of the actions that run 300 ms or more (see requests.js). */
+const requests = createRequestStack(document, document.getElementById('request-stack'));
+let postCount = 0;
 
 // --- JSON Pointer -----------------------------------------------------------
 
@@ -81,8 +85,15 @@ function post(message) {
   });
 }
 
-function sendAction(surface, sourceComponentId, name, context) {
-  return post({ action: { name, surfaceId: surface.id, sourceComponentId, timestamp: new Date().toISOString(), context } });
+/** Posts an action; a post that takes 300 ms or more shows as a pill until it has returned or failed. */
+async function sendAction(surface, sourceComponentId, name, context) {
+  const key = `post:${++postCount}`;
+  requests.startRequest(key, name);
+  try {
+    return await post({ action: { name, surfaceId: surface.id, sourceComponentId, timestamp: new Date().toISOString(), context } });
+  } finally {
+    requests.endRequest(key);
+  }
 }
 
 /** Runs a component's action: {event: {name, context}}. */
@@ -723,10 +734,15 @@ function handle(message) {
   syncLoader();
 }
 
-/** One loader, shown while the app's data model counts generations that are still running. */
+/**
+ * One loader, shown while the app's data model counts generations that are still running, and the pills of the
+ * actions that the workspace runs now (`/pendingActions`).
+ */
 function syncLoader() {
-  const count = Number(surfaces.get(APP_SURFACE)?.data?.generating);
+  const data = surfaces.get(APP_SURFACE)?.data;
+  const count = Number(data?.generating);
   generating.hidden = !(count > 0);
+  requests.syncPendingActions(data?.pendingActions);
 }
 
 const stream = new EventSource('/a2ui/stream');

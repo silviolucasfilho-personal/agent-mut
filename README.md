@@ -176,6 +176,12 @@ conversation. Copy the folder into another project's `.claude/skills/` to use it
 7. **Sync.** The workspace shares everything and pulls what others changed on its
    own; *Sync with GitHub* does it at once.
 
+An action that runs 300 ms or more (a sync, a read from Langfuse, a chat message, the checks of *Health*…) shows as
+a pill at the bottom right, above any open dialog: a spinner, the action's name and the seconds it has run, such as
+`sync.run · 4s`. Several stack, the newest on top, and each goes when its action has finished, whether it worked or
+failed; a faster click shows nothing. The pills follow the actions that the workspace runs (`/pendingActions` of the
+app's data, `[{ id, name, startedAt }]`), not the request that sent them, which returns at once.
+
 ## Chat
 
 The chat is a conversation with the workspace: *"What is blocked and why?"*, *"What

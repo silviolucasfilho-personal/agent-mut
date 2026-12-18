@@ -3,9 +3,11 @@ import { request as httpRequest } from 'node:http';
 import { test } from 'node:test';
 import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
+import { Runtime } from '../src/agents/runtime.ts';
+import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { createApp } from '../src/server.ts';
 import { Store } from '../src/core/store.ts';
-import { anyProgram, FakeGitHub, FakeLlm, settle, tempProject, workspace } from './helpers.ts';
+import { anyProgram, FakeGitHub, FakeLlm, settle, tempProject, until, workspace } from './helpers.ts';
 
 const uiColumns = (store: Store) =>
   store.flow.columns.map((c) => ({ id: c.id, title: c.title, agentSel: [c.agent ?? 'none'], wip: c.wipLimit ? String(c.wipLimit) : '', closes: c.closes === true }));
@@ -149,6 +151,64 @@ test('the generating count goes 0 → 1 → 2 → 1 → 0 and also drops when a 
   await assert.rejects(dashboard.trackGeneration(() => Promise.reject(new Error('boom'))), /boom/);
   assert.deepEqual(counts, [1, 2, 1, 0, 1, 0]);
   assert.equal((surfaces.data('app') as { generating: number }).generating, 0);
+});
+
+/** The actions in `/pendingActions` of the app surface now. */
+const pendingActions = (surfaces: Surfaces) =>
+  (surfaces.data('app') as { pendingActions: Array<{ id: number; name: string; startedAt: number }> }).pendingActions;
+
+test('trackAction keeps an action in /pendingActions while it runs, and drops it after it resolves or rejects', async () => {
+  const { surfaces, dashboard } = workspace();
+  assert.deepEqual(pendingActions(surfaces), []);
+
+  const before = Date.now();
+  let finish!: () => void;
+  const sync = dashboard.trackAction('sync.run', () => new Promise<string>((resolve) => (finish = () => resolve('synced'))));
+  let fail!: () => void;
+  const doctor = dashboard.trackAction('doctor.run', () => new Promise<never>((_, reject) => (fail = () => reject(new Error('boom')))));
+  const running = pendingActions(surfaces);
+  assert.deepEqual(running.map((action) => action.name), ['sync.run', 'doctor.run']);
+  assert.notEqual(running[0]!.id, running[1]!.id);
+  assert.ok(running[0]!.startedAt >= before && running[0]!.startedAt <= Date.now());
+
+  finish();
+  assert.equal(await sync, 'synced');
+  assert.deepEqual(pendingActions(surfaces).map((action) => action.name), ['doctor.run']);
+
+  fail();
+  await assert.rejects(doctor, /boom/);
+  assert.deepEqual(pendingActions(surfaces), []);
+});
+
+test('a dispatched action shows in /pendingActions until it has finished, also when its handler fails', async () => {
+  const { surfaces, runtime } = workspace();
+  const gates: Array<() => void> = [];
+  const slow = new Runtime(runtime.context, [
+    {
+      name: 'test',
+      description: 'Slow actions for this test.',
+      actions: {
+        slow: () => new Promise<void>((resolve) => gates.push(resolve)),
+        broken: () => new Promise<void>((_, reject) => gates.push(() => reject(new Error('boom')))),
+      },
+    },
+  ]);
+
+  const done = slow.dispatch({ name: 'test.slow', context: {} });
+  await until(() => gates.length === 1);
+  assert.deepEqual(pendingActions(surfaces).map((action) => action.name), ['test.slow']);
+  gates[0]!();
+  await done;
+  assert.deepEqual(pendingActions(surfaces), []);
+
+  const failed = slow.dispatch({ name: 'test.broken', context: {} });
+  await until(() => gates.length === 2);
+  assert.deepEqual(pendingActions(surfaces).map((action) => action.name), ['test.broken']);
+  gates[1]!();
+  // dispatch reports a failure instead of throwing it.
+  await failed;
+  assert.deepEqual(pendingActions(surfaces), []);
+  assert.match((surfaces.data('app') as { status: string }).status, /⚠ boom/);
 });
 
 test('a failed assistant generation drops the loader and reports the error', async () => {
