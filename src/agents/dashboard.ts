@@ -6,16 +6,15 @@ import { Builder, bind, each, event } from '../a2ui/protocol.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { ChangeKind, Spec, Store } from '../core/store.ts';
-import { describeSpecUsage } from '../core/budget.ts';
-import { DEFAULT_CHECK_TIMEOUT_SECONDS, effectiveBudgets } from '../core/flow.ts';
 import { questionsToAnswer } from '../core/questions.ts';
-import { dependencyGraph, pullRequestToShow } from '../core/select.ts';
-import { describeSource } from '../langfuse.ts';
 import { DEFAULT_TRACE_LIMIT, TRACES_UNREADABLE, noSuchTrace } from '../langfuse-commands.ts';
 import type { IssueTraceRow, TraceReads, TreeNode } from '../langfuse-commands.ts';
 import { ASSISTANT_HARNESSES, PROVIDER_NAMES, effectiveAssistant } from './assistant-setting.ts';
-import { API_KEY_MISSING, DEFAULT_HARNESS, HARNESSES, TOOL_HARNESSES, TRACES_API_ONLY, harnessById, toolUnavailable } from './harness.ts';
-import { describeRun } from './run.ts';
+import { API_KEY_MISSING, DEFAULT_HARNESS } from './harness.ts';
+import { appComponents } from './views/app.ts';
+import { agentData, archivedData, boardData, commentData, countData, editorData, flowData, generatedData, graphData, logData, runData, settingsData, specOrder, traceText } from './views/data.ts';
+
+export { tracesChoiceLabel } from './views/app.ts';
 
 export const APP_SURFACE = 'app';
 export const EDITOR_SURFACE = 'spec_editor';
@@ -34,20 +33,9 @@ export const GENERATED_PREFIX = 'gen_';
 export const AGENT_PREFIX = 'agent_';
 export const agentSurfaceId = (agent: string): string => `${AGENT_PREFIX}${agent.replace(/-/g, '_')}`;
 
-const specOrder = (a: Spec, b: Spec): number => Number(a.id.slice(1)) - Number(b.id.slice(1)) || a.id.localeCompare(b.id);
-
 /** The line above the rows of the Traces section once Langfuse has answered. */
 const tracesState = (count: number): string =>
   count === 0 ? 'Langfuse has no steps of this issue yet.' : `${count} step${count === 1 ? '' : 's'}, newest first (at most ${DEFAULT_TRACE_LIMIT}).`;
-
-/**
- * The choice of the `traces` tool in the Agents tab, with the offered harnesses it is not available on and why:
- * "Read Langfuse traces (not available on Claude Code and Pi: …)".
- */
-export function tracesChoiceLabel(): string {
-  const without = HARNESSES.filter((harness) => !harness.unavailable && toolUnavailable(harness.id, 'traces') !== undefined).map((harness) => harness.name);
-  return without.length === 0 ? 'Read Langfuse traces' : `Read Langfuse traces (not available on ${without.join(' and ')}: ${TRACES_API_ONLY})`;
-}
 
 /** One row of the Traces section: only what the reader returned, and the link to the trace. */
 const traceRowData = (row: IssueTraceRow): JsonObject => ({
@@ -131,14 +119,14 @@ export class Dashboard {
       prompt: '',
       draft: { title: '' },
       agentDraft: { name: '', description: '', instructions: '', tools: [], harness: [DEFAULT_HARNESS], model: '' },
-      board: this.boardData(),
-      archived: this.archivedData(),
-      graph: this.graphData(),
-      counts: this.countData(),
-      flow: this.flowData(),
-      agents: this.agentData(),
-      log: this.logData(),
-      run: this.runData(),
+      board: boardData(this.store),
+      archived: archivedData(this.store),
+      graph: graphData(this.store),
+      counts: countData(this.store),
+      flow: flowData(this.store),
+      agents: agentData(this.store, this.promptVersions),
+      log: logData(this.store),
+      run: runData(this.store),
       chat: this.chatData(),
     });
     this.store.on('change', (kind: ChangeKind) => {
@@ -171,15 +159,7 @@ export class Dashboard {
     const spec = this.editing && this.surfaces.has(EDITOR_SURFACE) ? this.store.getSpec(this.editing.id) : undefined;
     if (!spec) return;
     this.surfaces.updateComponents(EDITOR_SURFACE, this.editorComponents(spec.id));
-    this.surfaces.setData(EDITOR_SURFACE, '/spec/traces', this.traceText(spec));
-  }
-
-  /** The link to the traces of a spec's issue and the number of its steps traced on this machine (`n`); empty without a link. */
-  private traceText(spec: Spec): string {
-    const url = this.traceLink?.(spec);
-    if (!url) return '';
-    const steps = spec.traceCount ?? 0;
-    return `[Traces of this issue](${url}) · ${steps} step${steps === 1 ? '' : 's'} traced on this machine`;
+    this.surfaces.setData(EDITOR_SURFACE, '/spec/traces', traceText(spec, this.traceLink));
   }
 
   /** The reads of the Traces section; set by the server only when Langfuse is connected, so that the section is hidden otherwise. */
@@ -283,7 +263,7 @@ export class Dashboard {
   setPromptVersion(agent: string, version: number | undefined): void {
     if (version === undefined) this.promptVersions.delete(agent);
     else this.promptVersions.set(agent, version);
-    this.surfaces.setData(APP_SURFACE, '/agents', this.agentData());
+    this.surfaces.setData(APP_SURFACE, '/agents', agentData(this.store, this.promptVersions));
   }
 
   /**
@@ -291,7 +271,7 @@ export class Dashboard {
    * screen; after a refused move the store is unchanged, so this puts the card back.
    */
   redrawBoard(): void {
-    this.surfaces.setData(APP_SURFACE, '/board', this.boardData());
+    this.surfaces.setData(APP_SURFACE, '/board', boardData(this.store));
   }
 
   /** Runs a screen generation and keeps the count of pending ones, also when it fails. */
@@ -338,7 +318,7 @@ export class Dashboard {
     // The Traces section keeps its data apart from `/spec`, which is replaced when the spec changes.
     const reads = this.traceReads !== undefined && spec.issue !== undefined;
     const traces = { state: reads ? READING_LANGFUSE : 'Press Refresh to read the steps from Langfuse.', rows: [] };
-    this.surfaces.create(EDITOR_SURFACE, this.editorComponents(id), { spec: this.editorData(spec), traces });
+    this.surfaces.create(EDITOR_SURFACE, this.editorComponents(id), { spec: editorData(this.store, spec, this.traceLink), traces });
     this.editing = { id, updatedAt: spec.updatedAt, running: this.store.running.has(id) };
     // Opening the panel is one of the two moments the traces are read; the other is Refresh. The read never throws.
     if (reads) void this.readTraces(id).catch(() => {});
@@ -442,32 +422,7 @@ export class Dashboard {
 
   /** The data model that generated surfaces can bind to. */
   generatedData(): JsonObject {
-    const flow = this.store.flow;
-    const specs = this.store.specs().sort(specOrder);
-    return {
-      specs: specs.map((spec) => ({
-        id: spec.id,
-        title: spec.title,
-        body: spec.body,
-        column: spec.column,
-        columnTitle: flow.columns.find((c) => c.id === spec.column)?.title ?? spec.column,
-        issue: spec.issue === undefined ? 'local' : `#${spec.issue}`,
-        shared: !spec.dirty,
-      })),
-      columns: flow.columns.map((column) => ({
-        id: column.id,
-        title: column.title,
-        agent: column.agent ?? '',
-        count: specs.filter((spec) => spec.column === column.id).length,
-      })),
-      settings: this.settingsData(),
-    };
-  }
-
-  /** The provider setting as generated screens see it; `harness` is a one-item list, as a ChoicePicker binds it. */
-  private settingsData(): JsonObject {
-    const { harness, model } = effectiveAssistant(this.store, this.apiKeySet);
-    return { harness: [harness], model: model ?? '', apiAvailable: this.apiKeySet };
+    return generatedData(this.store, this.apiKeySet);
   }
 
   private flush(): void {
@@ -476,14 +431,14 @@ export class Dashboard {
     const structure = kinds.has('flow') || kinds.has('agents');
     if (structure) {
       this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
-      this.surfaces.setData(APP_SURFACE, '/flow', this.flowData());
-      this.surfaces.setData(APP_SURFACE, '/agents', this.agentData());
+      this.surfaces.setData(APP_SURFACE, '/flow', flowData(this.store));
+      this.surfaces.setData(APP_SURFACE, '/agents', agentData(this.store, this.promptVersions));
     }
     if (structure || kinds.has('specs')) {
-      this.surfaces.setData(APP_SURFACE, '/board', this.boardData());
-      this.surfaces.setData(APP_SURFACE, '/archived', this.archivedData());
-      this.surfaces.setData(APP_SURFACE, '/graph', this.graphData());
-      this.surfaces.setData(APP_SURFACE, '/counts', this.countData());
+      this.surfaces.setData(APP_SURFACE, '/board', boardData(this.store));
+      this.surfaces.setData(APP_SURFACE, '/archived', archivedData(this.store));
+      this.surfaces.setData(APP_SURFACE, '/graph', graphData(this.store));
+      this.surfaces.setData(APP_SURFACE, '/counts', countData(this.store));
       const generated = this.generatedData();
       for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) {
         this.surfaces.setData(id, '/specs', generated.specs!);
@@ -495,10 +450,10 @@ export class Dashboard {
     }
     // Only a change of the provider setting itself, so that other settings never overwrite what is typed in a generated settings screen.
     if (kinds.has('assistant')) {
-      for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) this.surfaces.setData(id, '/settings', this.settingsData());
+      for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) this.surfaces.setData(id, '/settings', settingsData(this.store, this.apiKeySet));
     }
-    if (kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', this.logData());
-    if (kinds.has('runs') || kinds.has('specs')) this.surfaces.setData(APP_SURFACE, '/run', this.runData());
+    if (kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', logData(this.store));
+    if (kinds.has('runs') || kinds.has('specs')) this.surfaces.setData(APP_SURFACE, '/run', runData(this.store));
     if (kinds.has('chat')) {
       this.surfaces.setData(APP_SURFACE, '/chat', this.chatData());
       // Only `/chat`: what is typed in the field stays.
@@ -515,17 +470,17 @@ export class Dashboard {
     const running = this.store.running.has(spec.id);
     if (spec.updatedAt !== this.editing.updatedAt || running !== this.editing.running) {
       this.editing = { id: spec.id, updatedAt: spec.updatedAt, running };
-      this.surfaces.setData(EDITOR_SURFACE, '/spec', this.editorData(spec));
+      this.surfaces.setData(EDITOR_SURFACE, '/spec', editorData(this.store, spec, this.traceLink));
     } else {
       // New comments must not overwrite what is being typed in the spec fields.
       const data = this.surfaces.data(EDITOR_SURFACE) as { spec?: JsonObject } | undefined;
       // The use against the budget changes while an agent works; the info line is read-only text.
-      const info = this.editorData(spec).info!;
+      const info = editorData(this.store, spec, this.traceLink).info!;
       if (data?.spec?.info !== info) this.surfaces.setData(EDITOR_SURFACE, '/spec/info', info);
       // The step count grows with every traced step.
-      const traces = this.traceText(spec);
+      const traces = traceText(spec, this.traceLink);
       if (data?.spec?.traces !== traces) this.surfaces.setData(EDITOR_SURFACE, '/spec/traces', traces);
-      const comments = this.commentData(spec.id);
+      const comments = commentData(this.store, spec.id);
       if (JSON.stringify(data?.spec?.comments) !== JSON.stringify(comments.comments)) {
         this.surfaces.setData(EDITOR_SURFACE, '/spec/commentsInfo', comments.commentsInfo!);
         this.surfaces.setData(EDITOR_SURFACE, '/spec/comments', comments.comments!);
@@ -534,55 +489,6 @@ export class Dashboard {
   }
 
   // Data models
-
-  private boardData(): JsonObject {
-    const board: JsonObject = {};
-    for (const column of this.store.flow.columns) board[column.id] = [];
-    for (const spec of this.store.specs().sort(specOrder)) {
-      const cards = board[spec.column];
-      if (!Array.isArray(cards)) continue;
-      const running = this.store.running.has(spec.id);
-      const waiting = spec.humanNeeded !== undefined;
-      // A mark without questions still asks one: what should happen next.
-      const asked = questionsToAnswer(spec.humanQuestions).length;
-      const waitingText = `${asked} question${asked === 1 ? '' : 's'}`;
-      const pullRequest = pullRequestToShow(spec.pullRequests);
-      cards.push({
-        id: spec.id,
-        title: spec.title,
-        ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
-        // A Markdown link, empty when there is no open pull request.
-        pr: pullRequest ? `PR [#${pullRequest.number}](${pullRequest.url})` : '',
-        // Who has claimed the spec; empty when nobody.
-        claim: spec.assignees && spec.assignees.length > 0 ? `claimed by ${spec.assignees.join(', ')}` : '',
-        state: running ? 'agent working' : waiting ? `human needed · ${waitingText}` : spec.dirty ? 'not shared' : 'shared',
-        tone: running ? 'busy' : waiting || spec.dirty ? 'warn' : 'ok',
-      });
-    }
-    return board;
-  }
-
-  private archivedData(): Json {
-    return this.store
-      .archivedSpecs()
-      .sort(specOrder)
-      .map((spec) => ({
-        id: spec.id,
-        title: spec.title,
-        ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
-        state: spec.dirty ? 'not shared' : 'shared',
-        tone: spec.dirty ? 'warn' : 'ok',
-      }));
-  }
-
-  private graphData(): JsonObject {
-    const { nodes, edges } = dependencyGraph(this.store.specs().sort(specOrder), this.store.flow);
-    return { nodes, edges };
-  }
-
-  private runData(): JsonObject {
-    return { summary: describeRun(this.store.runs().at(-1), this.store) };
-  }
 
   /** The current chat conversation and whether it is answering; `who` is the message's role. */
   private chatData(): JsonObject {
@@ -605,394 +511,11 @@ export class Dashboard {
     };
   }
 
-  private countData(): JsonObject {
-    const counts: JsonObject = {};
-    for (const column of this.store.flow.columns) {
-      const count = this.store.specs().filter((spec) => spec.column === column.id).length;
-      counts[column.id] = column.wipLimit ? `${count}/${column.wipLimit}` : String(count);
-    }
-    return counts;
-  }
-
-  private flowData(): JsonObject {
-    const checks = this.store.flow.checks;
-    // One command per line; a command with an argument that holds a space is written as a JSON list.
-    const lines = (commands: string[][] = []): string => commands.map((c) => (c.some((arg) => /\s/.test(arg)) ? JSON.stringify(c) : c.join(' '))).join('\n');
-    return {
-      newTitle: '',
-      checks: {
-        install: lines(checks?.install),
-        commands: lines(checks?.commands),
-        timeoutSeconds: String(checks?.timeoutSeconds ?? DEFAULT_CHECK_TIMEOUT_SECONDS),
-        summary: checks
-          ? `Install: ${lines(checks.install).split('\n').filter(Boolean).join('; ') || 'none'}. Checks: ${lines(checks.commands).split('\n').filter(Boolean).join('; ') || 'none'}. Time limit ${checks.timeoutSeconds} seconds per command.`
-          : 'No checks are declared: an agent with the run tool publishes without any check.',
-      },
-      rules: this.store.flow.columns.map((column) => {
-        const rules = this.store.flow.rules;
-        return {
-          id: column.id,
-          title: column.title,
-          restrict: rules?.allowedMoves[column.id] !== undefined,
-          targets: rules?.allowedMoves[column.id] ?? [],
-          criteria: rules?.requiredConditions[column.id]?.includes('all_criteria_checked') === true,
-        };
-      }),
-      columns: this.store.flow.columns.map((column) => ({
-        id: column.id,
-        title: column.title,
-        agentSel: [column.agent ?? 'none'],
-        wip: column.wipLimit ? String(column.wipLimit) : '',
-        closes: column.closes === true,
-      })),
-    };
-  }
-
-  private agentData(): Json {
-    return this.store.agents().map((agent) => ({
-      name: agent.name,
-      description: agent.description || 'No description.',
-      tools: agent.tools.length > 0 ? `tools: ${agent.tools.join(', ')}` : 'no tools',
-      harness: harnessById(agent.harness ?? DEFAULT_HARNESS)?.name ?? 'Claude Code',
-      toolsTone: agent.tools.includes('publish') || agent.tools.includes('merge') ? 'warn' : agent.tools.length > 0 ? 'busy' : '',
-      state: agent.dirty || agent.issue === undefined ? 'not shared' : `shared in #${agent.issue}`,
-      tone: agent.dirty || agent.issue === undefined ? 'warn' : 'ok',
-      instructions: `Instructions: ${describeSource(agent.name, this.promptVersions.get(agent.name))}`,
-    }));
-  }
-
-  private logData(): Json {
-    return this.store
-      .activity()
-      .slice(-60)
-      .reverse()
-      .map((entry) => {
-        // The trace id of a step is shown as code, so that it reads (and copies) as one word.
-        const suffix = entry.traceId ? ` · trace ${entry.traceId}` : '';
-        const message = suffix && entry.message.endsWith(suffix) ? entry.message.slice(0, -suffix.length) : entry.message;
-        const trace = entry.traceId ? ` · trace \`${entry.traceId}\`` : '';
-        return { line: `\`${new Date(entry.time).toLocaleTimeString('en-GB')}\` **${entry.agent}** ${message}${trace}` };
-      });
-  }
-
-  private editorData(spec: Spec): JsonObject {
-    const running = this.store.running.has(spec.id);
-    const where = spec.issue === undefined ? 'Not shared yet: sync to create its GitHub issue.' : `Issue [#${spec.issue}](${spec.url ?? ''})`;
-    const state = running ? ' An agent is working on it.' : spec.dirty && spec.issue !== undefined ? ' Has changes that are not shared yet.' : '';
-    const waiting = spec.humanNeeded === undefined ? '' : ` Human needed: ${spec.humanNeeded}. Clear the mark or move the card when it is answered.`;
-    const used = ` ${describeSpecUsage(this.store.usage(spec.id), effectiveBudgets(this.store.flow).spec)}`;
-    return {
-      id: spec.id,
-      title: spec.title,
-      body: spec.body,
-      columnSel: [spec.column],
-      depSel: spec.dependencies ?? [],
-      info: where + state + waiting + used,
-      traces: this.traceText(spec),
-      ...this.commentData(spec.id),
-    };
-  }
-
-  private commentData(specId: string): JsonObject {
-    const comments = this.store.comments(specId);
-    return {
-      commentsInfo: comments.length === 0 ? 'No comments on the issue yet. They are pulled when you sync.' : 'Read-only: comments are pulled from the issue when you sync.',
-      comments: comments.map((c) => ({
-        header: `**${c.author}**${c.agent ? ' · agent' : ''} · ${c.createdAt}`,
-        body: c.body,
-      })),
-    };
-  }
-
   // Components
 
+  /** The components of the `app` surface; they are built in `views/app.ts`. */
   private appComponents(): Component[] {
-    const ui = new Builder('app');
-    const flow = this.store.flow;
-
-    const header = ui.row(
-      [
-        ui.text('agent-mut', 'h2'),
-        ui.add('Text', { text: bind('/info'), variant: 'caption', weight: 1 }),
-        // The label says the current state; pressing it switches.
-        ui.add('Button', { child: ui.text(bind('/autoSync')), action: event('sync.auto'), variant: 'borderless' }, 'auto_sync'),
-        ui.button('Sync with GitHub', event('sync.run'), 'primary'),
-        ui.button('Chat', event('chat.open'), 'borderless'),
-        ui.button('Settings', event('settings.open'), 'borderless'),
-      ],
-      { align: 'center' },
-    );
-    // What the agents last did, on a line of its own so that a long answer has room.
-    const status = ui.add('Card', { child: ui.add('Text', { text: bind('/status'), '@accessibility': { live: 'polite' } }, 'status_text') }, 'status_card');
-
-    const prompt = ui.row(
-      [
-        ui.add('TextField', {
-          label: 'Ask the agents',
-          placeholder: 'e.g. "Use the columns Ideas, Doing, Done" or "Show a table of the specs that are not shared"',
-          value: bind('/prompt'),
-          weight: 1,
-        }),
-        ui.button('Ask', event('assistant.prompt', { prompt: bind('/prompt') })),
-      ],
-      { align: 'end' },
-    );
-
-    // Board: one drop target per flow column; the cards come from the data model.
-    const cardBody = ui.column([
-      ui.text(bind('title')),
-      ui.row([ui.add('Badge', { text: bind('ref') }), ui.add('Badge', { text: bind('state'), tone: bind('tone') })]),
-      ui.text(bind('pr')),
-      ui.text(bind('claim')),
-    ]);
-    const card = ui.add('KanbanCard', { child: cardBody, dragData: bind('id'), action: event('spec.open', { id: bind('id') }) }, 'board_card');
-    const columns = flow.columns.map((column) =>
-      ui.add(
-        'KanbanColumn',
-        {
-          title: column.agent ? `${column.title} · ${column.agent}` : column.title,
-          count: bind(`/counts/${column.id}`),
-          children: each(`/board/${column.id}`, card),
-          dropAction: event('spec.move', { column: column.id }),
-          weight: 1,
-        },
-        `board_column_${column.id}`,
-      ),
-    );
-    const board = ui.column([
-      // The autonomous run: one button starts it, one stops it, and the line shows where it is.
-      ui.row(
-        [
-          ui.add('Text', { text: bind('/run/summary'), weight: 1 }, 'run_summary'),
-          ui.button('Start run', event('run.start'), 'primary'),
-          ui.button('Stop run', event('run.stop')),
-        ],
-        { align: 'center' },
-        'run_row',
-      ),
-      ui.row(
-        [
-          ui.add('TextField', { label: 'New spec', placeholder: 'What should be built?', value: bind('/draft/title'), weight: 1 }),
-          ui.button('Add spec', event('spec.create', { title: bind('/draft/title') })),
-        ],
-        { align: 'end' },
-      ),
-      ui.row(columns, { align: 'stretch' }, 'board_row'),
-    ]);
-
-    // Flow: the columns are edited in the data model and sent back whole.
-    const all = { columns: bind('/flow/columns') };
-    const agentOptions = [{ label: 'No agent', value: 'none' }, ...this.store.agents().map((a) => ({ label: a.name, value: a.name }))];
-    const flowRow = ui.add(
-      'Card',
-      {
-        child: ui.row(
-          [
-            ui.add('TextField', { label: 'Column', value: bind('title'), weight: 2 }),
-            ui.add('ChoicePicker', { label: 'Agent', options: agentOptions, value: bind('agentSel'), displayStyle: 'chips', weight: 3 }),
-            ui.add('TextField', { label: 'Limit', placeholder: 'none', value: bind('wip'), variant: 'number' }),
-            ui.add('CheckBox', { label: 'Closes the issue', value: bind('closes') }),
-            ui.button('↑', event('flow.up', { id: bind('id'), ...all }), 'borderless'),
-            ui.button('↓', event('flow.down', { id: bind('id'), ...all }), 'borderless'),
-            ui.button('Remove', event('flow.remove', { id: bind('id'), ...all }), 'borderless'),
-          ],
-          { align: 'end' },
-        ),
-      },
-      'flow_row',
-    );
-    const targetOptions = this.store.flow.columns.map((c) => ({ label: c.title, value: c.id }));
-    const rulesRow = ui.add(
-      'Card',
-      {
-        child: ui.row(
-          [
-            ui.text(bind('title'), 'h4'),
-            ui.add('CheckBox', { label: 'Only allow moves to:', value: bind('restrict') }),
-            ui.add('ChoicePicker', { label: 'Allowed targets', options: targetOptions, value: bind('targets'), variant: 'multipleSelection', displayStyle: 'chips', weight: 3 }),
-            ui.add('CheckBox', { label: 'Entering needs all acceptance criteria checked', value: bind('criteria') }),
-          ],
-          { align: 'center' },
-        ),
-      },
-      'rules_row',
-    );
-    const flowTab = ui.column([
-      ui.text(bind('/roles'), 'caption'),
-      ui.text(
-        'Each column is a step of the flow and a `flow:` label on GitHub. A spec that enters a column with an agent is handed to that agent.',
-        'caption',
-      ),
-      ui.add('List', { children: each('/flow/columns', flowRow) }),
-      ui.row(
-        [
-          ui.add('TextField', { label: 'New column', value: bind('/flow/newTitle'), weight: 1 }),
-          ui.button('Add column', event('flow.add', { title: bind('/flow/newTitle'), ...all })),
-          ui.button('Save flow', event('flow.save', all), 'primary'),
-        ],
-        { align: 'end' },
-      ),
-      // Checks: everybody sees them; only an admin edits them (the server refuses a member as well).
-      ui.text('Checks', 'h4'),
-      ui.text(bind('/flow/checks/summary'), 'caption'),
-      ...(this.admin
-        ? [
-            ui.add('TextField', { label: 'Install commands (with network, one per line, e.g. npm ci --ignore-scripts)', value: bind('/flow/checks/install'), variant: 'longText' }),
-            ui.add('TextField', { label: 'Check commands (no network, one per line, e.g. npx tsc --noEmit)', value: bind('/flow/checks/commands'), variant: 'longText' }),
-            ui.add('TextField', { label: 'Time limit per command (seconds)', value: bind('/flow/checks/timeoutSeconds'), variant: 'number' }),
-            ui.button(
-              'Save checks',
-              event('checks.save', { install: bind('/flow/checks/install'), commands: bind('/flow/checks/commands'), timeoutSeconds: bind('/flow/checks/timeoutSeconds') }),
-              'primary',
-            ),
-          ]
-        : []),
-      // Rules: one row per column, for admins only. The server refuses a member as well.
-      ...(this.admin
-        ? [
-            ui.text('Flow rules (admins only)', 'h4'),
-            ui.text(
-              'A column that is not restricted lets a spec move to any column. A restricted column with no target allows no move. A move that breaks a rule is refused, and the message names the rule. A spec with no acceptance criteria meets "all criteria checked".',
-              'caption',
-            ),
-            ui.add('List', { children: each('/flow/rules', rulesRow) }),
-            ui.button('Save rules', event('rules.save', { rows: bind('/flow/rules') }), 'primary'),
-          ]
-        : []),
-    ]);
-
-    // Agents: the list, and a form to build a new one by hand or with the model.
-    const agentRow = ui.add(
-      'Card',
-      {
-        child: ui.row(
-          [
-            ui.column([ui.text(bind('name'), 'h4'), ui.text(bind('description')), ui.text(bind('instructions'), 'caption')], { weight: 1 }),
-            ui.add('Badge', { text: bind('harness') }),
-            ui.add('Badge', { text: bind('tools'), tone: bind('toolsTone') }),
-            ui.add('Badge', { text: bind('state'), tone: bind('tone') }),
-            ui.button('Edit', event('agent.edit', { name: bind('name') }), 'borderless'),
-            ui.button('Delete', event('agent.delete', { name: bind('name') }), 'borderless'),
-          ],
-          { align: 'center' },
-        ),
-      },
-      'agent_row',
-    );
-    const draft = {
-      name: bind('/agentDraft/name'),
-      description: bind('/agentDraft/description'),
-      instructions: bind('/agentDraft/instructions'),
-      tools: bind('/agentDraft/tools'),
-      harness: bind('/agentDraft/harness'),
-      model: bind('/agentDraft/model'),
-    };
-    const agentsTab = ui.column([
-      ...(this.admin ? [] : [ui.text('Only an admin can change agents. You can still change the tools of an agent on this machine.', 'caption')]),
-      ui.add('List', { children: each('/agents', agentRow) }),
-      ui.add('Divider'),
-      ui.text('Build an agent', 'h4'),
-      ui.text('Describe what the agent should do and let the model draft its instructions, or write them yourself.', 'caption'),
-      ui.add('TextField', { label: 'Name', placeholder: 'e.g. test-designer', value: draft.name }),
-      ui.add('TextField', { label: 'What it does', value: draft.description }),
-      ui.add('TextField', { label: 'Instructions', value: draft.instructions, variant: 'longText' }),
-      ui.add('ChoicePicker', {
-        label: 'Harness',
-        options: HARNESSES.map((harness) => {
-          const unavailable = harness.unavailable ?? (harness.kind === 'api' && !this.apiKeySet ? API_KEY_MISSING : undefined);
-          return {
-            label: unavailable ? `${harness.name} (${unavailable})` : harness.name,
-            value: harness.id,
-            ...(unavailable ? { disabled: true } : {}),
-          };
-        }),
-        value: draft.harness,
-        variant: 'mutuallyExclusive',
-        displayStyle: 'chips',
-      }),
-      ui.add('TextField', { label: 'Model (optional, passed to the harness as it is)', value: draft.model }),
-      ui.add('ChoicePicker', {
-        label: 'Tools (granted on this machine only; none by default)',
-        disabledFor: { value: draft.harness, values: HARNESSES.filter((harness) => !TOOL_HARNESSES.includes(harness.id)).map((harness) => harness.id) },
-        options: [
-          { label: 'Read the repository', value: 'read' },
-          { label: 'Change files on a branch', value: 'edit' },
-          { label: "Have agent-mut run the project's checks before it publishes", value: 'run' },
-          { label: 'Push the branch and open a pull request', value: 'publish' },
-          { label: "Review the spec's pull request", value: 'review' },
-          { label: 'Merge a pull request it approved', value: 'merge' },
-          { label: tracesChoiceLabel(), value: 'traces' },
-        ],
-        value: draft.tools,
-        variant: 'multipleSelection',
-        displayStyle: 'chips',
-      }),
-      ui.text('Tools are for Claude Code and Anthropic API: on Pi an agent has no tools, so this picker is switched off.', 'caption'),
-      ui.text(
-        'Reading Langfuse traces gives the agent two read-only tools, list_traces and get_trace. Trace text holds spec text and model output that anybody may have written: grant it with care next to the tools that change files, publish or merge.',
-        'caption',
-      ),
-      ui.text(
-        'Without tools an agent only rewrites the spec. With tools it works in a separate checkout and never runs commands; agent-mut makes the commit, pushes only for an agent that may publish, and merges only for an agent that may merge.',
-        'caption',
-      ),
-      ui.row([
-        ui.button('Draft with the model', event('agent.draft', { name: draft.name, description: draft.description })),
-        ui.button('Save agent', event('agent.save', draft), 'primary'),
-      ]),
-    ]);
-
-    const activityTab = ui.add('List', { children: each('/log', ui.text(bind('line'))) });
-
-    // Archived specs: closed as "not planned" on GitHub, off the board until restored.
-    const archivedRow = ui.add(
-      'Card',
-      {
-        child: ui.row(
-          [
-            ui.column([ui.text(bind('title'))], { weight: 1 }),
-            ui.add('Badge', { text: bind('ref') }),
-            ui.add('Badge', { text: bind('state'), tone: bind('tone') }),
-            ui.button('Restore', event('spec.restore', { id: bind('id') }), 'borderless'),
-          ],
-          { align: 'center' },
-        ),
-      },
-      'archived_row',
-    );
-    const archivedTab = ui.column([
-      ui.text('Archived specs are closed as "not planned" on GitHub. Restore one to put it back in the first column of the board.', 'caption'),
-      ui.add('List', { children: each('/archived', archivedRow) }),
-    ]);
-
-    // Dependencies: read-only; they are set in each spec's metadata.
-    const dependenciesTab = ui.column([
-      ui.text('Every spec, in every column. An arrow points from a spec to the spec it depends on. Specs in a dependency cycle are marked in red; a dependency on a deleted spec is shown as "missing". Select a spec to open it.', 'caption'),
-      ui.add('DependencyGraph', {
-        nodes: bind('/graph/nodes'),
-        edges: bind('/graph/edges'),
-        action: event('spec.open'),
-        emptyText: 'There are no specs yet.',
-      }),
-    ]);
-
-    const tabs = ui.add(
-      'Tabs',
-      {
-        tabs: [
-          { title: 'Board', child: board },
-          { title: 'Dependencies', child: dependenciesTab },
-          { title: 'Archived', child: archivedTab },
-          { title: 'Flow', child: flowTab },
-          { title: 'Agents', child: agentsTab },
-          { title: 'Activity', child: activityTab },
-        ],
-      },
-      'main_tabs',
-    );
-
-    ui.column([header, status, prompt, tabs], {}, 'root');
-    return ui.components;
+    return appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet });
   }
 
   /** The values of the answer form: one empty answer per question. */

@@ -1,0 +1,336 @@
+// The components of the main `app` surface: the header, the status card, the Ask box and the tabs
+// Board, Flow, Agents, Activity, Archived and Dependencies. Plain functions of a context object, with no
+// state of their own; the dashboard calls them and sends the result to the renderer.
+
+import { Builder, bind, each, event } from '../../a2ui/protocol.ts';
+import type { Component } from '../../a2ui/protocol.ts';
+import type { Store } from '../../core/store.ts';
+import { API_KEY_MISSING, HARNESSES, TOOL_HARNESSES, TRACES_API_ONLY, toolUnavailable } from '../harness.ts';
+
+/** What the components of the `app` surface read from the dashboard. */
+export interface AppContext {
+  store: Store;
+  /** Whether the user is an admin; unknown counts as a member. */
+  admin: boolean;
+  /** Whether an API harness can be used: the entry point found its key. */
+  apiKeySet: boolean;
+}
+
+/**
+ * The choice of the `traces` tool in the Agents tab, with the offered harnesses it is not available on and why:
+ * "Read Langfuse traces (not available on Claude Code and Pi: …)".
+ */
+export function tracesChoiceLabel(): string {
+  const without = HARNESSES.filter((harness) => !harness.unavailable && toolUnavailable(harness.id, 'traces') !== undefined).map((harness) => harness.name);
+  return without.length === 0 ? 'Read Langfuse traces' : `Read Langfuse traces (not available on ${without.join(' and ')}: ${TRACES_API_ONLY})`;
+}
+
+export function appComponents(ctx: AppContext): Component[] {
+  const ui = new Builder('app');
+
+  const header = ui.row(
+    [
+      ui.text('agent-mut', 'h2'),
+      ui.add('Text', { text: bind('/info'), variant: 'caption', weight: 1 }),
+      // The label says the current state; pressing it switches.
+      ui.add('Button', { child: ui.text(bind('/autoSync')), action: event('sync.auto'), variant: 'borderless' }, 'auto_sync'),
+      ui.button('Sync with GitHub', event('sync.run'), 'primary'),
+      ui.button('Chat', event('chat.open'), 'borderless'),
+      ui.button('Settings', event('settings.open'), 'borderless'),
+    ],
+    { align: 'center' },
+  );
+  // What the agents last did, on a line of its own so that a long answer has room.
+  const status = ui.add('Card', { child: ui.add('Text', { text: bind('/status'), '@accessibility': { live: 'polite' } }, 'status_text') }, 'status_card');
+
+  const prompt = ui.row(
+    [
+      ui.add('TextField', {
+        label: 'Ask the agents',
+        placeholder: 'e.g. "Use the columns Ideas, Doing, Done" or "Show a table of the specs that are not shared"',
+        value: bind('/prompt'),
+        weight: 1,
+      }),
+      ui.button('Ask', event('assistant.prompt', { prompt: bind('/prompt') })),
+    ],
+    { align: 'end' },
+  );
+
+  // The tabs are built in this order, so that the generated ids stay the same.
+  const board = boardTab(ui, ctx);
+  const flow = flowTab(ui, ctx);
+  const agents = agentsTab(ui, ctx);
+  const activity = activityTab(ui, ctx);
+  const archived = archivedTab(ui, ctx);
+  const dependencies = dependenciesTab(ui, ctx);
+
+  const tabs = ui.add(
+    'Tabs',
+    {
+      tabs: [
+        { title: 'Board', child: board },
+        { title: 'Dependencies', child: dependencies },
+        { title: 'Archived', child: archived },
+        { title: 'Flow', child: flow },
+        { title: 'Agents', child: agents },
+        { title: 'Activity', child: activity },
+      ],
+    },
+    'main_tabs',
+  );
+
+  ui.column([header, status, prompt, tabs], {}, 'root');
+  return ui.components;
+}
+
+export function boardTab(ui: Builder, ctx: AppContext): string {
+  const flow = ctx.store.flow;
+
+  // Board: one drop target per flow column; the cards come from the data model.
+  const cardBody = ui.column([
+    ui.text(bind('title')),
+    ui.row([ui.add('Badge', { text: bind('ref') }), ui.add('Badge', { text: bind('state'), tone: bind('tone') })]),
+    ui.text(bind('pr')),
+    ui.text(bind('claim')),
+  ]);
+  const card = ui.add('KanbanCard', { child: cardBody, dragData: bind('id'), action: event('spec.open', { id: bind('id') }) }, 'board_card');
+  const columns = flow.columns.map((column) =>
+    ui.add(
+      'KanbanColumn',
+      {
+        title: column.agent ? `${column.title} · ${column.agent}` : column.title,
+        count: bind(`/counts/${column.id}`),
+        children: each(`/board/${column.id}`, card),
+        dropAction: event('spec.move', { column: column.id }),
+        weight: 1,
+      },
+      `board_column_${column.id}`,
+    ),
+  );
+  return ui.column([
+    // The autonomous run: one button starts it, one stops it, and the line shows where it is.
+    ui.row(
+      [
+        ui.add('Text', { text: bind('/run/summary'), weight: 1 }, 'run_summary'),
+        ui.button('Start run', event('run.start'), 'primary'),
+        ui.button('Stop run', event('run.stop')),
+      ],
+      { align: 'center' },
+      'run_row',
+    ),
+    ui.row(
+      [
+        ui.add('TextField', { label: 'New spec', placeholder: 'What should be built?', value: bind('/draft/title'), weight: 1 }),
+        ui.button('Add spec', event('spec.create', { title: bind('/draft/title') })),
+      ],
+      { align: 'end' },
+    ),
+    ui.row(columns, { align: 'stretch' }, 'board_row'),
+  ]);
+}
+
+export function flowTab(ui: Builder, ctx: AppContext): string {
+  // Flow: the columns are edited in the data model and sent back whole.
+  const all = { columns: bind('/flow/columns') };
+  const agentOptions = [{ label: 'No agent', value: 'none' }, ...ctx.store.agents().map((a) => ({ label: a.name, value: a.name }))];
+  const flowRow = ui.add(
+    'Card',
+    {
+      child: ui.row(
+        [
+          ui.add('TextField', { label: 'Column', value: bind('title'), weight: 2 }),
+          ui.add('ChoicePicker', { label: 'Agent', options: agentOptions, value: bind('agentSel'), displayStyle: 'chips', weight: 3 }),
+          ui.add('TextField', { label: 'Limit', placeholder: 'none', value: bind('wip'), variant: 'number' }),
+          ui.add('CheckBox', { label: 'Closes the issue', value: bind('closes') }),
+          ui.button('↑', event('flow.up', { id: bind('id'), ...all }), 'borderless'),
+          ui.button('↓', event('flow.down', { id: bind('id'), ...all }), 'borderless'),
+          ui.button('Remove', event('flow.remove', { id: bind('id'), ...all }), 'borderless'),
+        ],
+        { align: 'end' },
+      ),
+    },
+    'flow_row',
+  );
+  const targetOptions = ctx.store.flow.columns.map((c) => ({ label: c.title, value: c.id }));
+  const rulesRow = ui.add(
+    'Card',
+    {
+      child: ui.row(
+        [
+          ui.text(bind('title'), 'h4'),
+          ui.add('CheckBox', { label: 'Only allow moves to:', value: bind('restrict') }),
+          ui.add('ChoicePicker', { label: 'Allowed targets', options: targetOptions, value: bind('targets'), variant: 'multipleSelection', displayStyle: 'chips', weight: 3 }),
+          ui.add('CheckBox', { label: 'Entering needs all acceptance criteria checked', value: bind('criteria') }),
+        ],
+        { align: 'center' },
+      ),
+    },
+    'rules_row',
+  );
+  return ui.column([
+    ui.text(bind('/roles'), 'caption'),
+    ui.text(
+      'Each column is a step of the flow and a `flow:` label on GitHub. A spec that enters a column with an agent is handed to that agent.',
+      'caption',
+    ),
+    ui.add('List', { children: each('/flow/columns', flowRow) }),
+    ui.row(
+      [
+        ui.add('TextField', { label: 'New column', value: bind('/flow/newTitle'), weight: 1 }),
+        ui.button('Add column', event('flow.add', { title: bind('/flow/newTitle'), ...all })),
+        ui.button('Save flow', event('flow.save', all), 'primary'),
+      ],
+      { align: 'end' },
+    ),
+    // Checks: everybody sees them; only an admin edits them (the server refuses a member as well).
+    ui.text('Checks', 'h4'),
+    ui.text(bind('/flow/checks/summary'), 'caption'),
+    ...(ctx.admin
+      ? [
+          ui.add('TextField', { label: 'Install commands (with network, one per line, e.g. npm ci --ignore-scripts)', value: bind('/flow/checks/install'), variant: 'longText' }),
+          ui.add('TextField', { label: 'Check commands (no network, one per line, e.g. npx tsc --noEmit)', value: bind('/flow/checks/commands'), variant: 'longText' }),
+          ui.add('TextField', { label: 'Time limit per command (seconds)', value: bind('/flow/checks/timeoutSeconds'), variant: 'number' }),
+          ui.button(
+            'Save checks',
+            event('checks.save', { install: bind('/flow/checks/install'), commands: bind('/flow/checks/commands'), timeoutSeconds: bind('/flow/checks/timeoutSeconds') }),
+            'primary',
+          ),
+        ]
+      : []),
+    // Rules: one row per column, for admins only. The server refuses a member as well.
+    ...(ctx.admin
+      ? [
+          ui.text('Flow rules (admins only)', 'h4'),
+          ui.text(
+            'A column that is not restricted lets a spec move to any column. A restricted column with no target allows no move. A move that breaks a rule is refused, and the message names the rule. A spec with no acceptance criteria meets "all criteria checked".',
+            'caption',
+          ),
+          ui.add('List', { children: each('/flow/rules', rulesRow) }),
+          ui.button('Save rules', event('rules.save', { rows: bind('/flow/rules') }), 'primary'),
+        ]
+      : []),
+  ]);
+}
+
+export function agentsTab(ui: Builder, ctx: AppContext): string {
+  // Agents: the list, and a form to build a new one by hand or with the model.
+  const agentRow = ui.add(
+    'Card',
+    {
+      child: ui.row(
+        [
+          ui.column([ui.text(bind('name'), 'h4'), ui.text(bind('description')), ui.text(bind('instructions'), 'caption')], { weight: 1 }),
+          ui.add('Badge', { text: bind('harness') }),
+          ui.add('Badge', { text: bind('tools'), tone: bind('toolsTone') }),
+          ui.add('Badge', { text: bind('state'), tone: bind('tone') }),
+          ui.button('Edit', event('agent.edit', { name: bind('name') }), 'borderless'),
+          ui.button('Delete', event('agent.delete', { name: bind('name') }), 'borderless'),
+        ],
+        { align: 'center' },
+      ),
+    },
+    'agent_row',
+  );
+  const draft = {
+    name: bind('/agentDraft/name'),
+    description: bind('/agentDraft/description'),
+    instructions: bind('/agentDraft/instructions'),
+    tools: bind('/agentDraft/tools'),
+    harness: bind('/agentDraft/harness'),
+    model: bind('/agentDraft/model'),
+  };
+  return ui.column([
+    ...(ctx.admin ? [] : [ui.text('Only an admin can change agents. You can still change the tools of an agent on this machine.', 'caption')]),
+    ui.add('List', { children: each('/agents', agentRow) }),
+    ui.add('Divider'),
+    ui.text('Build an agent', 'h4'),
+    ui.text('Describe what the agent should do and let the model draft its instructions, or write them yourself.', 'caption'),
+    ui.add('TextField', { label: 'Name', placeholder: 'e.g. test-designer', value: draft.name }),
+    ui.add('TextField', { label: 'What it does', value: draft.description }),
+    ui.add('TextField', { label: 'Instructions', value: draft.instructions, variant: 'longText' }),
+    ui.add('ChoicePicker', {
+      label: 'Harness',
+      options: HARNESSES.map((harness) => {
+        const unavailable = harness.unavailable ?? (harness.kind === 'api' && !ctx.apiKeySet ? API_KEY_MISSING : undefined);
+        return {
+          label: unavailable ? `${harness.name} (${unavailable})` : harness.name,
+          value: harness.id,
+          ...(unavailable ? { disabled: true } : {}),
+        };
+      }),
+      value: draft.harness,
+      variant: 'mutuallyExclusive',
+      displayStyle: 'chips',
+    }),
+    ui.add('TextField', { label: 'Model (optional, passed to the harness as it is)', value: draft.model }),
+    ui.add('ChoicePicker', {
+      label: 'Tools (granted on this machine only; none by default)',
+      disabledFor: { value: draft.harness, values: HARNESSES.filter((harness) => !TOOL_HARNESSES.includes(harness.id)).map((harness) => harness.id) },
+      options: [
+        { label: 'Read the repository', value: 'read' },
+        { label: 'Change files on a branch', value: 'edit' },
+        { label: "Have agent-mut run the project's checks before it publishes", value: 'run' },
+        { label: 'Push the branch and open a pull request', value: 'publish' },
+        { label: "Review the spec's pull request", value: 'review' },
+        { label: 'Merge a pull request it approved', value: 'merge' },
+        { label: tracesChoiceLabel(), value: 'traces' },
+      ],
+      value: draft.tools,
+      variant: 'multipleSelection',
+      displayStyle: 'chips',
+    }),
+    ui.text('Tools are for Claude Code and Anthropic API: on Pi an agent has no tools, so this picker is switched off.', 'caption'),
+    ui.text(
+      'Reading Langfuse traces gives the agent two read-only tools, list_traces and get_trace. Trace text holds spec text and model output that anybody may have written: grant it with care next to the tools that change files, publish or merge.',
+      'caption',
+    ),
+    ui.text(
+      'Without tools an agent only rewrites the spec. With tools it works in a separate checkout and never runs commands; agent-mut makes the commit, pushes only for an agent that may publish, and merges only for an agent that may merge.',
+      'caption',
+    ),
+    ui.row([
+      ui.button('Draft with the model', event('agent.draft', { name: draft.name, description: draft.description })),
+      ui.button('Save agent', event('agent.save', draft), 'primary'),
+    ]),
+  ]);
+}
+
+export function activityTab(ui: Builder, _ctx: AppContext): string {
+  return ui.add('List', { children: each('/log', ui.text(bind('line'))) });
+}
+
+export function archivedTab(ui: Builder, _ctx: AppContext): string {
+  // Archived specs: closed as "not planned" on GitHub, off the board until restored.
+  const archivedRow = ui.add(
+    'Card',
+    {
+      child: ui.row(
+        [
+          ui.column([ui.text(bind('title'))], { weight: 1 }),
+          ui.add('Badge', { text: bind('ref') }),
+          ui.add('Badge', { text: bind('state'), tone: bind('tone') }),
+          ui.button('Restore', event('spec.restore', { id: bind('id') }), 'borderless'),
+        ],
+        { align: 'center' },
+      ),
+    },
+    'archived_row',
+  );
+  return ui.column([
+    ui.text('Archived specs are closed as "not planned" on GitHub. Restore one to put it back in the first column of the board.', 'caption'),
+    ui.add('List', { children: each('/archived', archivedRow) }),
+  ]);
+}
+
+export function dependenciesTab(ui: Builder, _ctx: AppContext): string {
+  // Dependencies: read-only; they are set in each spec's metadata.
+  return ui.column([
+    ui.text('Every spec, in every column. An arrow points from a spec to the spec it depends on. Specs in a dependency cycle are marked in red; a dependency on a deleted spec is shown as "missing". Select a spec to open it.', 'caption'),
+    ui.add('DependencyGraph', {
+      nodes: bind('/graph/nodes'),
+      edges: bind('/graph/edges'),
+      action: event('spec.open'),
+      emptyText: 'There are no specs yet.',
+    }),
+  ]);
+}

@@ -1,0 +1,202 @@
+// The data models of the dashboard: the board, the archived specs, the dependency graph, the run, the counts,
+// the flow, the agents, the activity log, the spec editor and the data of generated screens. Plain functions of
+// what they read, with no state of their own; the dashboard calls them and sends the result to the renderer.
+
+import type { Json, JsonObject } from '../../a2ui/protocol.ts';
+import type { Spec, Store } from '../../core/store.ts';
+import { describeSpecUsage } from '../../core/budget.ts';
+import { DEFAULT_CHECK_TIMEOUT_SECONDS, effectiveBudgets } from '../../core/flow.ts';
+import { questionsToAnswer } from '../../core/questions.ts';
+import { dependencyGraph, pullRequestToShow } from '../../core/select.ts';
+import { describeSource } from '../../langfuse.ts';
+import { effectiveAssistant } from '../assistant-setting.ts';
+import { DEFAULT_HARNESS, harnessById } from '../harness.ts';
+import { describeRun } from '../run.ts';
+
+export const specOrder = (a: Spec, b: Spec): number => Number(a.id.slice(1)) - Number(b.id.slice(1)) || a.id.localeCompare(b.id);
+
+/** The link to the traces of a spec's issue and the number of its steps traced on this machine (`n`); empty without a link. */
+export function traceText(spec: Spec, traceLink: ((spec: Spec) => string | undefined) | undefined): string {
+  const url = traceLink?.(spec);
+  if (!url) return '';
+  const steps = spec.traceCount ?? 0;
+  return `[Traces of this issue](${url}) · ${steps} step${steps === 1 ? '' : 's'} traced on this machine`;
+}
+
+/** The data model that generated surfaces can bind to. */
+export function generatedData(store: Store, apiKeySet: boolean): JsonObject {
+  const flow = store.flow;
+  const specs = store.specs().sort(specOrder);
+  return {
+    specs: specs.map((spec) => ({
+      id: spec.id,
+      title: spec.title,
+      body: spec.body,
+      column: spec.column,
+      columnTitle: flow.columns.find((c) => c.id === spec.column)?.title ?? spec.column,
+      issue: spec.issue === undefined ? 'local' : `#${spec.issue}`,
+      shared: !spec.dirty,
+    })),
+    columns: flow.columns.map((column) => ({
+      id: column.id,
+      title: column.title,
+      agent: column.agent ?? '',
+      count: specs.filter((spec) => spec.column === column.id).length,
+    })),
+    settings: settingsData(store, apiKeySet),
+  };
+}
+
+/** The provider setting as generated screens see it; `harness` is a one-item list, as a ChoicePicker binds it. */
+export function settingsData(store: Store, apiKeySet: boolean): JsonObject {
+  const { harness, model } = effectiveAssistant(store, apiKeySet);
+  return { harness: [harness], model: model ?? '', apiAvailable: apiKeySet };
+}
+
+export function boardData(store: Store): JsonObject {
+  const board: JsonObject = {};
+  for (const column of store.flow.columns) board[column.id] = [];
+  for (const spec of store.specs().sort(specOrder)) {
+    const cards = board[spec.column];
+    if (!Array.isArray(cards)) continue;
+    const running = store.running.has(spec.id);
+    const waiting = spec.humanNeeded !== undefined;
+    // A mark without questions still asks one: what should happen next.
+    const asked = questionsToAnswer(spec.humanQuestions).length;
+    const waitingText = `${asked} question${asked === 1 ? '' : 's'}`;
+    const pullRequest = pullRequestToShow(spec.pullRequests);
+    cards.push({
+      id: spec.id,
+      title: spec.title,
+      ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
+      // A Markdown link, empty when there is no open pull request.
+      pr: pullRequest ? `PR [#${pullRequest.number}](${pullRequest.url})` : '',
+      // Who has claimed the spec; empty when nobody.
+      claim: spec.assignees && spec.assignees.length > 0 ? `claimed by ${spec.assignees.join(', ')}` : '',
+      state: running ? 'agent working' : waiting ? `human needed · ${waitingText}` : spec.dirty ? 'not shared' : 'shared',
+      tone: running ? 'busy' : waiting || spec.dirty ? 'warn' : 'ok',
+    });
+  }
+  return board;
+}
+
+export function archivedData(store: Store): Json {
+  return store
+    .archivedSpecs()
+    .sort(specOrder)
+    .map((spec) => ({
+      id: spec.id,
+      title: spec.title,
+      ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
+      state: spec.dirty ? 'not shared' : 'shared',
+      tone: spec.dirty ? 'warn' : 'ok',
+    }));
+}
+
+export function graphData(store: Store): JsonObject {
+  const { nodes, edges } = dependencyGraph(store.specs().sort(specOrder), store.flow);
+  return { nodes, edges };
+}
+
+export function runData(store: Store): JsonObject {
+  return { summary: describeRun(store.runs().at(-1), store) };
+}
+
+export function countData(store: Store): JsonObject {
+  const counts: JsonObject = {};
+  for (const column of store.flow.columns) {
+    const count = store.specs().filter((spec) => spec.column === column.id).length;
+    counts[column.id] = column.wipLimit ? `${count}/${column.wipLimit}` : String(count);
+  }
+  return counts;
+}
+
+export function flowData(store: Store): JsonObject {
+  const checks = store.flow.checks;
+  // One command per line; a command with an argument that holds a space is written as a JSON list.
+  const lines = (commands: string[][] = []): string => commands.map((c) => (c.some((arg) => /\s/.test(arg)) ? JSON.stringify(c) : c.join(' '))).join('\n');
+  return {
+    newTitle: '',
+    checks: {
+      install: lines(checks?.install),
+      commands: lines(checks?.commands),
+      timeoutSeconds: String(checks?.timeoutSeconds ?? DEFAULT_CHECK_TIMEOUT_SECONDS),
+      summary: checks
+        ? `Install: ${lines(checks.install).split('\n').filter(Boolean).join('; ') || 'none'}. Checks: ${lines(checks.commands).split('\n').filter(Boolean).join('; ') || 'none'}. Time limit ${checks.timeoutSeconds} seconds per command.`
+        : 'No checks are declared: an agent with the run tool publishes without any check.',
+    },
+    rules: store.flow.columns.map((column) => {
+      const rules = store.flow.rules;
+      return {
+        id: column.id,
+        title: column.title,
+        restrict: rules?.allowedMoves[column.id] !== undefined,
+        targets: rules?.allowedMoves[column.id] ?? [],
+        criteria: rules?.requiredConditions[column.id]?.includes('all_criteria_checked') === true,
+      };
+    }),
+    columns: store.flow.columns.map((column) => ({
+      id: column.id,
+      title: column.title,
+      agentSel: [column.agent ?? 'none'],
+      wip: column.wipLimit ? String(column.wipLimit) : '',
+      closes: column.closes === true,
+    })),
+  };
+}
+
+export function agentData(store: Store, promptVersions: ReadonlyMap<string, number>): Json {
+  return store.agents().map((agent) => ({
+    name: agent.name,
+    description: agent.description || 'No description.',
+    tools: agent.tools.length > 0 ? `tools: ${agent.tools.join(', ')}` : 'no tools',
+    harness: harnessById(agent.harness ?? DEFAULT_HARNESS)?.name ?? 'Claude Code',
+    toolsTone: agent.tools.includes('publish') || agent.tools.includes('merge') ? 'warn' : agent.tools.length > 0 ? 'busy' : '',
+    state: agent.dirty || agent.issue === undefined ? 'not shared' : `shared in #${agent.issue}`,
+    tone: agent.dirty || agent.issue === undefined ? 'warn' : 'ok',
+    instructions: `Instructions: ${describeSource(agent.name, promptVersions.get(agent.name))}`,
+  }));
+}
+
+export function logData(store: Store): Json {
+  return store
+    .activity()
+    .slice(-60)
+    .reverse()
+    .map((entry) => {
+      // The trace id of a step is shown as code, so that it reads (and copies) as one word.
+      const suffix = entry.traceId ? ` · trace ${entry.traceId}` : '';
+      const message = suffix && entry.message.endsWith(suffix) ? entry.message.slice(0, -suffix.length) : entry.message;
+      const trace = entry.traceId ? ` · trace \`${entry.traceId}\`` : '';
+      return { line: `\`${new Date(entry.time).toLocaleTimeString('en-GB')}\` **${entry.agent}** ${message}${trace}` };
+    });
+}
+
+export function editorData(store: Store, spec: Spec, traceLink: ((spec: Spec) => string | undefined) | undefined): JsonObject {
+  const running = store.running.has(spec.id);
+  const where = spec.issue === undefined ? 'Not shared yet: sync to create its GitHub issue.' : `Issue [#${spec.issue}](${spec.url ?? ''})`;
+  const state = running ? ' An agent is working on it.' : spec.dirty && spec.issue !== undefined ? ' Has changes that are not shared yet.' : '';
+  const waiting = spec.humanNeeded === undefined ? '' : ` Human needed: ${spec.humanNeeded}. Clear the mark or move the card when it is answered.`;
+  const used = ` ${describeSpecUsage(store.usage(spec.id), effectiveBudgets(store.flow).spec)}`;
+  return {
+    id: spec.id,
+    title: spec.title,
+    body: spec.body,
+    columnSel: [spec.column],
+    depSel: spec.dependencies ?? [],
+    info: where + state + waiting + used,
+    traces: traceText(spec, traceLink),
+    ...commentData(store, spec.id),
+  };
+}
+
+export function commentData(store: Store, specId: string): JsonObject {
+  const comments = store.comments(specId);
+  return {
+    commentsInfo: comments.length === 0 ? 'No comments on the issue yet. They are pulled when you sync.' : 'Read-only: comments are pulled from the issue when you sync.',
+    comments: comments.map((c) => ({
+      header: `**${c.author}**${c.agent ? ' · agent' : ''} · ${c.createdAt}`,
+      body: c.body,
+    })),
+  };
+}

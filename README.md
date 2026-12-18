@@ -677,6 +677,8 @@ src/agents/steps/review.ts         the review step of a column agent with `revie
 src/agents/steps/column.ts         the column step: picks the kind of work, counts it against the budgets, records the outcome
 src/agents/assistant-setting.ts    the provider of the Ask box, agent drafts and agent screens
 src/agents/dashboard.ts            generates the interface from the flow, specs and agents
+src/agents/views/app.ts            the components of the main `app` surface: header, status, Ask box and the tabs
+src/agents/views/data.ts           the data models of the board, the tabs, the spec editor and the generated screens
 src/agents/harness.ts              the harnesses, the install check and the save check
 src/agents/anthropic-api.ts        the Anthropic API provider: one request, or the tool loop
 src/agents/api-tools.ts            the confined file tools of an agent on an API
