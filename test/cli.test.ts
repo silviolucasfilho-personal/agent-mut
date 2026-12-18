@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { createApp } from '../src/server.ts';
 import { Store } from '../src/core/store.ts';
-import { anyProgram, FakeLlm, settle, tempProject, workspace } from './helpers.ts';
+import { anyProgram, FakeLlm, settle, tempProject, until, workspace } from './helpers.ts';
 
 const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
 
@@ -151,6 +151,47 @@ test('an iteration started in one process is ended in another', async () => {
   assert.equal(ended.code, 0, ended.stderr);
   assert.equal(new Store(dir).iteration, undefined);
   assert.equal((await cli(dir, 1, ['iteration', 'end'])).code, 1);
+});
+
+test('iteration start, status and end go through a running workspace and show in its row at once', async (t) => {
+  const dir = tempProject();
+  const { app, store, port } = await start(dir);
+  t.after(() => app.server.close());
+  const row = (): string => (app.surfaces.data(APP_SURFACE) as { iteration: { status: string } }).iteration.status;
+
+  const started = await cli(dir, port, ['iteration', 'start', 'Quick', 'fix']);
+  assert.equal(started.code, 0, started.stderr);
+  assert.match(started.stdout, /^Started iteration "Quick fix"\. There is no GitHub repository/);
+  assert.equal(store.iteration?.title, 'Quick fix');
+  await until(() => row().startsWith('Open iteration: "Quick fix"'));
+
+  const status = await cli(dir, port, ['iteration', 'status']);
+  assert.equal(status.code, 0, status.stderr);
+  assert.equal(status.stdout, `${row()}\n`);
+
+  const second = await cli(dir, port, ['iteration', 'start', 'Again']);
+  assert.equal(second.code, 1);
+  assert.match(second.stdout, /^⚠ An iteration is already open: "Quick fix"/);
+
+  const ended = await cli(dir, port, ['iteration', 'end', '--outcome', 'Fixed.']);
+  assert.equal(ended.code, 0, ended.stderr);
+  assert.match(ended.stdout, /^Ended iteration "Quick fix"/);
+  await until(() => row() === 'No iteration is open.');
+  assert.equal(store.iteration, undefined);
+  assert.equal(new Store(dir).iteration, undefined);
+});
+
+test('render --tab board --actions lists the iteration row with iteration.start, or iteration.end when one is open', async () => {
+  const dir = tempProject();
+  const before = await cli(dir, 1, ['render', '--tab', 'board', '--actions']);
+  assert.equal(before.code, 0, before.stderr);
+  assert.match(before.stdout, /No iteration is open\. · \*\*Iteration:\*\* _What are you working on outside the board\?_ · \[Start iteration → `iteration\.start \{"title":""\}`\]/);
+
+  assert.equal((await cli(dir, 1, ['iteration', 'start', 'Quick'])).code, 0);
+  const after = await cli(dir, 1, ['render', '--tab', 'board', '--actions']);
+  assert.equal(after.code, 0, after.stderr);
+  assert.match(after.stdout, /Open iteration: "Quick" \(logged only, no GitHub issue\), started .+ · \*\*Outcome:\*\* _What did it achieve\? One paragraph\._ · \[End iteration → `iteration\.end \{"outcome":""\}`\]/);
+  assert.doesNotMatch(after.stdout, /iteration\.start/);
 });
 
 test('chat through a running workspace prints the answer, shows in its /chat data, and the printed accept command adds the proposal', async (t) => {

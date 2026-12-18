@@ -4,6 +4,7 @@
 import type { JsonObject, UserAction } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { DoctorDeps } from '../cli/doctor.ts';
+import type { Git } from '../core/iteration.ts';
 import { UsageSum, roundSeconds } from '../core/ledger.ts';
 import type { Store } from '../core/store.ts';
 import type { AutoSync } from '../github/autosync.ts';
@@ -44,6 +45,8 @@ export interface Context {
   checks?: ChecksOptions;
   /** Whether ANTHROPIC_API_KEY was set: then the Ask box, agent drafts and agent screens default to the API. */
   apiKeySet?: boolean;
+  /** Replaces what an iteration reads from git; tests set a fake one. The default runs git in the project (`gitIn`). */
+  git?: Git;
   /** Replaces what the checks of the Health panel inspect; tests set fakes. The default reads this workspace (`workspaceDoctorDeps`). */
   doctorDeps?: (context: Context) => DoctorDeps;
 }

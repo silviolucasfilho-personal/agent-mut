@@ -835,10 +835,11 @@ export class Store extends EventEmitter {
     return this.meta.iteration;
   }
 
-  /** Remembers the open iteration; `undefined` clears it. */
+  /** Remembers the open iteration; `undefined` clears it. The Board tab's iteration row hears of it as a `settings` change. */
   setIteration(iteration: OpenIteration | undefined): void {
     this.meta.iteration = iteration;
     this.writeMeta();
+    this.emit('change', 'settings');
   }
 
   // Chat: conversations of this machine, in `.agent-mut/chats/`; sync never reads them

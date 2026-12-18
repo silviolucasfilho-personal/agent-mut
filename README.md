@@ -73,10 +73,16 @@ agent-mut langfuse traces | show | web  read the traces back from Langfuse (see 
   --no-auto-sync  --sync-interval <seconds>  --max-specs <n>  --max-rounds <n>  --max-parallel <n>
 ```
 
-`sync`, `spec new`, `status`, `render`, `act` and `chat` talk to the running workspace when
+`sync`, `spec new`, `status`, `render`, `act`, `chat` and `iteration` talk to the running workspace when
 there is one for the project on `--port`, so they share one live state: a spec made
 with `spec new` appears in the open board at once. When no workspace runs, they work
 on the files in `.agent-mut/`, and a workspace started later shows the result.
+
+In the browser, the Board tab has an iteration row under the run row: the line that `agent-mut iteration status`
+prints, then a field *Iteration* and a *Start iteration* button when none is open (`iteration.start {"title"}`), or a
+field *Outcome* and an *End iteration* button when one is (`iteration.end {"outcome"}`; the outcome may be empty).
+An iteration started or ended with `agent-mut iteration` while the workspace runs goes through it and shows in the
+row at once.
 
 ## Without a browser
 

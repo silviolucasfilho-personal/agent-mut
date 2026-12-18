@@ -39,6 +39,15 @@ test('the open iteration survives a new Store', () => {
   assert.equal(new Store(dir).iteration, undefined);
 });
 
+test('setting or clearing the open iteration emits the settings change', () => {
+  const store = new Store(tempProject());
+  const kinds: string[] = [];
+  store.on('change', (kind: string) => kinds.push(kind));
+  store.setIteration({ title: 'Fix', startedAt: '2026-12-13T10:00:00.000Z', commit: '', branch: 'main' });
+  store.setIteration(undefined);
+  assert.deepEqual(kinds, ['settings', 'settings']);
+});
+
 test('the git helper reads branch, head and the commits since a commit', async () => {
   const dir = await repo();
   const g = gitIn(dir);
