@@ -1,8 +1,9 @@
 // The column step: hands a spec to the agent of its column, picks the kind of work from the agent's tools,
-// counts it against the budgets and records the outcome in the step's trace.
+// counts it against the budgets and records the outcome in the step's trace and in the step ledger.
 
 import { BudgetStop, runLimitReached, specLimitReached } from '../../core/budget.ts';
 import { effectiveBudgets } from '../../core/flow.ts';
+import { UsageSum, cutReason, roundSeconds } from '../../core/ledger.ts';
 import type { AgentDef, Spec, Store } from '../../core/store.ts';
 import type { Llm, LlmMeta, LlmRequest } from '../llm.ts';
 import { describeSource, resolveInstructions } from '../../langfuse.ts';
@@ -40,12 +41,16 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
   if (reached) {
     // The step is refused before it starts: still a trace of the agent's step, blocked, with the limit as the reason.
     void recordStep(context, { ...spec, column: column.id }, agent.name, { outcome: 'blocked', reason: `budget reached, ${reached}`, actor: agentActor(agent.name), run: run.runId });
+    // In the ledger too: it never ran, so it took no time and made no model call.
+    const at = Date.now();
+    ledgerStep(context, { spec, column: column.id, agent, run, attempt: store.usage(specId).attempts, started: at, ended: at, outcome: 'blocked', reason: `budget reached, ${reached}` });
     return stopSpec(context, spec, reached);
   }
-  store.addUsage(specId, { attempts: 1 });
+  const attemptNumber = store.addUsage(specId, { attempts: 1 }).attempts;
 
   store.setRunning(specId, true);
-  const began = new Date().toISOString();
+  const started = Date.now();
+  const began = new Date(started).toISOString();
   store.log(agent.name, `started on "${spec.title}"`);
   const langfuse = langfuseOf(context);
   // The instructions come from Langfuse when it has a prompt for the agent; the code's own lines are added after this.
@@ -75,9 +80,11 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
     if (timeStop) stop.abort();
   }, 1000);
   const inner = { ...run, signal: stop.signal };
+  // What the harness reports about each model call of the step, summed for the ledger whether or not Langfuse is on.
+  const usage = new UsageSum();
   const attempt = async (recorder: TraceRecorder, traceId: string | undefined): Promise<AgentOutcome> => {
     // The lines the agent writes in the activity log during its step end with the step's trace id.
-    const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent, { recorder, prompt: resolved.handle }), trace: recorder, traceId };
+    const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent, usage, { recorder, prompt: resolved.handle }), trace: recorder, traceId };
     try {
       // Once per run; nothing deeper checks again.
       ensureInstalled(agent.harness ?? DEFAULT_HARNESS, context.lookup);
@@ -101,6 +108,9 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
       return failed(`${agent.name} failed: ${errorMessage(error)}`);
     }
   };
+  // What the ledger records when the step ends, however it ends.
+  let result: AgentOutcome = failed('the step ended without an outcome');
+  let stepTraceId: string | undefined;
   try {
     // The step's number is counted synchronously, before the login is awaited, so that two steps of the spec never share a trace id.
     const n = langfuse.enabled ? store.countTrace(specId) : 0;
@@ -117,7 +127,8 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
     });
     // Without Langfuse nothing is traced, and the log lines stay as they are.
     const traceId = langfuse.enabled ? seedTraceId(step.seed) : undefined;
-    return await langfuse.trace(
+    stepTraceId = traceId;
+    result = await langfuse.trace(
       {
         name: agent.name,
         type: 'agent',
@@ -139,12 +150,55 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
         return outcome;
       },
     );
+    return result;
   } finally {
     clearInterval(timer);
     run.signal?.removeEventListener('abort', forward);
     spend();
     store.setRunning(specId, false);
+    ledgerStep(context, { spec, column: column.id, agent, run, attempt: attemptNumber, started, ended: Date.now(), ...describeOutcome(result), usage, traceId: stepTraceId });
   }
+}
+
+/** What the ledger line of a step is made of. Only names, ids, numbers, the outcome and its reason: never text of the spec, prompt or answer. */
+interface LedgerStep {
+  spec: Spec;
+  column: string;
+  agent: AgentDef;
+  run: AgentRun;
+  attempt: number;
+  started: number;
+  ended: number;
+  outcome: Outcome;
+  reason?: string;
+  usage?: UsageSum;
+  traceId?: string;
+}
+
+/** Writes the step's line in the ledger; the store never throws on a failed write. */
+function ledgerStep(context: Context, step: LedgerStep): void {
+  const { spec, agent } = step;
+  const reason = step.outcome === 'done' || step.outcome === 'approved' || step.outcome === 'merged' ? undefined : step.reason;
+  context.store.appendStep({
+    kind: 'step',
+    time: new Date(step.started).toISOString(),
+    ended: new Date(step.ended).toISOString(),
+    seconds: roundSeconds(step.ended - step.started),
+    spec: spec.id,
+    ...(spec.issue !== undefined ? { issue: spec.issue } : {}),
+    title: spec.title,
+    column: step.column,
+    agent: agent.name,
+    harness: agent.harness ?? DEFAULT_HARNESS,
+    ...(agent.model ? { model: agent.model } : {}),
+    ...(step.run.runId ? { run: step.run.runId } : {}),
+    attempt: step.attempt,
+    outcome: step.outcome,
+    ...(reason ? { reason: cutReason(reason) } : {}),
+    ...(step.usage ?? new UsageSum()).result(),
+    ...(step.traceId ? { traceId: step.traceId } : {}),
+    ...(agent.tools.includes('edit') ? { branch: branchName(spec) } : {}),
+  });
 }
 
 /** The outcome of a step for its trace, in the one vocabulary; `reason` is set for a step that failed or that a budget stopped. */
@@ -184,7 +238,7 @@ function noteInstructions(context: Context, agent: AgentDef, resolved: ResolvedI
 }
 
 /** The model, checked against the budgets and counted before every call. Check and count are one step, so two agents never pass a limit together. */
-function meteredLlm(context: Context, specId: string, runId: string | undefined, agent: AgentDef, observe?: { recorder: TraceRecorder; prompt?: unknown }): Llm {
+function meteredLlm(context: Context, specId: string, runId: string | undefined, agent: AgentDef, usage: UsageSum, observe?: { recorder: TraceRecorder; prompt?: unknown }): Llm {
   const { store, llm: base } = context;
   // The harness and model of the agent travel with each request; a Claude Code agent without a model sends nothing extra.
   const own = { ...(agent.harness && agent.harness !== DEFAULT_HARNESS ? { harness: agent.harness } : {}), ...(agent.model ? { model: agent.model } : {}) };
@@ -195,19 +249,20 @@ function meteredLlm(context: Context, specId: string, runId: string | undefined,
     json: (request) => base.json({ ...own, ...request }),
     work: (request) => base.work({ ...own, ...request, ...(traces ? { traceTools: createTraceTools(context.reader, traceRepo(context), observe?.recorder) } : {}) }),
   };
-  // Every model call of the step is a `call-model` generation below the step's observation.
+  // Every model call of the step is a `call-model` generation below the step's observation when it is observed;
+  // what the harness reports is added to the step's sums in every case.
   const observed = async <R extends LlmRequest, T>(request: R, call: (request: R) => Promise<T>, answerOf: (result: T) => unknown): Promise<T> => {
-    if (!observe) return call(request);
-    const input = messagesOf(request);
-    const generation = observe.recorder.generation({ input, model: request.model ?? own.model, prompt: observe.prompt });
+    const generation = observe?.recorder.generation({ input: messagesOf(request), model: request.model ?? own.model, prompt: observe.prompt });
     let meta: LlmMeta = {};
     try {
       const result = await call({ ...request, onMeta: (reported) => (meta = reported) });
-      generation.end({ output: answerOf(result), ...meta, model: meta.model ?? request.model ?? own.model });
+      generation?.end({ output: answerOf(result), ...meta, model: meta.model ?? request.model ?? own.model });
       return result;
     } catch (error) {
-      generation.end({ error: errorMessage(error) });
+      generation?.end({ error: errorMessage(error) });
       throw error;
+    } finally {
+      usage.add(meta);
     }
   };
   const count = async <T>(call: () => Promise<T>): Promise<T> => {

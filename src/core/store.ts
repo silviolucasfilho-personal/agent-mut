@@ -8,6 +8,8 @@ import type { Component } from '../a2ui/protocol.ts';
 import { harnessById } from '../agents/harness.ts';
 import { defaultFlow, fallbackColumn, normalizeFlow } from './flow.ts';
 import type { Flow } from './flow.ts';
+import { LEDGER_FILE, appendLedgerLine, readLedgerFile } from './ledger.ts';
+import type { LedgerEntry } from './ledger.ts';
 import { readStoredQuestions } from './questions.ts';
 import type { HumanQuestions } from './questions.ts';
 
@@ -150,7 +152,7 @@ export interface LogEntry {
   traceId?: string;
 }
 
-export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings' | 'runs' | 'assistant' | 'chat';
+export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings' | 'runs' | 'assistant' | 'chat' | 'steps';
 
 /** One message of a chat conversation, kept in `.agent-mut/chats/<id>.json`. `time` is ISO 8601 UTC. */
 export interface ChatMessage {
@@ -348,6 +350,10 @@ export class Store extends EventEmitter {
   private chatLog: ChatMessage[] = [];
   /** Whether the chat is answering now (not persisted: a call does not survive a restart). */
   private chatBusyValue = false;
+  /** The step ledger, all of it, in the order it was appended. */
+  private ledger: LedgerEntry[] = [];
+  /** Set once an append failed: the activity log gets one note, not one per step. */
+  private ledgerFailed = false;
 
   /**
    * `readOnly` (for `agent-mut doctor`) creates no directory and writes no file while loading: a new workspace is
@@ -474,6 +480,11 @@ export class Store extends EventEmitter {
     } catch {
       this.logEntries = [];
     }
+
+    const ledger = readLedgerFile(join(this.dir, LEDGER_FILE));
+    this.ledger = ledger.entries;
+    // `log` writes activity.jsonl: a read-only store does not note the skipped lines.
+    if (ledger.skipped > 0 && !options.readOnly) this.log('ledger', `skipped ${ledger.skipped} line${ledger.skipped === 1 ? '' : 's'} of ${LEDGER_FILE} that ${ledger.skipped === 1 ? 'is' : 'are'} not a valid entry`);
 
     if (firstRun && options.readOnly) {
       for (const agent of SEED_AGENTS) this.agentMap.set(agent.name, { ...agent });
@@ -849,6 +860,31 @@ export class Store extends EventEmitter {
 
   activity(): LogEntry[] {
     return this.logEntries;
+  }
+
+  // Step ledger: `.agent-mut/steps.jsonl`, of this machine only; sync never reads it
+
+  /** Every entry of the ledger, in the order it was appended. */
+  steps(): LedgerEntry[] {
+    return [...this.ledger];
+  }
+
+  /** Records an entry. Never throws: a failed write is noted once in the activity log, and the work goes on. */
+  appendStep(entry: LedgerEntry): void {
+    this.ledger.push(entry);
+    try {
+      appendLedgerLine(join(this.dir, LEDGER_FILE), entry);
+    } catch (error) {
+      if (!this.ledgerFailed) {
+        this.ledgerFailed = true;
+        try {
+          this.log('ledger', `could not write ${LEDGER_FILE}: ${error instanceof Error ? error.message : String(error)}`);
+        } catch {
+          // The activity log cannot be written either: the step still goes on.
+        }
+      }
+    }
+    this.emit('change', 'steps');
   }
 
   private writeFlow(): void {

@@ -16,6 +16,8 @@ Usage:
                                  or stdin); on a terminal without a message, a conversation: /new, /help, /exit
   agent-mut iteration start <title> | end | status  Track work done outside the board as an issue labelled "iteration"
   agent-mut run [start|stop|status]  Let the agents work through the board on their own; stop it; show where it is
+  agent-mut steps [--issue N | --card sN] [--agent NAME] [--run ID] [--outcome X] [-n LIMIT] [--json]
+                                 List the step ledger of this machine, newest first (20 by default); works without Langfuse
   agent-mut langfuse push | status  Create the Langfuse prompt of every agent that has none; show where each agent's instructions come from
   agent-mut langfuse traces [--issue N | --card sN] [--step NAME] [--run ID] [--outcome X] [--actor X] [-n LIMIT]
                                  List the traces, newest first (20 by default)
@@ -40,8 +42,9 @@ Options:
   --data <pointer>   render: print the data at this JSON Pointer instead, as JSON
   --new              chat: start a new conversation first
   --json             doctor: print the checks as a JSON list of {name, level, found, todo?}
-  --outcome <text>   iteration end: what the work achieved, one paragraph; langfuse traces: only this outcome
+  --outcome <text>   iteration end: what the work achieved, one paragraph; langfuse traces, steps: only this outcome
   --issue, --card, --step, --run, --actor, --trace, -n, --last, --open  langfuse traces | show | web: see above
+  --agent <name>, --json  steps: only this agent's steps; print the entries as one JSON array
   -h, --help         Show this help
 
 Langfuse is on when LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_BASE_URL are set and
@@ -81,5 +84,6 @@ export const OPTIONS = {
   limit: { type: 'string', short: 'n' },
   last: { type: 'boolean', default: false },
   open: { type: 'boolean', default: false },
+  agent: { type: 'string' },
   help: { type: 'boolean', short: 'h', default: false },
 } as const;
