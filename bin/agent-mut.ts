@@ -15,6 +15,7 @@ import { HELP, OPTIONS } from '../src/cli/help.ts';
 import { anthropicApi, connect, connectAnthropic } from '../src/cli/connect.ts';
 import * as commands from '../src/cli/commands.ts';
 import type { CommandContext } from '../src/cli/commands.ts';
+import { chat } from '../src/cli/chat.ts';
 
 // The only place that reads the environment for Langfuse. Every other module receives the client.
 let langfuse: Langfuse = noopLangfuse;
@@ -92,6 +93,8 @@ async function main(): Promise<number> {
       return await commands.render(ctx);
     case 'act':
       return await commands.act(ctx);
+    case 'chat':
+      return await chat(ctx);
     case 'run':
       return await commands.run(ctx);
     case 'langfuse':
