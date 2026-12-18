@@ -44,8 +44,8 @@ test('the three call sites use the API with a key and no choice, the CLI without
   assert.deepEqual(saved.map((r) => [r.harness, r.model]), [['claude', 'opus'], ['claude', 'opus'], ['claude', 'opus']]);
   const api = await threeRequests(false, { harness: 'anthropic-api', model: 'claude-x' });
   assert.deepEqual(api.map((r) => [r.harness, r.model]), [['anthropic-api', 'claude-x'], ['anthropic-api', 'claude-x'], ['anthropic-api', 'claude-x']]);
-  // The rest of the agent's action request is as before.
-  assert.deepEqual(Object.keys(saved[2]!).sort(), ['harness', 'model', 'prompt', 'schema', 'system']);
+  // The rest of the agent's action request is as before; `onMeta` collects the usage for the step ledger.
+  assert.deepEqual(Object.keys(saved[2]!).sort(), ['harness', 'model', 'onMeta', 'prompt', 'schema', 'system']);
   assert.equal(saved[2]!.system, 'Help.');
   assert.deepEqual(saved[2]!.schema, { type: 'object', properties: { reply: { type: 'string' } }, required: ['reply'] });
 });

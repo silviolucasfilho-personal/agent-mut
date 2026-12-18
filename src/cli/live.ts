@@ -1,5 +1,5 @@
-// The command line's client of the workspace running for this project: reads its surfaces, posts actions to it,
-// and prints its board. Also the piped standard input that some commands read.
+// The command line's client of the workspace running for this project: reads its surfaces and its step ledger,
+// posts actions to it, and prints its board. Also the piped standard input that some commands read.
 
 import { realpathSync } from 'node:fs';
 import type { ActionReport } from '../server.ts';
@@ -7,6 +7,7 @@ import { surfacesOf } from '../a2ui/markdown.ts';
 import { getPointer } from '../a2ui/protocol.ts';
 import type { Json, ServerMessage } from '../a2ui/protocol.ts';
 import { APP_SURFACE } from '../agents/dashboard.ts';
+import type { LedgerEntry } from '../core/ledger.ts';
 
 /** The surfaces of the workspace running for this project on `port`, if there is one. */
 export async function liveSnapshot(port: number, projectDir: string): Promise<ServerMessage[] | undefined> {
@@ -17,6 +18,19 @@ export async function liveSnapshot(port: number, projectDir: string): Promise<Se
     // Another project's workspace may be listening on this port.
     if (typeof body.project !== 'string' || realpathSync(body.project) !== realpathSync(projectDir)) return undefined;
     return Array.isArray(body.messages) ? (body.messages as ServerMessage[]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The step ledger of the workspace running for this project on `port`, if there is one. */
+export async function liveSteps(port: number, projectDir: string): Promise<LedgerEntry[] | undefined> {
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/api/steps`, { signal: AbortSignal.timeout(1500) });
+    if (!response.ok) return undefined;
+    const body = (await response.json()) as { project?: unknown; entries?: unknown };
+    if (typeof body.project !== 'string' || realpathSync(body.project) !== realpathSync(projectDir)) return undefined;
+    return Array.isArray(body.entries) ? (body.entries as LedgerEntry[]) : undefined;
   } catch {
     return undefined;
   }

@@ -5,6 +5,8 @@ export const HELP = `agent-mut - spec-driven flows on GitHub issues, with agent-
 
 Usage:
   agent-mut [serve]              Start the local workspace and print its address
+  agent-mut doctor [--json]      Check that this machine and workspace can do what the flow asks, and say what to fix;
+                                 exits with 1 when a check fails. Run it first when something does not work
   agent-mut sync                 Share and pull specs, the flow and the agents through GitHub issues
   agent-mut spec new <title>     Create a spec in the first column (reads the body from stdin when piped)
   agent-mut status               Print the board
@@ -16,6 +18,8 @@ Usage:
                                  Print the lines of the activity log, newest first (60 by default)
   agent-mut iteration start <title> | end | status  Track work done outside the board as an issue labelled "iteration"
   agent-mut run [start|stop|status]  Let the agents work through the board on their own; stop it; show where it is
+  agent-mut steps [--issue N | --card sN] [--agent NAME] [--run ID] [--outcome X] [-n LIMIT] [--json]
+                                 List the step ledger of this machine, newest first (20 by default); works without Langfuse
   agent-mut langfuse push | status  Create the Langfuse prompt of every agent that has none; show where each agent's instructions come from
   agent-mut langfuse traces [--issue N | --card sN] [--step NAME] [--run ID] [--outcome X] [--actor X] [-n LIMIT]
                                  List the traces, newest first (20 by default)
@@ -39,11 +43,13 @@ Options:
   --actions          render: show the action behind every button, card and column
   --data <pointer>   render: print the data at this JSON Pointer instead, as JSON
   --new              chat: start a new conversation first
-  --outcome <text>   iteration end: what the work achieved, one paragraph; langfuse traces: only this outcome
+  --json             doctor: print the checks as a JSON list of {name, level, found, todo?}
+  --outcome <text>   iteration end: what the work achieved, one paragraph; langfuse traces, steps: only this outcome
   --issue, --card, --step, --run, --actor, --trace, -n, --last, --open  langfuse traces | show | web: see above
   --agent <name>     activity: only the lines of this agent
   --grep <text>      activity: only the lines that hold this text (case ignored; plain text, not a pattern)
   --json             activity: each line as stored, one JSON object per line
+  --agent <name>, --json  steps: only this agent's steps; print the entries as one JSON array
   -h, --help         Show this help
 
 Langfuse is on when LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_BASE_URL are set and
@@ -72,6 +78,7 @@ export const OPTIONS = {
   actions: { type: 'boolean', default: false },
   data: { type: 'string' },
   new: { type: 'boolean', default: false },
+  json: { type: 'boolean', default: false },
   outcome: { type: 'string' },
   issue: { type: 'string' },
   card: { type: 'string' },
@@ -80,10 +87,9 @@ export const OPTIONS = {
   actor: { type: 'string' },
   trace: { type: 'string' },
   limit: { type: 'string', short: 'n' },
-  agent: { type: 'string' },
   grep: { type: 'string' },
-  json: { type: 'boolean', default: false },
   last: { type: 'boolean', default: false },
   open: { type: 'boolean', default: false },
+  agent: { type: 'string' },
   help: { type: 'boolean', short: 'h', default: false },
 } as const;

@@ -32,8 +32,23 @@ node /path/to/agent-mut/bin/agent-mut.ts
 
 Open <http://127.0.0.1:4747>.
 
+When something does not work, run `agent-mut doctor` first. It checks, without changing
+anything, what a run needs: Node 22.18 or newer and a git repository; `gh`, the repository and
+your role (a warning "working locally" without a repository or with `--no-github`); the program
+or `ANTHROPIC_API_KEY` of each harness the agents of the columns use (the key's value is never
+printed); the provider of the Ask box and the chat; that every column names an agent that exists
+and that the flow can build, publish, review and merge; a sandbox program (`sandbox-exec` on
+macOS, `bwrap` on Linux) when checks are declared; Langfuse; the workspace (port, automatic
+sync, changes not shared); and that the files in `.agent-mut/` can be read, the step ledger
+`steps.jsonl` included. It prints one line per check, `ok`, `warn` or `fail`, with an indented
+line that says what to do; `--json` prints the list as `[{ name, level, found, todo? }]`. The
+repository is `--repo`, else the one of a GitHub remote of the clone (read with `git`, without a
+network call), else the saved one. GitHub and Langfuse get one read each, of at most 5 seconds.
+It exits with 1 when a check fails, and with 0 when there are only warnings.
+
 ```
 agent-mut [serve]            start the workspace
+agent-mut doctor [--json]    check that everything a run needs is in place, and say what to fix
 agent-mut sync               share and pull through GitHub issues
 agent-mut spec new <title>   create a spec (the body is read from stdin when piped)
 agent-mut status             print the board
@@ -565,6 +580,40 @@ a whole number above 0, otherwise the command prints an error and exits with 2; 
 Without a log it prints nothing and exits with 0. A line of the file that does not parse is skipped, here and in the
 tab.
 
+### The step ledger
+
+Every step of a column agent and every model call outside a step is one line of
+`.agent-mut/steps.jsonl`, written when it ends, however it ends. The file is
+append-only, of this machine only, and never shared by sync. It works without
+Langfuse: tokens and cost are what the harness reports, collected either way.
+
+- A **step** line: `kind: "step"`, `time` (start) and `ended` (ISO 8601 UTC),
+  `seconds` (one decimal), `spec`, `issue`, `title`, `column`, `agent`, `harness`,
+  `model`, `run`, `attempt`, `outcome` (`done`, `approved`, `rejected`, `merged`,
+  `blocked`, `human-needed`, `budget-stopped`, `failed`), `reason` (when it did not
+  end `done`, `approved` or `merged`, at most 500 characters), `modelCalls`,
+  `tokens` (`input`, `output`, `cacheRead`, `cacheWrite`), `cost` (USD, as
+  reported), `traceId` and `branch`. A step the spec budget refused before it
+  started is a `blocked` line with no tokens, `modelCalls: 0` and `seconds: 0`.
+- A **call** line (the Ask box, the chat, an agent draft, an action on an agent's
+  screen): `kind: "call"`, `time`, `seconds`, `name` (`assistant`, `chat`,
+  `agent-draft`, `agent-action`), `harness`, `model`, `outcome` (`done` or
+  `failed`), `tokens` and `cost`.
+- A part the harness does not report is left out: Pi reports nothing, the
+  Anthropic API no cost. No text of a spec, a prompt or an answer is written,
+  only names, ids, numbers, outcomes and reasons.
+- A line that cannot be written, or a line of the file that cannot be read, is
+  noted once in the activity log; the work goes on.
+
+```sh
+agent-mut steps                       # newest first: time, agent, issue, outcome, duration, model calls, tokens in/out, cost
+agent-mut steps --issue 12 --json     # the lines of issue 12, as one JSON array
+agent-mut steps --agent builder --outcome failed -n 50   # also --card sN, --run ID
+```
+
+Filters combine; any of them leaves out the `call` lines. `steps` reads through
+the running workspace when there is one, and the file otherwise.
+
 ## Langfuse
 
 agent-mut can send every model call to [Langfuse](https://langfuse.com) as a trace and read
@@ -787,9 +836,11 @@ src/langfuse-read.ts               reads traces back from Langfuse (v2 observati
 src/langfuse-links.ts              the Langfuse pages of a trace, a session and a run
 src/langfuse-commands.ts           `agent-mut langfuse traces | show | web`, and the reads of the Spec panel's Traces section
 src/cli/commands.ts                the commands, one function each: a new command goes here and is wired into the `switch` in bin/agent-mut.ts
+src/cli/doctor.ts                  `agent-mut doctor`: the read-only checks of the workspace, run before the shared set-up
 src/cli/                           helpers of bin/agent-mut.ts: help text and options, the Anthropic API and GitHub connections, the client of the running workspace
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
 src/core/activity.ts               the matching of the activity log, shared by the Activity tab and `agent-mut activity`
+src/core/ledger.ts                 the step ledger `.agent-mut/steps.jsonl`: its entries, read, append, filters and table
 src/a2ui/                          protocol types, the catalog and its validator, surface state
 src/a2ui/markdown.ts               the Markdown renderer behind `agent-mut render`
 src/core/                          the flow model and the local store

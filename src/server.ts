@@ -198,6 +198,11 @@ export function createApp(options: {
         return send(response, 200, JSON.stringify({ project: store.projectDir, messages: surfaces.snapshot() }));
       }
 
+      // The step ledger, for `agent-mut steps`.
+      if (request.method === 'GET' && url.pathname === '/api/steps') {
+        return send(response, 200, JSON.stringify({ project: store.projectDir, entries: store.steps() }));
+      }
+
       if (request.method === 'GET' && url.pathname === '/a2ui/catalog.json') {
         return send(response, 200, JSON.stringify(catalogDocument(), null, 2));
       }

@@ -9,6 +9,8 @@ import { harnessById } from '../agents/harness.ts';
 import { defaultFlow, fallbackColumn, normalizeFlow } from './flow.ts';
 import type { Flow } from './flow.ts';
 import { parseActivity } from './activity.ts';
+import { LEDGER_FILE, appendLedgerLine, readLedgerFile } from './ledger.ts';
+import type { LedgerEntry } from './ledger.ts';
 import { readStoredQuestions } from './questions.ts';
 import type { HumanQuestions } from './questions.ts';
 
@@ -151,7 +153,7 @@ export interface LogEntry {
   traceId?: string;
 }
 
-export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings' | 'runs' | 'assistant' | 'chat';
+export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings' | 'runs' | 'assistant' | 'chat' | 'steps';
 
 /** One message of a chat conversation, kept in `.agent-mut/chats/<id>.json`. `time` is ISO 8601 UTC. */
 export interface ChatMessage {
@@ -350,16 +352,23 @@ export class Store extends EventEmitter {
   private chatLog: ChatMessage[] = [];
   /** Whether the chat is answering now (not persisted: a call does not survive a restart). */
   private chatBusyValue = false;
+  /** The step ledger, all of it, in the order it was appended. */
+  private ledger: LedgerEntry[] = [];
+  /** Set once an append failed: the activity log gets one note, not one per step. */
+  private ledgerFailed = false;
 
-  constructor(projectDir: string) {
+  /**
+   * `readOnly` (for `agent-mut doctor`) creates no directory and writes no file while loading: a new workspace is
+   * seeded in memory only. Its caller must not call a method that saves.
+   */
+  constructor(projectDir: string, options: { readOnly?: boolean } = {}) {
     super();
     this.projectDir = projectDir;
     this.dir = join(projectDir, '.agent-mut');
-    mkdirSync(join(this.dir, 'specs'), { recursive: true });
-    mkdirSync(join(this.dir, 'agents'), { recursive: true });
-    mkdirSync(join(this.dir, 'runs'), { recursive: true });
-    mkdirSync(join(this.dir, 'comments'), { recursive: true });
-    mkdirSync(join(this.dir, 'chats'), { recursive: true });
+    if (!options.readOnly) {
+      for (const sub of ['specs', 'agents', 'runs', 'comments', 'chats']) mkdirSync(join(this.dir, sub), { recursive: true });
+    }
+    const list = (sub: string): string[] => (existsSync(join(this.dir, sub)) ? readdirSync(join(this.dir, sub)) : []);
 
     const firstRun = readJson(join(this.dir, 'meta.json')) === undefined;
     const savedMeta = (readJson(join(this.dir, 'meta.json')) ?? {}) as Partial<Meta>;
@@ -383,7 +392,7 @@ export class Store extends EventEmitter {
       this.flowValue = defaultFlow();
     }
 
-    for (const file of readdirSync(join(this.dir, 'specs'))) {
+    for (const file of list('specs')) {
       if (!file.endsWith('.md')) continue;
       const { meta, body } = decodeDoc(readFileSync(join(this.dir, 'specs', file), 'utf8'));
       const id = file.slice(0, -3);
@@ -419,14 +428,14 @@ export class Store extends EventEmitter {
       });
     }
 
-    for (const file of readdirSync(join(this.dir, 'comments'))) {
+    for (const file of list('comments')) {
       const id = file.slice(0, -5);
       if (!file.endsWith('.json') || !SAFE_ID.test(id)) continue;
       const saved = readJson(join(this.dir, 'comments', file));
       if (Array.isArray(saved)) this.commentMap.set(id, saved as SpecComment[]);
     }
 
-    for (const file of readdirSync(join(this.dir, 'runs'))) {
+    for (const file of list('runs')) {
       if (!file.endsWith('.json')) continue;
       const run = readJson(join(this.dir, 'runs', file)) as RunRecord | undefined;
       if (run && typeof run.id === 'string' && SAFE_ID.test(run.id) && Array.isArray(run.steps) && Array.isArray(run.specs)) this.runMap.set(run.id, run);
@@ -446,7 +455,7 @@ export class Store extends EventEmitter {
       }
     }
 
-    for (const file of readdirSync(join(this.dir, 'agents'))) {
+    for (const file of list('agents')) {
       if (!file.endsWith('.md')) continue;
       const { meta, body } = decodeDoc(readFileSync(join(this.dir, 'agents', file), 'utf8'));
       const name = file.slice(0, -3);
@@ -476,7 +485,14 @@ export class Store extends EventEmitter {
       this.logEntries = [];
     }
 
-    if (firstRun) {
+    const ledger = readLedgerFile(join(this.dir, LEDGER_FILE));
+    this.ledger = ledger.entries;
+    // `log` writes activity.jsonl: a read-only store does not note the skipped lines.
+    if (ledger.skipped > 0 && !options.readOnly) this.log('ledger', `skipped ${ledger.skipped} line${ledger.skipped === 1 ? '' : 's'} of ${LEDGER_FILE} that ${ledger.skipped === 1 ? 'is' : 'are'} not a valid entry`);
+
+    if (firstRun && options.readOnly) {
+      for (const agent of SEED_AGENTS) this.agentMap.set(agent.name, { ...agent });
+    } else if (firstRun) {
       for (const agent of SEED_AGENTS) this.saveAgent({ ...agent });
       this.writeFlow();
       this.writeMeta();
@@ -848,6 +864,31 @@ export class Store extends EventEmitter {
 
   activity(): LogEntry[] {
     return this.logEntries;
+  }
+
+  // Step ledger: `.agent-mut/steps.jsonl`, of this machine only; sync never reads it
+
+  /** Every entry of the ledger, in the order it was appended. */
+  steps(): LedgerEntry[] {
+    return [...this.ledger];
+  }
+
+  /** Records an entry. Never throws: a failed write is noted once in the activity log, and the work goes on. */
+  appendStep(entry: LedgerEntry): void {
+    this.ledger.push(entry);
+    try {
+      appendLedgerLine(join(this.dir, LEDGER_FILE), entry);
+    } catch (error) {
+      if (!this.ledgerFailed) {
+        this.ledgerFailed = true;
+        try {
+          this.log('ledger', `could not write ${LEDGER_FILE}: ${error instanceof Error ? error.message : String(error)}`);
+        } catch {
+          // The activity log cannot be written either: the step still goes on.
+        }
+      }
+    }
+    this.emit('change', 'steps');
   }
 
   private writeFlow(): void {
