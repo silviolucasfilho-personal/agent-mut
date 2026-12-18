@@ -27,6 +27,8 @@ export interface ChatAnswer {
   reply: string;
   read: string[];
   proposals: Array<{ title: string; body: string }>;
+  /** The title of the screen it rendered; absent when it has none. The command line never opens it. */
+  screen?: string;
 }
 
 /** What the command needs from the chat. A refusal or failure is thrown with its reason. */
@@ -58,7 +60,13 @@ function clientOf(transport: ChatTransport): ChatClient {
       const message = messages.length - 1;
       const answer = messages[message];
       if (!answer || answer.role !== 'assistant') throw new Error('The chat gave no answer.');
-      return { message, reply: answer.text, read: answer.read ?? [], proposals: (answer.proposals ?? []).map(({ title, body }) => ({ title, body })) };
+      return {
+        message,
+        reply: answer.text,
+        read: answer.read ?? [],
+        proposals: (answer.proposals ?? []).map(({ title, body }) => ({ title, body })),
+        ...(answer.screen ? { screen: answer.screen.title } : {}),
+      };
     },
     newConversation: () => transport.act('chat.new', {}),
     history: async (count) => (count > 0 ? transport.messages().slice(-count) : []),
@@ -86,10 +94,14 @@ export function workspaceChat(port: number, projectDir: string): ChatClient {
   });
 }
 
-/** An answer as Markdown: the reply, "Read: …" when something was looked up, then each proposal with the command that adds it. */
+/**
+ * An answer as Markdown: the reply, "Read: …" when something was looked up, "Screen: <title>" when it rendered a
+ * screen, then each proposal with the command that adds it.
+ */
 export function formatAnswer(answer: ChatAnswer): string {
   const parts = [answer.reply];
   if (answer.read.length > 0) parts.push(`Read: ${answer.read.join(', ')}`);
+  if (answer.screen !== undefined) parts.push(`Screen: ${answer.screen}`);
   answer.proposals.forEach((proposal, index) => {
     const context = JSON.stringify({ message: answer.message, proposal: index });
     parts.push(`### Proposal ${index + 1}: ${proposal.title}\n\n${proposal.body}\n\nAdd it: \`agent-mut act chat.accept '${context}'\``);
@@ -127,7 +139,7 @@ export async function runChatLoop(
       await client.newConversation();
       output.write(`${NEW_CONVERSATION}\n\n`);
     } else {
-      for (const message of await client.history(HISTORY)) output.write(`${message.role}: ${message.text}\n\n`);
+      for (const message of await client.history(HISTORY)) output.write(`${message.role}: ${message.text}${message.screen ? `\nScreen: ${message.screen.title}` : ''}\n\n`);
     }
   } catch (error) {
     errorOutput.write(`${reasonOf(error)}\n`);

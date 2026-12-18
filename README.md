@@ -117,7 +117,8 @@ agent-mut act chat.accept '{"message":3,"proposal":0}'    # adds a proposal; the
 agent-mut chat                                            # on a terminal: a conversation
 ```
 
-It prints the reply, then "Read: …" when the chat looked something up, then each
+It prints the reply, then "Read: …" when the chat looked something up, then
+`Screen: <title>` when the answer rendered a screen (the command line does not open it), then each
 proposal with its title, its body and the `agent-mut act chat.accept` command that adds
 it. It exits with 1 and the reason on stderr when the chat fails, and with 2 and the
 usage when there is no message and no terminal. Several arguments are one message; a
@@ -196,9 +197,9 @@ The list keeps the newest message in view unless you scrolled up. Type in *Messa
 press *Send*: the field empties, and "agent-mut is answering…" shows under the last
 message until the answer comes (a failure goes to the status line, and your message
 stays). An empty message is refused with "Type a message." and the field keeps what it
-holds. *New conversation* empties the panel. An empty conversation offers four
+holds. *New conversation* empties the panel. An empty conversation offers five
 questions as buttons: "What is blocked, and why?", "What happened in the last run?",
-"What should I look at next?" and "What did the last run cost?", and a fifth button, "I have an idea…", that only fills
+"What should I look at next?", "What did the last run cost?" and "Show the specs in Review as a table", and a sixth button, "I have an idea…", that only fills
 the field with "I have an idea: " (`chat.fill`). A message sent with `act chat.send` appears in an open
 panel at once.
 
@@ -272,6 +273,31 @@ conversation, with their state, and cannot be edited before they are added.
 agent-mut render --surface chat --actions                  # shows what each proposal's buttons send
 agent-mut act chat.accept '{"message":3,"proposal":0}'     # adds the first proposal of message 3
 agent-mut act chat.dismiss '{"message":3,"proposal":1}'
+```
+
+### Screens in the chat
+
+The chat can also render a screen, as the Ask box does: *"Show the specs in Review as a table"*.
+When you ask it to see, list, tabulate, summarise visually, "render" or "show a screen of"
+something, or when the answer is clearer as a screen than as text, the answer brings A2UI
+components with a title, and the screen opens at once over the board (the panel's answering
+line is its progress; there is no full-screen loader). The reply still says in a sentence or
+two what the screen shows. The model gets the same rules as the Ask box: the catalog, the data
+model of a generated panel and the actions its buttons may send (`spec.open`, `sync.run`,
+`settings.save`); the screen goes through the same path as the Ask box's, so the chat gains no
+operation that changes the workspace.
+
+The screen is kept with the answer, also after a restart, and an *Open screen: …* button (with its title)
+under the answer opens it again (`chat.screen` with the message's index). For a message
+without a screen it answers "That message has no screen to open.". At most one screen per answer;
+its title is cut to 80 characters ("Generated screen" when empty). An answer that names lookups
+is read on, and its screen is ignored like its reply. A screen whose components fail the catalog
+check, or are longer than 60,000 characters as JSON, is dropped: the reply is kept with one more
+line, such as "The screen could not be built: too large.".
+
+```sh
+agent-mut chat "Show the specs in Review as a table"   # prints the reply and "Screen: <title>"
+agent-mut act chat.screen '{"message":3}'               # opens the screen of message 3 again
 ```
 
 ## Harnesses

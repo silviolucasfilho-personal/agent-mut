@@ -1,14 +1,17 @@
 // chat: a conversation with the workspace about the flow and the specs. Each message is at most three model
 // calls that answer from a digest of the board and what the model asked to read (`chat-lookups.ts`). An answer
-// may propose specs; the chat itself creates, changes and moves nothing: a proposal becomes a spec only through
-// `chat.accept`, a person's button.
+// may propose specs and render one screen; the chat itself creates, changes and moves nothing: a proposal becomes a
+// spec only through `chat.accept`, a person's button, and a screen goes through `dashboard.showGenerated` like the
+// Ask box's.
 
-import type { JsonObject } from '../a2ui/protocol.ts';
+import { validateComponents } from '../a2ui/catalog.ts';
+import type { Component, JsonObject } from '../a2ui/protocol.ts';
 import { effectiveBudgets } from '../core/flow.ts';
 import type { StepEntry } from '../core/ledger.ts';
 import { specProgress } from '../core/progress.ts';
 import { pullRequestToShow, waitingFor } from '../core/select.ts';
-import type { ChatMessage, ChatProposal, Spec, Store } from '../core/store.ts';
+import type { ChatMessage, ChatProposal, ChatScreen, Spec, Store } from '../core/store.ts';
+import { screenRules } from './actions/assistant.ts';
 import { createSpec } from './actions/spec.ts';
 import { assistantRequest } from './assistant-setting.ts';
 import { MAX_LOOKUPS, lookupsOf, nameOf, readChatLookup, renderLookupsBlock, specState } from './chat-lookups.ts';
@@ -34,6 +37,13 @@ export const PROPOSAL_BODY = 8_000;
 export const NO_PROPOSAL = 'That proposal does not exist.';
 export const PROPOSAL_ADDED = 'That proposal was already added.';
 export const PROPOSAL_DISMISSED = 'That proposal was dismissed.';
+/** The limits of the screen of one answer: the title of its button, and the size of its components as JSON. */
+export const SCREEN_TITLE = 80;
+export const SCREEN_SIZE = 60_000;
+export const SCREEN_DEFAULT_TITLE = 'Generated screen';
+export const NO_SCREEN = 'That message has no screen to open.';
+/** The line added to an answer whose screen was dropped. */
+export const screenNote = (problem: string): string => `The screen could not be built: ${problem}.`;
 
 const idNumber = (spec: Spec): number => Number(spec.id.slice(1)) || 0;
 
@@ -115,8 +125,11 @@ export function conversationWindow(messages: ChatMessage[]): ChatMessage[] {
 
 export const CHAT_SYSTEM = [
   'You are the chat of agent-mut, a local workspace for spec-driven development on a kanban board. Specs are Markdown documents shared as GitHub issues; the flow is the ordered list of board columns, and a column may have an agent that works on each spec that enters it.',
-  'Answer the message in <message> about the flow, the specs and what happened recently. You cannot create, change or move anything: you answer, and you may propose specs in "proposals". A proposal becomes a spec only when the user adds it.',
+  'Answer the message in <message> about the flow, the specs and what happened recently. You cannot create, change or move anything: you answer, you may propose specs in "proposals", and you may show a screen in "screen". A proposal becomes a spec only when the user adds it.',
   `Ideas: when the user talks over an idea of what to build next, discuss it first and ask about what is unclear. Look on the board for specs that already cover the idea, and name them instead of proposing a duplicate. Propose when the user asks for it or when the idea is concrete enough to write down. A proposal has a title (at most ${PROPOSAL_TITLE} characters) and a body in Markdown (at most ${PROPOSAL_BODY} characters) that says what should be built and why, in the user's terms, and lists the open points. Split an idea that is too large for one pull request into several proposals (at most ${MAX_PROPOSALS}) and say in the reply in which order they go. Leave "proposals" empty otherwise.`,
+  `Screens: add a screen in "screen" when the user asks to see, list, tabulate, summarise visually, "render" or "show a screen of" something, or when the answer is clearer as a screen than as text. A screen has a title (at most ${SCREEN_TITLE} characters) and A2UI components; at most one screen per answer. When there is a screen, the reply still says in one or two sentences what the screen shows. Otherwise leave its "components" empty.`,
+  'Rules for the screen:',
+  screenRules(),
   'Answer from the digest in <workspace> and what you read in <lookups>. When neither holds the answer, say so instead of guessing.',
   `When the digest is not enough, name what to read in "lookups" (at most ${MAX_LOOKUPS}) instead of answering: agent-mut reads them, adds the results to <lookups> and asks you again; the reply of such an answer is not shown. At most ${MAX_CALLS} calls per message. Leave "lookups" empty when you answer.`,
   'Lookups ({kind, id}): spec (id: an issue number such as 92, or a card id such as s12): its title, column, state, whole text, what it waits for, its use against the budget and its pull requests. comments (same id): the newest comments of its issue. activity (id: empty, or text to look for): the newest lines of the activity log. run (id: a run id, or "last"): when, limits, why it ended and its steps. agent (id: its name): description, tools, harness, model and instructions. flow (id empty): columns, rules, budgets, checks and guardrails. steps (id: an issue number, a card id, an agent name or a run id; empty for all): the newest 50 entries of the step ledger that match, newest first: agent, outcome, reason, time, duration, model calls, tokens and cost. insights (id: a number of days, empty for 7): steps, success, time, tokens and cost per agent and per spec, and what went wrong, over those days. run-report (id: a run id, or "last"): the report of a whole autonomous run. traces (id: an issue number): the newest 20 Langfuse traces of that issue: time, step, outcome, duration and trace id (costs not read: steps has them). trace (id: a trace id that traces gave): the tree of what the model did in that step. What cannot be read gives "not found".',
@@ -140,8 +153,9 @@ export function chatPrompt(digest: string, window: ChatMessage[], text: string, 
   };
 }
 
-// No operations: the chat answers, names what it wants to read, or proposes specs. `lookups` and `proposals` are
-// required (empty when unused) so that a provider that wants every field required accepts the schema.
+// No operations: the chat answers, names what it wants to read, proposes specs or shows a screen. `lookups`,
+// `proposals` and `screen` are required (empty when unused) so that a provider that wants every field required
+// accepts the schema. The items of `screen.components` are free objects, as in the Ask box's `showSurface`.
 const CHAT_SCHEMA = {
   type: 'object',
   properties: {
@@ -167,8 +181,17 @@ const CHAT_SCHEMA = {
         required: ['title', 'body'],
       },
     },
+    screen: {
+      type: 'object',
+      description: 'At most one screen to show; "components" empty when the answer needs none.',
+      properties: {
+        title: { type: 'string', description: `The name of the screen, at most ${SCREEN_TITLE} characters.` },
+        components: { type: 'array', description: 'A2UI components, one with the id "root"; empty for no screen.', items: { type: 'object' } },
+      },
+      required: ['title', 'components'],
+    },
   },
-  required: ['reply', 'lookups', 'proposals'],
+  required: ['reply', 'lookups', 'proposals', 'screen'],
 };
 
 /** The trimmed reply of an answer, or ''. */
@@ -197,6 +220,25 @@ const proposalsOf = (answer: unknown): ChatProposal[] =>
   normalizeProposals(answer !== null && typeof answer === 'object' ? (answer as { proposals?: unknown }).proposals : undefined);
 
 /**
+ * The screen of an answer as it is kept, or the note that says why it was dropped, or nothing when there is no
+ * screen (no object, or no or empty components). Components longer than 60,000 characters as JSON are `too large`;
+ * otherwise the first problem the catalog finds is the note. The title is trimmed, cut to 80 characters and
+ * `Generated screen` when empty.
+ */
+export function normalizeScreen(raw: unknown): { screen: ChatScreen } | { note: string } | undefined {
+  if (raw === null || typeof raw !== 'object') return undefined;
+  const { title, components } = raw as { title?: unknown; components?: unknown };
+  if (components === undefined || components === null || (Array.isArray(components) && components.length === 0)) return undefined;
+  if (JSON.stringify(components).length > SCREEN_SIZE) return { note: screenNote('too large') };
+  const problems = validateComponents(components, { requireRoot: true });
+  if (problems.length > 0) return { note: screenNote(problems[0]!) };
+  const named = typeof title === 'string' ? cut(title.trim(), SCREEN_TITLE) : '';
+  return { screen: { title: named || SCREEN_DEFAULT_TITLE, components: components as Component[] } };
+}
+
+const screenOf = (answer: unknown) => normalizeScreen(answer !== null && typeof answer === 'object' ? (answer as { screen?: unknown }).screen : undefined);
+
+/**
  * The proposal that `chat.accept` and `chat.dismiss` name by `message` and `proposal` (indices in the current
  * conversation, as the panel counts them), when it is still open; otherwise the refusal. Like `spec.create`, it
  * asks for no role: every user may create a spec.
@@ -213,7 +255,7 @@ function openProposal(store: Store, input: JsonObject): { message: number; propo
 
 export const chatAgent: Agent = {
   name: 'chat',
-  description: 'Answers questions about the flow and the specs from the state of the board, in a conversation, and proposes specs that a person may add. Changes nothing by itself.',
+  description: 'Answers questions about the flow and the specs from the state of the board, in a conversation, shows screens and proposes specs that a person may add. Changes nothing by itself.',
   actions: {
     // The panel beside the board; it never uses the full-screen loader of `Dashboard.trackGeneration`.
     open: (_input, { dashboard }) => dashboard.openChat(),
@@ -240,6 +282,8 @@ export const chatAgent: Agent = {
         const traces = { reader: context.reader, repo: traceRepo(context) };
         let reply = '';
         let proposals: ChatProposal[] = [];
+        let screen: ChatScreen | undefined;
+        let note = '';
         for (let call = 1; call <= MAX_CALLS; call++) {
           const last = call === MAX_CALLS;
           const request = { ...chatPrompt(digest, window, text, results.length > 0 ? renderLookupsBlock(results) : '', last), schema: CHAT_SCHEMA };
@@ -251,6 +295,11 @@ export const chatAgent: Agent = {
           if (lookups.length === 0) {
             reply = replyOf(answer);
             proposals = proposalsOf(answer);
+            // Only the answer whose reply is shown may bring a screen: one that names lookups is read on instead.
+            // A dropped screen only adds its note: it never fails the answer.
+            const built = screenOf(answer);
+            if (built && 'screen' in built) screen = built.screen;
+            if (built && 'note' in built) note = built.note;
             break;
           }
           for (const lookup of lookups) {
@@ -261,9 +310,20 @@ export const chatAgent: Agent = {
           }
         }
         if (!reply) throw new Error('The model gave no reply.');
+        const shown = note ? `${reply}\n\n${note}` : reply;
         // Proposals are only kept: nothing is created until a person adds one.
-        store.addChatMessage({ role: 'assistant', text: reply, time: new Date().toISOString(), ...(read.length > 0 ? { read } : {}), ...(proposals.length > 0 ? { proposals } : {}) });
-        dashboard.status(reply);
+        store.addChatMessage({
+          role: 'assistant',
+          text: shown,
+          time: new Date().toISOString(),
+          ...(read.length > 0 ? { read } : {}),
+          ...(proposals.length > 0 ? { proposals } : {}),
+          ...(screen ? { screen } : {}),
+        });
+        // The screen opens at once, as the Ask box's does; the panel's answering line was its progress, so no
+        // `trackGeneration`. Through `showGenerated` it is checked again and gets the generated panels' data model.
+        if (screen) dashboard.showGenerated(screen.components);
+        dashboard.status(shown);
       } finally {
         store.setChatBusy(false);
       }
@@ -288,6 +348,14 @@ export const chatAgent: Agent = {
       const { message, proposal, found } = openProposal(store, input);
       store.setChatProposal(message, proposal, 'dismissed');
       dashboard.status(`Dismissed "${found.title}".`);
+    },
+    // Opens the screen of an answer again (`message` is its index in the conversation, as for `chat.accept`). No model call.
+    screen: (input, { store, dashboard }) => {
+      const { message } = input;
+      const found = typeof message === 'number' && Number.isInteger(message) ? store.chatMessages()[message]?.screen : undefined;
+      if (!found) throw new Error(NO_SCREEN);
+      dashboard.showGenerated(found.components);
+      dashboard.status(`Opened the screen "${found.title}".`);
     },
   },
 };
