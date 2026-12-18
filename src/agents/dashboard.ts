@@ -27,6 +27,8 @@ export const CHAT_SURFACE = 'chat';
 export const CHAT_ANSWERING = 'agent-mut is answering…';
 /** What an empty conversation offers to ask; each is sent as it is. */
 export const CHAT_SUGGESTIONS = ['What is blocked, and why?', 'What happened in the last run?', 'What should I look at next?'];
+/** The fourth suggestion of an empty conversation: it fills the field with `fill` instead of sending. */
+export const CHAT_IDEA = { text: 'I have an idea…', fill: 'I have an idea: ' };
 /** What the Traces section and the tree panel show while Langfuse is being read. */
 export const READING_LANGFUSE = 'Reading from Langfuse…';
 export const GENERATED_PREFIX = 'gen_';
@@ -55,10 +57,36 @@ const clockTime = (time: string): string => new Date(time).toLocaleTimeString('e
  * The chat panel: the messages of the current conversation (oldest first, the list kept at its end), the answering
  * line, the suggestions of an empty conversation, the field and its buttons. It binds to `/chat` and `/input` only:
  * what shows depends on the data (an empty text and an empty suggestion list take no room), so the components never
- * change. A user message is plain text; the answer is Markdown.
+ * change. A user message is plain text; the answer is Markdown. Under an answer, each proposal is a card: its title
+ * as plain text, its body as Markdown, then the buttons of an open one (`open`), the button of an added one
+ * (`added`) or the line of a dismissed one (`state`), each list or text empty when it does not apply.
  */
 export function chatComponents(): Component[] {
   const ui = new Builder('chat');
+  const which = { message: bind('message'), proposal: bind('proposal') };
+  const decide = ui.row(
+    [
+      ui.add('Button', { child: ui.text(bind('add')), action: event('chat.accept', which), variant: 'primary' }),
+      ui.add('Button', { child: ui.text('Dismiss'), action: event('chat.dismiss', which) }),
+    ],
+    {},
+    'chat_proposal_open',
+  );
+  const added = ui.add('Button', { child: ui.text(bind('label')), action: event('spec.open', { id: bind('id') }) }, 'chat_proposal_added');
+  const proposal = ui.add(
+    'Card',
+    {
+      child: ui.column([
+        // Model output: the title is plain text, the body Markdown that the renderers escape like every answer.
+        ui.add('Text', { text: bind('title'), plain: true, variant: 'h4' }),
+        ui.add('Text', { text: bind('body') }),
+        ui.row(each('open', decide)),
+        ui.row(each('added', added)),
+        ui.add('Text', { text: bind('state'), plain: true, variant: 'caption' }),
+      ]),
+    },
+    'chat_proposal',
+  );
   const message = ui.add(
     'Card',
     {
@@ -70,17 +98,19 @@ export function chatComponents(): Component[] {
         ui.add('Text', { text: bind('markdown') }),
         // "Read: spec #92, …" under an answer that looked things up; empty otherwise.
         ui.add('Text', { text: bind('read'), plain: true, variant: 'caption' }),
+        ui.column(each('proposals', proposal)),
       ]),
     },
     'chat_message',
   );
   const suggestion = ui.add('Button', { child: ui.text(bind('text')), action: event('chat.send', { text: bind('text') }) }, 'chat_suggestion');
+  const idea = ui.add('Button', { child: ui.text(bind('text')), action: event('chat.fill', { text: bind('fill') }) }, 'chat_idea');
   ui.column(
     [
       ui.text('Chat', 'h3'),
       ui.add('List', { children: each('/chat/messages', message), stickToEnd: true }, 'chat_messages'),
       ui.add('Text', { text: bind('/chat/answering'), variant: 'caption', '@accessibility': { live: 'polite' } }, 'chat_answering'),
-      ui.row(each('/chat/suggestions', suggestion), {}, 'chat_suggestions'),
+      ui.row([ui.row(each('/chat/suggestions', suggestion)), ui.row(each('/chat/ideas', idea))], {}, 'chat_suggestions'),
       ui.add('TextField', { label: 'Message', value: bind('/input'), variant: 'longText' }, 'chat_input'),
       ui.row([ui.button('Send', event('chat.send', { text: bind('/input') }), 'primary'), ui.button('New conversation', event('chat.new'))]),
     ],
@@ -337,6 +367,12 @@ export class Dashboard {
     if (this.surfaces.has(CHAT_SURFACE)) this.surfaces.setData(CHAT_SURFACE, '/input', '');
   }
 
+  /** Opens the chat panel when it is closed and puts `text` in its field; nothing is sent. */
+  fillChatInput(text: string): void {
+    this.openChat();
+    this.surfaces.setData(CHAT_SURFACE, '/input', text);
+  }
+
   closeSurface(surfaceId: string): void {
     if (surfaceId === EDITOR_SURFACE) this.editing = undefined;
     if (surfaceId === ANSWER_SURFACE) this.answering = undefined;
@@ -500,18 +536,28 @@ export class Dashboard {
   /**
    * The conversation as the chat panel shows it: who wrote each message and when, its text as `plain` (the user's)
    * or `markdown` (the answer) with the other one empty, `read` ("Read: spec #92, …" or empty), the answering line,
-   * and the suggestions while it is empty.
+   * the proposals of an answer, the answering line, and the suggestions while it is empty. A message and a proposal
+   * are named by their index in the stored conversation, as `chat.accept` and `chat.dismiss` look them up.
    */
   private chatPanelData(): JsonObject {
     const messages = this.store.chatMessages();
+    const first = this.store.flow.columns[0]?.title ?? 'Backlog';
     return {
-      messages: messages.map((m) => {
+      messages: messages.map((m, index) => {
         const user = m.role === 'user';
         const read = m.read && m.read.length > 0 ? `Read: ${m.read.join(', ')}` : '';
-        return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text, read };
+        const proposals = (m.proposals ?? []).map((p, at) => ({
+          title: p.title,
+          body: p.body,
+          open: p.state === 'open' ? [{ message: index, proposal: at, add: `Add to ${first}` }] : [],
+          added: p.state === 'added' && p.card ? [{ label: `Added as ${p.card}`, id: p.card }] : [],
+          state: p.state === 'dismissed' ? 'Dismissed' : '',
+        }));
+        return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text, read, proposals };
       }),
       answering: this.store.chatBusy ? CHAT_ANSWERING : '',
       suggestions: messages.length === 0 ? CHAT_SUGGESTIONS.map((text) => ({ text })) : [],
+      ideas: messages.length === 0 ? [CHAT_IDEA] : [],
     };
   }
 

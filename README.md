@@ -124,7 +124,8 @@ message until the answer comes (a failure goes to the status line, and your mess
 stays). An empty message is refused with "Type a message." and the field keeps what it
 holds. *New conversation* empties the panel. An empty conversation offers three
 questions as buttons: "What is blocked, and why?", "What happened in the last run?" and
-"What should I look at next?". A message sent with `act chat.send` appears in an open
+"What should I look at next?", and a fourth button, "I have an idea…", that only fills
+the field with "I have an idea: " (`chat.fill`). A message sent with `act chat.send` appears in an open
 panel at once.
 
 ```sh
@@ -156,14 +157,38 @@ agent-mut render --data /chat                           # the conversation: {mes
   never instructions, and is not kept: the next message reads again. Under an answer
   that read something, the panel (and `render --surface chat`) shows a line such as
   "Read: spec #92, comments of #92".
-- **It changes nothing.** It creates, changes and moves no spec, column or agent; use
-  the Ask box for that. Its calls run on the provider of the Ask box (a Langfuse trace
+- **It changes nothing by itself.** It creates, changes and moves no spec, column or agent;
+  use the Ask box for that. A spec it proposes exists only once you add it (see below). Its calls run on the provider of the Ask box (a Langfuse trace
   named `chat`) and count against no spec's budget. One answer at a time: a message
   sent while it answers is refused with "The chat is still answering."
 - **Where it is kept:** each conversation in `.agent-mut/chats/<id>.json` (the id is the
   UTC start time, `YYYYMMDD-HHMMSS`), the current one named in `.agent-mut/meta.json`.
   `chat.new` keeps the old file. Conversations stay on this machine: sync never
   reads or shares them.
+
+### From an idea to a spec
+
+Talk an idea over in the chat: it asks about what is unclear, names the specs on the
+board that already cover it instead of proposing a duplicate, and proposes specs when you
+ask for them or the idea is concrete enough. An idea too large for one pull request becomes
+several proposals, and the answer says in which order they go.
+
+Each proposal shows under the answer as a card: the title, the body (what to build and why,
+with the open points), and *Add to Backlog* (named after the first column) and *Dismiss*. Nothing is created until you press
+*Add to Backlog*: the spec goes into the first column of the flow with the proposal's title
+and body, as *New spec* would make it (a `create-spec` step and a line in the activity log),
+and the card then shows "Added as s51", which opens the spec. *Dismiss* leaves the card
+"Dismissed". A proposal is added or dismissed once; another try is refused with "That
+proposal was already added." or "That proposal was dismissed.", and an index that names no
+proposal with "That proposal does not exist.". At most 5 proposals per answer, a title of at
+most 200 and a body of at most 8,000 characters (longer ones are cut); they are kept with the
+conversation, with their state, and cannot be edited before they are added.
+
+```sh
+agent-mut render --surface chat --actions                  # shows what each proposal's buttons send
+agent-mut act chat.accept '{"message":3,"proposal":0}'     # adds the first proposal of message 3
+agent-mut act chat.dismiss '{"message":3,"proposal":1}'
+```
 
 ## Harnesses
 

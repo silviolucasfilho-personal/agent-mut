@@ -159,15 +159,34 @@ export interface ChatMessage {
   time: string;
   /** Of an answer: what the chat read for it, as short labels such as `spec #92`; absent when it read nothing. */
   read?: string[];
+  /** Of an answer: the specs it proposed; absent when it proposed none. */
+  proposals?: ChatProposal[];
+}
+
+/** A spec the chat proposed: `open` until a person adds it (`added`, with the id of the new card) or dismisses it. */
+export interface ChatProposal {
+  title: string;
+  body: string;
+  state: 'open' | 'added' | 'dismissed';
+  card?: string;
 }
 
 /** The id of a conversation started at `date`: its UTC time as `YYYYMMDD-HHMMSS`. */
 export const chatIdOf = (date: Date): string => date.toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
 
-/** The message as it is kept: `read` only when it lists something. */
+/** A stored proposal, or undefined when it is not one; `card` only on an added one. */
+const chatProposalOf = (raw: unknown): ChatProposal | undefined => {
+  if (raw === null || typeof raw !== 'object') return undefined;
+  const { title, body, state, card } = raw as Record<string, unknown>;
+  if (typeof title !== 'string' || typeof body !== 'string' || (state !== 'open' && state !== 'added' && state !== 'dismissed')) return undefined;
+  return { title, body, state, ...(state === 'added' && typeof card === 'string' ? { card } : {}) };
+};
+
+/** The message as it is kept: `read` and `proposals` only when they list something. */
 const chatMessageOf = (m: ChatMessage): ChatMessage => {
   const read = Array.isArray(m.read) ? m.read.filter((label): label is string => typeof label === 'string') : [];
-  return { role: m.role, text: m.text, time: m.time, ...(read.length > 0 ? { read } : {}) };
+  const proposals = Array.isArray(m.proposals) ? m.proposals.map(chatProposalOf).filter((p): p is ChatProposal => p !== undefined) : [];
+  return { role: m.role, text: m.text, time: m.time, ...(read.length > 0 ? { read } : {}), ...(proposals.length > 0 ? { proposals } : {}) };
 };
 
 function readChat(raw: unknown): ChatMessage[] {
@@ -751,6 +770,17 @@ export class Store extends EventEmitter {
   addChatMessage(message: ChatMessage): void {
     if (!this.meta.currentChat) this.startChat(new Date());
     this.chatLog.push(chatMessageOf(message));
+    this.writeChat();
+    this.emit('change', 'chat');
+  }
+
+  /** Sets the state of a proposal of the current conversation (with the card of an added one) and writes its file. */
+  setChatProposal(message: number, proposal: number, state: ChatProposal['state'], card?: string): void {
+    const found = this.chatLog[message];
+    const proposals = found?.proposals;
+    if (!found || !proposals?.[proposal]) throw new Error('That proposal does not exist.');
+    const changed = proposals.map((p, index) => (index === proposal ? { title: p.title, body: p.body, state, ...(card ? { card } : {}) } : p));
+    this.chatLog[message] = { ...found, proposals: changed };
     this.writeChat();
     this.emit('change', 'chat');
   }
