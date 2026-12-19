@@ -7,6 +7,8 @@ import type { Check, Level } from '../../cli/doctor.ts';
 import type { Spec, Store } from '../../core/store.ts';
 import { ACTIVITY_PAGE, filterActivity, formatCount } from '../../core/activity.ts';
 import { describeSpecUsage } from '../../core/budget.ts';
+import { DEFAULT_DONE_MODE, filterDone } from '../../core/doneFilter.ts';
+import type { DoneMode } from '../../core/doneFilter.ts';
 import { specProgress } from '../../core/progress.ts';
 import { DEFAULT_CHECK_TIMEOUT_SECONDS, effectiveBudgets } from '../../core/flow.ts';
 import { questionsToAnswer } from '../../core/questions.ts';
@@ -61,10 +63,21 @@ export function settingsData(store: Store, apiKeySet: boolean): JsonObject {
   return { harness: [harness], model: model ?? '', apiAvailable: apiKeySet };
 }
 
-export function boardData(store: Store): JsonObject {
+/** The specs of each column that the board shows: the closing columns are filtered and sorted newest completion first; the rest are as they were. */
+function shownByColumn(store: Store, mode: DoneMode, now: number): Map<string, { shown: Spec[]; total: number }> {
+  const specs = store.specs().sort(specOrder);
+  const result = new Map<string, { shown: Spec[]; total: number }>();
+  for (const column of store.flow.columns) {
+    const inColumn = specs.filter((spec) => spec.column === column.id);
+    result.set(column.id, column.closes ? filterDone(inColumn, mode, now) : { shown: inColumn, total: inColumn.length });
+  }
+  return result;
+}
+
+export function boardData(store: Store, mode: DoneMode = DEFAULT_DONE_MODE, now: number = Date.now()): JsonObject {
   const board: JsonObject = {};
   for (const column of store.flow.columns) board[column.id] = [];
-  for (const spec of store.specs().sort(specOrder)) {
+  for (const spec of [...shownByColumn(store, mode, now).values()].flatMap((entry) => entry.shown)) {
     const cards = board[spec.column];
     if (!Array.isArray(cards)) continue;
     const running = store.running.has(spec.id);
@@ -112,11 +125,14 @@ export function runData(store: Store): JsonObject {
   return { summary: describeRun(store.runs().at(-1), store) };
 }
 
-export function countData(store: Store): JsonObject {
+export function countData(store: Store, mode: DoneMode = DEFAULT_DONE_MODE, now: number = Date.now()): JsonObject {
   const counts: JsonObject = {};
+  const columns = shownByColumn(store, mode, now);
   for (const column of store.flow.columns) {
-    const count = store.specs().filter((spec) => spec.column === column.id).length;
-    counts[column.id] = column.wipLimit ? `${count}/${column.wipLimit}` : String(count);
+    const { shown, total } = columns.get(column.id)!;
+    // A closing column says how many of its specs are shown, e.g. "50 of 212".
+    if (column.closes) counts[column.id] = `${shown.length} of ${total}`;
+    else counts[column.id] = column.wipLimit ? `${total}/${column.wipLimit}` : String(total);
   }
   return counts;
 }

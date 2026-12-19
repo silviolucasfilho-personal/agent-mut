@@ -53,6 +53,8 @@ export interface Spec {
   dependencies?: string[];
   /** How many steps of the spec were traced on this machine: the `n` of their trace-id seeds. Never shared. */
   traceCount?: number;
+  /** When the spec entered a closing column (ISO 8601); undefined for specs that were done before it was recorded. */
+  completedAt?: string;
 }
 
 /** A comment of a spec's GitHub issue, pulled by sync. Read-only in agent-mut; `id` is the GitHub comment id. */
@@ -461,6 +463,7 @@ export class Store extends EventEmitter {
             ? meta.dependencies.filter((d): d is string => typeof d === 'string')
             : undefined,
         traceCount: typeof meta.traceCount === 'number' && Number.isInteger(meta.traceCount) && meta.traceCount > 0 ? meta.traceCount : undefined,
+        completedAt: typeof meta.completedAt === 'string' ? meta.completedAt : undefined,
       });
     }
 
@@ -617,6 +620,12 @@ export class Store extends EventEmitter {
 
   saveSpec(spec: Spec): void {
     if (!SAFE_ID.test(spec.id)) throw new Error(`Invalid spec id: ${spec.id}`);
+    // The time a spec enters a closing column is recorded here, where every move passes; leaving the column clears it.
+    const before = this.specMap.get(spec.id);
+    if (before && before.column !== spec.column) {
+      const closes = this.flowValue.columns.find((c) => c.id === spec.column)?.closes === true;
+      spec = { ...spec, completedAt: closes ? new Date().toISOString() : undefined };
+    }
     this.specMap.set(spec.id, spec);
     const { id: _id, body, ...meta } = spec;
     writeAtomic(join(this.dir, 'specs', `${spec.id}.md`), encodeDoc(meta, body));
