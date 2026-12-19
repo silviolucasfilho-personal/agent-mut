@@ -45,8 +45,10 @@ test('the reader sends the roots filter and the step marker filter with the same
   const conditions = (marker: boolean): unknown[] => filterOf(query, marker);
   assert.deepEqual(conditions(false)[0], { type: 'null', column: 'parentObservationId', operator: 'is null', value: '' });
   assert.deepEqual(conditions(true)[0], { type: 'stringObject', column: 'metadata', key: 'step', operator: 'contains', value: '' });
-  assert.deepEqual(conditions(true).slice(1), conditions(false).slice(1));
-  assert.equal(conditions(true).length, 4);
+  // Every observation of a step carries `step`, so the marker also asks for the types a step's top can have.
+  assert.deepEqual(conditions(true)[1], { type: 'stringOptions', column: 'type', operator: 'any of', value: ['AGENT', 'SPAN'] });
+  assert.deepEqual(conditions(true).slice(2), conditions(false).slice(1));
+  assert.equal(conditions(true).length, 5);
 
   const filters: unknown[] = [];
   const step = { id: 'top', traceId: 't1', name: 'reviewer', startTime: '2026-01-02T10:00:00Z', sessionId: 'owner/project#7', metadata: { step: 'reviewer', outcome: 'approved', run: 'r1' } };
@@ -59,7 +61,12 @@ test('the reader sends the roots filter and the step marker filter with the same
       first.column === 'parentObservationId'
         ? // The roots filter matches the step too (as a Langfuse that answers it would), and a child of it.
           [{ ...step, parentObservationId: null }, { id: 'kid', traceId: 't1', name: 'call-model', startTime: '2026-01-02T10:00:01Z', parentObservationId: 'top', metadata: { outcome: 'approved', run: 'r1' } }]
-        : [{ ...step, parentObservationId: 'missing' }];
+        : // The marker read: the step, and a tool of another step whose top is not in this result. It carries `step` too
+          // (the metadata is propagated to every observation), and must not be listed as a step.
+          [
+            { ...step, parentObservationId: 'missing' },
+            { id: 'leak', traceId: 't2', name: 'post-review', type: 'TOOL', startTime: '2026-01-02T11:00:00Z', sessionId: 'owner/project#7', parentObservationId: 'elsewhere', metadata: { step: 'reviewer', outcome: 'approved', run: 'r1' } },
+          ];
     return json({ data: rows, meta: {} });
   }) as typeof fetch;
   const reader = createLangfuseReader({ publicKey: 'pk', secretKey: 'sk', baseUrl: 'https://langfuse.test' }, fetcher);
