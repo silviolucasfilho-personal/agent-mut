@@ -73,9 +73,35 @@ export const MAX_IN_VALUES = 50;
 export const MAX_TEXT = 200;
 
 /** The components that can show a data view in this version: id, the bound property, the kind of item, and the bindings the view replaces. */
-export const DATA_TARGETS: Record<string, { prop: string; kind: ItemKind; rebind: Record<string, string> }> = {
+export interface DataTarget {
+  prop: string;
+  kind: ItemKind;
+  rebind: Record<string, string>;
+}
+/**
+ * The list components with a fixed id. The Archived and Activity lists are viewed where their data is (`/archived`,
+ * `/log/rows`), so they rebind nothing; the graph keeps the full data for its other components.
+ */
+export const DATA_TARGETS: Record<string, DataTarget> = {
   dependencies_graph: { prop: 'nodes', kind: 'graphNode', rebind: { nodes: '/graph/view/nodes', edges: '/graph/view/edges' } },
+  archived_list: { prop: 'children', kind: 'spec', rebind: {} },
+  activity_list: { prop: 'children', kind: 'activity', rebind: {} },
 };
+
+/** A Board column is `board_column_<column id>`; its cards are specs, viewed where they are (`/board/<column id>`). */
+export const BOARD_COLUMN_PREFIX = 'board_column_';
+const BOARD_COLUMN_TARGET: DataTarget = { prop: 'children', kind: 'spec', rebind: {} };
+
+/** What the component `id` can show a view of; undefined when it cannot. */
+export function dataTarget(id: string): DataTarget | undefined {
+  if (id.startsWith(BOARD_COLUMN_PREFIX) && id.length > BOARD_COLUMN_PREFIX.length) return BOARD_COLUMN_TARGET;
+  return Object.hasOwn(DATA_TARGETS, id) ? DATA_TARGETS[id] : undefined;
+}
+
+/** The targets as the model is told of them: the fixed ones, and the columns of the Board in one line. */
+export function describedTargets(): Array<[string, DataTarget]> {
+  return [...Object.entries(DATA_TARGETS), [`${BOARD_COLUMN_PREFIX}<column id>`, BOARD_COLUMN_TARGET]];
+}
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isScalar = (value: unknown): value is Scalar => typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value));
@@ -254,7 +280,7 @@ export function activeViews(changes: Array<{ op: string }>): DataChange[] {
 export function skippedViewParts(changes: Array<{ op: string }>): number {
   let skipped = 0;
   for (const change of activeViews(changes)) {
-    const target = DATA_TARGETS[change.target];
+    const target = dataTarget(change.target);
     if (!target) continue;
     skipped += applyView([], change.view, FIELDS[target.kind]).skipped;
   }

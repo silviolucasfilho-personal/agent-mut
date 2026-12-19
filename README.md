@@ -422,10 +422,19 @@ generated screen). Because the changes sit on top of the built-in tab, a new col
   (`[{"field","direction":"asc"|"desc"}]`), `limit` (up to 500, applied after filter and sort) and, for the graph,
   `withNeighbors` (also keep the specs one step from a kept spec). There is no code or regular expression. It is
   applied by agent-mut on every data update, without the model; the model is called only by the Customize request that
-  makes the change. For now only the Dependencies graph (`dependencies_graph`, `nodes`) accepts it, with the fields `id`,
+  makes the change. The Dependencies graph (`dependencies_graph`, `nodes`) accepts it, with the fields `id`,
   `title`, `state`, `missing`, `cycle`, `dependencyCount` and `dependentCount`; a filter on the nodes also drops the
-  arrows that lose an end. Any other target, an unknown field or operator is refused with a reason and nothing is
-  previewed. A stored view whose field no longer exists is skipped for that part and counted in the mark.
+  arrows that lose an end. So do the cards of a Board column (`board_column_<column id>`, `children`), the Archived
+  list (`archived_list`) and the Activity list (`activity_list`, applied to the lines the Activity filter keeps, before
+  *Show more*). Cards and archived specs have the fields `column`, `title`, `issue`, `shared`, `humanNeeded`,
+  `agentWorking`, `dependencyCount`, `dependentCount`, `inCycle`, `cost`, `iteration`, `updatedAt` and `archived`;
+  Activity lines have `agent`, `kind` (`step` for a line with a trace id, else `note`) and `date`. A column whose view
+  hides cards says "4 of 31 shown", and its limit still counts all its specs (`· limit 31/3`). Dragging, opening a spec
+  and the editor act on the real spec. A drop inside a column that a view sorts is refused with a message; moving a card
+  to another column still works. `hide`, `set` and `add` already work on the components inside a list's template. The
+  Steps list, tables and trees do not take a view yet. Any other target, an unknown field or operator is refused with a
+  reason and nothing is previewed. A stored view whose field no longer exists is skipped for that part and counted in
+  the mark.
 - **The mark.** A customized tab starts with *Customized*, and says how many changes found no target (a component that
   agent-mut no longer has) and were skipped.
 - **Reset to default.** The mark's *Reset to default* asks first, then deletes the file and brings the built-in tab

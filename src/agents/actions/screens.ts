@@ -8,7 +8,7 @@ import type { Agent } from '../runtime.ts';
 import { isRecord } from '../steps/shared.ts';
 import { SCREEN_ACTIONS } from './screen.ts';
 import { SET_PROPS, SYSTEM_PREFIX, USER_PREFIX, screenOf } from '../../core/customize.ts';
-import { DATA_TARGETS, FIELDS, MAX_LIMIT, OPERATORS } from '../../core/dataview.ts';
+import { FIELDS, MAX_LIMIT, OPERATORS, describedTargets } from '../../core/dataview.ts';
 
 const CHANGES_SCHEMA = {
   type: 'object',
@@ -36,7 +36,7 @@ const CHANGES_SCHEMA = {
 
 /** The `data` change and the fields it may use, for the components that can show a view now. */
 function dataViewSystem(): string {
-  const targets = Object.entries(DATA_TARGETS).map(([id, target]) => {
+  const targets = describedTargets().map(([id, target]) => {
     const fields = FIELDS[target.kind].map((field) => `${field.name} (${field.type}: ${field.meaning})`).join('; ');
     return `  Component "${id}", prop "${target.prop}", fields: ${fields}.`;
   });

@@ -4,10 +4,11 @@
 
 import type { Json, JsonObject } from '../../a2ui/protocol.ts';
 import type { Check, Level } from '../../cli/doctor.ts';
-import type { Spec, Store } from '../../core/store.ts';
+import type { LogEntry, Spec, Store } from '../../core/store.ts';
 import { ACTIVITY_PAGE, filterActivity, formatCount } from '../../core/activity.ts';
 import { describeSpecUsage } from '../../core/budget.ts';
-import { activeViews, applyGraphView } from '../../core/dataview.ts';
+import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyGraphView, applyView } from '../../core/dataview.ts';
+import type { DataView } from '../../core/dataview.ts';
 import { DEFAULT_DONE_MODE, filterDone } from '../../core/doneFilter.ts';
 import type { DoneMode } from '../../core/doneFilter.ts';
 import { specProgress } from '../../core/progress.ts';
@@ -64,21 +65,76 @@ export function settingsData(store: Store, apiKeySet: boolean): JsonObject {
   return { harness: [harness], model: model ?? '', apiAvailable: apiKeySet };
 }
 
-/** The specs of each column that the board shows: the closing columns are filtered and sorted newest completion first; the rest are as they were. */
-function shownByColumn(store: Store, mode: DoneMode, now: number): Map<string, { shown: Spec[]; total: number }> {
+/** The `data` change that views the list `target` (a component shown by a built-in tab), if the changes hold one. */
+const viewOf = (changes: Array<{ op: string }>, target: string): DataView | undefined =>
+  activeViews(changes).find((change) => change.target === target && change.prop === 'children')?.view;
+
+/**
+ * The fields of `FIELDS.spec` for each spec, as a function: read from the store once, so that a view over many specs is
+ * cheap. The cost is what the steps of the spec reported; it is absent when none did.
+ */
+export function specFieldsOf(store: Store): (spec: Spec) => Record<string, unknown> {
+  const graph = dependencyGraph(store.specs(), store.flow);
+  const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
+  const dependents = new Map<string, number>();
+  for (const spec of [...store.specs(), ...store.archivedSpecs()]) for (const id of new Set(spec.dependencies ?? [])) dependents.set(id, (dependents.get(id) ?? 0) + 1);
+  const costs = new Map<string, number>();
+  for (const step of store.steps()) if (step.kind === 'step' && typeof step.cost === 'number') costs.set(step.spec, (costs.get(step.spec) ?? 0) + step.cost);
+  const titles = new Map(store.flow.columns.map((column) => [column.id, column.title]));
+  return (spec) => ({
+    column: titles.get(spec.column) ?? spec.column,
+    title: spec.title,
+    issue: spec.issue,
+    shared: !spec.dirty,
+    humanNeeded: spec.humanNeeded !== undefined,
+    agentWorking: store.running.has(spec.id),
+    dependencyCount: new Set(spec.dependencies ?? []).size,
+    dependentCount: dependents.get(spec.id) ?? 0,
+    inCycle: nodes.get(spec.id)?.cycle ?? false,
+    cost: costs.get(spec.id),
+    iteration: '',
+    updatedAt: spec.updatedAt,
+    archived: spec.archived === true,
+  });
+}
+
+/** The fields of an Activity entry (`FIELDS.activity`): a line that a step wrote has a trace id and is a `step`, the others are `note`s. */
+export const activityFields = (entry: LogEntry): Record<string, unknown> => ({ agent: entry.agent, kind: entry.traceId ? 'step' : 'note', date: entry.time });
+
+/** `specs` with the view of `target` applied, in the order of the view; `specs` as they were when no change views `target`. */
+function viewSpecs(store: Store, specs: Spec[], changes: Array<{ op: string }>, target: string): Spec[] {
+  const view = viewOf(changes, target);
+  if (!view) return specs;
+  const fieldsOf = specFieldsOf(store);
+  return applyView(specs.map((spec) => ({ ...fieldsOf(spec), spec })), view, FIELDS.spec).items.map((item) => item.spec);
+}
+
+/**
+ * The specs of each column that the board shows: the closing columns are filtered and sorted newest completion first;
+ * the rest are as they were. A column with a view (`board_column_<id>`) shows the view of all its specs instead, and
+ * `viewed` says so. `total` is always the whole column, which is what the limit counts.
+ */
+function shownByColumn(store: Store, mode: DoneMode, now: number, changes: Array<{ op: string }> = []): Map<string, { shown: Spec[]; total: number; viewed: boolean }> {
   const specs = store.specs().sort(specOrder);
-  const result = new Map<string, { shown: Spec[]; total: number }>();
+  const result = new Map<string, { shown: Spec[]; total: number; viewed: boolean }>();
   for (const column of store.flow.columns) {
     const inColumn = specs.filter((spec) => spec.column === column.id);
-    result.set(column.id, column.closes ? filterDone(inColumn, mode, now) : { shown: inColumn, total: inColumn.length });
+    if (viewOf(changes, `${BOARD_COLUMN_PREFIX}${column.id}`)) {
+      const ordered = column.closes ? filterDone(inColumn, 'all', now).shown : inColumn;
+      result.set(column.id, { shown: viewSpecs(store, ordered, changes, `${BOARD_COLUMN_PREFIX}${column.id}`), total: inColumn.length, viewed: true });
+    } else result.set(column.id, { ...(column.closes ? filterDone(inColumn, mode, now) : { shown: inColumn, total: inColumn.length }), viewed: false });
   }
   return result;
 }
 
-export function boardData(store: Store, mode: DoneMode = DEFAULT_DONE_MODE, now: number = Date.now()): JsonObject {
+/**
+ * The board. `changes` are the `data` changes of the Board tab (stored, and previewed): a column with one shows the cards
+ * its view keeps, in its order. Every card keeps the id of its spec.
+ */
+export function boardData(store: Store, mode: DoneMode = DEFAULT_DONE_MODE, now: number = Date.now(), changes: Array<{ op: string }> = []): JsonObject {
   const board: JsonObject = {};
   for (const column of store.flow.columns) board[column.id] = [];
-  for (const spec of [...shownByColumn(store, mode, now).values()].flatMap((entry) => entry.shown)) {
+  for (const spec of [...shownByColumn(store, mode, now, changes).values()].flatMap((entry) => entry.shown)) {
     const cards = board[spec.column];
     if (!Array.isArray(cards)) continue;
     const running = store.running.has(spec.id);
@@ -104,17 +160,15 @@ export function boardData(store: Store, mode: DoneMode = DEFAULT_DONE_MODE, now:
   return board;
 }
 
-export function archivedData(store: Store): Json {
-  return store
-    .archivedSpecs()
-    .sort(specOrder)
-    .map((spec) => ({
-      id: spec.id,
-      title: spec.title,
-      ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
-      state: spec.dirty ? 'not shared' : 'shared',
-      tone: spec.dirty ? 'warn' : 'ok',
-    }));
+/** The Archived list; with a `data` change on `archived_list` (`changes`), the specs its view keeps, in its order. */
+export function archivedData(store: Store, changes: Array<{ op: string }> = []): Json {
+  return viewSpecs(store, store.archivedSpecs().sort(specOrder), changes, 'archived_list').map((spec) => ({
+    id: spec.id,
+    title: spec.title,
+    ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
+    state: spec.dirty ? 'not shared' : 'shared',
+    tone: spec.dirty ? 'warn' : 'ok',
+  }));
 }
 
 /**
@@ -133,13 +187,18 @@ export function runData(store: Store): JsonObject {
   return { summary: describeRun(store.runs().at(-1), store) };
 }
 
-export function countData(store: Store, mode: DoneMode = DEFAULT_DONE_MODE, now: number = Date.now()): JsonObject {
+/**
+ * The count of each column. A column whose view hides specs says "4 of 31 shown", and the limit of the column still
+ * counts all of its specs: "4 of 31 shown · limit 31/3".
+ */
+export function countData(store: Store, mode: DoneMode = DEFAULT_DONE_MODE, now: number = Date.now(), changes: Array<{ op: string }> = []): JsonObject {
   const counts: JsonObject = {};
-  const columns = shownByColumn(store, mode, now);
+  const columns = shownByColumn(store, mode, now, changes);
   for (const column of store.flow.columns) {
-    const { shown, total } = columns.get(column.id)!;
+    const { shown, total, viewed } = columns.get(column.id)!;
+    if (viewed && shown.length < total) counts[column.id] = `${shown.length} of ${total} shown${column.wipLimit ? ` · limit ${total}/${column.wipLimit}` : ''}`;
     // A closing column says how many of its specs are shown, e.g. "50 of 212".
-    if (column.closes) counts[column.id] = `${shown.length} of ${total}`;
+    else if (column.closes) counts[column.id] = `${shown.length} of ${total}`;
     else counts[column.id] = column.wipLimit ? `${total}/${column.wipLimit}` : String(total);
   }
   return counts;
@@ -206,8 +265,11 @@ export const DEFAULT_ACTIVITY_VIEW: ActivityView = { text: '', shown: ACTIVITY_P
  * The Activity tab: the lines that match the filter, newest first, as many as `view.shown`; the count line
  * ("60 of 187 lines": shown, and matching); and `showMore`, one item while matching lines are left to show.
  */
-export function logData(store: Store, view: ActivityView = DEFAULT_ACTIVITY_VIEW): JsonObject {
-  const matching = filterActivity(store.activity(), view);
+export function logData(store: Store, view: ActivityView = DEFAULT_ACTIVITY_VIEW, changes: Array<{ op: string }> = []): JsonObject {
+  const found = filterActivity(store.activity(), view);
+  // A `data` change on `activity_list` is applied to the lines the filter keeps, before the page is cut.
+  const custom = viewOf(changes, 'activity_list');
+  const matching = custom ? applyView(found.map((entry) => ({ ...activityFields(entry), entry })), custom, FIELDS.activity).items.map((item) => item.entry) : found;
   const shown = matching.slice(0, view.shown);
   return {
     rows: shown.map((entry) => {
