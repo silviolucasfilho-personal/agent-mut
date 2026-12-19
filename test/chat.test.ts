@@ -640,6 +640,23 @@ test('the header Ask field sends to the chat: the field is emptied and the chat 
   assert.ok(surfaces.has(CHAT_SURFACE));
 });
 
+test('"add a column Test after Build" typed in the header field: chat opens with a proposal, the flow changes only after Apply', async () => {
+  const kept = workspace({ llm: new FakeLlm([]) }).store.flow.columns.map((c) => ({ id: c.id, title: c.title }));
+  const answer = { reply: 'I will add it.', lookups: [], proposals: [], operations: [{ op: 'setFlow', columns: [...kept, { title: 'Test' }] }] };
+  const { store, surfaces, act } = workspace({ llm: new FakeLlm([answer]) });
+  const before = store.flow.columns.map((c) => c.title);
+  surfaces.setData(APP_SURFACE, '/prompt', 'add a column Test after Build');
+  // The header's Ask button sends the field's text with `chat.send`.
+  await act('chat.send', { text: 'add a column Test after Build' });
+  assert.ok(surfaces.has(CHAT_SURFACE));
+  assert.deepEqual(store.chatMessages().map((m) => m.role), ['user', 'assistant']);
+  assert.equal(store.chatMessages()[1]!.proposals![0]!.state, 'open');
+  assert.deepEqual(store.flow.columns.map((c) => c.title), before);
+  await act('chat.accept', { message: 1, proposal: 0 });
+  assert.deepEqual(store.flow.columns.map((c) => c.title), [...before, 'Test']);
+  assert.match(store.chatMessages()[1]!.proposals![0]!.result!, /^Added the column Test after /);
+});
+
 test('chat.dismiss marks the proposal; accepting it afterwards is refused, and so is dismissing an added one', async () => {
   const { store, surfaces, act } = workspace({ llm: new FakeLlm([proposing('Export', 'Import')]) });
   await act('chat.open');
