@@ -159,9 +159,9 @@ export function chatPrompt(digest: string, window: ChatMessage[], text: string, 
   };
 }
 
-// No operations: the chat answers, names what it wants to read, proposes specs or shows a screen. `lookups`,
-// `proposals` and `screen` are required (empty when unused) so that a provider that wants every field required
-// accepts the schema. The items of `screen.components` are free objects, as in the Ask box's `showSurface`.
+// The chat answers, names what it wants to read, proposes specs, shows a screen or proposes operations. `lookups`,
+// `proposals`, `screen` and `operations` are required (empty when unused) so that a provider that wants every field
+// required accepts the schema. The items of `operations` are the Ask box's, where only `op` is required. The items of `screen.components` are free objects, as in the Ask box's `showSurface`.
 const CHAT_SCHEMA = {
   type: 'object',
   properties: {
