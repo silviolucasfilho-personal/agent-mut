@@ -16,6 +16,17 @@ import { FakeLlm, NoModelLlm, settle, tempProject, workspace } from './helpers.t
 // Saved screens: a generated screen of the Ask box or the chat, saved under a name in `.agent-mut/views/screens/`,
 // and shown again without the model.
 
+/**
+ * The stored components of an open saved screen: without the controls agent-mut adds to it (the Customize row, whose
+ * ids start with `sys_`), and without the references to them in the children of the others.
+ */
+function withoutControls(components: Component[]): Component[] {
+  const added = (id: unknown): boolean => typeof id === 'string' && id.startsWith('sys_');
+  return components
+    .filter((component) => !added(component.id))
+    .map((component) => (Array.isArray(component.children) ? { ...component, children: component.children.filter((child) => !added(child)) } : component));
+}
+
 const table: Component[] = [
   { id: 'root', component: 'Column', children: ['heading', 'rows'] },
   { id: 'heading', component: 'Text', text: 'In Review', variant: 'h3' },
@@ -185,7 +196,7 @@ test('Save screen under a chat screen stores it; after a restart the Screens tab
   const opened = generatedOf(again.surfaces);
   assert.equal(opened.length, 1);
   // As it was saved, without a Save screen bar.
-  assert.deepEqual(componentsOf(again.surfaces, opened[0]!), table);
+  assert.deepEqual(withoutControls(componentsOf(again.surfaces, opened[0]!)), table);
   assert.deepEqual((again.surfaces.data(opened[0]!) as { specs: Array<{ title: string }> }).specs.map((spec) => spec.title), ['Login', 'Logout']);
   assert.equal(statusOf(again.surfaces), 'Opened the screen "Specs table".');
   assert.deepEqual(generating, []);
@@ -268,7 +279,7 @@ test('asked to show the specs table while "Specs table" exists, the chat opens t
   assert.match(llm.requests[0]!.system, /put its exact name in "openScreen"/);
   const opened = generatedOf(surfaces);
   assert.equal(opened.length, 1);
-  assert.deepEqual(componentsOf(surfaces, opened[0]!), table);
+  assert.deepEqual(withoutControls(componentsOf(surfaces, opened[0]!)), table);
   const answer = store.chatMessages()[1]!;
   assert.equal(answer.text, 'Here are the specs.\n\nOpened the saved screen "Specs table".');
   assert.equal(answer.screen, undefined);
@@ -296,7 +307,7 @@ test('the Ask box gets the saved screen names and opens one by name without gene
   assert.match(llm.requests[0]!.system, /\{"op":"openScreen","name"\}/);
   const opened = generatedOf(surfaces);
   assert.equal(opened.length, 1);
-  assert.deepEqual(componentsOf(surfaces, opened[0]!), table);
+  assert.deepEqual(withoutControls(componentsOf(surfaces, opened[0]!)), table);
   assert.equal(statusOf(surfaces), 'Done. Opened the saved screen "Specs table".');
 });
 

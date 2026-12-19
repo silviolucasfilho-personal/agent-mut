@@ -95,7 +95,8 @@ test('the header has a Langfuse button that opens the panel; with Langfuse off t
   await act('langfuse.open');
   assert.ok(surfaces.has(LANGFUSE_SURFACE));
   // The sentence is plain text: the Markdown render escapes its underscores.
-  assert.equal(markdownOf(surfaces, LANGFUSE_SURFACE), LANGFUSE_OFF.replace(/_/g, '\\_'));
+  // Then the Customize control that every panel has.
+  assert.equal(markdownOf(surfaces, LANGFUSE_SURFACE), `${LANGFUSE_OFF.replace(/_/g, '\\_')}\n\n[Customize]`);
   await act('langfuse.traces', { issue: '7' });
   assert.equal(statusOf(surfaces), `⚠ ${LANGFUSE_OFF}`);
 });

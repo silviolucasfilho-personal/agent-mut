@@ -377,10 +377,30 @@ generated screen). Because the changes sit on top of the built-in tab, a new col
 Every tab and every panel (spec editor, answers, chat, trace tree, Health, Settings, run report, archive confirmation,
 Langfuse) gives its buttons, fields and pickers ids made of the screen and a role (`spec_save`, `answers_send`), never a
 counter, so that they are the same after a restart or a change of data. Reserved ids start with `sys_` and added
-components with `user_` (underscore, not a dot). Customizing a panel is not available yet.
+components with `user_` (underscore, not a dot). A saved screen that uses a `sys_` id is refused, when it is saved and
+when it is loaded.
 
-Asking the model for changes in words (Customize, preview, Save) and customizing panels and saved screens are not part
-of this version yet; the stored files and their checks are.
+### Customize a tab, a panel or a saved screen
+
+Every tab, every panel (the spec editor and the other modals) and every saved screen has a **Customize** button (first
+in a tab, under the content in a panel or a saved screen). A customization of a panel is one for all its instances: it is
+stored as `.agent-mut/views/custom/spec-editor.json` (also `answers`, `chat`, `trace-tree`, `health`, `settings`,
+`run-report`, `archive`, `langfuse`) and applies to every spec opened in the editor. It opens a field, "What should
+change on this screen?" (for example "hide the iteration row"). Sending it calls the model once, with the tab's
+components as you see them now (customization included) and their ids; the call shows in the usual pill, and if it
+fails the pill shows the error and nothing is stored. The answer is checked, then shown as a preview of the tab, marked "Preview, not saved", with how many changes
+found no target:
+
+- **Save** appends the changes to the ones already stored for the tab or panel (`.agent-mut/views/custom/<screen>.json`);
+  from then on it shows them with no model call. For a saved screen, Save overwrites the saved screen itself
+  (`.agent-mut/views/screens/`): it is a screen of its own, so it has no Reset; change it again or delete it.
+- **Try again** reopens the field with the same request.
+- **Discard** closes the preview. Nothing is stored.
+
+Changes that are refused (an action or binding change, the Customize or Reset controls, a button with an action a screen
+may not send) are not previewed; a message says why. To go back to the built-in tab, use **Reset to default** in the
+mark; it is on tabs and panels only. A screen that is open in another browser tab shows a saved customization the next
+time it loads that screen; when two tabs save the same screen, the last write wins.
 
 ## Harnesses
 

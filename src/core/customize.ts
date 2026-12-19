@@ -111,6 +111,12 @@ function within(byId: Map<string, Component>, root: string): Set<string> {
   return found;
 }
 
+/** The components of the screen whose top component is `root`: what a change can target, in their order. */
+export function screenOf(components: Component[], root: string): Component[] {
+  const inside = within(new Map(components.map((component) => [component.id, component])), root);
+  return components.filter((component) => inside.has(component.id));
+}
+
 /**
  * Applies `changes` to the components of one screen whose top component is `root`, in order, and returns the new list
  * with how many changes were skipped: a target or parent that is not inside the screen, a move into itself, a `set`

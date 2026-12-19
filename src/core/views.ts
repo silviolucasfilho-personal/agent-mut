@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component } from '../a2ui/protocol.ts';
 import { screenActionProblems } from '../agents/actions/screen.ts';
-import { validateChanges } from './customize.ts';
+import { SYSTEM_PREFIX, validateChanges } from './customize.ts';
 import type { Change } from './customize.ts';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -58,6 +58,9 @@ export function savedAtLabel(savedAt: string): string {
 export function screenProblem(components: unknown): string | undefined {
   const problems = validateComponents(components, { requireRoot: true });
   if (problems.length > 0) return problems[0];
+  // The ids that start with `sys_` are agent-mut's own controls (Customize, Reset): a stored screen cannot use them.
+  const reserved = (components as Component[]).find((component) => component.id.startsWith(SYSTEM_PREFIX));
+  if (reserved) return `"${reserved.id}" uses an id that is reserved for agent-mut's controls`;
   return screenActionProblems(components)[0];
 }
 
@@ -129,6 +132,17 @@ export class ViewStore {
     const entry: ScreenEntry = { id: randomUUID().slice(0, 13).toLowerCase(), name, source: input.source, savedAt: new Date().toISOString(), components: input.components };
     this.write(entry);
     return entry;
+  }
+
+  /** Overwrites the components of a saved screen (Customize on a saved screen); nothing is written when they are refused. */
+  update(id: string, components: Component[]): ScreenEntry {
+    const entry = this.get(id);
+    if (!entry) throw new Error(NO_SAVED_SCREEN);
+    const problem = screenProblem(components);
+    if (problem) throw new Error(`The screen cannot be saved: ${problem}.`);
+    const updated = { ...entry, components };
+    this.write(updated);
+    return updated;
   }
 
   /** Renames a saved screen with the rules of Save. A refused file cannot be renamed: it can only be deleted. */

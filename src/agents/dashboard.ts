@@ -13,7 +13,10 @@ import type { IssueTraceRow, QuietRead, TraceReads, TreeNode } from '../langfuse
 import { effectiveAssistant } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
-import { CUSTOM_TABS, customizeApp } from './views/custom.ts';
+import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customizeScreen } from './views/custom.ts';
+import type { CustomScreen, CustomizeSession } from './views/custom.ts';
+import { applyChanges, validateChanges } from '../core/customize.ts';
+import type { Change } from '../core/customize.ts';
 import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, agentData, archivedData, boardData, commentData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
@@ -27,7 +30,7 @@ import { DEFAULT_PERIOD, insightsData, periodSince } from './views/insights.ts';
 import { DEFAULT_DONE_MODE } from '../core/doneFilter.ts';
 import type { DoneMode } from '../core/doneFilter.ts';
 import type { Period } from './views/insights.ts';
-import { ViewStore, savedAtLabel, sourceLabel, viewsDir } from '../core/views.ts';
+import { ViewStore, savedAtLabel, screenProblem, sourceLabel, viewsDir } from '../core/views.ts';
 import { SAVE_SCREEN_ACTION } from './actions/screen.ts';
 import type { ScreenEntry, ScreenSource } from '../core/views.ts';
 
@@ -50,6 +53,27 @@ export const READING_LANGFUSE = 'Reading from Langfuse…';
 export const GENERATED_PREFIX = 'gen_';
 export const AGENT_PREFIX = 'agent_';
 export const agentSurfaceId = (agent: string): string => `${AGENT_PREFIX}${agent.replace(/-/g, '_')}`;
+
+/**
+ * The modals that Customize can change, by surface: one customization per kind of modal, for every instance of it
+ * (every spec in the editor). The control goes under the content, so that what a modal starts with stays first.
+ */
+export const CUSTOM_MODALS: ReadonlyArray<CustomScreen & { surface: string }> = [
+  { surface: EDITOR_SURFACE, id: 'spec-editor', title: 'Spec editor' },
+  { surface: ANSWER_SURFACE, id: 'answers', title: 'Answers' },
+  { surface: CHAT_SURFACE, id: 'chat', title: 'Chat' },
+  { surface: TRACE_TREE_SURFACE, id: 'trace-tree', title: 'Trace tree' },
+  { surface: HEALTH_SURFACE, id: 'health', title: 'Health' },
+  { surface: SETTINGS_SURFACE, id: 'settings', title: 'Settings' },
+  { surface: RUN_REPORT_SURFACE, id: 'run-report', title: 'Run report' },
+  { surface: ARCHIVE_SURFACE, id: 'archive', title: 'Archive confirmation' },
+  { surface: LANGFUSE_SURFACE, id: 'langfuse', title: 'Langfuse' },
+].map((modal) => ({ ...modal, root: 'root', kind: 'modal' as const }));
+
+/** A screen that Customize works on, with the surface that shows it. */
+type OpenScreen = CustomScreen & { surface: string };
+
+const mergeById = (before: Component[], changed: Component[]): Component[] => [...new Map([...before, ...changed].map((component) => [component.id, component])).values()];
 
 // The Save screen bar under a generated screen of the Ask box or the chat. The model's `root` becomes `SCREEN_BODY`
 // inside a new root, so that the bar is part of the surface; these ids are reserved, and a generated screen that uses
@@ -147,12 +171,34 @@ export class Dashboard {
   private screenToDelete: string | undefined;
   /** The built-in tab whose Reset to default waits for a confirmation. */
   private resetAsked: string | undefined;
+  /** The tab that is being customized: its request field is open, or its changes are previewed and not stored. */
+  private customizing: CustomizeSession | undefined;
+  /** The components of the modals and saved screens as they were built, before their customization: Customize rebuilds from these. */
+  private readonly baseOf = new Map<string, Component[]>();
 
   constructor(store: Store, surfaces: Surfaces, info: string) {
     this.store = store;
     this.surfaces = surfaces;
     this.info = info;
     this.views = new ViewStore(viewsDir(store.dir), (message) => store.log('views', message));
+    // Every modal and saved screen goes through its customization when it is shown; the app surface does in `appComponents`.
+    surfaces.decorate = (surfaceId, components, mode) => this.decorate(surfaceId, components, mode);
+  }
+
+  private decorate(surfaceId: string, components: Component[], mode: 'create' | 'update' | 'replace'): Component[] | undefined {
+    const screen = this.screenOfSurface(surfaceId);
+    if (!screen) return undefined;
+    const base = mode === 'update' ? mergeById(this.baseOf.get(surfaceId) ?? [], components) : components;
+    this.baseOf.set(surfaceId, base);
+    return customizeScreen(base, this.views, screen, this.resetAsked, this.customizing);
+  }
+
+  /** The customizable screen that a surface other than the app shows: a modal, or an open saved screen. */
+  private screenOfSurface(surfaceId: string): CustomScreen | undefined {
+    const modal = CUSTOM_MODALS.find((candidate) => candidate.surface === surfaceId);
+    if (modal) return modal;
+    const shown = this.shownScreens.get(surfaceId);
+    return shown && 'saved' in shown ? { id: `${SAVED_PREFIX}${shown.saved}`, root: 'root', title: this.views.get(shown.saved)?.name ?? 'Saved screen', kind: 'saved' } : undefined;
   }
 
   start(): void {
@@ -189,6 +235,8 @@ export class Dashboard {
       screens,
       // Apart from `/screens`, so that refreshing the list never overwrites what is typed.
       screensForm: { name: '' },
+      // The request field of Customize.
+      customize: { request: '' },
     });
     this.store.on('change', (kind: ChangeKind) => {
       // Many changes in one turn (a sync, for example) become one refresh.
@@ -584,6 +632,10 @@ export class Dashboard {
   closeSurface(surfaceId: string): void {
     if (surfaceId === EDITOR_SURFACE) this.editing = undefined;
     if (surfaceId === ANSWER_SURFACE) this.answering = undefined;
+    // A Customize request that was open on this surface ends with it.
+    const closing = this.screenOfSurface(surfaceId);
+    if (closing && this.customizing?.screen === closing.id) this.customizing = undefined;
+    this.baseOf.delete(surfaceId);
     if (surfaceId === LANGFUSE_SURFACE) this.langfuseOpened++;
     if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId === SETTINGS_SURFACE || surfaceId === TRACE_TREE_SURFACE || surfaceId === CHAT_SURFACE || surfaceId === RUN_REPORT_SURFACE || surfaceId === HEALTH_SURFACE || surfaceId === LANGFUSE_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
       this.surfaces.delete(surfaceId);
@@ -633,8 +685,9 @@ export class Dashboard {
     const existing = this.surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
     for (const id of existing.slice(0, Math.max(0, existing.length - 2))) this.surfaces.delete(id);
     for (const id of this.shownScreens.keys()) if (!this.surfaces.has(id)) this.shownScreens.delete(id);
-    this.surfaces.create(surfaceId, shown, savable ? { ...this.generatedData(), saveScreen: { name: '', note: '' } } : this.generatedData());
+    // Recorded first: the surface's customization control depends on whether it is a saved screen.
     this.shownScreens.set(surfaceId, { components, ...from });
+    this.surfaces.create(surfaceId, shown, savable ? { ...this.generatedData(), saveScreen: { name: '', note: '' } } : this.generatedData());
     return surfaceId;
   }
 
@@ -712,8 +765,9 @@ export class Dashboard {
   keepScreen(): void {
     this.screenToDelete = undefined;
     if (this.resetAsked !== undefined) {
+      const asked = this.resetAsked;
       this.resetAsked = undefined;
-      this.surfaces.replaceComponents(APP_SURFACE, this.appComponents());
+      this.refreshScreen(asked, true);
     }
     this.refreshScreens();
   }
@@ -905,30 +959,150 @@ export class Dashboard {
     const choices = stepsOptions(this.store.steps(), this.stepsFilter.run);
     this.stepsChoices = JSON.stringify(choices);
     // Every tab goes through the customizations stored in `.agent-mut/views/custom/`; no model is called.
-    return customizeApp(appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: choices }), this.views, this.resetAsked);
+    return customizeApp(appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: choices }), this.views, this.resetAsked, this.customizing);
   }
 
-  /** Asks, in the tab's Customized mark, whether to reset its customization. */
+  // Customize: the control of a tab, a modal or a saved screen, one model call in the agent, the preview, Save. Only the
+  // surface of the screen is rebuilt, so that what is typed in the fields of other surfaces stays.
+
+  /** Opens the request field of a screen (a tab, a modal that is open, or a saved screen that is open). */
+  openCustomize(screen: string): string {
+    const target = this.customScreen(screen);
+    this.surfaces.setData(target.surface, '/customize/request', '');
+    this.showSession({ screen: target.id, stage: 'ask', changes: [], skipped: 0 });
+    return target.title;
+  }
+
+  /** The id of the top component of a screen. */
+  customScreenRoot(screen: string): string {
+    return this.customScreen(screen).root;
+  }
+
+  /**
+   * What the user sees now on a screen (stored customization applied, without a preview): the model is given these
+   * components. A saved screen has no customization: it is what was saved.
+   */
+  customizedScreen(screen: string): Component[] {
+    const target = this.customScreen(screen);
+    const saved = this.customizing;
+    this.customizing = undefined;
+    try {
+      if (target.kind === 'tab') return this.appComponents();
+      return customizeScreen(this.baseOf.get(target.surface) ?? [], this.views, target, this.resetAsked);
+    } finally {
+      this.customizing = saved;
+    }
+  }
+
+  /** Sets the Customize request in progress and rebuilds the surface it left and the one it is on, and nothing else. */
+  private showSession(next: CustomizeSession | undefined, replace = false): void {
+    const before = this.customizing;
+    this.customizing = next;
+    for (const id of new Set([before?.screen, next?.screen])) if (id !== undefined) this.refreshScreen(id, replace);
+  }
+
+  /** Rebuilds the surface of a screen; a screen that is no longer open is left alone. */
+  private refreshScreen(screen: string, replace = false): void {
+    const target = this.findScreen(screen);
+    if (!target) return;
+    if (target.kind !== 'tab') this.surfaces.replaceComponents(target.surface, this.baseOf.get(target.surface) ?? []);
+    else if (replace) this.surfaces.replaceComponents(APP_SURFACE, this.appComponents());
+    else this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
+  }
+
+  /** Whether `componentId` is a control that agent-mut added to the saved screen `surfaceId`; the model's components never are (they are checked as saved). */
+  isCustomizeControl(surfaceId: string, componentId: string | undefined): boolean {
+    const shown = this.shownScreens.get(surfaceId);
+    return shown !== undefined && 'saved' in shown && componentId !== undefined && componentId.startsWith(SAVED_CONTROL_PREFIX) && this.surfaces.has(surfaceId);
+  }
+
+  /**
+   * Shows `changes` as a preview on the tab, not stored. Returns the problem when they are refused (nothing is shown
+   * then) or the number of changes that found no target.
+   */
+  showCustomizePreview(screen: string, changes: unknown): { problem: string } | { skipped: number } {
+    const target = this.customScreen(screen);
+    const problems = validateChanges(changes);
+    if (problems.length > 0) return { problem: problems[0]! };
+    // A saved screen is changed as it was saved, and the result is checked as a saved screen (catalog and actions).
+    const current = target.kind === 'saved' ? (this.baseOf.get(target.surface) ?? []) : this.customizedScreen(target.id);
+    const next = applyChanges(current, changes as Change[], target.root);
+    const broken = target.kind === 'saved' ? screenProblem(next.components) : validateComponents(next.components, { requireRoot: true })[0];
+    if (broken) return { problem: broken };
+    this.showSession({ screen: target.id, stage: 'preview', changes: changes as Change[], skipped: next.skipped });
+    return { skipped: next.skipped };
+  }
+
+  /** Back to the request field of the screen, with the text of the request still in it. */
+  retryCustomize(): void {
+    const session = this.customizing;
+    if (!session) throw new Error('There is no preview to change.');
+    this.showSession({ ...session, stage: 'ask', changes: [], skipped: 0 });
+  }
+
+  /** Closes the field or the preview; nothing is stored. */
+  discardCustomize(): void {
+    if (this.customizing) this.showSession(undefined);
+  }
+
+  /**
+   * Stores the previewed changes (checked again): after the changes already stored for a tab or a modal, or over the
+   * stored screen for a saved screen. The screen is shown with them.
+   */
+  saveCustomize(screen: string): string {
+    const target = this.customScreen(screen);
+    const session = this.customizing;
+    if (!session || session.screen !== target.id || session.stage !== 'preview') throw new Error('There is no preview to save.');
+    if (target.kind === 'saved') {
+      const next = applyChanges(this.baseOf.get(target.surface) ?? [], session.changes, target.root);
+      const id = target.id.slice(SAVED_PREFIX.length);
+      this.views.update(id, next.components);
+      for (const shown of this.shownScreens.values()) if ('saved' in shown && shown.saved === id) shown.components = next.components;
+      this.baseOf.set(target.surface, next.components);
+    } else {
+      this.views.saveCustomization(target.id, [...this.views.customization(target.id).changes, ...session.changes]);
+    }
+    this.surfaces.setData(target.surface, '/customize/request', '');
+    this.showSession(undefined, true);
+    return target.title;
+  }
+
+  /** Asks, in the Customized mark of a screen, whether to reset its customization. */
   askResetCustomization(screen: string): string {
-    const tab = this.customTab(screen);
-    this.resetAsked = tab.id;
-    this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
-    return tab.title;
+    const target = this.customScreen(screen);
+    if (target.kind === 'saved') throw new Error('A saved screen has no default to go back to.');
+    this.resetAsked = target.id;
+    this.refreshScreen(target.id);
+    return target.title;
   }
 
-  /** Deletes the customization file of a built-in tab and shows the default tab again; only that surface is rebuilt. */
+  /** Deletes the customization file of a built-in screen and shows the default screen again; only its surface is rebuilt. */
   resetCustomization(screen: string): string {
-    const tab = this.customTab(screen);
-    this.views.deleteCustomization(tab.id);
+    const target = this.customScreen(screen);
+    if (target.kind === 'saved') throw new Error('A saved screen has no default to go back to.');
+    this.views.deleteCustomization(target.id);
     this.resetAsked = undefined;
-    this.surfaces.replaceComponents(APP_SURFACE, this.appComponents());
-    return tab.title;
+    this.refreshScreen(target.id, true);
+    return target.title;
   }
 
-  private customTab(screen: string): (typeof CUSTOM_TABS)[number] {
+  /** The screen with this id that Customize can work on now: a tab, or a modal or saved screen that is open. */
+  private findScreen(screen: string): OpenScreen | undefined {
     const tab = CUSTOM_TABS.find((candidate) => candidate.id === screen);
-    if (!tab) throw new Error(`There is no screen "${screen.slice(0, 40)}" to reset.`);
-    return tab;
+    if (tab) return { ...tab, surface: APP_SURFACE };
+    const modal = CUSTOM_MODALS.find((candidate) => candidate.id === screen);
+    if (modal) return this.surfaces.has(modal.surface) ? modal : undefined;
+    if (!screen.startsWith(SAVED_PREFIX)) return undefined;
+    for (const [surface, shown] of this.shownScreens) {
+      if ('saved' in shown && `${SAVED_PREFIX}${shown.saved}` === screen && this.surfaces.has(surface)) return { ...this.screenOfSurface(surface)!, surface };
+    }
+    return undefined;
+  }
+
+  private customScreen(screen: string): OpenScreen {
+    const found = this.findScreen(screen);
+    if (!found) throw new Error(`There is no open screen "${screen.slice(0, 40)}" to customize.`);
+    return found;
   }
 
   /** The values of the answer form: one empty answer per question. */

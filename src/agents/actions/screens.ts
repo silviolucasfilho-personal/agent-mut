@@ -2,13 +2,90 @@
 // opens, renames and deletes the saved ones (the Screens tab). It never calls the model: a saved screen is shown as it
 // was saved, with the live data model of a generated screen.
 
-import { textOf } from '../runtime.ts';
+import { assistantRequest } from '../assistant-setting.ts';
+import { textOf, tracedGeneration } from '../runtime.ts';
 import type { Agent } from '../runtime.ts';
+import { isRecord } from '../steps/shared.ts';
+import { SCREEN_ACTIONS } from './screen.ts';
+import { SET_PROPS, SYSTEM_PREFIX, USER_PREFIX, screenOf } from '../../core/customize.ts';
+
+const CHANGES_SCHEMA = {
+  type: 'object',
+  properties: {
+    changes: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          op: { type: 'string', enum: ['hide', 'move', 'set', 'add'] },
+          target: { type: 'string', description: 'hide, move, set: the id of the component.' },
+          parent: { type: 'string', description: 'move, add: the id of the component whose children list receives it.' },
+          index: { type: 'integer', description: 'move, add: the position in the children list, from 0.' },
+          props: { type: 'object', description: 'set: the properties to change.' },
+          components: { type: 'array', items: { type: 'object' }, description: 'add: the new components; the first is the one placed in the parent.' },
+        },
+        required: ['op'],
+      },
+    },
+  },
+  required: ['changes'],
+};
+
+function customizeSystem(): string {
+  return [
+    'You change one screen of agent-mut, a local workspace for spec-driven development. You are given the components of the screen as JSON, each with its id, and a request in words. Answer with the list of changes that does what was asked, and nothing else.',
+    'The changes, applied in order:',
+    '- {"op":"hide","target"} removes a component from its parent\'s children.',
+    '- {"op":"move","target","parent","index"} moves a component into the children list of another component.',
+    `- {"op":"set","target","props"} changes properties of a component. Only these: ${[...SET_PROPS].join(', ')}. Values are plain text, numbers or true/false.`,
+    `- {"op":"add","parent","index","components"} adds new components; every new component id starts with "${USER_PREFIX}". A new Button may send only these actions: ${SCREEN_ACTIONS.join(', ')}.`,
+    `Never change an action or a binding of an existing component. Never touch components whose id starts with "${SYSTEM_PREFIX}". Use only ids that are in the given components. If the request cannot be done with these changes, answer with an empty list.`,
+  ].join('\n');
+}
 
 export const screensAgent: Agent = {
   name: 'screens',
-  description: 'Saves generated screens under a name, and opens, renames and deletes the saved ones without the model.',
+  description: 'Saves generated screens under a name, opens, renames and deletes the saved ones, and customizes the built-in tabs, without the model except for one Customize request.',
   actions: {
+    // The Customize control of a tab: opens the request field.
+    customize: (input, { dashboard }) => {
+      dashboard.openCustomize(textOf(input, 'screen', 40));
+    },
+    // One model call turns the request into changes; they are shown as a preview and nothing is stored.
+    preview: async (input, context) => {
+      const { dashboard, llm } = context;
+      const screen = textOf(input, 'screen', 40);
+      const request = textOf(input, 'request', 4000);
+      if (!request) throw new Error('Say what should change on this screen.');
+      const components = screenOf(dashboard.customizedScreen(screen), dashboard.customScreenRoot(screen)).filter((component) => !component.id.startsWith(SYSTEM_PREFIX));
+      const answer = await tracedGeneration(
+        context,
+        'screens',
+        assistantRequest(context, {
+          system: customizeSystem(),
+          prompt: `<screen id="${screen}">\n${JSON.stringify(components)}\n</screen>\n\n<request>\n${request}\n</request>`,
+          schema: CHANGES_SCHEMA,
+        }),
+        (call) => llm.json(call),
+      );
+      const changes = isRecord(answer) ? answer.changes : undefined;
+      const shown = dashboard.showCustomizePreview(screen, changes);
+      if ('problem' in shown) {
+        dashboard.status(`⚠ The change was not previewed: ${shown.problem}. Nothing was saved.`);
+        return;
+      }
+      dashboard.status('Preview, not saved. Save, Try again or Discard.');
+    },
+    apply: (input, { store, dashboard }) => {
+      const title = dashboard.saveCustomize(textOf(input, 'screen', 40));
+      store.log('screens', `customized the ${title} screen`);
+      dashboard.status(`The ${title} screen is customized.`);
+    },
+    retry: (_input, { dashboard }) => dashboard.retryCustomize(),
+    discard: (_input, { dashboard }) => {
+      dashboard.discardCustomize();
+      dashboard.status('Nothing was changed.');
+    },
     // The Save screen button under a generated screen; `surfaceId` names the screen. The name is checked by the store.
     save: (input, { store, dashboard }) => {
       const saved = dashboard.saveScreen(textOf(input, 'surfaceId', 80), input.name);
@@ -43,12 +120,12 @@ export const screensAgent: Agent = {
       const screen = textOf(input, 'screen', 40);
       if (input.confirm !== true) {
         const title = dashboard.askResetCustomization(screen);
-        dashboard.status(`Reset the ${title} tab to the default? Confirm in the tab.`);
+        dashboard.status(`Reset the ${title} screen to the default? Confirm on the screen.`);
         return;
       }
       const title = dashboard.resetCustomization(screen);
-      store.log('screens', `reset the customization of the ${title} tab`);
-      dashboard.status(`The ${title} tab is back to the default.`);
+      store.log('screens', `reset the customization of the ${title} screen`);
+      dashboard.status(`The ${title} screen is back to the default.`);
     },
     keep: (_input, { dashboard }) => {
       dashboard.keepScreen();

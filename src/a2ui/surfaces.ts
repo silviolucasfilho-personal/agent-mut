@@ -30,26 +30,38 @@ export class Surfaces extends EventEmitter {
     return this.owners.get(surfaceId);
   }
 
+  /**
+   * Set by the dashboard: the components that a surface shows (its customization applied, the Customize control
+   * added) for the ones it builds, or undefined for a surface that cannot be customized. `update` gets the changed
+   * components only and returns all of them; the other modes get all.
+   */
+  decorate: ((surfaceId: string, components: Component[], mode: 'create' | 'update' | 'replace') => Component[] | undefined) | undefined;
+
   /** `owner` comes from the registration of the surface, never from its content. */
-  create(surfaceId: string, components: Component[], dataModel: Json = {}, owner?: string): void {
+  create(surfaceId: string, built: Component[], data: Json = {}, owner?: string): void {
     if (this.surfaces.has(surfaceId)) this.delete(surfaceId);
+    const components = this.decorate?.(surfaceId, built, 'create') ?? built;
+    // The request field of Customize binds to `/customize/request` of the surface it is in.
+    const dataModel = components !== built && data !== null && typeof data === 'object' && !Array.isArray(data) ? { ...data, customize: { request: '' } } : data;
     const model = structuredClone(dataModel);
     this.surfaces.set(surfaceId, { components: new Map(components.map((c) => [c.id, c])), dataModel: model });
     if (owner !== undefined) this.owners.set(surfaceId, owner);
     this.send({ version: '1.0', createSurface: { surfaceId, catalogId: CATALOG_ID, components, dataModel: model } });
   }
 
-  updateComponents(surfaceId: string, components: Component[]): void {
+  updateComponents(surfaceId: string, built: Component[]): void {
     const surface = this.surfaces.get(surfaceId);
     if (!surface) throw new Error(`Unknown surface: ${surfaceId}`);
+    const components = this.decorate?.(surfaceId, built, 'update') ?? built;
     for (const component of components) surface.components.set(component.id, component);
     this.send({ version: '1.0', updateComponents: { surfaceId, components } });
   }
 
   /** Like updateComponents, for a full rebuild: the components that are not in `components` are dropped from the kept copy. */
-  replaceComponents(surfaceId: string, components: Component[]): void {
+  replaceComponents(surfaceId: string, built: Component[]): void {
     const surface = this.surfaces.get(surfaceId);
     if (!surface) throw new Error(`Unknown surface: ${surfaceId}`);
+    const components = this.decorate?.(surfaceId, built, 'replace') ?? built;
     surface.components = new Map(components.map((c) => [c.id, c]));
     this.send({ version: '1.0', updateComponents: { surfaceId, components } });
   }

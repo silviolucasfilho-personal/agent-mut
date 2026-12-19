@@ -6,7 +6,8 @@ import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import { Builder } from '../src/a2ui/protocol.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
-import { APP_SURFACE } from '../src/agents/dashboard.ts';
+import type { ServerMessage } from '../src/a2ui/protocol.ts';
+import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { appComponents } from '../src/agents/views/app.ts';
 import { customizedText } from '../src/agents/views/custom.ts';
 import { HISTORY_SECTION, answerComponents, chatComponents, confirmArchiveComponents, editorComponents, healthComponents, langfuseComponents, settingsComponents, treeComponents } from '../src/agents/views/panels.ts';
@@ -244,6 +245,79 @@ test('a customization the checks refuse is ignored: the default tab, a one-line 
   assert.equal(JSON.stringify(store.activity()).match(/refused the customization/g)?.length, 4);
 });
 
+/** A model that answers every Customize request with `changes`, or fails with `error`. */
+class ChangesLlm extends NoModelLlm {
+  answer: unknown = { changes: hideIteration };
+  failure: string | undefined;
+  override async json(): Promise<unknown> {
+    this.calls++;
+    if (this.failure) throw new Error(this.failure);
+    return this.answer;
+  }
+}
+
+test('Customize previews, Discard and Try again store nothing, Save appends and a restart shows it without the model', async () => {
+  const dir = tempProject();
+  const model = new ChangesLlm();
+  const { surfaces, act } = workspace({ dir, llm: model });
+  await act('screens.customize', { screen: 'board' });
+  assert.ok(byId(appOf(surfaces), 'sys_board_customize_request'));
+  await act('screens.preview', { screen: 'board', request: 'hide the iteration row' });
+  assert.equal(model.calls, 1);
+  assert.ok(!childrenOf(appOf(surfaces), 'board_tab').includes('iteration_row'));
+  assert.match(String(byId(appOf(surfaces), 'sys_board_customize_banner')!.text), /Preview, not saved/);
+  assert.equal(existsSync(customFile(dir, 'board')), false);
+
+  await act('screens.retry');
+  assert.ok(byId(appOf(surfaces), 'sys_board_customize_request'));
+  assert.ok(childrenOf(appOf(surfaces), 'board_tab').includes('iteration_row'));
+  await act('screens.preview', { screen: 'board', request: 'hide the iteration row' });
+  await act('screens.discard');
+  assert.ok(childrenOf(appOf(surfaces), 'board_tab').includes('iteration_row'));
+  assert.equal(existsSync(customFile(dir, 'board')), false);
+
+  await act('screens.preview', { screen: 'board', request: 'hide the iteration row' });
+  await act('screens.apply', { screen: 'board' });
+  assert.deepEqual(JSON.parse(readFileSync(customFile(dir, 'board'), 'utf8')).changes, hideIteration);
+  // Customizing again starts from the stored changes, and Save appends.
+  const more: Change[] = [{ op: 'hide', target: 'gone_row' }];
+  model.answer = { changes: more };
+  await act('screens.preview', { screen: 'board', request: 'more' });
+  await act('screens.apply', { screen: 'board' });
+  assert.deepEqual(JSON.parse(readFileSync(customFile(dir, 'board'), 'utf8')).changes, [...hideIteration, ...more]);
+
+  const restart = new NoModelLlm();
+  const again = workspace({ dir, llm: restart });
+  assert.ok(!childrenOf(appOf(again.surfaces), 'board_tab').includes('iteration_row'));
+  assert.equal(restart.calls, 0);
+});
+
+test('a failed model call and refused changes store nothing', async () => {
+  const dir = tempProject();
+  const model = new ChangesLlm();
+  const { surfaces, act } = workspace({ dir, llm: model });
+  // An action never throws: a failure is the status line (the pill) of the app.
+  const status = (): string => (surfaces.data(APP_SURFACE) as { status: string }).status;
+  model.failure = 'model down';
+  await act('screens.preview', { screen: 'board', request: 'hide it' });
+  assert.equal(model.calls, 1);
+  assert.match(status(), /^⚠ .*model down/);
+  assert.equal(byId(appOf(surfaces), 'sys_board_customize_banner'), undefined);
+  assert.equal(existsSync(customFile(dir, 'board')), false);
+
+  model.failure = undefined;
+  const sneaky = [{ op: 'add', parent: 'board_tab', index: 0, components: [{ id: 'user_b', component: 'Button', child: 'user_t', action: { event: { name: 'run.start', context: {} } } }, { id: 'user_t', component: 'Text', text: 'Run' }] }];
+  model.answer = { changes: sneaky };
+  await act('screens.preview', { screen: 'board', request: 'add a run button' });
+  assert.equal(model.calls, 2);
+  assert.match(status(), /not previewed.*Nothing was saved/);
+  assert.equal(byId(appOf(surfaces), 'user_b'), undefined);
+  assert.equal(existsSync(customFile(dir, 'board')), false);
+  await act('screens.apply', { screen: 'board' });
+  assert.match(status(), /^⚠ There is no preview to save/);
+  assert.equal(existsSync(customFile(dir, 'board')), false);
+});
+
 test('Reset of an unknown screen fails cleanly and changes nothing', async () => {
   const dir = tempProject();
   storeOf(dir).saveCustomization('board', hideIteration);
@@ -274,4 +348,188 @@ test('Reset to default asks first, then deletes the file and brings the iteratio
   const components = appOf(surfaces);
   assert.ok(childrenOf(components, 'board_tab').includes('iteration_row'));
   assert.equal(byId(components, 'sys_board_mark'), undefined);
+});
+
+const viewOf = (surfaces: Surfaces, surfaceId: string): Component[] => surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === surfaceId)!.components;
+const savedScreen: Component[] = [
+  { id: 'root', component: 'Column', children: ['note'] },
+  { id: 'note', component: 'Text', text: 'Old' },
+];
+
+test('Customize on a saved screen previews, Save overwrites it, it has no Reset, and a restart shows it with no model call', async () => {
+  const dir = tempProject();
+  const model = new ChangesLlm();
+  const space = workspace({ dir, llm: model });
+  const status = (): string => (space.surfaces.data(APP_SURFACE) as { status: string }).status;
+  const entry = space.dashboard.views.save({ name: 'Notes', source: 'ask', components: savedScreen });
+  await space.act('screens.open', { id: entry.id });
+  const surfaceId = space.surfaces.ids().find((id) => id.startsWith('gen_'))!;
+  const screen = `saved-${entry.id}`;
+  const key = `sys_saved_${entry.id.replace(/-/g, '_')}_customize`;
+  assert.ok(byId(viewOf(space.surfaces, surfaceId), `${key}_open`));
+  assert.equal(JSON.stringify(viewOf(space.surfaces, surfaceId)).includes('_reset'), false);
+
+  // The control that agent-mut added may send the Customize actions; a button of the model's may not.
+  await space.runtime.dispatch({ name: 'screens.customize', context: { screen }, surfaceId, sourceComponentId: 'note' });
+  assert.match(status(), /may not send/);
+  assert.equal(byId(viewOf(space.surfaces, surfaceId), `${key}_request`), undefined);
+  await space.runtime.dispatch({ name: 'screens.customize', context: { screen }, surfaceId, sourceComponentId: `${key}_open` });
+  assert.ok(byId(viewOf(space.surfaces, surfaceId), `${key}_request`));
+
+  model.answer = { changes: [{ op: 'set', target: 'note', props: { text: 'New' } }] };
+  await space.act('screens.preview', { screen, request: 'say New' });
+  assert.equal(model.calls, 1);
+  assert.equal(byId(viewOf(space.surfaces, surfaceId), 'note')!.text, 'New');
+  assert.match(String(byId(viewOf(space.surfaces, surfaceId), `${key}_banner`)!.text), /Preview, not saved/);
+  assert.deepEqual(space.dashboard.views.get(entry.id)!.components, savedScreen);
+
+  await space.act('screens.discard');
+  assert.equal(byId(viewOf(space.surfaces, surfaceId), 'note')!.text, 'Old');
+  await space.act('screens.customize', { screen });
+  await space.act('screens.preview', { screen, request: 'say New' });
+  await space.act('screens.apply', { screen });
+  assert.equal(byId(space.dashboard.views.get(entry.id)!.components!, 'note')!.text, 'New');
+  assert.equal(JSON.stringify(viewOf(space.surfaces, surfaceId)).includes('_reset'), false);
+  assert.equal(space.dashboard.views.list().length, 1);
+  // A saved screen has no Reset.
+  await space.act('screens.reset', { screen });
+  assert.match(status(), /^⚠ /);
+
+  const restart = new NoModelLlm();
+  const again = workspace({ dir, llm: restart });
+  await again.act('screens.open', { id: entry.id });
+  const reopened = again.surfaces.ids().find((id) => id.startsWith('gen_'))!;
+  assert.equal(byId(viewOf(again.surfaces, reopened), 'note')!.text, 'New');
+  assert.equal(restart.calls, 0);
+});
+
+test('Customize on the spec editor: "history first" is saved and another spec opens with it after a restart', async () => {
+  const dir = tempProject();
+  const model = new ChangesLlm();
+  const first = workspace({ dir, llm: model });
+  const one = first.store.createSpec({ title: 'Login' });
+  const two = first.store.createSpec({ title: 'Logout' });
+  first.dashboard.openEditor(one.id);
+  assert.notEqual(childrenOf(viewOf(first.surfaces, EDITOR_SURFACE), 'root')[0], HISTORY_SECTION);
+
+  model.answer = { changes: [{ op: 'move', target: HISTORY_SECTION, parent: 'root', index: 0 }] };
+  await first.act('screens.customize', { screen: 'spec-editor' });
+  await first.act('screens.preview', { screen: 'spec-editor', request: 'put the history section first' });
+  assert.equal(childrenOf(viewOf(first.surfaces, EDITOR_SURFACE), 'root')[0], HISTORY_SECTION);
+  assert.equal(existsSync(customFile(dir, 'spec-editor')), false);
+  await first.act('screens.discard');
+  assert.notEqual(childrenOf(viewOf(first.surfaces, EDITOR_SURFACE), 'root')[0], HISTORY_SECTION);
+  assert.equal(existsSync(customFile(dir, 'spec-editor')), false);
+
+  await first.act('screens.preview', { screen: 'spec-editor', request: 'put the history section first' });
+  await first.act('screens.apply', { screen: 'spec-editor' });
+  assert.ok(existsSync(customFile(dir, 'spec-editor')));
+
+  const restart = new NoModelLlm();
+  const again = workspace({ dir, llm: restart });
+  again.dashboard.openEditor(two.id);
+  const components = viewOf(again.surfaces, EDITOR_SURFACE);
+  assert.equal(childrenOf(components, 'root')[0], HISTORY_SECTION);
+  assert.ok(byId(components, 'sys_spec_editor_reset'));
+  assert.equal(restart.calls, 0);
+});
+
+/** Records the messages that `surfaces` sends from now on. */
+function recordMessages(surfaces: Surfaces): ServerMessage[] {
+  const messages: ServerMessage[] = [];
+  surfaces.on('message', (message: ServerMessage) => messages.push(message));
+  return messages;
+}
+
+/** Only `surfaceId` (and `also`) is rebuilt, no surface opens or closes, and no field that a person types in is written. */
+function assertOnlySurface(messages: ServerMessage[], surfaceId: string, also?: string): void {
+  assert.ok(messages.length > 0);
+  for (const message of messages) {
+    assert.ok(!('createSurface' in message) && !('deleteSurface' in message), 'no surface is opened or closed');
+    if ('updateComponents' in message) assert.ok([surfaceId, also].filter((id): id is string => id !== undefined).includes(message.updateComponents.surfaceId), message.updateComponents.surfaceId);
+    if ('updateDataModel' in message) assert.doesNotMatch(message.updateDataModel.path ?? '',/^\/(prompt|draft|agentDraft|screensForm|input|spec|chat)(\/|$)/);
+  }
+}
+
+test('previewing, saving and resetting a customization rebuilds only its surface and writes no field that is typed in', async () => {
+  const dir = tempProject();
+  const model = new ChangesLlm();
+  const { store, surfaces, dashboard, act } = workspace({ dir, llm: model });
+  const spec = store.createSpec({ title: 'Login' });
+  dashboard.openEditor(spec.id);
+
+  const board = recordMessages(surfaces);
+  await act('screens.customize', { screen: 'board' });
+  await act('screens.preview', { screen: 'board', request: 'hide it' });
+  await act('screens.discard');
+  await act('screens.preview', { screen: 'board', request: 'hide it' });
+  await act('screens.apply', { screen: 'board' });
+  await act('screens.reset', { screen: 'board' });
+  await act('screens.reset', { screen: 'board', confirm: true });
+  assertOnlySurface(board, APP_SURFACE);
+  assert.equal(existsSync(customFile(dir, 'board')), false);
+  surfaces.removeAllListeners('message');
+
+  model.answer = { changes: [{ op: 'move', target: HISTORY_SECTION, parent: 'root', index: 0 }] };
+  const modal = recordMessages(surfaces);
+  await act('screens.customize', { screen: 'spec-editor' });
+  await act('screens.preview', { screen: 'spec-editor', request: 'history first' });
+  await act('screens.retry');
+  await act('screens.preview', { screen: 'spec-editor', request: 'history first' });
+  await act('screens.apply', { screen: 'spec-editor' });
+  await act('screens.reset', { screen: 'spec-editor' });
+  await act('screens.reset', { screen: 'spec-editor', confirm: true });
+  // The app may be rebuilt by the activity log (the first line of the `screens` agent adds it to the Activity picker).
+  assertOnlySurface(modal, EDITOR_SURFACE, APP_SURFACE);
+  assert.equal(existsSync(customFile(dir, 'spec-editor')), false);
+});
+
+test('text typed in the field of another surface is still there after preview, Save and Reset', async () => {
+  const dir = tempProject();
+  const model = new ChangesLlm();
+  const { store, surfaces, dashboard, act } = workspace({ dir, llm: model });
+  dashboard.openEditor(store.createSpec({ title: 'Login' }).id);
+  const typed = (surface: string): unknown => (surfaces.data(surface) as { typed?: unknown }).typed;
+
+  surfaces.setData(EDITOR_SURFACE, '/typed', 'typed in the editor');
+  for (const step of [
+    () => act('screens.customize', { screen: 'board' }),
+    () => act('screens.preview', { screen: 'board', request: 'hide it' }),
+    () => act('screens.apply', { screen: 'board' }),
+    () => act('screens.reset', { screen: 'board' }),
+    () => act('screens.reset', { screen: 'board', confirm: true }),
+  ]) {
+    await step();
+    assert.equal(typed(EDITOR_SURFACE), 'typed in the editor');
+  }
+
+  model.answer = { changes: [{ op: 'move', target: HISTORY_SECTION, parent: 'root', index: 0 }] };
+  surfaces.setData(APP_SURFACE, '/typed', 'typed in the app');
+  for (const step of [
+    () => act('screens.customize', { screen: 'spec-editor' }),
+    () => act('screens.preview', { screen: 'spec-editor', request: 'history first' }),
+    () => act('screens.apply', { screen: 'spec-editor' }),
+    () => act('screens.reset', { screen: 'spec-editor' }),
+    () => act('screens.reset', { screen: 'spec-editor', confirm: true }),
+  ]) {
+    await step();
+    assert.equal(typed(APP_SURFACE), 'typed in the app');
+  }
+});
+
+test('a saved screen that uses an id reserved for the controls (sys_saved_…) is refused when saved and when loaded', () => {
+  const dir = join(tempProject(), '.agent-mut', 'views');
+  const lines: string[] = [];
+  const views = new ViewStore(dir, (line) => lines.push(line));
+  const button: Component[] = [
+    { id: 'root', component: 'Column', children: ['sys_saved_x_customize_open'] },
+    { id: 'sys_saved_x_customize_open', component: 'Text', text: 'Fake' },
+  ];
+  assert.throws(() => views.save({ name: 'Fake', source: 'ask', components: button }), /reserved/);
+  mkdirSync(join(dir, 'screens'), { recursive: true });
+  writeFileSync(join(dir, 'screens', 'fake.json'), JSON.stringify({ name: 'Fake', source: 'ask', savedAt: '2026-01-01T00:00:00Z', components: button }));
+  const entry = views.get('fake')!;
+  assert.equal(entry.components, undefined);
+  assert.match(entry.note ?? '', /reserved/);
+  assert.equal(lines.length, 1);
 });
