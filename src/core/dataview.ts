@@ -269,6 +269,51 @@ export interface DataChange {
   view: DataView;
 }
 
+/** A field name as words: `dependencyCount` is "dependency count". */
+const fieldWords = (name: string): string => name.replace(/([A-Z])/g, ' $1').toLowerCase();
+
+const OPERATOR_WORDS: Record<Operator, string> = {
+  eq: 'is',
+  ne: 'is not',
+  in: 'is one of',
+  contains: 'contains',
+  gt: 'is more than',
+  gte: 'is at least',
+  lt: 'is less than',
+  lte: 'is at most',
+  exists: 'is set',
+  empty: 'is empty',
+};
+
+function describeFilter(filter: Filter, top = true): string {
+  if ('all' in filter || 'any' in filter) {
+    const list = 'all' in filter ? filter.all : filter.any;
+    const text = list.map((part) => describeFilter(part, false)).join('all' in filter ? ' and ' : ' or ');
+    return top || list.length < 2 ? text : `(${text})`;
+  }
+  if ('not' in filter) return `not (${describeFilter(filter.not)})`;
+  const name = fieldWords(filter.field);
+  if (filter.op === 'eq' && filter.value === true) return name;
+  if (filter.op === 'eq' && filter.value === false) return `not ${name}`;
+  const value = Array.isArray(filter.value) ? filter.value.join(', ') : filter.value;
+  return [name, OPERATOR_WORDS[filter.op], value === undefined ? '' : String(value)].filter(Boolean).join(' ');
+}
+
+/**
+ * A view in a short phrase, for the line above a list and for the preview banner: the filter, the sort (fields in
+ * order, with the direction), the limit and the neighbors. For example "dependency count is more than 0, sorted by title".
+ */
+export function describeView(view: DataView): string {
+  const parts: string[] = [];
+  if (view.filter) parts.push(describeFilter(view.filter));
+  if (view.sort && view.sort.length > 0) {
+    parts.push(`sorted by ${view.sort.map((entry) => `${fieldWords(entry.field)}${entry.direction === 'desc' ? ' descending' : ''}`).join(', then ')}`);
+  }
+  if (view.limit !== undefined) parts.push(`first ${view.limit}`);
+  if (view.withNeighbors) parts.push('with the specs next to them');
+  return parts.length === 0 ? 'no filter' : parts.join(', ');
+}
+
 /** The `data` changes of a list that count: the last one for each target and prop. */
 export function activeViews(changes: Array<{ op: string }>): DataChange[] {
   const last = new Map<string, DataChange>();

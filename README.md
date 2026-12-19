@@ -435,6 +435,12 @@ generated screen). Because the changes sit on top of the built-in tab, a new col
   Steps list, tables and trees do not take a view yet. Any other target, an unknown field or operator is refused with a
   reason and nothing is previewed. A stored view whose field no longer exists is skipped for that part and counted in
   the mark.
+- **The line and Show all.** Above the Dependencies graph, the Archived list and the Activity list, a view shows a
+  line in words, for example "Showing 4 of 31: dependency count is more than 0, sorted by title" (on the graph, N counts
+  the specs the filter matches, not the neighbors `withNeighbors` adds). *Show all* shows the full data for now: it is
+  kept in memory only, stores nothing, and the line then says "Showing all 31 (not applied: …)" with *Back to the
+  view*. A new preview, Save or Reset on the tab, or a restart of agent-mut, shows the view again. The preview banner
+  lists each change in words, data changes included.
 - **The mark.** A customized tab starts with *Customized*, and says how many changes found no target (a component that
   agent-mut no longer has) and were skipped.
 - **Reset to default.** The mark's *Reset to default* asks first, then deletes the file and brings the built-in tab
