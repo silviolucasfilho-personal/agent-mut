@@ -244,6 +244,68 @@ test('a customization the checks refuse is ignored: the default tab, a one-line 
   assert.equal(JSON.stringify(store.activity()).match(/refused the customization/g)?.length, 4);
 });
 
+/** A model that answers every Customize request with `changes`, or fails with `error`. */
+class ChangesLlm extends NoModelLlm {
+  answer: unknown = { changes: hideIteration };
+  failure: string | undefined;
+  override async json(): Promise<unknown> {
+    this.calls++;
+    if (this.failure) throw new Error(this.failure);
+    return this.answer;
+  }
+}
+
+test('Customize previews, Discard and Try again store nothing, Save appends and a restart shows it without the model', async () => {
+  const dir = tempProject();
+  const model = new ChangesLlm();
+  const { surfaces, act } = workspace({ dir, llm: model });
+  await act('screens.customize', { screen: 'board' });
+  assert.ok(byId(appOf(surfaces), 'sys_board_customize_request'));
+  await act('screens.preview', { screen: 'board', request: 'hide the iteration row' });
+  assert.equal(model.calls, 1);
+  assert.ok(!childrenOf(appOf(surfaces), 'board_tab').includes('iteration_row'));
+  assert.match(String(byId(appOf(surfaces), 'sys_board_customize_banner')!.text), /Preview, not saved/);
+  assert.equal(existsSync(customFile(dir, 'board')), false);
+
+  await act('screens.retry');
+  assert.ok(byId(appOf(surfaces), 'sys_board_customize_request'));
+  assert.ok(childrenOf(appOf(surfaces), 'board_tab').includes('iteration_row'));
+  await act('screens.preview', { screen: 'board', request: 'hide the iteration row' });
+  await act('screens.discard');
+  assert.ok(childrenOf(appOf(surfaces), 'board_tab').includes('iteration_row'));
+  assert.equal(existsSync(customFile(dir, 'board')), false);
+
+  await act('screens.preview', { screen: 'board', request: 'hide the iteration row' });
+  await act('screens.apply', { screen: 'board' });
+  assert.deepEqual(JSON.parse(readFileSync(customFile(dir, 'board'), 'utf8')).changes, hideIteration);
+  // Customizing again starts from the stored changes, and Save appends.
+  const more: Change[] = [{ op: 'hide', target: 'gone_row' }];
+  model.answer = { changes: more };
+  await act('screens.preview', { screen: 'board', request: 'more' });
+  await act('screens.apply', { screen: 'board' });
+  assert.deepEqual(JSON.parse(readFileSync(customFile(dir, 'board'), 'utf8')).changes, [...hideIteration, ...more]);
+
+  const restart = new NoModelLlm();
+  const again = workspace({ dir, llm: restart });
+  assert.ok(!childrenOf(appOf(again.surfaces), 'board_tab').includes('iteration_row'));
+  assert.equal(restart.calls, 0);
+});
+
+test('a failed model call and refused changes store nothing', async () => {
+  const dir = tempProject();
+  const model = new ChangesLlm();
+  const { act } = workspace({ dir, llm: model });
+  model.failure = 'model down';
+  await act('screens.preview', { screen: 'board', request: 'hide it' }).catch(() => undefined);
+  model.failure = undefined;
+  const sneaky = [{ op: 'add', parent: 'board_tab', index: 0, components: [{ id: 'user_b', component: 'Button', child: 'user_t', action: { event: { name: 'run.start', context: {} } } }, { id: 'user_t', component: 'Text', text: 'Run' }] }];
+  model.answer = { changes: sneaky };
+  await act('screens.preview', { screen: 'board', request: 'add a run button' }).catch(() => undefined);
+  assert.equal(existsSync(customFile(dir, 'board')), false);
+  await assert.rejects(act('screens.apply', { screen: 'board' }));
+  assert.equal(existsSync(customFile(dir, 'board')), false);
+});
+
 test('Reset of an unknown screen fails cleanly and changes nothing', async () => {
   const dir = tempProject();
   storeOf(dir).saveCustomization('board', hideIteration);

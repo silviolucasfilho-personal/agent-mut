@@ -14,6 +14,9 @@ import { effectiveAssistant } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
 import { CUSTOM_TABS, customizeApp } from './views/custom.ts';
+import type { CustomizeSession } from './views/custom.ts';
+import { applyChanges, validateChanges } from '../core/customize.ts';
+import type { Change } from '../core/customize.ts';
 import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, agentData, archivedData, boardData, commentData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
@@ -147,6 +150,8 @@ export class Dashboard {
   private screenToDelete: string | undefined;
   /** The built-in tab whose Reset to default waits for a confirmation. */
   private resetAsked: string | undefined;
+  /** The tab that is being customized: its request field is open, or its changes are previewed and not stored. */
+  private customizing: CustomizeSession | undefined;
 
   constructor(store: Store, surfaces: Surfaces, info: string) {
     this.store = store;
@@ -189,6 +194,8 @@ export class Dashboard {
       screens,
       // Apart from `/screens`, so that refreshing the list never overwrites what is typed.
       screensForm: { name: '' },
+      // The request field of Customize.
+      customize: { request: '' },
     });
     this.store.on('change', (kind: ChangeKind) => {
       // Many changes in one turn (a sync, for example) become one refresh.
@@ -905,7 +912,78 @@ export class Dashboard {
     const choices = stepsOptions(this.store.steps(), this.stepsFilter.run);
     this.stepsChoices = JSON.stringify(choices);
     // Every tab goes through the customizations stored in `.agent-mut/views/custom/`; no model is called.
-    return customizeApp(appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: choices }), this.views, this.resetAsked);
+    return customizeApp(appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: choices }), this.views, this.resetAsked, this.customizing);
+  }
+
+  // Customize: the control of a tab, one model call in the agent, the preview, Save. Only the app surface's components
+  // are rebuilt, so that what is typed in the fields of other surfaces stays.
+
+  /** Opens the request field of a tab. */
+  openCustomize(screen: string): string {
+    const tab = this.customTab(screen);
+    this.customizing = { screen: tab.id, stage: 'ask', changes: [], skipped: 0 };
+    this.surfaces.setData(APP_SURFACE, '/customize/request', '');
+    this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
+    return tab.title;
+  }
+
+  /** The id of the top component of a tab. */
+  customTabRoot(screen: string): string {
+    return this.customTab(screen).root;
+  }
+
+  /** What the user sees now (stored customizations applied, without a preview): the app's components, the model is given a tab of them. */
+  customizedApp(): Component[] {
+    const saved = this.customizing;
+    this.customizing = undefined;
+    try {
+      return this.appComponents();
+    } finally {
+      this.customizing = saved;
+    }
+  }
+
+  /**
+   * Shows `changes` as a preview on the tab, not stored. Returns the problem when they are refused (nothing is shown
+   * then) or the number of changes that found no target.
+   */
+  showCustomizePreview(screen: string, changes: unknown): { problem: string } | { skipped: number } {
+    const tab = this.customTab(screen);
+    const problems = validateChanges(changes);
+    if (problems.length > 0) return { problem: problems[0]! };
+    const next = applyChanges(this.customizedApp(), changes as Change[], tab.root);
+    const broken = validateComponents(next.components, { requireRoot: true })[0];
+    if (broken) return { problem: broken };
+    this.customizing = { screen: tab.id, stage: 'preview', changes: changes as Change[], skipped: next.skipped };
+    this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
+    return { skipped: next.skipped };
+  }
+
+  /** Back to the request field of the tab, with the text of the request still in it. */
+  retryCustomize(): void {
+    const session = this.customizing;
+    if (!session) throw new Error('There is no preview to change.');
+    this.customizing = { ...session, stage: 'ask', changes: [], skipped: 0 };
+    this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
+  }
+
+  /** Closes the field or the preview; nothing is stored. */
+  discardCustomize(): void {
+    if (!this.customizing) return;
+    this.customizing = undefined;
+    this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
+  }
+
+  /** Stores the previewed changes after the changes already stored (checked again), and shows the tab with them. */
+  saveCustomize(screen: string): string {
+    const tab = this.customTab(screen);
+    const session = this.customizing;
+    if (!session || session.screen !== tab.id || session.stage !== 'preview') throw new Error('There is no preview to save.');
+    this.views.saveCustomization(tab.id, [...this.views.customization(tab.id).changes, ...session.changes]);
+    this.customizing = undefined;
+    this.surfaces.setData(APP_SURFACE, '/customize/request', '');
+    this.surfaces.replaceComponents(APP_SURFACE, this.appComponents());
+    return tab.title;
   }
 
   /** Asks, in the tab's Customized mark, whether to reset its customization. */

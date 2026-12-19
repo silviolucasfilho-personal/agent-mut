@@ -379,8 +379,22 @@ Langfuse) gives its buttons, fields and pickers ids made of the screen and a rol
 counter, so that they are the same after a restart or a change of data. Reserved ids start with `sys_` and added
 components with `user_` (underscore, not a dot). Customizing a panel is not available yet.
 
-Asking the model for changes in words (Customize, preview, Save) and customizing panels and saved screens are not part
-of this version yet; the stored files and their checks are.
+### Customize a tab
+
+Every tab has a **Customize** button. It opens a field, "What should change on this screen?" (for example "hide the
+iteration row"). Sending it calls the model once, with the tab's components as you see them now (customization
+included) and their ids; the call shows in the usual pill, and if it fails the pill shows the error and nothing is
+stored. The answer is checked, then shown as a preview of the tab, marked "Preview, not saved", with how many changes
+found no target:
+
+- **Save** appends the changes to the ones already stored for the tab (`.agent-mut/views/custom/<tab>.json`); from then
+  on the tab shows them with no model call.
+- **Try again** reopens the field with the same request.
+- **Discard** closes the preview. Nothing is stored.
+
+Changes that are refused (an action or binding change, the Customize or Reset controls, a button with an action a screen
+may not send) are not previewed; a message says why. To go back to the built-in tab, use **Reset to default** in the
+mark. Customize on panels (the spec editor and the other modals) and on saved screens is not available yet.
 
 ## Harnesses
 
