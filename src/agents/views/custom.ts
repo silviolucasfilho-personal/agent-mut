@@ -127,7 +127,7 @@ function withViewLines(components: Component[], changes: Change[], root: string,
   let result = components;
   for (const change of activeViews(changes)) {
     const target = dataTarget(change.target);
-    if (!target || change.prop !== target.prop || change.target.startsWith(BOARD_COLUMN_PREFIX) || !inside.has(change.target)) continue;
+    if (!target || target.noLine || change.prop !== target.prop || change.target.startsWith(BOARD_COLUMN_PREFIX) || !inside.has(change.target)) continue;
     const parent = result.find((component) => inside.has(component.id) && Array.isArray(component.children) && component.children.includes(change.target));
     if (!parent) continue;
     const id = `sys_${keyOf({ id: change.target })}_view`;

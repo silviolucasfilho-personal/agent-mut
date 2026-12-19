@@ -16,9 +16,9 @@ import { appComponents } from './views/app.ts';
 import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customizeScreen } from './views/custom.ts';
 import type { CustomScreen, CustomizeSession } from './views/custom.ts';
 import { applyChanges, screenOf, validateChanges } from '../core/customize.ts';
-import { BOARD_COLUMN_PREFIX, activeViews } from '../core/dataview.ts';
+import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyView } from '../core/dataview.ts';
 import type { Change } from '../core/customize.ts';
-import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, agentData, archivedData, boardData, commentData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines } from './views/data.ts';
+import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, traceView, screenFields, agentData, archivedData, boardData, commentData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
 import type { ActivityView } from './views/data.ts';
@@ -242,8 +242,8 @@ export class Dashboard {
       graph: this.graphModel(),
       viewLines: this.viewLinesModel(),
       counts: this.countModel(),
-      flow: flowData(this.store),
-      agents: agentData(this.store, this.promptVersions),
+      flow: this.flowModel(),
+      agents: this.agentsModel(),
       log: this.logModel(),
       activityFilter: { text: '', agent: [''] },
       run: runData(this.store),
@@ -366,7 +366,8 @@ export class Dashboard {
     const { nodes, expanded } = read.value;
     const root = nodes[0]!;
     this.surfaces.setData(TRACE_TREE_SURFACE, '/tree/text', '');
-    this.surfaces.setData(TRACE_TREE_SURFACE, '/trace', { nodes, expanded, selected: root.id, detail: root.detail });
+    // A `data` change on the tree adds `view`, the nodes it keeps and their parents; `nodes` stay whole for the selection.
+    this.surfaces.setData(TRACE_TREE_SURFACE, '/trace', { nodes, expanded, selected: root.id, detail: root.detail, ...traceView(nodes, this.viewChanges('trace-tree')) });
   }
 
   /** Selects a node of the open trace tree (the `Tree`'s action) and shows its detail beside the tree. */
@@ -429,7 +430,7 @@ export class Dashboard {
   setPromptVersion(agent: string, version: number | undefined): void {
     if (version === undefined) this.promptVersions.delete(agent);
     else this.promptVersions.set(agent, version);
-    this.surfaces.setData(APP_SURFACE, '/agents', agentData(this.store, this.promptVersions));
+    this.surfaces.setData(APP_SURFACE, '/agents', this.agentsModel());
   }
 
   /**
@@ -538,14 +539,27 @@ export class Dashboard {
     return { spec, agent: [agent], outcome: [outcome], run: [run] };
   }
 
+  /** The Steps rows, with the stored or previewed `data` change on `steps_rows` applied. No model is called. */
   private stepsView(): JsonObject {
-    return stepsData(buildStepsView(this.store.steps(), this.stepsFilter, this.stepsCount));
+    const view = activeViews(this.viewChanges('steps')).find((change) => change.target === 'steps_rows' && change.prop === 'children')?.view;
+    return stepsData(buildStepsView(this.store.steps(), this.stepsFilter, this.stepsCount, view));
+  }
+
+  /** The Flow tab, with the view of its columns. */
+  private flowModel(): JsonObject {
+    return flowData(this.store, this.viewChanges('flow'));
+  }
+
+  /** The Agents tab, with the view of its list. */
+  private agentsModel(): Json {
+    return agentData(this.store, this.promptVersions, this.viewChanges('agents'));
   }
 
   /** Recomputes `/steps`, keeping the count; the pickers are rebuilt only when their options changed. */
   private refreshSteps(): void {
     if (JSON.stringify(stepsOptions(this.store.steps(), this.stepsFilter.run)) !== this.stepsChoices) this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
     this.surfaces.setData(APP_SURFACE, '/steps', this.stepsView());
+    this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
   }
 
   // Insights tab
@@ -970,8 +984,16 @@ export class Dashboard {
   private screensData(): JsonObject {
     const entries = this.views.list();
     const asked = this.screenToDelete === undefined ? undefined : entries.find((entry) => entry.id === this.screenToDelete);
+    const view = activeViews(this.viewChanges('screens')).find((change) => change.target === 'screens_rows' && change.prop === 'children')?.view;
+    const shown = view
+      ? applyView(
+          entries.map((entry) => ({ ...screenFields(entry), entry })),
+          view,
+          FIELDS.screen,
+        ).items.map((item) => item.entry)
+      : entries;
     return {
-      rows: entries.map((entry) => {
+      rows: shown.map((entry) => {
         const saved = savedAtLabel(entry.savedAt);
         return {
           id: entry.id,
@@ -1012,8 +1034,9 @@ export class Dashboard {
     // Only the status line: what is typed in the row's fields stays.
     if (kinds.has('settings')) this.surfaces.setData(APP_SURFACE, '/iteration/status', iterationStatus(this.store));
     if (structure) {
-      this.surfaces.setData(APP_SURFACE, '/flow', flowData(this.store));
-      this.surfaces.setData(APP_SURFACE, '/agents', agentData(this.store, this.promptVersions));
+      this.surfaces.setData(APP_SURFACE, '/flow', this.flowModel());
+      this.surfaces.setData(APP_SURFACE, '/agents', this.agentsModel());
+      this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
     }
     if (structure || kinds.has('specs')) {
       this.surfaces.setData(APP_SURFACE, '/board', this.boardModel());
@@ -1219,10 +1242,17 @@ export class Dashboard {
     return this.lineChanges(screen).filter((change) => change.op !== 'data' || !this.showingAll.has(change.target));
   }
 
+  /** The viewed trace tree, at `/trace/view`, after its view changed (a preview, a save or a reset); the full nodes are as they were. */
+  private refreshTraceView(): void {
+    const nodes = (this.surfaces.data(TRACE_TREE_SURFACE) as { trace?: { nodes?: TreeNode[] } } | undefined)?.trace?.nodes;
+    if (!nodes || nodes.length === 0) return;
+    this.surfaces.setData(TRACE_TREE_SURFACE, '/trace/view', traceView(nodes, this.viewChanges('trace-tree')).view ?? { nodes });
+  }
+
   /** The line above each viewed list, at `/viewLines`: "Showing N of M: ..." (or all, with Show all). */
   private viewLinesModel(): JsonObject {
     const lines: JsonObject = {};
-    for (const screen of new Set(Object.values(VIEW_LINE_SCREENS))) Object.assign(lines, viewLines(this.store, this.lineChanges(screen), this.showingAll, this.activityView));
+    for (const screen of new Set(Object.values(VIEW_LINE_SCREENS))) Object.assign(lines, viewLines(this.store, this.lineChanges(screen), this.showingAll, this.activityView, this.stepsFilter));
     return lines;
   }
 
@@ -1283,6 +1313,11 @@ export class Dashboard {
     }
     if (target.id === 'archived') this.surfaces.setData(APP_SURFACE, '/archived', this.archivedModel());
     if (target.id === 'activity') this.surfaces.setData(APP_SURFACE, '/log', this.logModel());
+    if (target.id === 'steps') this.surfaces.setData(APP_SURFACE, '/steps', this.stepsView());
+    if (target.id === 'agents') this.surfaces.setData(APP_SURFACE, '/agents', this.agentsModel());
+    if (target.id === 'flow') this.surfaces.setData(APP_SURFACE, '/flow', this.flowModel());
+    if (target.id === 'screens') this.surfaces.setData(APP_SURFACE, '/screens', this.screensData());
+    if (target.id === 'trace-tree') this.refreshTraceView();
     if (Object.values(VIEW_LINE_SCREENS).includes(target.id)) this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
     if (target.kind !== 'tab') this.surfaces.replaceComponents(target.surface, this.baseOf.get(target.surface) ?? []);
     else if (replace) this.surfaces.replaceComponents(APP_SURFACE, this.appComponents());

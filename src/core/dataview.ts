@@ -11,7 +11,7 @@ export interface FieldDef {
   meaning: string;
 }
 
-export type ItemKind = 'spec' | 'activity' | 'graphNode';
+export type ItemKind = 'spec' | 'activity' | 'graphNode' | 'step' | 'agent' | 'flowColumn' | 'screen' | 'traceNode';
 
 /** The fields of each kind of item that a view may use. For a graph node, the names are those of the node's properties. */
 export const FIELDS: Record<ItemKind, FieldDef[]> = {
@@ -43,6 +43,46 @@ export const FIELDS: Record<ItemKind, FieldDef[]> = {
     { name: 'cycle', type: 'boolean', meaning: 'it is part of a dependency cycle' },
     { name: 'dependencyCount', type: 'number', meaning: 'how many specs it depends on' },
     { name: 'dependentCount', type: 'number', meaning: 'how many specs depend on it' },
+  ],
+  step: [
+    { name: 'time', type: 'date', meaning: 'when the step or call started (ISO date)' },
+    { name: 'agent', type: 'text', meaning: 'the agent of the step, or the name of the call' },
+    { name: 'spec', type: 'text', meaning: 'the issue number or card id and the title of the spec; empty for a call' },
+    { name: 'column', type: 'text', meaning: 'the column the spec was in; empty for a call' },
+    { name: 'outcome', type: 'text', meaning: 'how it ended, for example done, failed, blocked' },
+    { name: 'seconds', type: 'number', meaning: 'how long it took, in seconds' },
+    { name: 'modelCalls', type: 'number', meaning: 'how many model calls it made' },
+    { name: 'tokensIn', type: 'number', meaning: 'tokens sent to the model' },
+    { name: 'tokensOut', type: 'number', meaning: 'tokens the model wrote' },
+    { name: 'cost', type: 'number', meaning: 'what it cost; empty when none was reported' },
+    { name: 'reason', type: 'text', meaning: 'why it did not succeed; empty otherwise' },
+  ],
+  agent: [
+    { name: 'name', type: 'text', meaning: 'the name of the agent' },
+    { name: 'description', type: 'text', meaning: 'what the agent is for' },
+    { name: 'toolCount', type: 'number', meaning: 'how many tools it has' },
+    { name: 'canPublish', type: 'boolean', meaning: 'it has the publish or merge tool' },
+    { name: 'harness', type: 'text', meaning: 'the name of the harness it runs on' },
+    { name: 'shared', type: 'boolean', meaning: 'the agent is saved on GitHub, not only here' },
+  ],
+  flowColumn: [
+    { name: 'id', type: 'text', meaning: 'the id of the column' },
+    { name: 'title', type: 'text', meaning: 'the title of the column' },
+    { name: 'agent', type: 'text', meaning: 'the agent of the column; empty when none' },
+    { name: 'wipLimit', type: 'number', meaning: 'the work-in-progress limit; empty when none' },
+    { name: 'closes', type: 'boolean', meaning: 'a spec in the column is done' },
+  ],
+  screen: [
+    { name: 'name', type: 'text', meaning: 'the name of the saved screen' },
+    { name: 'source', type: 'text', meaning: 'where it came from, for example the Ask box or the chat' },
+    { name: 'savedAt', type: 'date', meaning: 'when it was saved (ISO date)' },
+    { name: 'openable', type: 'boolean', meaning: 'it can be opened (it was not refused)' },
+  ],
+  traceNode: [
+    { name: 'label', type: 'text', meaning: 'the name of the observation' },
+    { name: 'detail', type: 'text', meaning: 'the input, output and other details of the observation' },
+    { name: 'depth', type: 'number', meaning: 'how deep it is in the tree; the root is 0' },
+    { name: 'childCount', type: 'number', meaning: 'how many observations are directly under it' },
   ],
 };
 
@@ -77,15 +117,25 @@ export interface DataTarget {
   prop: string;
   kind: ItemKind;
   rebind: Record<string, string>;
+  /** The items are a tree: a kept item keeps its parents, so that it stays reachable. */
+  tree?: boolean;
+  /** No line "Showing N of M" above it (the list is not in the app surface). */
+  noLine?: boolean;
 }
 /**
- * The list components with a fixed id. The Archived and Activity lists are viewed where their data is (`/archived`,
- * `/log/rows`), so they rebind nothing; the graph keeps the full data for its other components.
+ * The list components with a fixed id. The lists are viewed where their data is (`/archived`, `/log/rows`, `/steps/rows`,
+ * `/agents`, `/flow/columns`, `/screens/rows`), so they rebind nothing; the graph and the trace tree keep the full data
+ * for their other components.
  */
 export const DATA_TARGETS: Record<string, DataTarget> = {
   dependencies_graph: { prop: 'nodes', kind: 'graphNode', rebind: { nodes: '/graph/view/nodes', edges: '/graph/view/edges' } },
   archived_list: { prop: 'children', kind: 'spec', rebind: {} },
   activity_list: { prop: 'children', kind: 'activity', rebind: {} },
+  steps_rows: { prop: 'children', kind: 'step', rebind: {} },
+  agents_list: { prop: 'children', kind: 'agent', rebind: {} },
+  flow_list: { prop: 'children', kind: 'flowColumn', rebind: {} },
+  screens_rows: { prop: 'children', kind: 'screen', rebind: {}, noLine: true },
+  trace_nodes: { prop: 'nodes', kind: 'traceNode', rebind: { nodes: '/trace/view/nodes' }, tree: true, noLine: true },
 };
 
 /** A Board column is `board_column_<column id>`; its cards are specs, viewed where they are (`/board/<column id>`). */
@@ -259,6 +309,40 @@ export function applyGraphView<N extends { id: string } & Record<string, unknown
   }
   const nodes = view.withNeighbors ? [...items, ...graph.nodes.filter((node) => keep.has(node.id) && !matched.has(node.id))] : items;
   return { nodes, edges: graph.edges.filter((edge) => keep.has(edge.from) && keep.has(edge.to)), skipped };
+}
+
+/**
+ * A tree with a view applied: the items the filter keeps (cut to the limit, which counts only those) and every parent
+ * of a kept item, so that it stays reachable. Siblings are in the order of the sort (document order without one). An
+ * item's `depth` is 0 for a root. The input is not changed.
+ */
+export function applyTreeView<N extends { children: N[] }>(
+  nodes: N[],
+  view: DataView,
+  fields: FieldDef[],
+  fieldsOf: (node: N, depth: number) => Record<string, unknown>,
+): { nodes: N[]; skipped: number } {
+  const all: Array<Record<string, unknown> & { node: N }> = [];
+  const parentOf = new Map<N, N>();
+  const walk = (list: N[], depth: number, parent?: N): void => {
+    for (const node of list) {
+      if (parent) parentOf.set(node, parent);
+      all.push({ ...fieldsOf(node, depth), node });
+      walk(node.children, depth + 1, node);
+    }
+  };
+  walk(nodes, 0);
+  const { items: matched, skipped } = applyView(all, view, fields);
+  // The sort over every item, for the order of the siblings; the limit and the filter do not apply to it.
+  const rank = new Map(applyView(all, view.sort ? { sort: view.sort } : {}, fields).items.map((item, index) => [item.node, index]));
+  const keep = new Set<N>();
+  for (const item of matched) for (let node: N | undefined = item.node; node !== undefined && !keep.has(node); node = parentOf.get(node)) keep.add(node);
+  const build = (list: N[]): N[] =>
+    list
+      .filter((node) => keep.has(node))
+      .sort((a, b) => rank.get(a)! - rank.get(b)!)
+      .map((node) => ({ ...node, children: build(node.children) }));
+  return { nodes: build(nodes), skipped };
 }
 
 /** A change that sets the view of the list `prop` of the component `target`; a later one for the same pair replaces an earlier one. */

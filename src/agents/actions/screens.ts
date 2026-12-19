@@ -38,7 +38,7 @@ const CHANGES_SCHEMA = {
 function dataViewSystem(): string {
   const targets = describedTargets().map(([id, target]) => {
     const fields = FIELDS[target.kind].map((field) => `${field.name} (${field.type}: ${field.meaning})`).join('; ');
-    return `  Component "${id}", prop "${target.prop}", fields: ${fields}.`;
+    return `  Component "${id}", prop "${target.prop}"${target.tree ? ' (a tree: a kept item keeps its parents)' : ''}, fields: ${fields}.`;
   });
   return [
     '- {"op":"data","target","prop","view"} changes which items a list shows, never the data itself. Only these components can: ',
