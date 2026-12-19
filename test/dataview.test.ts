@@ -96,6 +96,20 @@ test('a filter drops the edges that lose an end, and withNeighbors keeps the spe
   assert.equal(near.edges.length, 2);
 });
 
+test('withNeighbors goes one step only, whatever the order of the edges', () => {
+  // A chain s1 > s2 > s3 > s4: only s1 matches, so only s2 joins it.
+  const graph = graphOf([spec('s1', ['s2']), spec('s2', ['s3']), spec('s3', ['s4']), spec('s4')]);
+  const view: DataView = { filter: { field: 'id', op: 'eq', value: 's1' }, withNeighbors: true };
+  for (const edges of [graph.edges, [...graph.edges].reverse()]) {
+    const near = applyGraphView({ nodes: graph.nodes, edges }, view);
+    assert.deepEqual(near.nodes.map((node) => node.id).sort(), ['s1', 's2']);
+    assert.deepEqual(near.edges.map((edge) => `${edge.from}>${edge.to}`), ['s1>s2']);
+  }
+  // From the other end of the chain: s4 matches, so only s3 joins it.
+  const end = applyGraphView(graph, { filter: { field: 'id', op: 'eq', value: 's4' }, withNeighbors: true });
+  assert.deepEqual(end.nodes.map((node) => node.id).sort(), ['s3', 's4']);
+});
+
 test('validateChanges refuses unknown fields and operators, a big limit, deep or big filters, and targets that cannot show a view', () => {
   const refused = (change: unknown): string => validateChanges([change])[0] ?? '';
   assert.deepEqual(validateChanges([dataChange({ filter: hasDependency, sort: [{ field: 'title', direction: 'asc' }], limit: 10, withNeighbors: true })]), []);

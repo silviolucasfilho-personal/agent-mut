@@ -222,14 +222,16 @@ export function applyGraphView<N extends { id: string } & Record<string, unknown
   view: DataView,
 ): { nodes: N[]; edges: E[]; skipped: number } {
   const { items, skipped } = applyView(graph.nodes, view, FIELDS.graphNode);
-  const keep = new Set(items.map((node) => node.id));
+  // The specs the filter kept. Neighbors are one step from these only, whatever the order of the edges.
+  const matched = new Set(items.map((node) => node.id));
+  const keep = new Set(matched);
   if (view.withNeighbors) {
     for (const edge of graph.edges) {
-      if (keep.has(edge.from)) keep.add(edge.to);
-      else if (keep.has(edge.to)) keep.add(edge.from);
+      if (matched.has(edge.from)) keep.add(edge.to);
+      if (matched.has(edge.to)) keep.add(edge.from);
     }
   }
-  const nodes = view.withNeighbors ? [...items, ...graph.nodes.filter((node) => keep.has(node.id) && !items.includes(node))] : items;
+  const nodes = view.withNeighbors ? [...items, ...graph.nodes.filter((node) => keep.has(node.id) && !matched.has(node.id))] : items;
   return { nodes, edges: graph.edges.filter((edge) => keep.has(edge.from) && keep.has(edge.to)), skipped };
 }
 
