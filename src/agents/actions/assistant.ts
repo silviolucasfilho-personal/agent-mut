@@ -17,7 +17,7 @@ import { screenRules } from './screen.ts';
 // ---------------------------------------------------------------------------
 // assistant: turns a request in plain language into operations and interfaces.
 
-const ASSISTANT_SCHEMA = {
+export const ASSISTANT_SCHEMA = {
   type: 'object',
   properties: {
     reply: { type: 'string', description: 'One or two sentences for the user about what was done.' },
@@ -106,7 +106,7 @@ function workspaceState(context: Context): string {
   });
 }
 
-function applyOperation(context: Context, operation: Record<string, unknown>): string {
+export function applyOperation(context: Context, operation: Record<string, unknown>): string {
   const { store, dashboard } = context;
   const text = (key: string): string | undefined => (typeof operation[key] === 'string' ? (operation[key] as string) : undefined);
   switch (operation.op) {
