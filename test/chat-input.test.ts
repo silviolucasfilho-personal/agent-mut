@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import {
   DEFAULT_WIDTH,
@@ -7,9 +6,11 @@ import {
   MIN_WIDTH,
   clampWidth,
   fieldKey,
+  handleFieldKey,
   isDocked,
   isFocusShortcut,
   isTyping,
+  keepField,
   loadDraft,
   loadLast,
   loadOpen,
@@ -18,6 +19,8 @@ import {
   saveLast,
   saveOpen,
   saveWidth,
+  shouldReopen,
+  startingText,
 } from '../web/chat-input.js';
 
 /** A localStorage stand-in, shared by "reloads" of the page. */
@@ -83,10 +86,73 @@ test('the width is kept within its limits', () => {
   assert.equal(clampWidth('x'), DEFAULT_WIDTH);
 });
 
-test('the renderer docks the chat, keeps the draft and wires the keys', async () => {
-  const renderer = await readFile(new URL('../web/renderer.js', import.meta.url), 'utf8');
-  assert.ok(renderer.includes('isDocked(surfaceId, window.innerWidth)'));
-  assert.ok(renderer.includes('fieldKey(event, input.value, lastSent)'));
-  assert.ok(renderer.includes('isFocusShortcut(event, isTyping(document.activeElement))'));
-  assert.ok(renderer.includes('saveDraft(store, input.value)'));
+/** What the chat field does with a key press, with a field and a storage stand-in instead of a page. */
+function press(key: string, field: { value: string }, storage: ReturnType<typeof memory>, last: string, shiftKey = false) {
+  const sent: string[] = [];
+  const changes: string[] = [];
+  let prevented = false;
+  const action = handleFieldKey({ key, shiftKey, preventDefault: () => (prevented = true) }, field, {
+    storage,
+    last,
+    send: (text) => sent.push(text),
+    change: (value) => changes.push(value),
+  });
+  return { action, sent, changes, prevented };
+}
+
+test('Enter in the field sends the text, empties the field and the draft; Shift+Enter sends nothing', () => {
+  const storage = memory();
+  const field = { value: '  What is blocked?  ' };
+  saveDraft(storage, field.value);
+  const line = press('Enter', field, storage, '', true);
+  assert.deepEqual([line.action, line.sent, line.prevented], [undefined, [], false]);
+  assert.equal(field.value, '  What is blocked?  ');
+  const sent = press('Enter', field, storage, '');
+  assert.deepEqual([sent.action, sent.sent, sent.changes, sent.prevented], ['send', ['What is blocked?'], [''], true]);
+  assert.equal(field.value, '');
+  assert.equal(loadDraft(storage), '');
+  // An empty field sends nothing.
+  assert.deepEqual(press('Enter', field, storage, '').sent, []);
+});
+
+test('Arrow up in an empty field puts the last message back as the draft', () => {
+  const storage = memory();
+  const field = { value: '' };
+  const recalled = press('ArrowUp', field, storage, 'what is blocked?');
+  assert.equal(recalled.action, 'recall');
+  assert.equal(field.value, 'what is blocked?');
+  assert.deepEqual(recalled.changes, ['what is blocked?']);
+  assert.equal(loadDraft(storage), 'what is blocked?');
+  assert.equal(press('ArrowUp', field, storage, 'older').action, undefined);
+});
+
+test('the draft is back after a reload, and the agents text wins over it', () => {
+  const storage = memory();
+  saveDraft(storage, 'half a thought');
+  assert.equal(startingText(storage, undefined), 'half a thought');
+  assert.equal(startingText(storage, ''), 'half a thought');
+  assert.equal(startingText(storage, 'text from the agents'), 'text from the agents');
+});
+
+test('a refresh of the data keeps the field that is on screen, with its text', () => {
+  type Node = { value: string; replacedWith?: Node; replaceWith(node: Node): void };
+  const node = (value: string): Node => ({ value, replaceWith(other) { this.replacedWith = other; } });
+  const onScreen = node('typed so far');
+  const fresh = node('typed so far');
+  // The data model holds what was typed: the field on screen takes the place of the new one, and is the same object.
+  assert.equal(keepField(onScreen, fresh, 'typed so far'), onScreen);
+  assert.equal(fresh.replacedWith, onScreen);
+  assert.equal(onScreen.value, 'typed so far');
+  // Text the agents set (the field was emptied after a send) is taken over by the same field.
+  const again = node('');
+  assert.equal(keepField(onScreen, again, ''), onScreen);
+  assert.equal(onScreen.value, '');
+  // Nothing on screen yet: the new field is used as it is.
+  assert.equal(keepField(null, again, ''), again);
+});
+
+test('a chat that was open is opened again after a reload, once, without a timer', () => {
+  assert.equal(shouldReopen(true, false), true);
+  assert.equal(shouldReopen(true, true), false);
+  assert.equal(shouldReopen(false, false), false);
 });

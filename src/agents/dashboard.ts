@@ -618,9 +618,15 @@ export class Dashboard {
     this.surfaces.create(CHAT_SURFACE, chatComponents(), { chat: this.chatPanelData(), input: '' });
   }
 
-  /** Empties the field of the chat panel once a message is accepted. */
-  clearChatInput(): void {
-    if (this.surfaces.has(CHAT_SURFACE)) this.surfaces.setData(CHAT_SURFACE, '/input', '');
+  /**
+   * Empties the field of the chat panel once a message is accepted. When `sent` is given, the field is emptied only if
+   * it still holds that text: what was typed after the message was sent is never lost.
+   */
+  clearChatInput(sent?: string): void {
+    if (!this.surfaces.has(CHAT_SURFACE)) return;
+    const held = (this.surfaces.data(CHAT_SURFACE) as { input?: unknown } | undefined)?.input;
+    if (sent !== undefined && typeof held === 'string' && held.trim() !== sent) return;
+    this.surfaces.setData(CHAT_SURFACE, '/input', '');
   }
 
   /** Opens the chat panel when it is closed and puts `text` in its field; nothing is sent. */
@@ -951,6 +957,8 @@ export class Dashboard {
         return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text, read, screen, proposals };
       }),
       answering: this.store.chatBusy ? CHAT_ANSWERING : '',
+      // The messages that wait for the answer, one line each; the user's own text, shown as plain text.
+      queued: this.store.chatQueue.map((text) => `Queued: ${text.length > 80 ? `${text.slice(0, 79)}…` : text}`.replace(/\s+/g, ' ')).join('\n'),
       suggestions: messages.length === 0 ? CHAT_SUGGESTIONS.map((text) => ({ text })) : [],
       ideas: messages.length === 0 ? [CHAT_IDEA] : [],
     };

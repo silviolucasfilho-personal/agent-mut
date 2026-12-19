@@ -6,11 +6,11 @@ import { buildMermaidNode, createMermaidEngine, mermaidTheme } from './mermaid.j
 import { closeTopmostOnEscape, placeSurface } from './modal.js';
 import {
   clampWidth,
-  fieldKey,
+  handleFieldKey,
   isDocked,
   isFocusShortcut,
   isTyping,
-  loadDraft,
+  keepField,
   loadLast,
   loadOpen,
   loadWidth,
@@ -18,6 +18,8 @@ import {
   saveLast,
   saveOpen,
   saveWidth,
+  shouldReopen,
+  startingText,
 } from './chat-input.js';
 import { createRequestStack } from './requests.js';
 import { startStream } from './stream.js';
@@ -97,13 +99,6 @@ document.addEventListener('keydown', (event) => {
   focusChat();
 });
 
-// A chat that was open before a reload is opened again once the app is on the page.
-setTimeout(() => {
-  if (loadOpen(store) && !surfaces.has(CHAT_SURFACE)) {
-    const app = surfaces.get(APP_SURFACE);
-    if (app) sendAction(app, 'renderer', 'chat.open', {});
-  }
-}, 800);
 
 // --- JSON Pointer -----------------------------------------------------------
 
@@ -407,23 +402,17 @@ const renderers = {
       if (isChat) {
         // The draft is kept in the browser as it is typed; Enter sends, Shift+Enter adds a line, Arrow up recalls.
         input.addEventListener('input', () => saveDraft(store, input.value));
-        input.addEventListener('keydown', (event) => {
-          const action = fieldKey(event, input.value, lastSent);
-          if (action === 'recall') {
-            event.preventDefault();
-            input.value = lastSent;
-            writeBinding(component, scope, surface, lastSent);
-            saveDraft(store, lastSent);
-          } else if (action === 'send') {
-            event.preventDefault();
-            const text = input.value.trim();
-            if (!text) return;
-            noteSent(text);
-            input.value = '';
-            writeBinding(component, scope, surface, '');
-            sendAction(surface, 'chat_send', 'chat.send', { text });
-          }
-        });
+        input.addEventListener('keydown', (event) =>
+          handleFieldKey(event, input, {
+            storage: store,
+            last: lastSent,
+            change: (text) => writeBinding(component, scope, surface, text),
+            send: (text) => {
+              noteSent(text);
+              sendAction(surface, 'chat_send', 'chat.send', { text });
+            },
+          }),
+        );
       }
     } else {
       const type = component.variant === 'number' ? 'number' : component.variant === 'obscured' ? 'password' : 'text';
@@ -758,11 +747,14 @@ function render(surface) {
   const active = surface.body.contains(document.activeElement) ? document.activeElement : null;
   const focusKey = active?.dataset.key;
   const caret = active && 'selectionStart' in active && active.type !== 'number' ? [active.selectionStart, active.selectionEnd] : null;
+  const oldField = surface.id === CHAT_SURFACE ? surface.body.querySelector('[data-key^="chat_input|"]') : null;
   const scrolls = [...surface.body.querySelectorAll('[data-key]')].filter((n) => n.scrollTop > 0).map((n) => [n.dataset.key, n.scrollTop]);
   // Measured before the update: whether each list with `stickToEnd` was at (or within a few pixels of) its end.
   const atEnd = new Map([...surface.body.querySelectorAll('[data-stick-end]')].map((n) => [n.dataset.key, { end: isAtEnd(n), left: n.scrollLeft }]));
 
   const root = surface.components.has('root') ? renderComponent('root', '', surface) : el('p', { class: 'empty' }, 'Waiting for the agents…');
+  // The chat field that is on screen stays the same node when the panel is drawn again (a refresh of the data).
+  if (oldField) keepField(oldField, root.querySelector?.('[data-key^="chat_input|"]'), getPointer(surface.data, '/input'));
   surface.body.replaceChildren(root);
 
   const find = (key) => surface.body.querySelector(`[data-key="${CSS.escape(key)}"]`);
@@ -820,10 +812,12 @@ function createSurface({ surfaceId, catalogId, components = [], dataModel = {} }
   if (surfaceId === CHAT_SURFACE) {
     saveOpen(store, true);
     // The draft comes back after a reload or a reopen, unless the agents sent a text of their own.
-    const draft = loadDraft(store);
-    if (draft && !surface.data?.input) surface.data = setPointer(surface.data ?? {}, '/input', draft);
+    const text = startingText(store, surface.data?.input);
+    if (text) surface.data = setPointer(surface.data ?? {}, '/input', text);
   }
   render(surface);
+  // A chat that was open before a reload is opened again as soon as the app is on the page: no timer.
+  if (surfaceId === APP_SURFACE && shouldReopen(loadOpen(store), surfaces.has(CHAT_SURFACE))) sendAction(surface, 'renderer', 'chat.open', {});
   if (surfaceId === CHAT_SURFACE && focusChatWhenOpen) {
     focusChatWhenOpen = false;
     chatField()?.focus();

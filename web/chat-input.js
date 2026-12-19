@@ -58,6 +58,53 @@ export function fieldKey(event, value, last) {
 }
 
 /**
+ * A key press in the chat field. Enter sends the trimmed text (`send(text)`) and empties the field and the saved draft;
+ * Shift+Enter is left to the browser, which inserts a line; Arrow up in an empty field puts the last sent message back.
+ * `change(value)` tells the data model what the field holds now. Returns what was done: 'send', 'recall' or undefined.
+ */
+export function handleFieldKey(event, field, { storage, last, send, change }) {
+  const action = fieldKey(event, field.value, last);
+  if (action === 'recall') {
+    event.preventDefault();
+    field.value = last;
+    change(last);
+    saveDraft(storage, last);
+    return 'recall';
+  }
+  if (action === 'send') {
+    event.preventDefault();
+    const text = field.value.trim();
+    if (!text) return undefined;
+    field.value = '';
+    change('');
+    saveDraft(storage, '');
+    send(text);
+    return 'send';
+  }
+  return undefined;
+}
+
+/** What a new chat field starts with: the text the agents put there, else the draft kept in the browser. */
+export function startingText(storage, fromAgents) {
+  return typeof fromAgents === 'string' && fromAgents !== '' ? fromAgents : loadDraft(storage);
+}
+
+/**
+ * When a surface is drawn again, the field that is on screen stays the field: it goes back in place of the new one,
+ * so that the text, the caret and the focus are never lost. It takes the agents' text only when that differs from
+ * what it holds (`wanted`, from the data model, which every keystroke updates). Returns the field that is on screen.
+ */
+export function keepField(old, fresh, wanted) {
+  if (!old || !fresh) return fresh;
+  if (typeof wanted === 'string' && old.value !== wanted) old.value = wanted;
+  fresh.replaceWith(old);
+  return old;
+}
+
+/** A chat that was open before a reload is opened again once the app surface is there, whatever the delay. */
+export const shouldReopen = (wasOpen, isOpen) => wasOpen && !isOpen;
+
+/**
  * Whether a key press moves the focus to the chat field from anywhere: Ctrl/Cmd+K always, and `/` when no field
  * has focus (`typing`).
  */

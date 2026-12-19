@@ -16,5 +16,14 @@ export function saveDraft(storage: Storage, text: string): void;
 export function loadLast(storage: Storage): string;
 export function saveLast(storage: Storage, text: string): void;
 export function fieldKey(event: KeyEvent, value: string, last: string): 'send' | 'recall' | undefined;
+type Field = { value: string };
+export function handleFieldKey(
+  event: KeyEvent & { preventDefault(): void },
+  field: Field,
+  options: { storage: Storage; last: string; send(text: string): void; change(value: string): void },
+): 'send' | 'recall' | undefined;
+export function startingText(storage: Storage, fromAgents: unknown): string;
+export function keepField<T extends Field & { replaceWith(node: T): void }>(old: T | null | undefined, fresh: T | null | undefined, wanted: unknown): T | null | undefined;
+export function shouldReopen(wasOpen: boolean, isOpen: boolean): boolean;
 export function isFocusShortcut(event: KeyEvent, typing: boolean): boolean;
 export function isTyping(element: { tagName?: string; isContentEditable?: boolean } | null | undefined): boolean;

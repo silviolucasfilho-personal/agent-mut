@@ -205,6 +205,7 @@ export function chatComponents(): Component[] {
       ui.text('Chat', 'h3'),
       ui.add('List', { children: each('/chat/messages', message), stickToEnd: true }, 'chat_messages'),
       ui.add('Text', { text: bind('/chat/answering'), variant: 'caption', '@accessibility': { live: 'polite' } }, 'chat_answering'),
+      ui.add('Text', { text: bind('/chat/queued'), plain: true, variant: 'caption' }, 'chat_queued'),
       ui.row([ui.row(each('/chat/suggestions', suggestion)), ui.row(each('/chat/ideas', idea))], {}, 'chat_suggestions'),
       ui.add('TextField', { label: 'Message', value: bind('/input'), variant: 'longText' }, 'chat_input'),
       ui.row([ui.button('Send', event('chat.send', { text: bind('/input') }), 'primary', 'chat_send'), ui.button('New conversation', event('chat.new'), undefined, 'chat_new')], {}, 'chat_buttons'),

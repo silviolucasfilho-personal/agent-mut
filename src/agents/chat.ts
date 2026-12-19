@@ -18,7 +18,7 @@ import { assistantRequest } from './assistant-setting.ts';
 import { MAX_LOOKUPS, lookupsOf, nameOf, readChatLookup, renderLookupsBlock, specState } from './chat-lookups.ts';
 import type { LookupResult } from './chat-lookups.ts';
 import { describeRun } from './run.ts';
-import { tracedGeneration } from './runtime.ts';
+import { errorMessage, tracedGeneration } from './runtime.ts';
 import type { Agent } from './runtime.ts';
 import { requireAdminStep, traceRepo } from './step-trace.ts';
 
@@ -42,6 +42,11 @@ export const PROPOSAL_APPLIED = 'That proposal was already applied.';
 export const NOT_A_CHANGE = 'That proposal holds a change the chat may not make.';
 /** What the header's Ask button sends as `from` with `chat.send`. */
 export const FROM_HEADER = 'header';
+/** What a message that waited in the queue is sent with, so that no field is emptied when it is sent. */
+export const FROM_QUEUE = 'queue';
+/** At most this many messages wait for an answer. */
+export const MAX_QUEUED = 5;
+export const CHAT_QUEUE_FULL = 'Five messages are already waiting for the chat.';
 /** The limits of the screen of one answer: the title of its button, and the size of its components as JSON. */
 export const SCREEN_TITLE = 80;
 export const SCREEN_SIZE = 60_000;
@@ -364,8 +369,17 @@ export const chatAgent: Agent = {
       const text = typeof input.text === 'string' ? input.text.trim() : '';
       if (!text) throw new Error('Type a message.');
       if (text.length > MAX_MESSAGE) throw new Error('The message is longer than 4,000 characters.');
-      if (store.chatBusy) throw new Error(CHAT_BUSY);
-      // Busy is set before the first await, so that a second message is refused at once.
+      // A message sent during an answer waits its turn: the field it came from is emptied, and the message is sent
+      // when the answer ends (see the `finally` below).
+      if (store.chatBusy) {
+        if (store.chatQueue.length >= MAX_QUEUED) throw new Error(CHAT_QUEUE_FULL);
+        store.queueChatMessage(text);
+        if (input.from === FROM_HEADER) dashboard.setAppData('/prompt', '');
+        else dashboard.clearChatInput(text);
+        dashboard.openChat();
+        return;
+      }
+      // Busy is set before the first await, so that a second message is queued at once.
       store.setChatBusy(true);
       try {
         const digest = workspaceDigest(store);
@@ -373,11 +387,13 @@ export const chatAgent: Agent = {
         store.addChatMessage({ role: 'user', text, time: new Date().toISOString() });
         // Accepted: the field the message came from is emptied, and only that one, so what is typed in the other
         // stays. From the header's Ask field the chat also opens to show the answer; a message from the chat panel
-        // or the command line opens nothing. The panel's answering line follows the busy state.
-        if (input.from === FROM_HEADER) {
+        // or the command line opens nothing. The panel's answering line follows the busy state. A message that
+        // waited in the queue left its field when it was queued, so nothing is emptied now.
+        if (input.from === FROM_QUEUE) dashboard.openChat();
+        else if (input.from === FROM_HEADER) {
           dashboard.setAppData('/prompt', '');
           dashboard.openChat();
-        } else dashboard.clearChatInput();
+        } else dashboard.clearChatInput(text);
         dashboard.status('The chat is answering…');
         // What was read for this message only: it grows over the calls and is never kept in the conversation.
         const results: LookupResult[] = [];
@@ -451,6 +467,15 @@ export const chatAgent: Agent = {
         dashboard.status(shown);
       } finally {
         store.setChatBusy(false);
+        // The next waiting message is sent now, also when this answer failed. Busy is set again before its first await.
+        const next = store.takeQueuedChatMessage();
+        if (next !== undefined) {
+          const send = chatAgent.actions.send!;
+          Promise.resolve(send({ text: next, from: FROM_QUEUE }, context)).catch((error: unknown) => {
+            dashboard.status(`⚠ ${errorMessage(error)}`);
+            store.log('chat', `failed: ${errorMessage(error)}`);
+          });
+        }
       }
     },
     new: (_input, { store, dashboard }) => {
