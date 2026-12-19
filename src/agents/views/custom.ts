@@ -6,7 +6,7 @@
 import { validateComponents } from '../../a2ui/catalog.ts';
 import { Builder, bind, event } from '../../a2ui/protocol.ts';
 import type { Component } from '../../a2ui/protocol.ts';
-import { applyChanges, screenOf } from '../../core/customize.ts';
+import { applyChanges, describeChange, screenOf } from '../../core/customize.ts';
 import type { Change } from '../../core/customize.ts';
 import { activeViews, dataTarget, skippedViewParts } from '../../core/dataview.ts';
 import type { ViewStore } from '../../core/views.ts';
@@ -98,16 +98,19 @@ function customizeRow(tab: { id: string }, session: CustomizeSession | undefined
       id,
     );
   } else {
-    ui.row(
+    // A raised card at the top of the tab: a heading, one line for each change, then the buttons.
+    const actions = ui.row(
       [
-        ui.add('Text', { text: previewText(mine.skipped), variant: 'caption', plain: true, weight: 1 }, `${id}_banner`),
         button('save', 'Save', event('screens.apply', { screen: tab.id }), 'primary'),
         button('retry', 'Try again', event('screens.retry'), 'borderless'),
         button('discard', 'Discard', event('screens.discard'), 'borderless'),
       ],
       { align: 'center' },
-      id,
+      `${id}_actions`,
     );
+    const lines = mine.changes.map((change, position) => ui.add('Text', { text: describeChange(change), plain: true }, `${id}_line_${position + 1}`));
+    const body = ui.column([ui.add('Text', { text: previewText(mine.skipped), variant: 'h5', plain: true }, `${id}_banner`), ...lines, actions], {}, `${id}_body`);
+    ui.add('Card', { child: body }, id);
   }
   return ui.components;
 }

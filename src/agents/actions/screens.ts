@@ -5,9 +5,8 @@
 import { assistantRequest } from '../assistant-setting.ts';
 import { textOf, tracedGeneration } from '../runtime.ts';
 import type { Agent } from '../runtime.ts';
-import { isRecord } from '../steps/shared.ts';
 import { SCREEN_ACTIONS } from './screen.ts';
-import { SET_PROPS, SYSTEM_PREFIX, USER_PREFIX, screenOf } from '../../core/customize.ts';
+import { SET_PROPS, SYSTEM_PREFIX, USER_PREFIX, parseAnswer, screenOf } from '../../core/customize.ts';
 import { FIELDS, MAX_LIMIT, OPERATORS, describedTargets } from '../../core/dataview.ts';
 
 const CHANGES_SCHEMA = {
@@ -30,6 +29,7 @@ const CHANGES_SCHEMA = {
         required: ['op'],
       },
     },
+    reason: { type: 'string', description: 'When changes is empty: one short sentence on why the request cannot be done, for example "this screen cannot filter its data".' },
   },
   required: ['changes'],
 };
@@ -56,7 +56,7 @@ function customizeSystem(): string {
     `- {"op":"set","target","props"} changes properties of a component. Only these: ${[...SET_PROPS].join(', ')}. Values are plain text, numbers or true/false.`,
     `- {"op":"add","parent","index","components"} adds new components; every new component id starts with "${USER_PREFIX}". A new Button may send only these actions: ${SCREEN_ACTIONS.join(', ')}.`,
     dataViewSystem(),
-    `Never change an action or a binding of an existing component. Never touch components whose id starts with "${SYSTEM_PREFIX}". Use only ids that are in the given components. If the request cannot be done with these changes, answer with an empty list.`,
+    `Never change an action or a binding of an existing component. Never touch components whose id starts with "${SYSTEM_PREFIX}". Use only ids that are in the given components. A customization can only hide, move, set or add components${describedTargets().length > 0 ? ' and change which items the listed components show' : ''}; it cannot compute data, or filter or change what a component shows in any other way. If the request cannot be done with these changes, answer with an empty "changes" list and a short "reason" saying why (for example "this screen cannot filter its data").`,
   ].join('\n');
 }
 
@@ -85,7 +85,12 @@ export const screensAgent: Agent = {
         }),
         (call) => llm.json(call),
       );
-      const changes = isRecord(answer) ? answer.changes : undefined;
+      const { changes, reason } = parseAnswer(answer);
+      // An empty answer is not a preview: nothing changes on the screen, the field stays open with the request.
+      if (Array.isArray(changes) && changes.length === 0) {
+        dashboard.status(`⚠ This request cannot be done by changing the layout of this screen${reason ? `: ${reason}` : '.'} Nothing was changed.`);
+        return;
+      }
       const shown = dashboard.showCustomizePreview(screen, changes);
       if ('problem' in shown) {
         dashboard.status(`⚠ The change was not previewed: ${shown.problem}. Nothing was saved.`);

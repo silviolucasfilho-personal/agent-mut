@@ -458,8 +458,11 @@ stored as `.agent-mut/views/custom/spec-editor.json` (also `answers`, `chat`, `t
 `run-report`, `archive`, `langfuse`) and applies to every spec opened in the editor. It opens a field, "What should
 change on this screen?" (for example "hide the iteration row"). Sending it calls the model once, with the tab's
 components as you see them now (customization included) and their ids; the call shows in the usual pill, and if it
-fails the pill shows the error and nothing is stored. The answer is checked, then shown as a preview of the tab, marked "Preview, not saved", with how many changes
-found no target:
+fails the pill shows the error and nothing is stored. The answer is checked, then shown as a preview of the tab, in a banner at the top of the tab, marked "Preview, not saved", with one line for each change
+("Hidden: iteration row") and how many changes found no target. When the model finds nothing it can change (for example a
+request to filter data), there is no preview: the field stays open with your text, and the pill says the request cannot be
+done by changing the layout, with the model's reason. An empty customization is never stored, and a stored one with no
+changes is ignored and removed:
 
 - **Save** appends the changes to the ones already stored for the tab or panel (`.agent-mut/views/custom/<screen>.json`);
   from then on it shows them with no model call. For a saved screen, Save overwrites the saved screen itself
