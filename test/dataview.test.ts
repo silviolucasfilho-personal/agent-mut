@@ -9,7 +9,7 @@ import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { customizedText, previewText } from '../src/agents/views/custom.ts';
 import type { Change } from '../src/core/customize.ts';
 import { activityFields, specFieldsOf } from '../src/agents/views/data.ts';
-import { applyChanges, validateChanges } from '../src/core/customize.ts';
+import { applyChanges, describeChange, validateChanges } from '../src/core/customize.ts';
 import { FIELDS, MAX_CONDITIONS, applyGraphView, applyView, describeView } from '../src/core/dataview.ts';
 import type { DataChange, DataView, Filter } from '../src/core/dataview.ts';
 import { defaultFlow } from '../src/core/flow.ts';
@@ -351,7 +351,9 @@ test('describeView says the filter, the sort in order with direction, the limit 
 
 test('the preview banner lists each change in words, data changes included', () => {
   const changes: Change[] = [{ op: 'hide', target: 'dependencies_help' }, dataChange({ filter: hasDependency }), { op: 'set', target: 'x', props: { text: 'Hi' } }];
-  assert.equal(previewText(0, changes), `Preview, not saved: hide dependencies_help; show dependencies_graph: ${DEPENDS}; set text of x`);
+  // One line for each change (the banner's card shows them under its heading); a data change in the words of its list's line.
+  assert.deepEqual(changes.map(describeChange), ['Hidden: dependencies help', `Shown differently: dependencies graph: ${DEPENDS}`, 'Set: x, text to "Hi"']);
+  assert.equal(previewText(0), 'Preview, not saved');
   assert.equal(previewText(1), 'Preview, not saved · 1 change could not be applied');
 });
 
@@ -368,7 +370,8 @@ test('the line shows N of M and the view in words; Show all shows the full data,
   await act('screens.preview', { screen: 'dependencies', request: 'only with dependency' });
   assert.deepEqual(linesOf(surfaces), { dependencies_graph: `Showing 2 of 3: ${DEPENDS}` });
   assert.deepEqual(textOfComponent(surfaces, 'sys_dependencies_graph_view_text'), { '@path': '/viewLines/dependencies_graph' });
-  assert.match(String(textOfComponent(surfaces, 'sys_dependencies_customize_banner')), new RegExp(`show dependencies_graph: ${DEPENDS}`));
+  assert.equal(textOfComponent(surfaces, 'sys_dependencies_customize_banner'), 'Preview, not saved');
+  assert.equal(textOfComponent(surfaces, 'sys_dependencies_customize_line_1'), `Shown differently: dependencies graph: ${DEPENDS}`);
   await act('screens.apply', { screen: 'dependencies' });
   const stored = readFileSync(customFile(dir), 'utf8');
   assert.deepEqual(shownNodes(surfaces), [a!.id, b!.id]);

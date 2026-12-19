@@ -6,7 +6,7 @@
 import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component, Json } from '../a2ui/protocol.ts';
 import { screenActionProblems } from '../agents/actions/screen.ts';
-import { FIELDS, dataTarget, validateView } from './dataview.ts';
+import { FIELDS, dataTarget, describeView, validateView } from './dataview.ts';
 import type { DataChange } from './dataview.ts';
 
 export type Change =
@@ -84,6 +84,33 @@ export function validateChanges(changes: unknown, stored = false): string[] {
     }
   }
   return problems;
+}
+
+/** The model's answer to a Customize request: the changes as given, and the short reason when it gave one (it should, with no changes). */
+export function parseAnswer(answer: unknown): { changes: unknown; reason?: string } {
+  if (!isObject(answer)) return { changes: undefined };
+  const reason = typeof answer.reason === 'string' ? answer.reason.trim().slice(0, 300) : '';
+  return reason ? { changes: answer.changes, reason } : { changes: answer.changes };
+}
+
+/** An id as words: `iteration_row` is "iteration row". */
+const nameOf = (id: string): string => id.replace(/^user_/, '').replace(/_/g, ' ');
+
+/** One change in one line of words, for the preview banner: "Hidden: iteration row". */
+export function describeChange(change: Change): string {
+  switch (change.op) {
+    case 'hide':
+      return `Hidden: ${nameOf(change.target)}`;
+    case 'move':
+      return `Moved: ${nameOf(change.target)} into ${nameOf(change.parent)}, position ${change.index + 1}`;
+    case 'set':
+      return `Set: ${nameOf(change.target)}, ${Object.entries(change.props).map(([name, value]) => `${name} to "${String(value)}"`).join(', ')}`;
+    case 'add':
+      return `Added: ${nameOf(change.components[0]?.id ?? 'component')} in ${nameOf(change.parent)}`;
+    case 'data':
+      // The same words as the line above the list.
+      return `Shown differently: ${nameOf(change.target)}: ${describeView(change.view)}`;
+  }
 }
 
 /** What is wrong with the components of an `add`: the catalog, the id prefix and the actions a generated screen may send. */

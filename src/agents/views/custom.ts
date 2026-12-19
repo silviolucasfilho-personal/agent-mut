@@ -6,7 +6,7 @@
 import { validateComponents } from '../../a2ui/catalog.ts';
 import { Builder, bind, event } from '../../a2ui/protocol.ts';
 import type { Component, Json } from '../../a2ui/protocol.ts';
-import { applyChanges, screenOf } from '../../core/customize.ts';
+import { applyChanges, describeChange, screenOf } from '../../core/customize.ts';
 import type { Change } from '../../core/customize.ts';
 import { BOARD_COLUMN_PREFIX, activeViews, dataTarget, describeView, skippedViewParts } from '../../core/dataview.ts';
 import type { ViewStore } from '../../core/views.ts';
@@ -75,20 +75,9 @@ export interface CustomizeSession {
 export const REQUEST_LABEL = 'What should change on this screen?';
 export const PREVIEW_BANNER = 'Preview, not saved';
 
-/** One change in words; a `data` change uses the same words as the line above its list. */
-export function describeChange(change: Change): string {
-  switch (change.op) {
-    case 'hide': return `hide ${change.target}`;
-    case 'move': return `move ${change.target} into ${change.parent} at position ${change.index}`;
-    case 'set': return `set ${Object.keys(change.props).join(', ')} of ${change.target}`;
-    case 'add': return `add ${change.components.length} ${change.components.length === 1 ? 'component' : 'components'} to ${change.parent}`;
-    case 'data': return `show ${change.target}: ${describeView(change.view)}`;
-  }
-}
-
-/** The text of the preview banner: each new change in words, and how many of them found no target, when some did not. */
-export const previewText = (skipped: number, changes: Change[] = []): string =>
-  `${PREVIEW_BANNER}${changes.length > 0 ? `: ${changes.map(describeChange).join('; ')}` : ''}${skipped === 0 ? '' : ` · ${skipped} ${skipped === 1 ? 'change' : 'changes'} could not be applied`}`;
+/** The heading of the preview banner, and how many changes found no target, when some did not. Each change has its own line below. */
+export const previewText = (skipped: number): string =>
+  `${PREVIEW_BANNER}${skipped === 0 ? '' : ` · ${skipped} ${skipped === 1 ? 'change' : 'changes'} could not be applied`}`;
 
 /** The Customize control of a tab: the button, the request field, or the preview banner with Save, Try again and Discard. */
 function customizeRow(tab: { id: string }, session: CustomizeSession | undefined): Component[] {
@@ -111,16 +100,19 @@ function customizeRow(tab: { id: string }, session: CustomizeSession | undefined
       id,
     );
   } else {
-    ui.row(
+    // A raised card at the top of the tab: a heading, one line for each change, then the buttons.
+    const actions = ui.row(
       [
-        ui.add('Text', { text: previewText(mine.skipped, mine.changes), variant: 'caption', plain: true, weight: 1 }, `${id}_banner`),
         button('save', 'Save', event('screens.apply', { screen: tab.id }), 'primary'),
         button('retry', 'Try again', event('screens.retry'), 'borderless'),
         button('discard', 'Discard', event('screens.discard'), 'borderless'),
       ],
       { align: 'center' },
-      id,
+      `${id}_actions`,
     );
+    const lines = mine.changes.map((change, position) => ui.add('Text', { text: describeChange(change), plain: true }, `${id}_line_${position + 1}`));
+    const body = ui.column([ui.add('Text', { text: previewText(mine.skipped), variant: 'h5', plain: true }, `${id}_banner`), ...lines, actions], {}, `${id}_body`);
+    ui.add('Card', { child: body }, id);
   }
   return ui.components;
 }
