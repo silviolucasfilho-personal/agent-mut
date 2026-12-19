@@ -699,7 +699,7 @@ export class Dashboard {
     this.screenToDelete = undefined;
     if (this.resetAsked !== undefined) {
       this.resetAsked = undefined;
-      this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
+      this.surfaces.replaceComponents(APP_SURFACE, this.appComponents());
     }
     this.refreshScreens();
   }
@@ -907,7 +907,7 @@ export class Dashboard {
     const tab = this.customTab(screen);
     this.views.deleteCustomization(tab.id);
     this.resetAsked = undefined;
-    this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
+    this.surfaces.replaceComponents(APP_SURFACE, this.appComponents());
     return tab.title;
   }
 

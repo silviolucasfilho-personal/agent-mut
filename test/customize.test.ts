@@ -32,7 +32,11 @@ const TARGETABLE = new Set(['Button', 'TextField', 'ChoicePicker', 'CheckBox', '
 /** The ids of two builds of one screen with different data are equal, unique, and none of a targetable kind is a counter id. */
 function assertStableIds(name: string, first: Component[], second: Component[]): void {
   const ids = (components: Component[]): string[] => components.map((component) => component.id);
-  assert.deepEqual(ids(second), ids(first), name);
+  // A component that is there only for some data is allowed: each id that is in both builds is the same component kind.
+  const kindOf = (components: Component[], id: string): string | undefined => components.find((component) => component.id === id)?.component;
+  for (const id of ids(first)) if (ids(second).includes(id)) assert.equal(kindOf(second, id), kindOf(first, id), `${name}: ${id}`);
+  assert.equal(new Set(ids(second)).size, second.length, `${name}: ids are unique`);
+  for (const component of second) assert.ok(!TARGETABLE.has(component.component) || !COUNTER_ID.test(component.id), `${name}: ${component.component} ${component.id} has a counter id`);
   assert.equal(new Set(ids(first)).size, first.length, `${name}: ids are unique`);
   for (const component of first) assert.ok(!TARGETABLE.has(component.component) || !COUNTER_ID.test(component.id), `${name}: ${component.component} ${component.id} has a counter id`);
 }

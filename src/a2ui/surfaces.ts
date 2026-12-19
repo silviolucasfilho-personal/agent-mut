@@ -46,6 +46,14 @@ export class Surfaces extends EventEmitter {
     this.send({ version: '1.0', updateComponents: { surfaceId, components } });
   }
 
+  /** Like updateComponents, for a full rebuild: the components that are not in `components` are dropped from the kept copy. */
+  replaceComponents(surfaceId: string, components: Component[]): void {
+    const surface = this.surfaces.get(surfaceId);
+    if (!surface) throw new Error(`Unknown surface: ${surfaceId}`);
+    surface.components = new Map(components.map((c) => [c.id, c]));
+    this.send({ version: '1.0', updateComponents: { surfaceId, components } });
+  }
+
   setData(surfaceId: string, path: string, value: Json): void {
     const surface = this.surfaces.get(surfaceId);
     if (!surface) throw new Error(`Unknown surface: ${surfaceId}`);
