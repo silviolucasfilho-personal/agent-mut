@@ -6,8 +6,11 @@
 import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component, Json } from '../a2ui/protocol.ts';
 import { screenActionProblems } from '../agents/actions/screen.ts';
+import { DATA_TARGETS, FIELDS, validateView } from './dataview.ts';
+import type { DataChange } from './dataview.ts';
 
 export type Change =
+  | DataChange
   | { op: 'hide'; target: string }
   | { op: 'move'; target: string; parent: string; index: number }
   | { op: 'set'; target: string; props: Record<string, string | number | boolean> }
@@ -22,12 +25,15 @@ export const MAX_CHANGES = 200;
 /** The properties a `set` may change: text, label and style. Never an action or a binding. */
 export const SET_PROPS: ReadonlySet<string> = new Set(['text', 'label', 'placeholder', 'title', 'emptyText', 'variant', 'weight', 'align', 'justify', 'tone', 'plain', 'displayStyle', 'direction', 'axis']);
 
-const OPS = ['hide', 'move', 'set', 'add'];
+const OPS = ['hide', 'move', 'set', 'add', 'data'];
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isIndex = (value: unknown): boolean => typeof value === 'number' && Number.isInteger(value) && value >= 0;
 
-/** The problems that keep `changes` from being stored or applied, one line each; empty when the list is valid. */
-export function validateChanges(changes: unknown): string[] {
+/**
+ * The problems that keep `changes` from being stored or applied, one line each; empty when the list is valid. With
+ * `stored`, a view that names a field that no longer exists is accepted (it is skipped for that part when applied).
+ */
+export function validateChanges(changes: unknown, stored = false): string[] {
   if (!Array.isArray(changes)) return ['the changes must be a list'];
   if (changes.length > MAX_CHANGES) return [`there are more than ${MAX_CHANGES} changes`];
   const problems: string[] = [];
@@ -59,6 +65,12 @@ export function validateChanges(changes: unknown): string[] {
       }
     }
     if (change.op === 'add') problems.push(...addedProblems(change.components).map((problem) => `${at}: ${problem}`));
+    if (change.op === 'data' && typeof change.target === 'string') {
+      const supported = DATA_TARGETS[change.target];
+      if (!supported || change.prop !== supported.prop) {
+        problems.push(`${at}: "${change.target}" ${supported ? `shows its data through "${supported.prop}"` : 'cannot show a data view yet (only the dependency graph on Dependencies)'}`);
+      } else problems.push(...validateView(change.view, FIELDS[supported.kind], !stored).map((problem) => `${at}: ${problem}`));
+    }
   });
   // A move chain that comes back to where it started (A into B, B into A) is a cycle.
   for (const start of movedInto.keys()) {
@@ -140,6 +152,8 @@ function applyOne(components: Component[], byId: Map<string, Component>, inside:
   const take = (id: string): void => {
     for (const list of holders(id)) list.splice(0, list.length, ...list.filter((item) => item !== id));
   };
+  // A data view changes what a component shows, not the components: it only needs its target to be on the screen.
+  if (change.op === 'data') return inside.has(change.target);
   if (change.op === 'set') {
     const target = byId.get(change.target);
     if (!target || !inside.has(change.target)) return false;

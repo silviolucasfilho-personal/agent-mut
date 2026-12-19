@@ -6,8 +6,9 @@
 import { validateComponents } from '../../a2ui/catalog.ts';
 import { Builder, bind, event } from '../../a2ui/protocol.ts';
 import type { Component } from '../../a2ui/protocol.ts';
-import { applyChanges } from '../../core/customize.ts';
+import { applyChanges, screenOf } from '../../core/customize.ts';
 import type { Change } from '../../core/customize.ts';
+import { DATA_TARGETS, activeViews, skippedViewParts } from '../../core/dataview.ts';
 import type { ViewStore } from '../../core/views.ts';
 
 /**
@@ -112,6 +113,24 @@ function customizeRow(tab: { id: string }, session: CustomizeSession | undefined
 }
 
 /**
+ * `components` with every list that a `data` change aims at bound to the viewed data (for example `/graph/view/nodes`)
+ * instead of the full data, which stays where it is for the other components. A target that is not there is left alone.
+ */
+function bindViews(components: Component[], changes: Change[], root: string): Component[] {
+  const rebound = new Map<string, Record<string, string>>();
+  const inside = new Set(screenOf(components, root).map((component) => component.id));
+  for (const change of activeViews(changes)) {
+    const target = DATA_TARGETS[change.target];
+    if (target && change.prop === target.prop && inside.has(change.target)) rebound.set(change.target, target.rebind);
+  }
+  if (rebound.size === 0) return components;
+  return components.map((component) => {
+    const paths = rebound.get(component.id);
+    return paths ? { ...component, ...Object.fromEntries(Object.entries(paths).map(([prop, path]) => [prop, bind(path)])) } : component;
+  });
+}
+
+/**
  * `components` (the default components of one screen) with its stored customization applied, the previewed changes on
  * top of them, and the Customize control: first in a tab, last in a modal or a saved screen, so that what a modal
  * starts with stays. `confirming` is the screen whose Reset waits for a confirmation; `session` the screen that is being
@@ -123,21 +142,28 @@ export function customizeScreen(components: Component[], views: ViewStore, scree
   let note = stored.note;
   let skipped = 0;
   let applied = false;
+  const shownChanges: Change[] = [];
   if (!note && stored.changes.length > 0) {
     const next = applyChanges(result, stored.changes, screen.root);
     const problem = validateComponents(next.components, { requireRoot: true })[0];
     if (problem) note = views.refuseCustomization(screen.id, problem);
     else {
       result = next.components;
-      skipped = next.skipped;
+      // A data view that names a field that is gone is skipped for that part: it counts as one change that could not be applied.
+      skipped = next.skipped + skippedViewParts(stored.changes);
       applied = true;
+      shownChanges.push(...stored.changes);
     }
   }
   // The previewed changes were checked when they were made; if they no longer fit, the screen stays as it is.
   if (!note && session?.screen === screen.id && session.stage === 'preview') {
     const next = applyChanges(result, session.changes, screen.root);
-    if (!validateComponents(next.components, { requireRoot: true })[0]) result = next.components;
+    if (!validateComponents(next.components, { requireRoot: true })[0]) {
+      result = next.components;
+      shownChanges.push(...session.changes);
+    }
   }
+  if (shownChanges.length > 0) result = bindViews(result, shownChanges, screen.root);
   const top = result.find((component) => component.id === screen.root);
   const children = top?.children;
   if (!top || !Array.isArray(children)) return result;

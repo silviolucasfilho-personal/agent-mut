@@ -7,6 +7,7 @@ import type { Check, Level } from '../../cli/doctor.ts';
 import type { Spec, Store } from '../../core/store.ts';
 import { ACTIVITY_PAGE, filterActivity, formatCount } from '../../core/activity.ts';
 import { describeSpecUsage } from '../../core/budget.ts';
+import { activeViews, applyGraphView } from '../../core/dataview.ts';
 import { DEFAULT_DONE_MODE, filterDone } from '../../core/doneFilter.ts';
 import type { DoneMode } from '../../core/doneFilter.ts';
 import { specProgress } from '../../core/progress.ts';
@@ -116,9 +117,16 @@ export function archivedData(store: Store): Json {
     }));
 }
 
-export function graphData(store: Store): JsonObject {
-  const { nodes, edges } = dependencyGraph(store.specs().sort(specOrder), store.flow);
-  return { nodes, edges };
+/**
+ * The graph of the Dependencies tab. With a stored or previewed `data` change on the graph's `nodes` (`changes`), `view`
+ * is the graph as that change shows it; the full `nodes` and `edges` stay for everything else. No model is called.
+ */
+export function graphData(store: Store, changes: Array<{ op: string }> = []): JsonObject {
+  const graph = dependencyGraph(store.specs().sort(specOrder), store.flow);
+  const change = activeViews(changes).find((one) => one.target === 'dependencies_graph' && one.prop === 'nodes');
+  if (!change) return { nodes: graph.nodes, edges: graph.edges };
+  const { nodes, edges } = applyGraphView(graph, change.view);
+  return { nodes: graph.nodes, edges: graph.edges, view: { nodes, edges } };
 }
 
 export function runData(store: Store): JsonObject {

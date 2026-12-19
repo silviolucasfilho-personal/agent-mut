@@ -139,6 +139,10 @@ export type GraphNode = {
   missing: boolean;
   /** The spec is part of a dependency cycle. */
   cycle: boolean;
+  /** How many specs this one depends on. */
+  dependencyCount: number;
+  /** How many specs depend on this one. */
+  dependentCount: number;
 };
 
 export type GraphEdge = {
@@ -204,9 +208,11 @@ export function dependencyGraph(specs: Spec[], flow: Flow): { nodes: GraphNode[]
   const inCycle = (id: string): boolean => size[component.get(id)!] > 1 || selfLoop.has(id);
 
   const state = (spec: Spec): string => flow.columns.find((column) => column.id === spec.column)?.title ?? spec.column;
+  const dependencyCount = (id: string): number => links.filter((link) => link.from === id).length;
+  const dependentCount = (id: string): number => links.filter((link) => link.to === id).length;
   const nodes: GraphNode[] = [
-    ...board.map((spec) => ({ id: spec.id, title: spec.title, state: state(spec), missing: false, cycle: inCycle(spec.id) })),
-    ...missing.map((id) => ({ id, title: id, state: 'missing', missing: true, cycle: false })),
+    ...board.map((spec) => ({ id: spec.id, title: spec.title, state: state(spec), missing: false, cycle: inCycle(spec.id), dependencyCount: dependencyCount(spec.id), dependentCount: dependentCount(spec.id) })),
+    ...missing.map((id) => ({ id, title: id, state: 'missing', missing: true, cycle: false, dependencyCount: 0, dependentCount: dependentCount(id) })),
   ];
   const edges = links.map((link) => ({
     ...link,
