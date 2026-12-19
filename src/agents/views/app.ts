@@ -6,6 +6,7 @@ import { Builder, bind, each, event } from '../../a2ui/protocol.ts';
 import type { Component } from '../../a2ui/protocol.ts';
 import type { Store } from '../../core/store.ts';
 import { agentNames } from '../../core/activity.ts';
+import { DONE_MODES } from '../../core/doneFilter.ts';
 import { stepsOptions } from '../../core/stepsView.ts';
 import type { StepsOptions } from '../../core/stepsView.ts';
 import { insightsTab } from './insights.ts';
@@ -148,6 +149,23 @@ export function boardTab(ui: Builder, ctx: AppContext): string {
       { align: 'end' },
       'board_new_row',
     ),
+    // The filter of the closing column(s), only when the flow has one; the Done column's count reads "shown of total".
+    ...(flow.columns.some((c) => c.closes)
+      ? [
+          ui.add(
+            'ChoicePicker',
+            {
+              label: 'Done column',
+              options: DONE_MODES.map((m) => ({ label: m.label, value: m.value })),
+              value: bind('/doneFilter'),
+              variant: 'mutuallyExclusive',
+              displayStyle: 'chips',
+              action: event('spec.doneFilter', { mode: bind('/doneFilter') }),
+            },
+            'board_done_filter',
+          ),
+        ]
+      : []),
     ui.row(columns, { align: 'stretch' }, 'board_row'),
   ], {}, 'board_tab');
 }

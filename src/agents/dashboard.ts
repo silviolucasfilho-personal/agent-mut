@@ -24,6 +24,8 @@ import { ACTIVITY_PAGE, agentNames } from '../core/activity.ts';
 import { MAX_LOG } from '../core/store.ts';
 import { insights } from '../core/insights.ts';
 import { DEFAULT_PERIOD, insightsData, periodSince } from './views/insights.ts';
+import { DEFAULT_DONE_MODE } from '../core/doneFilter.ts';
+import type { DoneMode } from '../core/doneFilter.ts';
 import type { Period } from './views/insights.ts';
 import { ViewStore, savedAtLabel, sourceLabel, viewsDir } from '../core/views.ts';
 import { SAVE_SCREEN_ACTION } from './actions/screen.ts';
@@ -131,6 +133,8 @@ export class Dashboard {
   private stepsCount = STEPS_PAGE;
   /** The options the Steps tab's pickers offer now; a change rebuilds the components. */
   private stepsChoices = '';
+  /** The filter of the Done column; in memory only, so a restart is back to the default. */
+  private doneMode: DoneMode = DEFAULT_DONE_MODE;
   /** The period of the Insights tab; in memory only, so a restart is back to "7 days". */
   private insightsPeriod: Period = DEFAULT_PERIOD;
   /** The workspace clock, in ms: the end of the Insights period. Tests set a fixed one. */
@@ -163,10 +167,12 @@ export class Dashboard {
       prompt: '',
       draft: { title: '' },
       agentDraft: { name: '', description: '', instructions: '', tools: [], harness: [DEFAULT_HARNESS], model: '' },
-      board: boardData(this.store),
+      board: boardData(this.store, this.doneMode, this.clock()),
+      // The Done column's filter, as the picker binds it (a one-item list).
+      doneFilter: [this.doneMode],
       archived: archivedData(this.store),
       graph: graphData(this.store),
-      counts: countData(this.store),
+      counts: countData(this.store, this.doneMode, this.clock()),
       flow: flowData(this.store),
       agents: agentData(this.store, this.promptVersions),
       log: logData(this.store, this.activityView),
@@ -195,7 +201,7 @@ export class Dashboard {
 
   /** Shows what the agents are doing now: the cards of the board and the progress line of the open Spec panel. */
   private showProgress(): void {
-    this.surfaces.setData(APP_SURFACE, '/board', boardData(this.store));
+    this.surfaces.setData(APP_SURFACE, '/board', boardData(this.store, this.doneMode, this.clock()));
     const id = this.editingSpec;
     if (id) this.surfaces.setData(EDITOR_SURFACE, '/spec/progress', this.store.running.has(id) ? specProgress(this.store, id) : '');
   }
@@ -360,7 +366,15 @@ export class Dashboard {
    * screen; after a refused move the store is unchanged, so this puts the card back.
    */
   redrawBoard(): void {
-    this.surfaces.setData(APP_SURFACE, '/board', boardData(this.store));
+    this.surfaces.setData(APP_SURFACE, '/board', boardData(this.store, this.doneMode, this.clock()));
+  }
+
+  /** Shows the Done column for another filter: "default", "7days", "50" or "all". Only what is shown changes. */
+  setDoneFilter(mode: DoneMode): void {
+    this.doneMode = mode;
+    this.surfaces.setData(APP_SURFACE, '/doneFilter', [mode]);
+    this.surfaces.setData(APP_SURFACE, '/board', boardData(this.store, mode, this.clock()));
+    this.surfaces.setData(APP_SURFACE, '/counts', countData(this.store, mode, this.clock()));
   }
 
   /** Runs a screen generation and keeps the count of pending ones, also when it fails. */
@@ -767,10 +781,10 @@ export class Dashboard {
       this.surfaces.setData(APP_SURFACE, '/agents', agentData(this.store, this.promptVersions));
     }
     if (structure || kinds.has('specs')) {
-      this.surfaces.setData(APP_SURFACE, '/board', boardData(this.store));
+      this.surfaces.setData(APP_SURFACE, '/board', boardData(this.store, this.doneMode, this.clock()));
       this.surfaces.setData(APP_SURFACE, '/archived', archivedData(this.store));
       this.surfaces.setData(APP_SURFACE, '/graph', graphData(this.store));
-      this.surfaces.setData(APP_SURFACE, '/counts', countData(this.store));
+      this.surfaces.setData(APP_SURFACE, '/counts', countData(this.store, this.doneMode, this.clock()));
       const generated = this.generatedData();
       for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) {
         this.surfaces.setData(id, '/specs', generated.specs!);

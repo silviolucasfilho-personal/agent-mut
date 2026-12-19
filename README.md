@@ -147,6 +147,14 @@ conversation. Copy the folder into another project's `.claude/skills/` to use it
    When a spec enters a column that has an agent, the agent rewrites the spec and
    leaves a comment for the team. The default flow is
    Backlog → Spec (`spec-writer`) → Plan (`planner`) → Build → Review → Done.
+   **The Done column shows recent work only.** The column that closes the issue is sorted by the time each spec
+   entered it, newest first, and its count reads "shown of total" (e.g. "50 of 212"). The picker *Done column* above
+   the board chooses what shows: *Last 7 days or 50 issues* (the default: the specs completed in the last 7 days, or
+   the 50 newest when that shows more), *Last 7 days*, *Last 50 issues* and *All* (`spec.doneFilter {"mode"}` with
+   `default`, `7days`, `50` or `all`). The choice only changes the display and is kept in memory, so a restart is back
+   to the default. Nothing is deleted or changed, and hidden specs stay in search, the dependency picker and the chat,
+   and open by direct link. The time is `completedAt` in the spec's file, set when it enters a closing column; a spec
+   done before that was recorded uses its last update.
 3. **Define your own flow.** In the *Flow* tab, add, rename, reorder and remove
    columns; give a column an agent, a limit, or make it the column that closes the
    issue. Or ask in plain language: *"Use the columns Ideas, Doing and Done."*
@@ -1203,6 +1211,7 @@ src/core/select.ts                 which spec a run takes next, and "Depends on"
 src/core/activity.ts               the matching of the activity log, shared by the Activity tab and `agent-mut activity`
 src/core/ledger.ts                 the step ledger `.agent-mut/steps.jsonl`: its entries, read, append, filters and table
 src/core/specHistory.ts            the history of a spec from the ledger: rows, totals, totals line and Markdown
+src/core/doneFilter.ts             the filter of the Done column: sort by completion time, the modes, the total
 src/core/format.ts                 how the observability views write token counts, durations and cost
 src/core/insights.ts               the figures of the Insights tab and `agent-mut insights`, from the ledger
 src/agents/views/insights.ts       the Insights tab: period picker, sections, chart, and the same rows as text

@@ -1,6 +1,7 @@
 // The built-in agent that owns the specs: it creates, edits, moves, archives and restores them,
 // records a person's answers, and applies the rules of the flow when a spec changes.
 
+import { DONE_MODES } from '../../core/doneFilter.ts';
 import { checkMove } from '../../core/flow.ts';
 import { questionsToAnswer } from '../../core/questions.ts';
 import type { HumanQuestion } from '../../core/questions.ts';
@@ -149,6 +150,13 @@ export const specAgent: Agent = {
     },
     move: (input, context) => {
       changeSpec(context, textOf(input, 'card', 60), { column: textOf(input, 'column', 60) });
+    },
+    // The filter of the Done column: a mode, or a one-item list as the picker binds it. Only the display changes.
+    doneFilter: (input, { dashboard }) => {
+      const picked = Array.isArray(input.mode) ? input.mode[0] : input.mode;
+      const found = DONE_MODES.find((m) => m.value === picked);
+      if (!found) throw new Error(`Pick a filter: ${DONE_MODES.map((m) => m.value).join(', ')}.`);
+      dashboard.setDoneFilter(found.value);
     },
     save: (input, context) => {
       const selected = Array.isArray(input.column) ? input.column[0] : input.column;
