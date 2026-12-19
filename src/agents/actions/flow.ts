@@ -3,6 +3,7 @@
 
 import type { JsonObject } from '../../a2ui/protocol.ts';
 import { effectiveBudgets, emptyRules, normalizeFlow, readBudgets, readChecks, readRules } from '../../core/flow.ts';
+import type { FlowRules } from '../../core/flow.ts';
 import { effectiveGuardrails, readGuardrails } from '../../guardrails/check.ts';
 import { requireAdminStep } from '../step-trace.ts';
 import { textOf } from '../runtime.ts';
@@ -92,9 +93,13 @@ export const budgetAgent: Agent = {
 // rules: which columns a spec may move to, and what must hold to enter a column. Part of the flow.
 
 /** The rules from the editor's rows (one per column) or from a `rules` object. */
-function rulesFromInput(input: JsonObject): unknown {
+function rulesFromInput(input: JsonObject, current: FlowRules | undefined): unknown {
   if (!Array.isArray(input.rows)) return input.rules;
   const rules = emptyRules();
+  // A column that the rows do not hold (a view of the rules list hides it) keeps the rules it has.
+  const sent = new Set(input.rows.flatMap((row) => (isRecord(row) && typeof row.id === 'string' ? [row.id] : [])));
+  for (const [id, targets] of Object.entries(current?.allowedMoves ?? {})) if (!sent.has(id)) rules.allowedMoves[id] = [...targets];
+  for (const [id, conditions] of Object.entries(current?.requiredConditions ?? {})) if (!sent.has(id)) rules.requiredConditions[id] = [...conditions];
   for (const row of input.rows) {
     const item = isRecord(row) ? row : {};
     if (typeof item.id !== 'string') continue;
@@ -113,7 +118,7 @@ export const rulesAgent: Agent = {
       await requireAdminStep(context, 'change-rules', 'change the flow rules');
       const { store, dashboard } = context;
       // Every column id must belong to this flow; nothing is saved otherwise.
-      const rules = readRules(rulesFromInput(input), store.flow.columns);
+      const rules = readRules(rulesFromInput(input, store.flow.rules), store.flow.columns);
       store.setFlow({ ...store.flow, rules }, { dirty: true });
       store.log('flow', 'changed the flow rules');
       dashboard.status('Flow rules saved. Sync to share them.');

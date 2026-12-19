@@ -439,7 +439,13 @@ generated screen). Because the changes sit on top of the built-in tab, a new col
   `harness`, `shared`), the Flow columns (`flow_list`: `id`, `title`, `agent`, `wipLimit`, `closes`), the Screens list
   (`screens_rows`: `name`, `source`, `savedAt`, `openable`) and the trace tree (`trace_nodes`, `nodes`: `label`,
   `detail`, `depth`, `childCount`). A tree keeps the parents of every kept item so that it stays reachable; the
-  limit counts the matching items only. The Insights tab and the other tables of the panels do not take a view yet. Any other
+  limit counts the matching items only. Four more lists take a view (no line above them): the Insights sections
+  (`insights_sections`: `title`, `text`, `lineCount`, `linkCount`), the flow rules (`flow_rules_list`: `id`, `title`,
+  `restrict`, `targetCount`, `criteria`; *Save rules* keeps the rules of the columns a view hides), the Traces of a spec
+  (`traces_list`: `time`, `step`, `outcome`, `duration`, `cost`, `traceId`) and its History (`history_rows`: `time`,
+  `agent`, `column`, `outcome`, `duration`, `reason`, `traceId`), the last two in the Spec editor's customization. The
+  health rows, the chat history, the Langfuse panel's lists and the dependency pickers do not take a view: a view adds
+  little on the first three, and a picker that hides a spec stops you from choosing it. Any other
   target, an unknown field or operator is refused with a reason and nothing is previewed. A stored view whose field no
   longer exists is skipped for that part and counted in
   the mark.
