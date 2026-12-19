@@ -38,6 +38,7 @@ export const PROPOSAL_BODY = 8_000;
 export const NO_PROPOSAL = 'That proposal does not exist.';
 export const PROPOSAL_ADDED = 'That proposal was already added.';
 export const PROPOSAL_DISMISSED = 'That proposal was dismissed.';
+export const PROPOSAL_APPLIED = 'That proposal was already applied.';
 /** The limits of the screen of one answer: the title of its button, and the size of its components as JSON. */
 export const SCREEN_TITLE = 80;
 export const SCREEN_SIZE = 60_000;
@@ -322,6 +323,7 @@ function openProposal(store: Store, input: JsonObject): { message: number; propo
   if (!found) throw new Error(NO_PROPOSAL);
   if (found.state === 'added') throw new Error(PROPOSAL_ADDED);
   if (found.state === 'dismissed') throw new Error(PROPOSAL_DISMISSED);
+  if (found.state === 'applied') throw new Error(PROPOSAL_APPLIED);
   return { message, proposal, found };
 }
 

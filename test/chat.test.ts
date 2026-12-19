@@ -590,7 +590,7 @@ test('a flow change is a proposal: nothing changes before Apply, Apply adds the 
   // The columns of a fresh workspace, so that the answer keeps their ids.
   const kept = workspace({ llm: new FakeLlm([]) }).store.flow.columns.map((c) => ({ id: c.id, title: c.title }));
   const answer = { reply: 'I will add it.', lookups: [], proposals: [], operations: [{ op: 'setFlow', columns: [...kept, { title: 'Test' }] }] };
-  const { store, act } = workspace({ llm: new FakeLlm([answer, answer]) });
+  const { store, surfaces, act } = workspace({ llm: new FakeLlm([answer, answer]) });
   const before = store.flow.columns.map((c) => c.title);
   await act('chat.send', { text: 'add a column Test after Build' });
   assert.deepEqual(store.flow.columns.map((c) => c.title), before);
@@ -602,15 +602,42 @@ test('a flow change is a proposal: nothing changes before Apply, Apply adds the 
   const applied = store.chatMessages()[1]!.proposals![0]!;
   assert.equal(applied.state, 'applied');
   assert.match(applied.result!, /^Added the column Test after /);
-  // A second Apply is refused and changes nothing.
+  // A second Apply is refused and changes nothing; the proposal stays applied, and Dismiss is refused too.
   await act('chat.accept', { message: 1, proposal: 0 });
+  assert.equal(statusOf(surfaces), '⚠ That proposal was already applied.');
   assert.equal(store.flow.columns.length, before.length + 1);
+  await act('chat.dismiss', { message: 1, proposal: 0 });
+  assert.equal(statusOf(surfaces), '⚠ That proposal was already applied.');
+  assert.equal(store.chatMessages()[1]!.proposals![0]!.state, 'applied');
 
   // Dismiss changes nothing either.
   await act('chat.send', { text: 'again' });
   await act('chat.dismiss', { message: 3, proposal: 0 });
   assert.equal(store.chatMessages()[3]!.proposals![0]!.state, 'dismissed');
   assert.equal(store.flow.columns.length, before.length + 1);
+});
+
+test('a createSpec proposal applied twice creates exactly one spec', async () => {
+  const answer = { reply: 'Done.', lookups: [], proposals: [], operations: [{ op: 'createSpec', title: 'Export data', body: 'Export it.' }] };
+  const { store, surfaces, act } = workspace({ llm: new FakeLlm([answer]) });
+  await act('chat.send', { text: 'create a spec called Export data' });
+  assert.equal(store.specs().length, 0);
+  await act('chat.accept', { message: 1, proposal: 0 });
+  await settle();
+  assert.equal(store.specs().length, 1);
+  await act('chat.accept', { message: 1, proposal: 0 });
+  assert.equal(statusOf(surfaces), '⚠ That proposal was already applied.');
+  assert.equal(store.specs().length, 1);
+  assert.equal(store.chatMessages()[1]!.proposals![0]!.state, 'applied');
+});
+
+test('the header Ask field sends to the chat: the field is emptied and the chat opens', async () => {
+  const { surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'Hi.', lookups: [], proposals: [] }]) });
+  surfaces.setData(APP_SURFACE, '/prompt', 'What is blocked?');
+  assert.equal(surfaces.has(CHAT_SURFACE), false);
+  await act('chat.send', { text: 'What is blocked?' });
+  assert.equal((surfaces.data(APP_SURFACE) as { prompt?: string }).prompt, '');
+  assert.ok(surfaces.has(CHAT_SURFACE));
 });
 
 test('chat.dismiss marks the proposal; accepting it afterwards is refused, and so is dismissing an added one', async () => {
