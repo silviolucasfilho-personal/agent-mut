@@ -443,7 +443,8 @@ export class FakeLangfuseReader implements LangfuseReader {
     return this.rows
       .filter(
         (o) =>
-          o.parentId === undefined &&
+          // A top observation has no parent, or a parent that is no observation (as the real reader finds it).
+          (o.parentId === undefined || !this.rows.some((p) => p.id === o.parentId)) &&
           (!query.name || o.name === query.name) &&
           (!query.sessionId || o.sessionId === query.sessionId) &&
           Object.entries(query.metadata ?? {}).every(([key, value]) => o.metadata[key] === value),
