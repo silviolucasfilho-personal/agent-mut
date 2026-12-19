@@ -216,7 +216,10 @@ const chatProposalOf = (raw: unknown): ChatProposal | undefined => {
   if (typeof title !== 'string' || typeof body !== 'string' || (state !== 'open' && state !== 'added' && state !== 'applied' && state !== 'dismissed')) return undefined;
   const op = operation !== null && typeof operation === 'object' && !Array.isArray(operation) ? (operation as Record<string, unknown>) : undefined;
   const l = link !== null && typeof link === 'object' ? (link as Record<string, unknown>) : undefined;
-  const kept = l && (l.kind === 'spec' || l.kind === 'agent' || l.kind === 'flow') ? { kind: l.kind, ...(typeof l.id === 'string' ? { id: l.id } : {}) } : undefined;
+  const kept: ChatProposal['link'] =
+    l && (l.kind === 'spec' || l.kind === 'agent' || l.kind === 'flow')
+      ? { kind: l.kind as 'spec' | 'agent' | 'flow', ...(typeof l.id === 'string' ? { id: l.id } : {}) }
+      : undefined;
   return {
     title,
     body,
