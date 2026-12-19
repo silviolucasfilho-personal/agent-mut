@@ -381,6 +381,8 @@ test('saving, renaming, opening and deleting a screen leave what is typed in oth
   // And no data is written where a field is bound: only the list, the rename field, the status line, the pills and the log.
   const written = new Set(messages.flatMap((message) => ('updateDataModel' in message && typedIn.includes(surfaceOf(message)) ? [`${surfaceOf(message)} ${message.updateDataModel.path}`] : [])));
   const allowed = ['/screens', '/screensForm/name', '/status', '/pendingActions', '/log'].map((path) => `${APP_SURFACE} ${path}`);
+  // The chat's suggestions list the saved screens (#209), so its `/chat` follows them; the field is `/input`, apart.
+  allowed.push(`${CHAT_SURFACE} /chat`);
   for (const path of written) assert.ok(allowed.includes(path), path);
   assert.equal(statusOf(surfaces), 'Deleted the screen "All specs".');
 });
