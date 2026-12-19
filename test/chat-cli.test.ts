@@ -58,6 +58,18 @@ test('formatAnswer prints the reply, a Read line with the items separated by com
   );
 });
 
+test('formatAnswer prints the state of a change proposal, and the Apply command only while it is open', () => {
+  const change = (state: string, result?: string) => ({ title: 'Change the flow to A → B', body: '- A\n- B', change: { state, ...(result ? { result } : {}) } });
+  const open = formatAnswer({ message: 1, reply: 'Ok.', read: [], proposals: [change('open')] });
+  assert.ok(open.includes('### Proposal 1: Change the flow to A → B'));
+  assert.ok(open.includes('State: open'));
+  assert.ok(open.includes(`Apply it: \`agent-mut act chat.accept '{"message":1,"proposal":0}'\``));
+  const applied = formatAnswer({ message: 1, reply: 'Ok.', read: [], proposals: [change('applied', 'Added the column B after A')] });
+  assert.ok(applied.includes('State: applied (Added the column B after A)'));
+  assert.ok(!applied.includes('chat.accept'));
+  assert.ok(!formatAnswer({ message: 1, reply: 'Ok.', read: [], proposals: [change('dismissed')] }).includes('chat.accept'));
+});
+
 test('an answer with a screen prints "Screen: <title>" after the Read line; the client gives the title and the loop history shows it', async () => {
   assert.equal(formatAnswer({ message: 1, reply: 'The table lists them.', read: ['flow'], proposals: [], screen: 'Specs in Review' }), 'The table lists them.\n\nRead: flow\n\nScreen: Specs in Review');
   const components = [{ id: 'root', component: 'Text', text: 'Hi' }];

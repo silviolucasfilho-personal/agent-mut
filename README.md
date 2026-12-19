@@ -259,7 +259,9 @@ agent-mut render --data /chat                           # the conversation: {mes
   **Dismiss**: nothing changes until you press **Apply**. An applied card says what was done ("Added the column
   Test after Build") and, for a spec or an agent, keeps a button that opens it. Opening the settings or a screen
   changes nothing and needs no Apply. `agent-mut chat` prints such a proposal with its state and the
-  `agent-mut act chat.accept` command that applies it. The docked panel, shortcuts, Stop, history and saved-screen
+  `agent-mut act chat.accept` command that applies it. The one action that still applies at once, with no
+  proposal, is `agent-mut act assistant.prompt` (a command-line and API path; the header field no longer uses it).
+  An applied flow change names the Flow tab in text only. The docked panel, shortcuts, Stop, history and saved-screen
   buttons of the same spec are not built yet.
 - **It changes nothing by itself.** It creates, changes and moves no spec, column or agent until you press
   **Apply** or *Add to Backlog*. A spec it proposes exists only once you add it (see below). Its calls run on the provider of the Ask box (a Langfuse trace
@@ -303,8 +305,8 @@ components with a title, and the screen opens at once over the board (the panel'
 line is its progress; there is no full-screen loader). The reply still says in a sentence or
 two what the screen shows. The model gets the same rules as the Ask box: the catalog, the data
 model of a generated panel and the actions its buttons may send (`spec.open`, `sync.run`,
-`settings.save`); the screen goes through the same path as the Ask box's, so the chat gains no
-operation that changes the workspace. This limit is checked: a generated screen of the Ask box or
+`settings.save`); the screen goes through the same path as the Ask box's, so a screen changes
+nothing by itself: changes come only as proposals with **Apply**. This limit is checked: a generated screen of the Ask box or
 the chat may send only these three actions and `surface.close` (closing it), besides `screens.save` from the *Save
 screen* button that agent-mut adds under it (see *Saved screens*). Any other action from
 it changes nothing, is logged in the activity log, and the status line says "This screen may not

@@ -10,7 +10,8 @@ import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { ASSISTANT_SCHEMA, SCREEN_ACTIONS, assistantSystem, screenRefused, screenRules } from '../src/agents/actions/assistant.ts';
 import { CHAT_SYSTEM, LAST_CALL, NO_SCREEN, SCREEN_SIZE, conversationWindow, normalizeProposals, normalizeScreen, screenNote, workspaceDigest } from '../src/agents/chat.ts';
 import { readLookup } from '../src/agents/chat-lookups.ts';
-import { APP_SURFACE, CHAT_ANSWERING, CHAT_IDEA, CHAT_SUGGESTIONS, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, agentSurfaceId, chatComponents, generatedComponents } from '../src/agents/dashboard.ts';
+import { appComponents } from '../src/agents/views/app.ts';
+import { APP_SURFACE, CHAT_ANSWERING, CHAT_IDEA, CHAT_SUGGESTIONS, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, SETTINGS_SURFACE, agentSurfaceId, chatComponents, generatedComponents } from '../src/agents/dashboard.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
 import { Store } from '../src/core/store.ts';
@@ -655,6 +656,48 @@ test('"add a column Test after Build" typed in the header field: chat opens with
   await act('chat.accept', { message: 1, proposal: 0 });
   assert.deepEqual(store.flow.columns.map((c) => c.title), [...before, 'Test']);
   assert.match(store.chatMessages()[1]!.proposals![0]!.result!, /^Added the column Test after /);
+});
+
+test('the Ask button of the header sends the field to the chat: its action is chat.send with the /prompt binding', () => {
+  const { store } = workspace({ llm: new FakeLlm([]) });
+  const components = appComponents({ store, admin: true, apiKeySet: false });
+  const button = components.find((c) => c.id === 'ask_button');
+  assert.ok(button);
+  assert.deepEqual(button.action, { event: { name: 'chat.send', context: { text: { '@path': '/prompt' } } } });
+});
+
+test('updateSpec and saveAgent are proposals that change nothing before Apply; the applied cards link to the spec and the agent; openSettings needs no Apply', async () => {
+  const operations: Array<Record<string, unknown>> = [
+    { op: 'updateSpec', id: '', title: 'Renamed' },
+    { op: 'saveAgent', name: 'tester', description: 'Tests it', instructions: 'Return the spec.' },
+    { op: 'openSettings' },
+  ];
+  const answer = { reply: 'Two changes.', lookups: [], proposals: [], operations };
+  const { store, surfaces, act } = workspace({ llm: new FakeLlm([answer]) });
+  const spec = store.createSpec({ title: 'Login' });
+  operations[0]!.id = spec.id;
+  await act('chat.send', { text: 'rename it and add a tester agent' });
+  // Opening the settings changes nothing and needs no confirmation; the other two wait.
+  assert.ok(surfaces.has(SETTINGS_SURFACE));
+  assert.equal(store.getSpec(spec.id)!.title, 'Login');
+  assert.equal(store.getAgent('tester'), undefined);
+  const proposals = store.chatMessages()[1]!.proposals!;
+  assert.deepEqual(proposals.map((p) => [p.state, p.operation?.op]), [['open', 'updateSpec'], ['open', 'saveAgent']]);
+  const open = panelOf(surfaces).chat.messages[1]!.proposals;
+  assert.deepEqual(open.map((p) => p.open.map((o) => o.add)), [['Apply'], ['Apply']]);
+
+  await act('chat.accept', { message: 1, proposal: 0 });
+  await act('chat.accept', { message: 1, proposal: 1 });
+  assert.equal(store.getSpec(spec.id)!.title, 'Renamed');
+  assert.ok(store.getAgent('tester'));
+  const [updated, saved] = store.chatMessages()[1]!.proposals!;
+  assert.deepEqual([updated!.state, updated!.link], ['applied', { kind: 'spec', id: spec.id }]);
+  assert.deepEqual([saved!.state, saved!.link], ['applied', { kind: 'agent', id: 'tester' }]);
+  const cards = panelOf(surfaces).chat.messages[1]!.proposals as Array<PanelProposal & { agentLink: Array<{ label: string; name: string }> }>;
+  assert.deepEqual(cards[0]!.added, [{ label: `Open ${spec.id}`, id: spec.id }]);
+  assert.deepEqual(cards[1]!.agentLink, [{ label: 'Open the agent tester', name: 'tester' }]);
+  assert.match(cards[0]!.state, /^Updated the spec/);
+  assert.deepEqual([cards[0]!.open, cards[1]!.open], [[], []]);
 });
 
 test('chat.dismiss marks the proposal; accepting it afterwards is refused, and so is dismissing an added one', async () => {
