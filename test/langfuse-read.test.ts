@@ -239,10 +239,14 @@ test('the real reader pages the v2 observations by cursor, keeps the roots, and 
     },
     { id: 'a', traceId: 't1', name: 'move-card', type: 'span', startTime: '2026-01-01T10:00:00Z', sessionId: 'owner/project#7', metadata: { outcome: 'done' } },
   ]);
-  assert.deepEqual(calls.map((url) => [url.pathname, url.searchParams.get('limit'), url.searchParams.get('cursor')]), [
+  // Two reads, the roots filter and the step-marker filter, each with its second page.
+  const firstCondition = (url: URL): unknown => JSON.parse(url.searchParams.get('filter')!)[0];
+  const rootsCalls = calls.filter((url) => (firstCondition(url) as { column: string }).column === 'parentObservationId');
+  assert.deepEqual(rootsCalls.map((url) => [url.pathname, url.searchParams.get('limit'), url.searchParams.get('cursor')]), [
     ['/api/public/v2/observations', '20', null],
     ['/api/public/v2/observations', '19', 'c2'],
   ]);
+  assert.equal(calls.length, 4);
   assert.deepEqual(JSON.parse(calls[0]!.searchParams.get('filter')!)[1], { type: 'string', column: 'sessionId', operator: '=', value: 'owner/project#7' });
   assert.equal(headers[0], `Basic ${Buffer.from(`pk:${SECRET}`).toString('base64')}`);
 

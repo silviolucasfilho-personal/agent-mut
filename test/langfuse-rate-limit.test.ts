@@ -240,16 +240,17 @@ test('a 429 with Retry-After: 60, one without the header and a second 429 throw 
 test('the cost of a finished trace is read once for 10 minutes; an open trace and a failed read are read again', async () => {
   const api = fakeApi();
   const read = () => traceRows(api.reader, REPO, { issue: 7 }, { cost: true });
-  assert.equal(await api.sent(read), 21);
-  assert.equal(await api.sent(read), 1, 'the second read sends only the list');
+  // A list is two requests (the observations without a parent, and the step tops whose parent is no observation).
+  assert.equal(await api.sent(read), 22);
+  assert.equal(await api.sent(read), 2, 'the second read sends only the list');
   api.clock.time += COST_CACHE_MS - 1;
-  assert.equal(await api.sent(read), 1);
+  assert.equal(await api.sent(read), 2);
   api.clock.time += 1;
-  assert.equal(await api.sent(read), 21, 'after 10 minutes the costs are read again');
+  assert.equal(await api.sent(read), 22, 'after 10 minutes the costs are read again');
 
   const open = fakeApi();
   open.state.open.add('t05');
-  for (const expected of [21, 2, 2]) assert.equal(await open.sent(() => traceRows(open.reader, REPO, { issue: 7 }, { cost: true })), expected);
+  for (const expected of [22, 3, 3]) assert.equal(await open.sent(() => traceRows(open.reader, REPO, { issue: 7 }, { cost: true })), expected);
 
   const failed = fakeApi();
   failed.state.failing.add('t01');
@@ -258,19 +259,19 @@ test('the cost of a finished trace is read once for 10 minutes; an open trace an
   failed.state.failing.clear();
   const before = failed.state.requests;
   const second = await traceRows(failed.reader, REPO, { issue: 7 }, { cost: true });
-  assert.equal(failed.state.requests - before, 2);
+  assert.equal(failed.state.requests - before, 3);
   assert.deepEqual(second.costs, { read: 20, total: 20 });
   assert.ok(second.rows.every((row) => row.cost === '$0.5000'));
 });
 
-test('a list without costs is one request, plus the project id once, and its rows have no cost, for 1 or 50 traces', async () => {
+test('a list without costs is its two requests, plus the project id once, and its rows have no cost, for 1 or 50 traces', async () => {
   for (const count of [1, 50]) {
     const api = fakeApi({ count });
     const reads = panelReads(api.reader, () => REPO);
     const first = await reads.traces({ issue: 7 });
-    assert.equal(api.state.requests, 2);
+    assert.equal(api.state.requests, 3);
     const second = await reads.traces({ issue: 7 });
-    assert.equal(api.state.requests, 3, 'the project id is asked once');
+    assert.equal(api.state.requests, 5, 'the project id is asked once');
     for (const read of [first, second]) {
       assert.ok(read.ok);
       assert.equal(read.value.rows.length, Math.min(count, 20));
@@ -278,7 +279,7 @@ test('a list without costs is one request, plus the project id once, and its row
       assert.ok(read.value.rows.every((row) => !('cost' in row)));
     }
     assert.equal((await traceRows(api.reader, REPO, { issue: 7, limit: 50 })).rows.length, count);
-    assert.equal(api.state.requests, 4);
+    assert.equal(api.state.requests, 7);
     assert.equal(api.state.costs, 0);
   }
 });
@@ -366,7 +367,7 @@ test('with costs, a list that takes 15 s leaves the costs what is left of the 20
   try {
     const api = fakeApi({ listMs: 15_000, costMs: 2_000 });
     const pending = panelReads(api.reader, () => REPO).traces({ issue: 7 }, true);
-    await until(() => api.state.requests === 2);
+    await until(() => api.state.requests === 3);
     mock.timers.tick(15_000);
     await until(() => api.state.costs === 3);
     await tick(api, 2_000, 6);
@@ -405,23 +406,23 @@ test('traceRows and linkedTraceRows never have more than 3 cost requests in flig
   const rows = await traceRows(plain.reader, REPO, { issue: 7 }, { cost: true });
   assert.equal(rows.rows.length, 20);
   assert.equal(plain.state.most, 3);
-  assert.equal(plain.state.requests, 21);
+  assert.equal(plain.state.requests, 22);
 
   const linked = fakeApi();
   const list = await linkedTraceRows(linked.reader, REPO, { issue: 7 }, { cost: true });
   assert.equal(list.rows.length, 20);
   assert.equal(list.rows[0]!.url, 'https://langfuse.test/project/p1/traces/t19');
   assert.equal(linked.state.most, 3);
-  assert.equal(linked.state.requests, 22);
+  assert.equal(linked.state.requests, 23);
 });
 
 test('two panel reads over the one reader share its costs: the second sends only the list', async () => {
   const api = fakeApi();
   const reads = panelReads(api.reader, () => REPO);
-  assert.equal(await api.sent(() => reads.rows(7, true)), 22);
+  assert.equal(await api.sent(() => reads.rows(7, true)), 23);
   const before = api.state.requests;
   const second = await reads.traces({ issue: 7 }, true);
-  assert.equal(api.state.requests - before, 1);
+  assert.equal(api.state.requests - before, 2);
   assert.ok(second.ok && second.value.rows.length === 20);
   assert.deepEqual(second.value.costs, { read: 20, total: 20 });
 });

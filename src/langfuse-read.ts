@@ -178,9 +178,20 @@ export function parseObservation(raw: unknown): Observation | undefined {
   return Object.fromEntries(Object.entries(observation).filter(([, value]) => value !== undefined)) as unknown as Observation;
 }
 
+/** The types the top observation of a step with its own trace id can have (`step-trace.ts`): an agent's step or an admin step. */
+export const STEP_TOP_TYPES = ['agent', 'span'];
+
 /** The filter conditions of a root query, in the JSON form of the `filter` parameter. */
-function filterOf(query: RootQuery): unknown[] {
-  const conditions: unknown[] = [{ type: 'null', column: 'parentObservationId', operator: 'is null', value: '' }];
+export function filterOf(query: RootQuery, marker = false): unknown[] {
+  // A step's top observation has a parent that is no observation (the SDK's `parentSpanContext` with a made-up span id), so
+  // `is null` never matches it. Every observation of a step carries the `step` metadata, so the marker alone is not
+  // enough: the top of a step with its own trace id is an agent or a span, and its children are tools, generations and events.
+  const conditions: unknown[] = marker
+    ? [
+        { type: 'stringObject', column: 'metadata', key: 'step', operator: 'contains', value: '' },
+        { type: 'stringOptions', column: 'type', operator: 'any of', value: STEP_TOP_TYPES.map((type) => type.toUpperCase()) },
+      ]
+    : [{ type: 'null', column: 'parentObservationId', operator: 'is null', value: '' }];
   if (query.sessionId) conditions.push({ type: 'string', column: 'sessionId', operator: '=', value: query.sessionId });
   for (const [key, value] of Object.entries(query.metadata ?? {})) conditions.push({ type: 'stringObject', column: 'metadata', key, operator: '=', value });
   return conditions;
@@ -256,15 +267,25 @@ export function createLangfuseReader(config: LangfuseConfig, fetcher: typeof fet
     baseUrl,
     secrets,
     async roots(query) {
-      const params: Record<string, string> = { filter: JSON.stringify(filterOf(query)) };
-      if (query.name) params.name = query.name;
+      const extra: Record<string, string> = query.name ? { name: query.name } : {};
       // The filters are applied again here, in case the API ignores one of them.
       const matches = (o: Observation): boolean =>
-        o.parentId === undefined &&
         (!query.name || o.name === query.name) &&
         (!query.sessionId || o.sessionId === undefined || o.sessionId === query.sessionId) &&
         Object.entries(query.metadata ?? {}).every(([key, value]) => o.metadata[key] === value);
-      return (await pages(params, query.limit, matches)).sort(newestFirst);
+      // Two reads (the API ANDs its conditions): the observations without a parent, and the step tops marked by metadata.
+      const [plain, marked] = await Promise.all([
+        pages({ ...extra, filter: JSON.stringify(filterOf(query)) }, query.limit, (o) => o.parentId === undefined && matches(o)),
+        // The top of a step is named after its step; a child (a span under an admin step, say) is not.
+        pages({ ...extra, filter: JSON.stringify(filterOf(query, true)) }, query.limit, (o) => o.metadata.step === o.name && STEP_TOP_TYPES.includes(o.type) && matches(o)),
+      ]);
+      // One row per observation; a row whose parent is in the result is a child, not a step.
+      const merged = new Map<string, Observation>();
+      for (const o of [...plain, ...marked]) merged.set(o.id, o);
+      return [...merged.values()]
+        .filter((o) => o.parentId === undefined || !merged.has(o.parentId))
+        .sort(newestFirst)
+        .slice(0, query.limit);
     },
     observations,
     async traceCost(traceId, finished, budget) {
