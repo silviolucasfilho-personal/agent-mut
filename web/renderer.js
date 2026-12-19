@@ -4,6 +4,21 @@
 
 import { buildMermaidNode, createMermaidEngine, mermaidTheme } from './mermaid.js';
 import { closeTopmostOnEscape, placeSurface } from './modal.js';
+import {
+  clampWidth,
+  fieldKey,
+  isDocked,
+  isFocusShortcut,
+  isTyping,
+  loadDraft,
+  loadLast,
+  loadOpen,
+  loadWidth,
+  saveDraft,
+  saveLast,
+  saveOpen,
+  saveWidth,
+} from './chat-input.js';
 import { createRequestStack } from './requests.js';
 import { startStream } from './stream.js';
 import { toggleExpanded, treeKey, visibleRows } from './tree.js';
@@ -21,6 +36,74 @@ const generating = document.getElementById('generating');
 /** The pills of the actions that run 300 ms or more (see requests.js). */
 const requests = createRequestStack(document, document.getElementById('request-stack'));
 let postCount = 0;
+
+// --- The docked chat (see chat-input.js) -------------------------------------
+
+const CHAT_SURFACE = 'chat';
+const store = (() => {
+  try {
+    return window.localStorage;
+  } catch {
+    return { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+  }
+})();
+let lastSent = loadLast(store);
+let focusChatWhenOpen = false;
+
+/** A sent message is kept for Arrow up, and the draft is gone. */
+function noteSent(text) {
+  const sent = String(text ?? '').trim();
+  if (!sent) return;
+  lastSent = sent;
+  saveLast(store, sent);
+  saveDraft(store, '');
+}
+
+function chatField() {
+  return surfaces.get(CHAT_SURFACE)?.body.querySelector('[data-key^="chat_input|"]');
+}
+
+/** Focuses the chat field; with the panel closed, asks the agents to open it and focuses the field once it is there. */
+function focusChat() {
+  const field = chatField();
+  if (field) return field.focus();
+  const app = surfaces.get(APP_SURFACE);
+  if (!app) return;
+  focusChatWhenOpen = true;
+  sendAction(app, 'renderer', 'chat.open', {});
+}
+
+/** The drag handle on the left edge of the docked panel: the width follows the pointer and is kept on release. */
+function dockHandle() {
+  const handle = el('div', { class: 'dock-handle', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': 'Resize chat' });
+  handle.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    const move = (moveEvent) => panelsHost.style.setProperty('--panel-width', `${clampWidth(window.innerWidth - moveEvent.clientX)}px`);
+    const up = (upEvent) => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      saveWidth(store, window.innerWidth - upEvent.clientX);
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+  });
+  return handle;
+}
+
+// `/` (with no field focused) and Ctrl/Cmd+K focus the chat field from anywhere.
+document.addEventListener('keydown', (event) => {
+  if (!isFocusShortcut(event, isTyping(document.activeElement))) return;
+  event.preventDefault();
+  focusChat();
+});
+
+// A chat that was open before a reload is opened again once the app is on the page.
+setTimeout(() => {
+  if (loadOpen(store) && !surfaces.has(CHAT_SURFACE)) {
+    const app = surfaces.get(APP_SURFACE);
+    if (app) sendAction(app, 'renderer', 'chat.open', {});
+  }
+}, 800);
 
 // --- JSON Pointer -----------------------------------------------------------
 
@@ -295,7 +378,15 @@ const renderers = {
     const variant = ['primary', 'borderless'].includes(component.variant) ? component.variant : 'default';
     return el(
       'button',
-      { type: 'button', class: `button button-${variant}`, dataset: { key: keyOf(component, scope) }, onclick: () => fire(component.action, component, scope, surface) },
+      {
+        type: 'button',
+        class: `button button-${variant}`,
+        dataset: { key: keyOf(component, scope) },
+        onclick: () => {
+          if (surface.id === CHAT_SURFACE && component.id === 'chat_send') noteSent(surface.data?.input);
+          fire(component.action, component, scope, surface);
+        },
+      },
       renderComponent(component.child, scope, surface, depth),
     );
   },
@@ -310,8 +401,30 @@ const renderers = {
     };
     let input;
     if (component.variant === 'longText') {
-      input = el('textarea', { ...common, rows: 16 });
+      const isChat = surface.id === CHAT_SURFACE && component.id === 'chat_input';
+      input = el('textarea', { ...common, rows: isChat ? 4 : 16 });
       input.value = value;
+      if (isChat) {
+        // The draft is kept in the browser as it is typed; Enter sends, Shift+Enter adds a line, Arrow up recalls.
+        input.addEventListener('input', () => saveDraft(store, input.value));
+        input.addEventListener('keydown', (event) => {
+          const action = fieldKey(event, input.value, lastSent);
+          if (action === 'recall') {
+            event.preventDefault();
+            input.value = lastSent;
+            writeBinding(component, scope, surface, lastSent);
+            saveDraft(store, lastSent);
+          } else if (action === 'send') {
+            event.preventDefault();
+            const text = input.value.trim();
+            if (!text) return;
+            noteSent(text);
+            input.value = '';
+            writeBinding(component, scope, surface, '');
+            sendAction(surface, 'chat_send', 'chat.send', { text });
+          }
+        });
+      }
     } else {
       const type = component.variant === 'number' ? 'number' : component.variant === 'obscured' ? 'password' : 'text';
       input = el('input', { ...common, type, value, min: type === 'number' ? '1' : undefined });
@@ -689,6 +802,12 @@ function createSurface({ surfaceId, catalogId, components = [], dataModel = {} }
   if (surfaceId === APP_SURFACE) {
     host = body;
     appHost.replaceChildren(body);
+  } else if (isDocked(surfaceId, window.innerWidth)) {
+    // The chat sits in the column on the right of the board, which stays usable; other modals open over both.
+    const close = el('button', { type: 'button', class: 'panel-close', 'aria-label': 'Close panel', title: 'Close panel' }, '✕');
+    host = el('aside', { class: 'panel docked-panel', dataset: { surfaceType: surfaceId } }, dockHandle(), close, body);
+    panelsHost.style.setProperty('--panel-width', `${loadWidth(store)}px`);
+    panelsHost.append(host);
   } else {
     // Every other surface is a panel that the user can close, opened as a modal over the board (see modal.js).
     const close = el('button', { type: 'button', class: 'panel-close', 'aria-label': 'Close panel', title: 'Close panel' }, '✕');
@@ -698,7 +817,17 @@ function createSurface({ surfaceId, catalogId, components = [], dataModel = {} }
   host.querySelector('.panel-close')?.addEventListener('click', () => closeSurface(surfaceId));
   surfaces.set(surfaceId, surface);
   document.body.classList.toggle('has-panels', panelsHost.childElementCount > 0);
+  if (surfaceId === CHAT_SURFACE) {
+    saveOpen(store, true);
+    // The draft comes back after a reload or a reopen, unless the agents sent a text of their own.
+    const draft = loadDraft(store);
+    if (draft && !surface.data?.input) surface.data = setPointer(surface.data ?? {}, '/input', draft);
+  }
   render(surface);
+  if (surfaceId === CHAT_SURFACE && focusChatWhenOpen) {
+    focusChatWhenOpen = false;
+    chatField()?.focus();
+  }
 }
 
 function deleteSurface(surfaceId) {
@@ -706,12 +835,14 @@ function deleteSurface(surfaceId) {
   if (!surface) return;
   surface.host.remove();
   surfaces.delete(surfaceId);
+  if (surfaceId === CHAT_SURFACE) panelsHost.style.removeProperty('--panel-width');
   document.body.classList.toggle('has-panels', panelsHost.childElementCount > 0);
 }
 
 /** Asks the agents to close a surface; they answer with deleteSurface. */
 function closeSurface(surfaceId) {
   const surface = surfaces.get(surfaceId);
+  if (surfaceId === CHAT_SURFACE) saveOpen(store, false);
   if (surface) sendAction(surface, 'renderer', 'surface.close', { surfaceId });
 }
 

@@ -200,9 +200,15 @@ The chat is a conversation with the workspace: *"What is blocked and why?"*, *"W
 happened in the last run?"*, *"And the other one?"*. It remembers what was said and
 answers from the real state of the board.
 
-The *Chat* button in the header opens the conversation as a panel in a dialog over the
-board; pressing it again keeps the one panel, and ✕, a click outside it or Escape
-closes it. The panel shows the messages oldest first, each with who wrote it ("You" or
+On a window wider than 900 px the *Chat* button opens the conversation as a panel docked
+to the right of the board: the board and its tabs stay visible and usable, other dialogs
+open over both, and ✕ closes the panel. Drag its left edge to change its width. Whether
+it is open, its width and the text in the field are kept in the browser (localStorage), so
+a reload brings them back. On a narrower window the chat is a dialog over the board,
+as before. In the field, **Enter** sends and **Shift+Enter** adds a line; **Arrow up** in
+an empty field brings back the last message you sent; `/` (when no field has focus) and
+**Ctrl/Cmd+K** focus the field from anywhere, opening the panel first if it is closed.
+Pressing *Chat* again keeps the one panel. The panel shows the messages oldest first, each with who wrote it ("You" or
 "agent-mut") and the time; your text is shown as you typed it, the answer as Markdown.
 The list keeps the newest message in view unless you scrolled up. Type in *Message* and
 press *Send*: the field empties, and "agent-mut is answering…" shows under the last

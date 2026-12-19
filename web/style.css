@@ -80,6 +80,21 @@ body {
   display: flex;
 }
 
+/* The chat docked beside the board: the board stays usable; the handle on its left edge resizes it. */
+.docked-panel {
+  position: relative;
+}
+
+.dock-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -8px;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
 @media (max-width: 900px) {
   #layout {
     flex-direction: column-reverse;
