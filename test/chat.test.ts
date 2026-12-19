@@ -8,7 +8,7 @@ import type { SurfaceView } from '../src/a2ui/markdown.ts';
 import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { ASSISTANT_SCHEMA, SCREEN_ACTIONS, assistantSystem, screenRefused, screenRules } from '../src/agents/actions/assistant.ts';
-import { CHAT_SYSTEM, LAST_CALL, NO_SCREEN, SCREEN_SIZE, conversationWindow, normalizeProposals, normalizeScreen, screenNote, workspaceDigest } from '../src/agents/chat.ts';
+import { CHAT_SYSTEM, LAST_CALL, NOT_A_CHANGE, NO_SCREEN, PROPOSAL_BODY, SCREEN_SIZE, conversationWindow, describeOperation, normalizeProposals, normalizeScreen, screenNote, workspaceDigest } from '../src/agents/chat.ts';
 import { readLookup } from '../src/agents/chat-lookups.ts';
 import { appComponents } from '../src/agents/views/app.ts';
 import { APP_SURFACE, CHAT_ANSWERING, CHAT_IDEA, CHAT_SUGGESTIONS, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, SETTINGS_SURFACE, agentSurfaceId, chatComponents, generatedComponents } from '../src/agents/dashboard.ts';
@@ -636,9 +636,47 @@ test('the header Ask field sends to the chat: the field is emptied and the chat 
   const { surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'Hi.', lookups: [], proposals: [] }]) });
   surfaces.setData(APP_SURFACE, '/prompt', 'What is blocked?');
   assert.equal(surfaces.has(CHAT_SURFACE), false);
-  await act('chat.send', { text: 'What is blocked?' });
+  await act('chat.send', { text: 'What is blocked?', from: 'header' });
   assert.equal((surfaces.data(APP_SURFACE) as { prompt?: string }).prompt, '');
   assert.ok(surfaces.has(CHAT_SURFACE));
+});
+
+test('a message from the chat panel or the command line keeps what is typed in the header field and opens nothing', async () => {
+  const { surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'Hi.', lookups: [], proposals: [] }]) });
+  surfaces.setData(APP_SURFACE, '/prompt', 'half a thought');
+  await act('chat.send', { text: 'What is blocked?' });
+  assert.equal((surfaces.data(APP_SURFACE) as { prompt?: string }).prompt, 'half a thought');
+  assert.equal(surfaces.has(CHAT_SURFACE), false);
+});
+
+test('a message from the header field keeps what is typed in the field of the open chat panel', async () => {
+  const { surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'Hi.', lookups: [], proposals: [] }]) });
+  await act('chat.open');
+  surfaces.setData(CHAT_SURFACE, '/input', 'a draft');
+  await act('chat.send', { text: 'What is blocked?', from: 'header' });
+  assert.equal(panelOf(surfaces).input, 'a draft');
+});
+
+test('a proposal card says all of what Apply does: removed columns, limits, the whole new body, and how much of a long text is not shown', () => {
+  const current = [{ id: 'backlog', title: 'Backlog' }, { id: 'build', title: 'Build' }, { id: 'done', title: 'Done' }];
+  const flow = describeOperation({ op: 'setFlow', columns: [{ id: 'backlog', title: 'Backlog' }, { title: 'Test', agent: 'tester', wipLimit: 2 }, { id: 'done', title: 'Done', closes: true }] }, current)!;
+  assert.equal(flow.body, '- Backlog\n- Test (agent: tester, limit: 2)\n- Done (closes the issue)\n\nRemoves the column: Build.');
+  const body = 'x'.repeat(500);
+  assert.equal(describeOperation({ op: 'updateSpec', id: 's1', title: 'New', body })!.body, `- title: New\n- body, replaced by:\n\n${body}`);
+  const long = describeOperation({ op: 'createSpec', title: 'Big', body: 'y'.repeat(PROPOSAL_BODY + 25) })!.body;
+  assert.ok(long.startsWith('y'.repeat(PROPOSAL_BODY)));
+  assert.ok(long.endsWith('… 25 more characters are not shown; Apply uses the full text.'));
+});
+
+test('Apply refuses a stored proposal whose operation the chat may not propose', async () => {
+  const answer = { reply: 'One change.', lookups: [], proposals: [], operations: [{ op: 'createSpec', title: 'Export' }] };
+  const { store, surfaces, act } = workspace({ llm: new FakeLlm([answer]) });
+  await act('chat.send', { text: 'add it' });
+  // As a conversation file edited by hand would hold it.
+  store.chatMessages()[1]!.proposals![0]!.operation = { op: 'showSurface', components: [] };
+  await act('chat.accept', { message: 1, proposal: 0 });
+  assert.equal(statusOf(surfaces), `⚠ ${NOT_A_CHANGE}`);
+  assert.equal(store.chatMessages()[1]!.proposals![0]!.state, 'open');
 });
 
 test('"add a column Test after Build" typed in the header field: chat opens with a proposal, the flow changes only after Apply', async () => {
@@ -648,7 +686,7 @@ test('"add a column Test after Build" typed in the header field: chat opens with
   const before = store.flow.columns.map((c) => c.title);
   surfaces.setData(APP_SURFACE, '/prompt', 'add a column Test after Build');
   // The header's Ask button sends the field's text with `chat.send`.
-  await act('chat.send', { text: 'add a column Test after Build' });
+  await act('chat.send', { text: 'add a column Test after Build', from: 'header' });
   assert.ok(surfaces.has(CHAT_SURFACE));
   assert.deepEqual(store.chatMessages().map((m) => m.role), ['user', 'assistant']);
   assert.equal(store.chatMessages()[1]!.proposals![0]!.state, 'open');
@@ -663,7 +701,7 @@ test('the Ask button of the header sends the field to the chat: its action is ch
   const components = appComponents({ store, admin: true, apiKeySet: false });
   const button = components.find((c) => c.id === 'ask_button');
   assert.ok(button);
-  assert.deepEqual(button.action, { event: { name: 'chat.send', context: { text: { '@path': '/prompt' } } } });
+  assert.deepEqual(button.action, { event: { name: 'chat.send', context: { text: { '@path': '/prompt' }, from: 'header' } } });
 });
 
 test('updateSpec and saveAgent are proposals that change nothing before Apply; the applied cards link to the spec and the agent; openSettings needs no Apply', async () => {
@@ -676,6 +714,7 @@ test('updateSpec and saveAgent are proposals that change nothing before Apply; t
   const { store, surfaces, act } = workspace({ llm: new FakeLlm([answer]) });
   const spec = store.createSpec({ title: 'Login' });
   operations[0]!.id = spec.id;
+  await act('chat.open');
   await act('chat.send', { text: 'rename it and add a tester agent' });
   // Opening the settings changes nothing and needs no confirmation; the other two wait.
   assert.ok(surfaces.has(SETTINGS_SURFACE));
@@ -683,6 +722,7 @@ test('updateSpec and saveAgent are proposals that change nothing before Apply; t
   assert.equal(store.getAgent('tester'), undefined);
   const proposals = store.chatMessages()[1]!.proposals!;
   assert.deepEqual(proposals.map((p) => [p.state, p.operation?.op]), [['open', 'updateSpec'], ['open', 'saveAgent']]);
+  await until(() => panelOf(surfaces).chat.messages.length >= 2);
   const open = panelOf(surfaces).chat.messages[1]!.proposals;
   assert.deepEqual(open.map((p) => p.open.map((o) => o.add)), [['Apply'], ['Apply']]);
 
@@ -693,6 +733,7 @@ test('updateSpec and saveAgent are proposals that change nothing before Apply; t
   const [updated, saved] = store.chatMessages()[1]!.proposals!;
   assert.deepEqual([updated!.state, updated!.link], ['applied', { kind: 'spec', id: spec.id }]);
   assert.deepEqual([saved!.state, saved!.link], ['applied', { kind: 'agent', id: 'tester' }]);
+  await until(() => panelOf(surfaces).chat.messages[1]!.proposals.every((p) => p.open.length === 0));
   const cards = panelOf(surfaces).chat.messages[1]!.proposals as Array<PanelProposal & { agentLink: Array<{ label: string; name: string }> }>;
   assert.deepEqual(cards[0]!.added, [{ label: `Open ${spec.id}`, id: spec.id }]);
   assert.deepEqual(cards[1]!.agentLink, [{ label: 'Open the agent tester', name: 'tester' }]);

@@ -39,6 +39,9 @@ export const NO_PROPOSAL = 'That proposal does not exist.';
 export const PROPOSAL_ADDED = 'That proposal was already added.';
 export const PROPOSAL_DISMISSED = 'That proposal was dismissed.';
 export const PROPOSAL_APPLIED = 'That proposal was already applied.';
+export const NOT_A_CHANGE = 'That proposal holds a change the chat may not make.';
+/** What the header's Ask button sends as `from` with `chat.send`. */
+export const FROM_HEADER = 'header';
 /** The limits of the screen of one answer: the title of its button, and the size of its components as JSON. */
 export const SCREEN_TITLE = 80;
 export const SCREEN_SIZE = 60_000;
@@ -207,31 +210,54 @@ const PROPOSED_OPERATIONS = ['setFlow', 'createSpec', 'updateSpec', 'saveAgent',
 
 const quoted = (text: unknown): string => (typeof text === 'string' ? `"${cut(text.trim(), 80)}"` : '""');
 
+/** `text` for a card, cut to `max` characters; a cut text says how much is not shown, since Apply uses all of it. */
+const shown = (text: string, max: number): string => {
+  const points = [...text];
+  if (points.length <= max) return text;
+  const note = `\n\n… ${points.length - max} more characters are not shown; Apply uses the full text.`;
+  return `${points.slice(0, max).join('')}${note}`;
+};
+
+/** A column of a proposed flow as one line: its title, then what it is given. */
+const columnLine = (column: Record<string, unknown>): string => {
+  const parts = [
+    typeof column.agent === 'string' && column.agent ? `agent: ${column.agent}` : '',
+    typeof column.wipLimit === 'number' && column.wipLimit > 0 ? `limit: ${column.wipLimit}` : '',
+    column.closes === true ? 'closes the issue' : '',
+  ].filter(Boolean);
+  return `- ${String(column.title)}${parts.length > 0 ? ` (${parts.join(', ')})` : ''}`;
+};
+
 /**
  * What a change would do, as the title (one line) and body of its proposal, or undefined when the operation is not
- * one that needs Apply or lacks what it needs. The checks of `applyOperation` and the action limits run again on Apply.
+ * one that needs Apply or lacks what it needs. The body says all of what Apply does: a text that is cut says how much
+ * is left out, and a flow change names the columns of `current` (the flow now) that it removes. The checks of
+ * `applyOperation` and the action limits run again on Apply.
  */
-export function describeOperation(operation: Record<string, unknown>): { title: string; body: string } | undefined {
+export function describeOperation(operation: Record<string, unknown>, current: ReadonlyArray<{ id: string; title: string }> = []): { title: string; body: string } | undefined {
   const text = (key: string): string => (typeof operation[key] === 'string' ? (operation[key] as string).trim() : '');
   switch (operation.op) {
     case 'setFlow': {
       const columns = Array.isArray(operation.columns) ? operation.columns.filter((c): c is Record<string, unknown> => c !== null && typeof c === 'object' && typeof (c as Record<string, unknown>).title === 'string') : [];
       if (columns.length === 0) return undefined;
       const names = columns.map((c) => String(c.title));
-      return {
-        title: cut(`Change the flow to ${names.join(' → ')}`, PROPOSAL_TITLE),
-        body: cut(columns.map((c) => `- ${String(c.title)}${typeof c.agent === 'string' && c.agent ? ` (agent: ${c.agent})` : ''}`).join('\n'), PROPOSAL_BODY),
-      };
+      // A column stays when the new flow keeps its id.
+      const kept = new Set(columns.map((c) => c.id).filter((id): id is string => typeof id === 'string'));
+      const removed = current.filter((c) => !kept.has(c.id)).map((c) => c.title);
+      const lines = columns.map(columnLine);
+      if (removed.length > 0) lines.push('', `Removes the column${removed.length === 1 ? '' : 's'}: ${removed.join(', ')}.`);
+      return { title: cut(`Change the flow to ${names.join(' → ')}`, PROPOSAL_TITLE), body: shown(lines.join('\n'), PROPOSAL_BODY) };
     }
     case 'createSpec':
-      return text('title') ? { title: cut(`Create the spec ${quoted(operation.title)}`, PROPOSAL_TITLE), body: cut(text('body'), PROPOSAL_BODY) } : undefined;
+      return text('title') ? { title: cut(`Create the spec ${quoted(operation.title)}`, PROPOSAL_TITLE), body: shown(text('body'), PROPOSAL_BODY) } : undefined;
     case 'updateSpec': {
       if (!text('id')) return undefined;
-      const changes = ['title', 'body', 'column'].filter((key) => text(key)).map((key) => `- ${key}: ${cut(text(key), 200)}`);
-      return { title: cut(`Update the spec ${text('id')}`, PROPOSAL_TITLE), body: cut(changes.join('\n'), PROPOSAL_BODY) };
+      const changes = ['title', 'column'].filter((key) => text(key)).map((key) => `- ${key}: ${text(key)}`);
+      if (text('body')) changes.push('- body, replaced by:', '', text('body'));
+      return { title: cut(`Update the spec ${text('id')}`, PROPOSAL_TITLE), body: shown(changes.join('\n'), PROPOSAL_BODY) };
     }
     case 'saveAgent':
-      return text('name') ? { title: cut(`Save the agent ${quoted(operation.name)}`, PROPOSAL_TITLE), body: cut([text('description'), text('instructions')].filter(Boolean).join('\n\n'), PROPOSAL_BODY) } : undefined;
+      return text('name') ? { title: cut(`Save the agent ${quoted(operation.name)}`, PROPOSAL_TITLE), body: shown([text('description'), text('instructions')].filter(Boolean).join('\n\n'), PROPOSAL_BODY) } : undefined;
     case 'setAssistant':
       return { title: cut(`Use ${text('harness') || 'the current provider'}${text('model') ? ` with the model ${text('model')}` : ''} for the assistant`, PROPOSAL_TITLE), body: '' };
     default:
@@ -240,14 +266,14 @@ export function describeOperation(operation: Record<string, unknown>): { title: 
 }
 
 /** The operations of an answer as proposals (`open`, with their operation): at most `MAX_PROPOSALS`, the ones `describeOperation` accepts. */
-export function normalizeOperations(raw: unknown): ChatProposal[] {
+export function normalizeOperations(raw: unknown, current: ReadonlyArray<{ id: string; title: string }> = []): ChatProposal[] {
   if (!Array.isArray(raw)) return [];
   const proposals: ChatProposal[] = [];
   for (const item of raw) {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
     const operation = item as Record<string, unknown>;
     if (!PROPOSED_OPERATIONS.includes(String(operation.op))) continue;
-    const described = describeOperation(operation);
+    const described = describeOperation(operation, current);
     if (described) proposals.push({ ...described, state: 'open', operation });
   }
   return proposals.slice(0, MAX_PROPOSALS);
@@ -345,11 +371,13 @@ export const chatAgent: Agent = {
         const digest = workspaceDigest(store);
         const window = conversationWindow(store.chatMessages());
         store.addChatMessage({ role: 'user', text, time: new Date().toISOString() });
-        // Accepted: the field of the chat panel is emptied; the panel's answering line follows the busy state.
-        dashboard.clearChatInput();
-        // The header's Ask field sends here too: it is emptied, and the chat opens to show the answer.
-        dashboard.setAppData('/prompt', '');
-        dashboard.openChat();
+        // Accepted: the field the message came from is emptied, and only that one, so what is typed in the other
+        // stays. From the header's Ask field the chat also opens to show the answer; a message from the chat panel
+        // or the command line opens nothing. The panel's answering line follows the busy state.
+        if (input.from === FROM_HEADER) {
+          dashboard.setAppData('/prompt', '');
+          dashboard.openChat();
+        } else dashboard.clearChatInput();
         dashboard.status('The chat is answering…');
         // What was read for this message only: it grows over the calls and is never kept in the conversation.
         const results: LookupResult[] = [];
@@ -376,7 +404,7 @@ export const chatAgent: Agent = {
           if (lookups.length === 0) {
             reply = replyOf(answer);
             // Changes of the workspace are proposals too: nothing runs until Apply.
-            proposals = [...proposalsOf(answer), ...normalizeOperations(operationsOf(answer))].slice(0, MAX_PROPOSALS);
+            proposals = [...proposalsOf(answer), ...normalizeOperations(operationsOf(answer), store.flow.columns)].slice(0, MAX_PROPOSALS);
             immediate = immediateOperations(answer);
             // Only the answer whose reply is shown may bring a screen: one that names lookups is read on instead.
             // A dropped screen only adds its note: it never fails the answer.
@@ -439,6 +467,8 @@ export const chatAgent: Agent = {
       if (found.operation) {
         // A change of the workspace: it runs only here, with the same role checks as the Ask box had.
         const operation = found.operation;
+        // Checked again: the stored conversation is a file, and only these operations are ever proposed.
+        if (!PROPOSED_OPERATIONS.includes(String(operation.op))) throw new Error(NOT_A_CHANGE);
         if (operation.op === 'setFlow') await requireAdminStep(context, 'change-columns', 'change the board columns');
         if (operation.op === 'saveAgent') await requireAdminStep(context, 'save-agent', AGENTS_RULE);
         // The state may have changed while the role was checked.

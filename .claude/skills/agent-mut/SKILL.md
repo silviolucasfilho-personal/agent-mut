@@ -55,7 +55,8 @@ render the part that changed and show it.
 | Save an agent | `agent.save {"name": "…", "description": "…", "instructions": "…", "tools": []}` |
 | Draft an agent with the model | `agent.draft {"name": "…", "description": "…"}`, then show `render --tab agents` for review before saving |
 | Delete an agent | `agent.delete {"name": "…"}` |
-| Ask in plain language | `assistant.prompt {"prompt": "…"}` |
+| Ask in plain language, as a proposal to apply | `chat.send {"text": "…"}`, then `chat.accept {"message": N, "proposal": M}` (or `agent-mut chat "…"`) |
+| Ask in plain language and apply at once, without a proposal | `assistant.prompt {"prompt": "…"}` |
 | Close a panel | `surface.close {"surfaceId": "gen_…"}` |
 | Share and pull through GitHub now | `sync.run {}` |
 | Turn automatic sync on or off | `sync.auto {"on": true}` or `{"on": false}` |
