@@ -26,7 +26,7 @@ const ASSISTANT_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          op: { type: 'string', enum: ['setFlow', 'createSpec', 'updateSpec', 'saveAgent', 'showSurface', 'openSettings', 'setAssistant'] },
+          op: { type: 'string', enum: ['setFlow', 'createSpec', 'updateSpec', 'saveAgent', 'showSurface', 'openScreen', 'openSettings', 'setAssistant'] },
           columns: {
             type: 'array',
             items: {
@@ -76,6 +76,7 @@ export function assistantSystem(): string {
     '- {"op":"updateSpec","id","title","body","column"} changes a spec; give only what changes. Changing `column` moves the card.',
     '- {"op":"saveAgent","name","description","instructions"} creates or replaces an agent that receives a spec and returns the rewritten spec. You cannot give an agent tools; only the user can, in the Agents tab, and an agent you save has none.',
     '- {"op":"showSurface","components":[...]} shows a new panel built from A2UI components. Use it when the user asks to see, list, summarise or visualise something.',
+    '- {"op":"openScreen","name"} opens the screen the user saved under that name (`savedScreens` in the workspace state lists them), with the current data, without generating anything. When a saved screen fits the request, use it instead of showSurface; generate a new panel only when none fits or the user asks for a new one.',
     '- {"op":"openSettings"} opens the settings panel, where the user picks the provider (Claude Code CLI or Anthropic API) and the model of this box, of agent drafts and of the screens of user-built agents. Use it when the request is about settings, the provider or the model, unless the user asks for a screen of their own design (then use showSurface).',
     '- {"op":"setAssistant","harness","model"} saves that choice at once: `harness` is "claude" or "anthropic-api", `model` is a model name without spaces, or "" for the provider\'s default. Use it when the user says which provider or model to use.',
     '',
@@ -87,7 +88,9 @@ export function assistantSystem(): string {
 }
 
 function workspaceState(context: Context): string {
-  const { store } = context;
+  const { store, dashboard } = context;
+  // Names only, and only when there are saved screens: the request does not grow without them.
+  const savedScreens = dashboard.savedScreenNames();
   return JSON.stringify({
     flow: store.flow,
     agents: store.agents().map((a) => ({ name: a.name, description: a.description })),
@@ -99,6 +102,7 @@ function workspaceState(context: Context): string {
       shared: !s.dirty,
       body: s.body.length > 600 ? `${s.body.slice(0, 600)}…` : s.body,
     })),
+    ...(savedScreens.length > 0 ? { savedScreens } : {}),
   });
 }
 
@@ -141,9 +145,12 @@ function applyOperation(context: Context, operation: Record<string, unknown>): s
     case 'showSurface': {
       const problems = validateComponents(operation.components, { requireRoot: true });
       if (problems.length > 0) throw new Error(`the generated interface was rejected: ${problems.slice(0, 3).join('; ')}`);
-      dashboard.showGenerated(operation.components as Component[]);
+      dashboard.showGenerated(operation.components as Component[], undefined, { source: 'ask' });
       return 'opened a generated panel';
     }
+    case 'openScreen':
+      // A saved screen, as it was saved: no generation.
+      return `opened the saved screen "${dashboard.openScreenNamed(text('name') ?? '').name}"`;
     default:
       throw new Error(`unknown operation "${String(operation.op)}"`);
   }
@@ -175,18 +182,24 @@ export const assistant: Agent = {
       const operations = isRecord(answer) && Array.isArray(answer.operations) ? answer.operations : [];
       const reply = isRecord(answer) && typeof answer.reply === 'string' ? answer.reply.trim() : '';
       const failures: string[] = [];
+      // The saved screens that were opened: the status line names each one the reply does not name.
+      const opened: string[] = [];
       for (const operation of operations.slice(0, 20)) {
         try {
           if (isRecord(operation) && operation.op === 'setFlow') await requireAdminStep(context, 'change-columns', 'change the board columns');
           if (isRecord(operation) && operation.op === 'saveAgent') await requireAdminStep(context, 'save-agent', AGENTS_RULE);
-          store.log('assistant', applyOperation(context, isRecord(operation) ? operation : {}));
+          const done = applyOperation(context, isRecord(operation) ? operation : {});
+          store.log('assistant', done);
+          if (isRecord(operation) && operation.op === 'openScreen') opened.push(done.replace(/^opened the saved screen /, ''));
         } catch (error) {
           failures.push(errorMessage(error));
           store.log('assistant', `could not apply an operation: ${errorMessage(error)}`);
         }
       }
       dashboard.setAppData('/prompt', '');
-      dashboard.status(failures.length > 0 ? `⚠ ${reply} (${failures.length} step failed: ${failures[0]})` : reply || 'Done.');
+      const named = opened.filter((name) => !reply.toLowerCase().includes(name.slice(1, -1).toLowerCase())).map((name) => `Opened the saved screen ${name}.`);
+      const said = [reply, ...named].filter(Boolean).join(' ');
+      dashboard.status(failures.length > 0 ? `⚠ ${said} (${failures.length} step failed: ${failures[0]})` : said || 'Done.');
     },
   },
 };

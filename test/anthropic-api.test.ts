@@ -7,6 +7,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { AnthropicApi, MAX_REQUESTS, OPEN_OBJECT_TEXT, STEP_TIMEOUT_MS, apiSchema, describeError, isOpenObject, strictSchema } from '../src/agents/anthropic-api.ts';
 import type { ApiClient } from '../src/agents/anthropic-api.ts';
 import { createFileTools } from '../src/agents/api-tools.ts';
+import { generatedComponents } from '../src/agents/dashboard.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import type { LlmMeta } from '../src/agents/llm.ts';
 import { workspace } from './helpers.ts';
@@ -188,7 +189,7 @@ test('through the API, the assistant\'s showSurface components reach the screen 
   const llm = new ClaudeCli('sonnet', undefined, new AnthropicApi(client, Anthropic));
   const { surfaces, act } = workspace({ llm, apiKeySet: true });
   await act('assistant.prompt', { prompt: 'show a panel with the text Hello' });
-  const shown = surfaces.snapshot().flatMap((m) => ('createSurface' in m && m.createSurface.surfaceId.startsWith('gen_') ? [m.createSurface.components] : []));
+  const shown = surfaces.snapshot().flatMap((m) => ('createSurface' in m && m.createSurface.surfaceId.startsWith('gen_') ? [generatedComponents(m.createSurface.components ?? [])] : []));
   assert.deepEqual(shown, [components]);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0]!.body.output_config.format.schema.properties.operations.items.properties.components, { type: 'array', items: OPEN_OBJECT_TEXT });

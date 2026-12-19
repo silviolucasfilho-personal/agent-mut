@@ -11,6 +11,8 @@ Usage:
   agent-mut spec new <title>     Create a spec in the first column (reads the body from stdin when piped)
   agent-mut status               Print the board
   agent-mut render               Print the interface as Markdown (from the running workspace when there is one)
+  agent-mut screens              List the saved screens: name, when it was saved, and where it came from
+  agent-mut render --screen <name>  Print a saved screen with the current data, without the model
   agent-mut act <action> [json]  Send an action, as a button of the interface would (context from the argument or stdin)
   agent-mut chat [--new] [<message>]  Ask the chat and print the answer as Markdown (the message from the arguments
                                  or stdin); on a terminal without a message, a conversation: /new, /help, /exit
@@ -39,8 +41,9 @@ Options:
   --sync-interval <seconds>  serve: time between automatic syncs (default 60, at least 15)
   --model <name>     Claude Code model for the agents (default: sonnet, or $AGENT_MUT_MODEL);
                      an agent that names its own model, or runs on Pi, uses that
-  --tab <title>      render: only this tab (Board, Flow, Agents, Activity, Insights)
+  --tab <title>      render: only this tab (Board, Flow, Agents, Activity, Insights, Screens)
   --spec <id|issue>  render: only this spec, opened in the editor (the answer form when it waits for a person)
+  --screen <name>    render: only this saved screen (name as in agent-mut screens, case ignored)
   --surface <id>     render: only this surface; act: the surface whose data {"@path": …} refers to (default app)
   --actions          render: show the action behind every button, card and column
   --data <pointer>   render: print the data at this JSON Pointer instead, as JSON
@@ -77,6 +80,7 @@ export const OPTIONS = {
   'max-parallel': { type: 'string' },
   tab: { type: 'string' },
   spec: { type: 'string' },
+  screen: { type: 'string' },
   surface: { type: 'string' },
   actions: { type: 'boolean', default: false },
   data: { type: 'string' },

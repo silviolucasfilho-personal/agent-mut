@@ -61,6 +61,7 @@ agent-mut sync               share and pull through GitHub issues
 agent-mut spec new <title>   create a spec (the body is read from stdin when piped)
 agent-mut status             print the board
 agent-mut render             print the interface as Markdown
+agent-mut screens            list the saved screens (see "Saved screens")
 agent-mut act <action> [json]  send an action, as a button of the interface would
 agent-mut chat [--new] [message]  ask the chat; without a message, on a terminal, a conversation
 agent-mut run [start|stop|status]  let the agents work through the board on their own
@@ -91,8 +92,9 @@ render` is a second renderer that writes Markdown, for a terminal or for the
 conversation of a coding agent:
 
 ```sh
-agent-mut render                  # everything: header, status, the four tabs, open panels
-agent-mut render --tab board      # one tab: board, flow, agents, activity or insights
+agent-mut render                  # everything: header, status, the tabs, open panels
+agent-mut render --tab board      # one tab: board, flow, agents, activity, insights or screens
+agent-mut render --screen "Specs table"   # one saved screen, with the current data (see "Saved screens")
 agent-mut render --spec 6         # one spec, by issue number or by card id (s3), with its history as a table
 agent-mut render --actions        # also what every button, card and column sends
 agent-mut render --data /flow/columns   # a part of the interface's data, as JSON
@@ -287,7 +289,8 @@ two what the screen shows. The model gets the same rules as the Ask box: the cat
 model of a generated panel and the actions its buttons may send (`spec.open`, `sync.run`,
 `settings.save`); the screen goes through the same path as the Ask box's, so the chat gains no
 operation that changes the workspace. This limit is checked: a generated screen of the Ask box or
-the chat may send only these three actions and `surface.close` (closing it). Any other action from
+the chat may send only these three actions and `surface.close` (closing it), besides `screens.save` from the *Save
+screen* button that agent-mut adds under it (see *Saved screens*). Any other action from
 it changes nothing, is logged in the activity log, and the status line says "This screen may not
 send the action "…"." Screens of agents you built are not limited this way: their actions go to
 that agent.
@@ -304,6 +307,47 @@ line, such as "The screen could not be built: too large.".
 agent-mut chat "Show the specs in Review as a table"   # prints the reply and "Screen: <title>"
 agent-mut act chat.screen '{"message":3}'               # opens the screen of message 3 again
 ```
+
+## Saved screens
+
+Use the model to design a screen once, then keep it. Under every screen that the Ask box or the chat generates there is
+a field *Save as* and a **Save screen** button: type a name and press it. The name is trimmed, required, at most 60
+characters, and unique with case ignored ("specs table" and "Specs table" are the same name); an empty, too long or
+taken name is refused with one line under the button and in the status line, and nothing is stored. A screen is saved
+only when you press the button: a screen you close without saving leaves nothing behind.
+
+The **Screens** tab, after the other tabs, lists the saved screens, the oldest first: the name, when it was saved and
+where it came from (the Ask box or the chat), with **Open**, **Rename** (type the new name in *New name*, then press
+*Rename* on the screen; the same name rules) and **Delete** (it asks for a confirmation, *Delete* or *Keep*; deleting a
+screen that is open closes it).
+
+- **Open makes no model call.** The screen opens at once, as it was saved, without the "generating" pill. It binds to
+  the same live data as a generated screen (`/specs`, `/columns`, `/settings`), so it shows the board as it is now and
+  follows it while it is open: a moved spec shows its new column at once.
+- **The Ask box and the chat know them by name.** Their requests list the names of the saved screens (names only).
+  When one fits ("show the specs table"), the model names it and agent-mut opens the saved screen instead of making a
+  new one, and the reply says which screen it opened; a new screen is made only when none fits or you ask for a new
+  one. The Ask box's operation is `{"op":"openScreen","name"}`, the chat's answer field `openScreen`.
+- **The same limits as a generated screen.** A saved screen may only send `spec.open`, `sync.run`, `settings.save` and
+  `surface.close`. A saved screen has no *Save screen* button of its own, and a button the model made may not send
+  `screens.save`: only agent-mut's button under the screen may.
+- **Where they are kept:** one JSON file per screen in `.agent-mut/views/screens/<id>.json`
+  (`{id, name, source, savedAt, components}`; the file is named by an id, not by the name). They survive a restart, are
+  the same in every browser tab (a tab sees a change the next time the list is drawn) and are of this machine: sync
+  never reads or shares them.
+- **A file is checked each time it is read**, with the catalog check and the action limit of a generated screen. A file
+  that is not JSON, or whose components fail, stays in the list with a one-line note ("This screen cannot be opened:
+  …") and without *Open*, and the refusal is written once to the activity log (agent `views`); the workspace starts
+  and works as usual. *Delete* removes such a file; so does deleting the file by hand.
+
+```sh
+agent-mut screens                               # name, saved at, source; one line each
+agent-mut render --screen "Specs table"         # the saved screen with the current data (name with case ignored)
+agent-mut act screens.open '{"id":"<id>"}'      # also screens.rename {"id","name"}, screens.delete {"id","confirm":true}
+```
+
+`render --screen` with a name that is not saved prints "There is no saved screen "…". `agent-mut screens` lists them."
+and exits with 1. Changing a built-in tab or panel (*Customize*) is not part of this version.
 
 ## Harnesses
 
@@ -1101,6 +1145,8 @@ src/agents/actions/insights.ts     the insights agent: the period of the Insight
 src/agents/actions/settings.ts     the settings agent (provider and model of the Ask box) and the surface agent
 src/agents/actions/assistant.ts    the assistant agent behind the Ask box: operations and generated panels
 src/agents/actions/screen.ts       the rules of a generated screen and the actions its buttons may send
+src/agents/actions/screens.ts      the screens agent: save a generated screen, open, rename and delete saved screens
+src/core/views.ts                  the saved screens in `.agent-mut/views/screens/`: names, atomic writes, checks on every read
 src/agents/actions/langfuse.ts     the langfuse agent: the Langfuse panel's prompt status, push, trace search and links
 src/agents/steps/shared.ts         what the steps of a column agent share: question schemas, the spec prompt, outcomes
 src/agents/steps/rewrite.ts        the rewrite step of a column agent with no tools or `read`

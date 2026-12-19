@@ -1,5 +1,5 @@
 // The components of the main `app` surface: the header, the status card, the Ask box and the tabs
-// Board, Flow, Agents, Activity, Archived, Dependencies, Insights and Steps. Plain functions of a context object, with no
+// Board, Flow, Agents, Activity, Archived, Dependencies, Insights, Steps and Screens. Plain functions of a context object, with no
 // state of their own; the dashboard calls them and sends the result to the renderer.
 
 import { Builder, bind, each, event } from '../../a2ui/protocol.ts';
@@ -76,6 +76,7 @@ export function appComponents(ctx: AppContext): Component[] {
   const dependencies = dependenciesTab(ui, ctx);
   const insights = insightsTab(ui);
   const steps = stepsTab(ui, ctx);
+  const screens = screensTab(ui);
 
   const tabs = ui.add(
     'Tabs',
@@ -89,6 +90,7 @@ export function appComponents(ctx: AppContext): Component[] {
         { title: 'Activity', child: activity },
         { title: 'Steps', child: steps },
         { title: 'Insights', child: insights },
+        { title: 'Screens', child: screens },
       ],
     },
     'main_tabs',
@@ -417,6 +419,74 @@ export function stepsTab(ui: Builder, ctx: AppContext): string {
     ],
     {},
     'steps_tab',
+  );
+}
+
+/**
+ * The Screens tab: the saved screens from `/screens` (`rows`, `empty`, `confirm`), each with Open (only when it can be
+ * opened), Rename and Delete. Rename takes the name typed in the one field at `/screensForm/name`, apart from
+ * `/screens`, so that a refreshed list never overwrites it. Delete asks first, in a confirmation row. Built after the
+ * other tabs, so that their generated ids stay as they were.
+ */
+export function screensTab(ui: Builder): string {
+  const open = ui.add('Button', { child: ui.add('Text', { text: 'Open' }, 'screens_open_label'), action: event('screens.open', { id: bind('id') }), variant: 'primary' }, 'screens_open');
+  const row = ui.add(
+    'Card',
+    {
+      child: ui.row(
+        [
+          ui.column(
+            [
+              ui.add('Text', { text: bind('name'), plain: true, variant: 'h4' }, 'screens_name_text'),
+              ui.add('Text', { text: bind('detail'), plain: true, variant: 'caption' }, 'screens_detail'),
+              ui.add('Text', { text: bind('note'), plain: true, variant: 'caption' }, 'screens_note'),
+            ],
+            { weight: 1 },
+            'screens_row_text',
+          ),
+          ui.row(each('open', open), {}, 'screens_open_row'),
+          ui.add('Button', { child: ui.add('Text', { text: 'Rename' }, 'screens_rename_label'), action: event('screens.rename', { id: bind('id'), name: bind('/screensForm/name') }), variant: 'borderless' }, 'screens_rename'),
+          ui.add('Button', { child: ui.add('Text', { text: 'Delete' }, 'screens_delete_label'), action: event('screens.delete', { id: bind('id') }), variant: 'borderless' }, 'screens_delete'),
+        ],
+        { align: 'center' },
+        'screens_row_body',
+      ),
+    },
+    'screens_row',
+  );
+  const confirm = ui.add(
+    'Card',
+    {
+      child: ui.row(
+        [
+          ui.add('Text', { text: bind('text'), plain: true, weight: 1 }, 'screens_confirm_text'),
+          ui.add('Button', { child: ui.add('Text', { text: 'Delete' }, 'screens_confirm_label'), action: event('screens.delete', { id: bind('id'), confirm: true }), variant: 'primary' }, 'screens_confirm_button'),
+          ui.add('Button', { child: ui.add('Text', { text: 'Keep' }, 'screens_keep_label'), action: event('screens.keep'), variant: 'borderless' }, 'screens_keep'),
+        ],
+        { align: 'center' },
+        'screens_confirm_body',
+      ),
+    },
+    'screens_confirm',
+  );
+  return ui.column(
+    [
+      ui.add(
+        'Text',
+        {
+          text: 'Screens that the Ask box or the chat made and you saved with Save screen. They open without the model and always show the current specs, columns and settings. They are kept in .agent-mut/views/screens/ on this machine and are not shared.',
+          variant: 'caption',
+        },
+        'screens_intro',
+      ),
+      ui.column(each('/screens/confirm', confirm), {}, 'screens_confirm_list'),
+      ui.add('TextField', { label: 'New name', placeholder: 'Type a name, then press Rename on a screen', value: bind('/screensForm/name') }, 'screens_name'),
+      ui.add('Text', { text: bind('/screens/empty'), plain: true }, 'screens_empty'),
+      // A Column, not a List: no rows take no room, also in the Markdown render.
+      ui.column(each('/screens/rows', row), {}, 'screens_rows'),
+    ],
+    {},
+    'screens_tab',
   );
 }
 

@@ -128,6 +128,7 @@ export const CHAT_SYSTEM = [
   'Answer the message in <message> about the flow, the specs and what happened recently. You cannot create, change or move anything: you answer, you may propose specs in "proposals", and you may show a screen in "screen". A proposal becomes a spec only when the user adds it.',
   `Ideas: when the user talks over an idea of what to build next, discuss it first and ask about what is unclear. Look on the board for specs that already cover the idea, and name them instead of proposing a duplicate. Propose when the user asks for it or when the idea is concrete enough to write down. A proposal has a title (at most ${PROPOSAL_TITLE} characters) and a body in Markdown (at most ${PROPOSAL_BODY} characters) that says what should be built and why, in the user's terms, and lists the open points. Split an idea that is too large for one pull request into several proposals (at most ${MAX_PROPOSALS}) and say in the reply in which order they go. Leave "proposals" empty otherwise.`,
   `Screens: add a screen in "screen" when the user asks to see, list, tabulate, summarise visually, "render" or "show a screen of" something, or when the answer is clearer as a screen than as text. A screen has a title (at most ${SCREEN_TITLE} characters) and A2UI components; at most one screen per answer. When there is a screen, the reply still says in one or two sentences what the screen shows. Otherwise leave its "components" empty.`,
+  'Saved screens: <saved-screens>, when it is there, lists the names of the screens the user saved. When one of them fits the request, put its exact name in "openScreen" and leave the screen\'s "components" empty: agent-mut opens the saved screen with the current data. Make a new screen only when none fits or the user asks for a new one. Leave "openScreen" empty otherwise.',
   'Rules for the screen:',
   screenRules(),
   'Answer from the digest in <workspace> and what you read in <lookups>. When neither holds the answer, say so instead of guessing.',
@@ -144,12 +145,14 @@ export const CHAT_SYSTEM = [
 /**
  * The request of one call: the system prompt, then the workspace, the earlier conversation, the new message, what
  * was read for it so far (`lookups`, a `<lookups>` block or '') and, on the last call, the sentence that ends lookups.
+ * The names of the saved screens (`saved`) follow the workspace in `<saved-screens>`, only when there are some.
  */
-export function chatPrompt(digest: string, window: ChatMessage[], text: string, lookups = '', last = false): { system: string; prompt: string } {
+export function chatPrompt(digest: string, window: ChatMessage[], text: string, lookups = '', last = false, saved: string[] = []): { system: string; prompt: string } {
   const conversation = window.map((message) => JSON.stringify({ role: message.role, time: message.time, text: message.text })).join('\n');
+  const screens = saved.length > 0 ? `<saved-screens>\n${JSON.stringify(saved)}\n</saved-screens>\n\n` : '';
   return {
     system: CHAT_SYSTEM,
-    prompt: `<workspace>\n${digest}\n</workspace>\n\n<conversation>\n${conversation || '(no earlier messages)'}\n</conversation>\n\n<message>\n${text}\n</message>${lookups ? `\n\n${lookups}` : ''}${last ? `\n\n${LAST_CALL}` : ''}`,
+    prompt: `<workspace>\n${digest}\n</workspace>\n\n${screens}<conversation>\n${conversation || '(no earlier messages)'}\n</conversation>\n\n<message>\n${text}\n</message>${lookups ? `\n\n${lookups}` : ''}${last ? `\n\n${LAST_CALL}` : ''}`,
   };
 }
 
@@ -190,9 +193,14 @@ const CHAT_SCHEMA = {
       },
       required: ['title', 'components'],
     },
+    openScreen: { type: 'string', description: 'The exact name of a saved screen from <saved-screens> to open instead of a new screen; empty otherwise.' },
   },
-  required: ['reply', 'lookups', 'proposals', 'screen'],
+  required: ['reply', 'lookups', 'proposals', 'screen', 'openScreen'],
 };
+
+/** The trimmed name of the saved screen an answer asks to open, or ''. */
+const openScreenOf = (answer: unknown): string =>
+  answer !== null && typeof answer === 'object' && typeof (answer as { openScreen?: unknown }).openScreen === 'string' ? (answer as { openScreen: string }).openScreen.trim().slice(0, 200) : '';
 
 /** The trimmed reply of an answer, or ''. */
 const replyOf = (answer: unknown): string =>
@@ -284,9 +292,12 @@ export const chatAgent: Agent = {
         let proposals: ChatProposal[] = [];
         let screen: ChatScreen | undefined;
         let note = '';
+        // The saved screen the answer asks to open, by name; it is opened instead of a new screen.
+        let openName = '';
+        const saved = dashboard.savedScreenNames();
         for (let call = 1; call <= MAX_CALLS; call++) {
           const last = call === MAX_CALLS;
-          const request = { ...chatPrompt(digest, window, text, results.length > 0 ? renderLookupsBlock(results) : '', last), schema: CHAT_SCHEMA };
+          const request = { ...chatPrompt(digest, window, text, results.length > 0 ? renderLookupsBlock(results) : '', last, saved), schema: CHAT_SCHEMA };
           // Each call is its own trace. No spec is passed anywhere: the call counts against no spec's budget. Under
           // AGENT_MUT_TRACE_CONTENT=metadata the prompt, and so every lookup result, is left out of the trace.
           const metadata: Record<string, string> = looked.length > 0 ? { lookups: JSON.stringify(looked) } : {};
@@ -300,6 +311,7 @@ export const chatAgent: Agent = {
             const built = screenOf(answer);
             if (built && 'screen' in built) screen = built.screen;
             if (built && 'note' in built) note = built.note;
+            openName = openScreenOf(answer);
             break;
           }
           for (const lookup of lookups) {
@@ -310,7 +322,17 @@ export const chatAgent: Agent = {
           }
         }
         if (!reply) throw new Error('The model gave no reply.');
-        const shown = note ? `${reply}\n\n${note}` : reply;
+        // A saved screen that fits wins over a new one: it is opened as it was saved, and no screen is generated or kept.
+        const savedScreen = openName ? dashboard.views.find(openName) : undefined;
+        let openedLine = '';
+        if (openName && !savedScreen) note = [note, `There is no saved screen "${openName.slice(0, 80)}".`].filter(Boolean).join('\n\n');
+        else if (savedScreen && !savedScreen.components) note = [note, `The saved screen "${savedScreen.name}" ${savedScreen.note}`].filter(Boolean).join('\n\n');
+        else if (savedScreen) {
+          screen = undefined;
+          // The reply names the screen; a line is added when the model did not.
+          if (!reply.toLowerCase().includes(savedScreen.name.toLowerCase())) openedLine = `Opened the saved screen "${savedScreen.name}".`;
+        }
+        const shown = [reply, openedLine, note].filter(Boolean).join('\n\n');
         // Proposals are only kept: nothing is created until a person adds one.
         store.addChatMessage({
           role: 'assistant',
@@ -322,7 +344,8 @@ export const chatAgent: Agent = {
         });
         // The screen opens at once, as the Ask box's does; the panel's answering line was its progress, so no
         // `trackGeneration`. Through `showGenerated` it is checked again and gets the generated panels' data model.
-        if (screen) dashboard.showGenerated(screen.components);
+        if (screen) dashboard.showGenerated(screen.components, undefined, { source: 'chat' });
+        if (savedScreen?.components) dashboard.openSavedScreen(savedScreen.id);
         dashboard.status(shown);
       } finally {
         store.setChatBusy(false);
@@ -354,7 +377,7 @@ export const chatAgent: Agent = {
       const { message } = input;
       const found = typeof message === 'number' && Number.isInteger(message) ? store.chatMessages()[message]?.screen : undefined;
       if (!found) throw new Error(NO_SCREEN);
-      dashboard.showGenerated(found.components);
+      dashboard.showGenerated(found.components, undefined, { source: 'chat' });
       dashboard.status(`Opened the screen "${found.title}".`);
     },
   },
