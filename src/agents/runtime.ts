@@ -9,7 +9,7 @@ import { UsageSum, roundSeconds } from '../core/ledger.ts';
 import type { Store } from '../core/store.ts';
 import type { AutoSync } from '../github/autosync.ts';
 import type { GitHub } from '../github/gh.ts';
-import { SCREEN_ACTIONS, screenRefused } from './actions/screen.ts';
+import { SAVE_SCREEN_ACTION, SCREEN_ACTIONS, screenRefused } from './actions/screen.ts';
 import type { ChecksOptions } from './checks.ts';
 import type { Dashboard } from './dashboard.ts';
 import { assistantRequest } from './assistant-setting.ts';
@@ -213,11 +213,11 @@ export class Runtime {
    * `SCREEN_ACTIONS`; any other is refused, logged and named in the status line.
    * The action shows in the app's `/pendingActions` until it has finished, so the renderer can show the slow ones.
    */
-  dispatch(action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string }): Promise<void> {
+  dispatch(action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string }): Promise<void> {
     return this.context.dashboard.trackAction(action.name.slice(0, 80), () => this.run(action));
   }
 
-  private async run(action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string }): Promise<void> {
+  private async run(action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string }): Promise<void> {
     const { store, dashboard, surfaces } = this.context;
     const owner = action.surfaceId === undefined ? undefined : surfaces.ownerOf(action.surfaceId);
     if (owner !== undefined) {
@@ -227,8 +227,10 @@ export class Runtime {
       await this.runOwner(owner, received);
       return;
     }
-    // A generated screen without an owner (the Ask box's or the chat's) may only send the actions its rules name.
-    if (action.surfaceId !== undefined && dashboard.isGeneratedSurface(action.surfaceId) && !SCREEN_ACTIONS.includes(action.name)) {
+    // A generated screen without an owner (the Ask box's or the chat's) may only send the actions its rules name, and
+    // its Save screen button `screens.save`: agent-mut adds that button under the screen, with an id the model cannot use.
+    const saveButton = action.name === SAVE_SCREEN_ACTION && action.surfaceId !== undefined && dashboard.isSaveControl(action.surfaceId, action.sourceComponentId);
+    if (action.surfaceId !== undefined && dashboard.isGeneratedSurface(action.surfaceId) && !SCREEN_ACTIONS.includes(action.name) && !saveButton) {
       store.log('runtime', `refused the action \`${action.name.slice(0, 80)}\` from the generated screen ${action.surfaceId.slice(0, 80)}`);
       dashboard.status(`⚠ ${screenRefused(action.name.slice(0, 80))}`);
       return;

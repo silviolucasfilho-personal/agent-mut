@@ -96,6 +96,8 @@ async function main(): Promise<number> {
       return await commands.specNew(ctx);
     case 'render':
       return await commands.render(ctx);
+    case 'screens':
+      return await commands.screens(ctx);
     case 'act':
       return await commands.act(ctx);
     case 'chat':

@@ -287,6 +287,33 @@ export class FakeLlm implements Llm {
   }
 }
 
+/**
+ * A language model that must not be called, for the things that are shown without the model (saved screens). It
+ * counts the calls and each one fails: inside an action the runtime turns that into a `⚠` status line, so a test
+ * asserts `calls` is 0 at its end; `onCall` (for example `() => assert.fail('the model was called')`) runs first.
+ */
+export class NoModelLlm implements Llm {
+  readonly name = 'no-model';
+  calls = 0;
+  private readonly onCall: () => void;
+
+  constructor(onCall: () => void = () => {}) {
+    this.onCall = onCall;
+  }
+
+  async json(_request: LlmRequest): Promise<unknown> {
+    this.calls++;
+    this.onCall();
+    throw new Error('the model was called, and this test forbids it');
+  }
+
+  async work(_request: WorkRequest): Promise<WorkResult> {
+    this.calls++;
+    this.onCall();
+    throw new Error('the model was called, and this test forbids it');
+  }
+}
+
 /** A child observation as the fake recorded it. Generations of a root are listed too, as `call-model`, so that the order shows. */
 export interface RecordedObservation {
   name: string;

@@ -18,6 +18,7 @@ import { historyMarkdown, recordedSince, specHistory } from '../core/specHistory
 import { insightsJson } from '../core/insights.ts';
 import { insightsText } from '../agents/views/insights.ts';
 import type { Store } from '../core/store.ts';
+import { ViewStore, savedAtLabel, sourceLabel, viewsDir } from '../core/views.ts';
 import type { GitHub } from '../github/gh.ts';
 import { describeReport, syncAll } from '../github/sync.ts';
 import { createApp, runAndReport } from '../server.ts';
@@ -174,6 +175,20 @@ export async function render(ctx: CommandContext): Promise<number> {
       history = `#### History\n\n${historyMarkdown(specHistory(store.steps(), spec.id))}`;
     }
     source = `spec ${spec.id}, read from .agent-mut`;
+  } else if (values.screen !== undefined) {
+    // A saved screen is read from its file and shown with the current data, as the Screens tab opens it: no model is
+    // called, and no panel opens in a browser.
+    const app = local();
+    let surfaceId: string;
+    let name: string;
+    try {
+      ({ surfaceId, name } = app.runtime.context.dashboard.openScreenNamed(values.screen));
+    } catch (error) {
+      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+      return 1;
+    }
+    views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === surfaceId);
+    source = `the saved screen "${name}", read from .agent-mut/views/screens`;
   } else if (values.tab?.trim().toLowerCase() === 'steps' && values.data === undefined && values.surface === undefined) {
     // The filters are the workspace's, in memory: here none, and the first 50 rows, as a table.
     const view = buildStepsView(store.steps(), DEFAULT_STEPS_FILTER, STEPS_PAGE);
@@ -240,6 +255,27 @@ function withoutHistory(view: SurfaceView): SurfaceView {
     component.id === 'root' && Array.isArray(component.children) ? { ...component, children: component.children.filter((child) => child !== HISTORY_SECTION) } : component,
   );
   return { ...view, components };
+}
+
+/**
+ * `agent-mut screens`: the saved screens of `.agent-mut/views/screens/`, the oldest first, one line each: name, when it
+ * was saved and where it came from; a file that cannot be opened has its note. A running workspace writes the same
+ * files, so they are read directly.
+ */
+export async function screens(ctx: CommandContext): Promise<number> {
+  const { store } = ctx;
+  // The note is printed; the running workspace logs a refused file itself.
+  const entries = new ViewStore(viewsDir(store.dir)).list();
+  if (entries.length === 0) {
+    process.stdout.write('No screen is saved yet.\n');
+    return 0;
+  }
+  for (const entry of entries) {
+    const saved = savedAtLabel(entry.savedAt);
+    const parts = [entry.name, saved ? `saved ${saved}` : 'saved', `from ${sourceLabel(entry.source)}`, ...(entry.note ? [entry.note] : [])];
+    process.stdout.write(`${parts.join('  ')}\n`);
+  }
+  return 0;
 }
 
 export async function act(ctx: CommandContext): Promise<number> {

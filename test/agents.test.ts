@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { request as httpRequest } from 'node:http';
 import { test } from 'node:test';
 import type { ServerMessage } from '../src/a2ui/protocol.ts';
+import { generatedComponents } from '../src/agents/dashboard.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import { Runtime } from '../src/agents/runtime.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
@@ -127,7 +128,8 @@ test('the assistant applies operations and shows only valid generated interfaces
   assert.deepEqual(store.specs().map((s) => [s.title, s.column]), [['Search', 'build']]);
   const generated = surfaces.snapshot().flatMap((m) => ('createSurface' in m && m.createSurface.surfaceId.startsWith('gen_') ? [m.createSurface] : []));
   assert.equal(generated.length, 1);
-  assert.deepEqual(generated[0]!.components, good);
+  // Under the model's components: the Save screen bar.
+  assert.deepEqual(generatedComponents(generated[0]!.components ?? []), good);
   assert.deepEqual((generated[0]!.dataModel as { specs: Array<{ title: string }> }).specs.map((s) => s.title), ['Search']);
   const log = store.activity().map((e) => e.message).join('\n');
   assert.match(log, /there is no column "nowhere"/);
