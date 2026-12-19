@@ -1236,9 +1236,13 @@ test('a screen that showGenerated rejects ends the answer as failed with a one-l
   dashboard.showGenerated = () => {
     throw new Error('The screen may not\nsend that action.');
   };
+  // The panel is read below; a message from the chat field does not open it.
+  await act('chat.open');
   await act('chat.send', { text: 'Show the specs in Review as a table' });
   assert.deepEqual(store.chatRun, { state: 'failed', reason: 'The screen was rejected: The screen may not send that action.', text: 'Show the specs in Review as a table' });
   assert.equal(statusOf(surfaces), '⚠ The screen was rejected: The screen may not send that action.');
+  // The panel's data follows the store after a flush.
+  await until(() => panelOf(surfaces).chat.retry.length > 0);
   assert.deepEqual(panelOf(surfaces).chat.retry, [{ label: 'Try again' }]);
   assert.ok(renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown.includes('[Try again → `chat.retry {}`]'));
   // One press sends the same request once.
@@ -1251,6 +1255,8 @@ test('a screen that showGenerated rejects ends the answer as failed with a one-l
 test('a provider error through chat.send ends the answer as failed with a one-line reason and Try again', async () => {
   const llm = new HeldLlm();
   const { store, surfaces, act } = workspace({ llm });
+  // The panel is read below; a message from the chat field does not open it.
+  await act('chat.open');
   const sending = act('chat.send', { text: 'What is blocked?' });
   await settle();
   llm.fail(new Error('no structured answer\nsecond line'));
