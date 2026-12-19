@@ -1227,6 +1227,39 @@ test('a provider error, a timeout and a rejected screen each give one line that 
   assert.ok(!failureReason(new Error(`${'x'.repeat(500)}\nmore`), 'model').includes('\n'));
 });
 
+test('a screen that showGenerated rejects ends the answer as failed with a one-line reason and Try again', async () => {
+  const llm = new FakeLlm([showing(table), { reply: 'Plain.' }]);
+  const { store, surfaces, dashboard, act } = workspace({ llm });
+  const show = dashboard.showGenerated.bind(dashboard);
+  dashboard.showGenerated = () => {
+    throw new Error('The screen may not\nsend that action.');
+  };
+  await act('chat.send', { text: 'Show the specs in Review as a table' });
+  assert.deepEqual(store.chatRun, { state: 'failed', reason: 'The screen was rejected: The screen may not send that action.', text: 'Show the specs in Review as a table' });
+  assert.equal(statusOf(surfaces), '⚠ The screen was rejected: The screen may not send that action.');
+  assert.deepEqual(panelOf(surfaces).chat.retry, [{ label: 'Try again' }]);
+  assert.ok(renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown.includes('[Try again → `chat.retry {}`]'));
+  // One press sends the same request once.
+  dashboard.showGenerated = show;
+  await act('chat.retry');
+  assert.equal(llm.requests.length, 2);
+  assert.equal(store.chatRun, undefined);
+});
+
+test('a provider error through chat.send ends the answer as failed with a one-line reason and Try again', async () => {
+  const llm = new HeldLlm();
+  const { store, surfaces, act } = workspace({ llm });
+  const sending = act('chat.send', { text: 'What is blocked?' });
+  await settle();
+  llm.fail(new Error('no structured answer\nsecond line'));
+  await sending;
+  await settle();
+  const run = store.chatRun;
+  assert.equal(run?.state, 'failed');
+  assert.equal(run?.state === 'failed' && run.reason, 'The model failed: no structured answer second line');
+  assert.deepEqual(panelOf(surfaces).chat.retry, [{ label: 'Try again' }]);
+});
+
 test("the actions of a user-built agent's screen are not limited: they still go to that agent", async () => {
   const llm = new FakeLlm([{ reply: 'done' }]);
   const { surfaces, runtime, act } = workspace({ llm });

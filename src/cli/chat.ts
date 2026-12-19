@@ -35,7 +35,8 @@ export interface ChatAnswer {
 
 /** What the command needs from the chat. A refusal or failure is thrown with its reason. */
 export interface ChatClient {
-  send(text: string): Promise<ChatAnswer>;
+  /** `onStep` is told the current step ("Reading spec #92…") while the answer is prepared, when the client can see it. */
+  send(text: string, onStep?: (step: string) => void): Promise<ChatAnswer>;
   newConversation(): Promise<void>;
   /** The newest `count` messages of the current conversation, oldest first. */
   history(count: number): Promise<ChatMessage[]>;
@@ -44,6 +45,8 @@ export interface ChatClient {
 /** How a client reaches the chat: runs one of its actions (throwing the refusal) and reads the current conversation. */
 interface ChatTransport {
   act(name: string, context: JsonObject): Promise<void>;
+  /** Calls `listener` with the step of the running answer each time it changes; returns how to stop listening. Absent when it cannot be seen. */
+  watchSteps?(listener: (step: string) => void): () => void;
   messages(): ChatMessage[];
 }
 
@@ -68,8 +71,13 @@ function throwRefusal(status: string | null | undefined): void {
 
 function clientOf(transport: ChatTransport): ChatClient {
   return {
-    send: async (text) => {
-      await transport.act('chat.send', { text });
+    send: async (text, onStep) => {
+      const unwatch = onStep ? transport.watchSteps?.(onStep) : undefined;
+      try {
+        await transport.act('chat.send', { text });
+      } finally {
+        unwatch?.();
+      }
       const messages = transport.messages();
       const message = messages.length - 1;
       const answer = messages[message];
@@ -96,7 +104,33 @@ export function localChat(app: App): ChatClient {
   return clientOf({
     act: async (name, context) => throwRefusal((await runAndReport(app.runtime, { name, context: context as never })).status),
     messages: () => app.runtime.context.store.chatMessages(),
+    watchSteps: (listener) => {
+      const { store } = app.runtime.context;
+      let last = '';
+      const onChange = () => {
+        const run = store.chatRun;
+        if (run?.state === 'running' && run.step !== last) {
+          last = run.step;
+          listener(run.step);
+        }
+      };
+      store.on('change', onChange);
+      return () => store.off('change', onChange);
+    },
   });
+}
+
+/** The line that tells the current step, and what stops the answer. */
+export const stepLine = (step: string): string => `Working: ${step}…`;
+export const STOP_HINT = '[Stop → Ctrl-C]';
+
+/** Prints the step line on `errorOutput` for each step, with the Stop hint under the first. */
+function stepPrinter(errorOutput: NodeJS.WritableStream): (step: string) => void {
+  let first = true;
+  return (step) => {
+    errorOutput.write(`${stepLine(step)}${first ? `\n${STOP_HINT}` : ''}\n`);
+    first = false;
+  };
 }
 
 /** The chat of the workspace running for `projectDir` on `port`. */
@@ -134,10 +168,10 @@ export function formatAnswer(answer: ChatAnswer): string {
 }
 
 /** Sends one message (into a new conversation when `fresh`) and prints the answer; 0, or 1 with the reason on `errorOutput`. */
-export async function sendOnce(client: ChatClient, text: string, options: { fresh?: boolean }, output: NodeJS.WritableStream, errorOutput: NodeJS.WritableStream): Promise<number> {
+export async function sendOnce(client: ChatClient, text: string, options: { fresh?: boolean; steps?: boolean }, output: NodeJS.WritableStream, errorOutput: NodeJS.WritableStream): Promise<number> {
   try {
     if (options.fresh) await client.newConversation();
-    output.write(`${formatAnswer(await client.send(text))}\n`);
+    output.write(`${formatAnswer(await client.send(text, options.steps ? stepPrinter(errorOutput) : undefined))}\n`);
     return 0;
   } catch (error) {
     errorOutput.write(`${formatFailure(reasonOf(error))}\n`);
@@ -156,7 +190,7 @@ export async function runChatLoop(
   input: NodeJS.ReadableStream,
   output: NodeJS.WritableStream,
   errorOutput: NodeJS.WritableStream,
-  options: { fresh?: boolean } = {},
+  options: { fresh?: boolean; steps?: boolean } = {},
 ): Promise<number> {
   try {
     if (options.fresh) {
@@ -218,7 +252,7 @@ export async function runChatLoop(
       continue;
     }
     try {
-      output.write(`${formatAnswer(await client.send(text))}\n\n`);
+      output.write(`${formatAnswer(await client.send(text, options.steps ? stepPrinter(errorOutput) : undefined))}\n\n`);
     } catch (error) {
       errorOutput.write(`${formatFailure(reasonOf(error))}\n`);
     }
@@ -241,6 +275,8 @@ export async function chat(ctx: CommandContext): Promise<number> {
     ? workspaceChat(port, store.projectDir)
     : localChat(createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse }));
   const fresh = values.new === true;
-  if (!text) return await runChatLoop(client, process.stdin, process.stdout, process.stderr, { fresh });
-  return await sendOnce(client, text, { fresh }, process.stdout, process.stderr);
+  // The step line goes to stderr, and only to a terminal: a pipe or a file keeps just the answer and the failure.
+  const steps = process.stderr.isTTY === true;
+  if (!text) return await runChatLoop(client, process.stdin, process.stdout, process.stderr, { fresh, steps });
+  return await sendOnce(client, text, { fresh, steps }, process.stdout, process.stderr);
 }

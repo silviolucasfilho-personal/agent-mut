@@ -221,8 +221,11 @@ the answer comes, with a *Stop* button (`chat.stop`) that cancels the answer: it
 shows one line, "Failed: …" (the model failed, timed out, or the screen was rejected),
 and *Try again* (`chat.retry`), which resends the same request once per press (your
 message stays and is not added again). The same lines show in `agent-mut render --surface chat`
-and, for a failure or a stop, in `agent-mut chat`. An empty message is refused with "Type a message." and the field keeps what it
-holds. *New conversation* empties the panel. An empty conversation offers five
+and in `agent-mut chat`: on a terminal it prints each step on stderr ("Working: Reading spec
+#92…") with "[Stop → Ctrl-C]" while it works (only when the chat runs in that process,
+not through a running workspace; there `agent-mut act chat.stop` stops it), then
+"Stopped" or "Failed: …" with "[Try again → `agent-mut act chat.retry`]". An empty
+message is refused with "Type a message." and the field keeps what it holds. *New conversation* empties the panel. An empty conversation offers five
 questions as buttons: "What is blocked, and why?", "What happened in the last run?",
 "What should I look at next?", "What did the last run cost?" and "Show the specs in Review as a table", and a sixth button, "I have an idea…", that only fills
 the field with "I have an idea: " (`chat.fill`). A message sent with `act chat.send` appears in an open

@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { test } from 'node:test';
-import { LOOP_HELP, NEW_CONVERSATION, formatAnswer, localChat, runChatLoop, sendOnce } from '../src/cli/chat.ts';
+import { CHAT_STOPPED } from '../src/agents/chat.ts';
+import { LOOP_HELP, NEW_CONVERSATION, formatAnswer, formatFailure, localChat, runChatLoop, sendOnce } from '../src/cli/chat.ts';
+import type { ChatClient } from '../src/cli/chat.ts';
 import { Store } from '../src/core/store.ts';
 import type { ChatMessage } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
@@ -111,6 +113,35 @@ test('one message prints the answer and gives 0; a failing model gives 1 and the
   assert.equal(await sendOnce(client, 'Start again', { fresh: true }, out.stream, err.stream), 0);
   assert.notEqual(store.currentChat, first);
   assert.deepEqual(store.chatMessages().map((m) => m.text), ['Start again', 'Fresh.']);
+});
+
+test('a stopped answer prints "Stopped" without Try again, and a refusal prints only its reason', async () => {
+  assert.equal(formatFailure(CHAT_STOPPED), 'Stopped');
+  assert.equal(formatFailure('Type a message.'), 'Type a message.');
+  const stopped: ChatClient = { send: () => Promise.reject(new Error(CHAT_STOPPED)), newConversation: async () => {}, history: async () => [] };
+  const out = sink();
+  const err = sink();
+  assert.equal(await sendOnce(stopped, 'Hi', {}, out.stream, err.stream), 1);
+  assert.equal(err.text(), 'Stopped\n');
+  const { client } = local();
+  const refused = sink();
+  assert.equal(await sendOnce(client, '   ', {}, out.stream, refused.stream), 1);
+  assert.equal(refused.text(), 'Type a message.\n');
+});
+
+test('with steps on, the step line and the Stop hint are printed on stderr while the answer is prepared', async () => {
+  const { client } = local([{ reply: '', lookups: [{ kind: 'flow', id: '' }], proposals: [] }, { reply: 'Done.' }]);
+  const out = sink();
+  const err = sink();
+  assert.equal(await sendOnce(client, 'What is the flow?', { steps: true }, out.stream, err.stream), 0);
+  assert.equal(out.text().includes('Done.'), true);
+  assert.ok(err.text().startsWith('Working: Looking at the flow…\n[Stop → Ctrl-C]\n'), err.text());
+  assert.ok(err.text().includes('Working: Asking the model'), err.text());
+  // Off by default: a pipe sees only the answer.
+  const quiet = local([{ reply: 'Ok.' }]);
+  const quietErr = sink();
+  await sendOnce(quiet.client, 'Hi', {}, sink().stream, quietErr.stream);
+  assert.equal(quietErr.text(), '');
 });
 
 test('the loop prints the last 6 messages with their roles, answers two messages, starts a new conversation on /new and stops at /exit', async () => {
