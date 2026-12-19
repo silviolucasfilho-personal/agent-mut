@@ -509,6 +509,8 @@ test('an empty message keeps the field and adds nothing; a failing call clears t
   assert.deepEqual(panelOf(surfaces).chat.messages, []);
   assert.equal(panelOf(surfaces).chat.suggestions.length, 5);
 
+  // As in the browser: the field holds the message that is sent. It is emptied only while it still holds that text.
+  surfaces.setData(CHAT_SURFACE, '/input', 'What is blocked?');
   await act('chat.send', { text: 'What is blocked?' });
   await settle();
   assert.equal(statusOf(surfaces), '⚠ The model failed: no answer queued');
