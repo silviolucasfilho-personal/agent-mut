@@ -26,7 +26,8 @@ export interface ChatAnswer {
   message: number;
   reply: string;
   read: string[];
-  proposals: Array<{ title: string; body: string }>;
+  /** `change` is set on a proposal that changes the workspace (flow, spec, agent): it has a state, and Apply runs it. */
+  proposals: Array<{ title: string; body: string; change?: { state: string; result?: string } }>;
   /** The title of the screen it rendered; absent when it has none. The command line never opens it. */
   screen?: string;
 }
@@ -64,7 +65,11 @@ function clientOf(transport: ChatTransport): ChatClient {
         message,
         reply: answer.text,
         read: answer.read ?? [],
-        proposals: (answer.proposals ?? []).map(({ title, body }) => ({ title, body })),
+        proposals: (answer.proposals ?? []).map(({ title, body, operation, state, result }) => ({
+          title,
+          body,
+          ...(operation ? { change: { state, ...(result ? { result } : {}) } } : {}),
+        })),
         ...(answer.screen ? { screen: answer.screen.title } : {}),
       };
     },
@@ -104,6 +109,12 @@ export function formatAnswer(answer: ChatAnswer): string {
   if (answer.screen !== undefined) parts.push(`Screen: ${answer.screen}`);
   answer.proposals.forEach((proposal, index) => {
     const context = JSON.stringify({ message: answer.message, proposal: index });
+    if (proposal.change) {
+      const { state, result } = proposal.change;
+      const next = state === 'open' ? `\n\nApply it: \`agent-mut act chat.accept '${context}'\`` : '';
+      parts.push(`### Proposal ${index + 1}: ${proposal.title}\n\n${proposal.body}\n\nState: ${state}${result ? ` (${result})` : ''}${next}`);
+      return;
+    }
     parts.push(`### Proposal ${index + 1}: ${proposal.title}\n\n${proposal.body}\n\nAdd it: \`agent-mut act chat.accept '${context}'\``);
   });
   return parts.join('\n\n');

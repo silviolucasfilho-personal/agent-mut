@@ -11,7 +11,8 @@ import type { StepEntry } from '../core/ledger.ts';
 import { specProgress } from '../core/progress.ts';
 import { pullRequestToShow, waitingFor } from '../core/select.ts';
 import type { ChatMessage, ChatProposal, ChatScreen, Spec, Store } from '../core/store.ts';
-import { screenRules } from './actions/assistant.ts';
+import { AGENTS_RULE } from './actions/agents.ts';
+import { ASSISTANT_SCHEMA, applyOperation, screenRules } from './actions/assistant.ts';
 import { createSpec } from './actions/spec.ts';
 import { assistantRequest } from './assistant-setting.ts';
 import { MAX_LOOKUPS, lookupsOf, nameOf, readChatLookup, renderLookupsBlock, specState } from './chat-lookups.ts';
@@ -19,7 +20,7 @@ import type { LookupResult } from './chat-lookups.ts';
 import { describeRun } from './run.ts';
 import { tracedGeneration } from './runtime.ts';
 import type { Agent } from './runtime.ts';
-import { traceRepo } from './step-trace.ts';
+import { requireAdminStep, traceRepo } from './step-trace.ts';
 
 export const DIGEST_LIMIT = 60_000;
 export const WINDOW_MESSAGES = 20;
@@ -125,7 +126,8 @@ export function conversationWindow(messages: ChatMessage[]): ChatMessage[] {
 
 export const CHAT_SYSTEM = [
   'You are the chat of agent-mut, a local workspace for spec-driven development on a kanban board. Specs are Markdown documents shared as GitHub issues; the flow is the ordered list of board columns, and a column may have an agent that works on each spec that enters it.',
-  'Answer the message in <message> about the flow, the specs and what happened recently. You cannot create, change or move anything: you answer, you may propose specs in "proposals", and you may show a screen in "screen". A proposal becomes a spec only when the user adds it.',
+  'Answer the message in <message> about the flow, the specs and what happened recently. You cannot create, change or move anything yourself: you answer, you may propose specs in "proposals", you may propose changes in "operations", and you may show a screen in "screen". A proposal becomes a spec only when the user adds it, and an operation runs only when the user presses Apply.',
+  'Operations (changes of the workspace, each shown to the user as a card with Apply and Dismiss; use as few as the request needs, at most 5, and none when the message only asks a question): {"op":"setFlow","columns":[{"id","title","agent","wipLimit","closes"}]} replaces all columns: keep the `id` of each column that stays, leave `id` out for new ones, and `agent` must name an existing agent. {"op":"createSpec","title","body","column"} creates a spec. {"op":"updateSpec","id","title","body","column"} changes a spec; give only what changes. {"op":"saveAgent","name","description","instructions"} creates or replaces an agent. {"op":"setAssistant","harness","model"} chooses the provider ("claude" or "anthropic-api") and the model. {"op":"openSettings"} opens the settings panel at once and needs no Apply. Say in the reply what the operations will do once applied. Leave "operations" empty otherwise.',
   `Ideas: when the user talks over an idea of what to build next, discuss it first and ask about what is unclear. Look on the board for specs that already cover the idea, and name them instead of proposing a duplicate. Propose when the user asks for it or when the idea is concrete enough to write down. A proposal has a title (at most ${PROPOSAL_TITLE} characters) and a body in Markdown (at most ${PROPOSAL_BODY} characters) that says what should be built and why, in the user's terms, and lists the open points. Split an idea that is too large for one pull request into several proposals (at most ${MAX_PROPOSALS}) and say in the reply in which order they go. Leave "proposals" empty otherwise.`,
   `Screens: add a screen in "screen" when the user asks to see, list, tabulate, summarise visually, "render" or "show a screen of" something, or when the answer is clearer as a screen than as text. A screen has a title (at most ${SCREEN_TITLE} characters) and A2UI components; at most one screen per answer. When there is a screen, the reply still says in one or two sentences what the screen shows. Otherwise leave its "components" empty.`,
   'Saved screens: <saved-screens>, when it is there, lists the names of the screens the user saved. When one of them fits the request, put its exact name in "openScreen" and leave the screen\'s "components" empty: agent-mut opens the saved screen with the current data. Make a new screen only when none fits or the user asks for a new one. Leave "openScreen" empty otherwise.',
@@ -194,9 +196,71 @@ const CHAT_SCHEMA = {
       required: ['title', 'components'],
     },
     openScreen: { type: 'string', description: 'The exact name of a saved screen from <saved-screens> to open instead of a new screen; empty otherwise.' },
+    operations: { ...ASSISTANT_SCHEMA.properties.operations, description: `Changes to propose, at most ${MAX_PROPOSALS}; empty when there is nothing to change.` },
   },
-  required: ['reply', 'lookups', 'proposals', 'screen', 'openScreen'],
+  required: ['reply', 'lookups', 'proposals', 'screen', 'openScreen', 'operations'],
 };
+
+/** The operations of an answer that need Apply; `openSettings` runs at once and the others of the Ask box are not offered. */
+const PROPOSED_OPERATIONS = ['setFlow', 'createSpec', 'updateSpec', 'saveAgent', 'setAssistant'];
+
+const quoted = (text: unknown): string => (typeof text === 'string' ? `"${cut(text.trim(), 80)}"` : '""');
+
+/**
+ * What a change would do, as the title (one line) and body of its proposal, or undefined when the operation is not
+ * one that needs Apply or lacks what it needs. The checks of `applyOperation` and the action limits run again on Apply.
+ */
+export function describeOperation(operation: Record<string, unknown>): { title: string; body: string } | undefined {
+  const text = (key: string): string => (typeof operation[key] === 'string' ? (operation[key] as string).trim() : '');
+  switch (operation.op) {
+    case 'setFlow': {
+      const columns = Array.isArray(operation.columns) ? operation.columns.filter((c): c is Record<string, unknown> => c !== null && typeof c === 'object' && typeof (c as Record<string, unknown>).title === 'string') : [];
+      if (columns.length === 0) return undefined;
+      const names = columns.map((c) => String(c.title));
+      return {
+        title: cut(`Change the flow to ${names.join(' → ')}`, PROPOSAL_TITLE),
+        body: cut(columns.map((c) => `- ${String(c.title)}${typeof c.agent === 'string' && c.agent ? ` (agent: ${c.agent})` : ''}`).join('\n'), PROPOSAL_BODY),
+      };
+    }
+    case 'createSpec':
+      return text('title') ? { title: cut(`Create the spec ${quoted(operation.title)}`, PROPOSAL_TITLE), body: cut(text('body'), PROPOSAL_BODY) } : undefined;
+    case 'updateSpec': {
+      if (!text('id')) return undefined;
+      const changes = ['title', 'body', 'column'].filter((key) => text(key)).map((key) => `- ${key}: ${cut(text(key), 200)}`);
+      return { title: cut(`Update the spec ${text('id')}`, PROPOSAL_TITLE), body: cut(changes.join('\n'), PROPOSAL_BODY) };
+    }
+    case 'saveAgent':
+      return text('name') ? { title: cut(`Save the agent ${quoted(operation.name)}`, PROPOSAL_TITLE), body: cut([text('description'), text('instructions')].filter(Boolean).join('\n\n'), PROPOSAL_BODY) } : undefined;
+    case 'setAssistant':
+      return { title: cut(`Use ${text('harness') || 'the current provider'}${text('model') ? ` with the model ${text('model')}` : ''} for the assistant`, PROPOSAL_TITLE), body: '' };
+    default:
+      return undefined;
+  }
+}
+
+/** The operations of an answer as proposals (`open`, with their operation): at most `MAX_PROPOSALS`, the ones `describeOperation` accepts. */
+export function normalizeOperations(raw: unknown): ChatProposal[] {
+  if (!Array.isArray(raw)) return [];
+  const proposals: ChatProposal[] = [];
+  for (const item of raw) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
+    const operation = item as Record<string, unknown>;
+    if (!PROPOSED_OPERATIONS.includes(String(operation.op))) continue;
+    const described = describeOperation(operation);
+    if (described) proposals.push({ ...described, state: 'open', operation });
+  }
+  return proposals.slice(0, MAX_PROPOSALS);
+}
+
+/** The operations of an answer that run at once: opening the settings changes nothing. */
+const immediateOperations = (answer: unknown): Array<Record<string, unknown>> => {
+  const raw = answer !== null && typeof answer === 'object' ? (answer as { operations?: unknown }).operations : undefined;
+  return Array.isArray(raw) ? raw.filter((o): o is Record<string, unknown> => o !== null && typeof o === 'object' && (o as Record<string, unknown>).op === 'openSettings').slice(0, 1) : [];
+};
+
+const operationsOf = (answer: unknown): unknown => (answer !== null && typeof answer === 'object' ? (answer as { operations?: unknown }).operations : undefined);
+
+const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** The trimmed name of the saved screen an answer asks to open, or ''. */
 const openScreenOf = (answer: unknown): string =>
@@ -281,6 +345,9 @@ export const chatAgent: Agent = {
         store.addChatMessage({ role: 'user', text, time: new Date().toISOString() });
         // Accepted: the field of the chat panel is emptied; the panel's answering line follows the busy state.
         dashboard.clearChatInput();
+        // The header's Ask field sends here too: it is emptied, and the chat opens to show the answer.
+        dashboard.setAppData('/prompt', '');
+        dashboard.openChat();
         dashboard.status('The chat is answering…');
         // What was read for this message only: it grows over the calls and is never kept in the conversation.
         const results: LookupResult[] = [];
@@ -290,6 +357,7 @@ export const chatAgent: Agent = {
         const traces = { reader: context.reader, repo: traceRepo(context) };
         let reply = '';
         let proposals: ChatProposal[] = [];
+        let immediate: Array<Record<string, unknown>> = [];
         let screen: ChatScreen | undefined;
         let note = '';
         // The saved screen the answer asks to open, by name; it is opened instead of a new screen.
@@ -305,7 +373,9 @@ export const chatAgent: Agent = {
           const lookups = last ? [] : lookupsOf(answer);
           if (lookups.length === 0) {
             reply = replyOf(answer);
-            proposals = proposalsOf(answer);
+            // Changes of the workspace are proposals too: nothing runs until Apply.
+            proposals = [...proposalsOf(answer), ...normalizeOperations(operationsOf(answer))].slice(0, MAX_PROPOSALS);
+            immediate = immediateOperations(answer);
             // Only the answer whose reply is shown may bring a screen: one that names lookups is read on instead.
             // A dropped screen only adds its note: it never fails the answer.
             const built = screenOf(answer);
@@ -346,6 +416,8 @@ export const chatAgent: Agent = {
         // `trackGeneration`. Through `showGenerated` it is checked again and gets the generated panels' data model.
         if (screen) dashboard.showGenerated(screen.components, undefined, { source: 'chat' });
         if (savedScreen?.components) dashboard.openSavedScreen(savedScreen.id);
+        // Opening the settings changes nothing, so it needs no Apply.
+        for (const operation of immediate) applyOperation(context, operation);
         dashboard.status(shown);
       } finally {
         store.setChatBusy(false);
@@ -359,9 +431,38 @@ export const chatAgent: Agent = {
     // A suggestion that starts a message instead of sending one ("I have an idea…"): it only fills the field.
     fill: (input, { dashboard }) => dashboard.fillChatInput(typeof input.text === 'string' ? input.text.slice(0, MAX_MESSAGE) : ''),
     // Adds a proposal to the first column as `spec.create` does, without opening the editor. No model call.
-    accept: (input, context) => {
+    accept: async (input, context) => {
       const { store, dashboard } = context;
       const { message, proposal, found } = openProposal(store, input);
+      if (found.operation) {
+        // A change of the workspace: it runs only here, with the same role checks as the Ask box had.
+        const operation = found.operation;
+        if (operation.op === 'setFlow') await requireAdminStep(context, 'change-columns', 'change the board columns');
+        if (operation.op === 'saveAgent') await requireAdminStep(context, 'save-agent', AGENTS_RULE);
+        // The state may have changed while the role was checked.
+        openProposal(store, input);
+        const columns = store.flow.columns.map((c) => ({ id: c.id, title: c.title }));
+        const specIds = new Set(store.specs().map((s) => s.id));
+        const done = applyOperation(context, operation);
+        let result = capital(done);
+        let link: ChatProposal['link'];
+        if (operation.op === 'setFlow') {
+          const after = store.flow.columns;
+          const added = after.map((c, at) => ({ c, at })).filter(({ c }) => !columns.some((old) => old.id === c.id));
+          if (added.length > 0) result = added.map(({ c, at }) => `Added the column ${c.title}${at > 0 ? ` after ${after[at - 1]!.title}` : ' at the start'}`).join('; ');
+          result += ' (see the Flow tab)';
+        } else if (operation.op === 'createSpec') {
+          const created = store.specs().find((s) => !specIds.has(s.id));
+          if (created) {
+            result = `Created the spec "${created.title}" as ${created.id}`;
+            link = { kind: 'spec', id: created.id };
+          }
+        } else if (operation.op === 'updateSpec' && typeof operation.id === 'string') link = { kind: 'spec', id: operation.id };
+        else if (operation.op === 'saveAgent' && typeof operation.name === 'string') link = { kind: 'agent', id: operation.name.trim() };
+        store.setChatProposal(message, proposal, 'applied', undefined, { result, ...(link ? { link } : {}) });
+        dashboard.status(`${result}.`);
+        return;
+      }
       const spec = createSpec(context, found.title, found.body);
       store.setChatProposal(message, proposal, 'added', spec.id);
       const column = store.flow.columns.find((c) => c.id === spec.column)?.title ?? spec.column;

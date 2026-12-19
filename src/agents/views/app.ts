@@ -63,7 +63,7 @@ export function appComponents(ctx: AppContext): Component[] {
         value: bind('/prompt'),
         weight: 1,
       }, 'ask_prompt'),
-      ui.button('Ask', event('assistant.prompt', { prompt: bind('/prompt') }), undefined, 'ask_button'),
+      ui.button('Ask', event('chat.send', { text: bind('/prompt') }), undefined, 'ask_button'),
     ],
     { align: 'end' },
   );

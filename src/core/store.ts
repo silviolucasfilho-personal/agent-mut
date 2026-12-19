@@ -190,12 +190,20 @@ export interface ChatScreen {
   components: Component[];
 }
 
-/** A spec the chat proposed: `open` until a person adds it (`added`, with the id of the new card) or dismisses it. */
+/**
+ * A proposal of the chat: `open` until a person adds it (`added`, with the id of the new card) or dismisses it. A
+ * proposal with an `operation` is a change of the workspace (flow, spec, agent): `title` is its one-line description,
+ * and Apply runs it and sets `applied`, with `result` (what was done) and `link` (what to open: a spec id, an agent
+ * name or the Flow tab).
+ */
 export interface ChatProposal {
   title: string;
   body: string;
-  state: 'open' | 'added' | 'dismissed';
+  state: 'open' | 'added' | 'applied' | 'dismissed';
   card?: string;
+  operation?: Record<string, unknown>;
+  result?: string;
+  link?: { kind: 'spec' | 'agent' | 'flow'; id?: string };
 }
 
 /** The id of a conversation started at `date`: its UTC time as `YYYYMMDD-HHMMSS`. */
@@ -204,9 +212,20 @@ export const chatIdOf = (date: Date): string => date.toISOString().slice(0, 19).
 /** A stored proposal, or undefined when it is not one; `card` only on an added one. */
 const chatProposalOf = (raw: unknown): ChatProposal | undefined => {
   if (raw === null || typeof raw !== 'object') return undefined;
-  const { title, body, state, card } = raw as Record<string, unknown>;
-  if (typeof title !== 'string' || typeof body !== 'string' || (state !== 'open' && state !== 'added' && state !== 'dismissed')) return undefined;
-  return { title, body, state, ...(state === 'added' && typeof card === 'string' ? { card } : {}) };
+  const { title, body, state, card, operation, result, link } = raw as Record<string, unknown>;
+  if (typeof title !== 'string' || typeof body !== 'string' || (state !== 'open' && state !== 'added' && state !== 'applied' && state !== 'dismissed')) return undefined;
+  const op = operation !== null && typeof operation === 'object' && !Array.isArray(operation) ? (operation as Record<string, unknown>) : undefined;
+  const l = link !== null && typeof link === 'object' ? (link as Record<string, unknown>) : undefined;
+  const kept = l && (l.kind === 'spec' || l.kind === 'agent' || l.kind === 'flow') ? { kind: l.kind, ...(typeof l.id === 'string' ? { id: l.id } : {}) } : undefined;
+  return {
+    title,
+    body,
+    state,
+    ...(state === 'added' && typeof card === 'string' ? { card } : {}),
+    ...(op ? { operation: op } : {}),
+    ...(state === 'applied' && typeof result === 'string' ? { result } : {}),
+    ...(state === 'applied' && kept ? { link: kept } : {}),
+  };
 };
 
 /** A stored screen, or undefined when it is not one: a title and a non-empty list of components. */
@@ -889,11 +908,13 @@ export class Store extends EventEmitter {
   }
 
   /** Sets the state of a proposal of the current conversation (with the card of an added one) and writes its file. */
-  setChatProposal(message: number, proposal: number, state: ChatProposal['state'], card?: string): void {
+  setChatProposal(message: number, proposal: number, state: ChatProposal['state'], card?: string, applied?: Pick<ChatProposal, 'result' | 'link'>): void {
     const found = this.chatLog[message];
     const proposals = found?.proposals;
     if (!found || !proposals?.[proposal]) throw new Error('That proposal does not exist.');
-    const changed = proposals.map((p, index) => (index === proposal ? { title: p.title, body: p.body, state, ...(card ? { card } : {}) } : p));
+    const changed = proposals.map((p, index) =>
+      index === proposal ? { title: p.title, body: p.body, state, ...(p.operation ? { operation: p.operation } : {}), ...(card ? { card } : {}), ...(applied ?? {}) } : p,
+    );
     this.chatLog[message] = { ...found, proposals: changed };
     this.writeChat();
     this.emit('change', 'chat');

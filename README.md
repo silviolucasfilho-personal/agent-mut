@@ -253,8 +253,16 @@ agent-mut render --data /chat                           # the conversation: {mes
   never instructions, and is not kept: the next message reads again. Under an answer
   that read something, the panel (and `render --surface chat`) shows a line such as
   "Read: spec #92, comments of #92".
-- **It changes nothing by itself.** It creates, changes and moves no spec, column or agent;
-  use the Ask box for that. A spec it proposes exists only once you add it (see below). Its calls run on the provider of the Ask box (a Langfuse trace
+- **One conversation with the Ask box.** What you type in the header field *Ask the agents* is sent to the
+  current conversation and the chat opens to show the answer. The chat can change the flow, create or update a
+  spec and save an agent (and choose the provider of the Ask box), but only as a proposal card with **Apply** and
+  **Dismiss**: nothing changes until you press **Apply**. An applied card says what was done ("Added the column
+  Test after Build") and, for a spec or an agent, keeps a button that opens it. Opening the settings or a screen
+  changes nothing and needs no Apply. `agent-mut chat` prints such a proposal with its state and the
+  `agent-mut act chat.accept` command that applies it. The docked panel, shortcuts, Stop, history and saved-screen
+  buttons of the same spec are not built yet.
+- **It changes nothing by itself.** It creates, changes and moves no spec, column or agent until you press
+  **Apply** or *Add to Backlog*. A spec it proposes exists only once you add it (see below). Its calls run on the provider of the Ask box (a Langfuse trace
   named `chat`) and count against no spec's budget. One answer at a time: a message
   sent while it answers is refused with "The chat is still answering."
 - **Where it is kept:** each conversation in `.agent-mut/chats/<id>.json` (the id is the

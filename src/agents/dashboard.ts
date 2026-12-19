@@ -937,9 +937,15 @@ export class Dashboard {
         const proposals = (m.proposals ?? []).map((p, at) => ({
           title: p.title,
           body: p.body,
-          open: p.state === 'open' ? [{ message: index, proposal: at, add: `Add to ${first}` }] : [],
-          added: p.state === 'added' && p.card ? [{ label: `Added as ${p.card}`, id: p.card }] : [],
-          state: p.state === 'dismissed' ? 'Dismissed' : '',
+          open: p.state === 'open' ? [{ message: index, proposal: at, add: p.operation ? 'Apply' : `Add to ${first}` }] : [],
+          added:
+            p.state === 'added' && p.card
+              ? [{ label: `Added as ${p.card}`, id: p.card }]
+              : p.state === 'applied' && p.link?.kind === 'spec' && p.link.id
+                ? [{ label: `Open ${p.link.id}`, id: p.link.id }]
+                : [],
+          agentLink: p.state === 'applied' && p.link?.kind === 'agent' && p.link.id ? [{ label: `Open the agent ${p.link.id}`, name: p.link.id }] : [],
+          state: p.state === 'dismissed' ? 'Dismissed' : p.state === 'applied' ? (p.result ?? 'Applied') : '',
         }));
         const screen = m.screen ? [{ message: index, label: `Open screen: ${m.screen.title}` }] : [];
         return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text, read, screen, proposals };

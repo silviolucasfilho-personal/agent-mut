@@ -158,6 +158,7 @@ export function chatComponents(): Component[] {
     'chat_proposal_open',
   );
   const added = ui.add('Button', { child: ui.text(bind('label')), action: event('spec.open', { id: bind('id') }) }, 'chat_proposal_added');
+  const agentLink = ui.add('Button', { child: ui.text(bind('label')), action: event('agent.edit', { name: bind('name') }) }, 'chat_proposal_agent');
   const proposal = ui.add(
     'Card',
     {
@@ -167,6 +168,7 @@ export function chatComponents(): Component[] {
         ui.add('Text', { text: bind('body') }),
         ui.row(each('open', decide)),
         ui.row(each('added', added)),
+        ui.row(each('agentLink', agentLink)),
         ui.add('Text', { text: bind('state'), plain: true, variant: 'caption' }),
       ]),
     },

@@ -586,6 +586,33 @@ test('chat.accept creates one spec in the first column with a create-spec step a
   assert.equal(tracesNamed(fake, 'create-spec').length, 1);
 });
 
+test('a flow change is a proposal: nothing changes before Apply, Apply adds the column and says so, Dismiss changes nothing', async () => {
+  // The columns of a fresh workspace, so that the answer keeps their ids.
+  const kept = workspace({ llm: new FakeLlm([]) }).store.flow.columns.map((c) => ({ id: c.id, title: c.title }));
+  const answer = { reply: 'I will add it.', lookups: [], proposals: [], operations: [{ op: 'setFlow', columns: [...kept, { title: 'Test' }] }] };
+  const { store, act } = workspace({ llm: new FakeLlm([answer, answer]) });
+  const before = store.flow.columns.map((c) => c.title);
+  await act('chat.send', { text: 'add a column Test after Build' });
+  assert.deepEqual(store.flow.columns.map((c) => c.title), before);
+  const proposal = store.chatMessages()[1]!.proposals![0]!;
+  assert.deepEqual([proposal.state, proposal.operation?.op], ['open', 'setFlow']);
+  assert.match(proposal.title, /^Change the flow to .* → Test$/);
+  await act('chat.accept', { message: 1, proposal: 0 });
+  assert.deepEqual(store.flow.columns.map((c) => c.title), [...before, 'Test']);
+  const applied = store.chatMessages()[1]!.proposals![0]!;
+  assert.equal(applied.state, 'applied');
+  assert.match(applied.result!, /^Added the column Test after /);
+  // A second Apply is refused and changes nothing.
+  await act('chat.accept', { message: 1, proposal: 0 });
+  assert.equal(store.flow.columns.length, before.length + 1);
+
+  // Dismiss changes nothing either.
+  await act('chat.send', { text: 'again' });
+  await act('chat.dismiss', { message: 3, proposal: 0 });
+  assert.equal(store.chatMessages()[3]!.proposals![0]!.state, 'dismissed');
+  assert.equal(store.flow.columns.length, before.length + 1);
+});
+
 test('chat.dismiss marks the proposal; accepting it afterwards is refused, and so is dismissing an added one', async () => {
   const { store, surfaces, act } = workspace({ llm: new FakeLlm([proposing('Export', 'Import')]) });
   await act('chat.open');
