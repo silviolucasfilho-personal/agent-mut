@@ -44,6 +44,8 @@ export const CHAT_SURFACE = 'chat';
 export const RUN_REPORT_SURFACE = 'run_report';
 /** The line under the last message of the chat panel while the chat answers. */
 export const CHAT_ANSWERING = 'agent-mut is answering…';
+/** The mark of a stopped answer in the chat panel and in text. */
+export const CHAT_STOPPED_MARK = 'Stopped';
 /** What an empty conversation offers to ask; each is sent as it is. */
 export const CHAT_SUGGESTIONS = ['What is blocked, and why?', 'What happened in the last run?', 'What should I look at next?', 'What did the last run cost?', 'Show the specs in Review as a table'];
 /** The last suggestion of an empty conversation: it fills the field with `fill` instead of sending. */
@@ -936,6 +938,7 @@ export class Dashboard {
   private chatPanelData(): JsonObject {
     const messages = this.store.chatMessages();
     const first = this.store.flow.columns[0]?.title ?? 'Backlog';
+    const run = this.store.chatRun;
     return {
       messages: messages.map((m, index) => {
         const user = m.role === 'user';
@@ -956,7 +959,12 @@ export class Dashboard {
         const screen = m.screen ? [{ message: index, label: `Open screen: ${m.screen.title}` }] : [];
         return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text, read, screen, proposals };
       }),
-      answering: this.store.chatBusy ? CHAT_ANSWERING : '',
+      // The live step line (a chat that answers without a run, from outside, keeps the general caption), Stop while it
+      // runs, and the notice of a stopped or failed answer with Try again after a failed one. All read the store's run.
+      answering: run?.state === 'running' ? `${run.step}…` : this.store.chatBusy && !run ? CHAT_ANSWERING : '',
+      stop: run?.state === 'running' ? [{ label: 'Stop' }] : [],
+      notice: run?.state === 'stopped' ? CHAT_STOPPED_MARK : run?.state === 'failed' ? `Failed: ${run.reason}` : '',
+      retry: run?.state === 'failed' && !this.store.chatBusy ? [{ label: 'Try again' }] : [],
       // The messages that wait for the answer, one line each; the user's own text, shown as plain text.
       queued: this.store.chatQueue.map((text) => `Queued: ${text.length > 80 ? `${text.slice(0, 79)}…` : text}`.replace(/\s+/g, ' ')).join('\n'),
       suggestions: messages.length === 0 ? CHAT_SUGGESTIONS.map((text) => ({ text })) : [],

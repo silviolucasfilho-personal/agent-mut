@@ -8,7 +8,7 @@ import type { SurfaceView } from '../src/a2ui/markdown.ts';
 import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { ASSISTANT_SCHEMA, SCREEN_ACTIONS, assistantSystem, screenRefused, screenRules } from '../src/agents/actions/assistant.ts';
-import { CHAT_SYSTEM, LAST_CALL, NOT_A_CHANGE, NO_SCREEN, PROPOSAL_BODY, SCREEN_SIZE, conversationWindow, describeOperation, normalizeProposals, normalizeScreen, screenNote, workspaceDigest } from '../src/agents/chat.ts';
+import { CHAT_STOPPED, CHAT_SYSTEM, LAST_CALL, NOTHING_TO_RETRY, NOT_A_CHANGE, NO_SCREEN, PROPOSAL_BODY, SCREEN_SIZE, conversationWindow, describeOperation, failureReason, normalizeProposals, normalizeScreen, screenNote, workspaceDigest } from '../src/agents/chat.ts';
 import { readLookup } from '../src/agents/chat-lookups.ts';
 import { appComponents } from '../src/agents/views/app.ts';
 import { APP_SURFACE, CHAT_ANSWERING, CHAT_IDEA, CHAT_SUGGESTIONS, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, SETTINGS_SURFACE, agentSurfaceId, chatComponents, generatedComponents } from '../src/agents/dashboard.ts';
@@ -192,7 +192,7 @@ test('an empty or too long message is refused and nothing is sent or kept', asyn
 test('a failing model gives ⚠ in the status line and keeps the user message without an answer', async () => {
   const { store, surfaces, act } = workspace({ llm: new FakeLlm() });
   await act('chat.send', { text: 'What is blocked?' });
-  assert.equal(statusOf(surfaces), '⚠ no answer queued');
+  assert.equal(statusOf(surfaces), '⚠ The model failed: no answer queued');
   assert.deepEqual(store.chatMessages().map((m) => [m.role, m.text]), [['user', 'What is blocked?']]);
   assert.equal(store.chatBusy, false);
 });
@@ -219,7 +219,7 @@ test('/chat/busy is true during a call and false after success and failure; chat
   await second;
   await settle();
   assert.equal(chatOf(surfaces).busy, false);
-  assert.equal(statusOf(surfaces), '⚠ model down');
+  assert.equal(statusOf(surfaces), '⚠ The model failed: model down');
 });
 
 test('a chat call changes no spec usage', async () => {
@@ -359,7 +359,7 @@ type PanelProposal = { title: string; body: string; open: Array<{ message: numbe
 type PanelMessage = { author: string; time: string; plain: string; markdown: string; read: string; screen: Array<{ message: number; label: string }>; proposals: PanelProposal[] };
 const panelOf = (surfaces: Surfaces) => {
   const data = surfaces.data(CHAT_SURFACE) as
-    | { chat: { messages: PanelMessage[]; answering: string; queued: string; suggestions: Array<{ text: string }>; ideas: Array<{ text: string; fill: string }> }; input: string }
+    | { chat: { messages: PanelMessage[]; answering: string; stop: Array<{ label: string }>; notice: string; retry: Array<{ label: string }>; queued: string; suggestions: Array<{ text: string }>; ideas: Array<{ text: string; fill: string }> }; input: string }
     | undefined;
   assert.ok(data, 'the chat panel is open');
   return data;
@@ -481,7 +481,9 @@ test('a sent message shows at once with the answering line and an empty field, t
   assert.equal(panel.input, '');
   assert.deepEqual(panel.chat.messages.map((m) => [m.author, m.plain, m.markdown]), [['You', 'What is blocked?', '']]);
   assert.equal(panel.chat.messages[0]!.time, new Date(store.chatMessages()[0]!.time).toLocaleTimeString('en-GB'));
-  assert.equal(panel.chat.answering, CHAT_ANSWERING);
+  // The live step line replaces the general caption, and Stop shows.
+  assert.equal(panel.chat.answering, 'Asking the model…');
+  assert.deepEqual(panel.chat.stop, [{ label: 'Stop' }]);
   assert.deepEqual(panel.chat.suggestions, []);
 
   llm.release({ reply: '**Payments** waits for a person.' });
@@ -511,17 +513,18 @@ test('an empty message keeps the field and adds nothing; a failing call clears t
   surfaces.setData(CHAT_SURFACE, '/input', 'What is blocked?');
   await act('chat.send', { text: 'What is blocked?' });
   await settle();
-  assert.equal(statusOf(surfaces), '⚠ no answer queued');
+  assert.equal(statusOf(surfaces), '⚠ The model failed: no answer queued');
   const panel = panelOf(surfaces);
   assert.deepEqual(panel.chat.messages.map((m) => m.plain), ['What is blocked?']);
   assert.equal(panel.chat.answering, '');
+  assert.equal(panel.chat.notice, 'Failed: The model failed: no answer queued');
   assert.equal(panel.input, '');
 });
 
 test('the suggestions show only while the conversation is empty, and New conversation brings them back', async () => {
   const { surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'Nothing.' }]) });
   await act('chat.open');
-  const empty = { messages: [], answering: '', queued: '', suggestions: CHAT_SUGGESTIONS.map((text) => ({ text })), ideas: [CHAT_IDEA] };
+  const empty = { messages: [], answering: '', stop: [], notice: '', retry: [], queued: '', suggestions: CHAT_SUGGESTIONS.map((text) => ({ text })), ideas: [CHAT_IDEA] };
   assert.deepEqual(panelOf(surfaces).chat, empty);
   assert.ok(empty.suggestions.some((s) => s.text === 'What did the last run cost?'));
   assert.ok(empty.suggestions.some((s) => s.text === 'Show the specs in Review as a table'));
@@ -1109,6 +1112,155 @@ for (const from of ['chat', 'ask'] as const) {
     assert.equal(surfaces.has(surfaceId), false);
   });
 }
+
+// The live step line, Stop and Try again
+
+test('a run names its steps while it works, shows Stop and the step line in the panel and in text, and clears them at the end', async () => {
+  const llm = new HeldLlm();
+  const { store, surfaces, act } = workspace({ llm });
+  store.createSpec({ title: 'Payments', issue: 4 });
+  const steps: string[] = [];
+  store.on('change', () => {
+    const run = store.chatRun;
+    if (run?.state === 'running' && steps.at(-1) !== run.step) steps.push(run.step);
+  });
+  await act('chat.open');
+  const sending = act('chat.send', { text: 'What does #4 ask for?' });
+  await settle();
+  assert.equal(panelOf(surfaces).chat.answering, 'Asking the model…');
+  const live = renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown;
+  assert.ok(live.includes('Asking the model…'), live);
+  assert.ok(live.includes('[Stop → `chat.stop {}`]'), live);
+  llm.release({ reply: '', lookups: [{ kind: 'spec', id: '4' }], proposals: [], screen: { title: '', components: [] } });
+  await until(() => llm.requests.length === 2);
+  assert.equal(panelOf(surfaces).chat.answering, 'Asking the model again…');
+  llm.release({ reply: 'It asks for Stripe.', lookups: [] });
+  await sending;
+  await settle();
+  assert.deepEqual(steps.slice(0, 3), ['Looking at the flow', 'Asking the model', 'Reading spec #4']);
+  assert.ok(steps.includes('Building a screen'));
+  assert.equal(store.chatRun, undefined);
+  assert.equal(panelOf(surfaces).chat.answering, '');
+  assert.deepEqual(panelOf(surfaces).chat.stop, []);
+  assert.doesNotMatch(renderMarkdown(viewOf(surfaces, CHAT_SURFACE)).markdown, /Stop\]|Try again/);
+});
+
+test('Stop aborts the request, marks the answer stopped, applies and keeps nothing, and a response that comes late changes nothing', async () => {
+  const llm = new HeldLlm();
+  const { store, surfaces, act } = workspace({ llm });
+  await act('chat.open');
+  const sending = act('chat.send', { text: 'Add a column Test after Build' });
+  await settle();
+  const columns = store.flow.columns.map((c) => c.id);
+  const specs = store.specs().length;
+  await act('chat.stop');
+  await sending;
+  await settle();
+  assert.equal(llm.requests[0]!.signal?.aborted, true);
+  assert.equal(store.chatBusy, false);
+  assert.deepEqual(store.chatRun, { state: 'stopped', text: 'Add a column Test after Build' });
+  assert.equal(statusOf(surfaces), CHAT_STOPPED);
+  // The answer arrives after Stop: it is dropped.
+  llm.release({ reply: 'Done.', lookups: [], proposals: [{ title: 'Export', body: 'Build it.' }], operations: [{ op: 'setFlow', columns: [{ title: 'Only' }] }], screen: { title: 'T', components: [] } });
+  await settle();
+  assert.deepEqual(store.chatMessages().map((m) => [m.role, m.text]), [['user', 'Add a column Test after Build']]);
+  assert.deepEqual(store.flow.columns.map((c) => c.id), columns);
+  assert.equal(store.specs().length, specs);
+  // Marked stopped, with no failure line and no Try again.
+  const panel = panelOf(surfaces);
+  assert.equal(panel.chat.notice, 'Stopped');
+  assert.equal(panel.chat.answering, '');
+  assert.deepEqual(panel.chat.stop, []);
+  assert.deepEqual(panel.chat.retry, []);
+  const text = renderMarkdown(viewOf(surfaces, CHAT_SURFACE)).markdown;
+  assert.ok(text.includes('Stopped'));
+  assert.doesNotMatch(text, /Failed|Try again/);
+  // Nothing left to stop or to try again.
+  await act('chat.stop');
+  assert.match(statusOf(surfaces), /There is no answer to stop\./);
+  await act('chat.retry');
+  assert.equal(statusOf(surfaces), `⚠ ${NOTHING_TO_RETRY}`);
+  assert.equal(llm.requests.length, 1);
+});
+
+test('a failed answer shows a one-line reason and Try again, which resends the same request once per press, without adding the message again', async () => {
+  const llm = new HeldLlm();
+  const { store, surfaces, act } = workspace({ llm });
+  await act('chat.open');
+  const sending = act('chat.send', { text: 'What is blocked?' });
+  await settle();
+  llm.fail(new Error('claude was stopped (SIGTERM) after 300000 ms'));
+  await sending;
+  await settle();
+  // No automatic retry.
+  assert.equal(llm.requests.length, 1);
+  let panel = panelOf(surfaces);
+  assert.equal(panel.chat.notice, 'Failed: The model timed out: claude was stopped (SIGTERM) after 300000 ms');
+  assert.deepEqual(panel.chat.retry, [{ label: 'Try again' }]);
+  assert.deepEqual(panel.chat.stop, []);
+  const text = renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown;
+  assert.ok(text.includes('Failed: The model timed out'), text);
+  assert.ok(text.includes('[Try again → `chat.retry {}`]'), text);
+
+  // Two quick presses: the first starts one run, the second finds the chat busy and sends nothing.
+  const first = act('chat.retry');
+  const second = act('chat.retry');
+  await settle();
+  await second;
+  assert.equal(llm.requests.length, 2);
+  // The same message, and the earlier conversation is still empty: the user message is not sent twice.
+  assert.match(llm.requests[1]!.prompt, /<message>\nWhat is blocked\?\n<\/message>/);
+  assert.match(llm.requests[1]!.prompt, /\(no earlier messages\)/);
+  assert.deepEqual(panelOf(surfaces).chat.retry, []);
+  llm.release({ reply: 'Nothing is blocked.', lookups: [] });
+  await first;
+  await settle();
+  assert.deepEqual(store.chatMessages().map((m) => [m.role, m.text]), [['user', 'What is blocked?'], ['assistant', 'Nothing is blocked.']]);
+  assert.equal(store.chatRun, undefined);
+  panel = panelOf(surfaces);
+  assert.equal(panel.chat.notice, '');
+  assert.equal(llm.requests.length, 2);
+});
+
+test('a provider error, a timeout and a rejected screen each give one line that says what failed', () => {
+  assert.equal(failureReason(new Error('The language model failed: no structured answer'), 'model'), 'The model failed: The language model failed: no structured answer');
+  assert.equal(failureReason(new Error('claude was stopped (SIGTERM) after 300000 ms'), 'model'), 'The model timed out: claude was stopped (SIGTERM) after 300000 ms');
+  assert.equal(failureReason(new Error('The screen may not\nsend that action.'), 'screen'), 'The screen was rejected: The screen may not send that action.');
+  assert.ok(!failureReason(new Error(`${'x'.repeat(500)}\nmore`), 'model').includes('\n'));
+});
+
+test('a screen that showGenerated rejects ends the answer as failed with a one-line reason and Try again', async () => {
+  const llm = new FakeLlm([showing(table), { reply: 'Plain.' }]);
+  const { store, surfaces, dashboard, act } = workspace({ llm });
+  const show = dashboard.showGenerated.bind(dashboard);
+  dashboard.showGenerated = () => {
+    throw new Error('The screen may not\nsend that action.');
+  };
+  await act('chat.send', { text: 'Show the specs in Review as a table' });
+  assert.deepEqual(store.chatRun, { state: 'failed', reason: 'The screen was rejected: The screen may not send that action.', text: 'Show the specs in Review as a table' });
+  assert.equal(statusOf(surfaces), '⚠ The screen was rejected: The screen may not send that action.');
+  assert.deepEqual(panelOf(surfaces).chat.retry, [{ label: 'Try again' }]);
+  assert.ok(renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown.includes('[Try again → `chat.retry {}`]'));
+  // One press sends the same request once.
+  dashboard.showGenerated = show;
+  await act('chat.retry');
+  assert.equal(llm.requests.length, 2);
+  assert.equal(store.chatRun, undefined);
+});
+
+test('a provider error through chat.send ends the answer as failed with a one-line reason and Try again', async () => {
+  const llm = new HeldLlm();
+  const { store, surfaces, act } = workspace({ llm });
+  const sending = act('chat.send', { text: 'What is blocked?' });
+  await settle();
+  llm.fail(new Error('no structured answer\nsecond line'));
+  await sending;
+  await settle();
+  const run = store.chatRun;
+  assert.equal(run?.state, 'failed');
+  assert.equal(run?.state === 'failed' && run.reason, 'The model failed: no structured answer second line');
+  assert.deepEqual(panelOf(surfaces).chat.retry, [{ label: 'Try again' }]);
+});
 
 test("the actions of a user-built agent's screen are not limited: they still go to that agent", async () => {
   const llm = new FakeLlm([{ reply: 'done' }]);

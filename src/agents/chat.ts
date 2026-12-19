@@ -52,6 +52,18 @@ export const SCREEN_TITLE = 80;
 export const SCREEN_SIZE = 60_000;
 export const SCREEN_DEFAULT_TITLE = 'Generated screen';
 export const NO_SCREEN = 'That message has no screen to open.';
+/** What the status line says when an answer was stopped, and what a stopped answer is called in text. */
+export const CHAT_STOPPED = 'Stopped.';
+/** What `chat.send` is sent with by Try again: the request is resent, and the user message is not added again. */
+export const FROM_RETRY = 'retry';
+export const NOTHING_TO_STOP = 'There is no answer to stop.';
+export const NOTHING_TO_RETRY = 'There is no failed answer to try again.';
+/** The step names of an answer, the stages the run already goes through. */
+export const STEP_FLOW = 'Looking at the flow';
+export const STEP_ASKING = 'Asking the model';
+export const STEP_SCREEN = 'Building a screen';
+/** The step of a lookup, e.g. "Reading spec #92". */
+export const lookupStep = (kind: string, id: string): string => `Reading ${kind}${id ? ` ${kind === 'spec' && /^\d+$/.test(id) ? '#' : ''}${id}` : ''}`.slice(0, 80);
 /** The line added to an answer whose screen was dropped. */
 export const screenNote = (problem: string): string => `The screen could not be built: ${problem}.`;
 
@@ -294,6 +306,27 @@ const operationsOf = (answer: unknown): unknown => (answer !== null && typeof an
 
 const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
+/**
+ * `promise`, but rejected as soon as `signal` aborts, so that Stop ends the answer at once and a response that comes
+ * late is dropped. Also gives the provider's own error when it fails first.
+ */
+function untilStopped<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    if (signal.aborted) return reject(new Error(CHAT_STOPPED));
+    const onAbort = () => reject(new Error(CHAT_STOPPED));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
+/** The one line a failed answer shows: what failed (the provider, a timeout or a rejected screen) and why. */
+export function failureReason(error: unknown, stage: 'model' | 'screen'): string {
+  const message = cut(errorMessage(error).replace(/\s+/g, ' ').trim(), 200);
+  if (stage === 'screen') return `The screen was rejected: ${message}`;
+  if (/timed? ?out|after \d+ ms/i.test(message)) return `The model timed out: ${message}`;
+  return `The model failed: ${message}`;
+}
+
 /** The trimmed name of the saved screen an answer asks to open, or ''. */
 const openScreenOf = (answer: unknown): string =>
   answer !== null && typeof answer === 'object' && typeof (answer as { openScreen?: unknown }).openScreen === 'string' ? (answer as { openScreen: string }).openScreen.trim().slice(0, 200) : '';
@@ -381,15 +414,21 @@ export const chatAgent: Agent = {
       }
       // Busy is set before the first await, so that a second message is queued at once.
       store.setChatBusy(true);
+      const signal = store.startChatRun(text, STEP_FLOW);
+      let stage: 'model' | 'screen' = 'model';
       try {
         const digest = workspaceDigest(store);
-        const window = conversationWindow(store.chatMessages());
-        store.addChatMessage({ role: 'user', text, time: new Date().toISOString() });
+        // Try again resends the request that is already the last message: it is not added a second time.
+        const earlier = store.chatMessages();
+        const last = earlier[earlier.length - 1];
+        const resent = input.from === FROM_RETRY && last?.role === 'user' && last.text === text;
+        const window = conversationWindow(resent ? earlier.slice(0, -1) : earlier);
+        if (!resent) store.addChatMessage({ role: 'user', text, time: new Date().toISOString() });
         // Accepted: the field the message came from is emptied, and only that one, so what is typed in the other
         // stays. From the header's Ask field the chat also opens to show the answer; a message from the chat panel
         // or the command line opens nothing. The panel's answering line follows the busy state. A message that
         // waited in the queue left its field when it was queued, so nothing is emptied now.
-        if (input.from === FROM_QUEUE) dashboard.openChat();
+        if (input.from === FROM_QUEUE || input.from === FROM_RETRY) dashboard.openChat();
         else if (input.from === FROM_HEADER) {
           dashboard.setAppData('/prompt', '');
           dashboard.openChat();
@@ -415,7 +454,9 @@ export const chatAgent: Agent = {
           // Each call is its own trace. No spec is passed anywhere: the call counts against no spec's budget. Under
           // AGENT_MUT_TRACE_CONTENT=metadata the prompt, and so every lookup result, is left out of the trace.
           const metadata: Record<string, string> = looked.length > 0 ? { lookups: JSON.stringify(looked) } : {};
-          const answer = await tracedGeneration(context, 'chat', assistantRequest(context, request), (sent) => llm.json(sent), undefined, metadata);
+          store.setChatStep(call === 1 ? STEP_ASKING : `${STEP_ASKING} again`);
+          // The signal ends the provider's request on Stop; the race also drops a response that comes late.
+          const answer = await untilStopped(tracedGeneration(context, 'chat', { ...assistantRequest(context, request), signal }, (sent) => llm.json(sent), undefined, metadata), signal);
           const lookups = last ? [] : lookupsOf(answer);
           if (lookups.length === 0) {
             reply = replyOf(answer);
@@ -424,6 +465,7 @@ export const chatAgent: Agent = {
             immediate = immediateOperations(answer);
             // Only the answer whose reply is shown may bring a screen: one that names lookups is read on instead.
             // A dropped screen only adds its note: it never fails the answer.
+            store.setChatStep(STEP_SCREEN);
             const built = screenOf(answer);
             if (built && 'screen' in built) screen = built.screen;
             if (built && 'note' in built) note = built.note;
@@ -431,12 +473,14 @@ export const chatAgent: Agent = {
             break;
           }
           for (const lookup of lookups) {
-            const result = await readChatLookup(store, lookup, traces);
+            store.setChatStep(lookupStep(lookup.kind, lookup.id));
+            const result = await untilStopped(Promise.resolve(readChatLookup(store, lookup, traces)), signal);
             results.push(result);
             looked.push({ kind: lookup.kind, id: lookup.id, length: result.text.length });
             if (result.found && !read.includes(result.label)) read.push(result.label);
           }
         }
+        if (signal.aborted) throw new Error(CHAT_STOPPED);
         if (!reply) throw new Error('The model gave no reply.');
         // A saved screen that fits wins over a new one: it is opened as it was saved, and no screen is generated or kept.
         const savedScreen = openName ? dashboard.views.find(openName) : undefined;
@@ -460,12 +504,25 @@ export const chatAgent: Agent = {
         });
         // The screen opens at once, as the Ask box's does; the panel's answering line was its progress, so no
         // `trackGeneration`. Through `showGenerated` it is checked again and gets the generated panels' data model.
+        stage = 'screen';
         if (screen) dashboard.showGenerated(screen.components, undefined, { source: 'chat' });
         if (savedScreen?.components) dashboard.openSavedScreen(savedScreen.id);
+        stage = 'model';
         // Opening the settings changes nothing, so it needs no Apply.
         for (const operation of immediate) applyOperation(context, operation);
         dashboard.status(shown);
+      } catch (error) {
+        // Stop is the user's choice, not a failure: nothing of the answer was kept or applied, and there is no Try again.
+        if (signal.aborted) {
+          dashboard.status(CHAT_STOPPED);
+          return;
+        }
+        // The status line and the command line say the same one line as the panel.
+        const reason = failureReason(error, stage);
+        store.failChatRun(reason);
+        throw new Error(reason);
       } finally {
+        store.endChatRun();
         store.setChatBusy(false);
         // The next waiting message is sent now, also when this answer failed. Busy is set again before its first await.
         const next = store.takeQueuedChatMessage();
@@ -478,8 +535,21 @@ export const chatAgent: Agent = {
         }
       }
     },
+    // Cancels the answer being prepared: its request is aborted, nothing it proposed is kept, and no model call is made.
+    stop: (_input, { store, dashboard }) => {
+      if (!store.stopChatRun()) throw new Error(NOTHING_TO_STOP);
+      dashboard.status(CHAT_STOPPED);
+    },
+    // Resends the request of a failed answer, unchanged. A press while an answer runs, or after it was stopped, sends nothing.
+    retry: async (_input, context) => {
+      const { store } = context;
+      const run = store.chatRun;
+      if (store.chatBusy || run?.state !== 'failed') throw new Error(NOTHING_TO_RETRY);
+      await chatAgent.actions.send!({ text: run.text, from: FROM_RETRY }, context);
+    },
     new: (_input, { store, dashboard }) => {
       if (store.chatBusy) throw new Error(CHAT_BUSY);
+      store.endChatRun(true);
       store.newChat();
       dashboard.status('A new conversation has started.');
     },
