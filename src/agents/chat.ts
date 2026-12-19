@@ -72,11 +72,16 @@ export const NO_CONVERSATION = 'That conversation no longer exists.';
 const BARE_CUSTOMIZE = /^(please\s+)?customi[sz]e\s+(this|the current)\s+(screen|tab)\s*[.!]?$/i;
 const CUSTOMIZE_VERB = /^(please\s+)?(hide|remove|move|rename)\b[^?\n]*\b(here|this\s+(screen|tab))\s*[.!]?$/i;
 
+// A data request: show, display, list or keep with a word that narrows or orders ("only", "just", "sorted", "newest",
+// "first 10"), or filter/sort/limit, ending with "here" or "this screen/tab".
+const DATA_REQUEST = /^(please\s+)?((show|display|list|keep)\b[^?\n]*\b(only|just|sorted|newest|oldest|first\s+\d+|top\s+\d+)\b|(filter|sort|limit)\b)[^?\n]*\b(here|this\s+(screen|tab))\s*[.!]?$/i;
+
 /**
- * Whether a message asks to change the screen in view: "customize this screen", or a Customize verb (hide, remove,
- * move, rename) that ends with "here" or "this screen/tab". A question never is one.
+ * Whether a message asks to change the screen in view: "customize this screen", a Customize verb (hide, remove,
+ * move, rename) or a data request ("show only specs with dependencies here") that ends with "here" or "this
+ * screen/tab". A question never is one.
  */
-export const isCustomizeRequest = (text: string): boolean => BARE_CUSTOMIZE.test(text.trim()) || CUSTOMIZE_VERB.test(text.trim());
+export const isCustomizeRequest = (text: string): boolean => BARE_CUSTOMIZE.test(text.trim()) || CUSTOMIZE_VERB.test(text.trim()) || DATA_REQUEST.test(text.trim());
 
 /** The line added to an answer whose screen was dropped. */
 export const screenNote = (problem: string): string => `The screen could not be built: ${problem}.`;

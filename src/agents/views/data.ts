@@ -2,7 +2,7 @@
 // the flow, the agents, the activity log, the spec editor, the Langfuse panel and the data of generated screens. Plain functions of
 // what they read, with no state of their own; the dashboard calls them and sends the result to the renderer.
 
-import type { Json, JsonObject } from '../../a2ui/protocol.ts';
+import type { Component, Json, JsonObject } from '../../a2ui/protocol.ts';
 import type { Check, Level } from '../../cli/doctor.ts';
 import type { LogEntry, Spec, Store } from '../../core/store.ts';
 import { ACTIVITY_PAGE, filterActivity, formatCount } from '../../core/activity.ts';
@@ -57,6 +57,44 @@ export function generatedData(store: Store, apiKeySet: boolean): JsonObject {
     })),
     settings: settingsData(store, apiKeySet),
   };
+}
+
+/** The components of a generated screen that carry a view (checked by the catalog: its children are bound to `/specs`). */
+const viewedLists = (components: Component[]): Array<{ id: string; view: DataView }> =>
+  components.flatMap((component) => (component.view !== undefined && component.view !== null && typeof component.view === 'object' ? [{ id: component.id, view: component.view as DataView }] : []));
+
+/** The path where the rows of the component `id` with a view are kept in a generated surface. */
+const viewedPath = (id: string): string => `/views/${id}`;
+
+/**
+ * The components as the renderer gets them: a component with a `view` lists `/views/<id>` instead of `/specs`, and has
+ * no `view` any more. The rows come from `viewedRows`. Components without a view are the same objects.
+ */
+export function bindViews(components: Component[]): Component[] {
+  return components.map((component) => {
+    if (viewedLists([component]).length === 0 || !component.children || typeof component.children !== 'object' || Array.isArray(component.children)) return component;
+    const { view: _view, ...rest } = component;
+    return { ...rest, children: { ...component.children, path: viewedPath(component.id) } };
+  });
+}
+
+/**
+ * The rows that each component with a view lists, by component id (the data under `/views`): the specs that its view
+ * keeps, in its order, as rows of `generatedData`. The view is checked against the fields of a spec; it changes what
+ * is shown only. Empty when no component has a view.
+ */
+export function viewedRows(store: Store, apiKeySet: boolean, components: Component[]): JsonObject {
+  const lists = viewedLists(components);
+  const rows: JsonObject = {};
+  if (lists.length === 0) return rows;
+  const fieldsOf = specFieldsOf(store);
+  const specs = store.specs().sort(specOrder);
+  const byId = new Map((generatedData(store, apiKeySet).specs as JsonObject[]).map((row) => [row.id, row]));
+  for (const { id, view } of lists) {
+    const kept = applyView(specs.map((spec) => ({ ...fieldsOf(spec), id: spec.id })), view, FIELDS.spec).items;
+    rows[id] = kept.map((item) => byId.get(item.id as string)).filter((row): row is JsonObject => row !== undefined);
+  }
+  return rows;
 }
 
 /** The provider setting as generated screens see it; `harness` is a one-item list, as a ChoicePicker binds it. */

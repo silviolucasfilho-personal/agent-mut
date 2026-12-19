@@ -345,7 +345,8 @@ the Screens tab. An answer that opened a saved screen shows **Open "<name>"** an
 (`screens.open`, no model call). Under the conversation, up to three saved screens (the most recently opened or saved
 first; after a restart the newest saved first) are buttons that open them without sending anything to the model; with no
 saved screen there are none. A request to change the screen in view ("hide the iteration row here", "customize this
-screen") starts the Customize preview of that screen (a saved screen that is open, else the tab) with its **Save**,
+screen", or a data request such as "show only specs with dependencies here" or "sort the specs by cost here") starts the
+Customize preview of that screen (a saved screen that is open, else the tab) with its **Save**,
 **Try again** and **Discard**; with no tab in view, or the chip removed, the chat asks which screen. "Customize this screen"
 alone opens the request field.
 
@@ -475,6 +476,11 @@ changes is ignored and removed:
   (`.agent-mut/views/screens/`): it is a screen of its own, so it has no Reset; change it again or delete it.
 - **Try again** reopens the field with the same request.
 - **Discard** closes the preview. Nothing is stored.
+
+A screen made by the Ask box or the chat may also carry a **view** on a List, Row or Column that lists `/specs`: a filter, a
+sort and a limit over the fields of a spec. Only the matching rows are shown, in the order of the view, and they follow the
+specs. A view with an unknown field or operator rejects the screen with the reason. A saved screen keeps its view and shows
+it after a restart without the model.
 
 Changes that are refused (an action or binding change, the Customize or Reset controls, a button with an action a screen
 may not send) are not previewed; a message says why. To go back to the built-in tab, use **Reset to default** in the

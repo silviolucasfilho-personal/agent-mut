@@ -4,6 +4,7 @@
 // it, and it imports nothing from the agents.
 
 import { catalogInstructions } from '../../a2ui/catalog.ts';
+import { FIELDS, MAX_LIMIT, OPERATORS } from '../../core/dataview.ts';
 
 /** The buttons a generated screen may have, as the model is told about them. */
 const SCREEN_BUTTONS: ReadonlyArray<{ name: string; context: string; does: string }> = [
@@ -66,6 +67,7 @@ export function screenRules(): string {
   return [
     catalogInstructions(),
     'The data model of the panel is {"specs":[{"id","title","body","column","columnTitle","issue","shared"}],"columns":[{"id","title","agent","count"}],"settings":{"harness":["claude" or "anthropic-api"],"model","apiAvailable"}} and stays up to date; bind to it instead of copying values, e.g. a List with children {"path":"/specs","componentId":"spec_row"}. `settings.harness` is a one-item list, so a ChoicePicker binds to it directly; `apiAvailable` is false when the Anthropic API has no key.',
+    `A List, Row or Column whose children are {"path":"/specs","componentId"} may carry "view": {"filter","sort","limit"}, each optional, so that it lists only some of the specs, for example the specs in Done. filter is a condition {"field","op","value"} or {"all":[…]}, {"any":[…]}, {"not":condition}; op is one of ${OPERATORS.join(', ')} (exists and empty take no value; in takes a list). sort is [{"field","direction":"asc"|"desc"}]. limit is a whole number up to ${MAX_LIMIT}, applied after filter and sort. The fields of a spec for a view are: ${FIELDS.spec.map((field) => `${field.name} (${field.type}: ${field.meaning})`).join('; ')}. A view only changes what is listed; the rows still bind to the fields of the data model above. Do not filter in any other way.`,
     `Buttons may send these actions: ${SCREEN_BUTTONS.map((button) => `{"event":{"name":"${button.name}","context":${button.context}}} ${button.does}`).join('; ')}.`,
   ].join('\n');
 }
