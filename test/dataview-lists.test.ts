@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
-import { APP_SURFACE } from '../src/agents/dashboard.ts';
+import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
-import { agentData, agentFields, flowColumnFields, flowData, screenFields, traceNodeFields, traceView } from '../src/agents/views/data.ts';
+import { agentData, agentFields, flowColumnFields, flowData, flowRuleFields, historyRowFields, screenFields, traceNodeFields, traceRowFields, traceView } from '../src/agents/views/data.ts';
+import { insightsSectionFields } from '../src/agents/views/insights.ts';
+import type { InsightsSection } from '../src/agents/views/insights.ts';
 import { validateChanges } from '../src/core/customize.ts';
-import { FIELDS, applyTreeView, applyView } from '../src/core/dataview.ts';
+import { FIELDS, applyTreeView, applyView, dataTarget } from '../src/core/dataview.ts';
 import type { DataChange, DataView } from '../src/core/dataview.ts';
 import { defaultFlow } from '../src/core/flow.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
@@ -15,7 +17,10 @@ import { ViewStore, viewsDir } from '../src/core/views.ts';
 import type { ScreenEntry } from '../src/core/views.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import type { TreeNode } from '../src/langfuse-commands.ts';
-import { NoModelLlm, settle, tempProject, workspace } from './helpers.ts';
+import type { Observation } from '../src/langfuse-read.ts';
+import { createApp } from '../src/server.ts';
+import { historyRow } from '../src/core/specHistory.ts';
+import { FakeLangfuseReader, NoModelLlm, RecordingLangfuse, anyProgram, settle, tempProject, workspace } from './helpers.ts';
 
 // Part 2b: the Steps list, the Agents and Flow lists, the Screens list and the trace tree.
 const dataChange = (view: DataView, target: string, prop = 'children'): DataChange => ({ op: 'data', target, prop, view });
@@ -177,7 +182,17 @@ test('the Customize request lists the new targets and their fields, and stays sm
   await act('screens.preview', { screen: 'steps', request: 'show the 10 newest steps' });
   assert.equal(model.calls, 1);
   const lines = model.system.split('\n');
-  for (const [target, kind] of [['steps_rows', 'step'], ['agents_list', 'agent'], ['flow_list', 'flowColumn'], ['screens_rows', 'screen'], ['trace_nodes', 'traceNode']] as const) {
+  for (const [target, kind] of [
+    ['steps_rows', 'step'],
+    ['agents_list', 'agent'],
+    ['flow_list', 'flowColumn'],
+    ['screens_rows', 'screen'],
+    ['trace_nodes', 'traceNode'],
+    ['insights_sections', 'insightsSection'],
+    ['flow_rules_list', 'flowRule'],
+    ['traces_list', 'issueTrace'],
+    ['history_rows', 'historyRow'],
+  ] as const) {
     const line = lines.find((one) => one.includes(`Component "${target}"`));
     assert.ok(line, target);
     for (const field of FIELDS[kind]) assert.ok(line.includes(`${field.name} (${field.type}: ${field.meaning})`), `${target}.${field.name}`);
@@ -202,4 +217,126 @@ test('a view on the Screens list is applied by the workspace to the saved screen
   const names = (): string[] => (surfaces.data(APP_SURFACE) as { screens: { rows: Array<{ name: string }> } }).screens.rows.map((row) => row.name);
   assert.deepEqual(names(), ['Done table', 'Backlog report']);
   assert.equal(model.calls, 0);
+});
+
+// Part 2c: the Insights sections, the flow rules, the traces of a spec and its run history.
+test('every published field of an Insights section, a flow rule, a trace row and a history row is on a real item', () => {
+  const section: InsightsSection = { title: 'Totals', lines: ['Steps: 1'], links: [], charts: [] };
+  published('insightsSection', insightsSectionFields(section));
+  published('flowRule', flowRuleFields({ id: 'a', title: 'A', restrict: true, targets: ['b'], criteria: false }));
+  published('issueTrace', traceRowFields({ traceId: 't1', time: '2026-01-01 10:00:00', step: 'move-card', outcome: 'done', duration: '2.0s' }));
+  published('historyRow', historyRowFields(historyRow(entries[0]!)));
+});
+
+test('a view with a field the new lists do not publish is refused with a reason, and the other lists stay out', () => {
+  const refused = (target: string): string => validateChanges([dataChange({ filter: { field: 'color', op: 'eq', value: 'red' } }, target)])[0] ?? '';
+  assert.match(refused('insights_sections'), /unknown field "color" \(use: title, text, lineCount, linkCount\)/);
+  assert.match(refused('flow_rules_list'), /unknown field "color" \(use: id, title, restrict, targetCount, criteria\)/);
+  assert.match(refused('traces_list'), /unknown field "color" \(use: time, step, outcome, duration, cost, traceId\)/);
+  assert.match(refused('history_rows'), /unknown field "color" \(use: time, agent, column, outcome, duration, reason, traceId\)/);
+  // A field of another kind is unknown too: a section has no `outcome`.
+  assert.match(validateChanges([dataChange({ sort: [{ field: 'outcome', direction: 'asc' }] }, 'insights_sections')])[0] ?? '', /unknown field "outcome"/);
+  assert.deepEqual(validateChanges([dataChange({ filter: { field: 'outcome', op: 'eq', value: 'done' }, limit: 3 }, 'traces_list')]), []);
+  // Left out on purpose: the health rows, the chat history, the Langfuse panel's lists and the dependency pickers.
+  for (const id of ['health_rows', 'chat_history', 'langfuse_traces', 'langfuse_prompts', 'deps_candidates', 'deps_selected']) {
+    assert.equal(dataTarget(id), undefined, id);
+    assert.match(validateChanges([dataChange({ limit: 1 }, id)])[0] ?? '', /cannot show a data view/);
+  }
+});
+
+type InsightsData = { insights: { sections: Array<{ title: string; lines: Array<{ steps: unknown[] }> }> } };
+
+test('a view on the Insights sections is applied by the workspace, keeps the Show steps buttons, and calls no model', async () => {
+  const dir = tempProject();
+  const seed = new Store(dir);
+  for (const entry of entries) seed.appendStep(entry);
+  new ViewStore(viewsDir(join(dir, '.agent-mut'))).saveCustomization('insights', [
+    dataChange({ filter: { field: 'title', op: 'ne', value: 'Totals' }, sort: [{ field: 'title', direction: 'asc' }], limit: 2 }, 'insights_sections'),
+  ]);
+  const model = new NoModelLlm(() => assert.fail('the model was called'));
+  const { store, surfaces, act } = workspace({ dir, llm: model });
+  await act('insights.period', { period: 'all' });
+  const sections = (): InsightsData['insights']['sections'] => (surfaces.data(APP_SURFACE) as InsightsData).insights.sections;
+  assert.deepEqual(sections().map((section) => section.title), ['Lead time', 'Per agent']);
+  // The rows of "Per agent" keep the filter their button sets, although the section moved from the second place to the second of the view.
+  const perAgent = sections()[1]!;
+  assert.ok(perAgent.lines.length > 0 && perAgent.lines.every((line) => line.steps.length === 1));
+  assert.equal(model.calls, 0);
+  assert.equal(store.steps().length, entries.length);
+});
+
+test('a view on the flow rules is applied by the workspace, and saving the rules keeps those it hides', async () => {
+  const dir = tempProject();
+  const seed = new Store(dir);
+  const [first, second] = seed.flow.columns;
+  seed.setFlow({ ...seed.flow, rules: { allowedMoves: { [first!.id]: [second!.id] }, requiredConditions: {} } }, { dirty: true });
+  new ViewStore(viewsDir(join(dir, '.agent-mut'))).saveCustomization('flow', [
+    dataChange({ filter: { field: 'restrict', op: 'eq', value: false }, sort: [{ field: 'title', direction: 'desc' }], limit: 2 }, 'flow_rules_list'),
+  ]);
+  const model = new NoModelLlm(() => assert.fail('the model was called'));
+  const { store, surfaces, act } = workspace({ dir, llm: model });
+  const rules = (): Array<{ id: string; title: string }> => (surfaces.data(APP_SURFACE) as { flow: { rules: Array<{ id: string; title: string }> } }).flow.rules;
+  const expected = store.flow.columns.filter((column) => column.id !== first!.id).map((column) => column.title).sort().reverse().slice(0, 2);
+  assert.deepEqual(rules().map((rule) => rule.title), expected);
+  assert.ok(!rules().some((rule) => rule.id === first!.id), 'the restricted column is hidden');
+  // Saving what the list shows does not erase the rule of the hidden column.
+  await act('rules.save', { rows: rules().map((rule) => ({ id: rule.id, restrict: false, targets: [], criteria: false })) });
+  assert.deepEqual(store.flow.rules?.allowedMoves[first!.id], [second!.id]);
+  assert.equal(model.calls, 0);
+});
+
+const span = (traceId: string, minute: number, outcome: string, repo: string): Observation => ({
+  id: `r_${traceId}`,
+  traceId,
+  name: 'move-card',
+  type: 'span',
+  startTime: `2026-01-01T10:0${minute}:00.000Z`,
+  endTime: `2026-01-01T10:0${minute}:02.000Z`,
+  metadata: { step: 'move-card', issue: '7', outcome },
+  sessionId: `${repo}#7`,
+});
+
+test('a view on the traces of a spec is applied by the workspace, kept when the view changes, and calls no model', async () => {
+  const dir = tempProject();
+  const seed = new Store(dir);
+  const created = seed.createSpec({ title: 'Login' });
+  seed.saveSpec({ ...created, issue: 7 });
+  new ViewStore(viewsDir(join(dir, '.agent-mut'))).saveCustomization('spec-editor', [
+    dataChange({ filter: { field: 'outcome', op: 'eq', value: 'done' }, sort: [{ field: 'time', direction: 'asc' }], limit: 1 }, 'traces_list'),
+  ]);
+  const reader = new FakeLangfuseReader();
+  const repo = basename(seed.projectDir);
+  reader.rows.push(span('t1', 1, 'done', repo), span('t2', 2, 'blocked', repo), span('t3', 3, 'done', repo));
+  const model = new NoModelLlm(() => assert.fail('the model was called'));
+  const app = createApp({ store: new Store(dir), llm: model, github: undefined, lookup: anyProgram, reader, langfuse: new RecordingLangfuse() });
+  await settle();
+  app.runtime.context.dashboard.openSpec(created.id);
+  await settle();
+  const rows = (): Array<{ traceId: string }> => (app.surfaces.data(EDITOR_SURFACE) as { traces: { rows: Array<{ traceId: string }> } }).traces.rows;
+  assert.deepEqual(rows().map((row) => row.traceId), ['t1']);
+  assert.equal(reader.queries.length, 1);
+  assert.equal(model.calls, 0);
+});
+
+test('a view on the run history of a spec is applied by the workspace; the answer form still shows the newest step', async () => {
+  const dir = tempProject();
+  const seed = new Store(dir);
+  const spec = seed.createSpec({ title: 'A' });
+  for (const entry of entries) seed.appendStep({ ...entry, spec: spec.id });
+  new ViewStore(viewsDir(join(dir, '.agent-mut'))).saveCustomization('spec-editor', [
+    dataChange({ filter: { field: 'outcome', op: 'ne', value: 'failed' }, sort: [{ field: 'agent', direction: 'desc' }], limit: 1 }, 'history_rows'),
+  ]);
+  const model = new NoModelLlm(() => assert.fail('the model was called'));
+  const { store, surfaces, dashboard } = workspace({ dir, llm: model });
+  const before = JSON.stringify([store.specs(), store.flow]);
+  dashboard.openSpec(spec.id);
+  const history = (): { rows: Array<{ agent: string }>; last: Array<{ agent: string }> } => (surfaces.data(EDITOR_SURFACE) as { history: { rows: Array<{ agent: string }>; last: Array<{ agent: string }> } }).history;
+  assert.deepEqual(history().rows.map((row) => row.agent), ['a2']);
+  assert.deepEqual(history().last.map((row) => row.agent), ['a3']);
+  // A step that ends: the view is applied again.
+  store.appendStep({ ...step('a4', 5, 'done', '2026-01-01T13:00:00.000Z'), spec: spec.id });
+  await settle();
+  assert.deepEqual(history().rows.map((row) => row.agent), ['a4']);
+  assert.equal(model.calls, 0);
+  assert.equal(JSON.stringify([store.specs(), store.flow]), before);
 });

@@ -11,7 +11,19 @@ export interface FieldDef {
   meaning: string;
 }
 
-export type ItemKind = 'spec' | 'activity' | 'graphNode' | 'step' | 'agent' | 'flowColumn' | 'screen' | 'traceNode';
+export type ItemKind =
+  | 'spec'
+  | 'activity'
+  | 'graphNode'
+  | 'step'
+  | 'agent'
+  | 'flowColumn'
+  | 'screen'
+  | 'traceNode'
+  | 'insightsSection'
+  | 'flowRule'
+  | 'issueTrace'
+  | 'historyRow';
 
 /** The fields of each kind of item that a view may use. For a graph node, the names are those of the node's properties. */
 export const FIELDS: Record<ItemKind, FieldDef[]> = {
@@ -84,6 +96,36 @@ export const FIELDS: Record<ItemKind, FieldDef[]> = {
     { name: 'depth', type: 'number', meaning: 'how deep it is in the tree; the root is 0' },
     { name: 'childCount', type: 'number', meaning: 'how many observations are directly under it' },
   ],
+  insightsSection: [
+    { name: 'title', type: 'text', meaning: 'the heading of the section' },
+    { name: 'text', type: 'text', meaning: 'its rows as one text' },
+    { name: 'lineCount', type: 'number', meaning: 'how many rows of text it has' },
+    { name: 'linkCount', type: 'number', meaning: 'how many specs it lets you open' },
+  ],
+  flowRule: [
+    { name: 'id', type: 'text', meaning: 'the id of the column' },
+    { name: 'title', type: 'text', meaning: 'the title of the column' },
+    { name: 'restrict', type: 'boolean', meaning: 'moves out of it are restricted' },
+    { name: 'targetCount', type: 'number', meaning: 'how many columns it may move to' },
+    { name: 'criteria', type: 'boolean', meaning: 'entering needs all criteria checked' },
+  ],
+  issueTrace: [
+    { name: 'time', type: 'date', meaning: 'when the step started (UTC text)' },
+    { name: 'step', type: 'text', meaning: 'the name of the step' },
+    { name: 'outcome', type: 'text', meaning: 'the outcome word, for example done' },
+    { name: 'duration', type: 'text', meaning: 'how long it took, as text' },
+    { name: 'cost', type: 'text', meaning: 'its cost as text; empty until costs are read' },
+    { name: 'traceId', type: 'text', meaning: 'the id of the trace' },
+  ],
+  historyRow: [
+    { name: 'time', type: 'date', meaning: 'when the step started (UTC text)' },
+    { name: 'agent', type: 'text', meaning: 'the agent, or the name of the call' },
+    { name: 'column', type: 'text', meaning: 'the column the spec was in' },
+    { name: 'outcome', type: 'text', meaning: 'how it ended, for example ok, failed' },
+    { name: 'duration', type: 'text', meaning: 'how long it took, as text' },
+    { name: 'reason', type: 'text', meaning: 'why it did not succeed' },
+    { name: 'traceId', type: 'text', meaning: 'the trace id; empty when none' },
+  ],
 };
 
 export const OPERATORS = ['eq', 'ne', 'in', 'contains', 'gt', 'gte', 'lt', 'lte', 'exists', 'empty'] as const;
@@ -136,6 +178,10 @@ export const DATA_TARGETS: Record<string, DataTarget> = {
   flow_list: { prop: 'children', kind: 'flowColumn', rebind: {} },
   screens_rows: { prop: 'children', kind: 'screen', rebind: {}, noLine: true },
   trace_nodes: { prop: 'nodes', kind: 'traceNode', rebind: { nodes: '/trace/view/nodes' }, tree: true, noLine: true },
+  insights_sections: { prop: 'children', kind: 'insightsSection', rebind: {}, noLine: true },
+  flow_rules_list: { prop: 'children', kind: 'flowRule', rebind: {}, noLine: true },
+  traces_list: { prop: 'children', kind: 'issueTrace', rebind: {}, noLine: true },
+  history_rows: { prop: 'children', kind: 'historyRow', rebind: {}, noLine: true },
 };
 
 /** A Board column is `board_column_<column id>`; its cards are specs, viewed where they are (`/board/<column id>`). */

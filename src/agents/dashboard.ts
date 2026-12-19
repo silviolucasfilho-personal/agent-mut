@@ -18,7 +18,7 @@ import type { CustomScreen, CustomizeSession } from './views/custom.ts';
 import { applyChanges, screenOf, validateChanges } from '../core/customize.ts';
 import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyView } from '../core/dataview.ts';
 import type { Change } from '../core/customize.ts';
-import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, traceView, screenFields, agentData, archivedData, boardData, commentData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines } from './views/data.ts';
+import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, traceView, screenFields, agentData, archivedData, boardData, commentData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines, viewTraceRows } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
 import type { ActivityView } from './views/data.ts';
@@ -315,6 +315,8 @@ export class Dashboard {
   private traceReads: TraceReads | undefined;
   /** Every read gets a number, so that an answer for a panel that was closed, reopened or read again since is dropped. */
   private traceReadCount = 0;
+  /** The rows of the open Spec panel's Traces section as Langfuse gave them, before the view of `traces_list`. */
+  private readTraceRows: { id: string; rows: JsonObject[] } | undefined;
   private treeReadCount = 0;
 
   /** Shows the Traces section in the Spec panel of a spec with an issue, from the next time a panel opens. */
@@ -343,8 +345,11 @@ export class Dashboard {
     if (count !== this.traceReadCount || this.editingSpec !== id) return;
     if (!read.ok) return this.surfaces.setData(EDITOR_SURFACE, '/traces', { state: read.message, rows: [] });
     const { rows } = read.value;
-    const data = tracesData(tracesState(rows.length), rows.map(traceRowData), read.value, 'section');
-    this.surfaces.setData(EDITOR_SURFACE, '/traces', { ...data, showCosts: rows.length > 0 ? [{ id }] : [] });
+    const shownRows = rows.map(traceRowData);
+    const data = tracesData(tracesState(rows.length), shownRows, read.value, 'section');
+    // The rows as read are kept, so that a new view of the list (a preview, a save, a reset) needs no new read.
+    this.readTraceRows = { id, rows: shownRows };
+    this.surfaces.setData(EDITOR_SURFACE, '/traces', { ...data, rows: viewTraceRows(this.readTraceRows.rows, this.viewChanges('spec-editor')), showCosts: rows.length > 0 ? [{ id }] : [] });
   }
 
   /**
@@ -574,7 +579,7 @@ export class Dashboard {
   private insightsView(): JsonObject {
     const now = this.clock();
     const result = insights(this.store.steps(), { since: periodSince(this.insightsPeriod, now), now });
-    return insightsData(result, (issue) => this.store.specByIssue(issue)?.title, this.insightsPeriod);
+    return insightsData(result, (issue) => this.store.specByIssue(issue)?.title, this.insightsPeriod, this.viewChanges('insights'));
   }
 
   // Spec editor
@@ -598,7 +603,8 @@ export class Dashboard {
     const reads = this.traceReads !== undefined && spec.issue !== undefined;
     const traces = { state: reads ? READING_LANGFUSE : 'Press Refresh to read the steps from Langfuse.', rows: [] };
     // So does the History section: a step that ends replaces `/history` only, never what is typed in `/spec`.
-    const history = historyData(this.store, id, this.traceUrl);
+    const history = historyData(this.store, id, this.traceUrl, this.viewChanges('spec-editor'));
+    this.readTraceRows = undefined;
     // Each spec starts with its saved dependencies and a collapsed picker.
     this.deps = { sel: [...(spec.dependencies ?? [])], picker: DEFAULT_DEP_PICKER };
     this.surfaces.create(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, id, this.deps), { spec: editorData(this.store, spec, this.traceLink), traces, history });
@@ -1116,7 +1122,7 @@ export class Dashboard {
    */
   private refreshHistory(): void {
     const id = this.editingSpec;
-    if (id) this.surfaces.setData(EDITOR_SURFACE, '/history', historyData(this.store, id, this.traceUrl));
+    if (id) this.surfaces.setData(EDITOR_SURFACE, '/history', historyData(this.store, id, this.traceUrl, this.viewChanges('spec-editor')));
     if (this.answering && this.surfaces.has(ANSWER_SURFACE)) this.surfaces.setData(ANSWER_SURFACE, '/history', historyData(this.store, this.answering, this.traceUrl));
   }
 
@@ -1242,6 +1248,15 @@ export class Dashboard {
     return this.lineChanges(screen).filter((change) => change.op !== 'data' || !this.showingAll.has(change.target));
   }
 
+  /** The History and Traces rows of the open Spec panel after their views changed; no new read, no model call. */
+  private refreshEditorViews(): void {
+    const id = this.editingSpec;
+    if (!id || !this.surfaces.has(EDITOR_SURFACE)) return;
+    const changes = this.viewChanges('spec-editor');
+    this.surfaces.setData(EDITOR_SURFACE, '/history/rows', (historyData(this.store, id, this.traceUrl, changes) as { rows: Json }).rows);
+    if (this.readTraceRows?.id === id) this.surfaces.setData(EDITOR_SURFACE, '/traces/rows', viewTraceRows(this.readTraceRows.rows, changes));
+  }
+
   /** The viewed trace tree, at `/trace/view`, after its view changed (a preview, a save or a reset); the full nodes are as they were. */
   private refreshTraceView(): void {
     const nodes = (this.surfaces.data(TRACE_TREE_SURFACE) as { trace?: { nodes?: TreeNode[] } } | undefined)?.trace?.nodes;
@@ -1318,6 +1333,8 @@ export class Dashboard {
     if (target.id === 'flow') this.surfaces.setData(APP_SURFACE, '/flow', this.flowModel());
     if (target.id === 'screens') this.surfaces.setData(APP_SURFACE, '/screens', this.screensData());
     if (target.id === 'trace-tree') this.refreshTraceView();
+    if (target.id === 'insights') this.surfaces.setData(APP_SURFACE, '/insights', this.insightsView());
+    if (target.id === 'spec-editor') this.refreshEditorViews();
     if (Object.values(VIEW_LINE_SCREENS).includes(target.id)) this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
     if (target.kind !== 'tab') this.surfaces.replaceComponents(target.surface, this.baseOf.get(target.surface) ?? []);
     else if (replace) this.surfaces.replaceComponents(APP_SURFACE, this.appComponents());

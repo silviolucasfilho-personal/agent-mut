@@ -143,7 +143,7 @@ export function specFieldsOf(store: Store): (spec: Spec) => Record<string, unkno
 export const activityFields = (entry: LogEntry): Record<string, unknown> => ({ agent: entry.agent, kind: entry.traceId ? 'step' : 'note', date: entry.time });
 
 /** `items` with the view of `target` applied (filter, sort, limit), in the order of the view; `items` as they were when no change views `target`. */
-function viewList<T>(items: T[], changes: Array<{ op: string }>, target: string, kind: keyof typeof FIELDS, fieldsOf: (item: T) => Record<string, unknown>): T[] {
+export function viewList<T>(items: T[], changes: Array<{ op: string }>, target: string, kind: keyof typeof FIELDS, fieldsOf: (item: T) => Record<string, unknown>): T[] {
   const view = viewOf(changes, target);
   if (!view) return items;
   return applyView(items.map((item) => ({ ...fieldsOf(item), item })), view, FIELDS[kind]).items.map((one) => one.item);
@@ -353,6 +353,15 @@ export function countData(store: Store, mode: DoneMode = DEFAULT_DONE_MODE, now:
   return counts;
 }
 
+/** The fields of a row of the flow rules (`FIELDS.flowRule`): the row the Flow tab binds, with the number of its targets. */
+export const flowRuleFields = (rule: { id: string; title: string; restrict: boolean; targets: string[]; criteria: boolean }): Record<string, unknown> => ({
+  id: rule.id,
+  title: rule.title,
+  restrict: rule.restrict,
+  targetCount: rule.targets.length,
+  criteria: rule.criteria,
+});
+
 /** The Flow tab; with a `data` change on `flow_list` (`changes`), the columns its view keeps, in its order. */
 export function flowData(store: Store, changes: Array<{ op: string }> = []): JsonObject {
   const checks = store.flow.checks;
@@ -368,16 +377,23 @@ export function flowData(store: Store, changes: Array<{ op: string }> = []): Jso
         ? `Install: ${lines(checks.install).split('\n').filter(Boolean).join('; ') || 'none'}. Checks: ${lines(checks.commands).split('\n').filter(Boolean).join('; ') || 'none'}. Time limit ${checks.timeoutSeconds} seconds per command.`
         : 'No checks are declared: an agent with the run tool publishes without any check.',
     },
-    rules: store.flow.columns.map((column) => {
-      const rules = store.flow.rules;
-      return {
-        id: column.id,
-        title: column.title,
-        restrict: rules?.allowedMoves[column.id] !== undefined,
-        targets: rules?.allowedMoves[column.id] ?? [],
-        criteria: rules?.requiredConditions[column.id]?.includes('all_criteria_checked') === true,
-      };
-    }),
+    // A `data` change on `flow_rules_list` keeps some of the rows; saving the rules keeps the rules of the others.
+    rules: viewList(
+      store.flow.columns.map((column) => {
+        const rules = store.flow.rules;
+        return {
+          id: column.id,
+          title: column.title,
+          restrict: rules?.allowedMoves[column.id] !== undefined,
+          targets: rules?.allowedMoves[column.id] ?? [],
+          criteria: rules?.requiredConditions[column.id]?.includes('all_criteria_checked') === true,
+        };
+      }),
+      changes,
+      'flow_rules_list',
+      'flowRule',
+      flowRuleFields,
+    ),
     columns: viewList(store.flow.columns, changes, 'flow_list', 'flowColumn', flowColumnFields).map((column) => ({
       id: column.id,
       title: column.title,
@@ -582,11 +598,37 @@ export function stepsData(view: StepsView): JsonObject {
  * an empty ledger), the empty-state sentence (empty with steps), the rows, newest first, and `last`, the newest row
  * alone, for the answer form. Read from the step ledger.
  */
-export function historyData(store: Store, specId: string, traceUrl: ((traceId: string) => string) | undefined): JsonObject {
+export function historyData(store: Store, specId: string, traceUrl: ((traceId: string) => string) | undefined, changes: Array<{ op: string }> = []): JsonObject {
   const history = specHistory(store.steps(), specId);
-  const rows = history.rows.map((row) => historyRowData(row, traceUrl));
-  return { totals: history.totals ? totalsLine(history.totals) : '', since: history.since, empty: history.empty, rows, last: rows.slice(0, 1) };
+  const all = history.rows.map((row) => historyRowData(row, traceUrl));
+  // A `data` change on `history_rows` views the rows; `last`, for the answer form, is always the newest step.
+  const rows = viewList(history.rows, changes, 'history_rows', 'historyRow', historyRowFields).map((row) => historyRowData(row, traceUrl));
+  return { totals: history.totals ? totalsLine(history.totals) : '', since: history.since, empty: history.empty, rows, last: all.slice(0, 1) };
 }
+
+/** The fields of a row of the History section (`FIELDS.historyRow`). */
+export const historyRowFields = (row: HistoryRow): Record<string, unknown> => ({
+  time: row.time,
+  agent: row.agent,
+  column: row.column,
+  outcome: row.outcome,
+  duration: row.duration,
+  reason: row.reason,
+  traceId: row.traceId,
+});
+
+/** The fields of a row of a spec's Traces section (`FIELDS.issueTrace`), read from the row as the panel gets it. */
+export const traceRowFields = (row: JsonObject): Record<string, unknown> => ({
+  time: row.time,
+  step: row.step,
+  outcome: row.outcome,
+  duration: row.duration,
+  cost: row.cost,
+  traceId: row.traceId,
+});
+
+/** The rows of a spec's Traces section with the view of `traces_list` applied; the rows as they were without one. The Langfuse panel's list is another component. */
+export const viewTraceRows = (rows: JsonObject[], changes: Array<{ op: string }>): JsonObject[] => viewList(rows, changes, 'traces_list', 'issueTrace', traceRowFields);
 
 /** What the Health panel shows before any check has run in this workspace. */
 export const HEALTH_NOT_CHECKED = 'Not checked yet.';
