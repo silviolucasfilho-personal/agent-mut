@@ -21,6 +21,12 @@ export const SCREEN_ACTIONS: readonly string[] = [...SCREEN_BUTTONS.map((button)
  */
 export const SAVE_SCREEN_ACTION = 'screens.save';
 
+/**
+ * The actions of the Customize control of a saved screen. Like `SAVE_SCREEN_ACTION` they are not in `SCREEN_ACTIONS`:
+ * `Runtime.run` lets them through only from a control that agent-mut added to a saved screen.
+ */
+export const CUSTOMIZE_ACTIONS: readonly string[] = ['screens.customize', 'screens.preview', 'screens.apply', 'screens.retry', 'screens.discard'];
+
 /** The status line when a generated screen sends an action that is not in `SCREEN_ACTIONS`. */
 export const screenRefused = (name: string): string => `This screen may not send the action "${name}".`;
 

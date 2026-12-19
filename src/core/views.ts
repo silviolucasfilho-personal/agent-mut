@@ -131,6 +131,17 @@ export class ViewStore {
     return entry;
   }
 
+  /** Overwrites the components of a saved screen (Customize on a saved screen); nothing is written when they are refused. */
+  update(id: string, components: Component[]): ScreenEntry {
+    const entry = this.get(id);
+    if (!entry) throw new Error(NO_SAVED_SCREEN);
+    const problem = screenProblem(components);
+    if (problem) throw new Error(`The screen cannot be saved: ${problem}.`);
+    const updated = { ...entry, components };
+    this.write(updated);
+    return updated;
+  }
+
   /** Renames a saved screen with the rules of Save. A refused file cannot be renamed: it can only be deleted. */
   rename(id: string, raw: unknown): ScreenEntry {
     const entry = this.get(id);

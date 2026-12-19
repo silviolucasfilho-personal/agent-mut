@@ -57,7 +57,7 @@ export const screensAgent: Agent = {
       const screen = textOf(input, 'screen', 40);
       const request = textOf(input, 'request', 4000);
       if (!request) throw new Error('Say what should change on this screen.');
-      const components = screenOf(dashboard.customizedApp(), dashboard.customTabRoot(screen)).filter((component) => !component.id.startsWith(SYSTEM_PREFIX));
+      const components = screenOf(dashboard.customizedScreen(screen), dashboard.customScreenRoot(screen)).filter((component) => !component.id.startsWith(SYSTEM_PREFIX));
       const answer = await tracedGeneration(
         context,
         'screens',
@@ -78,8 +78,8 @@ export const screensAgent: Agent = {
     },
     apply: (input, { store, dashboard }) => {
       const title = dashboard.saveCustomize(textOf(input, 'screen', 40));
-      store.log('screens', `customized the ${title} tab`);
-      dashboard.status(`The ${title} tab is customized.`);
+      store.log('screens', `customized the ${title} screen`);
+      dashboard.status(`The ${title} screen is customized.`);
     },
     retry: (_input, { dashboard }) => dashboard.retryCustomize(),
     discard: (_input, { dashboard }) => {
@@ -120,12 +120,12 @@ export const screensAgent: Agent = {
       const screen = textOf(input, 'screen', 40);
       if (input.confirm !== true) {
         const title = dashboard.askResetCustomization(screen);
-        dashboard.status(`Reset the ${title} tab to the default? Confirm in the tab.`);
+        dashboard.status(`Reset the ${title} screen to the default? Confirm on the screen.`);
         return;
       }
       const title = dashboard.resetCustomization(screen);
-      store.log('screens', `reset the customization of the ${title} tab`);
-      dashboard.status(`The ${title} tab is back to the default.`);
+      store.log('screens', `reset the customization of the ${title} screen`);
+      dashboard.status(`The ${title} screen is back to the default.`);
     },
     keep: (_input, { dashboard }) => {
       dashboard.keepScreen();
