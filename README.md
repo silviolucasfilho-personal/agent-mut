@@ -366,8 +366,13 @@ generated screen). Because the changes sit on top of the built-in tab, a new col
   ignored: the built-in tab is shown with a one-line note, and the refusal is written once to the activity log (agent
   `views`). The workspace starts as usual.
 
-Asking the model for changes in words (Customize, preview, Save) and customizing modals and saved screens are not part
-of this version yet.
+Every tab and every panel (spec editor, answers, chat, trace tree, Health, Settings, run report, archive confirmation,
+Langfuse) gives its buttons, fields and pickers ids made of the screen and a role (`spec_save`, `answers_send`), never a
+counter, so that they are the same after a restart or a change of data. Reserved ids start with `sys_` and added
+components with `user_` (underscore, not a dot). Customizing a panel is not available yet.
+
+Asking the model for changes in words (Customize, preview, Save) and customizing panels and saved screens are not part
+of this version yet; the stored files and their checks are.
 
 ## Harnesses
 

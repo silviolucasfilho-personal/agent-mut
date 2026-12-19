@@ -52,7 +52,7 @@ export function langfuseComponents(on: boolean): Component[] {
           ui.add('Text', { text: bind('duration'), variant: 'caption' }),
           ui.add('Text', { text: bind('cost'), variant: 'caption' }),
           ui.add('Text', { text: bind('open') }),
-          ui.button('Show the tree', event('spec.tree', { trace: bind('traceId') }), 'borderless'),
+          ui.button('Show the tree', event('spec.tree', { trace: bind('traceId') }), 'borderless', 'langfuse_trace_tree'),
         ],
         { align: 'center' },
       ),
@@ -67,7 +67,7 @@ export function langfuseComponents(on: boolean): Component[] {
       ui.add('Text', { text: bind('/prompts/state'), plain: true, variant: 'caption' }, 'langfuse_prompts_state'),
       // A Column, not a List: no rows take no room, also in the Markdown render.
       ui.column(each('/prompts/rows', prompt), {}, 'langfuse_prompts'),
-      ui.button('Create missing prompts', event('langfuse.push')),
+      ui.button('Create missing prompts', event('langfuse.push'), undefined, 'langfuse_push_button'),
       ui.add('Text', { text: bind('/push'), plain: true }, 'langfuse_push'),
       ui.add('Divider'),
       ui.text('Traces', 'h4'),
@@ -86,7 +86,7 @@ export function langfuseComponents(on: boolean): Component[] {
       ),
       // Off each time the panel opens: the costs take a request per trace, the list only one.
       ui.add('CheckBox', { label: 'Show cost', value: filters.showCost }, 'langfuse_show_cost'),
-      ui.button('Search', event('langfuse.traces', filters), 'primary'),
+      ui.button('Search', event('langfuse.traces', filters), 'primary', 'langfuse_search'),
       ui.add('Text', { text: bind('/traces/state'), plain: true, variant: 'caption', '@accessibility': { live: 'polite' } }, 'langfuse_traces_state'),
       ui.column(each('/traces/rows', trace), {}, 'langfuse_traces'),
       // Empty, and so hidden, unless "Show cost" was on and some costs were not read.
@@ -129,7 +129,7 @@ export function healthComponents(): Component[] {
       ui.add('Text', { text: bind('/health/summary'), plain: true }, 'health_summary'),
       // A Column, not a List: no rows take no room, also in the Markdown render.
       ui.column(each('/health/rows', row), {}, 'health_rows'),
-      ui.row([ui.button('Check again', event('doctor.run'), 'primary'), ui.button('Close', event('surface.close', { surfaceId: HEALTH_SURFACE }))]),
+      ui.row([ui.button('Check again', event('doctor.run'), 'primary', 'health_check'), ui.button('Close', event('surface.close', { surfaceId: HEALTH_SURFACE }), undefined, 'health_close')]),
     ],
     {},
     'root',
@@ -151,8 +151,8 @@ export function chatComponents(): Component[] {
   const which = { message: bind('message'), proposal: bind('proposal') };
   const decide = ui.row(
     [
-      ui.add('Button', { child: ui.text(bind('add')), action: event('chat.accept', which), variant: 'primary' }),
-      ui.add('Button', { child: ui.text('Dismiss'), action: event('chat.dismiss', which) }),
+      ui.add('Button', { child: ui.text(bind('add')), action: event('chat.accept', which), variant: 'primary' }, 'chat_proposal_accept'),
+      ui.add('Button', { child: ui.text('Dismiss'), action: event('chat.dismiss', which) }, 'chat_proposal_dismiss'),
     ],
     {},
     'chat_proposal_open',
@@ -205,7 +205,7 @@ export function chatComponents(): Component[] {
       ui.add('Text', { text: bind('/chat/answering'), variant: 'caption', '@accessibility': { live: 'polite' } }, 'chat_answering'),
       ui.row([ui.row(each('/chat/suggestions', suggestion)), ui.row(each('/chat/ideas', idea))], {}, 'chat_suggestions'),
       ui.add('TextField', { label: 'Message', value: bind('/input'), variant: 'longText' }, 'chat_input'),
-      ui.row([ui.button('Send', event('chat.send', { text: bind('/input') }), 'primary'), ui.button('New conversation', event('chat.new'))]),
+      ui.row([ui.button('Send', event('chat.send', { text: bind('/input') }), 'primary', 'chat_send'), ui.button('New conversation', event('chat.new'), undefined, 'chat_new')], {}, 'chat_buttons'),
     ],
     {},
     'root',
@@ -292,7 +292,7 @@ export function answerComponents(store: Store, spec: Spec): Component[] {
     const path = `/answers/${question.id}`;
     const inputs: string[] = [plain(`${index + 1}. ${question.text}`, 'h4')];
     if (question.kind === 'text') {
-      inputs.push(ui.add('TextField', { label: 'Your answer', value: bind(`${path}/text`), variant: 'longText' }));
+      inputs.push(ui.add('TextField', { label: 'Your answer', value: bind(`${path}/text`), variant: 'longText' }, `answer_${question.id}_text`));
     } else {
       inputs.push(
         ui.add('ChoicePicker', {
@@ -301,11 +301,11 @@ export function answerComponents(store: Store, spec: Spec): Component[] {
           value: bind(`${path}/pick`),
           variant: question.kind === 'one' ? 'mutuallyExclusive' : 'multipleSelection',
           displayStyle: 'checkbox',
-        }),
-        ui.add('TextField', { label: 'Other (an answer that is not in the list)', value: bind(`${path}/other`), variant: 'shortText' }),
+        }, `answer_${question.id}_pick`),
+        ui.add('TextField', { label: 'Other (an answer that is not in the list)', value: bind(`${path}/other`), variant: 'shortText' }, `answer_${question.id}_other`),
       );
     }
-    return ui.add('Card', { child: ui.column(inputs) });
+    return ui.add('Card', { child: ui.column(inputs) }, `answer_${question.id}`);
   });
 
   ui.column(
@@ -318,10 +318,10 @@ export function answerComponents(store: Store, spec: Spec): Component[] {
       ui.column(each('/history/last', historyRow(ui)), {}, 'answer_last_step'),
       ...boxes,
       ui.row([
-        ui.button('Send answers', event('spec.answer', { id: bind('/spec/id'), answers: bind('/answers') }), 'primary'),
-        ui.button('Open the full spec', event('spec.edit', { id: bind('/spec/id') })),
-        ui.button('Clear the mark without answering', event('spec.clear', { id: bind('/spec/id') })),
-      ]),
+        ui.button('Send answers', event('spec.answer', { id: bind('/spec/id'), answers: bind('/answers') }), 'primary', 'answers_send'),
+        ui.button('Open the full spec', event('spec.edit', { id: bind('/spec/id') }), undefined, 'answers_open_spec'),
+        ui.button('Clear the mark without answering', event('spec.clear', { id: bind('/spec/id') }), undefined, 'answers_clear'),
+      ], {}, 'answers_buttons'),
     ],
     {},
     'root',
@@ -347,7 +347,7 @@ export function tracesSection(store: Store, traceReads: TraceReads | undefined, 
           ui.add('Text', { text: bind('duration'), variant: 'caption' }),
           ui.add('Text', { text: bind('cost'), variant: 'caption' }),
           ui.add('Text', { text: bind('open') }),
-          ui.button('Show the tree', event('spec.tree', { trace: bind('traceId') }), 'borderless'),
+          ui.button('Show the tree', event('spec.tree', { trace: bind('traceId') }), 'borderless', 'trace_tree_button'),
         ],
         { align: 'center' },
       ),
@@ -363,7 +363,7 @@ export function tracesSection(store: Store, traceReads: TraceReads | undefined, 
     ui.add('List', { children: each('/traces/rows', row) }, 'traces_list'),
     // Empty, and so hidden, unless *Show costs* was pressed and some costs were not read.
     ui.add('Text', { text: bind('/traces/costs'), variant: 'caption' }, 'traces_costs'),
-    ui.button('Refresh', event('spec.traces', { id: bind('/spec/id') })),
+    ui.button('Refresh', event('spec.traces', { id: bind('/spec/id') }), undefined, 'traces_refresh'),
     ui.row(each('/traces/showCosts', showCosts), {}, 'traces_costs_button'),
   ];
 }
@@ -383,20 +383,20 @@ export interface EditorDeps {
 function dependencySection(ui: Builder, view: DependencyView, picker: DepPicker): string[] {
   const row = (buttons: string[], id: string): string =>
     ui.row([ui.add('Text', { text: bind('label'), plain: true, weight: 1 }), ui.add('Badge', { text: bind('column'), tone: bind('tone') }), ...buttons], { align: 'center' }, id);
-  const open = (): string => ui.button('Open', event('spec.open', { id: bind('id') }), 'borderless');
+  const open = (id: string): string => ui.button('Open', event('spec.open', { id: bind('id') }), 'borderless', id);
   const section = [ui.text('Dependencies', 'h4'), ui.text('Depends on', 'h5')];
   if (view.selected.length === 0) section.push(ui.text('None.', 'caption'));
   else {
-    const remove = ui.button('Remove', event('spec.depRemove', { id: bind('/spec/id'), dep: bind('id') }), 'borderless');
-    section.push(ui.column(each('/spec/deps/selected', row([ui.row(each('open', open())), remove], 'dep_selected_row')), {}, 'deps_selected'));
+    const remove = ui.button('Remove', event('spec.depRemove', { id: bind('/spec/id'), dep: bind('id') }), 'borderless', 'dep_remove');
+    section.push(ui.column(each('/spec/deps/selected', row([ui.row(each('open', open('dep_selected_open'))), remove], 'dep_selected_row')), {}, 'deps_selected'));
   }
-  if (view.blocks.length > 0) section.push(ui.text('Blocks', 'h5'), ui.column(each('/spec/deps/blocks', row([open()], 'dep_blocks_row')), {}, 'deps_blocks'));
-  section.push(ui.button(picker.open ? 'Done adding' : 'Add dependency', event('spec.depToggle', { id: bind('/spec/id') })));
+  if (view.blocks.length > 0) section.push(ui.text('Blocks', 'h5'), ui.column(each('/spec/deps/blocks', row([open('dep_blocks_open')], 'dep_blocks_row')), {}, 'deps_blocks'));
+  section.push(ui.button(picker.open ? 'Done adding' : 'Add dependency', event('spec.depToggle', { id: bind('/spec/id') }), undefined, 'deps_toggle'));
   if (!picker.open) return section;
   const input = { filter: bind('/spec/depPicker/input/filter'), showDone: bind('/spec/depPicker/input/showDone') };
-  const add = ui.button('Add', event('spec.depAdd', { id: bind('/spec/id'), dep: bind('id') }), 'borderless');
+  const add = ui.button('Add', event('spec.depAdd', { id: bind('/spec/id'), dep: bind('id') }), 'borderless', 'dep_add');
   section.push(
-    ui.row([ui.add('TextField', { label: 'Filter', value: input.filter }, 'deps_filter'), ui.button('Apply', event('spec.depFilter', { id: bind('/spec/id'), ...input }))], { align: 'end' }),
+    ui.row([ui.add('TextField', { label: 'Filter', value: input.filter }, 'deps_filter'), ui.button('Apply', event('spec.depFilter', { id: bind('/spec/id'), ...input }), undefined, 'deps_apply')], { align: 'end' }),
     ui.add('CheckBox', { label: 'Show Done specs', value: input.showDone }, 'deps_show_done'),
     ui.add('Text', { text: bind('/spec/deps/caption'), plain: true, variant: 'caption' }, 'deps_caption'),
     ui.column(each('/spec/deps/candidates', row([add], 'dep_candidate_row')), {}, 'deps_candidates'),
@@ -420,12 +420,13 @@ export function editorComponents(store: Store, traceReads: TraceReads | undefine
         dependencies: bind('/spec/depSel'),
       }),
       'primary',
+      'spec_save',
     ),
-    ui.button('Clear "human needed"', event('spec.clear', { id: bind('/spec/id') })),
+    ui.button('Clear "human needed"', event('spec.clear', { id: bind('/spec/id') }), undefined, 'spec_clear'),
   ];
-  actions.push(ui.button('Archive', event('spec.archive', { id: bind('/spec/id') })));
+  actions.push(ui.button('Archive', event('spec.archive', { id: bind('/spec/id') }), undefined, 'spec_archive'));
   if (flow.columns.some((column) => column.agent)) {
-    actions.push(ui.button("Run the column's agent", event('spec.run', { id: bind('/spec/id') })));
+    actions.push(ui.button("Run the column's agent", event('spec.run', { id: bind('/spec/id') }), undefined, 'spec_run'));
   }
   ui.column(
     [
@@ -436,16 +437,16 @@ export function editorComponents(store: Store, traceReads: TraceReads | undefine
       // Always there, so that a spec that gains its issue while the panel is open shows the link at once: the text is
       // empty (and hidden) unless Langfuse is connected and the spec has an issue.
       ui.add('Text', { text: bind('/spec/traces'), variant: 'caption' }, 'spec_traces'),
-      ui.add('TextField', { label: 'Title', value: bind('/spec/title') }),
+      ui.add('TextField', { label: 'Title', value: bind('/spec/title') }, 'spec_title'),
       ui.add('ChoicePicker', {
         label: 'Column',
         options: flow.columns.map((column) => ({ label: column.title, value: column.id })),
         value: bind('/spec/columnSel'),
         displayStyle: 'chips',
-      }),
+      }, 'spec_column'),
       ...dependencySection(ui, dependencyView(store, specId, sel, picker), picker),
-      ui.add('TextField', { label: 'Spec (Markdown)', value: bind('/spec/body'), variant: 'longText' }),
-      ui.row(actions),
+      ui.add('TextField', { label: 'Spec (Markdown)', value: bind('/spec/body'), variant: 'longText' }, 'spec_body'),
+      ui.row(actions, {}, 'spec_actions'),
       ...tracesSection(store, traceReads, ui, specId),
       // The steps of the step ledger, with or without Langfuse: the totals line and the rows, or the empty state.
       ui.column(
@@ -485,9 +486,9 @@ export function confirmArchiveComponents(spec: Spec): Component[] {
       ui.text('Archive this spec?', 'h3'),
       ui.text(`"${spec.title}" leaves the board and its issue is closed as "not planned". You can restore it from the Archived tab.`),
       ui.row([
-        ui.button('Archive', event('spec.archiveConfirm', { id: bind('/spec/id') }), 'primary'),
-        ui.button('Cancel', event('surface.close', { surfaceId: ARCHIVE_SURFACE })),
-      ]),
+        ui.button('Archive', event('spec.archiveConfirm', { id: bind('/spec/id') }), 'primary', 'archive_confirm_button'),
+        ui.button('Cancel', event('surface.close', { surfaceId: ARCHIVE_SURFACE }), undefined, 'archive_cancel'),
+      ], {}, 'archive_buttons'),
     ],
     {},
     'root',
@@ -511,14 +512,14 @@ export function settingsComponents(apiKeySet: boolean): Component[] {
         value: bind('/settings/harness'),
         variant: 'mutuallyExclusive',
         displayStyle: 'chips',
-      }),
+      }, 'settings_provider'),
       ui.text('Through the Anthropic API these calls are billed per token on your key; through the Claude Code CLI they count against its usage limit.', 'caption'),
-      ui.add('TextField', { label: "Model (optional; empty means the provider's default)", value: bind('/settings/model') }),
-      ui.text(bind('/settings/current')),
+      ui.add('TextField', { label: "Model (optional; empty means the provider's default)", value: bind('/settings/model') }, 'settings_model'),
+      ui.text(bind('/settings/current'), undefined, 'settings_current'),
       ui.row([
-        ui.button('Save', event('settings.save', { harness: bind('/settings/harness'), model: bind('/settings/model') }), 'primary'),
-        ui.button('Close', event('surface.close', { surfaceId: SETTINGS_SURFACE })),
-      ]),
+        ui.button('Save', event('settings.save', { harness: bind('/settings/harness'), model: bind('/settings/model') }), 'primary', 'settings_save'),
+        ui.button('Close', event('surface.close', { surfaceId: SETTINGS_SURFACE }), undefined, 'settings_close'),
+      ], {}, 'settings_buttons'),
     ],
     {},
     'root',

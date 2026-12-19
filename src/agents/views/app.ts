@@ -41,9 +41,9 @@ export function appComponents(ctx: AppContext): Component[] {
       ui.add('Text', { text: bind('/info'), variant: 'caption', weight: 1 }),
       // The label says the current state; pressing it switches.
       ui.add('Button', { child: ui.text(bind('/autoSync')), action: event('sync.auto'), variant: 'borderless' }, 'auto_sync'),
-      ui.button('Sync with GitHub', event('sync.run'), 'primary'),
-      ui.button('Chat', event('chat.open'), 'borderless'),
-      ui.button('Settings', event('settings.open'), 'borderless'),
+      ui.button('Sync with GitHub', event('sync.run'), 'primary', 'sync_button'),
+      ui.button('Chat', event('chat.open'), 'borderless', 'chat_button'),
+      ui.button('Settings', event('settings.open'), 'borderless', 'settings_button'),
       // "Health", or "Health · N failed" after a check with failures (`healthLabel`). Fixed ids keep the generated ids as they were.
       ui.add('Button', { child: ui.add('Text', { text: bind('/healthLabel') }, 'health_label'), action: event('doctor.run'), variant: 'borderless' }, 'health_button'),
       // Shown with Langfuse on and off: the panel says when it is off.
@@ -61,8 +61,8 @@ export function appComponents(ctx: AppContext): Component[] {
         placeholder: 'e.g. "Use the columns Ideas, Doing, Done" or "Show a table of the specs that are not shared"',
         value: bind('/prompt'),
         weight: 1,
-      }),
-      ui.button('Ask', event('assistant.prompt', { prompt: bind('/prompt') })),
+      }, 'ask_prompt'),
+      ui.button('Ask', event('assistant.prompt', { prompt: bind('/prompt') }), undefined, 'ask_button'),
     ],
     { align: 'end' },
   );
@@ -131,8 +131,8 @@ export function boardTab(ui: Builder, ctx: AppContext): string {
     ui.row(
       [
         ui.add('Text', { text: bind('/run/summary'), weight: 1 }, 'run_summary'),
-        ui.button('Start run', event('run.start'), 'primary'),
-        ui.button('Stop run', event('run.stop')),
+        ui.button('Start run', event('run.start'), 'primary', 'run_start_button'),
+        ui.button('Stop run', event('run.stop'), undefined, 'run_stop_button'),
         // Fixed ids, so that the generated ids of the rest of the surface stay as they were.
         ui.add('Button', { child: ui.add('Text', { text: 'Report' }, 'run_report_label'), action: event('run.report') }, 'run_report_button'),
       ],
@@ -143,7 +143,7 @@ export function boardTab(ui: Builder, ctx: AppContext): string {
     ui.row(
       [
         ui.add('TextField', { label: 'New spec', placeholder: 'What should be built?', value: bind('/draft/title'), weight: 1 }, 'board_new_title'),
-        ui.button('Add spec', event('spec.create', { title: bind('/draft/title') })),
+        ui.button('Add spec', event('spec.create', { title: bind('/draft/title') }), undefined, 'board_add_spec'),
       ],
       { align: 'end' },
       'board_new_row',
@@ -179,13 +179,13 @@ export function flowTab(ui: Builder, ctx: AppContext): string {
     {
       child: ui.row(
         [
-          ui.add('TextField', { label: 'Column', value: bind('title'), weight: 2 }),
-          ui.add('ChoicePicker', { label: 'Agent', options: agentOptions, value: bind('agentSel'), displayStyle: 'chips', weight: 3 }),
-          ui.add('TextField', { label: 'Limit', placeholder: 'none', value: bind('wip'), variant: 'number' }),
-          ui.add('CheckBox', { label: 'Closes the issue', value: bind('closes') }),
-          ui.button('↑', event('flow.up', { id: bind('id'), ...all }), 'borderless'),
-          ui.button('↓', event('flow.down', { id: bind('id'), ...all }), 'borderless'),
-          ui.button('Remove', event('flow.remove', { id: bind('id'), ...all }), 'borderless'),
+          ui.add('TextField', { label: 'Column', value: bind('title'), weight: 2 }, 'flow_column_title'),
+          ui.add('ChoicePicker', { label: 'Agent', options: agentOptions, value: bind('agentSel'), displayStyle: 'chips', weight: 3 }, 'flow_column_agent'),
+          ui.add('TextField', { label: 'Limit', placeholder: 'none', value: bind('wip'), variant: 'number' }, 'flow_column_limit'),
+          ui.add('CheckBox', { label: 'Closes the issue', value: bind('closes') }, 'flow_column_closes'),
+          ui.button('↑', event('flow.up', { id: bind('id'), ...all }), 'borderless', 'flow_column_up'),
+          ui.button('↓', event('flow.down', { id: bind('id'), ...all }), 'borderless', 'flow_column_down'),
+          ui.button('Remove', event('flow.remove', { id: bind('id'), ...all }), 'borderless', 'flow_column_remove'),
         ],
         { align: 'end' },
       ),
@@ -199,9 +199,9 @@ export function flowTab(ui: Builder, ctx: AppContext): string {
       child: ui.row(
         [
           ui.text(bind('title'), 'h4'),
-          ui.add('CheckBox', { label: 'Only allow moves to:', value: bind('restrict') }),
-          ui.add('ChoicePicker', { label: 'Allowed targets', options: targetOptions, value: bind('targets'), variant: 'multipleSelection', displayStyle: 'chips', weight: 3 }),
-          ui.add('CheckBox', { label: 'Entering needs all acceptance criteria checked', value: bind('criteria') }),
+          ui.add('CheckBox', { label: 'Only allow moves to:', value: bind('restrict') }, 'rules_restrict'),
+          ui.add('ChoicePicker', { label: 'Allowed targets', options: targetOptions, value: bind('targets'), variant: 'multipleSelection', displayStyle: 'chips', weight: 3 }, 'rules_targets'),
+          ui.add('CheckBox', { label: 'Entering needs all acceptance criteria checked', value: bind('criteria') }, 'rules_criteria'),
         ],
         { align: 'center' },
       ),
@@ -218,9 +218,9 @@ export function flowTab(ui: Builder, ctx: AppContext): string {
     ui.add('List', { children: each('/flow/columns', flowRow) }, 'flow_list'),
     ui.row(
       [
-        ui.add('TextField', { label: 'New column', value: bind('/flow/newTitle'), weight: 1 }),
-        ui.button('Add column', event('flow.add', { title: bind('/flow/newTitle'), ...all })),
-        ui.button('Save flow', event('flow.save', all), 'primary'),
+        ui.add('TextField', { label: 'New column', value: bind('/flow/newTitle'), weight: 1 }, 'flow_new_title'),
+        ui.button('Add column', event('flow.add', { title: bind('/flow/newTitle'), ...all }), undefined, 'flow_add_button'),
+        ui.button('Save flow', event('flow.save', all), 'primary', 'flow_save_button'),
       ],
       { align: 'end' },
       'flow_add_row',
@@ -237,6 +237,7 @@ export function flowTab(ui: Builder, ctx: AppContext): string {
             'Save checks',
             event('checks.save', { install: bind('/flow/checks/install'), commands: bind('/flow/checks/commands'), timeoutSeconds: bind('/flow/checks/timeoutSeconds') }),
             'primary',
+            'flow_checks_save',
           ),
         ]
       : []),
@@ -250,7 +251,7 @@ export function flowTab(ui: Builder, ctx: AppContext): string {
             'flow_rules_help',
           ),
           ui.add('List', { children: each('/flow/rules', rulesRow) }, 'flow_rules_list'),
-          ui.button('Save rules', event('rules.save', { rows: bind('/flow/rules') }), 'primary'),
+          ui.button('Save rules', event('rules.save', { rows: bind('/flow/rules') }), 'primary', 'flow_rules_save'),
         ]
       : []),
   ], {}, 'flow_tab');
@@ -267,8 +268,8 @@ export function agentsTab(ui: Builder, ctx: AppContext): string {
           ui.add('Badge', { text: bind('harness') }),
           ui.add('Badge', { text: bind('tools'), tone: bind('toolsTone') }),
           ui.add('Badge', { text: bind('state'), tone: bind('tone') }),
-          ui.button('Edit', event('agent.edit', { name: bind('name') }), 'borderless'),
-          ui.button('Delete', event('agent.delete', { name: bind('name') }), 'borderless'),
+          ui.button('Edit', event('agent.edit', { name: bind('name') }), 'borderless', 'agents_edit'),
+          ui.button('Delete', event('agent.delete', { name: bind('name') }), 'borderless', 'agents_delete'),
         ],
         { align: 'center' },
       ),
@@ -335,8 +336,8 @@ export function agentsTab(ui: Builder, ctx: AppContext): string {
       'agents_without_tools_help',
     ),
     ui.row([
-      ui.button('Draft with the model', event('agent.draft', { name: draft.name, description: draft.description })),
-      ui.button('Save agent', event('agent.save', draft), 'primary'),
+      ui.button('Draft with the model', event('agent.draft', { name: draft.name, description: draft.description }), undefined, 'agents_draft'),
+      ui.button('Save agent', event('agent.save', draft), 'primary', 'agents_save'),
     ], {}, 'agents_buttons'),
   ], {}, 'agents_tab');
 }
@@ -352,7 +353,7 @@ export function activityTab(ui: Builder, ctx: AppContext): string {
     ui.row(
       [
         ui.add('TextField', { label: 'Filter', placeholder: 'Text in the agent, the message or the trace id', value: filter.text, weight: 1 }, 'activity_filter'),
-        ui.button('Apply filter', event('activity.filter', filter)),
+        ui.button('Apply filter', event('activity.filter', filter), undefined, 'activity_apply'),
       ],
       { align: 'end' },
       'activity_filter_row',
@@ -407,8 +408,8 @@ export function stepsTab(ui: Builder, ctx: AppContext): string {
       ui.row(
         [
           ui.add('TextField', { label: 'Spec', placeholder: 'An issue number (121 or #121) or a card id (s62)', value: filter.spec, weight: 1 }, 'steps_spec'),
-          ui.button('Apply', apply),
-          ui.button('Clear filters', event('steps.clear'), 'borderless'),
+          ui.button('Apply', apply, undefined, 'steps_apply'),
+          ui.button('Clear filters', event('steps.clear'), 'borderless', 'steps_clear'),
         ],
         { align: 'end' },
       ),
@@ -507,7 +508,7 @@ export function archivedTab(ui: Builder, _ctx: AppContext): string {
           ui.column([ui.text(bind('title'))], { weight: 1 }),
           ui.add('Badge', { text: bind('ref') }),
           ui.add('Badge', { text: bind('state'), tone: bind('tone') }),
-          ui.button('Restore', event('spec.restore', { id: bind('id') }), 'borderless'),
+          ui.button('Restore', event('spec.restore', { id: bind('id') }), 'borderless', 'archived_restore'),
         ],
         { align: 'center' },
       ),

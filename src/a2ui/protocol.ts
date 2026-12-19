@@ -57,9 +57,10 @@ export class Builder {
     return this.add('Text', variant ? { text, variant } : { text }, id);
   }
 
-  button(label: string, action: JsonObject, variant?: string): string {
-    const child = this.text(label);
-    return this.add('Button', variant ? { child, action, variant } : { child, action });
+  /** A Button with a Text child; a fixed `id` makes the button targetable (its label gets `<id>_label`). */
+  button(label: string, action: JsonObject, variant?: string, id?: string): string {
+    const child = this.text(label, undefined, id ? `${id}_label` : undefined);
+    return this.add('Button', variant ? { child, action, variant } : { child, action }, id);
   }
 
   row(children: Json, props: JsonObject = {}, id?: string): string {

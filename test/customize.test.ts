@@ -2,13 +2,16 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { surfacesOf } from '../src/a2ui/markdown.ts';
+import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import { Builder } from '../src/a2ui/protocol.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { appComponents } from '../src/agents/views/app.ts';
 import { customizedText } from '../src/agents/views/custom.ts';
+import { HISTORY_SECTION, answerComponents, chatComponents, confirmArchiveComponents, editorComponents, healthComponents, langfuseComponents, settingsComponents, treeComponents } from '../src/agents/views/panels.ts';
+import { createApp } from '../src/server.ts';
+import { Store } from '../src/core/store.ts';
 import { applyChanges, validateChanges } from '../src/core/customize.ts';
 import type { Change } from '../src/core/customize.ts';
 import { ViewStore, viewsDir } from '../src/core/views.ts';
@@ -23,8 +26,16 @@ const byId = (components: Component[], id: string): Component | undefined => com
 const childrenOf = (components: Component[], id: string): unknown[] => (byId(components, id)?.children as unknown[] | undefined) ?? [];
 const customFile = (dir: string, screen: string): string => join(dir, '.agent-mut', 'views', 'custom', `${screen}.json`);
 const storeOf = (dir: string): ViewStore => new ViewStore(viewsDir(join(dir, '.agent-mut')));
-/** The ids that a customization can target: every id that is not a counter id. */
-const targetable = (components: Component[]): string[] => components.map((component) => component.id).filter((id) => !/^(app|c)_[a-z]+_\d+$/.test(id));
+const COUNTER_ID = /^[a-z]+_[a-z]+_\d+$/;
+/** The kinds of component that a person uses or that hold the data: each needs an id that is not a counter. */
+const TARGETABLE = new Set(['Button', 'TextField', 'ChoicePicker', 'CheckBox', 'Tree', 'DependencyGraph', 'KanbanColumn', 'KanbanCard']);
+/** The ids of two builds of one screen with different data are equal, unique, and none of a targetable kind is a counter id. */
+function assertStableIds(name: string, first: Component[], second: Component[]): void {
+  const ids = (components: Component[]): string[] => components.map((component) => component.id);
+  assert.deepEqual(ids(second), ids(first), name);
+  assert.equal(new Set(ids(first)).size, first.length, `${name}: ids are unique`);
+  for (const component of first) assert.ok(!TARGETABLE.has(component.component) || !COUNTER_ID.test(component.id), `${name}: ${component.component} ${component.id} has a counter id`);
+}
 
 const sample: Component[] = [
   { id: 'root', component: 'Column', children: ['a', 'b', 'c'] },
@@ -42,18 +53,60 @@ test('Builder gives a component the id it is given, and a counter id otherwise',
   assert.equal(ui.text('w'), 't_text_2');
 });
 
-test('every id of the app surface that is not a counter id is the same across builds with different data, and unique', async () => {
+test('the ids of the app surface are the same across builds with different data, unique, and none of a targetable kind is a counter id', async () => {
   const plain = workspace();
   const busy = workspace();
   busy.store.createSpec({ title: 'Login' });
-  const ids = (w: typeof plain): string[] => targetable(appComponents({ store: w.store, admin: true, apiKeySet: false })).filter((id) => !id.startsWith('board_column_'));
-  const first = ids(plain);
+  const build = (w: typeof plain): Component[] => appComponents({ store: w.store, admin: true, apiKeySet: false });
+  // The column ids come from the flow itself, one per column: they are the per-item keys.
+  const withoutColumns = (components: Component[]): Component[] => components.filter((component) => !component.id.startsWith('board_column_'));
+  const first = build(plain);
   await busy.act('flow.add', { columns: busy.store.flow.columns.map((c) => ({ id: c.id, title: c.title, agentSel: ['none'], wip: '', closes: false })), title: 'QA' });
   await settle();
-  assert.deepEqual(ids(busy), first);
-  assert.equal(new Set(first).size, first.length);
+  const second = build(busy);
+  assert.ok(second.some((component) => component.id === 'board_column_qa'));
+  assertStableIds('app', withoutColumns(first), withoutColumns(second));
   // Each tab has its top component, which the customization is applied inside.
-  for (const tab of ['board', 'flow', 'agents', 'activity', 'steps', 'archived', 'dependencies', 'insights', 'screens']) assert.ok(first.includes(`${tab}_tab`), tab);
+  for (const tab of ['board', 'flow', 'agents', 'activity', 'steps', 'archived', 'dependencies', 'insights', 'screens']) assert.ok(first.some((component) => component.id === `${tab}_tab`), tab);
+});
+
+test('the ids of every modal are the same across builds with different data, unique, and none of a targetable kind is a counter id', async () => {
+  const plain = workspace();
+  const busy = workspace();
+  const one = plain.store.createSpec({ title: 'Login', body: 'Short' });
+  const two = busy.store.createSpec({ title: 'Signup', body: 'Longer text\n\n- a\n- b' });
+  for (const [w, spec, option] of [[plain, one, 'Yes'], [busy, two, 'Maybe']] as const) {
+    w.store.setHumanNeeded(spec.id, 'Unsure', { askedBy: 'agent', askedAt: '2026-01-01T00:00:00Z', questions: [{ id: 'q1', text: 'Which?', kind: 'one', options: [option, 'No'] }] });
+  }
+  await busy.act('flow.add', { columns: busy.store.flow.columns.map((c) => ({ id: c.id, title: c.title, agentSel: ['none'], wip: '', closes: false })), title: 'QA' });
+  await settle();
+  const answers = (w: typeof plain, id: string): Component[] => answerComponents(w.store, w.store.getSpec(id)!);
+  assertStableIds('answers', answers(plain, one.id), answers(busy, two.id));
+  assertStableIds('spec editor', editorComponents(plain.store, undefined, one.id), editorComponents(busy.store, undefined, two.id));
+  assertStableIds('archive', confirmArchiveComponents(plain.store.getSpec(one.id)!), confirmArchiveComponents(busy.store.getSpec(two.id)!));
+  assertStableIds('chat', chatComponents(), chatComponents());
+  assertStableIds('trace tree', treeComponents(), treeComponents());
+  assertStableIds('health', healthComponents(), healthComponents());
+  assertStableIds('settings', settingsComponents(false), settingsComponents(true));
+  assertStableIds('langfuse', langfuseComponents(true), langfuseComponents(true));
+  // The History section is found by its role, not by the spec: one customization fits every spec.
+  assert.ok(editorComponents(busy.store, undefined, two.id).some((component) => component.id === HISTORY_SECTION));
+});
+
+test('agent-mut render shows the customized Board tab, from the files and with no model call', () => {
+  const dir = tempProject();
+  const shown = (): string => {
+    const model = new NoModelLlm();
+    const app = createApp({ store: new Store(dir), llm: model, github: undefined });
+    const view = surfacesOf(app.surfaces.snapshot()).find((item) => item.surfaceId === APP_SURFACE)!;
+    assert.equal(model.calls, 0);
+    return renderMarkdown(view, { tab: 'Board' }).markdown;
+  };
+  assert.match(shown(), /Iteration/);
+  storeOf(dir).saveCustomization('board', hideIteration);
+  const customized = shown();
+  assert.doesNotMatch(customized, /\*\*Iteration:\*\*/);
+  assert.match(customized, /Customized/);
 });
 
 test('validateChanges rejects an unknown op, an action or binding change, the Customize and Reset controls, a cycle and a disallowed action', () => {
