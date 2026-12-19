@@ -6,7 +6,7 @@
 import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component, Json } from '../a2ui/protocol.ts';
 import { screenActionProblems } from '../agents/actions/screen.ts';
-import { FIELDS, dataTarget, validateView } from './dataview.ts';
+import { FIELDS, dataTarget, describeView, validateView } from './dataview.ts';
 import type { DataChange } from './dataview.ts';
 
 export type Change =
@@ -108,7 +108,8 @@ export function describeChange(change: Change): string {
     case 'add':
       return `Added: ${nameOf(change.components[0]?.id ?? 'component')} in ${nameOf(change.parent)}`;
     case 'data':
-      return `Shown differently: the data of ${nameOf(change.target)} (${Object.keys(change.view).join(', ') || 'no change'})`;
+      // The same words as the line above the list.
+      return `Shown differently: ${nameOf(change.target)}: ${describeView(change.view)}`;
   }
 }
 

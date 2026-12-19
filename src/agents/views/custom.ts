@@ -5,10 +5,10 @@
 
 import { validateComponents } from '../../a2ui/catalog.ts';
 import { Builder, bind, event } from '../../a2ui/protocol.ts';
-import type { Component } from '../../a2ui/protocol.ts';
+import type { Component, Json } from '../../a2ui/protocol.ts';
 import { applyChanges, describeChange, screenOf } from '../../core/customize.ts';
 import type { Change } from '../../core/customize.ts';
-import { activeViews, dataTarget, skippedViewParts } from '../../core/dataview.ts';
+import { BOARD_COLUMN_PREFIX, activeViews, dataTarget, describeView, skippedViewParts } from '../../core/dataview.ts';
 import type { ViewStore } from '../../core/views.ts';
 
 /**
@@ -74,8 +74,10 @@ export interface CustomizeSession {
 
 export const REQUEST_LABEL = 'What should change on this screen?';
 export const PREVIEW_BANNER = 'Preview, not saved';
-/** The text of the preview banner: how many of the new changes found no target, when some did not. */
-export const previewText = (skipped: number): string => (skipped === 0 ? PREVIEW_BANNER : `${PREVIEW_BANNER} · ${skipped} ${skipped === 1 ? 'change' : 'changes'} could not be applied`);
+
+/** The heading of the preview banner, and how many changes found no target, when some did not. Each change has its own line below. */
+export const previewText = (skipped: number): string =>
+  `${PREVIEW_BANNER}${skipped === 0 ? '' : ` · ${skipped} ${skipped === 1 ? 'change' : 'changes'} could not be applied`}`;
 
 /** The Customize control of a tab: the button, the request field, or the preview banner with Save, Try again and Discard. */
 function customizeRow(tab: { id: string }, session: CustomizeSession | undefined): Component[] {
@@ -116,6 +118,42 @@ function customizeRow(tab: { id: string }, session: CustomizeSession | undefined
 }
 
 /**
+ * `components` with, above each list that a `data` change views, its line (the text is at `/viewLines/<id>`, see
+ * `viewLines`) and a button: Show all, or Back to the view for a list in `showAll`. The Board's columns have no line.
+ */
+function withViewLines(components: Component[], changes: Change[], root: string, showAll: ReadonlySet<string>): Component[] {
+  const ui = new Builder('sys');
+  const inside = new Set(screenOf(components, root).map((component) => component.id));
+  let result = components;
+  for (const change of activeViews(changes)) {
+    const target = dataTarget(change.target);
+    if (!target || change.prop !== target.prop || change.target.startsWith(BOARD_COLUMN_PREFIX) || !inside.has(change.target)) continue;
+    const parent = result.find((component) => inside.has(component.id) && Array.isArray(component.children) && component.children.includes(change.target));
+    if (!parent) continue;
+    const id = `sys_${keyOf({ id: change.target })}_view`;
+    const all = showAll.has(change.target);
+    ui.row(
+      [
+        ui.add('Text', { text: bind(`/viewLines/${change.target}`), variant: 'caption', plain: true, weight: 1 }, `${id}_text`),
+        ui.add(
+          'Button',
+          {
+            child: ui.add('Text', { text: all ? 'Back to the view' : 'Show all' }, `${id}_label`),
+            action: event(all ? 'screens.showView' : 'screens.showAll', { target: change.target }),
+            variant: 'borderless',
+          },
+          `${id}_button`,
+        ),
+      ],
+      { align: 'center' },
+      id,
+    );
+    result = result.map((component) => (component === parent ? { ...component, children: (component.children as Json[]).flatMap((one) => (one === change.target ? [id, one] : [one])) } : component));
+  }
+  return result.concat(ui.components);
+}
+
+/**
  * `components` with every list that a `data` change aims at bound to the viewed data (for example `/graph/view/nodes`)
  * instead of the full data, which stays where it is for the other components. A target that is not there is left alone.
  */
@@ -137,9 +175,17 @@ function bindViews(components: Component[], changes: Change[], root: string): Co
  * `components` (the default components of one screen) with its stored customization applied, the previewed changes on
  * top of them, and the Customize control: first in a tab, last in a modal or a saved screen, so that what a modal
  * starts with stays. `confirming` is the screen whose Reset waits for a confirmation; `session` the screen that is being
- * customized. Nothing here throws: a customization that fails any check leaves the screen as it was.
+ * customized. `showAll` holds the lists that show their full data for now (kept in memory, never stored). Nothing here
+ * throws: a customization that fails any check leaves the screen as it was.
  */
-export function customizeScreen(components: Component[], views: ViewStore, screen: CustomScreen, confirming?: string, session?: CustomizeSession): Component[] {
+export function customizeScreen(
+  components: Component[],
+  views: ViewStore,
+  screen: CustomScreen,
+  confirming?: string,
+  session?: CustomizeSession,
+  showAll: ReadonlySet<string> = new Set(),
+): Component[] {
   let result = components;
   const stored: { changes: Change[]; note?: string } = screen.kind === 'saved' ? { changes: [] } : views.customization(screen.id);
   let note = stored.note;
@@ -166,7 +212,11 @@ export function customizeScreen(components: Component[], views: ViewStore, scree
       shownChanges.push(...session.changes);
     }
   }
-  if (shownChanges.length > 0) result = bindViews(result, shownChanges, screen.root);
+  if (shownChanges.length > 0) {
+    if (screen.kind === 'tab') result = withViewLines(result, shownChanges, screen.root, showAll);
+    // A list that shows all keeps its full data: it is not bound to the viewed data.
+    result = bindViews(result, shownChanges.filter((change) => change.op !== 'data' || !showAll.has(change.target)), screen.root);
+  }
   const top = result.find((component) => component.id === screen.root);
   const children = top?.children;
   if (!top || !Array.isArray(children)) return result;
@@ -186,6 +236,6 @@ export function customizeScreen(components: Component[], views: ViewStore, scree
 }
 
 /** `components` (the default app surface) with the customization of every tab applied, and the Customize control in each. */
-export function customizeApp(components: Component[], views: ViewStore, confirming?: string, session?: CustomizeSession): Component[] {
-  return CUSTOM_TABS.reduce((result, tab) => customizeScreen(result, views, tab, confirming, session), components);
+export function customizeApp(components: Component[], views: ViewStore, confirming?: string, session?: CustomizeSession, showAll: ReadonlySet<string> = new Set()): Component[] {
+  return CUSTOM_TABS.reduce((result, tab) => customizeScreen(result, views, tab, confirming, session, showAll), components);
 }

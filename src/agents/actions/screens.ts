@@ -149,6 +149,9 @@ export const screensAgent: Agent = {
       store.log('screens', `reset the customization of the ${title} screen`);
       dashboard.status(`The ${title} screen is back to the default.`);
     },
+    // The Show all and Back to the view buttons above a viewed list: for now only, nothing is stored.
+    showAll: (input, { dashboard }) => dashboard.showAllOf(textOf(input, 'target', 80), true),
+    showView: (input, { dashboard }) => dashboard.showAllOf(textOf(input, 'target', 80), false),
     keep: (_input, { dashboard }) => {
       dashboard.keepScreen();
       dashboard.status('Nothing was deleted.');

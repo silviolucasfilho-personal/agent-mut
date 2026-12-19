@@ -7,7 +7,7 @@ import type { Check, Level } from '../../cli/doctor.ts';
 import type { LogEntry, Spec, Store } from '../../core/store.ts';
 import { ACTIVITY_PAGE, filterActivity, formatCount } from '../../core/activity.ts';
 import { describeSpecUsage } from '../../core/budget.ts';
-import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyGraphView, applyView } from '../../core/dataview.ts';
+import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyGraphView, applyView, describeView } from '../../core/dataview.ts';
 import type { DataView } from '../../core/dataview.ts';
 import { DEFAULT_DONE_MODE, filterDone } from '../../core/doneFilter.ts';
 import type { DoneMode } from '../../core/doneFilter.ts';
@@ -181,6 +181,46 @@ export function graphData(store: Store, changes: Array<{ op: string }> = []): Js
   if (!change) return { nodes: graph.nodes, edges: graph.edges };
   const { nodes, edges } = applyGraphView(graph, change.view);
   return { nodes: graph.nodes, edges: graph.edges, view: { nodes, edges } };
+}
+
+/** The screen of each list that shows the line "Showing N of M" (the Board's columns have their count instead). */
+export const VIEW_LINE_SCREENS: Record<string, string> = { dependencies_graph: 'dependencies', archived_list: 'archived', activity_list: 'activity' };
+
+/**
+ * How many items the view of `target` keeps (`shown`) of what the list holds before it (`total`). For the graph these
+ * are the specs the view matches, not the neighbors it adds. Undefined for a list that has no line.
+ */
+function viewCount(store: Store, view: DataView, target: string, activity: ActivityView): { shown: number; total: number } | undefined {
+  if (target === 'dependencies_graph') {
+    const graph = dependencyGraph(store.specs(), store.flow);
+    // What the graph draws: with `withNeighbors`, the specs next to the matching ones count too.
+    return { shown: applyGraphView(graph, view).nodes.length, total: graph.nodes.length };
+  }
+  if (target === 'archived_list') {
+    const specs = store.archivedSpecs();
+    const fieldsOf = specFieldsOf(store);
+    return { shown: applyView(specs.map((spec) => fieldsOf(spec)), view, FIELDS.spec).items.length, total: specs.length };
+  }
+  if (target === 'activity_list') {
+    const found = filterActivity(store.activity(), activity);
+    return { shown: applyView(found.map((entry) => activityFields(entry)), view, FIELDS.activity).items.length, total: found.length };
+  }
+  return undefined;
+}
+
+/**
+ * The line above each list that a `data` change (`changes`) views, by target: "Showing 4 of 31: <the view in words>",
+ * or, for a list in `showAll`, "Showing all 31 (not applied: <the view in words>)". No model is called.
+ */
+export function viewLines(store: Store, changes: Array<{ op: string }>, showAll: ReadonlySet<string> = new Set(), activity: ActivityView = DEFAULT_ACTIVITY_VIEW): JsonObject {
+  const lines: JsonObject = {};
+  for (const change of activeViews(changes)) {
+    const count = viewCount(store, change.view, change.target, activity);
+    if (!count) continue;
+    const words = describeView(change.view);
+    lines[change.target] = showAll.has(change.target) ? `Showing all ${count.total} (not applied: ${words})` : `Showing ${count.shown} of ${count.total}: ${words}`;
+  }
+  return lines;
 }
 
 export function runData(store: Store): JsonObject {
