@@ -339,9 +339,32 @@ is read on, and its screen is ignored like its reply. A screen whose components 
 check, or are longer than 60,000 characters as JSON, is dropped: the reply is kept with one more
 line, such as "The screen could not be built: too large.".
 
+Under an answer with a generated screen there are **Open screen** and **Save screen**. *Save screen* asks for a name
+in the panel (at most 60 characters, as in the Screens tab) and saves the screen without opening it; it then shows in
+the Screens tab. An answer that opened a saved screen shows **Open "<name>"** and the line "This is a saved screen."
+(`screens.open`, no model call). Under the conversation, up to three saved screens (the most recently opened or saved
+first; after a restart the newest saved first) are buttons that open them without sending anything to the model; with no
+saved screen there are none. A request to change the screen in view ("hide the iteration row here", "customize this
+screen") starts the Customize preview of that screen (a saved screen that is open, else the tab) with its **Save**,
+**Try again** and **Discard**; with no tab in view, or the chip removed, the chat asks which screen. "Customize this screen"
+alone opens the request field.
+
+**Context.** Each message is sent with the tab that is open and, when a spec is open, that spec, so "this spec" and
+"here" work. A chip above the field ("About: #92 Chat screens", or "About: Board") shows it; **Remove** drops it for the
+message being written only, and the chip is back after that message. The message shows its context under it.
+
+**History.** *History* lists the earlier conversations, newest first, each with its date and first message; one click
+reopens it (`chat.reopen`), and it can be continued. *Delete* asks first (*Delete* / *Cancel*; `chat.delete` without
+`"confirm":true` only asks). Conversations are the files in `.agent-mut/chats/`, so they survive a restart. `agent-mut chat`
+has `/history`.
+
 ```sh
 agent-mut chat "Show the specs in Review as a table"   # prints the reply and "Screen: <title>"
 agent-mut act chat.screen '{"message":3}'               # opens the screen of message 3 again
+agent-mut act chat.saveScreen '{"message":3,"name":"Specs table"}'   # saves it (without "name" it only asks for one)
+agent-mut act chat.history                              # opens or closes the History list
+agent-mut act chat.reopen '{"id":"20261219-101500"}'    # continues an earlier conversation
+agent-mut act chat.delete '{"id":"20261219-101500","confirm":true}'
 ```
 
 ## Saved screens

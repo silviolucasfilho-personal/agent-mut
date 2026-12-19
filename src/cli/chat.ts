@@ -8,7 +8,7 @@ import type { JsonObject } from '../a2ui/protocol.ts';
 import { CHAT_STOPPED } from '../agents/chat.ts';
 import { APP_SURFACE, CHAT_STOPPED_MARK } from '../agents/dashboard.ts';
 import { Store } from '../core/store.ts';
-import type { ChatMessage } from '../core/store.ts';
+import type { ChatMessage, ChatSummary } from '../core/store.ts';
 import { createApp, runAndReport } from '../server.ts';
 import type { App } from '../server.ts';
 import type { CommandContext } from './commands.ts';
@@ -17,7 +17,7 @@ import { liveSnapshot, postAction, stdinText } from './live.ts';
 
 export const CHAT_USAGE = 'Usage: agent-mut chat [--new] [<message>]  (the message may be piped on stdin; on a terminal without one, a conversation starts)\n';
 /** What `/help` prints in the loop. */
-export const LOOP_HELP = ['/new   start a new conversation', '/help  list these commands', '/exit  end the chat (so does the end of input)'].join('\n');
+export const LOOP_HELP = ['/new   start a new conversation', '/history  list the earlier conversations', '/help  list these commands', '/exit  end the chat (so does the end of input)'].join('\n');
 export const NEW_CONVERSATION = 'A new conversation has started.';
 /** The earlier messages the loop prints when it starts. */
 export const HISTORY = 6;
@@ -31,6 +31,8 @@ export interface ChatAnswer {
   proposals: Array<{ title: string; body: string; change?: { state: string; result?: string } }>;
   /** The title of the screen it rendered; absent when it has none. The command line never opens it. */
   screen?: string;
+  /** The name of the saved screen it opened instead of making one; absent otherwise. */
+  opened?: string;
 }
 
 /** What the command needs from the chat. A refusal or failure is thrown with its reason. */
@@ -40,6 +42,8 @@ export interface ChatClient {
   newConversation(): Promise<void>;
   /** The newest `count` messages of the current conversation, oldest first. */
   history(count: number): Promise<ChatMessage[]>;
+  /** The stored conversations, newest first (the History list). */
+  conversations?(): Promise<ChatSummary[]>;
 }
 
 /** How a client reaches the chat: runs one of its actions (throwing the refusal) and reads the current conversation. */
@@ -48,6 +52,7 @@ interface ChatTransport {
   /** Calls `listener` with the step of the running answer each time it changes; returns how to stop listening. Absent when it cannot be seen. */
   watchSteps?(listener: (step: string) => void): () => void;
   messages(): ChatMessage[];
+  conversations(): ChatSummary[];
 }
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -92,10 +97,12 @@ function clientOf(transport: ChatTransport): ChatClient {
           ...(operation ? { change: { state, ...(result ? { result } : {}) } } : {}),
         })),
         ...(answer.screen ? { screen: answer.screen.title } : {}),
+        ...(answer.opened ? { opened: answer.opened.name } : {}),
       };
     },
     newConversation: () => transport.act('chat.new', {}),
     history: async (count) => (count > 0 ? transport.messages().slice(-count) : []),
+    conversations: async () => transport.conversations(),
   };
 }
 
@@ -104,6 +111,7 @@ export function localChat(app: App): ChatClient {
   return clientOf({
     act: async (name, context) => throwRefusal((await runAndReport(app.runtime, { name, context: context as never })).status),
     messages: () => app.runtime.context.store.chatMessages(),
+    conversations: () => app.runtime.context.store.chatList(),
     watchSteps: (listener) => {
       const { store } = app.runtime.context;
       let last = '';
@@ -143,7 +151,14 @@ export function workspaceChat(port: number, projectDir: string): ChatClient {
     },
     // The workspace writes each message to `.agent-mut/chats/` before it reports the action, so the files hold the answer.
     messages: () => new Store(projectDir).chatMessages(),
+    conversations: () => new Store(projectDir).chatList(),
   });
+}
+
+/** The History list as text, newest first: each conversation's date, first message and the command that reopens it. */
+export function formatConversations(list: ChatSummary[]): string {
+  if (list.length === 0) return 'No earlier conversations.';
+  return list.map((chat) => `${chat.time.slice(0, 16).replace('T', ' ')}  ${chat.first.replace(/\s+/g, ' ').trim().slice(0, 80)}\n  Open: \`agent-mut act chat.reopen '${JSON.stringify({ id: chat.id })}'\`  Delete: \`agent-mut act chat.delete '${JSON.stringify({ id: chat.id })}'\``).join('\n');
 }
 
 /**
@@ -154,6 +169,7 @@ export function formatAnswer(answer: ChatAnswer): string {
   const parts = [answer.reply];
   if (answer.read.length > 0) parts.push(`Read: ${answer.read.join(', ')}`);
   if (answer.screen !== undefined) parts.push(`Screen: ${answer.screen}`);
+  if (answer.opened !== undefined) parts.push(`Saved screen: ${answer.opened}`);
   answer.proposals.forEach((proposal, index) => {
     const context = JSON.stringify({ message: answer.message, proposal: index });
     if (proposal.change) {
@@ -242,6 +258,14 @@ export async function runChatLoop(
       try {
         await client.newConversation();
         output.write(`${NEW_CONVERSATION}\n`);
+      } catch (error) {
+        errorOutput.write(`${reasonOf(error)}\n`);
+      }
+      continue;
+    }
+    if (text === '/history') {
+      try {
+        output.write(`${formatConversations((await client.conversations?.()) ?? [])}\n`);
       } catch (error) {
         errorOutput.write(`${reasonOf(error)}\n`);
       }

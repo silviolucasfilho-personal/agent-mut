@@ -188,6 +188,24 @@ export interface ChatMessage {
   proposals?: ChatProposal[];
   /** Of an answer: the screen it rendered, which *Open screen* shows again; absent when it has none. */
   screen?: ChatScreen;
+  /** Of an answer: the saved screen it opened instead of making one; absent otherwise. */
+  opened?: { id: string; name: string };
+  /** Of a user message: where the user was when it was sent; absent when the chip was removed or nothing was known. */
+  about?: ChatAbout;
+}
+
+/** The context sent with a message: the active tab and, when one is open, the spec. `label` is the chip's text. */
+export interface ChatAbout {
+  tab?: string;
+  spec?: { id: string; issue?: number; title: string };
+  label: string;
+}
+
+/** One line of the History list: a stored conversation's id, its first message and when that was written. */
+export interface ChatSummary {
+  id: string;
+  first: string;
+  time: string;
 }
 
 /** A screen the chat rendered: its button's title and its A2UI components, checked against the catalog before it was kept. */
@@ -246,12 +264,33 @@ const chatScreenOf = (raw: unknown): ChatScreen | undefined => {
   return { title, components: components as Component[] };
 };
 
-/** The message as it is kept: `read` and `proposals` only when they list something, `screen` only when it is one. */
+/** A stored context, or undefined when it is not one. */
+const chatAboutOf = (raw: unknown): ChatAbout | undefined => {
+  if (raw === null || typeof raw !== 'object') return undefined;
+  const { tab, spec, label } = raw as Record<string, unknown>;
+  if (typeof label !== 'string' || label === '') return undefined;
+  const s = spec !== null && typeof spec === 'object' ? (spec as Record<string, unknown>) : undefined;
+  const kept = s && typeof s.id === 'string' && typeof s.title === 'string' ? { id: s.id, title: s.title, ...(typeof s.issue === 'number' ? { issue: s.issue } : {}) } : undefined;
+  return { label, ...(typeof tab === 'string' ? { tab } : {}), ...(kept ? { spec: kept } : {}) };
+};
+
+/** The message as it is kept: `read` and `proposals` only when they list something, `screen`, `opened` and `about` only when they are valid. */
 const chatMessageOf = (m: ChatMessage): ChatMessage => {
   const read = Array.isArray(m.read) ? m.read.filter((label): label is string => typeof label === 'string') : [];
   const proposals = Array.isArray(m.proposals) ? m.proposals.map(chatProposalOf).filter((p): p is ChatProposal => p !== undefined) : [];
   const screen = chatScreenOf(m.screen);
-  return { role: m.role, text: m.text, time: m.time, ...(read.length > 0 ? { read } : {}), ...(proposals.length > 0 ? { proposals } : {}), ...(screen ? { screen } : {}) };
+  const opened = m.opened !== null && typeof m.opened === 'object' && typeof m.opened.id === 'string' && typeof m.opened.name === 'string' ? { id: m.opened.id, name: m.opened.name } : undefined;
+  const about = chatAboutOf(m.about);
+  return {
+    role: m.role,
+    text: m.text,
+    time: m.time,
+    ...(read.length > 0 ? { read } : {}),
+    ...(proposals.length > 0 ? { proposals } : {}),
+    ...(screen ? { screen } : {}),
+    ...(opened ? { opened } : {}),
+    ...(about ? { about } : {}),
+  };
 };
 
 function readChat(raw: unknown): ChatMessage[] {
@@ -939,6 +978,43 @@ export class Store extends EventEmitter {
     const id = this.startChat(now);
     this.emit('change', 'chat');
     return id;
+  }
+
+  /** The stored conversations that hold a message, newest first, each with its first message and when it was written. */
+  chatList(): ChatSummary[] {
+    const dir = join(this.dir, 'chats');
+    const files = existsSync(dir) ? readdirSync(dir) : [];
+    const list: ChatSummary[] = [];
+    for (const file of files) {
+      const id = file.slice(0, -'.json'.length);
+      if (!file.endsWith('.json') || !SAFE_ID.test(id)) continue;
+      const first = (id === this.meta.currentChat ? this.chatLog : readChat(readJson(join(dir, file))))[0];
+      if (first) list.push({ id, first: first.text, time: first.time });
+    }
+    return list.sort((a, b) => b.time.localeCompare(a.time) || b.id.localeCompare(a.id));
+  }
+
+  /** Makes a stored conversation the current one, so that it can be continued. The file of the old one is kept. */
+  openChat(id: string): void {
+    const path = join(this.dir, 'chats', `${id}.json`);
+    if (!SAFE_ID.test(id) || !existsSync(path)) throw new Error('That conversation no longer exists.');
+    this.meta.currentChat = id;
+    this.chatLog = readChat(readJson(path));
+    this.writeMeta();
+    this.emit('change', 'chat');
+  }
+
+  /** Deletes a stored conversation's file; when it is the current one, the chat is empty and the next message starts a new one. */
+  deleteChat(id: string): void {
+    const path = join(this.dir, 'chats', `${id}.json`);
+    if (!SAFE_ID.test(id) || !existsSync(path)) throw new Error('That conversation no longer exists.');
+    rmSync(path);
+    if (id === this.meta.currentChat) {
+      delete this.meta.currentChat;
+      this.chatLog = [];
+      this.writeMeta();
+    }
+    this.emit('change', 'chat');
   }
 
   get chatBusy(): boolean {
