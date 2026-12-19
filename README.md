@@ -416,6 +416,16 @@ a component by a stable id (for example `iteration_row` on the Board tab) and is
 label and style properties only) or `add` (components with ids starting `user_`, sending only the actions of a
 generated screen). Because the changes sit on top of the built-in tab, a new column or button of agent-mut still shows.
 
+- **Data views.** A fifth change, `{"op":"data","target","prop","view"}`, changes which items a list shows, never the
+  data itself (no spec, flow or stored state is edited). `view` has `filter` (conditions on fields of an item with
+  `eq`, `ne`, `in`, `contains`, `gt`, `gte`, `lt`, `lte`, `exists`, `empty`, combined with `all`, `any`, `not`), `sort`
+  (`[{"field","direction":"asc"|"desc"}]`), `limit` (up to 500, applied after filter and sort) and, for the graph,
+  `withNeighbors` (also keep the specs one step from a kept spec). There is no code or regular expression. It is
+  applied by agent-mut on every data update, without the model; the model is called only by the Customize request that
+  makes the change. For now only the Dependencies graph (`dependencies_graph`, `nodes`) accepts it, with the fields `id`,
+  `title`, `state`, `missing`, `cycle`, `dependencyCount` and `dependentCount`; a filter on the nodes also drops the
+  arrows that lose an end. Any other target, an unknown field or operator is refused with a reason and nothing is
+  previewed. A stored view whose field no longer exists is skipped for that part and counted in the mark.
 - **The mark.** A customized tab starts with *Customized*, and says how many changes found no target (a component that
   agent-mut no longer has) and were skipped.
 - **Reset to default.** The mark's *Reset to default* asks first, then deletes the file and brings the built-in tab

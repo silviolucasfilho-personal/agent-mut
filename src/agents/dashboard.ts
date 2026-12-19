@@ -16,6 +16,7 @@ import { appComponents } from './views/app.ts';
 import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customizeScreen } from './views/custom.ts';
 import type { CustomScreen, CustomizeSession } from './views/custom.ts';
 import { applyChanges, validateChanges } from '../core/customize.ts';
+import { activeViews } from '../core/dataview.ts';
 import type { Change } from '../core/customize.ts';
 import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, agentData, archivedData, boardData, commentData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
@@ -230,7 +231,7 @@ export class Dashboard {
       // The Done column's filter, as the picker binds it (a one-item list).
       doneFilter: [this.doneMode],
       archived: archivedData(this.store),
-      graph: graphData(this.store),
+      graph: this.graphModel(),
       counts: countData(this.store, this.doneMode, this.clock()),
       flow: flowData(this.store),
       agents: agentData(this.store, this.promptVersions),
@@ -1004,7 +1005,7 @@ export class Dashboard {
     if (structure || kinds.has('specs')) {
       this.surfaces.setData(APP_SURFACE, '/board', boardData(this.store, this.doneMode, this.clock()));
       this.surfaces.setData(APP_SURFACE, '/archived', archivedData(this.store));
-      this.surfaces.setData(APP_SURFACE, '/graph', graphData(this.store));
+      this.surfaces.setData(APP_SURFACE, '/graph', this.graphModel());
       this.surfaces.setData(APP_SURFACE, '/counts', countData(this.store, this.doneMode, this.clock()));
       const generated = this.generatedData();
       for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) {
@@ -1186,6 +1187,12 @@ export class Dashboard {
     }
   }
 
+  /** The data of the Dependencies graph: the full graph, and the viewed one when a stored or previewed `data` change asks for it. No model is called. */
+  private graphModel(): JsonObject {
+    const preview = this.customizing?.screen === 'dependencies' && this.customizing.stage === 'preview' ? this.customizing.changes : [];
+    return graphData(this.store, [...this.views.customization('dependencies').changes, ...preview]);
+  }
+
   /** Sets the Customize request in progress and rebuilds the surface it left and the one it is on, and nothing else. */
   private showSession(next: CustomizeSession | undefined, replace = false): void {
     const before = this.customizing;
@@ -1197,6 +1204,8 @@ export class Dashboard {
   private refreshScreen(screen: string, replace = false): void {
     const target = this.findScreen(screen);
     if (!target) return;
+    // The viewed graph is data: it is set first, so that the graph never points at data that is not there.
+    if (target.id === 'dependencies') this.surfaces.setData(APP_SURFACE, '/graph', this.graphModel());
     if (target.kind !== 'tab') this.surfaces.replaceComponents(target.surface, this.baseOf.get(target.surface) ?? []);
     else if (replace) this.surfaces.replaceComponents(APP_SURFACE, this.appComponents());
     else this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
@@ -1252,7 +1261,10 @@ export class Dashboard {
       for (const shown of this.shownScreens.values()) if ('saved' in shown && shown.saved === id) shown.components = next.components;
       this.baseOf.set(target.surface, next.components);
     } else {
-      this.views.saveCustomization(target.id, [...this.views.customization(target.id).changes, ...session.changes]);
+      // A `data` change replaces the stored one for the same component and property.
+      const replaced = new Set(activeViews(session.changes).map((change) => `${change.target}\n${change.prop}`));
+      const kept = this.views.customization(target.id).changes.filter((change) => change.op !== 'data' || !replaced.has(`${change.target}\n${change.prop}`));
+      this.views.saveCustomization(target.id, [...kept, ...session.changes]);
     }
     this.surfaces.setData(target.surface, '/customize/request', '');
     this.showSession(undefined, true);

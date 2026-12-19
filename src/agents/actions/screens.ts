@@ -8,6 +8,7 @@ import type { Agent } from '../runtime.ts';
 import { isRecord } from '../steps/shared.ts';
 import { SCREEN_ACTIONS } from './screen.ts';
 import { SET_PROPS, SYSTEM_PREFIX, USER_PREFIX, screenOf } from '../../core/customize.ts';
+import { DATA_TARGETS, FIELDS, MAX_LIMIT, OPERATORS } from '../../core/dataview.ts';
 
 const CHANGES_SCHEMA = {
   type: 'object',
@@ -17,8 +18,10 @@ const CHANGES_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          op: { type: 'string', enum: ['hide', 'move', 'set', 'add'] },
-          target: { type: 'string', description: 'hide, move, set: the id of the component.' },
+          op: { type: 'string', enum: ['hide', 'move', 'set', 'add', 'data'] },
+          target: { type: 'string', description: 'hide, move, set, data: the id of the component.' },
+          prop: { type: 'string', description: 'data: the bound property of the component, for example nodes.' },
+          view: { type: 'object', description: 'data: {filter, sort, limit, withNeighbors}, as described in the instructions.' },
           parent: { type: 'string', description: 'move, add: the id of the component whose children list receives it.' },
           index: { type: 'integer', description: 'move, add: the position in the children list, from 0.' },
           props: { type: 'object', description: 'set: the properties to change.' },
@@ -31,6 +34,19 @@ const CHANGES_SCHEMA = {
   required: ['changes'],
 };
 
+/** The `data` change and the fields it may use, for the components that can show a view now. */
+function dataViewSystem(): string {
+  const targets = Object.entries(DATA_TARGETS).map(([id, target]) => {
+    const fields = FIELDS[target.kind].map((field) => `${field.name} (${field.type}: ${field.meaning})`).join('; ');
+    return `  Component "${id}", prop "${target.prop}", fields: ${fields}.`;
+  });
+  return [
+    '- {"op":"data","target","prop","view"} changes which items a list shows, never the data itself. Only these components can: ',
+    ...targets,
+    `  view is {"filter","sort","limit","withNeighbors"}, each optional. filter is a condition {"field","op","value"} or {"all":[…]}, {"any":[…]}, {"not":condition}; op is one of ${OPERATORS.join(', ')} (exists and empty take no value; in takes a list). sort is [{"field","direction":"asc"|"desc"}]. limit is a whole number up to ${MAX_LIMIT}, applied after filter and sort. withNeighbors (graph) also keeps the specs one step from a kept spec, so that arrows stay complete. Use only the fields listed; one data change for each target and prop.`,
+  ].join('\n');
+}
+
 function customizeSystem(): string {
   return [
     'You change one screen of agent-mut, a local workspace for spec-driven development. You are given the components of the screen as JSON, each with its id, and a request in words. Answer with the list of changes that does what was asked, and nothing else.',
@@ -39,6 +55,7 @@ function customizeSystem(): string {
     '- {"op":"move","target","parent","index"} moves a component into the children list of another component.',
     `- {"op":"set","target","props"} changes properties of a component. Only these: ${[...SET_PROPS].join(', ')}. Values are plain text, numbers or true/false.`,
     `- {"op":"add","parent","index","components"} adds new components; every new component id starts with "${USER_PREFIX}". A new Button may send only these actions: ${SCREEN_ACTIONS.join(', ')}.`,
+    dataViewSystem(),
     `Never change an action or a binding of an existing component. Never touch components whose id starts with "${SYSTEM_PREFIX}". Use only ids that are in the given components. If the request cannot be done with these changes, answer with an empty list.`,
   ].join('\n');
 }

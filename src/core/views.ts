@@ -213,14 +213,14 @@ export class ViewStore {
       return { changes: [], note: this.refuseCustomization(screenId, 'the file is not valid JSON') };
     }
     const changes = isRecord(raw) ? raw.changes : undefined;
-    const problem = validateChanges(changes)[0];
+    const problem = validateChanges(changes, true)[0];
     return problem ? { changes: [], note: this.refuseCustomization(screenId, problem) } : { changes: changes as Change[] };
   }
 
   /** Stores the changes of a built-in screen, replacing the file; nothing is written when they are not valid. */
   saveCustomization(screenId: string, changes: Change[]): void {
     const path = this.customPath(screenId);
-    const problem = validateChanges(changes)[0];
+    const problem = validateChanges(changes, true)[0];
     if (!path || problem) throw new Error(`The customization cannot be saved: ${problem ?? 'unknown screen'}.`);
     mkdirSync(this.customDir, { recursive: true });
     writeFileSync(`${path}.tmp`, JSON.stringify({ screenId, changes }, null, 2) + '\n');

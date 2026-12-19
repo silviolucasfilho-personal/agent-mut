@@ -37,7 +37,7 @@ test('an edge points from the dependent spec to the spec it depends on, across c
 
 test('a dependency on an unknown id gives a missing node and does not throw', () => {
   const { nodes, edges } = dependencyGraph([spec('s1', 'plan', ['s9'])], flow);
-  assert.deepEqual(nodes.find((n) => n.id === 's9'), { id: 's9', title: 's9', state: 'missing', missing: true, cycle: false });
+  assert.deepEqual(nodes.find((n) => n.id === 's9'), { id: 's9', title: 's9', state: 'missing', missing: true, cycle: false, dependencyCount: 0, dependentCount: 1 });
   assert.deepEqual(edges, [{ from: 's1', to: 's9', cycle: false }]);
 });
 
