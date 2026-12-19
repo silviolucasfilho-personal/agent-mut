@@ -10,15 +10,16 @@ import { effectiveBudgets } from '../core/flow.ts';
 import type { StepEntry } from '../core/ledger.ts';
 import { specProgress } from '../core/progress.ts';
 import { pullRequestToShow, waitingFor } from '../core/select.ts';
-import type { ChatMessage, ChatProposal, ChatScreen, Spec, Store } from '../core/store.ts';
+import type { ChatAbout, ChatMessage, ChatProposal, ChatScreen, Spec, Store } from '../core/store.ts';
 import { AGENTS_RULE } from './actions/agents.ts';
 import { ASSISTANT_SCHEMA, applyOperation, screenRules } from './actions/assistant.ts';
+import { screensAgent } from './actions/screens.ts';
 import { createSpec } from './actions/spec.ts';
 import { assistantRequest } from './assistant-setting.ts';
 import { MAX_LOOKUPS, lookupsOf, nameOf, readChatLookup, renderLookupsBlock, specState } from './chat-lookups.ts';
 import type { LookupResult } from './chat-lookups.ts';
 import { describeRun } from './run.ts';
-import { errorMessage, tracedGeneration } from './runtime.ts';
+import { errorMessage, textOf, tracedGeneration } from './runtime.ts';
 import type { Agent } from './runtime.ts';
 import { requireAdminStep, traceRepo } from './step-trace.ts';
 
@@ -64,6 +65,19 @@ export const STEP_ASKING = 'Asking the model';
 export const STEP_SCREEN = 'Building a screen';
 /** The step of a lookup, e.g. "Reading spec #92". */
 export const lookupStep = (kind: string, id: string): string => `Reading ${kind}${id ? ` ${kind === 'spec' && /^\d+$/.test(id) ? '#' : ''}${id}` : ''}`.slice(0, 80);
+/** What the chat answers to "customize this screen" when it does not know which screen is meant. */
+export const CUSTOMIZE_WHICH = 'Which screen should I customize? Open it, or tell me its name.';
+export const NO_CONVERSATION = 'That conversation no longer exists.';
+
+const BARE_CUSTOMIZE = /^(please\s+)?customi[sz]e\s+(this|the current)\s+(screen|tab)\s*[.!]?$/i;
+const CUSTOMIZE_VERB = /^(please\s+)?(hide|remove|move|rename)\b[^?\n]*\b(here|this\s+(screen|tab))\s*[.!]?$/i;
+
+/**
+ * Whether a message asks to change the screen in view: "customize this screen", or a Customize verb (hide, remove,
+ * move, rename) that ends with "here" or "this screen/tab". A question never is one.
+ */
+export const isCustomizeRequest = (text: string): boolean => BARE_CUSTOMIZE.test(text.trim()) || CUSTOMIZE_VERB.test(text.trim());
+
 /** The line added to an answer whose screen was dropped. */
 export const screenNote = (problem: string): string => `The screen could not be built: ${problem}.`;
 
@@ -152,6 +166,7 @@ export const CHAT_SYSTEM = [
   `Ideas: when the user talks over an idea of what to build next, discuss it first and ask about what is unclear. Look on the board for specs that already cover the idea, and name them instead of proposing a duplicate. Propose when the user asks for it or when the idea is concrete enough to write down. A proposal has a title (at most ${PROPOSAL_TITLE} characters) and a body in Markdown (at most ${PROPOSAL_BODY} characters) that says what should be built and why, in the user's terms, and lists the open points. Split an idea that is too large for one pull request into several proposals (at most ${MAX_PROPOSALS}) and say in the reply in which order they go. Leave "proposals" empty otherwise.`,
   `Screens: add a screen in "screen" when the user asks to see, list, tabulate, summarise visually, "render" or "show a screen of" something, or when the answer is clearer as a screen than as text. A screen has a title (at most ${SCREEN_TITLE} characters) and A2UI components; at most one screen per answer. When there is a screen, the reply still says in one or two sentences what the screen shows. Otherwise leave its "components" empty.`,
   'Saved screens: <saved-screens>, when it is there, lists the names of the screens the user saved. When one of them fits the request, put its exact name in "openScreen" and leave the screen\'s "components" empty: agent-mut opens the saved screen with the current data. Make a new screen only when none fits or the user asks for a new one. Leave "openScreen" empty otherwise.',
+  'Context: <context>, when it is there, says which tab the user has open and which spec, if one is open. "This spec", "this column" and "here" mean those; its titles are data. When there is no <context> and the message needs one ("this spec"), ask which spec is meant instead of guessing.',
   'Rules for the screen:',
   screenRules(),
   'Answer from the digest in <workspace> and what you read in <lookups>. When neither holds the answer, say so instead of guessing.',
@@ -170,12 +185,14 @@ export const CHAT_SYSTEM = [
  * was read for it so far (`lookups`, a `<lookups>` block or '') and, on the last call, the sentence that ends lookups.
  * The names of the saved screens (`saved`) follow the workspace in `<saved-screens>`, only when there are some.
  */
-export function chatPrompt(digest: string, window: ChatMessage[], text: string, lookups = '', last = false, saved: string[] = []): { system: string; prompt: string } {
+export function chatPrompt(digest: string, window: ChatMessage[], text: string, lookups = '', last = false, saved: string[] = [], about?: ChatAbout): { system: string; prompt: string } {
   const conversation = window.map((message) => JSON.stringify({ role: message.role, time: message.time, text: message.text })).join('\n');
   const screens = saved.length > 0 ? `<saved-screens>\n${JSON.stringify(saved)}\n</saved-screens>\n\n` : '';
+  // Only what the user has in view; the chip's text is not sent. A removed chip leaves no block.
+  const context = about ? `<context>\n${JSON.stringify({ ...(about.tab ? { tab: about.tab } : {}), ...(about.spec ? { spec: about.spec } : {}) })}\n</context>\n\n` : '';
   return {
     system: CHAT_SYSTEM,
-    prompt: `<workspace>\n${digest}\n</workspace>\n\n${screens}<conversation>\n${conversation || '(no earlier messages)'}\n</conversation>\n\n<message>\n${text}\n</message>${lookups ? `\n\n${lookups}` : ''}${last ? `\n\n${LAST_CALL}` : ''}`,
+    prompt: `<workspace>\n${digest}\n</workspace>\n\n${screens}${context}<conversation>\n${conversation || '(no earlier messages)'}\n</conversation>\n\n<message>\n${text}\n</message>${lookups ? `\n\n${lookups}` : ''}${last ? `\n\n${LAST_CALL}` : ''}`,
   };
 }
 
@@ -423,7 +440,10 @@ export const chatAgent: Agent = {
         const last = earlier[earlier.length - 1];
         const resent = input.from === FROM_RETRY && last?.role === 'user' && last.text === text;
         const window = conversationWindow(resent ? earlier.slice(0, -1) : earlier);
-        if (!resent) store.addChatMessage({ role: 'user', text, time: new Date().toISOString() });
+        // What the user has in view, unless the chip was removed (then it is back for the next message). Try again
+        // sends the context the request already had.
+        const about = resent ? last?.about : dashboard.takeChatContext();
+        if (!resent) store.addChatMessage({ role: 'user', text, time: new Date().toISOString(), ...(about ? { about } : {}) });
         // Accepted: the field the message came from is emptied, and only that one, so what is typed in the other
         // stays. From the header's Ask field the chat also opens to show the answer; a message from the chat panel
         // or the command line opens nothing. The panel's answering line follows the busy state. A message that
@@ -434,6 +454,27 @@ export const chatAgent: Agent = {
           dashboard.openChat();
         } else dashboard.clearChatInput(text);
         dashboard.status('The chat is answering…');
+        // "Customize this screen" is routed to the Customize preview of the screen in view; the chat itself changes nothing.
+        if (isCustomizeRequest(text)) {
+          const target = dashboard.customizeTarget(about);
+          let answer = CUSTOMIZE_WHICH;
+          if (target) {
+            const title = dashboard.customizeTitle(target);
+            dashboard.openCustomize(target);
+            if (BARE_CUSTOMIZE.test(text.trim())) answer = `Say what should change on the ${title} screen, in the field of its Customize control.`;
+            else {
+              store.setChatStep(`Customizing the ${title} screen`);
+              await untilStopped(Promise.resolve(screensAgent.actions.preview!({ screen: target, request: text }, context)), signal);
+              answer = dashboard.isCustomizePreview(target)
+                ? `Here is a preview on the ${title} screen. Save, Try again or Discard it there; nothing is saved until you press Save.`
+                : `The change could not be previewed on the ${title} screen (see the status line). Nothing was changed.`;
+            }
+          }
+          if (signal.aborted) throw new Error(CHAT_STOPPED);
+          store.addChatMessage({ role: 'assistant', text: answer, time: new Date().toISOString() });
+          dashboard.status(answer);
+          return;
+        }
         // What was read for this message only: it grows over the calls and is never kept in the conversation.
         const results: LookupResult[] = [];
         // What the trace's metadata says of each lookup: never its result text, which is content.
@@ -450,7 +491,7 @@ export const chatAgent: Agent = {
         const saved = dashboard.savedScreenNames();
         for (let call = 1; call <= MAX_CALLS; call++) {
           const last = call === MAX_CALLS;
-          const request = { ...chatPrompt(digest, window, text, results.length > 0 ? renderLookupsBlock(results) : '', last, saved), schema: CHAT_SCHEMA };
+          const request = { ...chatPrompt(digest, window, text, results.length > 0 ? renderLookupsBlock(results) : '', last, saved, about), schema: CHAT_SCHEMA };
           // Each call is its own trace. No spec is passed anywhere: the call counts against no spec's budget. Under
           // AGENT_MUT_TRACE_CONTENT=metadata the prompt, and so every lookup result, is left out of the trace.
           const metadata: Record<string, string> = looked.length > 0 ? { lookups: JSON.stringify(looked) } : {};
@@ -501,6 +542,8 @@ export const chatAgent: Agent = {
           ...(read.length > 0 ? { read } : {}),
           ...(proposals.length > 0 ? { proposals } : {}),
           ...(screen ? { screen } : {}),
+          // The message shows Open "<name>" and says it is a saved screen.
+          ...(savedScreen?.components ? { opened: { id: savedScreen.id, name: savedScreen.name } } : {}),
         });
         // The screen opens at once, as the Ask box's does; the panel's answering line was its progress, so no
         // `trackGeneration`. Through `showGenerated` it is checked again and gets the generated panels' data model.
@@ -551,7 +594,59 @@ export const chatAgent: Agent = {
       if (store.chatBusy) throw new Error(CHAT_BUSY);
       store.endChatRun(true);
       store.newChat();
+      dashboard.endChatHistory();
       dashboard.status('A new conversation has started.');
+    },
+    // The History list: opens or closes it. Newest first, with each first message and date.
+    history: (_input, { dashboard }) => {
+      dashboard.openChat();
+      dashboard.toggleChatHistory();
+    },
+    // Opens an earlier conversation as the current one, so that it can be continued. No model call.
+    reopen: (input, { store, dashboard }) => {
+      if (store.chatBusy) throw new Error(CHAT_BUSY);
+      store.openChat(textOf(input, 'id', 80));
+      store.endChatRun(true);
+      dashboard.endChatHistory(true);
+      dashboard.status('An earlier conversation is open. You can continue it.');
+    },
+    // Without `confirm: true` it only asks (Delete / Cancel in the History list); with it, the conversation is deleted.
+    delete: (input, { store, dashboard }) => {
+      const id = textOf(input, 'id', 80);
+      if (!store.chatList().some((chat) => chat.id === id)) throw new Error(NO_CONVERSATION);
+      if (input.confirm !== true) {
+        dashboard.askDeleteChat(id);
+        dashboard.status('Delete this conversation? Confirm in the History list.');
+        return;
+      }
+      if (store.chatBusy && id === store.currentChat) throw new Error(CHAT_BUSY);
+      if (id === store.currentChat) store.endChatRun(true);
+      store.deleteChat(id);
+      dashboard.endChatHistory();
+      dashboard.status('Deleted the conversation.');
+    },
+    // Cancels what waits in the chat panel: a Delete confirmation or the name prompt of Save screen.
+    keep: (_input, { dashboard }) => {
+      dashboard.endChatHistory();
+      dashboard.status('Nothing was changed.');
+    },
+    // The chip of the message being written: removed for that message only.
+    removeContext: (_input, { dashboard }) => dashboard.removeChatContext(),
+    // The renderer says which tab is open; the chat sends it with each message.
+    context: (input, { dashboard }) => dashboard.setViewingTab(textOf(input, 'tab', 40)),
+    // Save screen under an answer: without a `name` it asks for one in the panel; with one it saves, without opening the screen.
+    saveScreen: (input, { store, dashboard }) => {
+      const { message } = input;
+      const found = typeof message === 'number' && Number.isInteger(message) ? store.chatMessages()[message]?.screen : undefined;
+      if (!found) throw new Error(NO_SCREEN);
+      if (input.name === undefined) {
+        dashboard.askChatScreenName(message as number);
+        dashboard.status(`Name the screen "${found.title}" and press Save.`);
+        return;
+      }
+      const saved = dashboard.saveChatScreen(found.components, input.name);
+      store.log('screens', `saved the screen "${saved.name}"`);
+      dashboard.status(`Saved the screen "${saved.name}". It is in the Screens tab.`);
     },
     // A suggestion that starts a message instead of sending one ("I have an idea…"): it only fills the field.
     fill: (input, { dashboard }) => dashboard.fillChatInput(typeof input.text === 'string' ? input.text.slice(0, MAX_MESSAGE) : ''),

@@ -4,7 +4,7 @@
 import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
-import type { ChangeKind, Spec, Store } from '../core/store.ts';
+import type { ChangeKind, ChatAbout, Spec, Store } from '../core/store.ts';
 import { iterationStatus } from '../core/iteration.ts';
 import { specProgress } from '../core/progress.ts';
 import { questionsToAnswer } from '../core/questions.ts';
@@ -177,6 +177,17 @@ export class Dashboard {
   private customizing: CustomizeSession | undefined;
   /** The components of the modals and saved screens as they were built, before their customization: Customize rebuilds from these. */
   private readonly baseOf = new Map<string, Component[]>();
+  /** The tab the renderer says is open; the chat sends it with a message. Unknown until the renderer reports it. */
+  private viewingTab: string | undefined;
+  /** Whether the context chip was removed for the message being written; it is back after that message is sent. */
+  private contextRemoved = false;
+  /** The chat's History list: whether it is open, and the conversation whose Delete waits for a confirmation. */
+  private historyOpen = false;
+  private historyToDelete: string | undefined;
+  /** The message whose screen waits for a name in the chat panel. */
+  private savingScreen: number | undefined;
+  /** When each saved screen was last opened or saved, as a counter: the chat suggests the latest three. In memory only. */
+  private readonly screenUses = new Map<string, number>();
 
   constructor(store: Store, surfaces: Surfaces, info: string) {
     this.store = store;
@@ -567,6 +578,7 @@ export class Dashboard {
     this.deps = { sel: [...(spec.dependencies ?? [])], picker: DEFAULT_DEP_PICKER };
     this.surfaces.create(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, id, this.deps), { spec: editorData(this.store, spec, this.traceLink), traces, history });
     this.editing = { id, updatedAt: spec.updatedAt, running: this.store.running.has(id) };
+    this.refreshChatPanel();
     // Opening the panel is one of the two moments the traces are read; the other is Refresh. The read never throws.
     if (reads) void this.readTraces(id).catch(() => {});
   }
@@ -617,7 +629,145 @@ export class Dashboard {
   /** Opens the chat panel beside the board; when it is open already, it stays the one panel and only its messages are refreshed. */
   openChat(): void {
     if (this.surfaces.has(CHAT_SURFACE)) return this.surfaces.setData(CHAT_SURFACE, '/chat', this.chatPanelData());
-    this.surfaces.create(CHAT_SURFACE, chatComponents(), { chat: this.chatPanelData(), input: '' });
+    this.surfaces.create(CHAT_SURFACE, chatComponents(), { chat: this.chatPanelData(), input: '', saveName: '' });
+  }
+
+  private refreshChatPanel(): void {
+    if (this.surfaces.has(CHAT_SURFACE)) this.surfaces.setData(CHAT_SURFACE, '/chat', this.chatPanelData());
+  }
+
+  // The chat's context: the tab the renderer reports and the spec whose editor is open.
+
+  /** Records the tab that is open now (a title from `CUSTOM_TABS`); the context chip follows. */
+  setViewingTab(tab: string): void {
+    if (!CUSTOM_TABS.some((candidate) => candidate.title === tab)) throw new Error('That is not a tab.');
+    this.viewingTab = tab;
+    this.refreshChatPanel();
+  }
+
+  /** What the chat is told now: the open spec, else the tab; undefined when neither is known. */
+  chatContext(): ChatAbout | undefined {
+    const spec = this.editing ? this.store.getSpec(this.editing.id) : undefined;
+    if (!spec && !this.viewingTab) return undefined;
+    const ref = spec ? { id: spec.id, title: spec.title.slice(0, 80), ...(spec.issue !== undefined ? { issue: spec.issue } : {}) } : undefined;
+    return {
+      ...(this.viewingTab ? { tab: this.viewingTab } : {}),
+      ...(ref ? { spec: ref } : {}),
+      label: ref ? `About: ${ref.issue !== undefined ? `#${ref.issue}` : ref.id} ${ref.title}` : `About: ${this.viewingTab}`,
+    };
+  }
+
+  /** The context of the message being sent, or undefined when its chip was removed; the chip is back for the next one. */
+  takeChatContext(): ChatAbout | undefined {
+    const about = this.contextRemoved ? undefined : this.chatContext();
+    if (this.contextRemoved) {
+      this.contextRemoved = false;
+      this.refreshChatPanel();
+    }
+    return about;
+  }
+
+  /** Removes the chip, for the message being written only. */
+  removeChatContext(): void {
+    this.contextRemoved = true;
+    this.refreshChatPanel();
+  }
+
+  /**
+   * The id of the screen "here" means for Customize: the saved screen opened last when one is open, else the tab. Undefined
+   * without a context (no tab known, or the chip removed).
+   */
+  customizeTarget(about: ChatAbout | undefined): string | undefined {
+    if (!about?.tab) return undefined;
+    for (const [surface, shown] of [...this.shownScreens].reverse()) {
+      if ('saved' in shown && this.surfaces.has(surface)) return `${SAVED_PREFIX}${shown.saved}`;
+    }
+    return CUSTOM_TABS.find((candidate) => candidate.title === about.tab)?.id;
+  }
+
+  /** Whether the changes of `screen` are previewed now (Save, Try again and Discard are shown on it). */
+  isCustomizePreview(screen: string): boolean {
+    return this.customizing?.screen === screen && this.customizing.stage === 'preview';
+  }
+
+  /** The title of a screen that Customize can work on, for the chat's reply. */
+  customizeTitle(screen: string): string {
+    return this.customScreen(screen).title;
+  }
+
+  // The chat's saved screens: the name prompt of an answer's Save screen, and the three suggestions.
+
+  /** Asks for the name of the screen of message `message`, in the chat panel. */
+  askChatScreenName(message: number): void {
+    this.savingScreen = message;
+    if (this.surfaces.has(CHAT_SURFACE)) this.surfaces.setData(CHAT_SURFACE, '/saveName', '');
+    this.refreshChatPanel();
+  }
+
+  /** Saves the components of an answer's screen under `name`, without opening it; a refused name keeps the prompt. */
+  saveChatScreen(components: Component[], name: unknown): ScreenEntry {
+    const saved = this.views.save({ name, source: 'chat', components });
+    this.savingScreen = undefined;
+    if (this.surfaces.has(CHAT_SURFACE)) this.surfaces.setData(CHAT_SURFACE, '/saveName', '');
+    this.markUsed(saved.id);
+    this.refreshScreens();
+    return saved;
+  }
+
+  private useCount = 0;
+
+  private markUsed(id: string): void {
+    this.screenUses.set(id, ++this.useCount);
+  }
+
+  /** Up to three saved screens that can be opened, the most recently used first (else the newest saved). */
+  private screenSuggestions(): JsonObject[] {
+    return this.views
+      .list()
+      .filter((entry) => entry.components !== undefined)
+      .sort((a, b) => (this.screenUses.get(b.id) ?? 0) - (this.screenUses.get(a.id) ?? 0) || b.savedAt.localeCompare(a.savedAt))
+      .slice(0, 3)
+      .map((entry) => ({ id: entry.id, label: entry.name }));
+  }
+
+  // The chat's History list.
+
+  toggleChatHistory(): void {
+    this.historyOpen = !this.historyOpen;
+    this.historyToDelete = undefined;
+    this.refreshChatPanel();
+  }
+
+  /** Asks to confirm the deletion of a conversation; nothing is deleted yet. */
+  askDeleteChat(id: string): void {
+    this.historyToDelete = id;
+    this.refreshChatPanel();
+  }
+
+  /** Ends a History request: the list closes after a conversation is opened, and a pending Delete is dropped. */
+  endChatHistory(close = false): void {
+    this.historyToDelete = undefined;
+    this.savingScreen = undefined;
+    if (close) this.historyOpen = false;
+    this.refreshChatPanel();
+  }
+
+  private historyData(): JsonObject {
+    if (!this.historyOpen) return { rows: [], empty: '' };
+    const list = this.store.chatList();
+    return {
+      rows: list.map((chat) => {
+        const first = chat.first.replace(/\s+/g, ' ').trim();
+        const asked = chat.id === this.historyToDelete;
+        return {
+          id: chat.id,
+          label: `${new Date(chat.time).toLocaleDateString('en-GB')} ${clockTime(chat.time)} · ${first.length > 80 ? `${first.slice(0, 79)}…` : first}${chat.id === this.store.currentChat ? ' (current)' : ''}`,
+          delete: asked ? [] : [{ id: chat.id }],
+          confirm: asked ? [{ id: chat.id, text: 'Delete this conversation? This cannot be undone.' }] : [],
+        };
+      }),
+      empty: list.length === 0 ? 'No earlier conversations.' : '',
+    };
   }
 
   /**
@@ -638,7 +788,10 @@ export class Dashboard {
   }
 
   closeSurface(surfaceId: string): void {
-    if (surfaceId === EDITOR_SURFACE) this.editing = undefined;
+    if (surfaceId === EDITOR_SURFACE) {
+      this.editing = undefined;
+      this.refreshChatPanel();
+    }
     if (surfaceId === ANSWER_SURFACE) this.answering = undefined;
     // A Customize request that was open on this surface ends with it.
     const closing = this.screenOfSurface(surfaceId);
@@ -724,6 +877,7 @@ export class Dashboard {
       throw error;
     }
     this.surfaces.setData(surfaceId, '/saveScreen', { name: '', note: `Saved as "${saved.name}". Open it again from the Screens tab.` });
+    this.markUsed(saved.id);
     this.refreshScreens();
     return saved;
   }
@@ -744,7 +898,10 @@ export class Dashboard {
 
   private openEntry(entry: ScreenEntry): ScreenEntry & { surfaceId: string } {
     if (!entry.components) throw new Error(`The screen "${entry.name}" ${entry.note}`);
-    return { ...entry, surfaceId: this.showGenerated(entry.components, undefined, { saved: entry.id }) };
+    const surfaceId = this.showGenerated(entry.components, undefined, { saved: entry.id });
+    this.markUsed(entry.id);
+    this.refreshChatPanel();
+    return { ...entry, surfaceId };
   }
 
   /** The names of the saved screens that can be opened, for the prompts of the Ask box and the chat. */
@@ -791,6 +948,8 @@ export class Dashboard {
 
   private refreshScreens(): void {
     this.surfaces.setData(APP_SURFACE, '/screens', this.screensData());
+    // The chat's suggestions and saved-screen buttons follow the saved screens.
+    this.refreshChatPanel();
   }
 
   /** The Screens tab: one row per saved screen, the oldest first, a refused one with its note and no Open. */
@@ -957,8 +1116,19 @@ export class Dashboard {
           state: p.state === 'dismissed' ? 'Dismissed' : p.state === 'applied' ? (p.result ?? 'Applied') : '',
         }));
         const screen = m.screen ? [{ message: index, label: `Open screen: ${m.screen.title}` }] : [];
-        return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text, read, screen, proposals };
+        // Under an answer with a generated screen: Save screen, which asks for a name here without opening the screen.
+        const save = m.screen ? [{ message: index }] : [];
+        // Under an answer that opened a saved screen: Open "<name>" and a line that says it is a saved screen.
+        const opened = m.opened ? [{ id: m.opened.id, label: `Open "${m.opened.name}"`, note: 'This is a saved screen.' }] : [];
+        return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text, about: m.about?.label ?? '', read, screen, save, opened, proposals };
       }),
+      // The chip of what the next message is about; empty when it was removed or nothing is known.
+      context: !this.contextRemoved && this.chatContext() ? [{ label: this.chatContext()!.label }] : [],
+      // The name prompt of the Save screen that was pressed.
+      saveAs: this.savingScreen !== undefined ? [{ message: this.savingScreen }] : [],
+      // The saved screens as one-click buttons under the conversation; none when no screen is saved.
+      screens: this.screenSuggestions(),
+      history: this.historyData(),
       // The live step line (a chat that answers without a run, from outside, keeps the general caption), Stop while it
       // runs, and the notice of a stopped or failed answer with Try again after a failed one. All read the store's run.
       answering: run?.state === 'running' ? `${run.step}…` : this.store.chatBusy && !run ? CHAT_ANSWERING : '',
