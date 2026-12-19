@@ -432,11 +432,18 @@ generated screen). Because the changes sit on top of the built-in tab, a new col
   Activity lines have `agent`, `kind` (`step` for a line with a trace id, else `note`) and `date`. A column whose view
   hides cards says "4 of 31 shown", and its limit still counts all its specs (`· limit 31/3`). Dragging, opening a spec
   and the editor act on the real spec. A drop inside a column that a view sorts is refused with a message; moving a card
-  to another column still works. `hide`, `set` and `add` already work on the components inside a list's template. The
-  Steps list, tables and trees do not take a view yet. Any other target, an unknown field or operator is refused with a
-  reason and nothing is previewed. A stored view whose field no longer exists is skipped for that part and counted in
+  to another column still works. `hide`, `set` and `add` already work on the components inside a list's template. More
+  lists take a view, each with its own fields: the Steps list (`steps_rows`: `time`, `agent`, `spec`, `column`,
+  `outcome`, `seconds`, `modelCalls`, `tokensIn`, `tokensOut`, `cost`, `reason`; applied to the entries the Steps filters
+  keep, before *Show more*), the Agents list (`agents_list`: `name`, `description`, `toolCount`, `canPublish`,
+  `harness`, `shared`), the Flow columns (`flow_list`: `id`, `title`, `agent`, `wipLimit`, `closes`), the Screens list
+  (`screens_rows`: `name`, `source`, `savedAt`, `openable`) and the trace tree (`trace_nodes`, `nodes`: `label`,
+  `detail`, `depth`, `childCount`). A tree keeps the parents of every kept item so that it stays reachable; the
+  limit counts the matching items only. The Insights tab and the other tables of the panels do not take a view yet. Any other
+  target, an unknown field or operator is refused with a reason and nothing is previewed. A stored view whose field no
+  longer exists is skipped for that part and counted in
   the mark.
-- **The line and Show all.** Above the Dependencies graph, the Archived list and the Activity list, a view shows a
+- **The line and Show all.** Above the Dependencies graph and the Archived, Activity, Steps, Agents and Flow lists, a view shows a
   line in words, for example "Showing 4 of 31: dependency count is more than 0, sorted by title" (on the graph, N counts
   the specs the filter matches, not the neighbors `withNeighbors` adds). *Show all* shows the full data for now: it is
   kept in memory only, stores nothing, and the line then says "Showing all 31 (not applied: …)" with *Back to the

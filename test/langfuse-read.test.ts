@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
@@ -23,6 +23,7 @@ import {
   webCommand,
 } from '../src/langfuse-commands.ts';
 import type { TreeNode } from '../src/langfuse-commands.ts';
+import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { runUrl, sessionUrl, traceUrl, tracesUrl } from '../src/langfuse-links.ts';
 import { createLangfuseReader } from '../src/langfuse-read.ts';
 import type { Observation, RootQuery } from '../src/langfuse-read.ts';
@@ -529,4 +530,23 @@ test('the activity log keeps the trace id of a step and the Activity tab shows i
   await settle();
   const log = (surfaces.data(APP_SURFACE) as { log: { rows: Array<{ line: string }> } }).log.rows;
   assert.match(log[0]!.line, new RegExp(`\\*\\*spec\\*\\* made "Login" · trace \`${id}\`$`));
+});
+
+test('a view on the trace tree is applied when the tree opens: the kept observations and their parents, with the full tree kept for the selection', async () => {
+  const reader = new FakeLangfuseReader();
+  const { store, spec, app, act } = await tracesPanel(reader);
+  buildTrace(reader, 'b1', '2026-01-01T10:00:00.000Z');
+  new ViewStore(viewsDir(join(store.projectDir, '.agent-mut'))).saveCustomization('trace-tree', [
+    { op: 'data', target: 'trace_nodes', prop: 'nodes', view: { filter: { field: 'label', op: 'contains', value: 'run-command' } } },
+  ]);
+  app.runtime.context.dashboard.openSpec(spec.id);
+  await settle();
+  await act('spec.tree', { trace: 'b1' });
+  type Panel = { trace: { nodes: TreeNode[]; view: { nodes: TreeNode[] } } };
+  const panel = app.surfaces.data(TRACE_TREE_SURFACE) as Panel;
+  const ids = (nodes: TreeNode[]): unknown[] => nodes.map((node) => (node.children.length === 0 ? node.id : [node.id, ids(node.children)]));
+  // The match is three levels down: its parents stay, its siblings and the other branches go.
+  assert.deepEqual(ids(panel.trace.view.nodes), [['trace:b1', [['b1a', [['b1d', ['b1e']]]]]]]);
+  // The full nodes are still there for selecting a node.
+  assert.equal(panel.trace.nodes[0]!.children[0]!.children.length, 3);
 });

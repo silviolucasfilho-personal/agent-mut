@@ -68,7 +68,7 @@ export function validateChanges(changes: unknown, stored = false): string[] {
     if (change.op === 'data' && typeof change.target === 'string') {
       const supported = dataTarget(change.target);
       if (!supported || change.prop !== supported.prop) {
-        problems.push(`${at}: "${change.target}" ${supported ? `shows its data through "${supported.prop}"` : 'cannot show a data view (only the Board columns, the Archived and Activity lists and the dependency graph)'}`);
+        problems.push(`${at}: "${change.target}" ${supported ? `shows its data through "${supported.prop}"` : 'cannot show a data view (only the lists and trees that the tabs and the Trace tree show: the Board columns, the Steps, Archived, Activity, Agents, Flow and Screens lists, the dependency graph and the trace tree)'}`);
       } else problems.push(...validateView(change.view, FIELDS[supported.kind], !stored).map((problem) => `${at}: ${problem}`));
     }
   });

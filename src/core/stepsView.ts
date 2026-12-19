@@ -1,6 +1,8 @@
 // The Steps tab: the step ledger with its four filters, as the tab and `agent-mut render --tab steps` show it. Pure:
 // the matching is `filterEntries`, the same as `agent-mut steps`, and the rows and totals are the History section's.
 
+import { FIELDS, applyView } from './dataview.ts';
+import type { DataView } from './dataview.ts';
 import { filterEntries, parseSpecRef } from './ledger.ts';
 import type { LedgerEntry, LedgerFilter } from './ledger.ts';
 import { MISSING, cell, historyRow, ledgerTotals, recordedSince, totalsLine } from './specHistory.ts';
@@ -93,10 +95,34 @@ function stepsRow(entry: LedgerEntry): StepsRow {
   };
 }
 
-/** The tab for `filter`: the matching entries newest first, `count` of them as rows, the summary over all of them, the empty sentence and the hint. */
-export function buildStepsView(entries: LedgerEntry[], filter: StepsFilter, count: number): StepsView {
+/** The fields of `FIELDS.step` of an entry; a figure the line does not have is absent. */
+export function stepFields(entry: LedgerEntry): Record<string, unknown> {
+  const step = entry.kind === 'step' ? entry : undefined;
+  const row = stepsRow(entry);
+  return {
+    time: entry.time,
+    agent: entry.kind === 'step' ? entry.agent : entry.name,
+    spec: row.spec,
+    column: step?.column ?? '',
+    outcome: entry.outcome,
+    seconds: entry.seconds,
+    modelCalls: step ? step.modelCalls : 1,
+    tokensIn: entry.tokens?.input,
+    tokensOut: entry.tokens?.output,
+    cost: entry.cost,
+    reason: row.reason,
+  };
+}
+
+/**
+ * The tab for `filter`: the matching entries newest first, `count` of them as rows, the summary over all of them, the
+ * empty sentence and the hint. A `view` (a `data` change on `steps_rows`) filters, sorts and limits the matching entries
+ * first, so the rows, the total and the summary follow it.
+ */
+export function buildStepsView(entries: LedgerEntry[], filter: StepsFilter, count: number, view?: DataView): StepsView {
   const { filter: ledgerFilter, valid } = ledgerFilterOf(filter);
-  const matching = filterEntries(entries, ledgerFilter);
+  const found = filterEntries(entries, ledgerFilter);
+  const matching = view ? applyView(found.map((entry) => ({ ...stepFields(entry), entry })), view, FIELDS.step).items.map((item) => item.entry) : found;
   const rows = matching.slice(0, count).map(stepsRow);
   return {
     rows,
