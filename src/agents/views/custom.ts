@@ -8,7 +8,7 @@ import { Builder, bind, event } from '../../a2ui/protocol.ts';
 import type { Component } from '../../a2ui/protocol.ts';
 import { applyChanges, screenOf } from '../../core/customize.ts';
 import type { Change } from '../../core/customize.ts';
-import { DATA_TARGETS, activeViews, skippedViewParts } from '../../core/dataview.ts';
+import { activeViews, dataTarget, skippedViewParts } from '../../core/dataview.ts';
 import type { ViewStore } from '../../core/views.ts';
 
 /**
@@ -120,7 +120,7 @@ function bindViews(components: Component[], changes: Change[], root: string): Co
   const rebound = new Map<string, Record<string, string>>();
   const inside = new Set(screenOf(components, root).map((component) => component.id));
   for (const change of activeViews(changes)) {
-    const target = DATA_TARGETS[change.target];
+    const target = dataTarget(change.target);
     if (target && change.prop === target.prop && inside.has(change.target)) rebound.set(change.target, target.rebind);
   }
   if (rebound.size === 0) return components;

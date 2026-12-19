@@ -6,7 +6,7 @@
 import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component, Json } from '../a2ui/protocol.ts';
 import { screenActionProblems } from '../agents/actions/screen.ts';
-import { DATA_TARGETS, FIELDS, validateView } from './dataview.ts';
+import { FIELDS, dataTarget, validateView } from './dataview.ts';
 import type { DataChange } from './dataview.ts';
 
 export type Change =
@@ -66,9 +66,9 @@ export function validateChanges(changes: unknown, stored = false): string[] {
     }
     if (change.op === 'add') problems.push(...addedProblems(change.components).map((problem) => `${at}: ${problem}`));
     if (change.op === 'data' && typeof change.target === 'string') {
-      const supported = DATA_TARGETS[change.target];
+      const supported = dataTarget(change.target);
       if (!supported || change.prop !== supported.prop) {
-        problems.push(`${at}: "${change.target}" ${supported ? `shows its data through "${supported.prop}"` : 'cannot show a data view yet (only the dependency graph on Dependencies)'}`);
+        problems.push(`${at}: "${change.target}" ${supported ? `shows its data through "${supported.prop}"` : 'cannot show a data view (only the Board columns, the Archived and Activity lists and the dependency graph)'}`);
       } else problems.push(...validateView(change.view, FIELDS[supported.kind], !stored).map((problem) => `${at}: ${problem}`));
     }
   });

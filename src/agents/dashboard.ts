@@ -16,7 +16,7 @@ import { appComponents } from './views/app.ts';
 import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customizeScreen } from './views/custom.ts';
 import type { CustomScreen, CustomizeSession } from './views/custom.ts';
 import { applyChanges, validateChanges } from '../core/customize.ts';
-import { activeViews } from '../core/dataview.ts';
+import { BOARD_COLUMN_PREFIX, activeViews } from '../core/dataview.ts';
 import type { Change } from '../core/customize.ts';
 import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, agentData, archivedData, boardData, commentData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
@@ -227,15 +227,15 @@ export class Dashboard {
       prompt: '',
       draft: { title: '' },
       agentDraft: { name: '', description: '', instructions: '', tools: [], harness: [DEFAULT_HARNESS], model: '' },
-      board: boardData(this.store, this.doneMode, this.clock()),
+      board: this.boardModel(),
       // The Done column's filter, as the picker binds it (a one-item list).
       doneFilter: [this.doneMode],
-      archived: archivedData(this.store),
+      archived: this.archivedModel(),
       graph: this.graphModel(),
-      counts: countData(this.store, this.doneMode, this.clock()),
+      counts: this.countModel(),
       flow: flowData(this.store),
       agents: agentData(this.store, this.promptVersions),
-      log: logData(this.store, this.activityView),
+      log: this.logModel(),
       activityFilter: { text: '', agent: [''] },
       run: runData(this.store),
       iteration: { status: iterationStatus(this.store), title: '', outcome: '' },
@@ -263,7 +263,7 @@ export class Dashboard {
 
   /** Shows what the agents are doing now: the cards of the board and the progress line of the open Spec panel. */
   private showProgress(): void {
-    this.surfaces.setData(APP_SURFACE, '/board', boardData(this.store, this.doneMode, this.clock()));
+    this.surfaces.setData(APP_SURFACE, '/board', this.boardModel());
     const id = this.editingSpec;
     if (id) this.surfaces.setData(EDITOR_SURFACE, '/spec/progress', this.store.running.has(id) ? specProgress(this.store, id) : '');
   }
@@ -428,15 +428,15 @@ export class Dashboard {
    * screen; after a refused move the store is unchanged, so this puts the card back.
    */
   redrawBoard(): void {
-    this.surfaces.setData(APP_SURFACE, '/board', boardData(this.store, this.doneMode, this.clock()));
+    this.surfaces.setData(APP_SURFACE, '/board', this.boardModel());
   }
 
   /** Shows the Done column for another filter: "default", "7days", "50" or "all". Only what is shown changes. */
   setDoneFilter(mode: DoneMode): void {
     this.doneMode = mode;
     this.surfaces.setData(APP_SURFACE, '/doneFilter', [mode]);
-    this.surfaces.setData(APP_SURFACE, '/board', boardData(this.store, mode, this.clock()));
-    this.surfaces.setData(APP_SURFACE, '/counts', countData(this.store, mode, this.clock()));
+    this.surfaces.setData(APP_SURFACE, '/board', this.boardModel(mode));
+    this.surfaces.setData(APP_SURFACE, '/counts', this.countModel(mode));
   }
 
   /** Runs a screen generation and keeps the count of pending ones, also when it fails. */
@@ -497,13 +497,13 @@ export class Dashboard {
   setActivityFilter(text: string, agent: string | undefined): void {
     this.activityView = { text, agent, shown: ACTIVITY_PAGE };
     this.surfaces.setData(APP_SURFACE, '/activityFilter', { text, agent: [agent ?? ''] });
-    this.surfaces.setData(APP_SURFACE, '/log', logData(this.store, this.activityView));
+    this.surfaces.setData(APP_SURFACE, '/log', this.logModel());
   }
 
   /** Shows every matching line the log holds (it keeps the newest 200), under the same filter. */
   showMoreActivity(): void {
     this.activityView = { ...this.activityView, shown: MAX_LOG };
-    this.surfaces.setData(APP_SURFACE, '/log', logData(this.store, this.activityView));
+    this.surfaces.setData(APP_SURFACE, '/log', this.logModel());
   }
 
   // Steps tab
@@ -1003,10 +1003,10 @@ export class Dashboard {
       this.surfaces.setData(APP_SURFACE, '/agents', agentData(this.store, this.promptVersions));
     }
     if (structure || kinds.has('specs')) {
-      this.surfaces.setData(APP_SURFACE, '/board', boardData(this.store, this.doneMode, this.clock()));
-      this.surfaces.setData(APP_SURFACE, '/archived', archivedData(this.store));
+      this.surfaces.setData(APP_SURFACE, '/board', this.boardModel());
+      this.surfaces.setData(APP_SURFACE, '/archived', this.archivedModel());
       this.surfaces.setData(APP_SURFACE, '/graph', this.graphModel());
-      this.surfaces.setData(APP_SURFACE, '/counts', countData(this.store, this.doneMode, this.clock()));
+      this.surfaces.setData(APP_SURFACE, '/counts', this.countModel());
       const generated = this.generatedData();
       for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) {
         this.surfaces.setData(id, '/specs', generated.specs!);
@@ -1026,7 +1026,7 @@ export class Dashboard {
       for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) this.surfaces.setData(id, '/settings', settingsData(this.store, this.apiKeySet));
     }
     // The filter is applied again, so a new line shows at once when it matches, and only then.
-    if (kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', logData(this.store, this.activityView));
+    if (kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', this.logModel());
     if (kinds.has('runs') || kinds.has('specs')) this.surfaces.setData(APP_SURFACE, '/run', runData(this.store));
     if (kinds.has('chat')) {
       this.surfaces.setData(APP_SURFACE, '/chat', this.chatData());
@@ -1189,8 +1189,36 @@ export class Dashboard {
 
   /** The data of the Dependencies graph: the full graph, and the viewed one when a stored or previewed `data` change asks for it. No model is called. */
   private graphModel(): JsonObject {
-    const preview = this.customizing?.screen === 'dependencies' && this.customizing.stage === 'preview' ? this.customizing.changes : [];
-    return graphData(this.store, [...this.views.customization('dependencies').changes, ...preview]);
+    return graphData(this.store, this.viewChanges('dependencies'));
+  }
+
+  /** The changes of a tab that count now: the stored ones and, while it is previewed, the previewed ones. Only `data` changes are read from them. */
+  private viewChanges(screen: string): Change[] {
+    const preview = this.customizing?.screen === screen && this.customizing.stage === 'preview' ? this.customizing.changes : [];
+    return [...this.views.customization(screen).changes, ...preview];
+  }
+
+  /** The Board's cards, with the views of its columns applied. No model is called. */
+  private boardModel(mode: DoneMode = this.doneMode): JsonObject {
+    return boardData(this.store, mode, this.clock(), this.viewChanges('board'));
+  }
+
+  private countModel(mode: DoneMode = this.doneMode): JsonObject {
+    return countData(this.store, mode, this.clock(), this.viewChanges('board'));
+  }
+
+  private archivedModel(): Json {
+    return archivedData(this.store, this.viewChanges('archived'));
+  }
+
+  private logModel(): JsonObject {
+    return logData(this.store, this.activityView, this.viewChanges('activity'));
+  }
+
+  /** Whether the view of a Board column sorts it: its order is then fixed by the view, and a card cannot be reordered in it. */
+  columnSorted(columnId: string): boolean {
+    const change = activeViews(this.viewChanges('board')).find((one) => one.target === `${BOARD_COLUMN_PREFIX}${columnId}` && one.prop === 'children');
+    return (change?.view.sort?.length ?? 0) > 0;
   }
 
   /** Sets the Customize request in progress and rebuilds the surface it left and the one it is on, and nothing else. */
@@ -1206,6 +1234,13 @@ export class Dashboard {
     if (!target) return;
     // The viewed graph is data: it is set first, so that the graph never points at data that is not there.
     if (target.id === 'dependencies') this.surfaces.setData(APP_SURFACE, '/graph', this.graphModel());
+    // The same for the lists that a view changes in place.
+    if (target.id === 'board') {
+      this.surfaces.setData(APP_SURFACE, '/board', this.boardModel());
+      this.surfaces.setData(APP_SURFACE, '/counts', this.countModel());
+    }
+    if (target.id === 'archived') this.surfaces.setData(APP_SURFACE, '/archived', this.archivedModel());
+    if (target.id === 'activity') this.surfaces.setData(APP_SURFACE, '/log', this.logModel());
     if (target.kind !== 'tab') this.surfaces.replaceComponents(target.surface, this.baseOf.get(target.surface) ?? []);
     else if (replace) this.surfaces.replaceComponents(APP_SURFACE, this.appComponents());
     else this.surfaces.updateComponents(APP_SURFACE, this.appComponents());

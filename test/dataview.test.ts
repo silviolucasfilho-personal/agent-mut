@@ -7,7 +7,8 @@ import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { customizedText } from '../src/agents/views/custom.ts';
-import { validateChanges } from '../src/core/customize.ts';
+import { activityFields, specFieldsOf } from '../src/agents/views/data.ts';
+import { applyChanges, validateChanges } from '../src/core/customize.ts';
 import { FIELDS, MAX_CONDITIONS, applyGraphView, applyView } from '../src/core/dataview.ts';
 import type { DataChange, DataView, Filter } from '../src/core/dataview.ts';
 import { defaultFlow } from '../src/core/flow.ts';
@@ -124,7 +125,11 @@ test('validateChanges refuses unknown fields and operators, a big limit, deep or
   assert.match(refused(dataChange({ filter: { not: { not: { not: { not: { not: { field: 'cycle', op: 'eq', value: true } } } } } } })), /nested deeper/);
   const many: Filter = { any: Array.from({ length: MAX_CONDITIONS + 1 }, () => ({ field: 'cycle', op: 'eq' as const, value: true })) };
   assert.match(refused(dataChange({ filter: many })), /more than/);
-  assert.match(refused(dataChange({}, 'board_column_plan', 'cards')), /cannot show a data view yet/);
+  assert.match(refused(dataChange({}, 'board_column_plan', 'cards')), /shows its data through "children"/);
+  assert.match(refused(dataChange({}, 'flow_tab', 'children')), /cannot show a data view/);
+  assert.deepEqual(validateChanges([dataChange({ sort: [{ field: 'cost', direction: 'desc' }] }, 'board_column_plan', 'children')]), []);
+  assert.match(refused(dataChange({ filter: { field: 'color', op: 'eq', value: 'red' } }, 'archived_list', 'children')), /unknown field "color"/);
+  assert.match(refused(dataChange({ sort: [{ field: 'color', direction: 'asc' }] }, 'activity_list', 'children')), /unknown field "color"/);
   assert.match(refused(dataChange({}, 'dependencies_graph', 'edges')), /shows its data through "nodes"/);
   // A stored view whose field is gone is accepted, to be skipped when applied.
   assert.deepEqual(validateChanges([dataChange({ filter: { field: 'color', op: 'eq', value: 'red' } })], true), []);
@@ -179,6 +184,130 @@ test('"show only issues with dependency": the preview shows the filtered graph, 
   const again = workspace({ dir, llm: reopen });
   assert.deepEqual(shownNodes(again.surfaces), [a!.id, b!.id, c!.id]);
   assert.equal(reopen.calls, 0);
+});
+
+// Part 2: the Board's columns, the Archived list and the Activity list.
+type AppData = { board: Record<string, Array<{ id: string }>>; counts: Record<string, string>; archived: Array<{ id: string }>; log: { rows: Array<{ line: string }> }; status: string };
+const appData = (surfaces: Surfaces): AppData => surfaces.data(APP_SURFACE) as unknown as AppData;
+const storeView = (dir: string, screen: string, changes: DataChange[]): void => new ViewStore(viewsDir(join(dir, '.agent-mut'))).saveCustomization(screen, changes);
+const noModel = (): NoModelLlm => new NoModelLlm(() => assert.fail('the model was called'));
+
+test('every published field of a spec and of an activity entry is on a real item', () => {
+  const store = new Store(tempProject());
+  const record = specFieldsOf(store)(store.createSpec({ title: 'A' }));
+  for (const field of FIELDS.spec) assert.ok(field.name in record, field.name);
+  const entry = activityFields({ time: '2025-01-01T00:00:00.000Z', agent: 'a', message: 'm', traceId: 't' });
+  for (const field of FIELDS.activity) assert.ok(field.name in entry, field.name);
+  assert.equal(entry.kind, 'step');
+});
+
+test('spec fields count dependencies and dependents, and read the cost of its steps', () => {
+  const store = new Store(tempProject());
+  const [a, b] = ['A', 'B'].map((title) => store.createSpec({ title }));
+  store.saveSpec({ ...b!, dependencies: [a!.id] });
+  const fieldsOf = specFieldsOf(store);
+  assert.deepEqual([fieldsOf(store.getSpec(a!.id)!).dependentCount, fieldsOf(store.getSpec(a!.id)!).dependencyCount], [1, 0]);
+  assert.deepEqual([fieldsOf(store.getSpec(b!.id)!).dependentCount, fieldsOf(store.getSpec(b!.id)!).dependencyCount], [0, 1]);
+  assert.equal(fieldsOf(a!).cost, undefined);
+});
+
+test('a view on a Board column filters and sorts its cards, the count says N of M shown, and the limit counts all', async () => {
+  const dir = tempProject();
+  const seed = new Store(dir);
+  const [a, b, c, d, e] = ['A', 'B', 'C', 'D', 'E'].map((title) => seed.createSpec({ title, column: 'build' }));
+  const review = seed.createSpec({ title: 'R', column: 'review' });
+  // The filter removes the first card (the one at position 0 in the full column).
+  storeView(dir, 'board', [dataChange({ filter: { field: 'title', op: 'ne', value: 'A' }, sort: [{ field: 'title', direction: 'desc' }] }, 'board_column_build', 'children')]);
+  const { store, surfaces, act } = workspace({ dir, llm: noModel() });
+  const cards = (column: string): string[] => appData(surfaces).board[column]!.map((card) => card.id);
+  assert.deepEqual(cards('build'), [e, d, c, b].map((one) => one!.id));
+  assert.equal(appData(surfaces).counts.build, '4 of 5 shown · limit 5/3');
+  // The other columns are as they were.
+  assert.deepEqual(cards('review'), [review.id]);
+  assert.equal(appData(surfaces).counts.review, '1');
+
+  // A drag from the filtered column moves the real spec, not the card at a position.
+  await act('spec.move', { card: e!.id, column: 'review' });
+  await settle();
+  assert.equal(store.getSpec(e!.id)!.column, 'review');
+  assert.equal(store.getSpec(a!.id)!.column, 'build');
+  assert.deepEqual(cards('build'), [d, c, b].map((one) => one!.id));
+  assert.equal(appData(surfaces).counts.build, '3 of 4 shown · limit 4/3');
+
+  // The limit is judged on the whole column (4 of 3), not on what the view shows.
+  await act('spec.move', { card: review.id, column: 'build' });
+  assert.match(appData(surfaces).status, /already holds its limit of 3/);
+  assert.equal(store.getSpec(review.id)!.column, 'review');
+
+  // Opening a spec from a filtered list opens that spec.
+  await act('spec.open', { id: d!.id });
+  assert.equal(store.getSpec(d!.id)!.title, 'D');
+});
+
+test('a drop inside a sorted column is refused with a message, a drop inside a filtered one is not', async () => {
+  const dir = tempProject();
+  const seed = new Store(dir);
+  const [a, b] = ['A', 'B'].map((title) => seed.createSpec({ title, column: 'review' }));
+  storeView(dir, 'board', [dataChange({ sort: [{ field: 'title', direction: 'desc' }] }, 'board_column_review', 'children'), dataChange({ filter: { field: 'title', op: 'eq', value: 'A' } }, 'board_column_backlog', 'children')]);
+  const { store, surfaces, dashboard, act } = workspace({ dir, llm: noModel() });
+  await act('spec.move', { card: a!.id, column: 'review' });
+  assert.match(appData(surfaces).status, /fixed by its view/);
+  assert.equal(store.getSpec(a!.id)!.column, 'review');
+  // Another column still takes the card.
+  await act('spec.move', { card: b!.id, column: 'done' });
+  assert.equal(store.getSpec(b!.id)!.column, 'done');
+  await act('spec.move', { card: a!.id, column: 'backlog' });
+  assert.equal(store.getSpec(a!.id)!.column, 'backlog');
+  dashboard.status('Ready.');
+  await act('spec.move', { card: a!.id, column: 'backlog' });
+  assert.doesNotMatch(appData(surfaces).status, /fixed by its view/);
+});
+
+test('views on the Archived and Activity lists filter and sort them, and a new item shows with no model call', async () => {
+  const dir = tempProject();
+  const seed = new Store(dir);
+  for (const title of ['A', 'B', 'C']) seed.archiveSpec(seed.createSpec({ title }).id);
+  seed.log('alpha', 'first');
+  seed.log('beta', 'second');
+  seed.log('alpha', 'third');
+  storeView(dir, 'archived', [dataChange({ filter: { field: 'title', op: 'ne', value: 'B' }, sort: [{ field: 'title', direction: 'desc' }] }, 'archived_list', 'children')]);
+  storeView(dir, 'activity', [dataChange({ filter: { field: 'agent', op: 'eq', value: 'alpha' } }, 'activity_list', 'children')]);
+  const model = noModel();
+  const { store, surfaces } = workspace({ dir, llm: model });
+  const titles = (): string[] => appData(surfaces).archived.map((item) => store.getSpec(item.id)!.title);
+  assert.deepEqual(titles(), ['C', 'A']);
+  assert.equal(appData(surfaces).log.rows.length, 2);
+  assert.ok(appData(surfaces).log.rows.every((row) => row.line.includes('**alpha**')));
+
+  store.archiveSpec(store.createSpec({ title: 'D' }).id);
+  store.log('alpha', 'fourth');
+  store.log('beta', 'fifth');
+  await settle();
+  assert.deepEqual(titles(), ['D', 'C', 'A']);
+  assert.equal(appData(surfaces).log.rows.length, 3);
+  assert.equal(model.calls, 0);
+});
+
+test('hide, set and add work inside the template of a list', () => {
+  const components: Component[] = [
+    { id: 'root', component: 'Column', children: ['list'] },
+    { id: 'list', component: 'List', children: { path: '/rows', componentId: 'row' } },
+    { id: 'row', component: 'Row', children: ['name', 'extra'] },
+    { id: 'name', component: 'Text', text: { '@path': 'title' } },
+    { id: 'extra', component: 'Text', text: 'extra' },
+  ];
+  const result = applyChanges(
+    components,
+    [
+      { op: 'hide', target: 'extra' },
+      { op: 'set', target: 'name', props: { variant: 'caption' } },
+      { op: 'add', parent: 'row', index: 1, components: [{ id: 'user_note', component: 'Text', text: 'note' }] },
+    ],
+    'root',
+  );
+  assert.equal(result.skipped, 0);
+  assert.deepEqual(result.components.find((component) => component.id === 'row')!.children, ['name', 'user_note']);
+  assert.equal(result.components.find((component) => component.id === 'name')!.variant, 'caption');
 });
 
 test('a refused data change previews nothing, and a stored view with a gone field is skipped with the mark saying so', async () => {
