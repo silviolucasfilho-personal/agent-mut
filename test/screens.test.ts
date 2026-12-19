@@ -244,6 +244,65 @@ test('only the Save screen button may send screens.save from a generated screen;
   assert.deepEqual(generatedOf(surfaces), [surfaceId]);
 });
 
+// A view on a component of a generated screen: filter, sort and limit of the specs it lists.
+const viewed = (view: unknown): Component[] => [
+  { id: 'root', component: 'Column', children: ['rows'] },
+  { id: 'rows', component: 'List', children: { path: '/specs', componentId: 'row' }, view } as Component,
+  { id: 'row', component: 'Text', text: { '@path': 'title' } },
+];
+const logView = { filter: { field: 'title', op: 'contains', value: 'Log' }, sort: [{ field: 'title', direction: 'desc' }] };
+const titlesOf = (surfaces: Surfaces, id: string): string[] => (surfaces.data(id) as { views: { rows: Array<{ title: string }> } }).views.rows.map((row) => row.title);
+
+test('a generated screen with a view lists only the matching rows, in the order of the view, and follows the specs', async () => {
+  const llm = new FakeLlm([{ reply: 'Here.', lookups: [], proposals: [], screen: { title: 'Logs', components: viewed(logView) } }]);
+  const { store, surfaces, act } = workspace({ llm });
+  for (const title of ['Login', 'Signup', 'Logout']) store.createSpec({ title });
+  await act('chat.send', { text: 'Show the log specs as a list' });
+  const surfaceId = generatedOf(surfaces)[0]!;
+  assert.deepEqual(titlesOf(surfaces, surfaceId), ['Logout', 'Login']);
+  const rows = componentsOf(surfaces, surfaceId).find((component) => component.id === 'rows')!;
+  assert.deepEqual(rows.children, { path: '/views/rows', componentId: 'row' });
+  assert.equal(rows.view, undefined);
+  // The whole list is still there for the other components of the screen.
+  assert.equal((surfaces.data(surfaceId) as { specs: unknown[] }).specs.length, 3);
+  store.createSpec({ title: 'Logbook' });
+  await settle();
+  assert.deepEqual(titlesOf(surfaces, surfaceId), ['Logout', 'Login', 'Logbook']);
+});
+
+test('a view with an unknown field or operator rejects the generated screen with a reason, and nothing opens', async () => {
+  const unknownField = { filter: { field: 'colour', op: 'eq', value: 'red' } };
+  const unknownOperator = { filter: { field: 'title', op: 'matches', value: 'x' } };
+  const llm = new FakeLlm([
+    { reply: 'ok', operations: [{ op: 'showSurface', components: viewed(unknownField) }] },
+    { reply: 'ok', operations: [{ op: 'showSurface', components: viewed(unknownOperator) }] },
+  ]);
+  const { surfaces, act } = workspace({ llm });
+  await act('assistant.prompt', { prompt: 'a screen' });
+  assert.match(statusOf(surfaces), /view: unknown field "colour"/);
+  await act('assistant.prompt', { prompt: 'another screen' });
+  assert.match(statusOf(surfaces), /view: unknown operator "matches"/);
+  assert.deepEqual(generatedOf(surfaces), []);
+});
+
+test('a saved screen keeps its view: after a restart it shows only the matching rows, with no model call; an old screen without a view loads', async () => {
+  const { dir, ids } = projectWith({ name: 'Logs', components: viewed(logView) }, { name: 'Specs table', components: table });
+  const model = new NoModelLlm();
+  const { store, surfaces, act } = workspace({ dir, llm: model });
+  for (const title of ['Login', 'Signup', 'Logout']) store.createSpec({ title });
+  assert.deepEqual(screensOf(surfaces).rows.map((row) => row.note), ['', '']);
+  await act('screens.open', { id: ids[0]! });
+  const surfaceId = generatedOf(surfaces)[0]!;
+  assert.deepEqual(titlesOf(surfaces, surfaceId), ['Logout', 'Login']);
+  store.createSpec({ title: 'Logbook' });
+  await settle();
+  assert.deepEqual(titlesOf(surfaces, surfaceId), ['Logout', 'Login', 'Logbook']);
+  // The stored file still holds the view, not the rewritten binding.
+  assert.deepEqual(new ViewStore(viewsDir(store.dir)).get(ids[0]!)!.components, viewed(logView));
+  await act('screens.open', { id: ids[1]! });
+  assert.equal(model.calls, 0);
+});
+
 test('a saved screen that is open has no Save screen button: screens.save from it is refused', async () => {
   const { dir, ids } = projectWith({ name: 'Specs table', components: table });
   const { surfaces, runtime, act } = workspace({ dir, llm: new NoModelLlm() });

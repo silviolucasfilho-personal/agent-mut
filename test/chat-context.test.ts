@@ -130,6 +130,25 @@ test('"hide the iteration row here" starts the Customize preview of the tab in v
   assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'board.json')), true);
 });
 
+test('"show only specs with dependencies here" starts the Customize preview of the tab in view with the request text; nothing is stored', async () => {
+  const dir = tempProject();
+  const view = { filter: { field: 'dependencyCount', op: 'gt', value: 0 } };
+  const llm = new FakeLlm([{ changes: [{ op: 'data', target: 'dependencies_graph', prop: 'nodes', view }] }]);
+  const { surfaces, act } = space({ dir, llm });
+  await act('chat.context', { tab: 'Dependencies' });
+  await act('chat.send', { text: 'show only specs with dependencies here' });
+  assert.equal(llm.requests.length, 1);
+  assert.match(JSON.stringify(llm.requests[0]), /show only specs with dependencies here/);
+  assert.ok(appOf(surfaces).some((component) => component.id === 'sys_dependencies_customize_save'));
+  assert.match(new Store(dir).chatMessages()[1]!.text, /preview on the Dependencies screen/);
+  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'dependencies.json')), false);
+});
+
+test('data phrasings that end with "here" are customize requests; questions and plain show requests are not', () => {
+  for (const text of ['show only specs with dependencies here', 'Please sort the specs by cost here', 'filter the specs in Review here', 'show the 10 newest specs on this screen', 'list just the blocked specs here.']) assert.equal(isCustomizeRequest(text), true, text);
+  for (const text of ['show me the specs', 'show the specs here', 'Which specs are shown only here?', 'sort of unclear?', 'show only specs with dependencies']) assert.equal(isCustomizeRequest(text), false, text);
+});
+
 test('a customize request with no screen or tab in view asks which screen, without a model call; ordinary questions are not customize requests', async () => {
   const llm = new NoModelLlm(() => assert.fail('the model was called'));
   const { store, act } = space({ llm });

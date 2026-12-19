@@ -2,6 +2,7 @@
 // implements, plus the kanban components. Agents (and the language model) may only
 // emit components declared here; validateComponents() enforces it.
 
+import { FIELDS, validateView } from '../core/dataview.ts';
 import type { Component, Json } from './protocol.ts';
 
 export const CATALOG_ID = 'urn:agent-mut:catalog:v1';
@@ -119,12 +120,26 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
   },
 };
 
-const COMMON_PROPS = new Set(['id', 'component', 'weight']);
+// `view` is checked apart (`viewProblems`): it is allowed only on a list bound to the specs of a generated screen.
+const COMMON_PROPS = new Set(['id', 'component', 'weight', 'view']);
+/** The path of the data a `view` of a generated component works on. */
+export const VIEWED_PATH = '/specs';
 // UAX #31 identifier, as the A2UI specification requires for component ids.
 const ID_PATTERN = /^[\p{ID_Start}_][\p{ID_Continue}]*$/u;
 
 function isObject(value: unknown): value is Record<string, Json> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * The problems of the optional `view` of a component (filter, sort, limit of the specs it lists), checked with the
+ * validator of the customizations: an unknown field or operator is a problem. A component without a view has none.
+ */
+function viewProblems(component: Component): string[] {
+  if (component.view === undefined) return [];
+  const { children } = component;
+  if (!isObject(children) || children.path !== VIEWED_PATH) return [`"${component.id}": a view works on a component whose children are {"path": "${VIEWED_PATH}", "componentId"}`];
+  return validateView(component.view, FIELDS.spec).map((problem) => `"${component.id}": view: ${problem}`);
 }
 
 /** Ids of the components that `component` refers to. */
@@ -176,6 +191,7 @@ export function validateComponents(input: unknown, options: { requireRoot?: bool
         errors.push(`"${component.id}": ${component.component} has no property \`${prop}\``);
       }
     }
+    errors.push(...viewProblems(component));
     for (const [prop, allowed] of Object.entries(spec.enums ?? {})) {
       const value = component[prop];
       if (typeof value === 'string' && !allowed.includes(value)) {

@@ -15,10 +15,10 @@ import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
 import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customizeScreen } from './views/custom.ts';
 import type { CustomScreen, CustomizeSession } from './views/custom.ts';
-import { applyChanges, validateChanges } from '../core/customize.ts';
+import { applyChanges, screenOf, validateChanges } from '../core/customize.ts';
 import { BOARD_COLUMN_PREFIX, activeViews } from '../core/dataview.ts';
 import type { Change } from '../core/customize.ts';
-import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, agentData, archivedData, boardData, commentData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines } from './views/data.ts';
+import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, agentData, archivedData, boardData, commentData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
 import type { ActivityView } from './views/data.ts';
@@ -206,7 +206,13 @@ export class Dashboard {
     if (!screen) return undefined;
     const base = mode === 'update' ? mergeById(this.baseOf.get(surfaceId) ?? [], components) : components;
     this.baseOf.set(surfaceId, base);
-    return customizeScreen(base, this.views, screen, this.resetAsked, this.customizing);
+    // The stored components keep their views (`base`); the surface lists the rows of each view (`/views`).
+    return bindViews(customizeScreen(base, this.views, screen, this.resetAsked, this.customizing));
+  }
+
+  /** The rows of the components with a view in a generated surface: those of the saved screen as customized, or the model's. */
+  private viewsData(surfaceId: string, components?: Component[]): JsonObject {
+    return viewedRows(this.store, this.apiKeySet, components ?? this.baseOf.get(surfaceId) ?? this.shownScreens.get(surfaceId)?.components ?? []);
   }
 
   /** The customizable screen that a surface other than the app shows: a modal, or an open saved screen. */
@@ -838,13 +844,15 @@ export class Dashboard {
     const problems = validateComponents(components, { requireRoot: true });
     if (problems.length > 0) throw new Error(`the generated interface was rejected: ${problems.slice(0, 3).join('; ')}`);
     if (owner !== undefined) {
+      if (components.some((component) => component.view !== undefined)) throw new Error('the generated interface was rejected: a view works on the screens of the Ask box, the chat and the saved screens');
       const surfaceId = agentSurfaceId(owner);
       this.surfaces.create(surfaceId, components, this.generatedData(), owner);
       return surfaceId;
     }
     const surfaceId = `${GENERATED_PREFIX}${Date.now().toString(36)}`;
     const savable = 'source' in from;
-    const shown = savable ? withSaveBar(components, surfaceId) : components;
+    // A saved screen is bound to its views when its surface decorates it; the others here.
+    const shown = savable ? bindViews(withSaveBar(components, surfaceId)) : components;
     // A screen that uses an id of the bar is a duplicate here, and is rejected.
     const wrapped = savable ? validateComponents(shown, { requireRoot: true }) : [];
     if (wrapped.length > 0) throw new Error(`the generated interface was rejected: ${wrapped.slice(0, 3).join('; ')}`);
@@ -853,7 +861,8 @@ export class Dashboard {
     for (const id of this.shownScreens.keys()) if (!this.surfaces.has(id)) this.shownScreens.delete(id);
     // Recorded first: the surface's customization control depends on whether it is a saved screen.
     this.shownScreens.set(surfaceId, { components, ...from });
-    this.surfaces.create(surfaceId, shown, savable ? { ...this.generatedData(), saveScreen: { name: '', note: '' } } : this.generatedData());
+    const data = { ...this.generatedData(), views: this.viewsData(surfaceId, components) };
+    this.surfaces.create(surfaceId, shown, savable ? { ...data, saveScreen: { name: '', note: '' } } : data);
     return surfaceId;
   }
 
@@ -1015,6 +1024,7 @@ export class Dashboard {
       for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) {
         this.surfaces.setData(id, '/specs', generated.specs!);
         this.surfaces.setData(id, '/columns', generated.columns!);
+        if (this.shownScreens.has(id)) this.surfaces.setData(id, '/views', this.viewsData(id));
       }
       this.refreshEditor(structure);
       // The form goes away once the mark is gone (answered, cleared, or the card moved); what is typed is never overwritten.
@@ -1296,6 +1306,11 @@ export class Dashboard {
     if (problems.length > 0) return { problem: problems[0]! };
     // A saved screen is changed as it was saved, and the result is checked as a saved screen (catalog and actions).
     const current = target.kind === 'saved' ? (this.baseOf.get(target.surface) ?? []) : this.customizedScreen(target.id);
+    // A data change needs its list on this screen: on a tab, a modal or a saved screen without it, it is refused.
+    const here = new Set(screenOf(current, target.root).map((component) => component.id));
+    for (const change of changes as Change[]) {
+      if (change.op === 'data' && !here.has(change.target)) return { problem: `this screen has no list "${change.target}" to filter, sort or limit` };
+    }
     const next = applyChanges(current, changes as Change[], target.root);
     const broken = target.kind === 'saved' ? screenProblem(next.components) : validateComponents(next.components, { requireRoot: true })[0];
     if (broken) return { problem: broken };
