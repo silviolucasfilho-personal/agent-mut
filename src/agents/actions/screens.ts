@@ -38,6 +38,18 @@ export const screensAgent: Agent = {
       store.log('screens', `deleted the screen "${deleted.name}"`);
       dashboard.status(`Deleted the screen "${deleted.name}".`);
     },
+    // The Reset to default of a customized built-in tab (`screen` is the tab's id). Without `confirm: true` it only asks.
+    reset: (input, { store, dashboard }) => {
+      const screen = textOf(input, 'screen', 40);
+      if (input.confirm !== true) {
+        const title = dashboard.askResetCustomization(screen);
+        dashboard.status(`Reset the ${title} tab to the default? Confirm in the tab.`);
+        return;
+      }
+      const title = dashboard.resetCustomization(screen);
+      store.log('screens', `reset the customization of the ${title} tab`);
+      dashboard.status(`The ${title} tab is back to the default.`);
+    },
     keep: (_input, { dashboard }) => {
       dashboard.keepScreen();
       dashboard.status('Nothing was deleted.');

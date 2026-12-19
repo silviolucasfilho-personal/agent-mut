@@ -346,8 +346,33 @@ agent-mut render --screen "Specs table"         # the saved screen with the curr
 agent-mut act screens.open '{"id":"<id>"}'      # also screens.rename {"id","name"}, screens.delete {"id","confirm":true}
 ```
 
-`render --screen` with a name that is not saved prints "There is no saved screen "…". `agent-mut screens` lists them."
-and exits with 1. Changing a built-in tab or panel (*Customize*) is not part of this version.
+`render --screen` with a name that is not saved prints "There is no saved screen "…". `agent-mut screens` lists them." and exits with 1.
+
+## Customizations
+
+A customization is a list of changes on top of one built-in tab (Board, Flow, Agents, Activity, Steps, Archived,
+Dependencies, Insights, Screens), kept in `.agent-mut/views/custom/<tab>.json` as `{"screenId","changes"}`. It is local
+to this machine (never shared) and is shown without the model, in the app and in `agent-mut render`. Each change aims at
+a component by a stable id (for example `iteration_row` on the Board tab) and is one of `hide`, `move`, `set` (text,
+label and style properties only) or `add` (components with ids starting `user_`, sending only the actions of a
+generated screen). Because the changes sit on top of the built-in tab, a new column or button of agent-mut still shows.
+
+- **The mark.** A customized tab starts with *Customized*, and says how many changes found no target (a component that
+  agent-mut no longer has) and were skipped.
+- **Reset to default.** The mark's *Reset to default* asks first, then deletes the file and brings the built-in tab
+  back. Deleting the file by hand does the same.
+- **A file is checked each time it is read.** A file that is not JSON, or whose changes are refused (an action change, a
+  binding change, a change to the Customize or Reset controls, a button with an action a screen may not send), is
+  ignored: the built-in tab is shown with a one-line note, and the refusal is written once to the activity log (agent
+  `views`). The workspace starts as usual.
+
+Every tab and every panel (spec editor, answers, chat, trace tree, Health, Settings, run report, archive confirmation,
+Langfuse) gives its buttons, fields and pickers ids made of the screen and a role (`spec_save`, `answers_send`), never a
+counter, so that they are the same after a restart or a change of data. Reserved ids start with `sys_` and added
+components with `user_` (underscore, not a dot). Customizing a panel is not available yet.
+
+Asking the model for changes in words (Customize, preview, Save) and customizing panels and saved screens are not part
+of this version yet; the stored files and their checks are.
 
 ## Harnesses
 
@@ -1146,7 +1171,8 @@ src/agents/actions/settings.ts     the settings agent (provider and model of the
 src/agents/actions/assistant.ts    the assistant agent behind the Ask box: operations and generated panels
 src/agents/actions/screen.ts       the rules of a generated screen and the actions its buttons may send
 src/agents/actions/screens.ts      the screens agent: save a generated screen, open, rename and delete saved screens
-src/core/views.ts                  the saved screens in `.agent-mut/views/screens/`: names, atomic writes, checks on every read
+src/core/views.ts                  the saved screens in `.agent-mut/views/screens/` and the customizations in `.agent-mut/views/custom/`: names, atomic writes, checks on every read
+src/core/customize.ts              the changes of a customization: `validateChanges` and `applyChanges`, both pure
 src/agents/actions/langfuse.ts     the langfuse agent: the Langfuse panel's prompt status, push, trace search and links
 src/agents/steps/shared.ts         what the steps of a column agent share: question schemas, the spec prompt, outcomes
 src/agents/steps/rewrite.ts        the rewrite step of a column agent with no tools or `read`

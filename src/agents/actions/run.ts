@@ -31,9 +31,9 @@ function openReport(context: Context, id: string): void {
       ui.text('Run report', 'h3'),
       ui.add('ChoicePicker', { label: 'Run', options: runs, value: bind('/report/pick'), variant: 'mutuallyExclusive', displayStyle: 'checkbox' }, 'report_runs'),
       ui.row([
-        ui.button('Show this run', event('run.report', { id: bind('/report/pick') }), 'primary'),
-        ui.button('Close', event('surface.close', { surfaceId: RUN_REPORT_SURFACE })),
-      ]),
+        ui.button('Show this run', event('run.report', { id: bind('/report/pick') }), 'primary', 'report_show'),
+        ui.button('Close', event('surface.close', { surfaceId: RUN_REPORT_SURFACE }), undefined, 'report_close'),
+      ], {}, 'report_buttons'),
       ui.add('List', { children: each('/report/lines', line) }, 'report_lines'),
     ],
     {},

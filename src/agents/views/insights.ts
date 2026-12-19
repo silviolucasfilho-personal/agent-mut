@@ -112,7 +112,7 @@ export function insightsTab(ui: Builder): string {
   const line = ui.add('Text', { text: bind('text'), plain: true });
   const focus = ui.add('Button', { child: ui.text('Show steps'), action: event('steps.focus', { agent: bind('agent'), outcome: bind('outcome') }), variant: 'borderless' }, 'insights_steps');
   const row = ui.row([ui.add('Text', { text: bind('text'), plain: true }), ui.row(each('steps', focus))], { align: 'center' });
-  const link = ui.add('Button', { child: ui.add('Text', { text: bind('text'), plain: true }), action: event('spec.open', { id: bind('id') }), variant: 'borderless' });
+  const link = ui.add('Button', { child: ui.add('Text', { text: bind('text'), plain: true }), action: event('spec.open', { id: bind('id') }), variant: 'borderless' }, 'insights_link');
   const chart = ui.add('Mermaid', { source: bind('source'), title: 'Steps per day' });
   const section = ui.column([ui.text(bind('title'), 'h4'), ui.column(each('lines', row)), ui.column(each('links', link)), ui.column(each('charts', chart))]);
   return ui.column(
@@ -129,8 +129,8 @@ export function insightsTab(ui: Builder): string {
         },
         'insights_period',
       ),
-      ui.column(each('/insights/empty', line)),
-      ui.column(each('/insights/sections', section)),
+      ui.column(each('/insights/empty', line), {}, 'insights_empty'),
+      ui.column(each('/insights/sections', section), {}, 'insights_sections'),
     ],
     {},
     'insights_tab',
