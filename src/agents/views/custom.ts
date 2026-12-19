@@ -67,7 +67,7 @@ export function customizeApp(components: Component[], views: ViewStore, confirmi
     const children = top?.children;
     if (!top || !Array.isArray(children)) continue;
     const row = topRow(tab, note ?? customizedText(skipped), applied, applied && confirming === tab.id);
-    const withRow = { ...top, children: [row[row.length - 1]!.id, ...(children as string[])] };
+    const withRow = { ...top, children: [row[row.length - 1]!.id, ...children.map(String)] };
     result = result.map((component) => (component === top ? withRow : component)).concat(row);
   }
   return result;

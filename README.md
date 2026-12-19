@@ -346,7 +346,7 @@ agent-mut render --screen "Specs table"         # the saved screen with the curr
 agent-mut act screens.open '{"id":"<id>"}'      # also screens.rename {"id","name"}, screens.delete {"id","confirm":true}
 ```
 
-`render --screen` with a name that is not saved prints "There is no saved screen "…". `agent-mut screens` lists them."
+`render --screen` with a name that is not saved prints "There is no saved screen "…". `agent-mut screens` lists them." and exits with 1.
 
 ## Customizations
 
@@ -368,7 +368,6 @@ generated screen). Because the changes sit on top of the built-in tab, a new col
 
 Asking the model for changes in words (Customize, preview, Save) and customizing modals and saved screens are not part
 of this version yet.
-and exits with 1. Changing a built-in tab or panel (*Customize*) is not part of this version.
 
 ## Harnesses
 

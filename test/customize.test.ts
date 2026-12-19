@@ -187,6 +187,18 @@ test('a customization the checks refuse is ignored: the default tab, a one-line 
   assert.equal(JSON.stringify(store.activity()).match(/refused the customization/g)?.length, 4);
 });
 
+test('Reset of an unknown screen fails cleanly and changes nothing', async () => {
+  const dir = tempProject();
+  storeOf(dir).saveCustomization('board', hideIteration);
+  const { surfaces, act } = workspace({ dir, llm: new NoModelLlm() });
+  for (const confirm of [false, true]) {
+    await act('screens.reset', { screen: 'nowhere', confirm }).catch(() => undefined);
+  }
+  assert.ok(existsSync(customFile(dir, 'board')));
+  assert.ok(!childrenOf(appOf(surfaces), 'board_tab').includes('iteration_row'));
+  assert.equal(byId(appOf(surfaces), 'sys_board_confirm'), undefined);
+});
+
 test('Reset to default asks first, then deletes the file and brings the iteration row back', async () => {
   const dir = tempProject();
   storeOf(dir).saveCustomization('board', hideIteration);
