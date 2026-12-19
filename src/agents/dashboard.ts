@@ -13,6 +13,7 @@ import type { IssueTraceRow, QuietRead, TraceReads, TreeNode } from '../langfuse
 import { effectiveAssistant } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
+import { CUSTOM_TABS, customizeApp } from './views/custom.ts';
 import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, agentData, archivedData, boardData, commentData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
@@ -140,6 +141,8 @@ export class Dashboard {
   private readonly shownScreens = new Map<string, ShownScreen>();
   /** The saved screen whose Delete waits for a confirmation in the Screens tab. */
   private screenToDelete: string | undefined;
+  /** The built-in tab whose Reset to default waits for a confirmation. */
+  private resetAsked: string | undefined;
 
   constructor(store: Store, surfaces: Surfaces, info: string) {
     this.store = store;
@@ -694,6 +697,10 @@ export class Dashboard {
   /** Keeps the screen whose deletion was asked for. */
   keepScreen(): void {
     this.screenToDelete = undefined;
+    if (this.resetAsked !== undefined) {
+      this.resetAsked = undefined;
+      this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
+    }
     this.refreshScreens();
   }
 
@@ -883,7 +890,31 @@ export class Dashboard {
     this.iterationOpen = this.store.iteration !== undefined;
     const choices = stepsOptions(this.store.steps(), this.stepsFilter.run);
     this.stepsChoices = JSON.stringify(choices);
-    return appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: choices });
+    // Every tab goes through the customizations stored in `.agent-mut/views/custom/`; no model is called.
+    return customizeApp(appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: choices }), this.views, this.resetAsked);
+  }
+
+  /** Asks, in the tab's Customized mark, whether to reset its customization. */
+  askResetCustomization(screen: string): string {
+    const tab = this.customTab(screen);
+    this.resetAsked = tab.id;
+    this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
+    return tab.title;
+  }
+
+  /** Deletes the customization file of a built-in tab and shows the default tab again; only that surface is rebuilt. */
+  resetCustomization(screen: string): string {
+    const tab = this.customTab(screen);
+    this.views.deleteCustomization(tab.id);
+    this.resetAsked = undefined;
+    this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
+    return tab.title;
+  }
+
+  private customTab(screen: string): (typeof CUSTOM_TABS)[number] {
+    const tab = CUSTOM_TABS.find((candidate) => candidate.id === screen);
+    if (!tab) throw new Error(`There is no screen "${screen.slice(0, 40)}" to reset.`);
+    return tab;
   }
 
   /** The values of the answer form: one empty answer per question. */

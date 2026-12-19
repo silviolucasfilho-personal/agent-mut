@@ -1,0 +1,162 @@
+// Customizations: saved changes on top of a built-in screen. A customization is a list of changes, each aimed at a
+// component by its stable id, so that a screen that agent-mut itself changes (a new column, a new button) keeps the
+// user's changes. Both functions here are pure: `validateChanges` says whether a list may be stored and applied,
+// `applyChanges` applies it to the components of a screen and counts the changes that found no target.
+
+import { validateComponents } from '../a2ui/catalog.ts';
+import type { Component, Json } from '../a2ui/protocol.ts';
+import { screenActionProblems } from '../agents/actions/screen.ts';
+
+export type Change =
+  | { op: 'hide'; target: string }
+  | { op: 'move'; target: string; parent: string; index: number }
+  | { op: 'set'; target: string; props: Record<string, string | number | boolean> }
+  | { op: 'add'; parent: string; index: number; components: Component[] };
+
+/** The prefix of the ids that agent-mut reserves for the Customize and Reset controls; no change may touch them. */
+export const SYSTEM_PREFIX = 'sys_';
+/** The prefix every component that a customization adds must have, so that it never collides with a built-in id. */
+export const USER_PREFIX = 'user_';
+/** The most changes in one customization. */
+export const MAX_CHANGES = 200;
+/** The properties a `set` may change: text, label and style. Never an action or a binding. */
+export const SET_PROPS: ReadonlySet<string> = new Set(['text', 'label', 'placeholder', 'title', 'emptyText', 'variant', 'weight', 'align', 'justify', 'tone', 'plain', 'displayStyle', 'direction', 'axis']);
+
+const OPS = ['hide', 'move', 'set', 'add'];
+const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isIndex = (value: unknown): boolean => typeof value === 'number' && Number.isInteger(value) && value >= 0;
+
+/** The problems that keep `changes` from being stored or applied, one line each; empty when the list is valid. */
+export function validateChanges(changes: unknown): string[] {
+  if (!Array.isArray(changes)) return ['the changes must be a list'];
+  if (changes.length > MAX_CHANGES) return [`there are more than ${MAX_CHANGES} changes`];
+  const problems: string[] = [];
+  const movedInto = new Map<string, string>();
+  changes.forEach((change, position) => {
+    const at = `change ${position + 1}`;
+    if (!isObject(change) || typeof change.op !== 'string' || !OPS.includes(change.op)) {
+      problems.push(`${at}: the operation must be one of ${OPS.join(', ')}`);
+      return;
+    }
+    const names = change.op === 'add' ? ['parent'] : change.op === 'move' ? ['target', 'parent'] : ['target'];
+    for (const name of names) {
+      const id = change[name];
+      if (typeof id !== 'string' || id === '') problems.push(`${at}: ${name} must be a component id`);
+      else if (id.startsWith(SYSTEM_PREFIX)) problems.push(`${at}: the controls "${id}" cannot be changed`);
+    }
+    if ((change.op === 'move' || change.op === 'add') && !isIndex(change.index)) problems.push(`${at}: index must be a whole number, 0 or more`);
+    if (change.op === 'move' && typeof change.target === 'string' && typeof change.parent === 'string') {
+      if (change.target === change.parent) problems.push(`${at}: a component cannot be moved into itself`);
+      else movedInto.set(change.target, change.parent);
+    }
+    if (change.op === 'set') {
+      if (!isObject(change.props) || Object.keys(change.props).length === 0) problems.push(`${at}: props must say what to set`);
+      else {
+        for (const [name, value] of Object.entries(change.props)) {
+          if (!SET_PROPS.has(name)) problems.push(`${at}: "${name}" cannot be set (only text, label and style properties)`);
+          else if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') problems.push(`${at}: "${name}" must be plain text, a number or true/false, not a binding`);
+        }
+      }
+    }
+    if (change.op === 'add') problems.push(...addedProblems(change.components).map((problem) => `${at}: ${problem}`));
+  });
+  // A move chain that comes back to where it started (A into B, B into A) is a cycle.
+  for (const start of movedInto.keys()) {
+    const seen = new Set<string>();
+    for (let id: string | undefined = start; id !== undefined; id = movedInto.get(id)) {
+      if (seen.has(id)) {
+        problems.push(`the moves of "${start}" make a cycle`);
+        break;
+      }
+      seen.add(id);
+    }
+  }
+  return problems;
+}
+
+/** What is wrong with the components of an `add`: the catalog, the id prefix and the actions a generated screen may send. */
+function addedProblems(components: unknown): string[] {
+  const problems = validateComponents(components);
+  if (problems.length > 0) return problems.slice(0, 1);
+  const list = components as Component[];
+  const unprefixed = list.find((component) => !component.id.startsWith(USER_PREFIX));
+  if (unprefixed) return [`the added component "${unprefixed.id}" must have an id starting with "${USER_PREFIX}"`];
+  return screenActionProblems(list).slice(0, 1);
+}
+
+/** The ids that `component` shows inside itself: its child, its children (a list or a template) and its tabs. */
+export function childIds(component: Component): string[] {
+  const ids: string[] = [];
+  if (typeof component.child === 'string') ids.push(component.child);
+  const children = component.children;
+  if (Array.isArray(children)) {
+    for (const id of children) if (typeof id === 'string') ids.push(id);
+  } else if (isObject(children) && typeof children.componentId === 'string') ids.push(children.componentId);
+  if (Array.isArray(component.tabs)) {
+    for (const tab of component.tabs) if (isObject(tab) && typeof tab.child === 'string') ids.push(tab.child);
+  }
+  return ids;
+}
+
+/** The ids of `root` and everything inside it. */
+function within(byId: Map<string, Component>, root: string): Set<string> {
+  const found = new Set<string>();
+  const queue = [root];
+  for (let id = queue.pop(); id !== undefined; id = queue.pop()) {
+    const component = byId.get(id);
+    if (!component || found.has(id)) continue;
+    found.add(id);
+    queue.push(...childIds(component));
+  }
+  return found;
+}
+
+/**
+ * Applies `changes` to the components of one screen whose top component is `root`, in order, and returns the new list
+ * with how many changes were skipped: a target or parent that is not inside the screen, a move into itself, a `set`
+ * that would replace a binding, a hide of something that is not in a list of children. The input is not changed.
+ */
+export function applyChanges(input: Component[], changes: Change[], root: string): { components: Component[]; skipped: number } {
+  const components = structuredClone(input);
+  let skipped = 0;
+  for (const change of changes) {
+    const byId = new Map(components.map((component) => [component.id, component]));
+    if (!applyOne(components, byId, within(byId, root), root, change)) skipped++;
+  }
+  return { components, skipped };
+}
+
+const listOf = (component: Component | undefined): Json[] | undefined => (component !== undefined && Array.isArray(component.children) ? component.children : undefined);
+
+function applyOne(components: Component[], byId: Map<string, Component>, inside: Set<string>, root: string, change: Change): boolean {
+  /** The lists of children that hold `id`. */
+  const holders = (id: string): Json[][] => [...inside].map((other) => listOf(byId.get(other))).filter((list): list is Json[] => list !== undefined && list.includes(id));
+  const take = (id: string): void => {
+    for (const list of holders(id)) list.splice(0, list.length, ...list.filter((item) => item !== id));
+  };
+  if (change.op === 'set') {
+    const target = byId.get(change.target);
+    if (!target || !inside.has(change.target)) return false;
+    if (Object.keys(change.props).some((name) => isObject(target[name]))) return false;
+    Object.assign(target, change.props);
+    return true;
+  }
+  if (change.op === 'add') {
+    const list = inside.has(change.parent) ? listOf(byId.get(change.parent)) : undefined;
+    if (!list || change.components.length === 0 || change.components.some((component) => byId.has(component.id))) return false;
+    const added = structuredClone(change.components);
+    list.splice(Math.min(change.index, list.length), 0, added[0]!.id);
+    components.push(...added);
+    return true;
+  }
+  if (change.target === root || !inside.has(change.target) || holders(change.target).length === 0) return false;
+  if (change.op === 'hide') {
+    take(change.target);
+    return true;
+  }
+  const list = inside.has(change.parent) ? listOf(byId.get(change.parent)) : undefined;
+  if (!list || within(byId, change.target).has(change.parent)) return false;
+  take(change.target);
+  list.splice(Math.min(change.index, list.length), 0, change.target);
+  return true;
+}

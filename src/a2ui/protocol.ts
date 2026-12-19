@@ -52,8 +52,9 @@ export class Builder {
     return componentId;
   }
 
-  text(text: Json, variant?: string): string {
-    return this.add('Text', variant ? { text, variant } : { text });
+  /** A Text; a fixed `id` makes it targetable by a customization, without it the id is a counter and moves with the screen. */
+  text(text: Json, variant?: string, id?: string): string {
+    return this.add('Text', variant ? { text, variant } : { text }, id);
   }
 
   button(label: string, action: JsonObject, variant?: string): string {

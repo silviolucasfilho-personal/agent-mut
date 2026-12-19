@@ -12,6 +12,10 @@ import { join } from 'node:path';
 import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component } from '../a2ui/protocol.ts';
 import { screenActionProblems } from '../agents/actions/screen.ts';
+import { validateChanges } from './customize.ts';
+import type { Change } from './customize.ts';
+
+const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /** Where a saved screen came from: the Ask box or the chat. */
 export type ScreenSource = 'ask' | 'chat';
@@ -59,6 +63,7 @@ export function screenProblem(components: unknown): string | undefined {
 
 export class ViewStore {
   private readonly screensDir: string;
+  private readonly customDir: string;
   private readonly log: (message: string) => void;
   /** The refusals already logged, by file and reason, so that reading the list again does not log them again. */
   private readonly logged = new Set<string>();
@@ -66,6 +71,7 @@ export class ViewStore {
   /** `dir` is `.agent-mut/views`; `log` gets one line for each file that is refused. Nothing is created until a write. */
   constructor(dir: string, log: (message: string) => void = () => {}) {
     this.screensDir = join(dir, 'screens');
+    this.customDir = join(dir, 'custom');
     this.log = log;
   }
 
@@ -178,6 +184,55 @@ export class ViewStore {
       this.log(`refused the saved screen ${entry.id}.json: ${problem}`);
     }
     return { ...entry, note: `cannot be opened: ${problem}.` };
+  }
+
+  // Customizations of the built-in screens: `custom/<screen-id>.json` holds `{screenId, changes}`.
+
+  /** The stored changes of a built-in screen; `note` says in one line why a file was not used (then `changes` is empty). */
+  customization(screenId: string): { changes: Change[]; note?: string } {
+    const path = this.customPath(screenId);
+    if (!path || !existsSync(path)) return { changes: [] };
+    let raw: unknown;
+    try {
+      raw = JSON.parse(readFileSync(path, 'utf8'));
+    } catch {
+      return { changes: [], note: this.refuseCustomization(screenId, 'the file is not valid JSON') };
+    }
+    const changes = isRecord(raw) ? raw.changes : undefined;
+    const problem = validateChanges(changes)[0];
+    return problem ? { changes: [], note: this.refuseCustomization(screenId, problem) } : { changes: changes as Change[] };
+  }
+
+  /** Stores the changes of a built-in screen, replacing the file; nothing is written when they are not valid. */
+  saveCustomization(screenId: string, changes: Change[]): void {
+    const path = this.customPath(screenId);
+    const problem = validateChanges(changes)[0];
+    if (!path || problem) throw new Error(`The customization cannot be saved: ${problem ?? 'unknown screen'}.`);
+    mkdirSync(this.customDir, { recursive: true });
+    writeFileSync(`${path}.tmp`, JSON.stringify({ screenId, changes }, null, 2) + '\n');
+    renameSync(`${path}.tmp`, path);
+  }
+
+  /** Removes the customization file of a built-in screen; false when there was none. */
+  deleteCustomization(screenId: string): boolean {
+    const path = this.customPath(screenId);
+    if (!path || !existsSync(path)) return false;
+    rmSync(path, { force: true });
+    return true;
+  }
+
+  /** Logs once that a customization was not applied, and returns the one-line note for the screen. */
+  refuseCustomization(screenId: string, problem: string): string {
+    const key = `custom/${screenId}\n${problem}`;
+    if (!this.logged.has(key)) {
+      this.logged.add(key);
+      this.log(`refused the customization custom/${screenId}.json: ${problem}`);
+    }
+    return `The customization of this screen was not applied: ${problem}.`;
+  }
+
+  private customPath(screenId: string): string | undefined {
+    return SAFE_ID.test(screenId) ? join(this.customDir, `${screenId}.json`) : undefined;
   }
 
   /** Writes to a temporary file and renames it into place, so that a file is never half written. */

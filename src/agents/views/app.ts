@@ -142,13 +142,14 @@ export function boardTab(ui: Builder, ctx: AppContext): string {
     iterationRow(ui, ctx),
     ui.row(
       [
-        ui.add('TextField', { label: 'New spec', placeholder: 'What should be built?', value: bind('/draft/title'), weight: 1 }),
+        ui.add('TextField', { label: 'New spec', placeholder: 'What should be built?', value: bind('/draft/title'), weight: 1 }, 'board_new_title'),
         ui.button('Add spec', event('spec.create', { title: bind('/draft/title') })),
       ],
       { align: 'end' },
+      'board_new_row',
     ),
     ui.row(columns, { align: 'stretch' }, 'board_row'),
-  ]);
+  ], {}, 'board_tab');
 }
 
 /**
@@ -208,12 +209,13 @@ export function flowTab(ui: Builder, ctx: AppContext): string {
     'rules_row',
   );
   return ui.column([
-    ui.text(bind('/roles'), 'caption'),
+    ui.text(bind('/roles'), 'caption', 'flow_roles'),
     ui.text(
       'Each column is a step of the flow and a `flow:` label on GitHub. A spec that enters a column with an agent is handed to that agent.',
       'caption',
+      'flow_help',
     ),
-    ui.add('List', { children: each('/flow/columns', flowRow) }),
+    ui.add('List', { children: each('/flow/columns', flowRow) }, 'flow_list'),
     ui.row(
       [
         ui.add('TextField', { label: 'New column', value: bind('/flow/newTitle'), weight: 1 }),
@@ -221,15 +223,16 @@ export function flowTab(ui: Builder, ctx: AppContext): string {
         ui.button('Save flow', event('flow.save', all), 'primary'),
       ],
       { align: 'end' },
+      'flow_add_row',
     ),
     // Checks: everybody sees them; only an admin edits them (the server refuses a member as well).
-    ui.text('Checks', 'h4'),
-    ui.text(bind('/flow/checks/summary'), 'caption'),
+    ui.text('Checks', 'h4', 'flow_checks_title'),
+    ui.text(bind('/flow/checks/summary'), 'caption', 'flow_checks_summary'),
     ...(ctx.admin
       ? [
-          ui.add('TextField', { label: 'Install commands (with network, one per line, e.g. npm ci --ignore-scripts)', value: bind('/flow/checks/install'), variant: 'longText' }),
-          ui.add('TextField', { label: 'Check commands (no network, one per line, e.g. npx tsc --noEmit)', value: bind('/flow/checks/commands'), variant: 'longText' }),
-          ui.add('TextField', { label: 'Time limit per command (seconds)', value: bind('/flow/checks/timeoutSeconds'), variant: 'number' }),
+          ui.add('TextField', { label: 'Install commands (with network, one per line, e.g. npm ci --ignore-scripts)', value: bind('/flow/checks/install'), variant: 'longText' }, 'flow_checks_install'),
+          ui.add('TextField', { label: 'Check commands (no network, one per line, e.g. npx tsc --noEmit)', value: bind('/flow/checks/commands'), variant: 'longText' }, 'flow_checks_commands'),
+          ui.add('TextField', { label: 'Time limit per command (seconds)', value: bind('/flow/checks/timeoutSeconds'), variant: 'number' }, 'flow_checks_timeout'),
           ui.button(
             'Save checks',
             event('checks.save', { install: bind('/flow/checks/install'), commands: bind('/flow/checks/commands'), timeoutSeconds: bind('/flow/checks/timeoutSeconds') }),
@@ -240,16 +243,17 @@ export function flowTab(ui: Builder, ctx: AppContext): string {
     // Rules: one row per column, for admins only. The server refuses a member as well.
     ...(ctx.admin
       ? [
-          ui.text('Flow rules (admins only)', 'h4'),
+          ui.text('Flow rules (admins only)', 'h4', 'flow_rules_title'),
           ui.text(
             'A column that is not restricted lets a spec move to any column. A restricted column with no target allows no move. A move that breaks a rule is refused, and the message names the rule. A spec with no acceptance criteria meets "all criteria checked".',
             'caption',
+            'flow_rules_help',
           ),
-          ui.add('List', { children: each('/flow/rules', rulesRow) }),
+          ui.add('List', { children: each('/flow/rules', rulesRow) }, 'flow_rules_list'),
           ui.button('Save rules', event('rules.save', { rows: bind('/flow/rules') }), 'primary'),
         ]
       : []),
-  ]);
+  ], {}, 'flow_tab');
 }
 
 export function agentsTab(ui: Builder, ctx: AppContext): string {
@@ -280,14 +284,14 @@ export function agentsTab(ui: Builder, ctx: AppContext): string {
     model: bind('/agentDraft/model'),
   };
   return ui.column([
-    ...(ctx.admin ? [] : [ui.text('Only an admin can change agents. You can still change the tools of an agent on this machine.', 'caption')]),
-    ui.add('List', { children: each('/agents', agentRow) }),
-    ui.add('Divider'),
-    ui.text('Build an agent', 'h4'),
-    ui.text('Describe what the agent should do and let the model draft its instructions, or write them yourself.', 'caption'),
-    ui.add('TextField', { label: 'Name', placeholder: 'e.g. test-designer', value: draft.name }),
-    ui.add('TextField', { label: 'What it does', value: draft.description }),
-    ui.add('TextField', { label: 'Instructions', value: draft.instructions, variant: 'longText' }),
+    ...(ctx.admin ? [] : [ui.text('Only an admin can change agents. You can still change the tools of an agent on this machine.', 'caption', 'agents_member_note')]),
+    ui.add('List', { children: each('/agents', agentRow) }, 'agents_list'),
+    ui.add('Divider', {}, 'agents_divider'),
+    ui.text('Build an agent', 'h4', 'agents_build_title'),
+    ui.text('Describe what the agent should do and let the model draft its instructions, or write them yourself.', 'caption', 'agents_build_help'),
+    ui.add('TextField', { label: 'Name', placeholder: 'e.g. test-designer', value: draft.name }, 'agents_name'),
+    ui.add('TextField', { label: 'What it does', value: draft.description }, 'agents_description'),
+    ui.add('TextField', { label: 'Instructions', value: draft.instructions, variant: 'longText' }, 'agents_instructions'),
     ui.add('ChoicePicker', {
       label: 'Harness',
       options: HARNESSES.map((harness) => {
@@ -301,8 +305,8 @@ export function agentsTab(ui: Builder, ctx: AppContext): string {
       value: draft.harness,
       variant: 'mutuallyExclusive',
       displayStyle: 'chips',
-    }),
-    ui.add('TextField', { label: 'Model (optional, passed to the harness as it is)', value: draft.model }),
+    }, 'agents_harness'),
+    ui.add('TextField', { label: 'Model (optional, passed to the harness as it is)', value: draft.model }, 'agents_model'),
     ui.add('ChoicePicker', {
       label: 'Tools (granted on this machine only; none by default)',
       disabledFor: { value: draft.harness, values: HARNESSES.filter((harness) => !TOOL_HARNESSES.includes(harness.id)).map((harness) => harness.id) },
@@ -318,21 +322,23 @@ export function agentsTab(ui: Builder, ctx: AppContext): string {
       value: draft.tools,
       variant: 'multipleSelection',
       displayStyle: 'chips',
-    }),
-    ui.text('Tools are for Claude Code, Google Antigravity and Anthropic API: on Pi an agent has no tools, so this picker is switched off.', 'caption'),
+    }, 'agents_tools'),
+    ui.text('Tools are for Claude Code, Google Antigravity and Anthropic API: on Pi an agent has no tools, so this picker is switched off.', 'caption', 'agents_tools_help'),
     ui.text(
       'Reading Langfuse traces gives the agent two read-only tools, list_traces and get_trace. Trace text holds spec text and model output that anybody may have written: grant it with care next to the tools that change files, publish or merge.',
       'caption',
+      'agents_traces_help',
     ),
     ui.text(
       'Without tools an agent only rewrites the spec. With tools it works in a separate checkout and never runs commands; agent-mut makes the commit, pushes only for an agent that may publish, and merges only for an agent that may merge.',
       'caption',
+      'agents_without_tools_help',
     ),
     ui.row([
       ui.button('Draft with the model', event('agent.draft', { name: draft.name, description: draft.description })),
       ui.button('Save agent', event('agent.save', draft), 'primary'),
-    ]),
-  ]);
+    ], {}, 'agents_buttons'),
+  ], {}, 'agents_tab');
 }
 
 export function activityTab(ui: Builder, ctx: AppContext): string {
@@ -349,11 +355,12 @@ export function activityTab(ui: Builder, ctx: AppContext): string {
         ui.button('Apply filter', event('activity.filter', filter)),
       ],
       { align: 'end' },
+      'activity_filter_row',
     ),
     ui.add('List', { children: each('/log/rows', ui.text(bind('line'))) }, 'activity_list'),
-    ui.text(bind('/log/count'), 'caption'),
-    ui.row(each('/log/showMore', more)),
-  ]);
+    ui.text(bind('/log/count'), 'caption', 'activity_count'),
+    ui.row(each('/log/showMore', more), {}, 'activity_more_row'),
+  ], {}, 'activity_tab');
 }
 
 export function stepsTab(ui: Builder, ctx: AppContext): string {
@@ -415,7 +422,7 @@ export function stepsTab(ui: Builder, ctx: AppContext): string {
       ui.add('Text', { text: bind('/steps/empty'), plain: true }, 'steps_empty'),
       // A Column, not a List: no rows take no room, also in the Markdown render.
       ui.column(each('/steps/rows', row), {}, 'steps_rows'),
-      ui.row(each('/steps/showMore', more)),
+      ui.row(each('/steps/showMore', more), {}, 'steps_more_row'),
     ],
     {},
     'steps_tab',
@@ -508,20 +515,20 @@ export function archivedTab(ui: Builder, _ctx: AppContext): string {
     'archived_row',
   );
   return ui.column([
-    ui.text('Archived specs are closed as "not planned" on GitHub. Restore one to put it back in the first column of the board.', 'caption'),
-    ui.add('List', { children: each('/archived', archivedRow) }),
-  ]);
+    ui.text('Archived specs are closed as "not planned" on GitHub. Restore one to put it back in the first column of the board.', 'caption', 'archived_help'),
+    ui.add('List', { children: each('/archived', archivedRow) }, 'archived_list'),
+  ], {}, 'archived_tab');
 }
 
 export function dependenciesTab(ui: Builder, _ctx: AppContext): string {
   // Dependencies: read-only; they are set in each spec's metadata.
   return ui.column([
-    ui.text('Every spec, in every column. An arrow points from a spec to the spec it depends on. Specs in a dependency cycle are marked in red; a dependency on a deleted spec is shown as "missing". Select a spec to open it.', 'caption'),
+    ui.text('Every spec, in every column. An arrow points from a spec to the spec it depends on. Specs in a dependency cycle are marked in red; a dependency on a deleted spec is shown as "missing". Select a spec to open it.', 'caption', 'dependencies_help'),
     ui.add('DependencyGraph', {
       nodes: bind('/graph/nodes'),
       edges: bind('/graph/edges'),
       action: event('spec.open'),
       emptyText: 'There are no specs yet.',
-    }),
-  ]);
+    }, 'dependencies_graph'),
+  ], {}, 'dependencies_tab');
 }
