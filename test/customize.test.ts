@@ -483,3 +483,53 @@ test('previewing, saving and resetting a customization rebuilds only its surface
   assertOnlySurface(modal, EDITOR_SURFACE, APP_SURFACE);
   assert.equal(existsSync(customFile(dir, 'spec-editor')), false);
 });
+
+test('text typed in the field of another surface is still there after preview, Save and Reset', async () => {
+  const dir = tempProject();
+  const model = new ChangesLlm();
+  const { store, surfaces, dashboard, act } = workspace({ dir, llm: model });
+  dashboard.openEditor(store.createSpec({ title: 'Login' }).id);
+  const typed = (surface: string): unknown => (surfaces.data(surface) as { typed?: unknown }).typed;
+
+  surfaces.setData(EDITOR_SURFACE, '/typed', 'typed in the editor');
+  for (const step of [
+    () => act('screens.customize', { screen: 'board' }),
+    () => act('screens.preview', { screen: 'board', request: 'hide it' }),
+    () => act('screens.apply', { screen: 'board' }),
+    () => act('screens.reset', { screen: 'board' }),
+    () => act('screens.reset', { screen: 'board', confirm: true }),
+  ]) {
+    await step();
+    assert.equal(typed(EDITOR_SURFACE), 'typed in the editor');
+  }
+
+  model.answer = { changes: [{ op: 'move', target: HISTORY_SECTION, parent: 'root', index: 0 }] };
+  surfaces.setData(APP_SURFACE, '/typed', 'typed in the app');
+  for (const step of [
+    () => act('screens.customize', { screen: 'spec-editor' }),
+    () => act('screens.preview', { screen: 'spec-editor', request: 'history first' }),
+    () => act('screens.apply', { screen: 'spec-editor' }),
+    () => act('screens.reset', { screen: 'spec-editor' }),
+    () => act('screens.reset', { screen: 'spec-editor', confirm: true }),
+  ]) {
+    await step();
+    assert.equal(typed(APP_SURFACE), 'typed in the app');
+  }
+});
+
+test('a saved screen that uses an id reserved for the controls (sys_saved_…) is refused when saved and when loaded', () => {
+  const dir = join(tempProject(), '.agent-mut', 'views');
+  const lines: string[] = [];
+  const views = new ViewStore(dir, (line) => lines.push(line));
+  const button: Component[] = [
+    { id: 'root', component: 'Column', children: ['sys_saved_x_customize_open'] },
+    { id: 'sys_saved_x_customize_open', component: 'Text', text: 'Fake' },
+  ];
+  assert.throws(() => views.save({ name: 'Fake', source: 'ask', components: button }), /reserved/);
+  mkdirSync(join(dir, 'screens'), { recursive: true });
+  writeFileSync(join(dir, 'screens', 'fake.json'), JSON.stringify({ name: 'Fake', source: 'ask', savedAt: '2026-01-01T00:00:00Z', components: button }));
+  const entry = views.get('fake')!;
+  assert.equal(entry.components, undefined);
+  assert.match(entry.note ?? '', /reserved/);
+  assert.equal(lines.length, 1);
+});

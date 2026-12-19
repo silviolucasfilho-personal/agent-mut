@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component } from '../a2ui/protocol.ts';
 import { screenActionProblems } from '../agents/actions/screen.ts';
-import { validateChanges } from './customize.ts';
+import { SYSTEM_PREFIX, validateChanges } from './customize.ts';
 import type { Change } from './customize.ts';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -58,6 +58,9 @@ export function savedAtLabel(savedAt: string): string {
 export function screenProblem(components: unknown): string | undefined {
   const problems = validateComponents(components, { requireRoot: true });
   if (problems.length > 0) return problems[0];
+  // The ids that start with `sys_` are agent-mut's own controls (Customize, Reset): a stored screen cannot use them.
+  const reserved = (components as Component[]).find((component) => component.id.startsWith(SYSTEM_PREFIX));
+  if (reserved) return `"${reserved.id}" uses an id that is reserved for agent-mut's controls`;
   return screenActionProblems(components)[0];
 }
 
