@@ -13,6 +13,7 @@ import { DEFAULT_STEPS_FILTER, buildStepsView, stepFields } from '../src/core/st
 import { Store } from '../src/core/store.ts';
 import { ViewStore, viewsDir } from '../src/core/views.ts';
 import type { ScreenEntry } from '../src/core/views.ts';
+import type { Component } from '../src/a2ui/protocol.ts';
 import type { TreeNode } from '../src/langfuse-commands.ts';
 import { NoModelLlm, settle, tempProject, workspace } from './helpers.ts';
 
@@ -183,4 +184,22 @@ test('the Customize request lists the new targets and their fields, and stays sm
   }
   assert.match(lines.find((one) => one.includes('"trace_nodes"'))!, /a tree: a kept item keeps its parents/);
   assert.ok(model.system.length < 12000, `the request is ${model.system.length} characters`);
+});
+
+const screenComponents: Component[] = [
+  { id: 'root', component: 'Column', children: ['heading'] },
+  { id: 'heading', component: 'Text', text: 'A screen', variant: 'h3' },
+];
+
+test('a view on the Screens list is applied by the workspace to the saved screens, with no model call', async () => {
+  const dir = tempProject();
+  const views = new ViewStore(viewsDir(join(dir, '.agent-mut')));
+  for (const [name, source] of [['Review table', 'chat'], ['Backlog report', 'ask'], ['Done table', 'ask']] as const) views.save({ name, source, components: screenComponents });
+  views.saveCustomization('screens', [dataChange({ filter: { field: 'source', op: 'eq', value: 'the Ask box' }, sort: [{ field: 'name', direction: 'desc' }] }, 'screens_rows')]);
+  const model = new NoModelLlm(() => assert.fail('the model was called'));
+  const { surfaces } = workspace({ dir, llm: model });
+  await settle();
+  const names = (): string[] => (surfaces.data(APP_SURFACE) as { screens: { rows: Array<{ name: string }> } }).screens.rows.map((row) => row.name);
+  assert.deepEqual(names(), ['Done table', 'Backlog report']);
+  assert.equal(model.calls, 0);
 });

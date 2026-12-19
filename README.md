@@ -440,7 +440,8 @@ generated screen). Because the changes sit on top of the built-in tab, a new col
   (`screens_rows`: `name`, `source`, `savedAt`, `openable`) and the trace tree (`trace_nodes`, `nodes`: `label`,
   `detail`, `depth`, `childCount`). A tree keeps the parents of every kept item so that it stays reachable; the
   limit counts the matching items only. The Insights tab and the other tables of the panels do not take a view yet. Any other
-  target, an unknown field or operator is refused with a reason and nothing is previewed. A stored view whose field no longer exists is skipped for that part and counted in
+  target, an unknown field or operator is refused with a reason and nothing is previewed. A stored view whose field no
+  longer exists is skipped for that part and counted in
   the mark.
 - **The line and Show all.** Above the Dependencies graph and the Archived, Activity, Steps, Agents and Flow lists, a view shows a
   line in words, for example "Showing 4 of 31: dependency count is more than 0, sorted by title" (on the graph, N counts
