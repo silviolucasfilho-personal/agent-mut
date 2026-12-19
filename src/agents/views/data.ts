@@ -192,8 +192,9 @@ export const VIEW_LINE_SCREENS: Record<string, string> = { dependencies_graph: '
  */
 function viewCount(store: Store, view: DataView, target: string, activity: ActivityView): { shown: number; total: number } | undefined {
   if (target === 'dependencies_graph') {
-    const nodes = dependencyGraph(store.specs(), store.flow).nodes;
-    return { shown: applyView(nodes, view, FIELDS.graphNode).items.length, total: nodes.length };
+    const graph = dependencyGraph(store.specs(), store.flow);
+    // What the graph draws: with `withNeighbors`, the specs next to the matching ones count too.
+    return { shown: applyGraphView(graph, view).nodes.length, total: graph.nodes.length };
   }
   if (target === 'archived_list') {
     const specs = store.archivedSpecs();

@@ -390,5 +390,7 @@ test('the line shows N of M and the view in words; Show all shows the full data,
   const again = workspace({ dir, llm: noModel() });
   assert.deepEqual(shownNodes(again.surfaces), [a!.id, b!.id]);
   assert.equal(textOfComponent(again.surfaces, 'sys_dependencies_graph_view_label'), 'Show all');
-  await assert.rejects(act('screens.showAll', { target: 'nowhere' }));
+  // A list with no view is refused: the status says so, as for every refused action.
+  await act('screens.showAll', { target: 'nowhere' });
+  assert.match((surfaces.data(APP_SURFACE) as { status: string }).status, /no view to show all of/);
 });
