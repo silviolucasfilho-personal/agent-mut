@@ -5,7 +5,8 @@
 
 import { createInterface } from 'node:readline';
 import type { JsonObject } from '../a2ui/protocol.ts';
-import { APP_SURFACE } from '../agents/dashboard.ts';
+import { CHAT_STOPPED } from '../agents/chat.ts';
+import { APP_SURFACE, CHAT_STOPPED_MARK } from '../agents/dashboard.ts';
 import { Store } from '../core/store.ts';
 import type { ChatMessage } from '../core/store.ts';
 import { createApp, runAndReport } from '../server.ts';
@@ -48,9 +49,21 @@ interface ChatTransport {
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** Throws the reason of a status line that is a refusal (`⚠ …`). */
+/**
+ * What a message that got no answer prints, as the chat panel shows it: "Stopped" for an answer the user stopped, else
+ * "Failed: <reason>" and the Try again button with the action that is its press. Nothing is sent again by itself.
+ */
+export function formatFailure(reason: string): string {
+  if (reason === CHAT_STOPPED) return CHAT_STOPPED_MARK;
+  // A refusal ("Type a message.") is not a failed answer: it has nothing to try again.
+  if (!/^The (model (failed|timed out)|screen was rejected):/.test(reason)) return reason;
+  return `Failed: ${reason}\n[Try again → \`agent-mut act chat.retry\`]`;
+}
+
+/** Throws the reason of a status line that is a refusal (`⚠ …`), or that says the answer was stopped. */
 function throwRefusal(status: string | null | undefined): void {
   if (status?.startsWith('⚠')) throw new Error(status.replace(/^⚠\s*/, ''));
+  if (status === CHAT_STOPPED) throw new Error(CHAT_STOPPED);
 }
 
 function clientOf(transport: ChatTransport): ChatClient {
@@ -127,7 +140,7 @@ export async function sendOnce(client: ChatClient, text: string, options: { fres
     output.write(`${formatAnswer(await client.send(text))}\n`);
     return 0;
   } catch (error) {
-    errorOutput.write(`${reasonOf(error)}\n`);
+    errorOutput.write(`${formatFailure(reasonOf(error))}\n`);
     return 1;
   }
 }
@@ -207,7 +220,7 @@ export async function runChatLoop(
     try {
       output.write(`${formatAnswer(await client.send(text))}\n\n`);
     } catch (error) {
-      errorOutput.write(`${reasonOf(error)}\n`);
+      errorOutput.write(`${formatFailure(reasonOf(error))}\n`);
     }
   }
   if (!closed) lines.close();

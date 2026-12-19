@@ -214,9 +214,14 @@ Text you type is never lost when an answer arrives or the data refreshes.
 Pressing *Chat* again keeps the one panel. The panel shows the messages oldest first, each with who wrote it ("You" or
 "agent-mut") and the time; your text is shown as you typed it, the answer as Markdown.
 The list keeps the newest message in view unless you scrolled up. Type in *Message* and
-press *Send*: the field empties, and "agent-mut is answering…" shows under the last
-message until the answer comes (a failure goes to the status line, and your message
-stays). An empty message is refused with "Type a message." and the field keeps what it
+press *Send*: the field empties, and a live line with the current step ("Asking the
+model…", "Reading spec #92…", "Building a screen…") shows under the last message until
+the answer comes, with a *Stop* button (`chat.stop`) that cancels the answer: it is marked
+"Stopped", nothing it proposed is kept or applied, and it has no *Try again*. A failure
+shows one line, "Failed: …" (the model failed, timed out, or the screen was rejected),
+and *Try again* (`chat.retry`), which resends the same request once per press (your
+message stays and is not added again). The same lines show in `agent-mut render --surface chat`
+and, for a failure or a stop, in `agent-mut chat`. An empty message is refused with "Type a message." and the field keeps what it
 holds. *New conversation* empties the panel. An empty conversation offers five
 questions as buttons: "What is blocked, and why?", "What happened in the last run?",
 "What should I look at next?", "What did the last run cost?" and "Show the specs in Review as a table", and a sixth button, "I have an idea…", that only fills

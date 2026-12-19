@@ -138,8 +138,9 @@ export function healthComponents(): Component[] {
 }
 
 /**
- * The chat panel: the messages of the current conversation (oldest first, the list kept at its end), the answering
- * line, the suggestions of an empty conversation, the field and its buttons. It binds to `/chat` and `/input` only:
+ * The chat panel: the messages of the current conversation (oldest first, the list kept at its end), the live step
+ * line (`/chat/answering`), *Stop* (`/chat/stop`, while an answer runs), the notice of a stopped or failed answer
+ * (`/chat/notice`) with *Try again* (`/chat/retry`, after a failure), the suggestions of an empty conversation, the field and its buttons. It binds to `/chat` and `/input` only:
  * what shows depends on the data (an empty text and an empty suggestion list take no room), so the components never
  * change. A user message is plain text; the answer is Markdown. An answer that rendered a screen has an *Open screen*
  * button under its text (`screen`, a one-item list, empty otherwise). Under an answer, each proposal is a card: its title
@@ -200,11 +201,18 @@ export function chatComponents(): Component[] {
   );
   const suggestion = ui.add('Button', { child: ui.text(bind('text')), action: event('chat.send', { text: bind('text') }) }, 'chat_suggestion');
   const idea = ui.add('Button', { child: ui.text(bind('text')), action: event('chat.fill', { text: bind('fill') }) }, 'chat_idea');
+  const stopButton = ui.add('Button', { child: ui.text(bind('label')), action: event('chat.stop') }, 'chat_stop');
+  const retryButton = ui.add('Button', { child: ui.text(bind('label')), action: event('chat.retry') }, 'chat_retry');
   ui.column(
     [
       ui.text('Chat', 'h3'),
       ui.add('List', { children: each('/chat/messages', message), stickToEnd: true }, 'chat_messages'),
-      ui.add('Text', { text: bind('/chat/answering'), variant: 'caption', '@accessibility': { live: 'polite' } }, 'chat_answering'),
+      ui.add('Text', { text: bind('/chat/answering'), plain: true, variant: 'caption', '@accessibility': { live: 'polite' } }, 'chat_answering'),
+      // Stop, only while an answer runs (a one-item list, empty otherwise).
+      ui.row(each('/chat/stop', stopButton), {}, 'chat_stop_row'),
+      // "Stopped", or "Failed: <reason>" (the reason is model or provider output: plain text), then Try again after a failure.
+      ui.add('Text', { text: bind('/chat/notice'), plain: true, variant: 'caption', '@accessibility': { live: 'polite' } }, 'chat_notice'),
+      ui.row(each('/chat/retry', retryButton), {}, 'chat_retry_row'),
       ui.add('Text', { text: bind('/chat/queued'), plain: true, variant: 'caption' }, 'chat_queued'),
       ui.row([ui.row(each('/chat/suggestions', suggestion)), ui.row(each('/chat/ideas', idea))], {}, 'chat_suggestions'),
       ui.add('TextField', { label: 'Message', value: bind('/input'), variant: 'longText' }, 'chat_input'),

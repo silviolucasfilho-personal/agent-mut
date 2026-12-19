@@ -171,6 +171,12 @@ export interface LogEntry {
 
 export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings' | 'runs' | 'assistant' | 'chat' | 'steps';
 
+/**
+ * The state of the chat's current answer (in memory only): `running` with the step it is at, `stopped` by the user, or
+ * `failed` with a one-line reason. `text` is the request, kept so that Try again resends it unchanged. A finished answer has none.
+ */
+export type ChatRun = { state: 'running'; step: string; text: string } | { state: 'stopped'; text: string } | { state: 'failed'; reason: string; text: string };
+
 /** One message of a chat conversation, kept in `.agent-mut/chats/<id>.json`. `time` is ISO 8601 UTC. */
 export interface ChatMessage {
   role: 'user' | 'assistant';
@@ -412,6 +418,9 @@ export class Store extends EventEmitter {
   private chatLog: ChatMessage[] = [];
   /** Whether the chat is answering now (not persisted: a call does not survive a restart). */
   private chatBusyValue = false;
+  /** The current answer's state, and the controller that cancels its request (not persisted). */
+  private chatRunValue: ChatRun | undefined;
+  private chatController: AbortController | undefined;
   /** The messages sent while the chat was answering; they are sent one by one when the answer ends. */
   private chatQueueValue: string[] = [];
   /** The step ledger, all of it, in the order it was appended. */
@@ -939,6 +948,52 @@ export class Store extends EventEmitter {
   setChatBusy(busy: boolean): void {
     if (busy === this.chatBusyValue) return;
     this.chatBusyValue = busy;
+    this.emit('change', 'chat');
+  }
+
+  get chatRun(): ChatRun | undefined {
+    return this.chatRunValue;
+  }
+
+  /** Starts an answer to `text`: running at `step`, with a controller of its own. Returns its signal. */
+  startChatRun(text: string, step: string): AbortSignal {
+    this.chatController = new AbortController();
+    this.chatRunValue = { state: 'running', step, text };
+    this.emit('change', 'chat');
+    return this.chatController.signal;
+  }
+
+  /** Names the step the running answer is at. */
+  setChatStep(step: string): void {
+    const run = this.chatRunValue;
+    if (run?.state !== 'running' || run.step === step) return;
+    this.chatRunValue = { ...run, step };
+    this.emit('change', 'chat');
+  }
+
+  /** Stops the running answer: its request is aborted and the run is `stopped`. False when none is running. */
+  stopChatRun(): boolean {
+    const run = this.chatRunValue;
+    if (run?.state !== 'running') return false;
+    this.chatController?.abort();
+    this.chatRunValue = { state: 'stopped', text: run.text };
+    this.emit('change', 'chat');
+    return true;
+  }
+
+  /** Marks a running answer failed with a one-line reason. A stopped answer stays stopped. */
+  failChatRun(reason: string): void {
+    const run = this.chatRunValue;
+    if (run?.state !== 'running') return;
+    this.chatRunValue = { state: 'failed', reason, text: run.text };
+    this.emit('change', 'chat');
+  }
+
+  /** Ends the answer's state: a running one is cleared, and `all` clears a stopped or failed one too. */
+  endChatRun(all = false): void {
+    const run = this.chatRunValue;
+    if (!run || (run.state !== 'running' && !all)) return;
+    this.chatRunValue = undefined;
     this.emit('change', 'chat');
   }
 

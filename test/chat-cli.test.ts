@@ -104,7 +104,7 @@ test('one message prints the answer and gives 0; a failing model gives 1 and the
   const first = store.currentChat;
 
   assert.equal(await sendOnce(client, 'And now?', {}, out.stream, err.stream), 1);
-  assert.equal(err.text(), 'no answer queued\n');
+  assert.equal(err.text(), 'Failed: The model failed: no answer queued\n[Try again → `agent-mut act chat.retry`]\n');
   assert.equal(out.text(), 'Nothing is blocked.\n');
 
   llm.answers.push({ reply: 'Fresh.' });
@@ -145,7 +145,7 @@ test('in the loop /help lists the commands, empty lines and unknown / commands a
   assert.equal(code, 0);
   assert.ok(out.text().includes(LOOP_HELP), out.text());
   assert.match(out.text(), /Unknown command \/x\. Type \/help for the commands\./);
-  assert.equal(err.text(), 'The model gave no reply.\n');
+  assert.equal(err.text(), 'Failed: The model failed: The model gave no reply.\n[Try again → `agent-mut act chat.retry`]\n');
   assert.ok(out.text().includes('Recovered.'), out.text());
   assert.equal(llm.requests.length, 2);
   assert.deepEqual(store.chatMessages().map((m) => m.text), ['Fails?', 'Works?', 'Recovered.']);
