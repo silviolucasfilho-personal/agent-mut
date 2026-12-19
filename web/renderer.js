@@ -175,6 +175,14 @@ async function sendAction(surface, sourceComponentId, name, context) {
   }
 }
 
+let reportedTab = '';
+/** Tells the chat which tab is open (`chat.context`), when it changed since the last time. */
+function reportTab(surface, title) {
+  if (!title || title === reportedTab) return;
+  reportedTab = title;
+  sendAction(surface, 'main_tabs', 'chat.context', { tab: title });
+}
+
 /** Runs a component's action: {event: {name, context}}. */
 function fire(action, component, scope, surface, extra = {}) {
   const eventSpec = action?.event;
@@ -337,6 +345,8 @@ const renderers = {
     const tabs = Array.isArray(component.tabs) ? component.tabs : [];
     const key = keyOf(component, scope);
     const active = Math.min(surface.ui.get(key) ?? 0, Math.max(0, tabs.length - 1));
+    // The chat is sent the tab that is open: told once per change, so that "here" in a message means this tab.
+    if (surface.id === APP_SURFACE && component.id === 'main_tabs' && tabs[active]) reportTab(surface, textOf(resolve(tabs[active].title, scope, surface)));
     const select = (index, focus) => {
       surface.ui.set(key, index);
       render(surface);

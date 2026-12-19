@@ -524,7 +524,7 @@ test('an empty message keeps the field and adds nothing; a failing call clears t
 test('the suggestions show only while the conversation is empty, and New conversation brings them back', async () => {
   const { surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'Nothing.' }]) });
   await act('chat.open');
-  const empty = { messages: [], answering: '', stop: [], notice: '', retry: [], queued: '', suggestions: CHAT_SUGGESTIONS.map((text) => ({ text })), ideas: [CHAT_IDEA] };
+  const empty = { messages: [], answering: '', stop: [], notice: '', retry: [], queued: '', suggestions: CHAT_SUGGESTIONS.map((text) => ({ text })), ideas: [CHAT_IDEA], context: [], saveAs: [], screens: [], history: { rows: [], empty: '' } };
   assert.deepEqual(panelOf(surfaces).chat, empty);
   assert.ok(empty.suggestions.some((s) => s.text === 'What did the last run cost?'));
   assert.ok(empty.suggestions.some((s) => s.text === 'Show the specs in Review as a table'));
