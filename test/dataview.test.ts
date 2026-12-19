@@ -6,10 +6,11 @@ import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
-import { customizedText } from '../src/agents/views/custom.ts';
+import { customizedText, previewText } from '../src/agents/views/custom.ts';
+import type { Change } from '../src/core/customize.ts';
 import { activityFields, specFieldsOf } from '../src/agents/views/data.ts';
 import { applyChanges, validateChanges } from '../src/core/customize.ts';
-import { FIELDS, MAX_CONDITIONS, applyGraphView, applyView } from '../src/core/dataview.ts';
+import { FIELDS, MAX_CONDITIONS, applyGraphView, applyView, describeView } from '../src/core/dataview.ts';
 import type { DataChange, DataView, Filter } from '../src/core/dataview.ts';
 import { defaultFlow } from '../src/core/flow.ts';
 import { dependencyGraph } from '../src/core/select.ts';
@@ -330,4 +331,64 @@ test('a refused data change previews nothing, and a stored view with a gone fiel
   assert.deepEqual(shownNodes(stored.surfaces), [a!.id, b!.id]);
   const mark = appOf(stored.surfaces).find((component) => component.id === 'sys_dependencies_mark_text');
   assert.equal(mark?.text, customizedText(1));
+});
+
+// Part 3: the line in words, Show all and the preview banner.
+const linesOf = (surfaces: Surfaces): Record<string, string> => (surfaces.data(APP_SURFACE) as unknown as { viewLines: Record<string, string> }).viewLines;
+const textOfComponent = (surfaces: Surfaces, id: string): unknown => appOf(surfaces).find((component) => component.id === id)?.text;
+const DEPENDS = 'dependency count is more than 0 or dependent count is more than 0';
+
+test('describeView says the filter, the sort in order with direction, the limit and the neighbors', () => {
+  assert.equal(describeView({ filter: { field: 'dependencyCount', op: 'gt', value: 0 }, sort: [{ field: 'title', direction: 'asc' }] }), 'dependency count is more than 0, sorted by title');
+  assert.equal(describeView({ filter: hasDependency }), DEPENDS);
+  assert.equal(describeView({ sort: [{ field: 'cost', direction: 'desc' }, { field: 'title', direction: 'asc' }], limit: 10 }), 'sorted by cost descending, then title, first 10');
+  assert.equal(
+    describeView({ filter: { all: [{ field: 'inCycle', op: 'eq', value: false }, { any: [{ field: 'column', op: 'in', value: ['Review', 'Done'] }, { not: { field: 'issue', op: 'empty' } }] }] }, withNeighbors: true }),
+    'not in cycle and (column is one of Review, Done or not (issue is empty)), with the specs next to them',
+  );
+  assert.equal(describeView({}), 'no filter');
+});
+
+test('the preview banner lists each change in words, data changes included', () => {
+  const changes: Change[] = [{ op: 'hide', target: 'dependencies_help' }, dataChange({ filter: hasDependency }), { op: 'set', target: 'x', props: { text: 'Hi' } }];
+  assert.equal(previewText(0, changes), `Preview, not saved: hide dependencies_help; show dependencies_graph: ${DEPENDS}; set text of x`);
+  assert.equal(previewText(1), 'Preview, not saved · 1 change could not be applied');
+});
+
+test('the line shows N of M and the view in words; Show all shows the full data, stores nothing, and Back to the view restores it', async () => {
+  const dir = tempProject();
+  const seed = new Store(dir);
+  const [a, b, c] = ['A', 'B', 'C'].map((title) => seed.createSpec({ title }));
+  seed.saveSpec({ ...b!, dependencies: [a!.id] });
+  const model = new ViewLlm();
+  const { surfaces, act } = workspace({ dir, llm: model });
+  // No view: no line.
+  assert.equal(textOfComponent(surfaces, 'sys_dependencies_graph_view_text'), undefined);
+
+  await act('screens.preview', { screen: 'dependencies', request: 'only with dependency' });
+  assert.deepEqual(linesOf(surfaces), { dependencies_graph: `Showing 2 of 3: ${DEPENDS}` });
+  assert.deepEqual(textOfComponent(surfaces, 'sys_dependencies_graph_view_text'), { '@path': '/viewLines/dependencies_graph' });
+  assert.match(String(textOfComponent(surfaces, 'sys_dependencies_customize_banner')), new RegExp(`show dependencies_graph: ${DEPENDS}`));
+  await act('screens.apply', { screen: 'dependencies' });
+  const stored = readFileSync(customFile(dir), 'utf8');
+  assert.deepEqual(shownNodes(surfaces), [a!.id, b!.id]);
+
+  await act('screens.showAll', { target: 'dependencies_graph' });
+  assert.deepEqual(shownNodes(surfaces), [a!.id, b!.id, c!.id]);
+  assert.equal(linesOf(surfaces).dependencies_graph, `Showing all 3 (not applied: ${DEPENDS})`);
+  assert.equal(textOfComponent(surfaces, 'sys_dependencies_graph_view_label'), 'Back to the view');
+  assert.equal(readFileSync(customFile(dir), 'utf8'), stored);
+  assert.equal(model.calls, 1);
+
+  await act('screens.showView', { target: 'dependencies_graph' });
+  assert.deepEqual(shownNodes(surfaces), [a!.id, b!.id]);
+  assert.equal(linesOf(surfaces).dependencies_graph, `Showing 2 of 3: ${DEPENDS}`);
+  assert.equal(textOfComponent(surfaces, 'sys_dependencies_graph_view_label'), 'Show all');
+
+  // A reload (a new dashboard) shows the view again, not all.
+  await act('screens.showAll', { target: 'dependencies_graph' });
+  const again = workspace({ dir, llm: noModel() });
+  assert.deepEqual(shownNodes(again.surfaces), [a!.id, b!.id]);
+  assert.equal(textOfComponent(again.surfaces, 'sys_dependencies_graph_view_label'), 'Show all');
+  await assert.rejects(act('screens.showAll', { target: 'nowhere' }));
 });

@@ -18,7 +18,7 @@ import type { CustomScreen, CustomizeSession } from './views/custom.ts';
 import { applyChanges, validateChanges } from '../core/customize.ts';
 import { BOARD_COLUMN_PREFIX, activeViews } from '../core/dataview.ts';
 import type { Change } from '../core/customize.ts';
-import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, agentData, archivedData, boardData, commentData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData } from './views/data.ts';
+import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, agentData, archivedData, boardData, commentData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
 import type { ActivityView } from './views/data.ts';
@@ -176,6 +176,8 @@ export class Dashboard {
   private resetAsked: string | undefined;
   /** The tab that is being customized: its request field is open, or its changes are previewed and not stored. */
   private customizing: CustomizeSession | undefined;
+  /** The lists (by component id) that show their full data for now, instead of their view. In memory only: never stored. */
+  private readonly showingAll = new Set<string>();
   /** The components of the modals and saved screens as they were built, before their customization: Customize rebuilds from these. */
   private readonly baseOf = new Map<string, Component[]>();
   /** The tab the renderer says is open; the chat sends it with a message. Unknown until the renderer reports it. */
@@ -232,6 +234,7 @@ export class Dashboard {
       doneFilter: [this.doneMode],
       archived: this.archivedModel(),
       graph: this.graphModel(),
+      viewLines: this.viewLinesModel(),
       counts: this.countModel(),
       flow: flowData(this.store),
       agents: agentData(this.store, this.promptVersions),
@@ -498,6 +501,7 @@ export class Dashboard {
     this.activityView = { text, agent, shown: ACTIVITY_PAGE };
     this.surfaces.setData(APP_SURFACE, '/activityFilter', { text, agent: [agent ?? ''] });
     this.surfaces.setData(APP_SURFACE, '/log', this.logModel());
+    this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
   }
 
   /** Shows every matching line the log holds (it keeps the newest 200), under the same filter. */
@@ -1027,6 +1031,8 @@ export class Dashboard {
     }
     // The filter is applied again, so a new line shows at once when it matches, and only then.
     if (kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', this.logModel());
+    // The numbers of the lines above the viewed lists follow the data they count.
+    if (structure || kinds.has('specs') || kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
     if (kinds.has('runs') || kinds.has('specs')) this.surfaces.setData(APP_SURFACE, '/run', runData(this.store));
     if (kinds.has('chat')) {
       this.surfaces.setData(APP_SURFACE, '/chat', this.chatData());
@@ -1152,7 +1158,7 @@ export class Dashboard {
     const choices = stepsOptions(this.store.steps(), this.stepsFilter.run);
     this.stepsChoices = JSON.stringify(choices);
     // Every tab goes through the customizations stored in `.agent-mut/views/custom/`; no model is called.
-    return customizeApp(appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: choices }), this.views, this.resetAsked, this.customizing);
+    return customizeApp(appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: choices }), this.views, this.resetAsked, this.customizing, this.showingAll);
   }
 
   // Customize: the control of a tab, a modal or a saved screen, one model call in the agent, the preview, Save. Only the
@@ -1192,10 +1198,36 @@ export class Dashboard {
     return graphData(this.store, this.viewChanges('dependencies'));
   }
 
-  /** The changes of a tab that count now: the stored ones and, while it is previewed, the previewed ones. Only `data` changes are read from them. */
-  private viewChanges(screen: string): Change[] {
+  /** The changes of a tab, stored and, while it is previewed, previewed. Only `data` changes are read from them. */
+  private lineChanges(screen: string): Change[] {
     const preview = this.customizing?.screen === screen && this.customizing.stage === 'preview' ? this.customizing.changes : [];
     return [...this.views.customization(screen).changes, ...preview];
+  }
+
+  /** The changes of a tab that count now: those of `lineChanges`, without the views of the lists that show all. */
+  private viewChanges(screen: string): Change[] {
+    return this.lineChanges(screen).filter((change) => change.op !== 'data' || !this.showingAll.has(change.target));
+  }
+
+  /** The line above each viewed list, at `/viewLines`: "Showing N of M: ..." (or all, with Show all). */
+  private viewLinesModel(): JsonObject {
+    const lines: JsonObject = {};
+    for (const screen of new Set(Object.values(VIEW_LINE_SCREENS))) Object.assign(lines, viewLines(this.store, this.lineChanges(screen), this.showingAll, this.activityView));
+    return lines;
+  }
+
+  /** A new preview, a save or a reset changes the views of a tab: its lists show their views again. */
+  private forgetShowAll(screen: string): void {
+    for (const [target, of] of Object.entries(VIEW_LINE_SCREENS)) if (of === screen) this.showingAll.delete(target);
+  }
+
+  /** Show all (`all`) or back to the view of the list `target`, for now: nothing is stored. */
+  showAllOf(target: string, all: boolean): void {
+    const screen = VIEW_LINE_SCREENS[target];
+    if (screen === undefined || !Object.hasOwn(VIEW_LINE_SCREENS, target)) throw new Error('That list has no view to show all of.');
+    if (all) this.showingAll.add(target);
+    else this.showingAll.delete(target);
+    this.refreshScreen(screen);
   }
 
   /** The Board's cards, with the views of its columns applied. No model is called. */
@@ -1241,6 +1273,7 @@ export class Dashboard {
     }
     if (target.id === 'archived') this.surfaces.setData(APP_SURFACE, '/archived', this.archivedModel());
     if (target.id === 'activity') this.surfaces.setData(APP_SURFACE, '/log', this.logModel());
+    if (Object.values(VIEW_LINE_SCREENS).includes(target.id)) this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
     if (target.kind !== 'tab') this.surfaces.replaceComponents(target.surface, this.baseOf.get(target.surface) ?? []);
     else if (replace) this.surfaces.replaceComponents(APP_SURFACE, this.appComponents());
     else this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
@@ -1265,6 +1298,7 @@ export class Dashboard {
     const next = applyChanges(current, changes as Change[], target.root);
     const broken = target.kind === 'saved' ? screenProblem(next.components) : validateComponents(next.components, { requireRoot: true })[0];
     if (broken) return { problem: broken };
+    this.forgetShowAll(target.id);
     this.showSession({ screen: target.id, stage: 'preview', changes: changes as Change[], skipped: next.skipped });
     return { skipped: next.skipped };
   }
@@ -1302,6 +1336,7 @@ export class Dashboard {
       this.views.saveCustomization(target.id, [...kept, ...session.changes]);
     }
     this.surfaces.setData(target.surface, '/customize/request', '');
+    this.forgetShowAll(target.id);
     this.showSession(undefined, true);
     return target.title;
   }
@@ -1320,6 +1355,7 @@ export class Dashboard {
     const target = this.customScreen(screen);
     if (target.kind === 'saved') throw new Error('A saved screen has no default to go back to.');
     this.views.deleteCustomization(target.id);
+    this.forgetShowAll(target.id);
     this.resetAsked = undefined;
     this.refreshScreen(target.id, true);
     return target.title;
