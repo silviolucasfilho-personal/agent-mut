@@ -13,7 +13,7 @@ import { customizedText } from '../src/agents/views/custom.ts';
 import { HISTORY_SECTION, answerComponents, chatComponents, confirmArchiveComponents, editorComponents, healthComponents, langfuseComponents, settingsComponents, treeComponents } from '../src/agents/views/panels.ts';
 import { createApp } from '../src/server.ts';
 import { Store } from '../src/core/store.ts';
-import { applyChanges, validateChanges } from '../src/core/customize.ts';
+import { applyChanges, parseAnswer, validateChanges } from '../src/core/customize.ts';
 import type { Change } from '../src/core/customize.ts';
 import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { NoModelLlm, settle, tempProject, workspace } from './helpers.ts';
@@ -316,6 +316,64 @@ test('a failed model call and refused changes store nothing', async () => {
   await act('screens.apply', { screen: 'board' });
   assert.match(status(), /^⚠ There is no preview to save/);
   assert.equal(existsSync(customFile(dir, 'board')), false);
+});
+
+test('parseAnswer reads the changes with and without a reason', () => {
+  assert.deepEqual(parseAnswer({ changes: hideIteration }), { changes: hideIteration });
+  assert.deepEqual(parseAnswer({ changes: [], reason: ' cannot filter ' }), { changes: [], reason: 'cannot filter' });
+  assert.deepEqual(parseAnswer({ changes: [], reason: 3 }), { changes: [] });
+  assert.deepEqual(parseAnswer('nope'), { changes: undefined });
+});
+
+test('an empty answer is not a preview: the field keeps its text, the status names the reason, and nothing can be saved', async () => {
+  const dir = tempProject();
+  const model = new ChangesLlm();
+  const { surfaces, act } = workspace({ dir, llm: model });
+  const status = (): string => (surfaces.data(APP_SURFACE) as { status: string }).status;
+  await act('screens.customize', { screen: 'dependencies' });
+  surfaces.setData(APP_SURFACE, '/customize/request', 'show only issues with dependency');
+  model.answer = { changes: [], reason: 'this screen cannot filter its data' };
+  await act('screens.preview', { screen: 'dependencies', request: 'show only issues with dependency' });
+  assert.equal(model.calls, 1);
+  assert.match(status(), /cannot be done by changing the layout.*this screen cannot filter its data/);
+  assert.ok(byId(appOf(surfaces), 'sys_dependencies_customize_request'));
+  assert.equal(byId(appOf(surfaces), 'sys_dependencies_customize_banner'), undefined);
+  assert.equal((surfaces.data(APP_SURFACE) as { customize: { request: string } }).customize.request, 'show only issues with dependency');
+  await act('screens.apply', { screen: 'dependencies' });
+  assert.match(status(), /^⚠ There is no preview to save/);
+  assert.equal(existsSync(customFile(dir, 'dependencies')), false);
+
+  // Without a reason the message still says it cannot be done.
+  model.answer = { changes: [] };
+  await act('screens.preview', { screen: 'dependencies', request: 'show only issues with dependency' });
+  assert.match(status(), /cannot be done by changing the layout/);
+  assert.equal(byId(appOf(surfaces), 'sys_dependencies_customize_banner'), undefined);
+  assert.throws(() => storeOf(dir).saveCustomization('dependencies', []), /cannot be saved/);
+  assert.equal(existsSync(customFile(dir, 'dependencies')), false);
+});
+
+test('a preview banner lists each change in words, first in the tab', async () => {
+  const model = new ChangesLlm();
+  model.answer = { changes: [...hideIteration, { op: 'set', target: 'board_title', props: { text: 'Work' } }] };
+  const { surfaces, act } = workspace({ llm: model });
+  await act('screens.customize', { screen: 'board' });
+  await act('screens.preview', { screen: 'board', request: 'hide the iteration row' });
+  const components = appOf(surfaces);
+  assert.equal(childrenOf(components, 'board_tab')[0], 'sys_board_customize');
+  assert.equal(byId(components, 'sys_board_customize')!.component, 'Card');
+  assert.equal(byId(components, 'sys_board_customize_line_1')!.text, 'Hidden: iteration row');
+  assert.equal(byId(components, 'sys_board_customize_line_2')!.text, 'Set: board title, text to "Work"');
+});
+
+test('a stored customization with an empty list is none: no Customized mark, and the file is removed', () => {
+  const dir = tempProject();
+  mkdirSync(join(dir, '.agent-mut', 'views', 'custom'), { recursive: true });
+  writeFileSync(customFile(dir, 'dependencies'), JSON.stringify({ screenId: 'dependencies', changes: [] }));
+  const { surfaces } = workspace({ dir });
+  const components = appOf(surfaces);
+  assert.equal(byId(components, 'sys_dependencies_mark'), undefined);
+  assert.equal(byId(components, 'sys_dependencies_note'), undefined);
+  assert.equal(existsSync(customFile(dir, 'dependencies')), false);
 });
 
 test('Reset of an unknown screen fails cleanly and changes nothing', async () => {

@@ -213,6 +213,15 @@ export class ViewStore {
       return { changes: [], note: this.refuseCustomization(screenId, 'the file is not valid JSON') };
     }
     const changes = isRecord(raw) ? raw.changes : undefined;
+    // An empty customization is none: it is removed, and a file that cannot be removed does not fail the load.
+    if (Array.isArray(changes) && changes.length === 0) {
+      try {
+        rmSync(path, { force: true });
+      } catch {
+        // Left in place; it is ignored again on the next load.
+      }
+      return { changes: [] };
+    }
     const problem = validateChanges(changes, true)[0];
     return problem ? { changes: [], note: this.refuseCustomization(screenId, problem) } : { changes: changes as Change[] };
   }
@@ -220,7 +229,7 @@ export class ViewStore {
   /** Stores the changes of a built-in screen, replacing the file; nothing is written when they are not valid. */
   saveCustomization(screenId: string, changes: Change[]): void {
     const path = this.customPath(screenId);
-    const problem = validateChanges(changes, true)[0];
+    const problem = changes.length === 0 ? 'there are no changes' : validateChanges(changes, true)[0];
     if (!path || problem) throw new Error(`The customization cannot be saved: ${problem ?? 'unknown screen'}.`);
     mkdirSync(this.customDir, { recursive: true });
     writeFileSync(`${path}.tmp`, JSON.stringify({ screenId, changes }, null, 2) + '\n');

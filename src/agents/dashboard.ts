@@ -1258,6 +1258,7 @@ export class Dashboard {
    */
   showCustomizePreview(screen: string, changes: unknown): { problem: string } | { skipped: number } {
     const target = this.customScreen(screen);
+    if (Array.isArray(changes) && changes.length === 0) return { problem: 'there are no changes' };
     const problems = validateChanges(changes);
     if (problems.length > 0) return { problem: problems[0]! };
     // A saved screen is changed as it was saved, and the result is checked as a saved screen (catalog and actions).
@@ -1289,6 +1290,7 @@ export class Dashboard {
     const target = this.customScreen(screen);
     const session = this.customizing;
     if (!session || session.screen !== target.id || session.stage !== 'preview') throw new Error('There is no preview to save.');
+    if (session.changes.length === 0) throw new Error('There are no changes to save.');
     if (target.kind === 'saved') {
       const next = applyChanges(this.baseOf.get(target.surface) ?? [], session.changes, target.root);
       const id = target.id.slice(SAVED_PREFIX.length);
