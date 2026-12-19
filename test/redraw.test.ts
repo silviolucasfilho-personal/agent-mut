@@ -87,6 +87,41 @@ test('a press with no release ends by the timeout', () => {
   assert.deepEqual(redrawn, ['app']);
 });
 
+test('a tab change while messages arrive ends on the new tab', () => {
+  const ui = new Map<string, number>();
+  const shown: number[] = [];
+  let frame: (() => void) | undefined;
+  const queue = createRedrawQueue<string>({
+    schedule: (fn) => {
+      frame = fn;
+    },
+    redraw: () => shown.push(ui.get('tabs') ?? 0), // a redraw reads the tab from `ui`
+    setTimer: () => 0,
+    clearTimer: () => {},
+  });
+  queue.mark('app');
+  ui.set('tabs', 2);
+  queue.now('app');
+  queue.mark('app');
+  frame?.();
+  assert.deepEqual(shown, [2, 2]);
+});
+
+test('a press, messages and a release give one click on the same button', () => {
+  const { queue, redrawn, runFrame, runTimers } = setup();
+  let clicks = 0;
+  queue.pressStart();
+  for (let i = 0; i < 5; i++) queue.mark('app'); // messages before the release: no redraw, the button stays
+  runFrame();
+  assert.deepEqual(redrawn, []);
+  clicks++; // the click fires on the node that is still there
+  queue.pressEnd();
+  runTimers();
+  runFrame();
+  assert.equal(clicks, 1);
+  assert.deepEqual(redrawn, ['app']);
+});
+
 test('a tab change redraws at once and keeps later batches from drawing it twice', () => {
   const { queue, redrawn, runFrame } = setup();
   queue.mark('app');
