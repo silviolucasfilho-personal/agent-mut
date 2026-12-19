@@ -482,6 +482,10 @@ sort and a limit over the fields of a spec. Only the matching rows are shown, in
 specs. A view with an unknown field or operator rejects the screen with the reason. A saved screen keeps its view and shows
 it after a restart without the model.
 
+The screen of a user-built agent cannot carry a view: it is rejected with the reason. A filter, sort or limit asked through
+**Customize** works where its list is: on a tab, a modal or a saved screen that does not have that list, the request is refused
+with the reason and nothing is previewed.
+
 Changes that are refused (an action or binding change, the Customize or Reset controls, a button with an action a screen
 may not send) are not previewed; a message says why. To go back to the built-in tab, use **Reset to default** in the
 mark; it is on tabs and panels only. A screen that is open in another browser tab shows a saved customization the next

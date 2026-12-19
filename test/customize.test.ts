@@ -591,3 +591,49 @@ test('a saved screen that uses an id reserved for the controls (sys_saved_…) i
   assert.match(entry.note ?? '', /reserved/);
   assert.equal(lines.length, 1);
 });
+
+test('a data change works where its list is: on a tab it is previewed, on a modal or a saved screen without that list it is refused', async () => {
+  const dir = tempProject();
+  const model = new ChangesLlm();
+  const space = workspace({ dir, llm: model });
+  const status = (): string => (space.surfaces.data(APP_SURFACE) as { status: string }).status;
+  const one = space.store.createSpec({ title: 'Login' });
+  const two = space.store.createSpec({ title: 'Logout' });
+  space.store.saveSpec({ ...two, dependencies: [one.id] });
+  const third = space.store.createSpec({ title: 'Alone' });
+  model.answer = { changes: [{ op: 'data', target: 'dependencies_graph', prop: 'nodes', view: { filter: { field: 'dependencyCount', op: 'gt', value: 0 } } }] };
+  const shown = (): string[] => ((space.surfaces.data(APP_SURFACE) as { graph: { view?: { nodes: Array<{ id: string }> } } }).graph.view?.nodes ?? []).map((node) => node.id);
+
+  // The tab that has the graph: the preview shows the matching spec only.
+  await space.act('screens.customize', { screen: 'dependencies' });
+  await space.act('screens.preview', { screen: 'dependencies', request: 'only with a dependency' });
+  assert.match(status(), /Preview, not saved/);
+  assert.deepEqual(shown(), [two.id]);
+  assert.ok(!shown().includes(third.id));
+  await space.act('screens.discard');
+
+  // Another tab, a modal and a saved screen do not have that list: refused with a reason, nothing previewed or stored.
+  space.dashboard.openEditor(one.id);
+  const entry = space.dashboard.views.save({ name: 'Notes', source: 'ask', components: savedScreen });
+  await space.act('screens.open', { id: entry.id });
+  for (const screen of ['board', 'spec-editor', `saved-${entry.id}`]) {
+    await space.act('screens.customize', { screen });
+    await space.act('screens.preview', { screen, request: 'only with a dependency' });
+    assert.match(status(), /not previewed: this screen has no list "dependencies_graph" to filter, sort or limit/, screen);
+    await space.act('screens.apply', { screen });
+    assert.match(status(), /no preview to save/, screen);
+    await space.act('screens.discard');
+  }
+  assert.equal(existsSync(customFile(dir, 'spec-editor')), false);
+  assert.equal(existsSync(customFile(dir, 'board')), false);
+  assert.deepEqual(space.dashboard.views.get(entry.id)!.components, savedScreen);
+});
+
+test('a view on the screen of a user-built agent is rejected with a reason', () => {
+  const { dashboard } = workspace();
+  const components = [
+    { id: 'root', component: 'List', children: { path: '/specs', componentId: 'row' }, view: { limit: 1 } },
+    { id: 'row', component: 'Text', text: { '@path': 'title' } },
+  ] as unknown as Component[];
+  assert.throws(() => dashboard.showGenerated(components, 'helper'), /a view works on the screens of the Ask box, the chat and the saved screens/);
+});

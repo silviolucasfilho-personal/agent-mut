@@ -15,7 +15,7 @@ import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
 import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customizeScreen } from './views/custom.ts';
 import type { CustomScreen, CustomizeSession } from './views/custom.ts';
-import { applyChanges, validateChanges } from '../core/customize.ts';
+import { applyChanges, screenOf, validateChanges } from '../core/customize.ts';
 import { BOARD_COLUMN_PREFIX, activeViews } from '../core/dataview.ts';
 import type { Change } from '../core/customize.ts';
 import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, agentData, archivedData, boardData, commentData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines } from './views/data.ts';
@@ -1306,6 +1306,11 @@ export class Dashboard {
     if (problems.length > 0) return { problem: problems[0]! };
     // A saved screen is changed as it was saved, and the result is checked as a saved screen (catalog and actions).
     const current = target.kind === 'saved' ? (this.baseOf.get(target.surface) ?? []) : this.customizedScreen(target.id);
+    // A data change needs its list on this screen: on a tab, a modal or a saved screen without it, it is refused.
+    const here = new Set(screenOf(current, target.root).map((component) => component.id));
+    for (const change of changes as Change[]) {
+      if (change.op === 'data' && !here.has(change.target)) return { problem: `this screen has no list "${change.target}" to filter, sort or limit` };
+    }
     const next = applyChanges(current, changes as Change[], target.root);
     const broken = target.kind === 'saved' ? screenProblem(next.components) : validateComponents(next.components, { requireRoot: true })[0];
     if (broken) return { problem: broken };
