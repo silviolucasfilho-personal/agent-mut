@@ -446,7 +446,7 @@ function assertOnlySurface(messages: ServerMessage[], surfaceId: string, also?: 
   assert.ok(messages.length > 0);
   for (const message of messages) {
     assert.ok(!('createSurface' in message) && !('deleteSurface' in message), 'no surface is opened or closed');
-    if ('updateComponents' in message) assert.ok([surfaceId, also].includes(message.updateComponents.surfaceId), message.updateComponents.surfaceId);
+    if ('updateComponents' in message) assert.ok([surfaceId, also].filter((id): id is string => id !== undefined).includes(message.updateComponents.surfaceId), message.updateComponents.surfaceId);
     if ('updateDataModel' in message) assert.doesNotMatch(message.updateDataModel.path, /^\/(prompt|draft|agentDraft|screensForm|input|spec|chat)(\/|$)/);
   }
 }
