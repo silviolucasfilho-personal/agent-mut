@@ -21,6 +21,7 @@ import {
   shouldReopen,
   startingText,
 } from './chat-input.js';
+import { createRedrawQueue, deepEqual } from './redraw.js';
 import { createRequestStack } from './requests.js';
 import { startStream } from './stream.js';
 import { toggleExpanded, treeKey, visibleRows } from './tree.js';
@@ -38,6 +39,21 @@ const generating = document.getElementById('generating');
 /** The pills of the actions that run 300 ms or more (see requests.js). */
 const requests = createRequestStack(document, document.getElementById('request-stack'));
 let postCount = 0;
+
+// --- When to redraw (see redraw.js) -------------------------------------------
+
+/** Messages mark a surface; one redraw per surface runs per frame, and not while a press is in progress. */
+const redraws = createRedrawQueue({
+  schedule: (fn) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(fn) : queueMicrotask(fn)),
+  redraw: (surface) => {
+    if (surfaces.get(surface.id) === surface) render(surface);
+  },
+  setTimer: (fn, ms) => setTimeout(fn, ms),
+  clearTimer: (handle) => clearTimeout(handle),
+});
+for (const type of ['pointerdown', 'mousedown']) document.addEventListener(type, () => redraws.pressStart(), true);
+for (const type of ['pointerup', 'pointercancel', 'mouseup', 'click', 'dragend', 'drop']) document.addEventListener(type, () => redraws.pressEnd(), true);
+window.addEventListener('blur', () => redraws.pressEnd());
 
 // --- The docked chat (see chat-input.js) -------------------------------------
 
@@ -278,20 +294,28 @@ const mermaidEngine = createMermaidEngine({
     document.getElementById(`d${id}`)?.remove();
   },
   onChange: () => {
-    for (const surface of surfaces.values()) render(surface);
+    for (const surface of surfaces.values()) redraws.mark(surface);
   },
 });
 
 darkQuery.addEventListener?.('change', () => {
-  for (const surface of surfaces.values()) render(surface);
+  for (const surface of surfaces.values()) redraws.mark(surface);
 });
 
 const renderers = {
   Mermaid(component, scope, surface) {
     const source = textOf(resolve(component.source, scope, surface));
     const label = textOf(resolve(component.title, scope, surface)) || 'Diagram';
-    const result = mermaidEngine.get(source, mermaidTheme(darkQuery.matches));
-    return buildMermaidNode(document, result, { source, label });
+    const theme = mermaidTheme(darkQuery.matches);
+    const result = mermaidEngine.get(source, theme);
+    // A drawn diagram is kept by its source and theme, and put back as it is when neither changed.
+    const cacheKey = `mermaid|${keyOf(component, scope)}`;
+    const cached = surface.ui.get(cacheKey);
+    const stamp = `${theme}|${label}|${source}`;
+    if (result.state === 'ready' && cached?.stamp === stamp) return cached.node;
+    const node = buildMermaidNode(document, result, { source, label });
+    if (result.state === 'ready') surface.ui.set(cacheKey, { stamp, node });
+    return node;
   },
 
   Text(component, scope, surface) {
@@ -349,7 +373,8 @@ const renderers = {
     if (surface.id === APP_SURFACE && component.id === 'main_tabs' && tabs[active]) reportTab(surface, textOf(resolve(tabs[active].title, scope, surface)));
     const select = (index, focus) => {
       surface.ui.set(key, index);
-      render(surface);
+      // At once, not through a batch: the new tab shows within the frame, and a later batch keeps it (it reads `ui`).
+      redraws.now(surface);
       if (focus) surface.body.querySelector(`[data-key="${CSS.escape(`${key}|tab${index}`)}"]`)?.focus();
     };
     const list = el('div', { class: 'tabs-list', role: 'tablist' });
@@ -839,6 +864,7 @@ function deleteSurface(surfaceId) {
   if (!surface) return;
   surface.host.remove();
   surfaces.delete(surfaceId);
+  redraws.forget(surface);
   if (surfaceId === CHAT_SURFACE) panelsHost.style.removeProperty('--panel-width');
   document.body.classList.toggle('has-panels', panelsHost.childElementCount > 0);
 }
@@ -862,12 +888,23 @@ function handle(message) {
   const update = message.updateComponents ?? message.updateDataModel;
   const surface = update && surfaces.get(update.surfaceId);
   if (!surface) return;
+  let changed = false;
   if (message.updateComponents) {
-    for (const component of update.components ?? []) surface.components.set(component.id, component);
+    for (const component of update.components ?? []) {
+      if (deepEqual(surface.components.get(component.id), component)) continue;
+      surface.components.set(component.id, component);
+      changed = true;
+    }
   } else {
-    surface.data = setPointer(surface.data, update.path ?? '/', update.value);
+    const path = update.path ?? '/';
+    // A value the model already has changes nothing: no redraw.
+    const same = update.value === null ? getPointer(surface.data, path) === undefined : deepEqual(getPointer(surface.data, path), update.value);
+    if (!same) {
+      surface.data = setPointer(surface.data, path, update.value);
+      changed = true;
+    }
   }
-  render(surface);
+  if (changed) redraws.mark(surface);
   syncLoader();
 }
 
