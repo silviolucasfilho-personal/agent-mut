@@ -200,9 +200,18 @@ The chat is a conversation with the workspace: *"What is blocked and why?"*, *"W
 happened in the last run?"*, *"And the other one?"*. It remembers what was said and
 answers from the real state of the board.
 
-The *Chat* button in the header opens the conversation as a panel in a dialog over the
-board; pressing it again keeps the one panel, and ✕, a click outside it or Escape
-closes it. The panel shows the messages oldest first, each with who wrote it ("You" or
+On a window wider than 900 px the *Chat* button opens the conversation as a panel docked
+to the right of the board: the board and its tabs stay visible and usable, other dialogs
+open over both, and ✕ closes the panel. Drag its left edge to change its width. Whether
+it is open, its width and the text in the field are kept in the browser (localStorage), so
+a reload brings them back. On a narrower window the chat is a dialog over the board,
+as before. In the field, **Enter** sends and **Shift+Enter** adds a line; **Arrow up** in
+an empty field brings back the last message you sent; `/` (when no field has focus) and
+**Ctrl/Cmd+K** focus the field from anywhere, opening the panel first if it is closed.
+The field stays usable while an answer is being written: a message sent meanwhile shows
+as *Queued* under the answering line (at most five wait) and is sent when the answer ends.
+Text you type is never lost when an answer arrives or the data refreshes.
+Pressing *Chat* again keeps the one panel. The panel shows the messages oldest first, each with who wrote it ("You" or
 "agent-mut") and the time; your text is shown as you typed it, the answer as Markdown.
 The list keeps the newest message in view unless you scrolled up. Type in *Message* and
 press *Send*: the field empties, and "agent-mut is answering…" shows under the last
@@ -261,12 +270,13 @@ agent-mut render --data /chat                           # the conversation: {mes
   changes nothing and needs no Apply. `agent-mut chat` prints such a proposal with its state and the
   `agent-mut act chat.accept` command that applies it. The one action that still applies at once, with no
   proposal, is `agent-mut act assistant.prompt` (a command-line and API path; the header field no longer uses it).
-  An applied flow change names the Flow tab in text only. The docked panel, shortcuts, Stop, history and saved-screen
+  An applied flow change names the Flow tab in text only. Stop, history and saved-screen
   buttons of the same spec are not built yet.
 - **It changes nothing by itself.** It creates, changes and moves no spec, column or agent until you press
   **Apply** or *Add to Backlog*. A spec it proposes exists only once you add it (see below). Its calls run on the provider of the Ask box (a Langfuse trace
   named `chat`) and count against no spec's budget. One answer at a time: a message
-  sent while it answers is refused with "The chat is still answering."
+  sent while it answers waits in a queue (five at most, then it is refused) and is sent when the answer ends; *New
+  conversation* is refused with "The chat is still answering." meanwhile.
 - **Where it is kept:** each conversation in `.agent-mut/chats/<id>.json` (the id is the
   UTC start time, `YYYYMMDD-HHMMSS`), the current one named in `.agent-mut/meta.json`.
   `chat.new` keeps the old file. Conversations stay on this machine: sync never

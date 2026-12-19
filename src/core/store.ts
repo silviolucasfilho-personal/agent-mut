@@ -412,6 +412,8 @@ export class Store extends EventEmitter {
   private chatLog: ChatMessage[] = [];
   /** Whether the chat is answering now (not persisted: a call does not survive a restart). */
   private chatBusyValue = false;
+  /** The messages sent while the chat was answering; they are sent one by one when the answer ends. */
+  private chatQueueValue: string[] = [];
   /** The step ledger, all of it, in the order it was appended. */
   private ledger: LedgerEntry[] = [];
   /** Set once an append failed: the activity log gets one note, not one per step. */
@@ -938,6 +940,23 @@ export class Store extends EventEmitter {
     if (busy === this.chatBusyValue) return;
     this.chatBusyValue = busy;
     this.emit('change', 'chat');
+  }
+
+  /** The messages that wait for the answer being written, oldest first (not persisted, like `chatBusy`). */
+  get chatQueue(): readonly string[] {
+    return this.chatQueueValue;
+  }
+
+  queueChatMessage(text: string): void {
+    this.chatQueueValue.push(text);
+    this.emit('change', 'chat');
+  }
+
+  /** Takes the oldest waiting message off the queue. */
+  takeQueuedChatMessage(): string | undefined {
+    const text = this.chatQueueValue.shift();
+    if (text !== undefined) this.emit('change', 'chat');
+    return text;
   }
 
   /** The id is the UTC start time; `-2`, `-3`, … are added when that file already exists. */

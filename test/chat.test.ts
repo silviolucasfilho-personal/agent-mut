@@ -197,14 +197,12 @@ test('a failing model gives ⚠ in the status line and keeps the user message wi
   assert.equal(store.chatBusy, false);
 });
 
-test('/chat/busy is true during a call and false after success and failure; a second send and chat.new are refused meanwhile', async () => {
+test('/chat/busy is true during a call and false after success and failure; chat.new is refused meanwhile', async () => {
   const llm = new HeldLlm();
   const { store, surfaces, act } = workspace({ llm });
   const first = act('chat.send', { text: 'What is blocked?' });
   await settle();
   assert.equal(chatOf(surfaces).busy, true);
-  await act('chat.send', { text: 'Hello?' });
-  assert.equal(statusOf(surfaces), '⚠ The chat is still answering.');
   await act('chat.new');
   assert.equal(statusOf(surfaces), '⚠ The chat is still answering.');
   llm.release({ reply: 'Nothing.' });
@@ -361,7 +359,7 @@ type PanelProposal = { title: string; body: string; open: Array<{ message: numbe
 type PanelMessage = { author: string; time: string; plain: string; markdown: string; read: string; screen: Array<{ message: number; label: string }>; proposals: PanelProposal[] };
 const panelOf = (surfaces: Surfaces) => {
   const data = surfaces.data(CHAT_SURFACE) as
-    | { chat: { messages: PanelMessage[]; answering: string; suggestions: Array<{ text: string }>; ideas: Array<{ text: string; fill: string }> }; input: string }
+    | { chat: { messages: PanelMessage[]; answering: string; queued: string; suggestions: Array<{ text: string }>; ideas: Array<{ text: string; fill: string }> }; input: string }
     | undefined;
   assert.ok(data, 'the chat panel is open');
   return data;
@@ -383,6 +381,73 @@ test('the components of the chat panel pass the catalog for an empty, a non-empt
   assert.deepEqual(validateComponents(viewOf(surfaces, CHAT_SURFACE).components, { requireRoot: true }), []);
   const list = chatComponents().find((component) => component.id === 'chat_messages')!;
   assert.equal(list.stickToEnd, true);
+});
+
+test('chat.open sent from the app surface (the shortcuts, the reopen after a reload) is accepted and opens the panel', async () => {
+  const { surfaces, runtime } = workspace();
+  assert.equal(surfaces.has(CHAT_SURFACE), false);
+  await runtime.dispatch({ name: 'chat.open', context: {}, surfaceId: APP_SURFACE, sourceComponentId: 'renderer' });
+  assert.equal(surfaces.has(CHAT_SURFACE), true);
+  assert.equal(panelOf(surfaces).chat.messages.length, 0);
+});
+
+test('a message sent during an answer is shown as queued, keeps the field, and is sent after the first answer ends', async () => {
+  const llm = new HeldLlm();
+  const { store, surfaces, act } = workspace({ llm });
+  await act('chat.open');
+  const first = act('chat.send', { text: 'What is blocked?' });
+  await settle();
+  surfaces.setData(CHAT_SURFACE, '/input', 'Hello?');
+  await act('chat.send', { text: 'Hello?' });
+  await settle();
+  // Queued: not in the conversation yet, no model call yet, the field it came from is emptied, no refusal.
+  assert.equal(panelOf(surfaces).chat.queued, 'Queued: Hello?');
+  assert.equal(panelOf(surfaces).input, '');
+  assert.equal(llm.requests.length, 1);
+  assert.deepEqual(store.chatMessages().map((m) => m.text), ['What is blocked?']);
+  assert.doesNotMatch(statusOf(surfaces), /⚠/);
+
+  llm.release({ reply: 'Nothing.' });
+  await first;
+  await until(() => llm.requests.length === 2);
+  // Sent now: the user message is in the conversation, the queue is empty and the chat is answering again.
+  assert.deepEqual(store.chatMessages().map((m) => m.text), ['What is blocked?', 'Nothing.', 'Hello?']);
+  assert.equal(panelOf(surfaces).chat.queued, '');
+  assert.equal(store.chatBusy, true);
+  llm.release({ reply: 'Hi.' });
+  await until(() => store.chatMessages().length === 4);
+  await settle();
+  assert.deepEqual(store.chatMessages().map((m) => m.text), ['What is blocked?', 'Nothing.', 'Hello?', 'Hi.']);
+  assert.equal(store.chatBusy, false);
+});
+
+test('a queued message is sent also when the first answer fails; text typed after sending is not cleared', async () => {
+  const llm = new HeldLlm();
+  const { store, surfaces, act } = workspace({ llm });
+  await act('chat.open');
+  const first = act('chat.send', { text: 'One' });
+  await settle();
+  await act('chat.send', { text: 'Two' });
+  surfaces.setData(CHAT_SURFACE, '/input', 'still typing');
+  llm.fail(new Error('model down'));
+  await first;
+  await until(() => llm.requests.length === 2);
+  assert.deepEqual(store.chatMessages().map((m) => m.text), ['One', 'Two']);
+  assert.equal(panelOf(surfaces).input, 'still typing');
+  llm.release({ reply: 'Done.' });
+  await until(() => !store.chatBusy);
+});
+
+test('at most five messages wait; the sixth is refused', async () => {
+  const llm = new HeldLlm();
+  const { store, surfaces, act } = workspace({ llm });
+  const first = act('chat.send', { text: 'm0' });
+  await settle();
+  for (let n = 1; n <= 6; n++) await act('chat.send', { text: `m${n}` });
+  assert.equal(store.chatQueue.length, 5);
+  assert.equal(statusOf(surfaces), '⚠ Five messages are already waiting for the chat.');
+  llm.release({ reply: 'ok' });
+  await first;
 });
 
 test('the Chat button opens one Chat panel beside the board; a second press keeps it, and surface.close closes it', async () => {
@@ -454,7 +519,7 @@ test('an empty message keeps the field and adds nothing; a failing call clears t
 test('the suggestions show only while the conversation is empty, and New conversation brings them back', async () => {
   const { surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'Nothing.' }]) });
   await act('chat.open');
-  const empty = { messages: [], answering: '', suggestions: CHAT_SUGGESTIONS.map((text) => ({ text })), ideas: [CHAT_IDEA] };
+  const empty = { messages: [], answering: '', queued: '', suggestions: CHAT_SUGGESTIONS.map((text) => ({ text })), ideas: [CHAT_IDEA] };
   assert.deepEqual(panelOf(surfaces).chat, empty);
   assert.ok(empty.suggestions.some((s) => s.text === 'What did the last run cost?'));
   assert.ok(empty.suggestions.some((s) => s.text === 'Show the specs in Review as a table'));
