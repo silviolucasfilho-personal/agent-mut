@@ -148,6 +148,8 @@ export interface AgentDef {
   description: string;
   instructions: string;
   tools: Tool[];
+  /** `critic` marks an agent that criticizes the output of a step; it may only read. Absent for every other agent. */
+  role?: 'critic';
   /** The coding harness the agent runs on: an id of `agents/harness.ts`. Undefined means Claude Code. */
   harness?: string;
   /** The model, passed to the harness as it is. Undefined means the harness's own default. */
@@ -576,6 +578,7 @@ export class Store extends EventEmitter {
         description: typeof meta.description === 'string' ? meta.description : '',
         instructions: body,
         tools: normalizeTools(meta.tools),
+        ...(meta.role === 'critic' ? { role: 'critic' as const } : {}),
         harness: typeof meta.harness === 'string' && harnessById(meta.harness) && !harnessById(meta.harness)!.unavailable ? meta.harness : undefined,
         model: typeof meta.model === 'string' && meta.model.trim() ? meta.model.trim() : undefined,
         // Not trusted: it is validated again before it is ever shown.

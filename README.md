@@ -566,6 +566,14 @@ against its usage limit. The header shows `Ask box: Anthropic API · <model>` wh
 answers. Screens the assistant generates can bind to `/settings` (`harness`, `model`,
 `apiAvailable`) and save with the `settings.save` action.
 
+## Critics
+
+An agent saved with `role: critic` (the *Critic* box in the *Agents* tab) is a critic: it may only have the
+`read` tool. In the *Flow* tab, or with `flow.save` (`critics: ["name", …]` and optional `criticRounds` on a
+column), you connect critics to columns that have an agent. A column cannot name an unknown critic, and a
+critic that is connected to a column cannot be deleted. Critics are only stored and shown for now; they do
+not run yet.
+
 ## Agents with tools
 
 An agent has no tools unless you grant them in the *Agents* tab.

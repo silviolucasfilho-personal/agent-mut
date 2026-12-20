@@ -400,6 +400,8 @@ export function flowData(store: Store, changes: Array<{ op: string }> = []): Jso
       agentSel: [column.agent ?? 'none'],
       wip: column.wipLimit ? String(column.wipLimit) : '',
       closes: column.closes === true,
+      criticSel: column.critics ?? [],
+      ...(column.criticRounds !== undefined ? { criticRounds: column.criticRounds } : {}),
     })),
   };
 }

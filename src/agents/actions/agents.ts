@@ -46,6 +46,19 @@ function agentFromInput(input: unknown): { name: string; description: string; in
   return { name, description, instructions };
 }
 
+/** The role an input asks for: `role: 'critic'` or the form's `critic` toggle; without either, `current`. */
+function roleOf(input: unknown, current: 'critic' | undefined): 'critic' | undefined {
+  if (!isRecord(input)) return current;
+  if ('role' in input) return input.role === 'critic' ? 'critic' : undefined;
+  if ('critic' in input) return input.critic === true ? 'critic' : undefined;
+  return current;
+}
+
+/** The titles of the columns that name the agent as a critic. */
+function columnsOfCritic(context: Context, name: string): string[] {
+  return context.store.flow.columns.filter((c) => c.critics?.includes(name)).map((c) => `"${c.title}"`);
+}
+
 /** Saves an agent. Only the user grants tools: anything else that saves an agent leaves it with none. */
 export function saveAgent(context: Context, input: unknown, tools: Tool[] = []): string {
   const agent = agentFromInput(input);
@@ -59,10 +72,20 @@ export function saveAgent(context: Context, input: unknown, tools: Tool[] = []):
   const model = asking === undefined ? existing?.model : asking || undefined;
   // Refused before anything else happens, and checked once per save.
   checkAgentSave({ harness, tools }, context.lookup);
+  // An input without a role keeps the one the agent has. A critic only reads.
+  const role = roleOf(input, existing?.role);
+  if (role === 'critic') {
+    const writing = tools.filter((tool) => tool !== 'read');
+    if (writing.length > 0) throw new Error(`A critic only reads, so it cannot have the tools ${writing.join(', ')}. Remove them or save the agent without the critic role.`);
+  }
+  if (existing?.role === 'critic' && role !== 'critic') {
+    const used = columnsOfCritic(context, agent.name);
+    if (used.length > 0) throw new Error(`"${agent.name}" is a critic of ${used.join(', ')}. Disconnect it in the Flow tab before it stops being a critic.`);
+  }
   // An input without an interface keeps the one the agent has.
   const declared = isRecord(input) && 'interface' in input ? input.interface : existing?.interface;
   const screen = buildInterface(context, agent.name, declared);
-  context.store.saveAgent({ ...agent, tools, harness, model, interface: screen, issue: existing?.issue, dirty: true });
+  context.store.saveAgent({ ...agent, tools, ...(role ? { role } : {}), harness, model, interface: screen, issue: existing?.issue, dirty: true });
   const granted = tools.length > 0 ? ` with the tools ${tools.join(', ')}` : '';
   context.store.log('agent', `${existing ? 'updated' : 'built'} the agent "${agent.name}"${granted}${screen ? ' and its screen' : ''}`);
   return agent.name;
@@ -123,7 +146,8 @@ export const agentBuilder: Agent = {
       const pickedHarness = Array.isArray(input.harness) ? input.harness[0] : input.harness;
       const sameHarness = typeof pickedHarness !== 'string' || (pickedHarness || DEFAULT_HARNESS) === (existing?.harness ?? DEFAULT_HARNESS);
       const sameModel = typeof input.model !== 'string' || (input.model.trim() || undefined) === existing?.model;
-      const toolsOnly = existing !== undefined && existing.description === wanted.description && existing.instructions === wanted.instructions && sameInterface && sameHarness && sameModel;
+      const sameRole = roleOf(input, existing?.role) === existing?.role;
+      const toolsOnly = existing !== undefined && sameRole && existing.description === wanted.description && existing.instructions === wanted.instructions && sameInterface && sameHarness && sameModel;
       if (!toolsOnly) await requireAdminStep(context, 'save-agent', AGENTS_RULE);
       const name = saveAgent(context, input, normalizeTools(input.tools));
       // Changed instructions are also a new version of the agent's Langfuse prompt, which the next step reads.
@@ -132,13 +156,13 @@ export const agentBuilder: Agent = {
         await langfuse.createPrompt(promptName(name), wanted.instructions);
         context.store.log('langfuse', `saved the instructions of "${name}" as a new version of the prompt ${promptName(name)}`);
       }
-      context.dashboard.setAppData('/agentDraft', { name: '', description: '', instructions: '', tools: [], harness: [DEFAULT_HARNESS], model: '' });
+      context.dashboard.setAppData('/agentDraft', { name: '', description: '', instructions: '', tools: [], critic: false, harness: [DEFAULT_HARNESS], model: '' });
       context.dashboard.status(`Saved the agent "${name}". Assign it to a column in the Flow tab.`);
     },
     edit: (input, { store, dashboard }) => {
       const agent = store.getAgent(textOf(input, 'name', 60));
       if (!agent) throw new Error('That agent no longer exists.');
-      dashboard.setAppData('/agentDraft', { name: agent.name, description: agent.description, instructions: agent.instructions, tools: agent.tools, harness: [agent.harness ?? DEFAULT_HARNESS], model: agent.model ?? '' });
+      dashboard.setAppData('/agentDraft', { name: agent.name, description: agent.description, instructions: agent.instructions, tools: agent.tools, critic: agent.role === 'critic', harness: [agent.harness ?? DEFAULT_HARNESS], model: agent.model ?? '' });
       dashboard.status(`Editing "${agent.name}" in the form below.`);
     },
     delete: async (input, context) => {
@@ -146,8 +170,11 @@ export const agentBuilder: Agent = {
       const name = textOf(input, 'name', 60);
       if (!store.getAgent(name)) return;
       await requireAdminStep(context, 'delete-agent', AGENTS_RULE);
+      const used = columnsOfCritic(context, name);
+      if (used.length > 0) throw new Error(`"${name}" is a critic of ${used.join(', ')}. Disconnect it in the Flow tab before deleting it.`);
       if (store.flow.columns.some((c) => c.agent === name)) {
-        const columns = store.flow.columns.map((c) => (c.agent === name ? { ...c, agent: undefined } : c));
+        // A column without an agent cannot have critics, so they go with it.
+        const columns = store.flow.columns.map((c) => (c.agent === name ? { ...c, agent: undefined, critics: undefined, criticRounds: undefined } : c));
         store.setFlow({ ...store.flow, columns }, { dirty: true });
       }
       store.deleteAgent(name);

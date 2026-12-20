@@ -124,7 +124,7 @@ export function workspaceDigest(store: Store): string {
   };
   const base = {
     flow: {
-      columns: flow.columns.map((column) => ({ id: column.id, title: column.title, agent: column.agent ?? null, limit: column.wipLimit ?? null, closesIssue: column.closes === true })),
+      columns: flow.columns.map((column) => ({ id: column.id, title: column.title, agent: column.agent ?? null, limit: column.wipLimit ?? null, closesIssue: column.closes === true, ...(column.critics ? { critics: column.critics } : {}) })),
       rules: flow.rules ?? null,
       budgets: effectiveBudgets(flow),
     },
@@ -261,6 +261,7 @@ const shown = (text: string, max: number): string => {
 const columnLine = (column: Record<string, unknown>): string => {
   const parts = [
     typeof column.agent === 'string' && column.agent ? `agent: ${column.agent}` : '',
+    Array.isArray(column.critics) && column.critics.length > 0 ? `critics: ${column.critics.map(String).join(', ')}` : '',
     typeof column.wipLimit === 'number' && column.wipLimit > 0 ? `limit: ${column.wipLimit}` : '',
     column.closes === true ? 'closes the issue' : '',
   ].filter(Boolean);
