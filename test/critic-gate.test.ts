@@ -80,7 +80,13 @@ test('a card of a run moves on only after the critic passed, and stays when it i
   const controller = runController(ok.runtime.context);
   controller.start();
   await controller.idle();
-  assert.equal(ok.store.getSpec(ok.spec.id)!.column, 'build');
+  // The run goes on after Plan: Build and Review have no agent here, so the card ends beyond Plan. What matters is the order:
+  // the critic's pass comes before the move out of Plan.
+  const messages = ok.store.activity().map((e) => e.message);
+  const passed = messages.findIndex((m) => /^pass on "Loop" in Plan/.test(m));
+  const moved = messages.findIndex((m) => m === 'moved "Loop" to Build');
+  assert.ok(passed >= 0 && moved > passed, messages.join(' | '));
+  assert.equal(ok.llm.requests.length, 2);
 
   const held = gated([plan, changes(), plan2, changes(), plan2, changes()]);
   const second = runController(held.runtime.context);
