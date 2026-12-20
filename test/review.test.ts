@@ -567,3 +567,68 @@ test('a failed merge is reported and the spec stays in Review', async () => {
   assert.equal(t.spec().column, 'review');
   assert.match(t.github.reviews[0]!.body, /Merging failed \(branch protection\)\./);
 });
+
+/** Connects a critic to the Review column; its answers come from the queue of `llm.json`, the reviewer's from the worker. */
+function criticOnReview(t: ReturnType<typeof reviewing>, answers: unknown[]): void {
+  t.store.saveAgent({ name: 'review-critic', description: 'Criticizes.', instructions: 'Judge the review.', tools: ['read'], role: 'critic', dirty: false });
+  t.store.setFlow({ ...t.store.flow, columns: t.store.flow.columns.map((c) => (c.id === 'review' ? { ...c, critics: ['review-critic'] } : c)) }, { dirty: true });
+  t.llm.answers.push(...answers);
+}
+
+test('a rejected, a merged and an unmergeable review are not criticized', async () => {
+  const pass = { verdict: 'pass', findings: [], summary: 'Fine.' };
+
+  const rejected = reviewing(['review']);
+  criticOnReview(rejected, [pass]);
+  rejected.answer('reject', 'Handle the empty case.');
+  await rejected.run();
+  assert.match(rejected.github.reviews[0]!.body, /Changes requested/);
+  assert.equal(rejected.llm.requests.length, 0, rejected.log());
+
+  const merged = reviewing(['review', 'merge']);
+  criticOnReview(merged, [pass]);
+  await merged.run();
+  assert.equal(merged.github.merged.length, 1);
+  assert.equal(merged.llm.requests.length, 0, merged.log());
+
+  // Approved, but GitHub cannot merge it: the review is stale and goes back to Build, so it is not criticized either.
+  const stale = reviewing(['review', 'merge']);
+  criticOnReview(stale, [pass]);
+  stale.github.statuses.set(7, { mergeable: false });
+  await stale.run();
+  assert.match(stale.github.reviews[0]!.body, /cannot merge it as it is/);
+  assert.equal(stale.llm.requests.length, 0, stale.log());
+});
+
+test('a critic of Review reads the review; its changes make the reviewer run again with the findings, and Langfuse has the verdict', async () => {
+  const fake = new RecordingLangfuse();
+  // A reviewer that may not merge: its approval moves the card on, so the critics of Review run.
+  const t = reviewing(['review'], { langfuse: fake });
+  criticOnReview(t, [
+    { verdict: 'changes', findings: [{ problem: 'The review does not say whether the tests ran.', where: 'the review' }], summary: 'Say what was run.' },
+    { verdict: 'pass', findings: [], summary: 'Fine.' },
+  ]);
+  await t.run();
+
+  // The reviewer ran twice; the second time its prompt holds the critic's finding. Each run posts its own review, and nothing is merged.
+  assert.equal(t.requests.length, 2, t.log());
+  assert.doesNotMatch(t.requests[0]!.prompt, /does not say whether the tests ran/);
+  assert.match(t.requests[1]!.prompt, /The review does not say whether the tests ran\. \(the review\)/);
+  assert.equal(t.github.reviews.length, 2);
+  assert.equal(t.github.merged.length, 0);
+  assert.equal(t.spec().humanNeeded, undefined);
+
+  // The critic read the review of the step it criticizes.
+  assert.equal(t.llm.requests.length, 2);
+  assert.match(t.llm.requests[0]!.prompt, /<step_output kind="review">\nApproved at `[0-9a-f]{7}`\. It does what the spec asks\./);
+
+  // Langfuse: one trace per critic step, named after the critic, with the criticized column, the verdict and the number of findings.
+  const critics = tracesNamed(fake, 'review-critic');
+  assert.deepEqual(
+    critics.map((trace) => [trace.options.metadata?.column, trace.end?.metadata?.verdict, trace.end?.metadata?.findings, trace.end?.outcome]),
+    [
+      ['review', 'changes', '1', 'done'],
+      ['review', 'pass', '0', 'done'],
+    ],
+  );
+});

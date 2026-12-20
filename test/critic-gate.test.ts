@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { runColumnAgentOutcome, runController } from '../src/agents/builtin.ts';
 import { CRITIC_SCHEMA, criticPrompt, outputLabel, parseCritique } from '../src/core/critic.ts';
 import { readBudgets } from '../src/core/flow.ts';
+import { specHistory } from '../src/core/specHistory.ts';
+import { buildStepsView } from '../src/core/stepsView.ts';
 import { FakeLlm, settle, workspace } from './helpers.ts';
 
 const plan = { body: 'Plan v1.', comment: 'Planned.' };
@@ -194,4 +196,20 @@ test('a card moved by hand to a column with critics is criticized', async () => 
   assert.equal(w.llm.requests.length, 4);
   assert.equal(w.store.getSpec(w.spec.id)!.body, 'Plan v2.');
   assert.equal(w.store.getSpec(w.spec.id)!.humanNeeded, undefined);
+});
+
+test('the Steps tab and the history of the spec show the critic steps like any step', async () => {
+  const w = gated([plan, changes(2), plan2, pass]);
+  await runColumnAgentOutcome(w.runtime.context, w.spec.id);
+  const entries = w.store.steps();
+  // The Steps tab: newest first, and the critic is an agent to filter by.
+  const all = buildStepsView(entries, { spec: '', agent: '', outcome: '', run: '' }, 50);
+  assert.deepEqual(all.rows.map((row) => row.agent), ['critic-a', 'planner', 'critic-a', 'planner']);
+  // A critic's row names the column it criticized, as the planner's row does.
+  assert.equal(new Set(all.rows.map((row) => row.column)).size, 1);
+  assert.equal(buildStepsView(entries, { spec: '', agent: 'critic-a', outcome: '', run: '' }, 50).total, 2);
+  // The history of the spec.
+  const history = specHistory(entries, w.spec.id);
+  assert.equal(history.rows.filter((row) => row.agent === 'critic-a' && row.column === 'plan').length, 2);
+  assert.equal(history.rows.length, 4);
 });
