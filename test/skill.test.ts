@@ -10,7 +10,8 @@ import { generateSkill, skillInstall, skillTargets } from '../src/cli/skill.ts';
 
 const fake = (description: string): ActionDef => ({ description, input: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }, example: { id: 'x' } });
 
-const rowsOf = (text: string): string[] => text.split('\n').filter((line) => /^\| `[a-z.]+` \|/.test(line));
+/** The rows of the table of actions: the lines after its header, whose first cell is an action name. */
+const rowsOf = (text: string): string[] => text.slice(text.indexOf('| Action | What it does | Input |')).split('\n').filter((line) => /^\| `[A-Za-z]+\.[A-Za-z]+` \|/.test(line));
 
 test('the table has one row per action of the list', () => {
   assert.equal(rowsOf(generateSkill()).length, actionNames().length);
@@ -84,4 +85,14 @@ test('--harness limits the writes; a harness without a mechanism writes nothing;
   const unknown = skillInstall({ cwd, home, harness: 'nope', global: false });
   assert.equal(unknown.code, 1);
   assert.match(unknown.stderr, /Valid ids: claude, pi/);
+});
+
+test("the repository's own skill is the generated one, with the guidance of the template", () => {
+  const committed = readFileSync(new URL('../.claude/skills/agent-mut/SKILL.md', import.meta.url), 'utf8');
+  // Run `node bin/agent-mut.ts skill install` after a change to the actions or to src/cli/skill-template.md.
+  assert.equal(committed, generateSkill());
+  for (const heading of ['## Rules', '## Show', '## Change', '## Ask the board a question', '## Track work done outside the board', '## Langfuse', '## Before you act', '## Actions']) {
+    assert.ok(committed.includes(`\n${heading}\n`), heading);
+  }
+  assert.ok(!committed.includes('@@ACTIONS@@'));
 });
