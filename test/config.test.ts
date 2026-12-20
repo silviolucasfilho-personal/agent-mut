@@ -201,3 +201,109 @@ test('a line of the Activity log from the command line says so, and one from the
   assert.match(lines[1]!, /changed the flow rules · from the command line$/);
   assert.doesNotMatch(lines[0]!, /command line/);
 });
+
+/** The acceptance list of the harness spec: each step as the command a harness would send, and where `config get` shows it. */
+const HIDE_AND_FILTER = {
+  screen: 'board',
+  changes: [
+    { op: 'hide', target: 'iteration_row' },
+    { op: 'data', target: 'board_column_backlog', prop: 'children', view: { filter: { field: 'title', op: 'contains', value: 'flag' } } },
+  ],
+};
+
+test('the acceptance list runs from a shell with the workspace stopped and no model key; with --dry-run it changes nothing', async () => {
+  const dir = tempProject();
+  const get = async (path: string): Promise<unknown> => {
+    const out = await cli(dir, ['config', 'get', path]);
+    assert.equal(out.code, 0, `${path}: ${out.stderr}`);
+    return JSON.parse(out.stdout);
+  };
+  /** Runs the command with --dry-run (no file may change), then for real (it must succeed). */
+  const step = async (args: string[]): Promise<string> => {
+    const before = snapshot(dir);
+    const tried = await cli(dir, [...args, '--dry-run']);
+    assert.equal(tried.code, 0, `${args.join(' ')} --dry-run: ${tried.stdout}${tried.stderr}`);
+    assert.match(tried.stdout, /Nothing was changed/);
+    assert.deepEqual(snapshot(dir), before, `${args.join(' ')} --dry-run changed a file`);
+    const done = await cli(dir, args);
+    assert.equal(done.code, 0, `${args.join(' ')}: ${done.stdout}${done.stderr}`);
+    return tried.stdout;
+  };
+  await cli(dir, ['config', 'get']);
+
+  // An agent with tools, harness and model.
+  await step(['act', 'agent.save', JSON.stringify({ name: 'qa-checker', description: 'Checks quality.', instructions: 'Read and report.', tools: ['read'], harness: 'claude', model: 'sonnet' })]);
+  // A column, then the agent and a WIP limit on it.
+  await step(['act', 'flow.add', '{"title":"QA","columns":{"@path":"/flow/columns"}}']);
+  const rows = JSON.parse((await cli(dir, ['render', '--data', '/flow/columns'])).stdout) as Array<Record<string, unknown>>;
+  const columns = rows.map((row) => (row.id === 'qa' ? { ...row, agentSel: ['qa-checker'], wip: '2' } : row));
+  await step(['act', 'flow.save', JSON.stringify({ columns })]);
+  // A budget, a check command, an allowed-moves rule, the Done-column filter.
+  const budget = await step(['config', 'set', 'budgets', '{"spec":{"modelRuns":31}}']);
+  assert.match(budget, /changes budgets\.spec\.modelRuns from 20 to 31/);
+  await step(['act', 'checks.save', '{"commands":"npx tsc --noEmit","timeoutSeconds":300}']);
+  await step(['act', 'rules.save', '{"rules":{"allowedMoves":{"backlog":["spec"]},"requiredConditions":{}}}']);
+  await step(['act', 'spec.doneFilter', '{"mode":"7days"}']);
+  // A customization written directly: it hides a component and filters a list. The dry run says what it would add.
+  const planned = await step(['act', 'screens.apply', JSON.stringify(HIDE_AND_FILTER)]);
+  assert.match(planned, /adds views\.customizations\.board/);
+  assert.match(planned, /"op":"hide","target":"iteration_row"/);
+
+  // Everything is in `config get`, and no model was called (there is no key, and nothing is in the ledger).
+  const qa = ((await get('flow.columns')) as Array<Record<string, unknown>>).find((column) => column.id === 'qa')!;
+  assert.deepEqual([qa.title, qa.agent, qa.wip], ['QA', 'qa-checker', 2]);
+  const agent = (await get('agents.qa-checker')) as Record<string, unknown>;
+  // The default harness (claude) is not written to the agent's file, so `config get` leaves it out.
+  assert.deepEqual([agent.tools, agent.harness ?? 'claude', agent.model], [['read'], 'claude', 'sonnet']);
+  assert.equal(((await get('budgets')) as { spec: { modelRuns: number } }).spec.modelRuns, 31);
+  assert.deepEqual(await get('checks'), { install: [], commands: [['npx', 'tsc', '--noEmit']], timeoutSeconds: 300 });
+  assert.deepEqual(((await get('rules')) as { allowedMoves: unknown }).allowedMoves, { backlog: ['spec'] });
+  // What the dry run planned is what was saved.
+  assert.deepEqual(await get('views.customizations'), { board: HIDE_AND_FILTER.changes });
+  assert.deepEqual(new Store(dir).steps(), []);
+  // The web app shows it: the Board is customized, and the iteration row is gone.
+  const board = (await cli(dir, ['render', '--tab', 'board'])).stdout;
+  assert.match(board, /_Customized_/);
+  assert.doesNotMatch(board, /Start iteration/);
+
+  // Reset: the dry run says what it removes, and the reset removes it.
+  const reset = await step(['act', 'screens.reset', '{"screen":"board","confirm":true}']);
+  assert.match(reset, /removes views\.customizations\.board/);
+  assert.deepEqual(await get('views.customizations'), {});
+  assert.match((await cli(dir, ['render', '--tab', 'board'])).stdout, /Start iteration/);
+
+  // Every change is in the Activity log with its origin.
+  const log = (await cli(dir, ['activity', '-n', '30'])).stdout;
+  for (const line of [/saved the agent|agent "qa-checker"/, /added the column "QA"/, /changed the budgets/, /changed the checks/, /changed the flow rules/, /customiz/i, /reset the customization/]) {
+    assert.match(log, new RegExp(`${line.source}.*from the command line`, line.flags), log);
+  }
+});
+
+test('a customization written directly is checked like a model-written one, and a wrong shape names the field', async () => {
+  const dir = tempProject();
+  await cli(dir, ['config', 'get']);
+  const before = snapshot(dir);
+  const apply = (input: unknown, ...flags: string[]) => cli(dir, ['act', 'screens.apply', JSON.stringify(input), ...flags]);
+  // The shape: the registry names the field and what was expected.
+  const asText = await apply({ screen: 'board', changes: 'hide the iteration row' });
+  assert.equal(asText.code, 1);
+  assert.match(asText.stderr, /screens\.apply was refused:\nfield changes: got "hide the iteration row"; expected a list/);
+  const noOp = await apply({ screen: 'board', changes: [{ target: 'iteration_row' }] });
+  assert.equal(noOp.code, 1);
+  assert.match(noOp.stderr, /field changes\[0\]\.op: missing/);
+  // The checks of a model-written customization, with and without --dry-run.
+  for (const flags of [[], ['--dry-run']]) {
+    const empty = await apply({ screen: 'board', changes: [] }, ...flags);
+    assert.equal(empty.code, 1);
+    assert.match(empty.stdout + empty.stderr, /there are no changes/);
+    const nowhere = await apply({ screen: 'board', changes: [{ op: 'hide', target: 'no_such_thing' }] }, ...flags);
+    assert.equal(nowhere.code, 1);
+    assert.match(nowhere.stdout + nowhere.stderr, /does nothing/);
+    const badFilter = await apply({ screen: 'board', changes: [{ op: 'data', target: 'board_column_backlog', prop: 'children', view: { filter: [{ field: 'title' }] } }] }, ...flags);
+    assert.equal(badFilter.code, 1);
+    assert.match(badFilter.stdout + badFilter.stderr, /a filter must be an object/);
+  }
+  // No refused attempt wrote a customization.
+  assert.deepEqual((configOf(new Store(dir)).views as { customizations: unknown }).customizations, {});
+  assert.deepEqual([...snapshot(dir).keys()].filter((path) => path.includes('custom')), [...before.keys()].filter((path) => path.includes('custom')));
+});
