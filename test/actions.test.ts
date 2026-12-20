@@ -4,10 +4,10 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { ACTIONS, actionNames, inputRefusal, jsonSchemaOf, validate } from '../src/agents/action-registry.ts';
+import { ACTIONS, actionNames, inputRefusal, jsonSchemaOf, shapeRefusal, validate } from '../src/agents/action-registry.ts';
 import { SAVE_SCREEN_ACTION, SCREEN_ACTIONS } from '../src/agents/actions/screen.ts';
 import { builtinAgents } from '../src/agents/builtin.ts';
-import { tempProject } from './helpers.ts';
+import { tempProject, workspace } from './helpers.ts';
 
 const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
 const src = fileURLToPath(new URL('../src', import.meta.url));
@@ -138,4 +138,45 @@ test('actions refuses an unknown name with exit 1 and the close names', async ()
   assert.equal(unknown.code, 1);
   assert.match(unknown.stderr, /unknown action: spec\.mvoe/);
   assert.match(unknown.stderr, /Close names: .*spec\.move/);
+});
+
+test('the server refuses an input of the wrong shape with the same message, before the handler runs', async () => {
+  const w = workspace();
+  const status = (): string => (w.surfaces.data('app') as { status: string }).status;
+  // A wrong type: nothing is created, and the status names the field and what was expected.
+  await w.act('spec.create', { title: 7 });
+  assert.equal(status(), `⚠ ${inputRefusal('spec.create', { title: 7 })}`);
+  assert.match(status(), /^⚠ spec\.create was refused:\nfield title: got 7; expected a non-empty string$/);
+  assert.deepEqual(w.store.specs(), []);
+  // A field the action does not have.
+  await w.act('spec.create', { title: 'Export', colour: 'red' });
+  assert.match(status(), /^⚠ spec\.create was refused:\nfield colour: not a field of this action; expected one of the fields /);
+  assert.deepEqual(w.store.specs(), []);
+  // The refusal is in the Activity log, like any failed action.
+  assert.ok(w.store.activity().some((entry) => /failed: spec\.create was refused/.test(entry.message)));
+  // A right shape reaches the handler.
+  await w.act('spec.create', { title: 'Export' });
+  assert.deepEqual(w.store.specs().map((spec) => spec.title), ['Export']);
+});
+
+test('the server checks the shape and leaves the values to the handler, which keeps its own messages', async () => {
+  // Shape only: a value of the right type passes here whatever it is; `act` (inputRefusal) checks the values too.
+  assert.equal(shapeRefusal('spec.create', { title: '' }), undefined);
+  assert.match(inputRefusal('spec.create', { title: '' }) ?? '', /field title: it is empty; expected a non-empty string/);
+  assert.equal(shapeRefusal('chat.accept', { message: -1, proposal: 1.5 }), undefined);
+  assert.match(shapeRefusal('chat.accept', { message: '1', proposal: 0 }) ?? '', /field message: got "1"; expected a whole number, 0 or more/);
+  assert.equal(shapeRefusal('agent.save', { name: 'a', description: 'd', instructions: 'i', tools: ['read', 'shell'] }), undefined);
+  // An action that is not in the registry (an agent's own) is not checked.
+  assert.equal(shapeRefusal('helper.refresh', { anything: 1 }), undefined);
+
+  // The handler's own message for a value, not the registry's.
+  const w = workspace();
+  const status = (): string => (w.surfaces.data('app') as { status: string }).status;
+  await w.act('chat.send', { text: '   ' });
+  assert.doesNotMatch(status(), /was refused/);
+  assert.match(status(), /^⚠ /);
+});
+
+test('every example reaches its handler: the server does not refuse the shape of any', () => {
+  for (const [name, def] of Object.entries(ACTIONS)) assert.equal(shapeRefusal(name, def.example), undefined, name);
 });

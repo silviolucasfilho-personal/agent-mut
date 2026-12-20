@@ -1,5 +1,6 @@
 // The registry of the actions: one definition per action, with its one-line description, the schema of its input and an
-// example. `agent-mut actions` lists it, `agent-mut act` checks the input against it before sending, and a test keeps it
+// example. `agent-mut actions` lists it, the server checks the shape of every input against it before the handler runs,
+// `agent-mut act` checks the values too before sending, and a test keeps it
 // complete: every action a handler answers to and every action a control of the web app sends has an entry here.
 // The schema is a small subset of JSON Schema, so it can be printed as one and checked here without a library.
 
@@ -328,23 +329,30 @@ function typeMatches(schema: Schema, value: unknown): boolean {
   }
 }
 
-/** The problems of a value against a schema; none when it is valid. */
-export function validate(schema: Schema, value: unknown, path = ''): Problem[] {
+/**
+ * The problems of a value against a schema; none when it is valid. With `values` false only the shape is checked: the
+ * type of every field, the required fields and the fields the action does not have. The rules about values (one of a
+ * list, a length, a range, a whole number) are then left to the handler, which has its own message for each.
+ */
+export function validate(schema: Schema, value: unknown, path = '', values = true): Problem[] {
   const where = path || '(input)';
+  // What a refusal says is expected is the whole rule, also when only the shape is checked.
+  const expected = expectation(schema);
+  if (!values) schema = { ...schema, enum: undefined, minLength: undefined, maxLength: undefined, minimum: undefined, maximum: undefined, ...(schema.type === 'integer' ? { type: 'number' as const } : {}) };
   if (schema.anyOf) {
-    return schema.anyOf.some((option) => validate(option, value, path).length === 0) ? [] : [{ path: where, problem: `got ${describeValue(value)}`, expected: expectation(schema) }];
+    return schema.anyOf.some((option) => validate(option, value, path, values).length === 0) ? [] : [{ path: where, problem: `got ${describeValue(value)}`, expected }];
   }
-  if (!typeMatches(schema, value)) return [{ path: where, problem: `got ${describeValue(value)}`, expected: expectation(schema) }];
-  if (schema.enum && !schema.enum.includes(value as string)) return [{ path: where, problem: `got ${describeValue(value)}`, expected: expectation(schema) }];
+  if (!typeMatches(schema, value)) return [{ path: where, problem: `got ${describeValue(value)}`, expected }];
+  if (schema.enum && !schema.enum.includes(value as string)) return [{ path: where, problem: `got ${describeValue(value)}`, expected }];
   if (typeof value === 'string') {
-    if (schema.minLength !== undefined && value.trim().length < schema.minLength) return [{ path: where, problem: 'it is empty', expected: expectation(schema) }];
+    if (schema.minLength !== undefined && value.trim().length < schema.minLength) return [{ path: where, problem: 'it is empty', expected }];
     if (schema.maxLength !== undefined && value.length > schema.maxLength) return [{ path: where, problem: `it has ${value.length} characters`, expected: `at most ${schema.maxLength} characters` }];
   }
   if (typeof value === 'number' && ((schema.minimum !== undefined && value < schema.minimum) || (schema.maximum !== undefined && value > schema.maximum))) {
-    return [{ path: where, problem: `got ${value}`, expected: expectation(schema) }];
+    return [{ path: where, problem: `got ${value}`, expected }];
   }
   const problems: Problem[] = [];
-  if (Array.isArray(value) && schema.items) value.forEach((item, index) => problems.push(...validate(schema.items!, item, `${path}[${index}]`)));
+  if (Array.isArray(value) && schema.items) value.forEach((item, index) => problems.push(...validate(schema.items!, item, `${path}[${index}]`, values)));
   if (typeMatches({ type: 'object' }, value) && schema.type === 'object') {
     const object = value as Record<string, unknown>;
     const field = (key: string): string => (path ? `${path}.${key}` : key);
@@ -354,11 +362,11 @@ export function validate(schema: Schema, value: unknown, path = ''): Problem[] {
     for (const [key, item] of Object.entries(object)) {
       const known = schema.properties?.[key];
       if (known) {
-        if (item !== undefined) problems.push(...validate(known, item, field(key)));
+        if (item !== undefined) problems.push(...validate(known, item, field(key), values));
       } else if (schema.additionalProperties === false) {
         problems.push({ path: field(key), problem: 'not a field of this action', expected: `one of the fields ${Object.keys(schema.properties ?? {}).join(', ') || '(none: this action takes no input)'}` });
       } else if (typeof schema.additionalProperties === 'object') {
-        problems.push(...validate(schema.additionalProperties, item, field(key)));
+        problems.push(...validate(schema.additionalProperties, item, field(key), values));
       }
     }
   }
@@ -371,9 +379,16 @@ export function refusalMessage(name: string, problems: Problem[]): string {
 }
 
 /** The refusal of an input for an action, or undefined when it is valid or the action has no entry (an agent's own action). */
-export function inputRefusal(name: string, input: unknown): string | undefined {
+export function inputRefusal(name: string, input: unknown, values = true): string | undefined {
   const def = ACTIONS[name];
   if (!def) return undefined;
-  const problems = validate(def.input, input);
+  const problems = validate(def.input, input, '', values);
   return problems.length === 0 ? undefined : refusalMessage(name, problems);
 }
+
+/**
+ * What the server checks before a handler runs: the shape of the input only (see `validate`). So an input of the wrong
+ * shape is refused the same way from the web app, over HTTP and from the command line, and a schema that names a field
+ * wrongly fails the tests of the handler that reads it. `agent-mut act` checks the values too, before it sends.
+ */
+export const shapeRefusal = (name: string, input: unknown): string | undefined => inputRefusal(name, input, false);
