@@ -241,7 +241,10 @@ export function createApp(options: {
           if (!runtime.has(action.name) && (surfaceId === undefined || surfaces.ownerOf(surfaceId) === undefined)) {
             return send(response, 404, JSON.stringify({ error: `unknown action: ${action.name.slice(0, 80)}` }));
           }
-          return send(response, 200, JSON.stringify(await runAndReport(runtime, { name: action.name, context: context as never, surfaceId, sourceComponentId })));
+          // `?origin=cli`: the command line sent it; the lines it writes to the Activity log say so.
+          const from = url.searchParams.get('origin') === 'cli' ? 'cli' : undefined;
+          const actionName: string = action.name;
+          return send(response, 200, JSON.stringify(await store.withOrigin(from, () => runAndReport(runtime, { name: actionName, context: context as never, surfaceId, sourceComponentId }))));
         }
         // Answer at once; the agents report through the surfaces.
         send(response, 202, '{}');

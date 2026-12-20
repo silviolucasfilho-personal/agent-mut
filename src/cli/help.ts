@@ -16,6 +16,10 @@ Usage:
   agent-mut act <action> [json]  Send an action, as a button of the interface would (context from the argument or stdin)
   agent-mut actions [<name>] [--json]  List every action with a one-line description; with a name, its input (--json: as a JSON Schema)
                                  and an example. A wrong input to "act" is refused with exit 1, naming the field and what was expected
+  agent-mut config get [path]    Print the configuration as JSON: flow, rules, budgets, checks, guardrails, agents, settings, views.
+                                 A secret is never printed, only whether it is set; with a path (budgets.spec) only that part
+  agent-mut config set <path> <json>  Change one part (flow.columns, rules, budgets, checks, guardrails, agents.<name>,
+                                 settings.assistant) through the checks of the web app; a wrong value is refused and says what was expected
   agent-mut chat [--new] [<message>]  Ask the chat and print the answer as Markdown (the message from the arguments
                                  or stdin); on a terminal without a message, a conversation: /new, /help, /exit
   agent-mut activity [--agent NAME] [--grep TEXT] [-n LIMIT] [--json]
@@ -39,6 +43,8 @@ Options:
   --port <number>    Port for serve (default 4747)
   --repo <owner/name>  GitHub repository (default: the repository of the current directory)
   --no-github        Work without GitHub
+  --dry-run          act, config set, spec new, sync, run start|stop, iteration start|end, langfuse push: run the checks,
+                     print what would change in words and as a diff of the configuration, and change nothing
   --no-auto-sync     Do not sync on its own in this run (serve, act, spec new)
   --sync-interval <seconds>  serve: time between automatic syncs (default 60, at least 15)
   --model <name>     Claude Code model for the agents (default: sonnet, or $AGENT_MUT_MODEL);
@@ -75,6 +81,7 @@ export const OPTIONS = {
   repo: { type: 'string' },
   'no-github': { type: 'boolean', default: false },
   'no-auto-sync': { type: 'boolean', default: false },
+  'dry-run': { type: 'boolean', default: false },
   'sync-interval': { type: 'string', default: '60' },
   model: { type: 'string' },
   'max-specs': { type: 'string' },

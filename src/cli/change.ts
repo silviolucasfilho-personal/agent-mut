@@ -1,0 +1,93 @@
+// The one step that every changing command of the command line goes through: check the input against the registry, then
+// either try the change on a copy of the files (`--dry-run`) or make it, through the running workspace when there is one
+// (it saves, and open browsers update at once) or through the files when there is none. Both ways run the action that the
+// web app sends, so the checks are the web app's, and both say "from the command line" in the Activity log.
+
+import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Json, JsonObject } from '../a2ui/protocol.ts';
+import { inputRefusal } from '../agents/action-registry.ts';
+import type { Llm } from '../agents/llm.ts';
+import { APP_SURFACE } from '../agents/dashboard.ts';
+import { Store } from '../core/store.ts';
+import type { GitHub } from '../github/gh.ts';
+import { createApp, runAndReport } from '../server.ts';
+import { configOf, describeDifferences, diffConfig, diffLines } from './config.ts';
+import { liveSnapshot, postAction } from './live.ts';
+
+/** What a command prints and returns. */
+export interface Outcome {
+  code: number;
+  text: string;
+}
+
+/**
+ * The actions that a dry run runs on a copy of the files, because they change the configuration and the copy can be
+ * compared with the original. Any other action is checked only (its input, and that it exists): it starts agents, calls a
+ * model, reaches GitHub or changes what the workspace shows, and none of that can be tried on a copy.
+ */
+export const TRIED_ON_A_COPY = new Set([
+  'flow.save',
+  'flow.add',
+  'flow.remove',
+  'flow.up',
+  'flow.down',
+  'budget.save',
+  'rules.save',
+  'guardrails.save',
+  'checks.save',
+  'agent.save',
+  'agent.delete',
+  'settings.save',
+]);
+
+/**
+ * `--dry-run`: runs every check of the action and says what would change, in words and as a diff of the configuration;
+ * changes nothing (the copy goes away, the Activity log and the browsers are not touched).
+ */
+export async function dryRun(options: { store: Store; github: GitHub | undefined; llm: Llm }, name: string, input: JsonObject): Promise<Outcome> {
+  const { store } = options;
+  const refusal = inputRefusal(name, input);
+  if (refusal) return { code: 1, text: `${refusal}\nNothing was changed.` };
+  if (!TRIED_ON_A_COPY.has(name)) {
+    return { code: 0, text: `Dry run: ${name} was accepted. Its input is valid. It starts agents, calls a model, reaches GitHub or changes only what is shown, so it was not run. Nothing was changed.` };
+  }
+  const scratch = mkdtempSync(join(tmpdir(), 'agent-mut-dry-run-'));
+  try {
+    cpSync(store.dir, join(scratch, '.agent-mut'), { recursive: true });
+    const copy = new Store(scratch);
+    const before = configOf(copy);
+    const app = createApp({ store: copy, llm: options.llm, github: options.github });
+    const report = await runAndReport(app.runtime, { name, context: input as never });
+    if (report.status?.startsWith('⚠')) return { code: 1, text: `${report.status.replace(/^⚠\s*/, '')}\nNothing was changed.` };
+    const differences = diffConfig(before, configOf(copy));
+    if (differences.length === 0) return { code: 0, text: `Dry run: ${name} was accepted and would change nothing. Nothing was changed.` };
+    const words = describeDifferences(differences).map((line) => `  ${line}`);
+    return { code: 0, text: ['Dry run: it was accepted and would make these changes:', ...words, '', 'Diff of the configuration:', ...diffLines(differences), '', 'Nothing was changed.'].join('\n') };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Makes the change: through the running workspace on `port` when there is one, so that it saves it and open browsers
+ * update; through the files otherwise. `route` says which was used.
+ */
+export async function applyChange(
+  options: { store: Store; github: GitHub | undefined; llm: Llm; port: number },
+  name: string,
+  input: JsonObject,
+): Promise<Outcome & { route: 'the running workspace' | 'the files' }> {
+  const { store, port } = options;
+  const refusal = inputRefusal(name, input);
+  if (refusal) return { code: 1, text: refusal, route: 'the files' };
+  if (await liveSnapshot(port, store.projectDir)) {
+    const { report, error } = await postAction(port, APP_SURFACE, name, input as Json);
+    if (!report) return { code: 1, text: error ?? 'The workspace did not answer.', route: 'the running workspace' };
+    return { code: report.status?.startsWith('⚠') ? 1 : 0, text: report.status ?? 'Done.', route: 'the running workspace' };
+  }
+  const app = createApp({ store, llm: options.llm, github: options.github });
+  const report = await store.withOrigin('cli', () => runAndReport(app.runtime, { name, context: input as never }));
+  return { code: report.status?.startsWith('⚠') ? 1 : 0, text: report.status ?? 'Done.', route: 'the files' };
+}

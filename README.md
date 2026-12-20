@@ -64,6 +64,7 @@ agent-mut render             print the interface as Markdown
 agent-mut screens            list the saved screens (see "Saved screens")
 agent-mut act <action> [json]  send an action, as a button of the interface would
 agent-mut actions [name] [--json]  list every action; with a name, its input and an example (--json: a JSON Schema)
+agent-mut config get [path] | set <path> <json>  read the configuration (no secret is printed) or change one part; see "Read and change the configuration"
 agent-mut chat [--new] [message]  ask the chat; without a message, on a terminal, a conversation
 agent-mut run [start|stop|status]  let the agents work through the board on their own
 agent-mut run report [id] [--json]  what a run did, on one page (see "The report of a run")
@@ -72,7 +73,7 @@ agent-mut insights [--days N] [--json]  how the agents are doing over the last N
 agent-mut iteration start <title> | end [--outcome <text>] | status  track work done outside the board as an issue labelled `iteration`
 agent-mut langfuse traces | show | web  read the traces back from Langfuse (see "Find the traces of an issue in Langfuse")
   --port <n>  --repo <owner/name>  --no-github  --model <name>
-  --no-auto-sync  --sync-interval <seconds>  --max-specs <n>  --max-rounds <n>  --max-parallel <n>
+  --dry-run  --no-auto-sync  --sync-interval <seconds>  --max-specs <n>  --max-rounds <n>  --max-parallel <n>
 ```
 
 `sync`, `spec new`, `status`, `render`, `act`, `chat` and `iteration` talk to the running workspace when
@@ -115,6 +116,35 @@ anything is sent, and a wrong one is refused with exit 1 in one message that nam
 was expected, for example `field card: got 3; expected a non-empty string`. The list is the registry in
 `src/agents/action-registry.ts`; a test fails when a control of the interface sends an action that is not in it, so a new
 button needs an entry (description, input schema, example).
+
+### Read and change the configuration, and try a change first
+
+```sh
+agent-mut config get                 # flow, rules, budgets, checks, guardrails, agents, settings and views, as JSON
+agent-mut config get budgets.spec    # only that part (a path: budgets.spec, flow.columns[1].title, agents.planner)
+agent-mut config set budgets '{"spec":{"modelRuns":30}}'
+agent-mut config set flow.columns "$(agent-mut config get flow.columns | jq '. + [{"title":"QA","wip":2}]')"
+agent-mut config set budgets '{"spec":{"modelRuns":30}}' --dry-run
+agent-mut act flow.remove '{"id":"done","columns":[…]}' --dry-run
+```
+
+`config get` never prints a secret: under `settings.secrets` it says only whether each key or token is set, and a field
+named like a secret is shown as `{"set": true}`. `config set` changes `flow.columns`, `rules`, `budgets`, `checks`,
+`guardrails`, `agents.<name>` or `settings.assistant` by sending the action that the web app sends for that part (`flow.save`,
+`budget.save`, …), so the checks are the web app's; a wrong value is refused with exit 1, nothing is changed, and the
+message names the field and what was expected, with an example value. Saved screens (`views`) are read here and changed with
+`act screens.rename` and `screens.delete`.
+
+`--dry-run` is accepted by `config set`, `act`, `spec new`, `sync`, `run start|stop`, `iteration start|end` and
+`langfuse push`. It runs the checks and changes nothing: no file, no Activity line, no browser update. For an action that
+changes the configuration (`flow.*`, `budget.save`, `rules.save`, `guardrails.save`, `checks.save`, `agent.save`,
+`agent.delete`, `settings.save`) it tries the change on a copy of `.agent-mut/` and prints what would change in words and as
+a diff of the configuration (`- path: before`, `+ path: after`). Any other action is only checked (its input, and that
+it exists): it starts agents, calls a model or reaches GitHub, which a copy cannot try.
+
+A change made from the command line goes through the running workspace when there is one (it saves the change and open
+browsers update at once), and through the files in `.agent-mut/` when there is none. Either way its line in the Activity
+log ends with "from the command line" (`"origin": "cli"` with `agent-mut activity --json`).
 
 `agent-mut chat` asks the board, in the conversation that the browser's chat panel
 shows as current:

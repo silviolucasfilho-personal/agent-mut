@@ -41,6 +41,8 @@ import type { CommandResult } from '../langfuse-commands.ts';
 import type { OPTIONS } from './help.ts';
 import { anthropicApi } from './connect.ts';
 import { liveBoard, liveSnapshot, liveSteps, postAction, printBoard, stdinText, workingLines } from './live.ts';
+import { applyChange, dryRun } from './change.ts';
+import { configOf, lookup, plan } from './config.ts';
 
 /** What `main` hands to every command: the parsed arguments and the shared set-up. */
 export interface CommandContext {
@@ -107,8 +109,55 @@ export async function serve(ctx: CommandContext): Promise<number> {
   return await new Promise<number>(() => {});
 }
 
+/** `--dry-run` of a command that is an action: the checks, what would change, and no change. */
+async function dryRunCommand(ctx: CommandContext, name: string, input: JsonObject): Promise<number> {
+  const outcome = await dryRun({ store: ctx.store, github: ctx.github, llm: ctx.newLlm(ctx.values.model) }, name, input);
+  (outcome.code === 0 ? process.stdout : process.stderr).write(`${outcome.text}\n`);
+  return outcome.code;
+}
+
+/**
+ * `agent-mut config get [path]` prints the configuration (or the part at `path`) as JSON, without a secret.
+ * `agent-mut config set <path> <json> [--dry-run]` changes one part through the checks of the web app.
+ */
+export async function config(ctx: CommandContext): Promise<number> {
+  const { values, positionals, port, store, github, newLlm } = ctx;
+  const verb = positionals[1];
+  if (verb === 'get') {
+    const found = lookup(configOf(store), positionals[2]);
+    if (!found.found) {
+      process.stderr.write(`${found.error}\n`);
+      return 1;
+    }
+    process.stdout.write(`${JSON.stringify(found.value, null, 2)}\n`);
+    return 0;
+  }
+  if (verb !== 'set' || positionals[2] === undefined || positionals[3] === undefined) {
+    process.stderr.write('Usage: agent-mut config get [path] | config set <path> <json> [--dry-run]\n');
+    return 2;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(positionals[3]);
+  } catch {
+    process.stderr.write(`The value is not valid JSON: ${positionals[3]}\n`);
+    return 2;
+  }
+  const planned = plan(positionals[2], value);
+  if ('refusal' in planned) {
+    process.stderr.write(`${planned.refusal}\nNothing was changed.\n`);
+    return 1;
+  }
+  const { name, input } = planned.plan;
+  if (values['dry-run']) return await dryRunCommand(ctx, name, input as JsonObject);
+  const outcome = await applyChange({ store, github, llm: newLlm(values.model), port }, name, input as JsonObject);
+  (outcome.code === 0 ? process.stdout : process.stderr).write(`${outcome.text}${outcome.code === 0 ? ` (through ${outcome.route}; run \`agent-mut sync\` to share it)` : '\nNothing was changed.'}\n`);
+  return outcome.code;
+}
+
 export async function sync(ctx: CommandContext): Promise<number> {
   const { port, store, github, langfuse } = ctx;
+  if (ctx.values['dry-run']) return await dryRunCommand(ctx, 'sync.run', {});
   if (await liveSnapshot(port, store.projectDir)) {
     const { report, error } = await postAction(port, APP_SURFACE, 'sync.run', {});
     if (!report) {
@@ -128,13 +177,14 @@ export async function sync(ctx: CommandContext): Promise<number> {
 }
 
 export async function specNew(ctx: CommandContext): Promise<number> {
-  const { positionals, port, store, shareNow } = ctx;
+  const { values, positionals, port, store, shareNow } = ctx;
   const title = positionals.slice(2).join(' ').trim();
   if (positionals[1] !== 'new' || !title) {
     process.stderr.write('Usage: agent-mut spec new <title>\n');
     return 2;
   }
   const body = await stdinText();
+  if (values['dry-run']) return await dryRunCommand(ctx, 'spec.create', { title, body, open: false });
   if (await liveSnapshot(port, store.projectDir)) {
     // The running workspace owns the state: it creates the spec, saves it and shows it.
     const { report, error } = await postAction(port, APP_SURFACE, 'spec.create', { title, body, open: false });
@@ -301,6 +351,11 @@ export async function act(ctx: CommandContext): Promise<number> {
   const surfaceId = values.surface ?? APP_SURFACE;
   const dataOf = (views: SurfaceView[]): Json => views.find((view) => view.surfaceId === surfaceId)?.dataModel ?? {};
   const live = await liveSnapshot(port, store.projectDir);
+  if (values['dry-run']) {
+    // `{"@path": …}` is filled in as for the real action: from the running workspace, or from the files when there is none.
+    const views = live ? surfacesOf(live) : surfacesOf(createApp({ store, llm: newLlm(values.model), github }).surfaces.snapshot());
+    return await dryRunCommand(ctx, name, resolveRefs(context, dataOf(views)) as JsonObject);
+  }
   let report: ActionReport;
   let shared: string | undefined;
   if (live) {
@@ -329,7 +384,7 @@ export async function act(ctx: CommandContext): Promise<number> {
       process.stderr.write(`${refusal}\n`);
       return 1;
     }
-    report = await runAndReport(app.runtime, { name, context: resolved as never });
+    report = await store.withOrigin('cli', () => runAndReport(app.runtime, { name, context: resolved as never }));
     // Nobody is left to finish the work once this process ends, so wait for the agents.
     while (store.running.size > 0 || runInProgress(app.runtime.context)) await new Promise((resolve) => setTimeout(resolve, 200));
     report.running = 0;
@@ -361,6 +416,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     process.stderr.write(`${refusal}\n`);
     return 1;
   }
+  if (values['dry-run'] && verb !== 'status') return await dryRunCommand(ctx, `run.${verb}`, context);
   const live = await liveSnapshot(port, store.projectDir);
   if (live) {
     // The running workspace owns the run: start, stop and status are its actions.
@@ -375,7 +431,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     return report.status?.startsWith('⚠') ? 1 : 0;
   }
   const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined });
-  const report = await runAndReport(app.runtime, { name: `run.${verb}`, context });
+  const report = await store.withOrigin('cli', () => runAndReport(app.runtime, { name: `run.${verb}`, context }));
   process.stdout.write(`${report.status ?? 'Done.'}\n`);
   if (report.status?.startsWith('⚠')) return 1;
   if (verb === 'start') {
@@ -447,6 +503,7 @@ export async function langfuse(ctx: CommandContext): Promise<number> {
     process.stderr.write('Usage: agent-mut langfuse push | status | traces | show | web\n');
     return 2;
   }
+  if (verb === 'push' && values['dry-run']) return await dryRunCommand(ctx, 'langfuse.push', {});
   const safe = safeLangfuse();
   process.stdout.write(`${verb === 'push' ? await pushPrompts(store, safe) : await promptStatus(store, safe)}\n`);
   return 0;
@@ -460,6 +517,7 @@ export async function iteration(ctx: CommandContext): Promise<number> {
     process.stderr.write('Usage: agent-mut iteration start <title> | end [--outcome <text>] | status\n');
     return 2;
   }
+  if (values['dry-run'] && verb !== 'status') return await dryRunCommand(ctx, `iteration.${verb}`, verb === 'start' ? { title } : { outcome: values.outcome ?? '' });
   const live = await liveSnapshot(port, store.projectDir);
   if (verb === 'status') {
     // The running workspace's row, when there is one: it is the one that keeps the open iteration.
