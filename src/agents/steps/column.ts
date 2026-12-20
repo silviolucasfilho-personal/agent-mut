@@ -2,8 +2,8 @@
 // counts it against the budgets and records the outcome in the step's trace and in the step ledger.
 
 import { BudgetStop, runLimitReached, specLimitReached } from '../../core/budget.ts';
-import { CRITIC_SCHEMA, CRITIC_SYSTEM, criticFeedback, criticPrompt, describeFindings, outputLabel, parseCritique } from '../../core/critic.ts';
-import type { Critique } from '../../core/critic.ts';
+import { CRITIC_SCHEMA, CRITIC_SYSTEM, criticChangesLine, criticComment, criticFeedback, criticLimitLine, criticPassedLine, criticPrompt, describeFindings, outputLabel, parseCritique } from '../../core/critic.ts';
+import type { CriticRound, Critique } from '../../core/critic.ts';
 import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets } from '../../core/flow.ts';
 import type { Column } from '../../core/flow.ts';
 import { UsageSum, cutReason, roundSeconds } from '../../core/ledger.ts';
@@ -55,6 +55,12 @@ function hold(context: Context, specId: string, reason: string, step?: AgentOutc
   return { ...failed(reason), ...(step?.budget ? { budget: step.budget } : {}) };
 }
 
+/** Queues a comment for the spec's issue; the next sync posts it, and the spec panel shows it until then. */
+function postComment(context: Context, specId: string, comment: string): void {
+  const latest = context.store.getSpec(specId);
+  if (latest) context.store.saveSpec({ ...latest, dirty: true, updatedAt: now(), pendingComments: [...latest.pendingComments, comment] });
+}
+
 /**
  * Runs the critics of the spec's column, in the listed order, on what the column's agent produced. A critic that asks for
  * changes stops the round: the agent runs again with the findings, and the critics start again from the first. After
@@ -76,16 +82,20 @@ async function criticize(context: Context, specId: string, run: AgentRun, produc
       if (!critic) return hold(context, specId, `the critic "${name}" does not exist`);
       const step = await runAgentStep(context, specId, run, { critic, output: current.output ?? '', producer });
       if (!step.ok || !step.critique) return hold(context, specId, step.reason ?? `the critic "${name}" could not finish`, step);
+      // The one place a verdict is reported: the issue comment and the Activity line, once per critic step.
+      const turn: CriticRound = { critic: name, title: spec.title, column: column.title, round: rounds + 1, rounds: limit + 1 };
+      postComment(context, specId, criticComment(turn, step.critique));
       if (step.critique.verdict === 'changes') {
+        store.log('critic', rounds >= limit ? criticLimitLine(turn) : criticChangesLine(turn, step.critique.summary));
         sent = { critic: name, critique: step.critique };
         break;
       }
+      store.log('critic', criticPassedLine(turn));
     }
     if (!sent) return current;
     if (rounds >= limit) {
       return hold(context, specId, `the critic "${sent.critic}" still asks for changes after ${rounds} round${rounds === 1 ? '' : 's'}: ${sent.critique.summary}\n${describeFindings(sent.critique.findings)}`);
     }
-    store.log('critic', `"${sent.critic}" asked for changes on "${spec.title}": ${sent.critique.summary}; ${producer.name} runs again`);
     current = await runAgentStep(context, specId, { ...run, feedback: criticFeedback(sent.critic, sent.critique) });
     // A rerun that failed, asks a person or was rejected is not criticized: the caller handles it.
     if (!movesOn(current) || run.signal?.aborted) return current;

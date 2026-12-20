@@ -44,6 +44,8 @@ export interface Insights {
   perAgent: Array<{ agent: string; steps: number; successful: number; medianSeconds: number; longestSeconds: number; tokens: number; cost: CostSum }>;
   perSpec: Array<{ issue: number; spec: string; steps: number; seconds: number; tokens: number; cost: CostSum; lastOutcome: string }>;
   wrong: Array<{ outcome: string; reason: string; count: number; last: string }>;
+  /** Critic steps that answered, per critic: every run (each round) and the runs with a `changes` verdict. Empty when no critic ran. */
+  critics: Array<{ critic: string; ran: number; changes: number }>;
   leadTime: { specs: number; medianSeconds?: number; shortestSeconds?: number; longestSeconds?: number };
   /** One item per UTC day, `YYYY-MM-DD`, oldest first. */
   perDay: Array<{ day: string; steps: number }>;
@@ -176,6 +178,10 @@ export function insights(entries: LedgerEntry[], { since, now }: { since?: numbe
     .sort((a, b) => b.count - a.count || b.last.localeCompare(a.last))
     .slice(0, TOP);
 
+  const critics = [...groupBy(steps.filter((step) => step.role === 'critic' && step.verdict !== undefined), (step) => step.agent)]
+    .map(([critic, list]) => ({ critic, ran: list.length, changes: list.filter((step) => step.verdict === 'changes').length }))
+    .sort((a, b) => b.ran - a.ran || a.critic.localeCompare(b.critic));
+
   // Lead time: from the start of a spec's first step ever to the end of the step that merged it in the period.
   const allSteps = entries.filter((entry): entry is StepEntry => entry.kind === 'step');
   const merged = groupBy(
@@ -211,6 +217,7 @@ export function insights(entries: LedgerEntry[], { since, now }: { since?: numbe
     perAgent,
     perSpec,
     wrong,
+    critics,
     leadTime: {
       specs: leads.length,
       ...(leads.length > 0 ? { medianSeconds: median(leads), shortestSeconds: Math.min(...leads), longestSeconds: Math.max(...leads) } : {}),
