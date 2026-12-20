@@ -17,6 +17,7 @@ import * as commands from '../src/cli/commands.ts';
 import type { CommandContext } from '../src/cli/commands.ts';
 import { chat } from '../src/cli/chat.ts';
 import { doctor } from '../src/cli/doctor.ts';
+import { actionsCommand } from '../src/cli/actions.ts';
 
 // The only place that reads the environment for Langfuse. Every other module receives the client.
 let langfuse: Langfuse = noopLangfuse;
@@ -69,6 +70,13 @@ async function main(): Promise<number> {
   // Before the shared set-up, which may create `.agent-mut/` and save the repository: doctor only reads.
   if (command === 'doctor') {
     return await doctor({ cwd: process.cwd(), port: Number(values.port), repo: values.repo, noGithub: values['no-github'], json: values.json });
+  }
+  // The list of the actions is the registry; it needs no workspace, no GitHub and no Langfuse.
+  if (command === 'actions') {
+    const result = actionsCommand(positionals[1], values.json === true);
+    process.stdout.write(result.stdout);
+    process.stderr.write(result.stderr);
+    return result.code;
   }
   await connectLangfuse();
   await connectAnthropic();

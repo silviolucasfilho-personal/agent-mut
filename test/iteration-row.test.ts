@@ -92,10 +92,13 @@ test('Start iteration with an empty or whitespace-only title is refused and call
     },
   };
   space.dashboard.setAppData('/iteration/title', '  \n ');
-  for (const context of [{ title: '' }, { title: '  \n ' }, {}]) {
+  for (const context of [{ title: '' }, { title: '  \n ' }]) {
     await space.act('iteration.start', context);
     assert.equal(data(space).status, '⚠ Type what the iteration is about.');
   }
+  // Without the field at all the input has the wrong shape: the registry refuses it and names the field.
+  await space.act('iteration.start', {});
+  assert.equal(data(space).status, '⚠ iteration.start was refused:\nfield title: missing; expected a non-empty string');
   assert.equal(gitCalls, 0);
   assert.equal(space.github.issues.length, 0);
   assert.equal(space.github.labels.size, 0);

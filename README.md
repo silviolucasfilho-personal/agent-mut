@@ -63,6 +63,7 @@ agent-mut status             print the board
 agent-mut render             print the interface as Markdown
 agent-mut screens            list the saved screens (see "Saved screens")
 agent-mut act <action> [json]  send an action, as a button of the interface would
+agent-mut actions [name] [--json]  list every action; with a name, its input and an example (--json: a JSON Schema)
 agent-mut chat [--new] [message]  ask the chat; without a message, on a terminal, a conversation
 agent-mut run [start|stop|status]  let the agents work through the board on their own
 agent-mut run report [id] [--json]  what a run did, on one page (see "The report of a run")
@@ -107,6 +108,13 @@ agent-mut act flow.add '{"title": "QA", "columns": {"@path": "/flow/columns"}}'
 `act` prints the status line the agents answer with and exits with 1 when they
 refuse. `{"@path": "/pointer"}` in a context is replaced by the current value at
 that place of the interface's data, as a button does.
+
+`agent-mut actions` lists every action with a one-line description, and `agent-mut actions spec.move --json` prints
+the input of one as a JSON Schema, with an example. `act` (and `run start`) check the input against that schema before
+anything is sent, and a wrong one is refused with exit 1 in one message that names the field, what was wrong and what
+was expected, for example `field card: got 3; expected a non-empty string`. The list is the registry in
+`src/agents/action-registry.ts`; a test fails when a control of the interface sends an action that is not in it, so a new
+button needs an entry (description, input schema, example).
 
 `agent-mut chat` asks the board, in the conversation that the browser's chat panel
 shows as current:

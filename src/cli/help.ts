@@ -14,6 +14,8 @@ Usage:
   agent-mut screens              List the saved screens: name, when it was saved, and where it came from
   agent-mut render --screen <name>  Print a saved screen with the current data, without the model
   agent-mut act <action> [json]  Send an action, as a button of the interface would (context from the argument or stdin)
+  agent-mut actions [<name>] [--json]  List every action with a one-line description; with a name, its input (--json: as a JSON Schema)
+                                 and an example. A wrong input to "act" is refused with exit 1, naming the field and what was expected
   agent-mut chat [--new] [<message>]  Ask the chat and print the answer as Markdown (the message from the arguments
                                  or stdin); on a terminal without a message, a conversation: /new, /help, /exit
   agent-mut activity [--agent NAME] [--grep TEXT] [-n LIMIT] [--json]

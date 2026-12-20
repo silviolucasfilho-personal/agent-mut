@@ -1,6 +1,7 @@
 // The agent runtime: every user action from the interface is routed to the agent
 // that owns it. Action names are `<agent>.<verb>`.
 
+import { shapeRefusal } from './action-registry.ts';
 import type { JsonObject, UserAction } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { DoctorDeps } from '../cli/doctor.ts';
@@ -242,6 +243,10 @@ export class Runtime {
       return;
     }
     try {
+      // One definition checks and documents the input: the registry that `agent-mut actions` prints. An input of the
+      // wrong shape never reaches the handler; the handler keeps its own messages for values (an empty text, an unknown option).
+      const refusal = shapeRefusal(action.name, action.context ?? {});
+      if (refusal) throw new Error(refusal);
       await entry.handler(action.context ?? {}, this.context);
     } catch (error) {
       dashboard.status(`⚠ ${errorMessage(error)}`);

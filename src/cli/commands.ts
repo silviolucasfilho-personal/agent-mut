@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { parseArgs } from 'node:util';
+import { inputRefusal } from '../agents/action-registry.ts';
 import { runController, runInProgress } from '../agents/builtin.ts';
 import type { ClaudeCli } from '../agents/llm.ts';
 import { describeRun } from '../agents/run.ts';
@@ -303,7 +304,13 @@ export async function act(ctx: CommandContext): Promise<number> {
   let report: ActionReport;
   let shared: string | undefined;
   if (live) {
-    const posted = await postAction(port, surfaceId, name, resolveRefs(context, dataOf(surfacesOf(live))));
+    const resolved = resolveRefs(context, dataOf(surfacesOf(live)));
+    const refusal = inputRefusal(name, resolved);
+    if (refusal) {
+      process.stderr.write(`${refusal}\n`);
+      return 1;
+    }
+    const posted = await postAction(port, surfaceId, name, resolved);
     if (!posted.report) {
       process.stderr.write(`${posted.error}\n`);
       return 1;
@@ -317,6 +324,11 @@ export async function act(ctx: CommandContext): Promise<number> {
       return 1;
     }
     const resolved = resolveRefs(context, dataOf(surfacesOf(app.surfaces.snapshot())));
+    const refusal = inputRefusal(name, resolved);
+    if (refusal) {
+      process.stderr.write(`${refusal}\n`);
+      return 1;
+    }
     report = await runAndReport(app.runtime, { name, context: resolved as never });
     // Nobody is left to finish the work once this process ends, so wait for the agents.
     while (store.running.size > 0 || runInProgress(app.runtime.context)) await new Promise((resolve) => setTimeout(resolve, 200));
@@ -342,6 +354,12 @@ export async function run(ctx: CommandContext): Promise<number> {
     if (values['max-specs'] !== undefined) context.maxSpecs = Number(values['max-specs']);
     if (values['max-rounds'] !== undefined) context.maxRounds = Number(values['max-rounds']);
     if (values['max-parallel'] !== undefined) context.maxParallelBuilds = Number(values['max-parallel']);
+  }
+  // `--max-specs abc` is refused here, naming the field, as `act run.start` would.
+  const refusal = inputRefusal(`run.${verb}`, context);
+  if (refusal) {
+    process.stderr.write(`${refusal}\n`);
+    return 1;
   }
   const live = await liveSnapshot(port, store.projectDir);
   if (live) {

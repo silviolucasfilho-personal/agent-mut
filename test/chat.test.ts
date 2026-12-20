@@ -838,12 +838,19 @@ test('an index that points at no proposal is refused and changes nothing', async
   const { store, surfaces, act } = workspace({ llm: new FakeLlm([proposing('Export')]) });
   await act('chat.send', { text: 'Ideas?' });
   const before = JSON.stringify(store.chatMessages());
-  const contexts = [{ message: 0, proposal: 0 }, { message: 1, proposal: 1 }, { message: 2, proposal: 0 }, { message: -1, proposal: 0 }, { message: '1', proposal: 0 }, { message: 1.5, proposal: 0 }, {}];
+  const contexts = [{ message: 0, proposal: 0 }, { message: 1, proposal: 1 }, { message: 2, proposal: 0 }, { message: -1, proposal: 0 }, { message: 1.5, proposal: 0 }];
   for (const context of contexts) {
     for (const name of ['chat.accept', 'chat.dismiss']) {
       await act(name, context);
       assert.equal(statusOf(surfaces), '⚠ That proposal does not exist.', `${name} ${JSON.stringify(context)}`);
     }
+  }
+  // An input of the wrong shape does not reach the handler: the registry refuses it and names the field.
+  for (const name of ['chat.accept', 'chat.dismiss']) {
+    await act(name, { message: '1', proposal: 0 });
+    assert.equal(statusOf(surfaces), `⚠ ${name} was refused:\nfield message: got "1"; expected a whole number, 0 or more`);
+    await act(name, {});
+    assert.match(statusOf(surfaces), new RegExp(`^⚠ ${name.replace('.', '\\.')} was refused:\\nfield message: missing; expected a whole number, 0 or more\\nfield proposal: missing`));
   }
   assert.deepEqual(store.specs(), []);
   assert.equal(JSON.stringify(store.chatMessages()), before);
@@ -1049,11 +1056,16 @@ test('chat.screen opens the stored screen again, also after a restart; a message
   assert.deepEqual(generatedComponents(viewOf(surfaces, reopened[0]!).components), table);
   assert.equal(statusOf(surfaces), 'Opened the screen "Specs in Review".');
   await act('surface.close', { surfaceId: reopened[0]! });
-  for (const context of [{ message: 0 }, { message: 2 }, { message: -1 }, { message: '1' }, { message: 1.5 }, {}]) {
+  for (const context of [{ message: 0 }, { message: 2 }, { message: -1 }, { message: 1.5 }]) {
     await act('chat.screen', context);
     assert.equal(statusOf(surfaces), `⚠ ${NO_SCREEN}`, JSON.stringify(context));
   }
   assert.equal(NO_SCREEN, 'That message has no screen to open.');
+  // An input of the wrong shape is refused before the handler, and opens nothing either.
+  await act('chat.screen', { message: '1' });
+  assert.equal(statusOf(surfaces), '⚠ chat.screen was refused:\nfield message: got "1"; expected a whole number, 0 or more');
+  await act('chat.screen', {});
+  assert.equal(statusOf(surfaces), '⚠ chat.screen was refused:\nfield message: missing; expected a whole number, 0 or more');
   assert.deepEqual(generatedOf(surfaces), []);
 
   const again = workspace({ dir: store.projectDir });
