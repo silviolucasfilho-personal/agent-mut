@@ -20,6 +20,8 @@ Usage:
                                  A secret is never printed, only whether it is set; with a path (budgets.spec) only that part
   agent-mut config set <path> <json>  Change one part (flow.columns, rules, budgets, checks, guardrails, agents.<name>,
                                  settings.assistant) through the checks of the web app; a wrong value is refused and says what was expected
+  agent-mut skill install [--harness <id>] [--global]  Write the agent-mut skill (with the table of actions generated from
+                                 "agent-mut actions") for each harness that has a skill or rules mechanism; --global also writes the home-directory file
   agent-mut chat [--new] [<message>]  Ask the chat and print the answer as Markdown (the message from the arguments
                                  or stdin); on a terminal without a message, a conversation: /new, /help, /exit
   agent-mut activity [--agent NAME] [--grep TEXT] [-n LIMIT] [--json]
@@ -56,6 +58,8 @@ Options:
   --actions          render: show the action behind every button, card and column
   --data <pointer>   render: print the data at this JSON Pointer instead, as JSON
   --new              chat: start a new conversation first
+  --harness <id>     skill install: only this harness (ids as in the agent settings)
+  --global           skill install: also write the file in the home directory
   --json             doctor: print the checks as a JSON list of {name, level, found, todo?}
   --outcome <text>   iteration end: what the work achieved, one paragraph; langfuse traces, steps: only this outcome
   --issue, --card, --step, --run, --actor, --trace, -n, --last, --open, --cost  langfuse traces | show | web: see above
@@ -94,6 +98,8 @@ export const OPTIONS = {
   actions: { type: 'boolean', default: false },
   data: { type: 'string' },
   new: { type: 'boolean', default: false },
+  harness: { type: 'string' },
+  global: { type: 'boolean', default: false },
   json: { type: 'boolean', default: false },
   outcome: { type: 'string' },
   issue: { type: 'string' },
