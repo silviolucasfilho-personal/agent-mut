@@ -348,10 +348,14 @@ export async function act(ctx: CommandContext): Promise<number> {
     process.stderr.write('The context must be a JSON object.\n');
     return 2;
   }
-  if (values['dry-run']) return await dryRunCommand(ctx, name, context as JsonObject);
   const surfaceId = values.surface ?? APP_SURFACE;
   const dataOf = (views: SurfaceView[]): Json => views.find((view) => view.surfaceId === surfaceId)?.dataModel ?? {};
   const live = await liveSnapshot(port, store.projectDir);
+  if (values['dry-run']) {
+    // `{"@path": …}` is filled in as for the real action: from the running workspace, or from the files when there is none.
+    const views = live ? surfacesOf(live) : surfacesOf(createApp({ store, llm: newLlm(values.model), github }).surfaces.snapshot());
+    return await dryRunCommand(ctx, name, resolveRefs(context, dataOf(views)) as JsonObject);
+  }
   let report: ActionReport;
   let shared: string | undefined;
   if (live) {

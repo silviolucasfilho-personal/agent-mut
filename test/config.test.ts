@@ -138,6 +138,11 @@ test('--dry-run says what would change, in words and as a diff, and leaves every
   const viaAct = await cli(dir, ['act', 'flow.add', JSON.stringify(ACTIONS['flow.add']!.example), '--dry-run']);
   assert.equal(viaAct.code, 0, viaAct.stderr);
   assert.match(viaAct.stdout, /Nothing was changed/);
+  // `{"@path": …}` is filled in for a dry run as for the real action, with the workspace stopped.
+  const viaPath = await cli(dir, ['act', 'flow.add', '{"title":"QA","columns":{"@path":"/flow/columns"}}', '--dry-run']);
+  assert.equal(viaPath.code, 0, viaPath.stdout + viaPath.stderr);
+  assert.match(viaPath.stdout, /adds flow\.columns\[\d+\]/);
+  assert.match(viaPath.stdout, /"title":"QA"/);
   const refused = await cli(dir, ['config', 'set', 'budgets', '{"spec":{"modelRuns":0}}', '--dry-run']);
   assert.equal(refused.code, 1);
   assert.deepEqual(snapshot(dir), before);
