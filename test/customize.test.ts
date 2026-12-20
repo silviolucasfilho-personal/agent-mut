@@ -245,6 +245,26 @@ test('a customization the checks refuse is ignored: the default tab, a one-line 
   assert.equal(JSON.stringify(store.activity()).match(/refused the customization/g)?.length, 4);
 });
 
+test('screens.apply with a list of changes saves it without the model, with the checks of a model-written one', async () => {
+  const dir = tempProject();
+  const model = new NoModelLlm();
+  const { surfaces, act } = workspace({ dir, llm: model });
+  const status = (): string => (surfaces.data(APP_SURFACE) as { status: string }).status;
+  await act('screens.apply', { screen: 'board', changes: [] });
+  assert.match(status(), /^⚠ .*there are no changes/);
+  await act('screens.apply', { screen: 'board', changes: [{ op: 'hide', target: 'gone_row' }] });
+  assert.match(status(), /^⚠ .*does nothing/);
+  await act('screens.apply', { screen: 'board', changes: [{ op: 'hide', target: 'sys_board_reset' }] });
+  assert.match(status(), /^⚠ /);
+  assert.equal(existsSync(customFile(dir, 'board')), false);
+  await act('screens.apply', { screen: 'board', changes: hideIteration });
+  assert.deepEqual(JSON.parse(readFileSync(customFile(dir, 'board'), 'utf8')).changes, hideIteration);
+  assert.ok(!childrenOf(appOf(surfaces), 'board_tab').includes('iteration_row'));
+  assert.equal(model.calls, 0);
+  await act('screens.reset', { screen: 'board', confirm: true });
+  assert.equal(existsSync(customFile(dir, 'board')), false);
+});
+
 /** A model that answers every Customize request with `changes`, or fails with `error`. */
 class ChangesLlm extends NoModelLlm {
   answer: unknown = { changes: hideIteration };

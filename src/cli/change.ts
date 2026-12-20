@@ -40,6 +40,8 @@ export const TRIED_ON_A_COPY = new Set([
   'agent.save',
   'agent.delete',
   'settings.save',
+  'screens.apply',
+  'screens.reset',
 ]);
 
 /**

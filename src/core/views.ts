@@ -236,6 +236,23 @@ export class ViewStore {
     renameSync(`${path}.tmp`, path);
   }
 
+  /** The stored changes of every customized built-in screen, by screen id; the screens without a customization are left out. */
+  customizations(): Record<string, Change[]> {
+    let files: string[] = [];
+    try {
+      files = existsSync(this.customDir) ? readdirSync(this.customDir) : [];
+    } catch {
+      return {};
+    }
+    const found: Record<string, Change[]> = {};
+    for (const file of files.filter((name) => name.endsWith('.json')).sort()) {
+      const id = file.slice(0, -'.json'.length);
+      const { changes } = this.customization(id);
+      if (changes.length > 0) found[id] = changes;
+    }
+    return found;
+  }
+
   /** Removes the customization file of a built-in screen; false when there was none. */
   deleteCustomization(screenId: string): boolean {
     const path = this.customPath(screenId);

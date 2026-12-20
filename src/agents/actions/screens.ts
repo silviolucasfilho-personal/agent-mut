@@ -98,8 +98,19 @@ export const screensAgent: Agent = {
       }
       dashboard.status('Preview, not saved. Save, Try again or Discard.');
     },
+    // With `changes` the list is written directly, without the model: it goes through the same preview checks as a
+    // model-written one (which refuse an empty list), and a list in which no change finds its target is refused too.
     apply: (input, { store, dashboard }) => {
-      const title = dashboard.saveCustomize(textOf(input, 'screen', 40));
+      const screen = textOf(input, 'screen', 40);
+      if (input.changes !== undefined) {
+        const shown = dashboard.showCustomizePreview(screen, input.changes);
+        if ('problem' in shown) throw new Error(`The change was refused: ${shown.problem}. Nothing was saved.`);
+        if (Array.isArray(input.changes) && shown.skipped >= input.changes.length) {
+          dashboard.discardCustomize();
+          throw new Error('The change was refused: no change finds its target on this screen, so it does nothing. Nothing was saved.');
+        }
+      }
+      const title = dashboard.saveCustomize(screen);
       store.log('screens', `customized the ${title} screen`);
       dashboard.status(`The ${title} screen is customized.`);
     },

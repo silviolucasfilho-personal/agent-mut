@@ -228,7 +228,31 @@ export const ACTIONS: Record<string, ActionDef> = {
   'screens.keep': define('Cancels a delete or reset that waits for a confirmation.', {}, {}),
   'screens.customize': define('Opens the Customize field of a built-in screen.', { screen: text('The id of the tab, e.g. board.') }, { screen: 'board' }, ['screen']),
   'screens.preview': define('Previews a change to a built-in screen from a request in words (a model call).', { screen: text('The id of the tab.'), request: text('What should change.') }, { screen: 'board', request: 'Show the cards smaller' }, ['screen', 'request']),
-  'screens.apply': define('Saves the previewed customization of a screen.', { screen: text('The id of the tab.') }, { screen: 'board' }, ['screen']),
+  'screens.apply': define(
+    'Saves the previewed customization of a screen; with `changes` it saves that list directly, with the checks of a model-written one and without a model call.',
+    {
+      screen: text('The id of the tab.'),
+      changes: list(
+        {
+          type: 'object',
+          properties: {
+            op: { type: 'string', enum: ['hide', 'move', 'set', 'add', 'data'], description: 'The kind of change.' },
+            target: str('hide, move, set, data: the id of the component.'),
+            prop: str('data: the bound property of the component, e.g. nodes.'),
+            view: { type: 'object', description: 'data: {filter, sort, limit, withNeighbors}.' },
+            parent: str('move, add: the id of the component whose children list receives it.'),
+            index: int('move, add: the position in the children list, from 0.', 0),
+            props: { type: 'object', description: 'set: the properties to change.' },
+            components: list({ type: 'object' }, 'add: the new components.'),
+          },
+          required: ['op'],
+        },
+        'The changes to save, applied in order: hide {target}, move {target, parent, index}, set {target, props}, add {parent, index, components}, data {target, prop, view: {filter, sort, limit}}; leave it out to save the preview that is open.',
+      ),
+    },
+    { screen: 'board', changes: [{ op: 'hide', target: 'iteration_row' }] },
+    ['screen'],
+  ),
   'screens.retry': define('Asks for the preview of the customization again.', {}, {}),
   'screens.discard': define('Discards the preview of a customization.', {}, {}),
   'screens.reset': define('Sets a customized built-in screen back to the default; without `confirm: true` it only asks.', { screen: text('The id of the tab.'), confirm: bool('true to reset.') }, { screen: 'board', confirm: true }, ['screen']),
