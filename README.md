@@ -584,6 +584,27 @@ This holds for a run and for a card moved by hand. Critic steps count against th
 ledger (`agent-mut steps`) and in Langfuse under the critic's name, with the criticized column, the verdict and the
 number of findings.
 
+What a critic said is reported in three places. Each answer, `pass` or `changes`, is posted as a comment on the
+spec's issue on the next sync, signed with the critic's name and saying which round it is ("round 1 of 3": the
+first run plus `criticRounds` reruns); the spec panel lists these comments in order, and shows one the sync has not
+posted yet as "not posted yet". The *Activity* tab has one line each for a critic that passed a step, one that asked
+for changes, and the round limit being reached. *Insights* has a *Critics* section with, per critic, how many times
+it ran (each round) and how many of those asked for changes; the section is absent when no critic ran.
+
+agent-mut ships no critic. To try one, copy this file to `.agent-mut/agents/plan-critic.md`, then connect
+`plan-critic` to the *Plan* column in the *Flow* tab:
+
+```md
+---
+description: "Criticizes a plan before the builder starts."
+role: "critic"
+tools: ["read"]
+---
+You criticize implementation plans. Say `changes` when the plan misses a requirement or an acceptance criterion of
+the spec, has a step that cannot be done as written, or leaves a risk unnamed. Name each problem and where it is.
+Say `pass` only when a builder could follow the plan as it stands.
+```
+
 ## Agents with tools
 
 An agent has no tools unless you grant them in the *Agents* tab.
@@ -1008,6 +1029,8 @@ it. The figures follow a step that ends while the tab is open. With no step and 
 - **Lead time:** for each spec merged in the period, from the start of its first step ever (also before the period)
   to the end of the step that merged it: the median, the shortest, the longest, and how many specs.
 - **Steps per day:** a bar chart with one bar per UTC calendar day the period touches (the last 30 days for "All").
+- **Critics:** only when a critic ran in the period, after the six above: per critic, the runs (each round counts) and
+  the runs that asked for changes.
 
 Money is only what the harness reports (Claude Code does; the Anthropic API, Pi and Google Antigravity do not): "$1.20" when every step
 reported a cost, "$1.20 (12 of 40 steps)" when only some did, and "not reported" when none did.

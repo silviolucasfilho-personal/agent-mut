@@ -39,7 +39,7 @@ const plural = (count: number, word: string): string => `${count} ${word}${count
 /** A time as `2026-01-05 10:00`, in UTC. */
 const minute = (iso: string): string => iso.slice(0, 16).replace('T', ' ');
 
-/** The six sections, in order; `title` gives a spec's title by issue, and the spec shows as `#N` without one. */
+/** The six sections, in order, and a seventh, Critics, when a critic ran; `title` gives a spec's title by issue, and the spec shows as `#N` without one. */
 export function insightsSections(result: Insights, title: (issue: number) => string | undefined): InsightsSection[] {
   const t = result.totals;
   const calls = Object.entries(t.calls).sort(([a], [b]) => a.localeCompare(b));
@@ -79,6 +79,8 @@ export function insightsSections(result: Insights, title: (issue: number) => str
     { title: 'What went wrong', lines: none(wrong), links: [], charts: [] },
     { title: 'Lead time', lines: [leadLine], links: [], charts: [] },
     { title: 'Steps per day', lines: [`${plural(daySteps, 'step')} over ${plural(result.perDay.length, 'day')} (UTC)`], links: [], charts: [stepsPerDayChart(result.perDay)] },
+    // Only when a critic ran, so that a flow without critics shows the six sections as before.
+    ...(result.critics.length > 0 ? [{ title: 'Critics', lines: result.critics.map((c) => `${c.critic}: ${plural(c.ran, 'run')} · ${c.changes} asked for changes`), links: [], charts: [] }] : []),
   ];
 }
 

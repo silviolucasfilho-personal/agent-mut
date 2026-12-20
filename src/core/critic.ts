@@ -64,7 +64,32 @@ export function describeFindings(findings: Finding[]): string {
   return findings.map((f, i) => `${i + 1}. ${f.problem} (${f.where})`).join('\n');
 }
 
-export const CRITIC_SYSTEM = (name: string, description: string, instructions: string): string =>
+/** Marks the comments a critic posts, in the issue and in the spec panel. */
+export const CRITIC_COMMENT_MARK = '(agent-mut critic)';
+
+/** Where a critic's turn stands: its round of the rounds the column allows (the first run plus `criticRounds` reruns). */
+export interface CriticRound {
+  critic: string;
+  title: string;
+  column: string;
+  round: number;
+  rounds: number;
+}
+
+const roundText = (r: CriticRound): string => `round ${r.round} of ${r.rounds}`;
+
+/** The issue comment of a critic's answer: signed with its name, with the round, the verdict, the summary and the findings. */
+export function criticComment(r: CriticRound, critique: Critique): string {
+  const head = `**${r.critic}** ${CRITIC_COMMENT_MARK}: ${roundText(r)}, ${critique.verdict === 'pass' ? 'passed' : 'asked for changes'} in ${r.column}. ${critique.summary}`;
+  return critique.findings.length === 0 ? head : `${head}\n\n${describeFindings(critique.findings)}`;
+}
+
+/** The Activity lines of a critic: it passed a step, it asked for changes, the round limit was reached. */
+export const criticPassedLine = (r: CriticRound): string => `"${r.critic}" passed "${r.title}" in ${r.column} (${roundText(r)})`;
+export const criticChangesLine = (r: CriticRound, summary: string): string => `"${r.critic}" asked for changes on "${r.title}" in ${r.column} (${roundText(r)}): ${summary}`;
+export const criticLimitLine = (r: CriticRound): string => `round limit reached on "${r.title}" in ${r.column}: "${r.critic}" still asks for changes (${roundText(r)})`;
+
+export const CRITIC_SYSTEM =(name: string, description: string, instructions: string): string =>
   [
     `You are "${name}", a critic in a spec-driven development flow. ${description}`,
     '',

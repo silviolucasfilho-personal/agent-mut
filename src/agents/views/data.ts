@@ -12,6 +12,7 @@ import type { DataView } from '../../core/dataview.ts';
 import { DEFAULT_DONE_MODE, filterDone } from '../../core/doneFilter.ts';
 import type { DoneMode } from '../../core/doneFilter.ts';
 import { specProgress } from '../../core/progress.ts';
+import { CRITIC_COMMENT_MARK } from '../../core/critic.ts';
 import { DEFAULT_CHECK_TIMEOUT_SECONDS, effectiveBudgets } from '../../core/flow.ts';
 import { questionsToAnswer } from '../../core/questions.ts';
 import { dependencyGraph, pullRequestToShow } from '../../core/select.ts';
@@ -689,12 +690,17 @@ export function healthData(health: HealthState): JsonObject {
 
 export function commentData(store: Store, specId: string): JsonObject {
   const comments = store.comments(specId);
+  // What a critic found and sync has not posted yet: shown after the pulled comments, in order.
+  const waiting = (store.getSpec(specId)?.pendingComments ?? []).filter((c) => c.includes(` ${CRITIC_COMMENT_MARK}: `));
   return {
-    commentsInfo: comments.length === 0 ? 'No comments on the issue yet. They are pulled when you sync.' : 'Read-only: comments are pulled from the issue when you sync.',
-    comments: comments.map((c) => ({
-      header: `**${c.author}**${c.agent ? ' · agent' : ''} · ${c.createdAt}`,
-      body: c.body,
-    })),
+    commentsInfo: comments.length + waiting.length === 0 ? 'No comments on the issue yet. They are pulled when you sync.' : 'Read-only: comments are pulled from the issue when you sync.',
+    comments: [
+      ...comments.map((c) => ({
+        header: `**${c.author}**${c.agent ? ' · agent' : ''} · ${c.createdAt}`,
+        body: c.body,
+      })),
+      ...waiting.map((body) => ({ header: '**critic** · agent · not posted yet', body })),
+    ],
   };
 }
 
