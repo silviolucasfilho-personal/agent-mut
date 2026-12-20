@@ -64,6 +64,7 @@ agent-mut render             print the interface as Markdown
 agent-mut screens            list the saved screens (see "Saved screens")
 agent-mut act <action> [json]  send an action, as a button of the interface would
 agent-mut actions [name] [--json]  list every action; with a name, its input and an example (--json: a JSON Schema)
+agent-mut skill install [--harness <id>] [--global]  write the generated agent-mut skill (Claude Code: .claude/skills/agent-mut/SKILL.md); --global also writes under the home directory
 agent-mut config get [path] | set <path> <json>  read the configuration (no secret is printed) or change one part; see "Read and change the configuration"
 agent-mut chat [--new] [message]  ask the chat; without a message, on a terminal, a conversation
 agent-mut run [start|stop|status]  let the agents work through the board on their own
