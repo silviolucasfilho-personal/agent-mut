@@ -528,6 +528,11 @@ changes is ignored and removed:
 - **Try again** reopens the field with the same request.
 - **Discard** closes the preview. Nothing is stored.
 
+From a shell or a coding harness the list of changes can be written directly, with no model call:
+`agent-mut act screens.apply '{"screen":"board","changes":[{"op":"hide","target":"iteration_row"}]}'`. It goes through the
+same checks as a model-written one, and it is also refused when no change finds its target. `act screens.reset
+'{"screen":"board","confirm":true}'` removes it, and both accept `--dry-run`. `config get views.customizations` shows the stored changes.
+
 A screen made by the Ask box or the chat may also carry a **view** on a List, Row or Column that lists `/specs`: a filter, a
 sort and a limit over the fields of a spec. Only the matching rows are shown, in the order of the view, and they follow the
 specs. A view with an unknown field or operator rejects the screen with the reason. A saved screen keeps its view and shows
