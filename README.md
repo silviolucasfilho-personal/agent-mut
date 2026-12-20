@@ -571,8 +571,18 @@ answers. Screens the assistant generates can bind to `/settings` (`harness`, `mo
 An agent saved with `role: critic` (the *Critic* box in the *Agents* tab) is a critic: it may only have the
 `read` tool. In the *Flow* tab, or with `flow.save` (`critics: ["name", …]` and optional `criticRounds` on a
 column), you connect critics to columns that have an agent. A column cannot name an unknown critic, and a
-critic that is connected to a column cannot be deleted. Critics are only stored and shown for now; they do
-not run yet.
+critic that is connected to a column cannot be deleted.
+
+When the agent of a column ends a step that would move the card on, each critic of the column runs first, in the
+listed order. A critic reads the spec, the step's output (the rewritten spec, the plan, the diff and pull request
+description, or the review) and the producing agent's instructions, and answers `pass` or `changes` with findings
+and a one-line summary. If all pass, the card moves on. On `changes` the later critics do not run, the column's agent
+runs again with the findings, and the critics start again from the first; after `criticRounds` reruns (default 2)
+another `changes` marks the card "human needed" with the open findings. A critic step that fails or answers in a
+wrong format also marks it "human needed". A step that failed, asked a person or was rejected is not criticized.
+This holds for a run and for a card moved by hand. Critic steps count against the budgets and appear in the step
+ledger (`agent-mut steps`) and in Langfuse under the critic's name, with the criticized column, the verdict and the
+number of findings.
 
 ## Agents with tools
 

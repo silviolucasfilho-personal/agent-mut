@@ -98,6 +98,8 @@ export interface TraceEnd {
   error?: string;
   /** ERROR when left out and `error` is set. */
   level?: TraceLevel;
+  /** Added to the metadata the trace started with, e.g. the verdict of a critic. */
+  metadata?: Record<string, string>;
 }
 
 export interface TraceRecorder {

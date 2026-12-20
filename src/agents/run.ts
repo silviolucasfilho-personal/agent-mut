@@ -6,6 +6,7 @@
 import { runLimitReached } from '../core/budget.ts';
 import { checkMove, effectiveBudgets } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
+import type { Critique } from '../core/critic.ts';
 import { sanitizeQuestions } from '../core/questions.ts';
 import type { HumanQuestion, HumanQuestions } from '../core/questions.ts';
 import { CLAIM_HOURS, claimActivity, dependencyCycles, isStale, nextSpec, skipReason, waitingFor } from '../core/select.ts';
@@ -47,6 +48,10 @@ export interface AgentOutcome {
   verdict?: 'approve' | 'reject';
   review?: string;
   merged?: boolean;
+  /** What the step produced, for the critics of its column: the spec text, the diff and pull request description, or the review. */
+  output?: string;
+  /** A critic's answer; set only by a critic step. */
+  critique?: Critique;
   /** An approved pull request that GitHub could not merge: the base branch is merged in again and it is reviewed again. */
   stale?: boolean;
   /** Set when a budget stopped the agent: the scope and the limit reached, e.g. "spec: attempts 3/3". */

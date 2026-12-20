@@ -42,6 +42,11 @@ export interface StepEntry {
   traceId?: string;
   branch?: string;
   pullRequest?: number;
+  /** Set for the step of a critic: `column` is the column it criticized, `agent` the critic. */
+  role?: 'critic';
+  verdict?: 'pass' | 'changes';
+  /** The number of findings of a critic's answer. */
+  findings?: number;
 }
 
 /** One model call outside a step: the Ask box, the chat, an agent draft, an action on an agent's screen. */

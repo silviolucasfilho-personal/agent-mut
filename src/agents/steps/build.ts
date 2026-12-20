@@ -86,6 +86,9 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
   let ready = false;
   let denied: string[] = [];
   const commands: string[] = [];
+  // What the critics of the column read: the diff of the branch and the description of the pull request.
+  let diff = '';
+  let description = '';
   try {
     // What the checks said about the last round; handed to the builder when it is run again.
     let feedback = run.feedback;
@@ -132,9 +135,11 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
         // No empty branch is left behind; only one that this build created is removed.
         await checkout.discard();
       } else if (committed.length === 0 && published) {
+        diff = await checkout.diff();
         outcome = `It made no new changes. The branch \`${branch}\` is already published.`;
         ready = true;
       } else {
+        diff = await checkout.diff();
         const changed =
           committed.length > 0
             ? `It changed ${committed.length} file${committed.length === 1 ? '' : 's'} on the branch \`${branch}\`.`
@@ -170,6 +175,13 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
               await tracedPart(context.trace, 'publish-branch', onBranch, () => checkout.push());
               commands.push('git push');
               context.progress?.('open-pull-request');
+              description = [
+                spec.issue === undefined ? `This spec (${spec.id}) has no GitHub issue yet.` : `Closes #${spec.issue}.`,
+                '',
+                comment,
+                '',
+                `Opened by the agent-mut agent **${agent.name}**.`,
+              ].join('\n');
               const pullRequest = await tracedPart(
                 context.trace,
                 'open-pull-request',
@@ -179,13 +191,7 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
                     head: branch,
                     base: run.fromDefault ? await github.defaultBranch() : await baseBranch(store.projectDir, () => github.defaultBranch()),
                     title: spec.title,
-                    body: [
-                      spec.issue === undefined ? `This spec (${spec.id}) has no GitHub issue yet.` : `Closes #${spec.issue}.`,
-                      '',
-                      comment,
-                      '',
-                      `Opened by the agent-mut agent **${agent.name}**.`,
-                    ].join('\n'),
+                    body: description,
                   }),
                 (opened) => ({ output: opened.url, metadata: stepMetadata({ pull_request: /\/pull\/(\d+)/.exec(opened.url)?.[1] }) }),
               );
@@ -213,5 +219,6 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
   // The spec text stays as it is; the team reads what happened in a comment.
   store.saveSpec({ ...latest, dirty: true, updatedAt: now(), pendingComments: [...latest.pendingComments, `**${agent.name}** (agent-mut agent): ${note}`] });
   logStep(context, agent.name, `worked on "${latest.title}": ${note}`, context.traceId);
-  return { ok: ready, reason: ready ? undefined : outcome, ...asked, denied, commands };
+  const output = [`<pull_request_description>`, description || note, `</pull_request_description>`, '', '<diff>', diff || '(no changes)', '</diff>'].join('\n');
+  return { ok: ready, reason: ready ? undefined : outcome, output, ...asked, denied, commands };
 }

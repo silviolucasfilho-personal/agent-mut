@@ -727,3 +727,36 @@ test('the copy of a real checkout holds the committed files and no .git', async 
     await checkout.close();
   }
 });
+
+test('a critic of Build reads the pull request description and the diff of the branch', async () => {
+  const w = building(['read', 'edit', 'publish'], { issue: 7 });
+  w.store.saveAgent({ name: 'build-critic', description: 'Criticizes.', instructions: 'Judge it.', tools: ['read'], role: 'critic', dirty: false });
+  w.store.setFlow({ ...w.store.flow, columns: w.store.flow.columns.map((c) => (c.id === 'build' ? { ...c, critics: ['build-critic'] } : c)) }, { dirty: true });
+  w.llm.answers.push({ verdict: 'pass', findings: [], summary: 'Fine.' });
+  w.llm.worker = (request) => {
+    writeFileSync(join(request.cwd, 'greeting.txt'), 'hello\n');
+    return { answer: { comment: 'Added the greeting.' }, denied: [] };
+  };
+  await w.run();
+
+  // The branch's own changes, as the critic gets them.
+  const checkout = await Checkout.open(w.dir, w.spec().id, 'agent-mut/7-add-a-greeting');
+  try {
+    const diff = await checkout.diff();
+    assert.match(diff, /^diff --git a\/greeting\.txt b\/greeting\.txt/m);
+    assert.match(diff, /^\+hello$/m);
+    assert.doesNotMatch(diff, /app\.txt/);
+    assert.match(await checkout.diff(20), /\n\(cut\)$/);
+  } finally {
+    await checkout.close();
+  }
+
+  assert.equal(w.llm.requests.length, 1, w.log());
+  const prompt = w.llm.requests[0]!.prompt;
+  assert.match(prompt, /<step_output kind="diff and pull request description">/);
+  assert.match(prompt, /<pull_request_description>\nCloses #7\.\n\nAdded the greeting\.\n\nOpened by the agent-mut agent \*\*builder\*\*\.\n<\/pull_request_description>/);
+  assert.match(prompt, /<diff>\ndiff --git a\/greeting\.txt b\/greeting\.txt[\s\S]*\n\+hello\n[\s\S]*<\/diff>/);
+  // The description the critic read is the one of the pull request.
+  assert.equal(w.github.pullRequests[0]!.body, 'Closes #7.\n\nAdded the greeting.\n\nOpened by the agent-mut agent **builder**.');
+  assert.equal(w.spec().humanNeeded, undefined);
+});
