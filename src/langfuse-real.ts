@@ -155,7 +155,7 @@ export async function createRealLangfuse(config: LangfuseConfig, content: Conten
             const level = result.level ?? (result.error ? 'ERROR' : undefined);
             finish({
               ...(options.type !== 'generation' ? { output: result.output } : {}),
-              metadata: { ...options.metadata, outcome: result.outcome },
+              metadata: { ...options.metadata, ...result.metadata, outcome: result.outcome },
               ...(level ? { level, ...(result.error ? { statusMessage: result.error } : {}) } : {}),
             });
           },

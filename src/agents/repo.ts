@@ -255,6 +255,14 @@ export class Checkout {
     return [...changed.values()];
   }
 
+  /** The branch's own changes as a diff, cut at `max` characters; for a critic to read. */
+  async diff(max = 60_000): Promise<string> {
+    if (!this.branch) throw new Error('a detached checkout has no branch');
+    const ref = `refs/heads/${this.branch}`;
+    const diff = await git(this.projectDir, ['diff', '--no-color', '--no-ext-diff', `${await this.since(ref)}...${ref}`]);
+    return diff.length > max ? `${diff.slice(0, max)}\n(cut)` : diff;
+  }
+
   /** Where the branch's own changes begin: the merge base with the base branch once one was merged in, otherwise the start point. */
   private async since(ref: string): Promise<string> {
     if (this.base !== undefined) {

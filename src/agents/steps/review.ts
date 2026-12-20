@@ -216,7 +216,7 @@ export async function reviewPullRequest(context: Context, spec: Spec, column: Co
         'If a person must decide something before the work can go on, put the questions in `questions` (each with its `kind` and, for a choice, its `options`); otherwise leave it out.',
       ].join('\n'),
       prompt: [
-        specPrompt(context, spec, column),
+        specPrompt(context, spec, column, run.feedback),
         '',
         `<pull_request number="${pullRequest.number}" base=${JSON.stringify(pullRequest.base)} title=${JSON.stringify(pullRequest.title)}>`,
         pullRequest.body,
@@ -320,6 +320,7 @@ export async function reviewPullRequest(context: Context, spec: Spec, column: Co
     ok: true,
     verdict: approved ? 'approve' : 'reject',
     review: comment,
+    output: review,
     merged,
     stale,
     reason: merged ? undefined : outcome,

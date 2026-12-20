@@ -2,13 +2,16 @@
 // counts it against the budgets and records the outcome in the step's trace and in the step ledger.
 
 import { BudgetStop, runLimitReached, specLimitReached } from '../../core/budget.ts';
-import { effectiveBudgets } from '../../core/flow.ts';
+import { CRITIC_SCHEMA, CRITIC_SYSTEM, criticFeedback, criticPrompt, describeFindings, outputLabel, parseCritique } from '../../core/critic.ts';
+import type { Critique } from '../../core/critic.ts';
+import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets } from '../../core/flow.ts';
+import type { Column } from '../../core/flow.ts';
 import { UsageSum, cutReason, roundSeconds } from '../../core/ledger.ts';
 import type { AgentDef, Spec, Store } from '../../core/store.ts';
 import type { Llm, LlmMeta, LlmRequest } from '../llm.ts';
 import { describeSource, resolveInstructions } from '../../langfuse.ts';
 import type { ResolvedInstructions, TraceRecorder } from '../../langfuse.ts';
-import { agentActor, outcomeLevel, seedTraceId, stepTrace } from '../../trace-step.ts';
+import { agentActor, outcomeLevel, seedTraceId, stepMetadata, stepTrace } from '../../trace-step.ts';
 import type { Outcome, StepPhase } from '../../trace-step.ts';
 import { logStep, recordStep, signedInLogin, traceRepo } from '../step-trace.ts';
 import { branchName } from '../repo.ts';
@@ -22,15 +25,99 @@ import { rewriteSpec } from './rewrite.ts';
 import { changeRepository } from './build.ts';
 import { reviewPullRequest } from './review.ts';
 
+/** A critic's turn: the critic, and what it criticizes (the output of the column's agent and the agent's instructions). */
+interface CriticJob {
+  critic: AgentDef;
+  output: string;
+  producer: AgentDef;
+}
+
+/** Whether the outcome of a step would move the card on: a step that failed, asks a person or was rejected does not. */
+function movesOn(outcome: AgentOutcome): boolean {
+  return outcome.ok && !outcome.ask && outcome.verdict !== 'reject' && !outcome.merged && !outcome.stale;
+}
+
 /**
  * Hands a spec to the agent of its column and tells what came of it. A spec marked
  * "human needed" is left alone. Failures are logged and returned, never thrown.
+ * When the outcome would move the card on, the critics of the column run first (see `criticize`).
  */
 export async function runColumnAgentOutcome(context: Context, specId: string, run: AgentRun = {}): Promise<AgentOutcome> {
+  const outcome = await runAgentStep(context, specId, run);
+  return movesOn(outcome) && !run.signal?.aborted ? criticize(context, specId, run, outcome) : outcome;
+}
+
+/** Marks the spec "human needed" for a critic's hold (unless a budget stop already did) and returns the outcome that says why. */
+function hold(context: Context, specId: string, reason: string, step?: AgentOutcome): AgentOutcome {
+  const { store } = context;
+  if (store.getSpec(specId)?.humanNeeded === undefined) store.setHumanNeeded(specId, reason);
+  store.log('critic', `holds "${store.getSpec(specId)?.title ?? specId}": ${reason}`);
+  return { ...failed(reason), ...(step?.budget ? { budget: step.budget } : {}) };
+}
+
+/**
+ * Runs the critics of the spec's column, in the listed order, on what the column's agent produced. A critic that asks for
+ * changes stops the round: the agent runs again with the findings, and the critics start again from the first. After
+ * `criticRounds` such reruns a further `changes` holds the card, as does a critic step that fails; it never counts as a pass.
+ */
+async function criticize(context: Context, specId: string, run: AgentRun, produced: AgentOutcome): Promise<AgentOutcome> {
   const { store } = context;
   const spec = store.getSpec(specId);
   const column = store.flow.columns.find((c) => c.id === spec?.column);
-  const agent = column?.agent ? store.getAgent(column.agent) : undefined;
+  const producer = column?.agent ? store.getAgent(column.agent) : undefined;
+  const critics = column?.critics ?? [];
+  if (!spec || !column || !producer || critics.length === 0) return produced;
+  const limit = column.criticRounds ?? DEFAULT_CRITIC_ROUNDS;
+  let current = produced;
+  for (let rounds = 0; ; rounds++) {
+    let sent: { critic: string; critique: Critique } | undefined;
+    for (const name of critics) {
+      const critic = store.getAgent(name);
+      if (!critic) return hold(context, specId, `the critic "${name}" does not exist`);
+      const step = await runAgentStep(context, specId, run, { critic, output: current.output ?? '', producer });
+      if (!step.ok || !step.critique) return hold(context, specId, step.reason ?? `the critic "${name}" could not finish`, step);
+      if (step.critique.verdict === 'changes') {
+        sent = { critic: name, critique: step.critique };
+        break;
+      }
+    }
+    if (!sent) return current;
+    if (rounds >= limit) {
+      return hold(context, specId, `the critic "${sent.critic}" still asks for changes after ${rounds} round${rounds === 1 ? '' : 's'}: ${sent.critique.summary}\n${describeFindings(sent.critique.findings)}`);
+    }
+    store.log('critic', `"${sent.critic}" asked for changes on "${spec.title}": ${sent.critique.summary}; ${producer.name} runs again`);
+    current = await runAgentStep(context, specId, { ...run, feedback: criticFeedback(sent.critic, sent.critique) });
+    // A rerun that failed, asks a person or was rejected is not criticized: the caller handles it.
+    if (!movesOn(current) || run.signal?.aborted) return current;
+  }
+}
+
+/** The critic's turn: it reads the output of the step and answers in the fixed format; an answer that does not fit throws. */
+async function judge(context: Context, spec: Spec, column: Column, job: CriticJob, run: AgentRun, critic: AgentDef): Promise<AgentOutcome> {
+  const latest = context.store.getSpec(spec.id) ?? spec;
+  const answer = await context.llm.json({
+    system: CRITIC_SYSTEM(critic.name, critic.description, critic.instructions),
+    prompt: criticPrompt({
+      columnTitle: column.title,
+      label: outputLabel(job.producer.tools, column.id),
+      spec: { title: latest.title, body: latest.body },
+      output: job.output,
+      producer: { name: job.producer.name, instructions: job.producer.instructions },
+    }),
+    schema: CRITIC_SCHEMA,
+    signal: run.signal,
+  });
+  const critique = parseCritique(answer);
+  logStep(context, critic.name, `${critique.verdict} on "${spec.title}" in ${column.title}, ${critique.findings.length} finding${critique.findings.length === 1 ? '' : 's'}: ${critique.summary}`, context.traceId);
+  return { ok: true, critique, denied: [], commands: [] };
+}
+
+/** One step: the agent of the spec's column, or with a `job` a critic of that column. */
+async function runAgentStep(context: Context, specId: string, run: AgentRun = {}, job?: CriticJob): Promise<AgentOutcome> {
+  const { store } = context;
+  const spec = store.getSpec(specId);
+  const column = store.flow.columns.find((c) => c.id === spec?.column);
+  const agent = job ? job.critic : column?.agent ? store.getAgent(column.agent) : undefined;
   if (!spec || !column || !agent) return failed('there is no agent for the column of the spec');
   if (spec.humanNeeded !== undefined) return failed('the spec is marked "human needed"');
   if (store.running.has(specId)) return failed('an agent is already working on the spec');
@@ -93,7 +180,8 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
       // Once per run; nothing deeper checks again.
       ensureInstalled(agent.harness ?? DEFAULT_HARNESS, context.lookup);
       let outcome: AgentOutcome;
-      if (agent.tools.includes('edit')) outcome = await changeRepository(metered, spec, column, working, inner);
+      if (job) outcome = await judge(metered, spec, column, job, inner, working);
+      else if (agent.tools.includes('edit')) outcome = await changeRepository(metered, spec, column, working, inner);
       else if (agent.tools.includes('review')) outcome = await reviewPullRequest(metered, spec, column, working, inner);
       else outcome = await rewriteSpec(metered, spec, column, working, inner);
       if (timeStop) return stopSpec(context, spec, timeStop);
@@ -128,6 +216,8 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
       model: agent.model,
       tools: agent.tools.join(',') || 'none',
       branch: agent.tools.includes('edit') ? branchName(spec) : undefined,
+      // A critic's step names the column it criticizes in `column`.
+      role: job ? 'critic' : undefined,
     });
     // Without Langfuse nothing is traced, and the log lines stay as they are.
     const traceId = langfuse.enabled ? seedTraceId(step.seed) : undefined;
@@ -150,7 +240,13 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
         // The one line the agent left in the activity log is the output, without its trace id; the label stays in the metadata.
         const said = [...store.activity()].reverse().find((entry) => entry.agent === agent.name && entry.time >= began && !entry.message.startsWith('started on'));
         const line = said && traceId && said.message.endsWith(` · trace ${traceId}`) ? said.message.slice(0, -` · trace ${traceId}`.length) : said?.message;
-        recorder.end({ output: reason ? `${label}: ${reason}` : (line ?? label), outcome: label, ...(level ? { level, error: statusMessage } : {}) });
+        const critique = outcome.critique;
+        recorder.end({
+          output: reason ? `${label}: ${reason}` : (line ?? label),
+          outcome: label,
+          ...(critique ? { metadata: stepMetadata({ verdict: critique.verdict, findings: critique.findings.length }) } : {}),
+          ...(level ? { level, error: statusMessage } : {}),
+        });
         return outcome;
       },
     );
@@ -162,7 +258,7 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
     // However the step ended (done, failed or stopped), the board shows no stale line.
     store.clearProgress(specId);
     store.setRunning(specId, false);
-    ledgerStep(context, { spec, column: column.id, agent, run, attempt: attemptNumber, started, ended: Date.now(), ...describeOutcome(result), usage, traceId: stepTraceId });
+    ledgerStep(context, { spec, column: column.id, agent, run, attempt: attemptNumber, started, ended: Date.now(), ...describeOutcome(result), usage, traceId: stepTraceId, critique: result.critique });
   }
 }
 
@@ -179,6 +275,8 @@ interface LedgerStep {
   reason?: string;
   usage?: UsageSum;
   traceId?: string;
+  /** Set for the step of a critic that answered. A critic whose step failed has none, and its line has no verdict. */
+  critique?: Critique;
 }
 
 /** Writes the step's line in the ledger; the store never throws on a failed write. */
@@ -204,6 +302,7 @@ function ledgerStep(context: Context, step: LedgerStep): void {
     ...(step.usage ?? new UsageSum()).result(),
     ...(step.traceId ? { traceId: step.traceId } : {}),
     ...(agent.tools.includes('edit') ? { branch: branchName(spec) } : {}),
+    ...(step.critique ? { role: 'critic' as const, verdict: step.critique.verdict, findings: step.critique.findings.length } : {}),
   });
 }
 

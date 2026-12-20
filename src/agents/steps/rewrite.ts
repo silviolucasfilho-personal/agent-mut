@@ -68,5 +68,5 @@ export async function rewriteSpec(context: Context, spec: Spec, column: Column, 
     pendingComments: [...latest.pendingComments, `**${agent.name}** (agent-mut agent): ${comment || 'updated the spec.'}`],
   });
   logStep(context, agent.name, `updated "${latest.title}": ${comment}`, context.traceId);
-  return { ok: true, ...askOf(answer), denied, commands: [] };
+  return { ok: true, output: body, ...askOf(answer), denied, commands: [] };
 }
