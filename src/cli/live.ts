@@ -40,7 +40,8 @@ export async function liveSteps(port: number, projectDir: string): Promise<Ledge
 export async function postAction(port: number, surfaceId: string, name: string, context: Json): Promise<{ report?: ActionReport; error?: string }> {
   let response: Response;
   try {
-    response = await fetch(`http://127.0.0.1:${port}/a2ui/message?wait=1`, {
+    // Every action sent from the command line says so: the workspace writes "from the command line" in the Activity log.
+    response = await fetch(`http://127.0.0.1:${port}/a2ui/message?wait=1&origin=cli`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ version: '1.0', action: { name, surfaceId, context } }),

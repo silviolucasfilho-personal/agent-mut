@@ -169,6 +169,8 @@ export interface LogEntry {
   message: string;
   /** The Langfuse trace id of the step the line is about; the message ends with it too. */
   traceId?: string;
+  /** Where the change came from, when not the web app: `cli` is a command of the command line. */
+  origin?: 'cli';
 }
 
 export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings' | 'runs' | 'assistant' | 'chat' | 'steps';
@@ -468,6 +470,8 @@ export class Store extends EventEmitter {
   private ledger: LedgerEntry[] = [];
   /** Set once an append failed: the activity log gets one note, not one per step. */
   private ledgerFailed = false;
+  /** The origin of the action being run for the command line (see `withOrigin`); in memory only. */
+  private originValue: 'cli' | undefined;
 
   /**
    * `readOnly` (for `agent-mut doctor`) creates no directory and writes no file while loading: a new workspace is
@@ -1125,8 +1129,19 @@ export class Store extends EventEmitter {
 
   // Activity log
 
+  /** Runs `fn`; every line the log gets meanwhile carries `origin`. Used for one action of the command line at a time. */
+  async withOrigin<T>(origin: 'cli' | undefined, fn: () => Promise<T>): Promise<T> {
+    const before = this.originValue;
+    this.originValue = origin;
+    try {
+      return await fn();
+    } finally {
+      this.originValue = before;
+    }
+  }
+
   log(agent: string, message: string, traceId?: string): void {
-    const entry: LogEntry = { time: new Date().toISOString(), agent, message, ...(traceId ? { traceId } : {}) };
+    const entry: LogEntry = { time: new Date().toISOString(), agent, message, ...(traceId ? { traceId } : {}), ...(this.originValue ? { origin: this.originValue } : {}) };
     this.logEntries.push(entry);
     if (this.logEntries.length > MAX_LOG) this.logEntries = this.logEntries.slice(-MAX_LOG);
     writeAtomic(join(this.dir, 'activity.jsonl'), this.logEntries.map((e) => JSON.stringify(e)).join('\n') + '\n');

@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { readFileSync, readdirSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import type { JsonObject } from '../src/a2ui/protocol.ts';
+import { ACTIONS, actionNames } from '../src/agents/action-registry.ts';
+import { activityLines, parseActivity } from '../src/core/activity.ts';
+import { Store } from '../src/core/store.ts';
+import { applyChange, dryRun } from '../src/cli/change.ts';
+import { configOf, describeDifferences, diffConfig, diffLines, lookup, plan } from '../src/cli/config.ts';
+import { createApp } from '../src/server.ts';
+import { FakeLlm, tempProject } from './helpers.ts';
+
+const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
+
+function cli(cwd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    execFile('node', [bin, ...args, '--port', '1', '--no-github'], { cwd, env: { ...process.env, AGENT_MUT_LANGFUSE: 'off' } }, (error, stdout, stderr) => {
+      resolve({ code: error ? Number((error as { code?: number }).code ?? 1) : 0, stdout, stderr });
+    });
+  });
+}
+
+/** Every file under `.agent-mut` with its content, to compare before and after. */
+function snapshot(project: string): Map<string, string> {
+  const files = new Map<string, string>();
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else files.set(path, readFileSync(path, 'utf8'));
+    }
+  };
+  walk(join(project, '.agent-mut'));
+  return files;
+}
+
+test('config get holds no secret value, only whether each is set', () => {
+  const store = new Store(tempProject());
+  store.saveAgent({ name: 'leaky', description: 'd', instructions: 'Use sk-ant-very-secret-value for it.', tools: [], dirty: false });
+  const env = { ANTHROPIC_API_KEY: 'sk-ant-very-secret-value', LANGFUSE_SECRET_KEY: 'sk-lf-another-secret', MY_SERVICE_TOKEN: 'tok-123456789' };
+  const printed = JSON.stringify(configOf(store, env));
+  for (const secret of Object.values(env)) assert.ok(!printed.includes(secret), `${secret} was printed`);
+  const secrets = (configOf(store, env).settings as { secrets: Record<string, { set: boolean }> }).secrets;
+  assert.deepEqual(secrets.ANTHROPIC_API_KEY, { set: true });
+  assert.deepEqual(secrets.LANGFUSE_PUBLIC_KEY, { set: false });
+  // A field named like a secret is flagged, not printed.
+  const hidden = JSON.stringify(configOf(store, {}));
+  assert.ok(hidden.includes('"set":false'));
+});
+
+test('config get holds the flow, rules, budgets, checks, agents, settings and views', () => {
+  const config = configOf(new Store(tempProject()), {});
+  for (const part of ['flow', 'rules', 'budgets', 'checks', 'guardrails', 'agents', 'settings', 'views']) assert.ok(part in config, part);
+  assert.deepEqual(Object.keys(config.agents as object).includes('planner'), true);
+});
+
+test('a path finds one part, and an unknown path says what there is', () => {
+  const config = configOf(new Store(tempProject()), {});
+  const found = lookup(config, 'budgets.spec.modelRuns');
+  assert.deepEqual(found, { found: true, value: 20 });
+  assert.deepEqual(lookup(config, 'flow.columns[0].id'), { found: true, value: 'backlog' });
+  const unknown = lookup(config, 'budgets.sepc');
+  assert.equal(unknown.found, false);
+  assert.match((unknown as { error: string }).error, /There is no "sepc" in budgets\. It has: spec, run\./);
+  assert.equal(lookup(config, undefined).found, true);
+});
+
+test('an invalid change is refused with the expected shape, and a part that cannot be set is named', () => {
+  const refused = plan('budgets', { spec: { modelRuns: 0 } });
+  assert.ok('refusal' in refused);
+  assert.match(refused.refusal, /field spec\.modelRuns: got 0/);
+  assert.match(refused.refusal, /Expected a value like: /);
+  const unknownPart = plan('colours', {});
+  assert.ok('refusal' in unknownPart);
+  assert.match(unknownPart.refusal, /It changes: flow\.columns, rules, budgets/);
+  const ok = plan('agents.a11y', { instructions: 'Check it.' });
+  assert.ok('plan' in ok);
+  assert.equal(ok.plan.name, 'agent.save');
+  assert.equal(ok.plan.input.name, 'a11y');
+});
+
+test('the differences are told in words and as a diff', () => {
+  const differences = diffConfig({ budgets: { spec: { modelRuns: 20 } }, a: [1] }, { budgets: { spec: { modelRuns: 30 } }, a: [1, 2] });
+  assert.deepEqual(describeDifferences(differences), ['changes budgets.spec.modelRuns from 20 to 30', 'adds a[1]: 2']);
+  assert.deepEqual(diffLines(differences), ['- budgets.spec.modelRuns: 20', '+ budgets.spec.modelRuns: 30', '+ a[1]: 2']);
+});
+
+test('config get prints the configuration, a part, and refuses an unknown path', async () => {
+  const dir = tempProject();
+  const all = await cli(dir, ['config', 'get']);
+  assert.equal(all.code, 0, all.stderr);
+  assert.ok('budgets' in (JSON.parse(all.stdout) as object));
+  const part = await cli(dir, ['config', 'get', 'budgets.spec']);
+  assert.deepEqual(JSON.parse(part.stdout), { modelRuns: 20, minutes: 60, attempts: 3 });
+  const unknown = await cli(dir, ['config', 'get', 'nothing.here']);
+  assert.equal(unknown.code, 1);
+  assert.match(unknown.stderr, /There is no "nothing" in the configuration\. It has: flow, rules/);
+});
+
+test('config set changes a part with the workspace stopped and notes "from the command line"', async () => {
+  const dir = tempProject();
+  const done = await cli(dir, ['config', 'set', 'budgets', '{"spec":{"modelRuns":30}}']);
+  assert.equal(done.code, 0, done.stderr);
+  assert.match(done.stdout, /through the files/);
+  const read = await cli(dir, ['config', 'get', 'budgets.spec.modelRuns']);
+  assert.equal(read.stdout.trim(), '30');
+  const log = await cli(dir, ['activity', '--grep', 'changed the budgets']);
+  assert.match(log.stdout, /changed the budgets.* · from the command line/);
+  assert.match((await cli(dir, ['activity', '--grep', 'changed the budgets', '--json'])).stdout, /"origin":"cli"/);
+});
+
+test('an invalid config set is refused and changes no file', async () => {
+  const dir = tempProject();
+  await cli(dir, ['config', 'get']);
+  const before = snapshot(dir);
+  const refused = await cli(dir, ['config', 'set', 'budgets', '{"spec":{"modelRuns":0}}']);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /field spec\.modelRuns: got 0; expected a whole number/);
+  assert.match(refused.stderr, /Expected a value like/);
+  const notJson = await cli(dir, ['config', 'set', 'budgets', '{nope']);
+  assert.equal(notJson.code, 2);
+  assert.deepEqual(snapshot(dir), before);
+});
+
+test('--dry-run says what would change, in words and as a diff, and leaves every file as it was', async () => {
+  const dir = tempProject();
+  await cli(dir, ['config', 'get']);
+  const before = snapshot(dir);
+  const tried = await cli(dir, ['config', 'set', 'budgets', '{"spec":{"modelRuns":30}}', '--dry-run']);
+  assert.equal(tried.code, 0, tried.stderr);
+  assert.match(tried.stdout, /changes budgets\.spec\.modelRuns from 20 to 30/);
+  assert.match(tried.stdout, /^- budgets\.spec\.modelRuns: 20$/m);
+  assert.match(tried.stdout, /^\+ budgets\.spec\.modelRuns: 30$/m);
+  const viaAct = await cli(dir, ['act', 'flow.add', JSON.stringify(ACTIONS['flow.add']!.example), '--dry-run']);
+  assert.equal(viaAct.code, 0, viaAct.stderr);
+  assert.match(viaAct.stdout, /Nothing was changed/);
+  const refused = await cli(dir, ['config', 'set', 'budgets', '{"spec":{"modelRuns":0}}', '--dry-run']);
+  assert.equal(refused.code, 1);
+  assert.deepEqual(snapshot(dir), before);
+});
+
+test('every example of `agent-mut actions` is accepted with --dry-run and changes nothing', async () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  const before = snapshot(dir);
+  for (const name of actionNames()) {
+    const outcome = await dryRun({ store, github: undefined, llm: new FakeLlm() }, name, ACTIONS[name]!.example);
+    assert.equal(outcome.code, 0, `${name}: ${outcome.text}`);
+    assert.match(outcome.text, /Nothing was changed\./, name);
+  }
+  assert.deepEqual(snapshot(dir), before);
+  assert.equal(store.activity().length, 0);
+});
+
+test('a dry run that the checks refuse says why and changes nothing', async () => {
+  const store = new Store(tempProject());
+  const before = snapshot(store.projectDir);
+  const refused = await dryRun({ store, github: undefined, llm: new FakeLlm() }, 'flow.save', { columns: [{ title: 'A', agentSel: ['no-such-agent'] }] });
+  assert.equal(refused.code, 1);
+  assert.match(refused.text, /There is no agent named "no-such-agent"/);
+  assert.deepEqual(snapshot(store.projectDir), before);
+});
+
+test('through a running workspace the change is saved by it, browsers are told, and the origin is noted', async () => {
+  const store = new Store(tempProject());
+  const app = createApp({ store, llm: new FakeLlm(), github: undefined });
+  await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  const port = (app.server.address() as AddressInfo).port;
+  const changes: string[] = [];
+  store.on('change', (kind: string) => changes.push(kind));
+  try {
+    const planned = plan('budgets', { spec: { modelRuns: 30 } });
+    if (!('plan' in planned)) throw new Error(planned.refusal);
+    const outcome = await applyChange({ store, github: undefined, llm: new FakeLlm(), port }, planned.plan.name, planned.plan.input as JsonObject);
+    assert.equal(outcome.code, 0, outcome.text);
+    assert.equal(outcome.route, 'the running workspace');
+    assert.equal(store.flow.budgets?.spec.modelRuns, 30);
+    assert.ok(changes.includes('flow'), 'the open browsers are told');
+    assert.equal(store.activity().find((entry) => /changed the budgets/.test(entry.message))?.origin, 'cli');
+  } finally {
+    app.server.closeAllConnections();
+    app.server.close();
+  }
+});
+
+test('a line of the Activity log from the command line says so, and one from the web app does not', () => {
+  const stored = [
+    JSON.stringify({ time: '2026-01-01T00:00:00.000Z', agent: 'flow', message: 'changed the flow rules', origin: 'cli' }),
+    JSON.stringify({ time: '2026-01-01T00:00:01.000Z', agent: 'flow', message: 'saved the flow' }),
+  ].join('\n');
+  const lines = activityLines(parseActivity(stored), { limit: 10, json: false });
+  assert.match(lines[1]!, /changed the flow rules · from the command line$/);
+  assert.doesNotMatch(lines[0]!, /command line/);
+});

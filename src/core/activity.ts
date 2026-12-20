@@ -41,6 +41,12 @@ export function formatCount(shown: number, total: number): string {
   return `${NUMBER.format(shown)} of ${NUMBER.format(total)} line${total === 1 ? '' : 's'}`;
 }
 
+/** How a line says where its change came from; a change made in the web app has no origin and no label. */
+export const ORIGIN_LABELS = { cli: 'from the command line' } as const;
+
+/** ` · from the command line` for a line made by a command of the command line; empty otherwise. */
+export const originSuffix = (entry: LogEntry): string => (entry.origin ? ` · ${ORIGIN_LABELS[entry.origin]}` : '');
+
 /** A line of `.agent-mut/activity.jsonl`: the entry, and the line as it is stored. */
 export type StoredActivity = LogEntry & { stored: string };
 
@@ -56,9 +62,9 @@ export function parseActivity(text: string): StoredActivity[] {
       continue;
     }
     if (value === null || typeof value !== 'object' || Array.isArray(value)) continue;
-    const { time, agent, message, traceId } = value as Record<string, unknown>;
+    const { time, agent, message, traceId, origin } = value as Record<string, unknown>;
     if (typeof time !== 'string' || typeof agent !== 'string' || typeof message !== 'string') continue;
-    entries.push({ time, agent, message, ...(typeof traceId === 'string' && traceId ? { traceId } : {}), stored: line });
+    entries.push({ time, agent, message, ...(typeof traceId === 'string' && traceId ? { traceId } : {}), ...(origin === 'cli' ? { origin } : {}), stored: line });
   }
   return entries;
 }
@@ -75,7 +81,7 @@ export function activityLines(entries: readonly StoredActivity[], options: Activ
       // A step's message ends with its trace id already; it is printed once, at the end.
       const suffix = entry.traceId ? ` · trace ${entry.traceId}` : '';
       const message = suffix && entry.message.endsWith(suffix) ? entry.message.slice(0, -suffix.length) : entry.message;
-      const line = `${entry.time}  ${entry.agent}  ${message.replace(/\s*\n\s*/g, ' ')}`;
+      const line = `${entry.time}  ${entry.agent}  ${message.replace(/\s*\n\s*/g, ' ')}${originSuffix(entry)}`;
       return entry.traceId ? `${line}  trace ${entry.traceId}` : line;
     });
 }

@@ -5,7 +5,7 @@
 import type { Component, Json, JsonObject } from '../../a2ui/protocol.ts';
 import type { Check, Level } from '../../cli/doctor.ts';
 import type { LogEntry, Spec, Store } from '../../core/store.ts';
-import { ACTIVITY_PAGE, filterActivity, formatCount } from '../../core/activity.ts';
+import { ACTIVITY_PAGE, filterActivity, formatCount, originSuffix } from '../../core/activity.ts';
 import { describeSpecUsage } from '../../core/budget.ts';
 import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyGraphView, applyTreeView, applyView, describeView } from '../../core/dataview.ts';
 import type { DataView } from '../../core/dataview.ts';
@@ -447,7 +447,7 @@ export function logData(store: Store, view: ActivityView = DEFAULT_ACTIVITY_VIEW
       const suffix = entry.traceId ? ` · trace ${entry.traceId}` : '';
       const message = suffix && entry.message.endsWith(suffix) ? entry.message.slice(0, -suffix.length) : entry.message;
       const trace = entry.traceId ? ` · trace \`${entry.traceId}\`` : '';
-      return { line: `\`${new Date(entry.time).toLocaleTimeString('en-GB')}\` **${entry.agent}** ${message}${trace}` };
+      return { line: `\`${new Date(entry.time).toLocaleTimeString('en-GB')}\` **${entry.agent}** ${message}${originSuffix(entry)}${trace}` };
     }),
     count: formatCount(shown.length, matching.length),
     showMore: shown.length < matching.length ? [{ label: 'Show more' }] : [],
