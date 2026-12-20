@@ -234,7 +234,7 @@ export class Dashboard {
       roles: 'Your role: reading from GitHub…',
       prompt: '',
       draft: { title: '' },
-      agentDraft: { name: '', description: '', instructions: '', tools: [], harness: [DEFAULT_HARNESS], model: '' },
+      agentDraft: { name: '', description: '', instructions: '', tools: [], critic: false, harness: [DEFAULT_HARNESS], model: '' },
       board: this.boardModel(),
       // The Done column's filter, as the picker binds it (a one-item list).
       doneFilter: [this.doneMode],

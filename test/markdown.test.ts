@@ -35,7 +35,7 @@ test('every tab is rendered when none is asked for, and an unknown tab is report
   const { surfaces } = workspace();
   const all = renderMarkdown(view(surfaces, APP_SURFACE));
   for (const title of ['Board', 'Flow', 'Agents', 'Activity']) assert.match(all.markdown, new RegExp(`^## ${title}$`, 'm'));
-  assert.match(all.markdown, /- \*\*Column:\*\* Spec · \*\*Agent:\*\* ○ No agent ○ planner ◉ spec-writer · \*\*Limit:\*\* _none_ · \[ \] Closes the issue/);
+  assert.match(all.markdown, /- \*\*Column:\*\* Spec · \*\*Agent:\*\* ○ No agent ○ planner ◉ spec-writer · \*\*Critics \(need an agent\):\*\*  · \*\*Limit:\*\* _none_ · \[ \] Closes the issue/);
   assert.match(all.markdown, /\*\*Limit:\*\* 3/);
   assert.match(all.markdown, /\[x\] Closes the issue/);
   assert.match(all.markdown, /☐ Read the repository ☐ Change files on a branch/);

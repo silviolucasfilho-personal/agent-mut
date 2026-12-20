@@ -3,7 +3,7 @@
 
 import type { JsonObject } from '../../a2ui/protocol.ts';
 import { effectiveBudgets, emptyRules, normalizeFlow, readBudgets, readChecks, readRules } from '../../core/flow.ts';
-import type { FlowRules } from '../../core/flow.ts';
+import type { Column, FlowRules } from '../../core/flow.ts';
 import { effectiveGuardrails, readGuardrails } from '../../guardrails/check.ts';
 import { requireAdminStep } from '../step-trace.ts';
 import { textOf } from '../runtime.ts';
@@ -18,8 +18,34 @@ function columnsFromUi(input: JsonObject): Array<Record<string, unknown>> {
   return input.columns.map((row) => {
     const item = isRecord(row) ? row : {};
     const agent = Array.isArray(item.agentSel) ? item.agentSel[0] : undefined;
-    return { id: item.id, title: item.title, agent: typeof agent === 'string' ? agent : undefined, wipLimit: item.wip, closes: item.closes };
+    // The Flow tab sends the critics as `criticSel`; the command line and the chat send `critics`.
+    const critics = Array.isArray(item.criticSel) ? item.criticSel : item.critics;
+    return { id: item.id, title: item.title, agent: typeof agent === 'string' ? agent : undefined, wipLimit: item.wip, closes: item.closes, critics, criticRounds: item.criticRounds };
   });
+}
+
+/** Refuses critics that cannot work: on a column without an agent, unknown, or not marked as critics; and bad rounds. */
+function checkCritics(context: Context, raw: unknown[], columns: Column[]): void {
+  raw.forEach((row, index) => {
+    const item = isRecord(row) ? row : {};
+    const title = columns[index]?.title ?? String(item.title);
+    if (item.critics !== undefined && (!Array.isArray(item.critics) || item.critics.some((c) => typeof c !== 'string'))) {
+      throw new Error(`The critics of "${title}" must be a list of agent names.`);
+    }
+    const rounds = item.criticRounds;
+    if (rounds !== undefined && rounds !== null && (typeof rounds !== 'number' || !Number.isInteger(rounds) || rounds < 0)) {
+      throw new Error(`The critic rounds of "${title}" must be a whole number, 0 or more.`);
+    }
+  });
+  for (const column of columns) {
+    if (!column.critics) continue;
+    if (!column.agent) throw new Error(`"${column.title}" has no agent, so it cannot have critics.`);
+    for (const name of column.critics) {
+      const agent = context.store.getAgent(name);
+      if (!agent) throw new Error(`There is no critic named "${name}" (column "${column.title}").`);
+      if (agent.role !== 'critic') throw new Error(`The agent "${name}" is not a critic (column "${column.title}"); mark it as a critic in the Agents tab.`);
+    }
+  }
 }
 
 export function applyFlow(context: Context, columns: unknown[], note: string): void {
@@ -28,6 +54,7 @@ export function applyFlow(context: Context, columns: unknown[], note: string): v
   for (const column of flow.columns) {
     if (column.agent && !store.getAgent(column.agent)) throw new Error(`There is no agent named "${column.agent}".`);
   }
+  checkCritics(context, columns, flow.columns);
   store.setFlow(flow, { dirty: true });
   store.log('flow', note);
   dashboard.status(`Flow saved: ${flow.columns.map((c) => c.title).join(' → ')}. Sync to share it.`);

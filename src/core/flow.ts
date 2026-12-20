@@ -13,7 +13,14 @@ export interface Column {
   wipLimit?: number;
   /** Specs in this column have their GitHub issue closed. */
   closes?: boolean;
+  /** Names of the critic agents connected to this column; only a column with an agent may have any. */
+  critics?: string[];
+  /** How many times the critics may send the work back in this column; absent means the default (2). */
+  criticRounds?: number;
 }
+
+/** The critic rounds that apply to a column that does not set its own. */
+export const DEFAULT_CRITIC_ROUNDS = 2;
 
 /** Hard limits on what agents may use. Only model runs, time and attempts are counted; money is not. */
 export interface Budgets {
@@ -308,6 +315,13 @@ export function normalizeFlow(input: unknown): Flow {
     const wip = Number(item?.wipLimit);
     if (Number.isInteger(wip) && wip > 0) column.wipLimit = wip;
     if (item?.closes === true) column.closes = true;
+    const rawCritics = item?.critics;
+    if (Array.isArray(rawCritics)) {
+      const critics = [...new Set(rawCritics.filter((c): c is string => typeof c === 'string' && c.trim() !== '').map((c) => c.trim()))];
+      if (critics.length > 0) column.critics = critics;
+    }
+    const rounds = item?.criticRounds;
+    if (typeof rounds === 'number' && Number.isInteger(rounds) && rounds >= 0) column.criticRounds = rounds;
     return column;
   });
 

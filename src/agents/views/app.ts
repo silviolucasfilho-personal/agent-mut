@@ -192,6 +192,7 @@ export function flowTab(ui: Builder, ctx: AppContext): string {
   // Flow: the columns are edited in the data model and sent back whole.
   const all = { columns: bind('/flow/columns') };
   const agentOptions = [{ label: 'No agent', value: 'none' }, ...ctx.store.agents().map((a) => ({ label: a.name, value: a.name }))];
+  const criticOptions = ctx.store.agents().filter((a) => a.role === 'critic').map((a) => ({ label: a.name, value: a.name }));
   const flowRow = ui.add(
     'Card',
     {
@@ -199,6 +200,11 @@ export function flowTab(ui: Builder, ctx: AppContext): string {
         [
           ui.add('TextField', { label: 'Column', value: bind('title'), weight: 2 }, 'flow_column_title'),
           ui.add('ChoicePicker', { label: 'Agent', options: agentOptions, value: bind('agentSel'), displayStyle: 'chips', weight: 3 }, 'flow_column_agent'),
+          ui.add(
+            'ChoicePicker',
+            { label: 'Critics (need an agent)', options: criticOptions, value: bind('criticSel'), variant: 'multipleSelection', displayStyle: 'chips', weight: 3, disabledFor: { value: bind('agentSel'), values: ['none'] } },
+            'flow_column_critics',
+          ),
           ui.add('TextField', { label: 'Limit', placeholder: 'none', value: bind('wip'), variant: 'number' }, 'flow_column_limit'),
           ui.add('CheckBox', { label: 'Closes the issue', value: bind('closes') }, 'flow_column_closes'),
           ui.button('↑', event('flow.up', { id: bind('id'), ...all }), 'borderless', 'flow_column_up'),
@@ -299,6 +305,7 @@ export function agentsTab(ui: Builder, ctx: AppContext): string {
     description: bind('/agentDraft/description'),
     instructions: bind('/agentDraft/instructions'),
     tools: bind('/agentDraft/tools'),
+    critic: bind('/agentDraft/critic'),
     harness: bind('/agentDraft/harness'),
     model: bind('/agentDraft/model'),
   };
@@ -326,6 +333,7 @@ export function agentsTab(ui: Builder, ctx: AppContext): string {
       displayStyle: 'chips',
     }, 'agents_harness'),
     ui.add('TextField', { label: 'Model (optional, passed to the harness as it is)', value: draft.model }, 'agents_model'),
+    ui.add('CheckBox', { label: 'Critic: criticizes the output of a step (it may only have the Read tool)', value: draft.critic }, 'agents_critic'),
     ui.add('ChoicePicker', {
       label: 'Tools (granted on this machine only; none by default)',
       disabledFor: { value: draft.harness, values: HARNESSES.filter((harness) => !TOOL_HARNESSES.includes(harness.id)).map((harness) => harness.id) },
