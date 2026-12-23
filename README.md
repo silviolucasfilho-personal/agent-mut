@@ -1343,6 +1343,8 @@ is not shared, and Activity says so.
   `interface` left out of the block means the agent has none. A `harness` or `model` left out keeps the local one.
 - **Only an admin's edit is applied**, to a new agent too. A member who changes the tools of an agent and syncs
   becomes the last editor of its issue: other machines ignore it until an admin edits the issue again.
+  That admin edit applies everything the block says, the member's tool grant included, so an admin reads the
+  settings block before editing an agent's issue.
 - **A block that is not valid** (broken JSON, an unknown tool, a wrong value, the `id` of another agent) refuses
   the whole issue, with the reason in Activity. The issue is not overwritten until you edit the local agent.
 - **Old issues** (one JSON block with name and instructions) are still read, and keep the local tools, role and

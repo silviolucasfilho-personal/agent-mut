@@ -340,6 +340,8 @@ interface Meta {
   flowDirty: boolean;
   /** Issues of agents that were deleted locally and must be closed on the next sync. */
   closeIssues: number[];
+  /** Per agent name: the refused version of its issue and the local content at that time, as sync recorded it. */
+  refusedAgents: Record<string, string>;
   nextSpec: number;
   /** Whether a running workspace syncs on its own. A choice of this machine; not shared. */
   autoSync: boolean;
@@ -494,6 +496,10 @@ export class Store extends EventEmitter {
       // A new workspace starts with defaults, which must not overwrite what the team already shares.
       flowDirty: savedMeta.flowDirty ?? false,
       closeIssues: Array.isArray(savedMeta.closeIssues) ? savedMeta.closeIssues.filter((n) => typeof n === 'number') : [],
+      refusedAgents:
+        savedMeta.refusedAgents && typeof savedMeta.refusedAgents === 'object' && !Array.isArray(savedMeta.refusedAgents)
+          ? Object.fromEntries(Object.entries(savedMeta.refusedAgents as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+          : {},
       nextSpec: typeof savedMeta.nextSpec === 'number' ? savedMeta.nextSpec : 1,
       autoSync: savedMeta.autoSync !== false,
       assistant: readAssistant(savedMeta.assistant),
@@ -900,6 +906,18 @@ export class Store extends EventEmitter {
       this.writeMeta();
     }
     this.emit('change', 'agents');
+  }
+
+  /** What sync recorded when it refused the issue of an agent: the refused version and the local content then. */
+  refusedAgent(name: string): string | undefined {
+    return this.meta.refusedAgents[name];
+  }
+
+  setRefusedAgent(name: string, stamp: string | undefined): void {
+    if (this.meta.refusedAgents[name] === stamp) return;
+    if (stamp === undefined) delete this.meta.refusedAgents[name];
+    else this.meta.refusedAgents[name] = stamp;
+    this.writeMeta();
   }
 
   /** Issues waiting to be closed; the list is emptied once they are taken. */

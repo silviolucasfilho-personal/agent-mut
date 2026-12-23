@@ -301,3 +301,48 @@ test('an old-format issue that moves an agent to Claude Code drops traces, and t
   await syncAll(other, github);
   assert.deepEqual(other.getAgent('writer')!.tools, ['read']);
 });
+
+test('a refused version that arrives while a local edit is pending is not overwritten until the agent is edited again', async () => {
+  const { github, store, issue, agent } = await shared();
+  store.saveAgent({ ...agent(), description: 'Mine.', dirty: true });
+  await github.editIssue(issue.number, { body: withSettings({ id: 'writer', tools: ['nope'] }) });
+  const broken = issue.body;
+
+  await syncAll(store, github);
+  assert.equal(issue.body, broken);
+  assert.match(log(store), /refused the agent issue #\d+: unknown tool "nope"/);
+  await syncAll(new Store(store.projectDir), github);
+  assert.equal(issue.body, broken);
+
+  const later = new Store(store.projectDir);
+  later.saveAgent({ ...later.getAgent('writer')!, description: 'Mine, again.', dirty: true });
+  await syncAll(later, github);
+  assert.equal(valid(issue.body).description, 'Mine, again.');
+  assert.equal(later.getAgent('writer')!.dirty, false);
+});
+
+test('a duplicate issue refused for a tool its harness cannot have never hides the valid one', async () => {
+  const { github, store, issue, agent } = await shared();
+  await github.createIssue({ title: 'agent: writer', body: withSettings({ id: 'writer', harness: 'pi', tools: ['read'] }), labels: [AGENT_ISSUE_LABEL] });
+  github.issues.reverse();
+  assert.notEqual(github.issues[0]!.number, issue.number);
+
+  await github.editIssue(issue.number, { body: renderAgentIssue({ ...full, instructions: 'New words.' }) });
+  await syncAll(store, github);
+  assert.equal(agent().instructions, 'New words.');
+
+  const other = new Store(tempProject());
+  await syncAll(other, github);
+  assert.equal(other.getAgent('writer')!.issue, issue.number);
+  assert.equal(other.getAgent('writer')!.instructions, 'New words.');
+});
+
+test('an old-format issue that names a harness agent-mut refuses is not rewritten', async () => {
+  for (const harness of ['nope', 'codex']) {
+    const { github, store, issue, agent } = await old({ tools: ['read'] }, { harness });
+    const before = issue.body;
+    await syncAll(store, github);
+    assert.equal(issue.body, before);
+    assert.deepEqual(agent().tools, ['read']);
+  }
+});

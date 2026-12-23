@@ -269,13 +269,24 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
   const remoteByName = new Map<string, Issue>();
   // Agents whose remote version was refused: their issue is written only after a local edit.
   const refused = new Set<string>();
+  // Agents whose remote version failed a validity check, with that version (`number@updatedAt`).
+  const held = new Map<string, string>();
   // Agents whose issue has the old format and does not carry the settings they have here.
   const migrate = new Set<string>();
-  // A refused issue that no local agent is linked to goes last, so it never claims the name of a valid or linked one.
-  const refusedAndUnlinked = (issue: Issue): boolean =>
-    parseAgentIssue(issue.body).kind === 'invalid' && !store.agents().some((agent) => agent.issue === issue.number);
+  // Linked issues claim their name first, then issues that pass every check, then refused ones: a refused issue
+  // that no local agent is linked to never hides a valid or linked one, whatever the order GitHub lists them in.
   const listed = await github.listIssues(AGENT_ISSUE_LABEL, 'open');
-  for (const issue of [...listed.filter((i) => !refusedAndUnlinked(i)), ...listed.filter(refusedAndUnlinked)]) {
+  const rank = (issue: Issue): number => {
+    if (store.agents().some((agent) => agent.issue === issue.number)) return 0;
+    const parsed = parseAgentIssue(issue.body);
+    if (parsed.kind === 'invalid') return 2;
+    if (parsed.kind === 'old') return 1;
+    const { id, name: written, harness, tools } = parsed.agent;
+    if (id !== undefined && id !== written && store.getAgent(id)) return 2;
+    const runsOn = harness ?? store.getAgent(id ?? written)?.harness ?? DEFAULT_HARNESS;
+    return tools.some((tool) => !TOOL_HARNESSES.includes(runsOn) || toolUnavailable(runsOn, tool) !== undefined) ? 2 : 1;
+  };
+  for (const issue of [0, 1, 2].flatMap((wanted) => listed.filter((i) => rank(i) === wanted))) {
     const parsed = parseAgentIssue(issue.body);
     const linked = store.agents().find((agent) => agent.issue === issue.number);
     let name: string | undefined;
@@ -306,7 +317,6 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
       remoteByName.set(name, issue);
     }
     const local = name === undefined ? undefined : store.getAgent(name);
-    if (local?.dirty) continue;
 
     let next: AgentDef | undefined;
     let dropped: string | undefined;
@@ -354,10 +364,18 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
       };
     }
     if (problem !== undefined || !next) {
-      if (name !== undefined) refused.add(name);
+      if (name !== undefined) {
+        refused.add(name);
+        // Remember the refused version with the local content now: the issue is written only after a later local edit.
+        const version = `${issue.number}@${issue.updatedAt}`;
+        held.set(name, version);
+        if (local && !store.refusedAgent(name)?.startsWith(`${version}|`)) store.setRefusedAgent(name, `${version}|${comparableAgent(local)}`);
+      }
       logOnce(store, `${issue.number}@${issue.updatedAt}:${problem}`, `refused the agent issue #${issue.number}: ${problem}`);
       continue;
     }
+    // An unshared local edit wins over a valid remote version.
+    if (local?.dirty) continue;
     if (!local || comparableAgent(local) !== comparableAgent(next)) {
       // Only an admin's edit changes an agent; otherwise the local agent stays and a new one is not created.
       if (!(await editedByAdmin(store, github, issue, 'agent'))) {
@@ -369,12 +387,18 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
       report.pulled++;
     }
     const kept = store.getAgent(next.name)!;
-    if (parsed.kind === 'old' && (kept.tools.length > 0 || kept.role !== undefined || (kept.interface?.length ?? 0) > 0)) migrate.add(kept.name);
+    // An old-format issue that names a harness agent-mut refuses is not rewritten over that value.
+    const named = definition.harness;
+    const rejectedHarness = parsed.kind === 'old' && typeof named === 'string' && named !== DEFAULT_HARNESS && (!harnessById(named) || harnessById(named)!.unavailable !== undefined);
+    if (parsed.kind === 'old' && !rejectedHarness && (kept.tools.length > 0 || kept.role !== undefined || (kept.interface?.length ?? 0) > 0)) migrate.add(kept.name);
   }
 
   for (const agent of store.agents()) {
     if (!agent.dirty && agent.issue !== undefined && !migrate.has(agent.name)) continue;
     if (!agent.dirty && refused.has(agent.name)) continue;
+    const version = held.get(agent.name);
+    // Not edited since its issue was refused: the refused version stays on GitHub.
+    if (version !== undefined && store.refusedAgent(agent.name) === `${version}|${comparableAgent(agent)}`) continue;
     const body = renderAgentIssue(agent);
     if (body.split(AGENT_MARKER).length > 2) {
       logOnce(store, `marker:${agent.name}`, `did not share the agent "${agent.name}": its text contains the marker ${AGENT_MARKER}, which only the settings block may have`);
@@ -389,6 +413,7 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
         await github.editIssue(existing, { title: `agent: ${agent.name}`, body });
       }
       store.saveAgent({ ...agent, issue, dirty: false });
+      store.setRefusedAgent(agent.name, undefined);
       report.pushed++;
     } catch (error) {
       report.notes.push(`Agent ${agent.name} was not shared: ${message(error)}`);

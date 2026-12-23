@@ -1,5 +1,5 @@
 // The built-in agent that builds agents: it drafts, saves, edits and deletes the agents of the columns.
-// Agents are shared, so only an admin changes them; a member may change only the tools, which others do not apply.
+// Agents are shared, so only an admin changes them; a member may change only the tools, which others apply only once an admin edits the agent's issue.
 
 import type { Component } from '../../a2ui/protocol.ts';
 import { AGENT_NAME, normalizeTools } from '../../core/store.ts';
