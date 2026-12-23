@@ -500,6 +500,7 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
     url,
     dirty: !unchanged,
     remoteUpdatedAt: undefined,
+    seenRest: restOf(column.id, archived, spec.humanNeeded !== undefined),
     pendingComments: latest.pendingComments.slice(spec.pendingComments.length),
   });
   report.pushed++;
@@ -507,6 +508,10 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
 
 /** An issue's title and body as a spec holds them. */
 const textOfIssue = (issue: Issue): Text => ({ title: issue.title, body: normalizeText(issue.body) });
+
+/** The part of a spec that is not its text: the column, whether it is archived, and the human-needed mark. */
+const restOf = (column: string, archived: boolean, humanNeeded: boolean): string => JSON.stringify([column, archived, humanNeeded]);
+const restOfSpec = (spec: Spec): string => restOf(spec.column, spec.archived === true, spec.humanNeeded !== undefined);
 
 async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep: (specId: string) => boolean, changes: SpecChanges): Promise<void> {
   const flow = store.flow;
@@ -528,7 +533,7 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
       if (remote.state === 'closed' && !hasClosingColumn && !archived) continue;
       const created = store.createSpec({ title, body, column, issue: remote.number });
       const humanNeeded = remote.labels.includes(HUMAN_LABEL) ? MARKED_ON_GITHUB : undefined;
-      const saved: Spec = { ...created, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt, humanNeeded, archived, assignees: remote.assignees.length > 0 ? remote.assignees : undefined, seen: seenAs({ title, body }) };
+      const saved: Spec = { ...created, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt, humanNeeded, archived, assignees: remote.assignees.length > 0 ? remote.assignees : undefined, seen: seenAs({ title, body }), seenRest: restOf(column, archived === true, humanNeeded !== undefined) };
       store.saveSpec(saved);
       changes.note(saved.id, changedFields({}, specState(saved, flow)));
       report.pulled++;
@@ -540,8 +545,11 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
       else if (textHash(local) === textHash(theirs)) store.saveSpec({ ...local, seen: seenAs(theirs) });
       let current = store.getSpec(local.id)!;
       if (verdict === 'push' && !current.dirty) store.saveSpec((current = { ...current, dirty: true }));
-      // Column, labels and state: pulled unless a local change waits to be shared.
-      const pullRest = !current.dirty && current.remoteUpdatedAt !== remote.updatedAt && !keep(local.id);
+      // Column, labels and state: pulled unless a local change of them waits to be shared. A spec that is dirty only
+      // for its text or comments has not changed them, so a move made on GitHub is still pulled.
+      const remoteRest = restOf(column, archived === true, remote.labels.includes(HUMAN_LABEL));
+      const movedThere = current.seenRest !== undefined && remoteRest !== current.seenRest && restOfSpec(current) === current.seenRest;
+      const pullRest = !keep(local.id) && (movedThere || (!current.dirty && current.remoteUpdatedAt !== remote.updatedAt));
       const pullText = local.seen ? verdict === 'pull' && !keep(local.id) : pullRest;
       if (pullRest || pullText) {
         // The label is the mark: added on GitHub it marks the spec, removed there it clears the mark.
@@ -550,7 +558,7 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
           ...current,
           ...(pullText ? { title, body, seen: seenAs(theirs) } : {}),
           ...(pullRest
-            ? { column, archived, humanNeeded, humanQuestions: humanNeeded === undefined ? undefined : current.humanQuestions, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt }
+            ? { column, archived, humanNeeded, humanQuestions: humanNeeded === undefined ? undefined : current.humanQuestions, url: remote.url, dirty: current.dirty || relabel, remoteUpdatedAt: remote.updatedAt, seenRest: remoteRest }
             : {}),
         };
         const changed =
@@ -563,6 +571,9 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
         // Held back: what is here is what was seen, so the next sync pulls, or reports a conflict after an edit.
         store.saveSpec({ ...current, seen: seenAs(current) });
       }
+      // In step with the issue: this is what was seen of the column, the archived state and the mark.
+      const settled = store.getSpec(local.id)!;
+      if (settled.seenRest !== remoteRest && restOfSpec(settled) === remoteRest) store.saveSpec({ ...settled, seenRest: remoteRest });
     }
     // Who claimed the spec is read from GitHub even when the local text is kept.
     const current = store.specByIssue(remote.number);

@@ -266,6 +266,12 @@ export class RunController {
       }
       const specs = store.specs();
       const inConflict = specs.filter((spec) => spec.theirs).map((spec) => spec.id);
+      // Said once in the run for each such spec, so the report shows why it was left alone.
+      for (const id of inConflict) {
+        if (handled.has(id) || skipped.has(`${id}:conflict`)) continue;
+        skipped.add(`${id}:conflict`);
+        this.step(runId, 'is in conflict with its issue; left alone', id);
+      }
       const selection: Selection = { flow: store.flow, specs, skip: new Set([...handled, ...store.running, ...inflight.keys(), ...inConflict]),...(await this.claimsSeen(specs)) };
       const next = nextSpec(selection);
       this.noteSkips(runId, selection, skipped);

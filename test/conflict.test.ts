@@ -176,3 +176,79 @@ test('a rewrite that ends after its spec was in conflict is discarded', async ()
   assert.equal(space.store.getSpec(id)!.body, 'mine');
   assert.ok(space.store.activity().some((entry) => entry.message.startsWith('discarded its rewrite')));
 });
+
+const move = (t: Awaited<ReturnType<typeof shared>>, from: string, to: string) => t.github.editIssue(t.number, { addLabels: [`flow:${to}`], removeLabels: [`flow:${from}`] });
+const columnLabels = (t: Awaited<ReturnType<typeof shared>>) => t.issue().labels.filter((label) => label.startsWith('flow:'));
+
+test('a move on GitHub is pulled, not reverted, when the local text is unshared and conflicts', async () => {
+  const t = await shared();
+  t.edit({ body: 'mine' });
+  await t.github.editIssue(t.number, { body: 'theirs' });
+  await move(t, 'backlog', 'plan');
+  await syncAll(t.store, t.github);
+  assert.deepEqual([t.spec().column, columnLabels(t), t.spec().body, t.issue().body, t.spec().theirs?.body], ['plan', ['flow:plan'], 'mine', 'theirs', 'theirs']);
+});
+
+test('a marked spec that is dirty again for a comment does not revert a later move or mark made on GitHub', async () => {
+  const t = await conflicted();
+  t.store.saveSpec({ ...t.spec(), pendingComments: ['**builder** (agent-mut agent): a note'], dirty: true, updatedAt: 'later' });
+  await move(t, 'backlog', 'plan');
+  await t.github.editIssue(t.number, { addLabels: ['human needed'] });
+  await syncAll(t.store, t.github);
+  assert.deepEqual([t.spec().column, columnLabels(t), t.issue().labels.includes('human needed'), t.spec().humanNeeded !== undefined], ['plan', ['flow:plan'], true, true]);
+  assert.deepEqual([t.spec().body, t.issue().body, t.spec().pendingComments], ['mine', 'theirs', []]);
+  assert.ok(t.github.comments.some((comment) => comment.body.includes('a note')));
+});
+
+test('a local edit is pushed and a move made on GitHub in the meantime is kept', async () => {
+  const t = await shared();
+  t.edit({ body: 'mine' });
+  await move(t, 'backlog', 'plan');
+  await syncAll(t.store, t.github);
+  assert.deepEqual([t.spec().column, columnLabels(t), t.issue().body, t.spec().theirs], ['plan', ['flow:plan'], 'mine', undefined]);
+});
+
+test('a move or an archive made here is still pushed while the text conflicts', async () => {
+  const moved = await shared();
+  moved.store.saveSpec({ ...moved.spec(), body: 'mine', column: 'plan', dirty: true, updatedAt: 'later' });
+  await moved.github.editIssue(moved.number, { body: 'theirs' });
+  await syncAll(moved.store, moved.github);
+  assert.deepEqual([moved.spec().column, columnLabels(moved), moved.issue().body, moved.spec().theirs?.body], ['plan', ['flow:plan'], 'theirs', 'theirs']);
+
+  const archived = await conflicted();
+  archived.store.saveSpec({ ...archived.spec(), archived: true, dirty: true, updatedAt: 'later' });
+  await syncAll(archived.store, archived.github);
+  assert.deepEqual([archived.issue().state, archived.issue().stateReason, archived.issue().body], ['closed', 'not_planned', 'theirs']);
+});
+
+test('"Take theirs" takes the newest version when the issue changed again', async () => {
+  const t = await conflicted();
+  await t.github.editIssue(t.number, { title: 'Newer', body: 'newer' });
+  await syncAll(t.store, t.github);
+  await takeTheirs(t.store, t.github, t.id, 'alice');
+  assert.deepEqual([t.spec().title, t.spec().body, t.spec().theirs], ['Newer', 'newer', undefined]);
+  await syncAll(t.store, t.github);
+  assert.deepEqual([t.issue().title, t.issue().body], ['Newer', 'newer']);
+});
+
+test('spec.keepMine through the registry writes the local text to the issue', async () => {
+  const t = await panel();
+  await t.act('spec.keepMine', { id: t.id });
+  await settle();
+  assert.deepEqual([t.github.issues.find((i) => i.number === t.number)!.title, t.store.getSpec(t.id)!.theirs], ['Mine', undefined]);
+});
+
+test('a failed push leaves "last seen" as it was, and the next sync pushes', async () => {
+  const t = await shared();
+  const seen = t.spec().seen;
+  t.edit({ body: 'mine' });
+  const editIssue = t.github.editIssue.bind(t.github);
+  t.github.editIssue = async () => {
+    throw new Error('HTTP 502');
+  };
+  await syncAll(t.store, t.github);
+  assert.deepEqual([t.spec().seen, t.spec().dirty, t.issue().body], [seen, true, 'v1']);
+  t.github.editIssue = editIssue;
+  await syncAll(t.store, t.github);
+  assert.deepEqual([t.issue().body, t.spec().theirs], ['mine', undefined]);
+});

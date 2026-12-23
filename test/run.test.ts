@@ -634,3 +634,16 @@ test('the "human needed" label follows the mark on the issue, in both directions
   assert.equal(store.getSpec(spec.id)!.humanNeeded, undefined);
   assert.ok(!labels().includes('human needed'));
 });
+
+test('a run leaves a spec in conflict alone, says so, and still does the others', async () => {
+  const b = board();
+  const marked = b.add('Marked');
+  b.store.saveSpec({ ...b.store.getSpec(marked.id)!, theirs: { hash: 'h', title: 'Marked', body: 'theirs' } });
+  const free = b.add('Free');
+  const run = b.controller.start();
+  await b.controller.idle();
+
+  assert.deepEqual([b.column(marked.id), b.column(free.id)], ['backlog', 'done']);
+  assert.ok(!b.calls.some((call) => call.id === marked.id));
+  assert.match(JSON.stringify(b.store.getRun(run.id)), /conflict/);
+});

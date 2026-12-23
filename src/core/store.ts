@@ -59,6 +59,8 @@ export interface Spec {
   completedAt?: string;
   /** The title and body as of the last pull or push; undefined before the first sync of an upgraded or rebuilt cache. */
   seen?: Seen;
+  /** The column, archived state and human-needed mark as of the last pull or push, so that a move on GitHub is told from a move here. */
+  seenRest?: string;
   /** The mark "conflict": the issue's title and body, which differ from the local ones; undefined when there is none. */
   theirs?: Stamp;
   /** How many times the spec was marked "conflict", so that an agent that started before a mark is told. */
@@ -559,6 +561,7 @@ export class Store extends EventEmitter {
         traceCount: typeof meta.traceCount === 'number' && Number.isInteger(meta.traceCount) && meta.traceCount > 0 ? meta.traceCount : undefined,
         completedAt: typeof meta.completedAt === 'string' ? meta.completedAt : undefined,
         seen: readSeen(meta.seen),
+        seenRest: typeof meta.seenRest === 'string' ? meta.seenRest : undefined,
         theirs: readStamp(meta.theirs),
         conflicts: typeof meta.conflicts === 'number' ? meta.conflicts : undefined,
         taken: typeof meta.taken === 'number' ? meta.taken : undefined,
