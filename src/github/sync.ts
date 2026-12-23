@@ -7,6 +7,7 @@
 // Each spec a sync pulled or pushed and changed, or failed to share, is one `sync-spec` trace, through the recorder
 // its caller passes (nothing of Langfuse is imported here).
 
+import { createHash } from 'node:crypto';
 import { FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
 import type { Flow } from '../core/flow.ts';
 import { DEFAULT_HARNESS, TOOL_HARNESSES, harnessById, toolUnavailable } from '../agents/harness.ts';
@@ -303,7 +304,7 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
       const { id, name: written } = parsed.agent;
       name = linked?.name ?? id ?? written;
       const other = id === undefined || id === (linked?.name ?? written) ? undefined : store.getAgent(id);
-      if (other && (linked || other.issue !== undefined)) {
+      if (other) {
         problem = `the id "${id}" belongs to another agent`;
         name = linked?.name ?? written;
       }
@@ -367,7 +368,8 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
       if (name !== undefined) {
         refused.add(name);
         // Remember the refused version with the local content now: the issue is written only after a later local edit.
-        const version = `${issue.number}@${issue.updatedAt}`;
+        // The body, not `updatedAt`: a comment on the issue is not a new version.
+        const version = `${issue.number}@${createHash('sha256').update(issue.body).digest('hex').slice(0, 16)}`;
         held.set(name, version);
         if (local && !store.refusedAgent(name)?.startsWith(`${version}|`)) store.setRefusedAgent(name, `${version}|${comparableAgent(local)}`);
       }

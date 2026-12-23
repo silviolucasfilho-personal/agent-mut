@@ -346,3 +346,46 @@ test('an old-format issue that names a harness agent-mut refuses is not rewritte
     assert.deepEqual(agent().tools, ['read']);
   }
 });
+
+for (const dirty of [false, true]) {
+  test(`an unlinked issue whose id names a local agent that was never shared is refused (${dirty ? 'edited' : 'untouched'} agent)`, async () => {
+    const github = team();
+    const store = new Store(tempProject());
+    const planner = store.getAgent('planner')!;
+    assert.equal(planner.issue, undefined);
+    store.saveAgent({ ...planner, dirty });
+    const { number } = await github.createIssue({ title: 'agent: writer', body: withSettings({ id: 'planner', tools: ['read', 'edit'] }), labels: [AGENT_ISSUE_LABEL] });
+    const issue = github.issues.find((i) => i.number === number)!;
+    const before = issue.body;
+
+    await syncAll(store, github);
+    assert.match(log(store), /the id "planner" belongs to another agent/);
+    assert.deepEqual([store.getAgent('planner')!.instructions, store.getAgent('planner')!.tools], [planner.instructions, planner.tools]);
+    assert.notEqual(store.getAgent('planner')!.issue, number);
+    assert.equal(store.getAgent('writer'), undefined);
+    assert.equal(issue.body, before);
+  });
+}
+
+test('a connected critic whose first line was renamed is restored under its id and stays connected', async () => {
+  const { github, store, issue } = await shared();
+  store.setFlow({ ...store.flow, columns: store.flow.columns.map((c) => (c.id === 'plan' ? { ...c, critics: ['writer'] } : c)) }, { dirty: true });
+  await syncAll(store, github);
+  await github.editIssue(issue.number, { body: renderAgentIssue(full).replace('**writer**', '**scribe**') });
+
+  const other = new Store(tempProject());
+  await syncAll(other, github);
+  assert.equal(other.getAgent('scribe'), undefined);
+  assert.deepEqual([other.getAgent('writer')!.role, other.getAgent('writer')!.issue], ['critic', issue.number]);
+  assert.deepEqual(other.flow.columns.find((c) => c.id === 'plan')!.critics, ['writer']);
+});
+
+test('a comment on a refused issue does not hold back a later local edit', async () => {
+  const { github, store, issue, agent } = await shared();
+  await github.editIssue(issue.number, { body: withSettings({ id: 'writer', tools: ['nope'] }) });
+  await syncAll(store, github);
+  store.saveAgent({ ...agent(), description: 'Mine.', dirty: true });
+  await github.comment(issue.number, 'A remark.');
+  await syncAll(store, github);
+  assert.equal(valid(issue.body).description, 'Mine.');
+});
