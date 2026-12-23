@@ -269,3 +269,35 @@ test('a pull of an old-format issue keeps the local tools, role and interface', 
   await syncAll(store, github);
   assert.deepEqual([agent().instructions, agent().tools, agent().role, agent().interface], ['Edited on GitHub.', ['read'], 'critic', screen]);
 });
+
+for (const [what, settings, reason] of [
+  ['tools on a harness without tools', { id: 'writer', harness: 'pi', tools: ['read'] }, /the tool "read" is not possible on/],
+  ['traces outside the Anthropic API', { id: 'writer', harness: 'claude', tools: ['read', 'traces'] }, /the tool "traces" is not possible on/],
+] as const) {
+  test(`a block that grants ${what} is refused: nothing changes here, nothing is created elsewhere`, async () => {
+    const { github, store, issue, agent } = await shared();
+    await github.editIssue(issue.number, { body: withSettings(settings, 'New words.') });
+    const body = issue.body;
+    await syncAll(store, github);
+    assert.deepEqual(settingsOf(agent()), settingsOf(full));
+    assert.match(log(store), reason);
+
+    const other = new Store(tempProject());
+    await syncAll(other, github);
+    assert.equal(other.getAgent('writer'), undefined);
+    assert.match(log(other), reason);
+    assert.equal(issue.body, body);
+  });
+}
+
+test('an old-format issue that moves an agent to Claude Code drops traces, and the migrated issue is accepted', async () => {
+  const { github, store, issue, agent } = await old({ harness: 'anthropic-api', tools: ['read', 'traces'] }, { instructions: 'Edited on GitHub.' });
+  const report = await syncAll(store, github);
+  assert.deepEqual([agent().harness, agent().tools], [undefined, ['read']]);
+  assert.match(report.notes.join('\n'), /cannot have "traces", so it was dropped/);
+  assert.deepEqual(valid(issue.body).tools, ['read']);
+
+  const other = new Store(tempProject());
+  await syncAll(other, github);
+  assert.deepEqual(other.getAgent('writer')!.tools, ['read']);
+});

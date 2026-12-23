@@ -11,7 +11,7 @@ import { FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabe
 import type { Flow } from '../core/flow.ts';
 import { DEFAULT_HARNESS, TOOL_HARNESSES, harnessById, toolUnavailable } from '../agents/harness.ts';
 import { AGENT_NAME, normalizeTools } from '../core/store.ts';
-import type { AgentDef, Spec, SpecComment, Store } from '../core/store.ts';
+import type { AgentDef, Spec, SpecComment, Store, Tool } from '../core/store.ts';
 import { AGENT_MARKER, parseAgentIssue, renderAgentIssue } from './agent-issue.ts';
 import type { StepRecorder } from '../agents/step-trace.ts';
 import type { GitHub, Issue, IssueComment } from './gh.ts';
@@ -324,12 +324,18 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
       // Only Claude Code, Google Antigravity and Anthropic API agents have tools.
       const hasTools = TOOL_HARNESSES.includes(harness ?? DEFAULT_HARNESS);
       // The old format says nothing about tools, role and interface: the local ones stay.
-      const tools = shared ? shared.tools : hasTools ? (local?.tools ?? []) : [];
+      const impossible = (tool: Tool): boolean => !hasTools || toolUnavailable(harness ?? DEFAULT_HARNESS, tool) !== undefined;
+      const kept = hasTools ? (local?.tools ?? []) : [];
+      // An old-format issue keeps the local tools that its harness can have; the others would be refused once migrated.
+      const tools = shared ? shared.tools : kept.filter((tool) => !impossible(tool));
       if (shared) {
-        const unfit = tools.find((tool) => !hasTools || toolUnavailable(harness ?? DEFAULT_HARNESS, tool) !== undefined);
+        const unfit = tools.find(impossible);
         if (unfit) problem = `the tool "${unfit}" is not possible on ${harnessById(harness ?? DEFAULT_HARNESS)!.name}`;
       } else if (!hasTools && local && local.tools.length > 0) {
         dropped = `The agent "${name}" now runs on ${harnessById(harness!)!.name}, which has no tools, so its tools were dropped.`;
+      } else if (tools.length < kept.length) {
+        const gone = kept.filter(impossible).map((tool) => `"${tool}"`).join(', ');
+        dropped = `The agent "${name}" now runs on ${harnessById(harness ?? DEFAULT_HARNESS)!.name}, which cannot have ${gone}, so it was dropped.`;
       }
       const role = shared ? shared.role : local?.role;
       next = {
