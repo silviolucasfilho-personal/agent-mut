@@ -122,8 +122,8 @@ export interface SpecUsage {
 }
 
 /**
- * What an agent may do beyond rewriting a spec. Tools are granted on this machine
- * and are never shared: `read` reads the repository, `edit` changes files in it,
+ * What an agent may do beyond rewriting a spec. Tools are shared with the agent
+ * through its issue: `read` reads the repository, `edit` changes files in it,
  * `publish` lets agent-mut push the agent's branch and open a pull request, `traces` gives an agent on the
  * Anthropic API two read-only tools over the Langfuse traces (`list_traces`, `get_trace`).
  */
@@ -1119,7 +1119,7 @@ export class Store extends EventEmitter {
     if (this.meta.flowDirty) parts.push(`flow:${JSON.stringify(this.flowValue)}`);
     if (this.meta.closeIssues.length > 0) parts.push(`close:${this.meta.closeIssues.join(',')}`);
     for (const agent of this.agents()) {
-      if (agent.dirty || agent.issue === undefined) parts.push(`agent:${JSON.stringify([agent.name, agent.description, agent.instructions])}`);
+      if (agent.dirty || agent.issue === undefined) parts.push(`agent:${JSON.stringify([agent.name, agent.description, agent.instructions, agent.harness, agent.model, agent.tools, agent.role, agent.interface])}`);
     }
     for (const spec of this.specMap.values()) {
       if (spec.dirty) parts.push(`spec:${spec.id}:${spec.updatedAt}:${spec.pendingComments.length}`);

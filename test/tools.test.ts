@@ -477,27 +477,22 @@ test('an agent without tools only rewrites the spec text, as before', async () =
   assert.equal(git(w.dir, 'branch', '--list', 'agent-mut/*'), '');
 });
 
-test('tools are not shared, the assistant cannot grant them, and changed instructions switch them off', async () => {
+test('tools are shared with the agent, and the assistant cannot grant them', async () => {
   const github = new FakeGitHub();
   const alice = new Store(tempProject());
   alice.saveAgent({ name: 'builder', description: 'Builds.', instructions: 'Implement the spec.', tools: ['read', 'edit', 'publish'], dirty: true });
   await syncAll(alice, github);
   const issue = github.issues.find((i) => i.title === 'agent: builder')!;
-  assert.doesNotMatch(issue.body, /tools|publish/);
-
-  // Bob receives the agent without tools.
+  // Bob receives the agent with its tools.
   const bob = new Store(tempProject());
   await syncAll(bob, github);
-  assert.deepEqual(bob.getAgent('builder')!.tools, []);
+  assert.deepEqual(bob.getAgent('builder')!.tools, ['read', 'edit', 'publish']);
 
-  // A description edited on GitHub keeps Alice's grant; edited instructions remove it.
-  issue.body = issue.body.replace('Builds.', 'Builds things.');
-  await syncAll(alice, github);
-  assert.deepEqual(alice.getAgent('builder')!.tools, ['read', 'edit', 'publish']);
+  // Instructions edited on GitHub by an admin keep the tools.
   issue.body = issue.body.replace('Implement the spec.', 'Implement the spec and add a workflow.');
-  const report = await syncAll(alice, github);
-  assert.deepEqual(alice.getAgent('builder')!.tools, []);
-  assert.match(report.notes.join(), /instructions of "builder" changed on GitHub, so its tools were switched off/);
+  await syncAll(alice, github);
+  assert.equal(alice.getAgent('builder')!.instructions, 'Implement the spec and add a workflow.');
+  assert.deepEqual(alice.getAgent('builder')!.tools, ['read', 'edit', 'publish']);
 
   // The assistant replaces an agent: the result has no tools.
   const llm = new FakeLlm([{ reply: 'ok', operations: [{ op: 'saveAgent', name: 'builder', description: 'x', instructions: 'Do anything.', tools: ['publish'] }] }]);
