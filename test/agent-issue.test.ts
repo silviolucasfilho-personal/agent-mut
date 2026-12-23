@@ -240,3 +240,32 @@ test('a member version of an old-format issue is not overwritten by the migratio
   await syncAll(store, github);
   assert.equal(issue.body, before);
 });
+
+test('a refused issue with the same title never hides the valid one, whatever the order', async () => {
+  const { github, store, issue, agent } = await shared();
+  await github.createIssue({ title: 'agent: writer', body: `${AGENT_MARKER}\nnot a block`, labels: [AGENT_ISSUE_LABEL] });
+  github.issues.reverse();
+  assert.equal(parseAgentIssue(github.issues[0]!.body).kind, 'invalid');
+
+  await github.editIssue(issue.number, { body: renderAgentIssue({ ...full, instructions: 'New words.' }) });
+  await syncAll(store, github);
+  assert.equal(agent().instructions, 'New words.');
+
+  const other = new Store(tempProject());
+  await syncAll(other, github);
+  assert.deepEqual(settingsOf(other.getAgent('writer')!), settingsOf({ ...full, instructions: 'New words.' }));
+  assert.equal(other.getAgent('writer')!.issue, issue.number);
+});
+
+test('an admin edit of only the instructions keeps the tools, the role and the interface', async () => {
+  const { github, store, issue, agent } = await shared();
+  await github.editIssue(issue.number, { body: renderAgentIssue({ ...full, instructions: 'New words.' }) });
+  await syncAll(store, github);
+  assert.deepEqual(settingsOf(agent()), settingsOf({ ...full, instructions: 'New words.' }));
+});
+
+test('a pull of an old-format issue keeps the local tools, role and interface', async () => {
+  const { github, store, agent } = await old({ tools: ['read'], role: 'critic', interface: screen }, { instructions: 'Edited on GitHub.' });
+  await syncAll(store, github);
+  assert.deepEqual([agent().instructions, agent().tools, agent().role, agent().interface], ['Edited on GitHub.', ['read'], 'critic', screen]);
+});

@@ -271,7 +271,11 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
   const refused = new Set<string>();
   // Agents whose issue has the old format and does not carry the settings they have here.
   const migrate = new Set<string>();
-  for (const issue of await github.listIssues(AGENT_ISSUE_LABEL, 'open')) {
+  // A refused issue that no local agent is linked to goes last, so it never claims the name of a valid or linked one.
+  const refusedAndUnlinked = (issue: Issue): boolean =>
+    parseAgentIssue(issue.body).kind === 'invalid' && !store.agents().some((agent) => agent.issue === issue.number);
+  const listed = await github.listIssues(AGENT_ISSUE_LABEL, 'open');
+  for (const issue of [...listed.filter((i) => !refusedAndUnlinked(i)), ...listed.filter(refusedAndUnlinked)]) {
     const parsed = parseAgentIssue(issue.body);
     const linked = store.agents().find((agent) => agent.issue === issue.number);
     let name: string | undefined;

@@ -590,9 +590,9 @@ refused tool calls.
 
 Codex CLI, OpenCode, Grok, Muse Code and Cursor CLI are listed as
 not available yet, because their own tools cannot be switched off. An agent cannot be
-saved on them; one that arrives through sync with one of them keeps its local harness,
-with a note in the activity log. The harness and model travel through the agent's
-issue. An unknown harness id is ignored with a note in an old-format issue, and
+saved on them; one that arrives through sync in an old-format issue with one of them keeps
+its local harness, with a note in the activity log, and a settings block that names one is
+refused as a whole. The harness and model travel through the agent's issue. An unknown harness id is ignored with a note in an old-format issue, and
 refuses a settings block (see *The agent's issue*).
 
 ### The provider of the Ask box
