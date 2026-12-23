@@ -54,6 +54,8 @@ export interface AgentOutcome {
   critique?: Critique;
   /** An approved pull request that GitHub could not merge: the base branch is merged in again and it is reviewed again. */
   stale?: boolean;
+  /** The agent's rewrite of the text was not applied, because the spec was marked "conflict" meanwhile. */
+  discarded?: boolean;
   /** Set when a budget stopped the agent: the scope and the limit reached, e.g. "spec: attempts 3/3". */
   budget?: { scope: 'spec' | 'run'; limit: string };
   denied: string[];
@@ -263,7 +265,8 @@ export class RunController {
         continue;
       }
       const specs = store.specs();
-      const selection: Selection = { flow: store.flow, specs, skip: new Set([...handled, ...store.running, ...inflight.keys()]), ...(await this.claimsSeen(specs)) };
+      const inConflict = specs.filter((spec) => spec.theirs).map((spec) => spec.id);
+      const selection: Selection = { flow: store.flow, specs, skip: new Set([...handled, ...store.running, ...inflight.keys(), ...inConflict]),...(await this.claimsSeen(specs)) };
       const next = nextSpec(selection);
       this.noteSkips(runId, selection, skipped);
       if (!next) {
@@ -331,6 +334,7 @@ export class RunController {
       if (spec.humanNeeded !== undefined) return this.step(runId, 'marked "human needed" meanwhile; left alone', specId);
       if (expected !== undefined && spec.column !== expected) return this.step(runId, `was moved to ${column.title} by a person; left there`, specId);
       if (column.closes) return this.step(runId, `is in ${column.title}: done`, specId);
+      if (spec.theirs) return this.step(runId, 'is in conflict with its issue; left alone', specId);
 
       let outcome: AgentOutcome | undefined;
       if (column.agent && store.getAgent(column.agent)) {
@@ -360,6 +364,7 @@ export class RunController {
         this.step(runId, `${column.agent} finished in ${Math.round((Date.now() - began) / 1000)}s`, specId, outcome.commands);
         const problem = this.problem(outcome);
         if (problem) return this.park(runId, specId, problem);
+        if (outcome.discarded) return this.step(runId, `the rewrite was discarded because of a conflict; the spec stays in ${column.title}`, specId);
         // A merged spec is done: a question asked alongside the merge does not mark it again.
         if (outcome.ask && !outcome.merged) {
           const questions = outcome.questions ?? sanitizeQuestions({ question: outcome.ask });
@@ -469,6 +474,10 @@ export class RunController {
       this.step(runId, `was not moved to ${target.title}: a person changed it, or the column is full`, specId);
       return false;
     }
+    if (latest.theirs) {
+      this.step(runId, `was not moved to ${target.title}: resolve the conflict first`, specId, undefined, true);
+      return false;
+    }
     // The rules of the flow apply to a run too: a refused move leaves the card where it is and says why.
     const check = checkMove(store.flow, latest, fromColumn, target.id);
     const mover = { actor: 'run', run: runId, metadata: { to_column: target.id } };
@@ -488,7 +497,7 @@ export class RunController {
     const { store } = this.context;
     const latest = store.getSpec(specId);
     const target = store.flow.columns.find((c) => c.id === origin);
-    if (latest && target && expected !== undefined && latest.column === expected && latest.humanNeeded === undefined) {
+    if (latest && target && expected !== undefined && latest.column === expected && latest.humanNeeded === undefined && !latest.theirs) {
       store.saveSpec({ ...latest, column: target.id, dirty: true, updatedAt: now() });
       void recordStep(this.context, latest, 'move-card', {
         actor: 'run',

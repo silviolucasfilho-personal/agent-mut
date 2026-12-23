@@ -18,7 +18,7 @@ import type { CustomScreen, CustomizeSession } from './views/custom.ts';
 import { applyChanges, screenOf, validateChanges } from '../core/customize.ts';
 import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyView } from '../core/dataview.ts';
 import type { Change } from '../core/customize.ts';
-import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, traceView, screenFields, agentData, archivedData, boardData, commentData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines, viewTraceRows } from './views/data.ts';
+import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, traceView, screenFields, agentData, archivedData, boardData, commentData, conflictData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines, viewTraceRows } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
 import type { ActivityView } from './views/data.ts';
@@ -607,11 +607,16 @@ export class Dashboard {
     this.readTraceRows = undefined;
     // Each spec starts with its saved dependencies and a collapsed picker.
     this.deps = { sel: [...(spec.dependencies ?? [])], picker: DEFAULT_DEP_PICKER };
-    this.surfaces.create(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, id, this.deps), { spec: editorData(this.store, spec, this.traceLink), traces, history });
+    this.surfaces.create(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, id, this.deps), { spec: editorData(this.store, spec, this.traceLink), traces, history, conflictNote: '' });
     this.editing = { id, updatedAt: spec.updatedAt, running: this.store.running.has(id) };
     this.refreshChatPanel();
     // Opening the panel is one of the two moments the traces are read; the other is Refresh. The read never throws.
     if (reads) void this.readTraces(id).catch(() => {});
+  }
+
+  /** Says in the open Spec panel why "Keep mine" or "Take theirs" was refused; '' clears it. */
+  conflictNote(id: string, text: string): void {
+    if (this.editingSpec === id) this.surfaces.setData(EDITOR_SURFACE, '/conflictNote', text);
   }
 
   // The Dependencies section of the Spec panel. Nothing is saved until Save, which sends `/spec/depSel`; an action for
@@ -1100,6 +1105,9 @@ export class Dashboard {
       const progress = this.store.running.has(spec.id) ? specProgress(this.store, spec.id) : '';
       if (data?.spec?.progress !== progress) this.surfaces.setData(EDITOR_SURFACE, '/spec/progress', progress);
       // The step count grows with every traced step.
+      // A conflict is marked, refreshed and cleared without a change of the local text.
+      const conflict = conflictData(spec);
+      if (JSON.stringify(data?.spec?.conflict) !== JSON.stringify(conflict)) this.surfaces.setData(EDITOR_SURFACE, '/spec/conflict', conflict);
       const traces = traceText(spec, this.traceLink);
       if (data?.spec?.traces !== traces) this.surfaces.setData(EDITOR_SURFACE, '/spec/traces', traces);
       const comments = commentData(this.store, spec.id);

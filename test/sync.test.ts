@@ -324,18 +324,17 @@ test('a second workspace pulls everything, and remote edits reach the first', as
   assert.deepEqual([pulled.title, pulled.column, pulled.dirty], ['Login with SSO', 'ideas', false]);
 });
 
-test('a local change wins over the remote copy until it is shared', async () => {
+test('a local change to the text is pushed when the issue did not change', async () => {
   const store = new Store(tempProject());
   const github = new FakeGitHub();
   const spec = store.createSpec({ title: 'Login', body: 'v1' });
   await syncAll(store, github);
   const number = store.getSpec(spec.id)!.issue!;
 
-  await github.editIssue(number, { body: 'remote edit' });
   store.saveSpec({ ...store.getSpec(spec.id)!, body: 'local edit', dirty: true, updatedAt: 'later' });
   await syncAll(store, github);
   assert.equal(github.issues.find((i) => i.number === number)!.body, 'local edit');
-  assert.equal(store.getSpec(spec.id)!.body, 'local edit');
+  assert.equal(store.getSpec(spec.id)!.theirs, undefined);
 });
 
 test('issues without a usable column land in the first one and are relabelled', async () => {

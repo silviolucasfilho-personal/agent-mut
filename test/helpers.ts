@@ -71,21 +71,29 @@ export class FakeGitHub implements GitHub {
     return this.issues.filter((i) => i.labels.includes(label) && (state === 'all' || i.state === 'open')).map((i) => structuredClone(i));
   }
 
-  async createIssue(input: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string }> {
+  /** What GitHub stores of a body it is sent; a test sets it to store other text than was sent. */
+  stored: (body: string) => string = (body) => body;
+
+  async createIssue(input: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string; title: string; body: string }> {
     const number = this.issues.length + 1;
     const url = `https://github.com/${this.repo}/issues/${number}`;
-    const issue: Issue = { number, title: input.title, body: input.body, labels: [...input.labels], state: 'open', updatedAt: '', url, assignees: [] };
+    const issue: Issue = { number, title: input.title, body: this.stored(input.body), labels: [...input.labels], state: 'open', updatedAt: '', url, assignees: [] };
     this.issues.push(issue);
     this.touch(issue, 'labeled');
-    return { number, url };
+    return { number, url, title: issue.title, body: issue.body };
   }
 
-  async editIssue(number: number, input: { title?: string; body?: string; addLabels?: string[]; removeLabels?: string[] }): Promise<void> {
+  async editIssue(number: number, input: { title?: string; body?: string; addLabels?: string[]; removeLabels?: string[] }): Promise<{ title: string; body: string } | undefined> {
     const issue = this.get(number);
     if (input.title !== undefined) issue.title = input.title;
-    if (input.body !== undefined) issue.body = input.body;
+    if (input.body !== undefined) issue.body = this.stored(input.body);
     issue.labels = [...new Set([...issue.labels, ...(input.addLabels ?? [])])].filter((l) => !(input.removeLabels ?? []).includes(l));
     this.touch(issue, 'labeled');
+    return { title: issue.title, body: issue.body };
+  }
+
+  async getIssue(number: number): Promise<Issue> {
+    return structuredClone(this.get(number));
   }
 
   async setState(number: number, state: 'open' | 'closed', options: { notPlanned?: boolean } = {}): Promise<void> {

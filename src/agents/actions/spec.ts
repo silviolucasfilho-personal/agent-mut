@@ -1,15 +1,17 @@
 // The built-in agent that owns the specs: it creates, edits, moves, archives and restores them,
 // records a person's answers, and applies the rules of the flow when a spec changes.
 
+import { conflictRefusal, markOlderSave, textHash } from '../../core/conflict.ts';
+import type { Text } from '../../core/conflict.ts';
 import { DONE_MODES } from '../../core/doneFilter.ts';
 import { checkMove } from '../../core/flow.ts';
 import { questionsToAnswer } from '../../core/questions.ts';
 import type { HumanQuestion } from '../../core/questions.ts';
 import type { Spec } from '../../core/store.ts';
 import type { GitHub } from '../../github/gh.ts';
-import { syncOnce } from '../../github/sync.ts';
+import { keepMine, syncOnce, takeTheirs } from '../../github/sync.ts';
 import { ANSWER_SURFACE, ARCHIVE_SURFACE } from '../dashboard.ts';
-import { recordStep, stepRecorder } from '../step-trace.ts';
+import { recordStep, signedInLogin, stepRecorder } from '../step-trace.ts';
 import { errorMessage, textOf } from '../runtime.ts';
 import type { Agent, Context } from '../runtime.ts';
 import { isRecord, now } from '../steps/shared.ts';
@@ -38,6 +40,7 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
     void recordStep(context, spec, 'move-card', { outcome: 'blocked', reason, metadata: { to_column: column } });
     throw new Error(reason);
   };
+  if (moved && spec.theirs) refuse(conflictRefusal(spec));
   if (moved) {
     const check = checkMove(store.flow, { body }, spec.column, column);
     if (!check.allowed) refuse(check.message);
@@ -46,7 +49,8 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
     refuse(`"${target.title}" already holds its limit of ${target.wipLimit} specs.`);
   }
   // Moving the card is one of the ways a person clears the "human needed" mark.
-  const next: Spec = { ...spec, title, body, column, dependencies: dependencies.length > 0 ? dependencies : undefined, dirty: true, updatedAt: now(), ...(moved ? { humanNeeded: undefined, humanQuestions: undefined } : {}) };
+  // While in conflict the text is not shared, so an edit of it does not make the local column win over GitHub's.
+  const next: Spec = { ...spec, title, body, column, dependencies: dependencies.length > 0 ? dependencies : undefined, dirty: spec.theirs ? spec.dirty : true, updatedAt: now(),...(moved ? { humanNeeded: undefined, humanQuestions: undefined } : {}) };
   store.saveSpec(next);
   // Each step is traced once it is done, with the spec as it was at the start.
   if (moved) void recordStep(context, spec, 'move-card', { outcome: 'done', metadata: { to_column: column }, log: { agent: 'spec', message: `moved "${title}" to ${target.title}` } });
@@ -61,6 +65,34 @@ export function createSpec(context: Context, title: string, body: string | undef
   const spec = context.store.createSpec({ title, body });
   void recordStep(context, spec, 'create-spec', { outcome: 'done', input: { title, text: body }, log: { agent: 'spec', message: `created "${title}"` } });
   return spec;
+}
+
+/** The title and body an editor loaded, as its buttons send them back; undefined from the command line. */
+function loadedText(value: unknown): Text | undefined {
+  return isRecord(value) && typeof value.title === 'string' && typeof value.body === 'string' ? { title: value.title, body: value.body } : undefined;
+}
+
+/** "Keep mine" or "Take theirs", from the panel or the command line. The panel also shows why one was refused. */
+async function resolveConflict(context: Context, input: Record<string, unknown>, choose: typeof keepMine, label: string): Promise<void> {
+  const { store, dashboard, github } = context;
+  const id = typeof input.id === 'string' ? input.id.trim() : '';
+  try {
+    const spec = store.getSpec(id);
+    if (!spec) throw new Error('That spec no longer exists.');
+    if (!spec.theirs) throw new Error(`"${spec.title}" has no conflict to resolve.`);
+    if (!github) throw new Error('No GitHub repository was found, so the issue cannot be read.');
+    // "Take theirs" must not lose typing: the panel sends what it holds and what it loaded.
+    const loaded = loadedText(input.loaded);
+    if (choose === takeTheirs && loaded && textHash({ title: String(input.title ?? ''), body: String(input.body ?? '') }) !== textHash(loaded)) {
+      throw new Error('Save or discard your edits first.');
+    }
+    dashboard.conflictNote(id, '');
+    const title = await choose(store, github, id, (await signedInLogin(context)) ?? 'a person');
+    dashboard.status(`${label}: resolved the conflict of "${title}".`);
+  } catch (error) {
+    dashboard.conflictNote(id, errorMessage(error));
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -167,16 +199,34 @@ export const specAgent: Agent = {
     },
     save: (input, context) => {
       const selected = Array.isArray(input.column) ? input.column[0] : input.column;
-      const body = typeof input.body === 'string' ? input.body.slice(0, 60_000) : undefined;
-      const spec = changeSpec(context, textOf(input, 'id', 60), {
-        title: textOf(input, 'title', 200),
+      let body = typeof input.body === 'string' ? input.body.slice(0, 60_000) : undefined;
+      let title: string | undefined = textOf(input, 'title', 200);
+      const id = textOf(input, 'id', 60);
+      const before = context.store.getSpec(id);
+      const loaded = loadedText(input.loaded);
+      // An editor that holds an older text: untouched, it keeps the stored text; typed in, the typed text is saved and marked.
+      let older = false;
+      if (before && loaded && textHash(loaded) !== textHash(before)) {
+        const typed = { title: title || before.title, body: body ?? before.body };
+        if (textHash(typed) === textHash(loaded)) title = body = undefined;
+        else older = textHash(typed) !== textHash(before);
+      }
+      const spec = changeSpec(context, id, {
+        title,
         body,
         column: typeof selected === 'string' ? selected : undefined,
         // Absent from the action: the stored dependencies stay as they are.
         dependencies: Array.isArray(input.dependencies) ? input.dependencies.filter((d): d is string => typeof d === 'string') : undefined,
       });
+      if (older && loaded && markOlderSave(context.store, id, loaded)) {
+        const why = 'This spec changed elsewhere while you were editing; choose Keep mine or Take theirs.';
+        context.store.log('spec', `saved "${spec.title}" from an editor with an older text, and marked it "conflict"`);
+        return context.dashboard.status(why);
+      }
       context.dashboard.status(`Saved "${spec.title}".`);
     },
+    keepMine: (input, context) => resolveConflict(context, input, keepMine, 'Keep mine'),
+    takeTheirs: (input, context) => resolveConflict(context, input, takeTheirs, 'Take theirs'),
     // The Dependencies section of the Spec panel: these change `/spec/depSel` and the picker only; Save persists them.
     depToggle: (input, { dashboard }) => dashboard.toggleDepPicker(textOf(input, 'id', 60)),
     depFilter: (input, { dashboard }) => dashboard.applyDepFilter(textOf(input, 'id', 60), textOf(input, 'filter', 200), input.showDone === true),
@@ -189,6 +239,7 @@ export const specAgent: Agent = {
       if (!column.agent) throw new Error(`The column "${column.title}" has no agent. Assign one in the Flow tab.`);
       if (!context.store.getAgent(column.agent)) throw new Error(`The agent "${column.agent}" no longer exists.`);
       if (spec.humanNeeded !== undefined) throw new Error(`"${spec.title}" is marked "human needed" (${spec.humanNeeded}). Clear the mark first.`);
+      if (spec.theirs) throw new Error(conflictRefusal(spec));
       context.dashboard.status(`${column.agent} is working on "${spec.title}"…`);
       void runColumnAgent(context, spec.id);
     },

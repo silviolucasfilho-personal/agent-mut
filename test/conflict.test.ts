@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { compare, pushedAs, seenAs } from '../src/core/conflict.ts';
+import { Store } from '../src/core/store.ts';
+import { keepMine, syncAll, takeTheirs } from '../src/github/sync.ts';
+import { applyUpdate } from '../web/redraw.js';
+import { FakeGitHub, FakeLlm, settle, tempProject, workspace } from './helpers.ts';
+
+/** A spec that was shared once. */
+async function shared() {
+  const store = new Store(tempProject());
+  const github = new FakeGitHub();
+  const { id } = store.createSpec({ title: 'Login', body: 'v1' });
+  await syncAll(store, github);
+  const number = store.getSpec(id)!.issue!;
+  const spec = () => store.getSpec(id)!;
+  const issue = () => github.issues.find((i) => i.number === number)!;
+  const edit = (patch: { title?: string; body?: string }) => store.saveSpec({ ...spec(), ...patch, dirty: true, updatedAt: `${Math.random()}` });
+  const lines = (part: string) => store.activity().filter((entry) => entry.message.includes(part)).length;
+  return { store, github, id, number, spec, issue, edit, lines };
+}
+
+async function conflicted() {
+  const t = await shared();
+  t.edit({ body: 'mine' });
+  await t.github.editIssue(t.number, { body: 'theirs' });
+  await syncAll(t.store, t.github);
+  return t;
+}
+
+test('the comparison has five outcomes, for title and body as one version', () => {
+  const seen = seenAs({ title: 'A', body: 'x\ny' });
+  const at = (title: string, body = 'x\ny') => ({ title, body });
+  assert.equal(compare(seen, at('A'), at('A', 'x\r\ny')), 'none');
+  assert.equal(compare(seen, at('A'), at('B')), 'pull');
+  assert.equal(compare(seen, at('B'), at('A')), 'push');
+  assert.equal(compare(seen, at('B'), at('B')), 'record');
+  assert.equal(compare(seen, at('B'), at('C')), 'conflict');
+  assert.equal(compare(seen, at('B'), at('A', 'z')), 'conflict');
+  // GitHub stored other text than it was sent: neither side changed.
+  assert.equal(compare(pushedAs(at('A', 'sent'), at('A', 'kept')), at('A', 'sent'), at('A', 'kept')), 'none');
+});
+
+test('edits on both sides overwrite neither, mark the spec once and follow the issue', async () => {
+  const t = await conflicted();
+  assert.deepEqual([t.spec().body, t.issue().body, t.spec().theirs?.body], ['mine', 'theirs', 'theirs']);
+  await syncAll(t.store, t.github);
+  assert.equal(t.lines('is in conflict'), 1);
+
+  // Column, labels and comments still sync, without a title or body.
+  await t.github.editIssue(t.number, { body: 'newer', addLabels: ['flow:plan'], removeLabels: ['flow:backlog'] });
+  await syncAll(t.store, t.github);
+  assert.deepEqual([t.spec().column, t.spec().body, t.spec().theirs?.body, t.issue().body], ['plan', 'mine', 'newer', 'newer']);
+
+  // The sides become equal: the mark clears by itself.
+  t.edit({ body: 'newer' });
+  await syncAll(t.store, t.github);
+  assert.equal(t.spec().theirs, undefined);
+});
+
+test('a reload keeps the mark, and a workspace without "last seen" records it with today\'s rule', async () => {
+  const t = await conflicted();
+  const loaded = new Store(t.store.projectDir).getSpec(t.id)!;
+  assert.deepEqual([loaded.theirs, loaded.seen, loaded.conflicts], [t.spec().theirs, t.spec().seen, 1]);
+
+  const old = await shared();
+  old.store.saveSpec({ ...old.spec(), seen: undefined });
+  await old.github.editIssue(old.number, { body: 'remote' });
+  await syncAll(old.store, old.github);
+  assert.deepEqual([old.spec().body, old.spec().theirs, old.spec().seen?.issue.body], ['remote', undefined, 'remote']);
+});
+
+test('text that GitHub alters is not rewritten by a later sync', async () => {
+  const t = await shared();
+  t.github.stored = (body) => `${body}!`;
+  t.edit({ body: 'v2' });
+  await syncAll(t.store, t.github);
+  const updated = t.issue().updatedAt;
+  await syncAll(t.store, t.github);
+  assert.deepEqual([t.spec().body, t.issue().body, t.issue().updatedAt, t.spec().theirs], ['v2', 'v2!', updated, undefined]);
+});
+
+test('"Keep mine" and "Take theirs" write their side, and nothing when the issue changed again', async () => {
+  const mine = await conflicted();
+  await mine.github.editIssue(mine.number, { body: 'newer' });
+  await assert.rejects(keepMine(mine.store, mine.github, mine.id, 'alice'), /choose again/);
+  assert.deepEqual([mine.issue().body, mine.spec().theirs?.body], ['newer', 'newer']);
+  await keepMine(mine.store, mine.github, mine.id, 'alice');
+  assert.deepEqual([mine.issue().body, mine.spec().body, mine.spec().theirs, mine.lines('alice chose "Keep mine"')], ['mine', 'mine', undefined, 1]);
+  await syncAll(mine.store, mine.github);
+  assert.equal(mine.spec().theirs, undefined);
+  await assert.rejects(keepMine(mine.store, mine.github, mine.id, 'alice'), /no conflict/);
+
+  const theirs = await conflicted();
+  await takeTheirs(theirs.store, theirs.github, theirs.id, 'alice');
+  assert.deepEqual([theirs.spec().body, theirs.issue().body, theirs.spec().theirs, theirs.lines('alice chose "Take theirs"')], ['theirs', 'theirs', undefined, 1]);
+});
+
+test('a failed write keeps the mark', async () => {
+  const t = await conflicted();
+  t.github.editIssue = async () => {
+    throw new Error('HTTP 502');
+  };
+  await assert.rejects(keepMine(t.store, t.github, t.id, 'alice'), /502/);
+  assert.equal(t.spec().theirs?.body, 'theirs');
+});
+
+/** A workspace with a spec in conflict. */
+async function panel() {
+  const github = new FakeGitHub();
+  const space = workspace({ github, llm: new FakeLlm() });
+  const { id } = space.store.createSpec({ title: 'Login', body: 'v1' });
+  await syncAll(space.store, github);
+  const number = space.store.getSpec(id)!.issue!;
+  space.store.saveSpec({ ...space.store.getSpec(id)!, title: 'Mine', dirty: true, updatedAt: 'later' });
+  await github.editIssue(number, { title: 'Theirs' });
+  await syncAll(space.store, github);
+  await settle();
+  return { ...space, github, id, number };
+}
+
+test('the card and the panel show a title conflict, moves and the agent are refused, and unsaved edits block "Take theirs"', async () => {
+  const t = await panel();
+  await t.act('spec.open', { id: t.id });
+  const editor = t.surfaces.data('spec_editor') as any;
+  assert.deepEqual([editor.spec.conflict[0].mineTitle, editor.spec.conflict[0].theirsTitle], ['Mine', 'Theirs']);
+  assert.equal((t.surfaces.data('app') as any).board.backlog[0].state, 'conflict');
+
+  await t.act('spec.move', { card: t.id, column: 'plan' });
+  await t.act('spec.run', { id: t.id });
+  assert.equal(t.store.getSpec(t.id)!.column, 'backlog');
+
+  await t.act('spec.takeTheirs', { id: t.id, title: 'typed', body: 'v1', loaded: { title: 'Mine', body: 'v1' } });
+  assert.equal(t.store.getSpec(t.id)!.title, 'Mine');
+  assert.match((t.surfaces.data('spec_editor') as any).conflictNote, /Save or discard/);
+
+  await t.act('spec.takeTheirs', { id: t.id });
+  assert.equal(t.store.getSpec(t.id)!.title, 'Theirs');
+
+  // An editor that still holds the older text saves what was typed, marked: nothing is pushed over theirs.
+  await t.act('spec.save', { id: t.id, title: 'Typed', body: 'v1', loaded: { title: 'Mine', body: 'v1' } });
+  await syncAll(t.store, t.github);
+  assert.deepEqual([t.store.getSpec(t.id)!.title, t.github.issues.find((i) => i.number === t.number)!.title, t.store.getSpec(t.id)!.theirs?.title], ['Typed', 'Theirs', 'Theirs']);
+});
+
+test('the renderer keeps typed text when "Take theirs" reloads the panel', () => {
+  const held = { id: 's1', title: 'A', body: 'typed', loaded: { title: 'A', body: 'v1' }, taken: 0 };
+  const next = { id: 's1', title: 'B', body: 'v2', loaded: { title: 'B', body: 'v2' }, taken: 1 };
+  const apply = (spec: object) => {
+    const surface = { components: new Map(), data: { spec } };
+    applyUpdate(surface, { updateDataModel: { path: '/spec', value: next } });
+    return (surface.data as any).spec;
+  };
+  assert.deepEqual([apply(held).body, apply(held).loaded.body], ['typed', 'v1']);
+  assert.equal(apply({ ...held, body: 'v1' }).body, 'v2');
+});
+
+test('a rewrite that ends after its spec was in conflict is discarded', async () => {
+  const github = new FakeGitHub();
+  let finish = (_answer: unknown): void => {};
+  const llm = new FakeLlm();
+  llm.json = () => new Promise((resolve) => (finish = resolve));
+  const space = workspace({ github, llm });
+  const { id } = space.store.createSpec({ title: 'Login', body: 'v1', column: 'spec' });
+  await syncAll(space.store, github);
+  await space.act('spec.run', { id });
+  await settle();
+
+  space.store.saveSpec({ ...space.store.getSpec(id)!, body: 'mine', dirty: true, updatedAt: 'later' });
+  await github.editIssue(space.store.getSpec(id)!.issue!, { body: 'theirs' });
+  await syncAll(space.store, github);
+  await keepMine(space.store, github, id, 'alice');
+  finish({ body: 'rewritten', comment: 'done' });
+  await settle();
+
+  assert.equal(space.store.getSpec(id)!.body, 'mine');
+  assert.ok(space.store.activity().some((entry) => entry.message.startsWith('discarded its rewrite')));
+});

@@ -6,6 +6,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, w
 import { join } from 'node:path';
 import type { Component } from '../a2ui/protocol.ts';
 import { harnessById } from '../agents/harness.ts';
+import { readSeen, readStamp } from './conflict.ts';
+import type { Seen, Stamp } from './conflict.ts';
 import { defaultFlow, fallbackColumn, normalizeFlow } from './flow.ts';
 import type { Flow } from './flow.ts';
 import { parseActivity } from './activity.ts';
@@ -55,6 +57,14 @@ export interface Spec {
   traceCount?: number;
   /** When the spec entered a closing column (ISO 8601); undefined for specs that were done before it was recorded. */
   completedAt?: string;
+  /** The title and body as of the last pull or push; undefined before the first sync of an upgraded or rebuilt cache. */
+  seen?: Seen;
+  /** The mark "conflict": the issue's title and body, which differ from the local ones; undefined when there is none. */
+  theirs?: Stamp;
+  /** How many times the spec was marked "conflict", so that an agent that started before a mark is told. */
+  conflicts?: number;
+  /** How many times "Take theirs" replaced the local text, so that an open editor keeps what was typed meanwhile. */
+  taken?: number;
 }
 
 /** A comment of a spec's GitHub issue, pulled by sync. Read-only in agent-mut; `id` is the GitHub comment id. */
@@ -548,6 +558,10 @@ export class Store extends EventEmitter {
             : undefined,
         traceCount: typeof meta.traceCount === 'number' && Number.isInteger(meta.traceCount) && meta.traceCount > 0 ? meta.traceCount : undefined,
         completedAt: typeof meta.completedAt === 'string' ? meta.completedAt : undefined,
+        seen: readSeen(meta.seen),
+        theirs: readStamp(meta.theirs),
+        conflicts: typeof meta.conflicts === 'number' ? meta.conflicts : undefined,
+        taken: typeof meta.taken === 'number' ? meta.taken : undefined,
       });
     }
 

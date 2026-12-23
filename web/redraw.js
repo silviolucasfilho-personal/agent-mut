@@ -66,8 +66,19 @@ export function applyUpdate(surface, message) {
   const held = getPointer(surface.data, path);
   // A null value deletes; deleting what is not there changes nothing.
   if (update.value === null ? held === undefined : deepEqual(held, update.value)) return false;
-  surface.data = setPointer(surface.data, path, update.value);
+  surface.data = setPointer(surface.data, path, path === '/spec' ? keepTyped(held, update.value) : update.value);
   return true;
+}
+
+/**
+ * The Spec panel after "Take theirs" (`taken` moved): a title or text typed since the panel loaded stays, with what it
+ * loaded, so that Save is told that it is older than the stored text. An untouched editor gets the new text.
+ */
+function keepTyped(held, next) {
+  if (!held?.loaded || !next || held.id !== next.id || held.taken === next.taken) return next;
+  const lf = (text) => String(text).replace(/\r\n/g, '\n');
+  const typed = lf(held.title) !== lf(held.loaded.title) || lf(held.body) !== lf(held.loaded.body);
+  return typed ? { ...next, title: held.title, body: held.body, loaded: held.loaded } : next;
 }
 
 /**
