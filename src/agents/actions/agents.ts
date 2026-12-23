@@ -1,5 +1,5 @@
 // The built-in agent that builds agents: it drafts, saves, edits and deletes the agents of the columns.
-// Agents are shared, so only an admin changes them; a save that changes only the tools stays on this machine.
+// Agents are shared, so only an admin changes them; a member may change only the tools, which others apply only once an admin edits the agent's issue.
 
 import type { Component } from '../../a2ui/protocol.ts';
 import { AGENT_NAME, normalizeTools } from '../../core/store.ts';
@@ -138,7 +138,7 @@ export const agentBuilder: Agent = {
       dashboard.status('The draft is in the form. Review it, then save the agent.');
     },
     save: async (input, context) => {
-      // Tools stay on this machine, so a save that changes only them needs no admin. Every shared field is compared.
+      // A save that changes only the tools needs no admin: other machines apply a member's edit of the issue to nothing.
       const wanted = agentFromInput(input);
       const existing = context.store.getAgent(wanted.name);
       const sameInterface = !('interface' in input) || JSON.stringify(input.interface) === JSON.stringify(existing?.interface);

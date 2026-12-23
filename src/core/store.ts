@@ -122,8 +122,8 @@ export interface SpecUsage {
 }
 
 /**
- * What an agent may do beyond rewriting a spec. Tools are granted on this machine
- * and are never shared: `read` reads the repository, `edit` changes files in it,
+ * What an agent may do beyond rewriting a spec. Tools are shared with the agent
+ * through its issue: `read` reads the repository, `edit` changes files in it,
  * `publish` lets agent-mut push the agent's branch and open a pull request, `traces` gives an agent on the
  * Anthropic API two read-only tools over the Langfuse traces (`list_traces`, `get_trace`).
  */
@@ -340,6 +340,8 @@ interface Meta {
   flowDirty: boolean;
   /** Issues of agents that were deleted locally and must be closed on the next sync. */
   closeIssues: number[];
+  /** Per agent name: the refused version of its issue and the local content at that time, as sync recorded it. */
+  refusedAgents: Record<string, string>;
   nextSpec: number;
   /** Whether a running workspace syncs on its own. A choice of this machine; not shared. */
   autoSync: boolean;
@@ -494,6 +496,10 @@ export class Store extends EventEmitter {
       // A new workspace starts with defaults, which must not overwrite what the team already shares.
       flowDirty: savedMeta.flowDirty ?? false,
       closeIssues: Array.isArray(savedMeta.closeIssues) ? savedMeta.closeIssues.filter((n) => typeof n === 'number') : [],
+      refusedAgents:
+        savedMeta.refusedAgents && typeof savedMeta.refusedAgents === 'object' && !Array.isArray(savedMeta.refusedAgents)
+          ? Object.fromEntries(Object.entries(savedMeta.refusedAgents as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+          : {},
       nextSpec: typeof savedMeta.nextSpec === 'number' ? savedMeta.nextSpec : 1,
       autoSync: savedMeta.autoSync !== false,
       assistant: readAssistant(savedMeta.assistant),
@@ -902,6 +908,18 @@ export class Store extends EventEmitter {
     this.emit('change', 'agents');
   }
 
+  /** What sync recorded when it refused the issue of an agent: the refused version and the local content then. */
+  refusedAgent(name: string): string | undefined {
+    return this.meta.refusedAgents[name];
+  }
+
+  setRefusedAgent(name: string, stamp: string | undefined): void {
+    if (this.meta.refusedAgents[name] === stamp) return;
+    if (stamp === undefined) delete this.meta.refusedAgents[name];
+    else this.meta.refusedAgents[name] = stamp;
+    this.writeMeta();
+  }
+
   /** Issues waiting to be closed; the list is emptied once they are taken. */
   takeIssuesToClose(): number[] {
     const issues = this.meta.closeIssues;
@@ -1119,7 +1137,7 @@ export class Store extends EventEmitter {
     if (this.meta.flowDirty) parts.push(`flow:${JSON.stringify(this.flowValue)}`);
     if (this.meta.closeIssues.length > 0) parts.push(`close:${this.meta.closeIssues.join(',')}`);
     for (const agent of this.agents()) {
-      if (agent.dirty || agent.issue === undefined) parts.push(`agent:${JSON.stringify([agent.name, agent.description, agent.instructions])}`);
+      if (agent.dirty || agent.issue === undefined) parts.push(`agent:${JSON.stringify([agent.name, agent.description, agent.instructions, agent.harness, agent.model, agent.tools, agent.role, agent.interface])}`);
     }
     for (const spec of this.specMap.values()) {
       if (spec.dirty) parts.push(`spec:${spec.id}:${spec.updatedAt}:${spec.pendingComments.length}`);

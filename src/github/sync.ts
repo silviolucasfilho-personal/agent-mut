@@ -1,18 +1,19 @@
 // Sharing through GitHub issues.
 //   spec   <-> an issue labelled `spec`; its column is the label `flow:<column id>`
 //   flow   <-> one issue labelled `agent-mut:flow` with the definition in a JSON block
-//   agent  <-> an issue labelled `agent-mut:agent` with the definition in a JSON block
+//   agent  <-> an issue labelled `agent-mut:agent` with the whole agent (see `agent-issue.ts`)
 // A local change that has not been shared yet (dirty) wins over the remote copy.
-// The tools of an agent are not shared: each person grants them on their own machine.
-// Its harness and model are shared.
+// An agent's tools, role and interface are shared too, and like the rest only an admin's edit of them is applied.
 // Each spec a sync pulled or pushed and changed, or failed to share, is one `sync-spec` trace, through the recorder
 // its caller passes (nothing of Langfuse is imported here).
 
+import { createHash } from 'node:crypto';
 import { FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
 import type { Flow } from '../core/flow.ts';
-import { DEFAULT_HARNESS, TOOL_HARNESSES, harnessById } from '../agents/harness.ts';
-import { AGENT_NAME } from '../core/store.ts';
-import type { AgentDef, Spec, SpecComment, Store } from '../core/store.ts';
+import { DEFAULT_HARNESS, TOOL_HARNESSES, harnessById, toolUnavailable } from '../agents/harness.ts';
+import { AGENT_NAME, normalizeTools } from '../core/store.ts';
+import type { AgentDef, Spec, SpecComment, Store, Tool } from '../core/store.ts';
+import { AGENT_MARKER, parseAgentIssue, renderAgentIssue } from './agent-issue.ts';
 import type { StepRecorder } from '../agents/step-trace.ts';
 import type { GitHub, Issue, IssueComment } from './gh.ts';
 import { HUMAN_NEEDED_LABEL, unlabelHumanNeeded } from './labels.ts';
@@ -183,15 +184,19 @@ function sharedHarness(store: Store, report: SyncReport, name: string, shared: u
   return harness.id;
 }
 
-function agentIssueBody(agent: AgentDef): string {
-  const definition = {
-    name: agent.name,
-    description: agent.description,
-    instructions: agent.instructions,
-    ...(agent.harness && agent.harness !== DEFAULT_HARNESS ? { harness: agent.harness } : {}),
-    ...(agent.model ? { model: agent.model } : {}),
-  };
-  return [`This issue shares the agent-mut agent **${agent.name}**: ${agent.description}`, '', jsonBlock(definition)].join('\n');
+/** What a pull compares of an agent. Settings it does not have count as none, however they are written. */
+function comparableAgent(agent: AgentDef): string {
+  const screen = agent.interface && agent.interface.length > 0 ? agent.interface : undefined;
+  return JSON.stringify([agent.description, agent.instructions, agent.issue, agent.harness, agent.model, normalizeTools(agent.tools), agent.role, screen]);
+}
+
+/** Writes a line of the agent builder to the activity log once for each `key`. */
+function logOnce(store: Store, key: string, text: string): void {
+  const seen = noted.get(store) ?? new Set<string>();
+  noted.set(store, seen);
+  if (seen.has(key)) return;
+  seen.add(key);
+  store.log('agent', text);
 }
 
 /** The column an issue belongs to, from its state and `flow:` label. */
@@ -263,51 +268,154 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
   }
 
   const remoteByName = new Map<string, Issue>();
-  for (const issue of await github.listIssues(AGENT_ISSUE_LABEL, 'open')) {
-    const definition = extractJsonBlock(issue.body) as Record<string, unknown> | undefined;
-    const name = definition?.name;
-    if (typeof name !== 'string' || !AGENT_NAME.test(name) || typeof definition?.instructions !== 'string') {
-      report.notes.push(`Agent issue #${issue.number} has no valid definition and was ignored.`);
-      continue;
+  // Agents whose remote version was refused: their issue is written only after a local edit.
+  const refused = new Set<string>();
+  // Agents whose remote version failed a validity check, with that version (`number@updatedAt`).
+  const held = new Map<string, string>();
+  // Agents whose issue has the old format and does not carry the settings they have here.
+  const migrate = new Set<string>();
+  // Linked issues claim their name first, then issues that pass every check, then refused ones: a refused issue
+  // that no local agent is linked to never hides a valid or linked one, whatever the order GitHub lists them in.
+  const listed = await github.listIssues(AGENT_ISSUE_LABEL, 'open');
+  const rank = (issue: Issue): number => {
+    if (store.agents().some((agent) => agent.issue === issue.number)) return 0;
+    const parsed = parseAgentIssue(issue.body);
+    if (parsed.kind === 'invalid') return 2;
+    if (parsed.kind === 'old') return 1;
+    const { id, name: written, harness, tools } = parsed.agent;
+    if (id !== undefined && id !== written && store.getAgent(id)) return 2;
+    const runsOn = harness ?? store.getAgent(id ?? written)?.harness ?? DEFAULT_HARNESS;
+    return tools.some((tool) => !TOOL_HARNESSES.includes(runsOn) || toolUnavailable(runsOn, tool) !== undefined) ? 2 : 1;
+  };
+  for (const issue of [0, 1, 2].flatMap((wanted) => listed.filter((i) => rank(i) === wanted))) {
+    const parsed = parseAgentIssue(issue.body);
+    const linked = store.agents().find((agent) => agent.issue === issue.number);
+    let name: string | undefined;
+    let definition: Record<string, unknown> = {};
+    let problem: string | undefined;
+    if (parsed.kind === 'old') {
+      definition = (extractJsonBlock(issue.body) ?? {}) as Record<string, unknown>;
+      if (typeof definition.name !== 'string' || !AGENT_NAME.test(definition.name) || typeof definition.instructions !== 'string') {
+        report.notes.push(`Agent issue #${issue.number} has no valid definition and was ignored.`);
+        continue;
+      }
+      name = definition.name;
+    } else if (parsed.kind === 'valid') {
+      const { id, name: written } = parsed.agent;
+      name = linked?.name ?? id ?? written;
+      const other = id === undefined || id === (linked?.name ?? written) ? undefined : store.getAgent(id);
+      if (other) {
+        problem = `the id "${id}" belongs to another agent`;
+        name = linked?.name ?? written;
+      }
+    } else {
+      const titled = issue.title.replace(/^agent: /, '');
+      name = linked?.name ?? parsed.name ?? (AGENT_NAME.test(titled) ? titled : undefined);
+      problem = parsed.reason;
     }
-    if (remoteByName.has(name)) continue;
-    remoteByName.set(name, issue);
-    const local = store.getAgent(name);
-    if (local?.dirty) continue;
-    const description = typeof definition.description === 'string' ? definition.description : '';
-    const instructions = normalizeText(definition.instructions);
-    const harness = sharedHarness(store, report, name, definition.harness, local?.harness);
-    const model = typeof definition.model === 'string' && definition.model.trim() ? definition.model.trim() : undefined;
-    if (!local || local.description !== description || local.instructions !== instructions || local.issue !== issue.number || local.harness !== harness || local.model !== model) {
-      // Only an admin's edit changes an agent; otherwise the local agent stays and a new one is not created.
-      if (!(await editedByAdmin(store, github, issue, 'agent'))) continue;
-      // Tools are granted locally. Instructions that changed elsewhere must be read before they act on the repository again.
+    if (name !== undefined) {
+      if (remoteByName.has(name)) continue;
+      remoteByName.set(name, issue);
+    }
+    const local = name === undefined ? undefined : store.getAgent(name);
+
+    let next: AgentDef | undefined;
+    let dropped: string | undefined;
+    if (name !== undefined && problem === undefined) {
+      const shared = parsed.kind === 'valid' ? parsed.agent : undefined;
+      // A block that says nothing about the harness or the model keeps the local one.
+      const harness = shared
+        ? shared.harness === undefined
+          ? local?.harness
+          : shared.harness === DEFAULT_HARNESS
+            ? undefined
+            : shared.harness
+        : sharedHarness(store, report, name, definition.harness, local?.harness);
+      const model = shared ? (shared.model ?? local?.model) : typeof definition.model === 'string' && definition.model.trim() ? definition.model.trim() : undefined;
       // Only Claude Code, Google Antigravity and Anthropic API agents have tools.
       const hasTools = TOOL_HARNESSES.includes(harness ?? DEFAULT_HARNESS);
-      const keepTools = local !== undefined && local.instructions === instructions && hasTools;
-      if (local && local.tools.length > 0 && !keepTools) {
-        report.notes.push(
-          !hasTools && local.instructions === instructions
-            ? `The agent "${name}" now runs on ${harnessById(harness!)!.name}, which has no tools, so its tools were dropped.`
-            : `The instructions of "${name}" changed on GitHub, so its tools were switched off. Review it and enable them again.`,
-        );
+      // The old format says nothing about tools, role and interface: the local ones stay.
+      const impossible = (tool: Tool): boolean => !hasTools || toolUnavailable(harness ?? DEFAULT_HARNESS, tool) !== undefined;
+      const kept = hasTools ? (local?.tools ?? []) : [];
+      // An old-format issue keeps the local tools that its harness can have; the others would be refused once migrated.
+      const tools = shared ? shared.tools : kept.filter((tool) => !impossible(tool));
+      if (shared) {
+        const unfit = tools.find(impossible);
+        if (unfit) problem = `the tool "${unfit}" is not possible on ${harnessById(harness ?? DEFAULT_HARNESS)!.name}`;
+      } else if (!hasTools && local && local.tools.length > 0) {
+        dropped = `The agent "${name}" now runs on ${harnessById(harness!)!.name}, which has no tools, so its tools were dropped.`;
+      } else if (tools.length < kept.length) {
+        const gone = kept.filter(impossible).map((tool) => `"${tool}"`).join(', ');
+        dropped = `The agent "${name}" now runs on ${harnessById(harness ?? DEFAULT_HARNESS)!.name}, which cannot have ${gone}, so it was dropped.`;
       }
-      store.saveAgent({ name, description, instructions, tools: keepTools ? local.tools : [], harness, model, interface: local?.interface, langfuseInstructions: local?.langfuseInstructions, langfuseVersion: local?.langfuseVersion, issue: issue.number, dirty: false });
+      const role = shared ? shared.role : local?.role;
+      next = {
+        name,
+        description: shared ? shared.description : typeof definition.description === 'string' ? definition.description : '',
+        instructions: shared ? shared.instructions : normalizeText(definition.instructions as string),
+        tools,
+        ...(role ? { role } : {}),
+        harness,
+        model,
+        interface: shared ? shared.interface : local?.interface,
+        langfuseInstructions: local?.langfuseInstructions,
+        langfuseVersion: local?.langfuseVersion,
+        issue: issue.number,
+        dirty: false,
+      };
+    }
+    if (problem !== undefined || !next) {
+      if (name !== undefined) {
+        refused.add(name);
+        // Remember the refused version with the local content now: the issue is written only after a later local edit.
+        // The body, not `updatedAt`: a comment on the issue is not a new version.
+        const version = `${issue.number}@${createHash('sha256').update(issue.body).digest('hex').slice(0, 16)}`;
+        held.set(name, version);
+        if (local && !store.refusedAgent(name)?.startsWith(`${version}|`)) store.setRefusedAgent(name, `${version}|${comparableAgent(local)}`);
+      }
+      logOnce(store, `${issue.number}@${issue.updatedAt}:${problem}`, `refused the agent issue #${issue.number}: ${problem}`);
+      continue;
+    }
+    // An unshared local edit wins over a valid remote version.
+    if (local?.dirty) continue;
+    if (!local || comparableAgent(local) !== comparableAgent(next)) {
+      // Only an admin's edit changes an agent; otherwise the local agent stays and a new one is not created.
+      if (!(await editedByAdmin(store, github, issue, 'agent'))) {
+        refused.add(next.name);
+        continue;
+      }
+      if (dropped) report.notes.push(dropped);
+      store.saveAgent(next);
       report.pulled++;
     }
+    const kept = store.getAgent(next.name)!;
+    // An old-format issue that names a harness agent-mut refuses is not rewritten over that value.
+    const named = definition.harness;
+    const rejectedHarness = parsed.kind === 'old' && typeof named === 'string' && named !== DEFAULT_HARNESS && (!harnessById(named) || harnessById(named)!.unavailable !== undefined);
+    if (parsed.kind === 'old' && !rejectedHarness && (kept.tools.length > 0 || kept.role !== undefined || (kept.interface?.length ?? 0) > 0)) migrate.add(kept.name);
   }
 
   for (const agent of store.agents()) {
-    if (!agent.dirty && agent.issue !== undefined) continue;
+    if (!agent.dirty && agent.issue !== undefined && !migrate.has(agent.name)) continue;
+    if (!agent.dirty && refused.has(agent.name)) continue;
+    const version = held.get(agent.name);
+    // Not edited since its issue was refused: the refused version stays on GitHub.
+    if (version !== undefined && store.refusedAgent(agent.name) === `${version}|${comparableAgent(agent)}`) continue;
+    const body = renderAgentIssue(agent);
+    if (body.split(AGENT_MARKER).length > 2) {
+      logOnce(store, `marker:${agent.name}`, `did not share the agent "${agent.name}": its text contains the marker ${AGENT_MARKER}, which only the settings block may have`);
+      continue;
+    }
     try {
       const existing = agent.issue ?? remoteByName.get(agent.name)?.number;
       let issue = existing;
       if (existing === undefined) {
-        issue = (await github.createIssue({ title: `agent: ${agent.name}`, body: agentIssueBody(agent), labels: [AGENT_ISSUE_LABEL] })).number;
+        issue = (await github.createIssue({ title: `agent: ${agent.name}`, body, labels: [AGENT_ISSUE_LABEL] })).number;
       } else {
-        await github.editIssue(existing, { title: `agent: ${agent.name}`, body: agentIssueBody(agent) });
+        await github.editIssue(existing, { title: `agent: ${agent.name}`, body });
       }
       store.saveAgent({ ...agent, issue, dirty: false });
+      store.setRefusedAgent(agent.name, undefined);
       report.pushed++;
     } catch (error) {
       report.notes.push(`Agent ${agent.name} was not shared: ${message(error)}`);

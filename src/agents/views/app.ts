@@ -310,7 +310,7 @@ export function agentsTab(ui: Builder, ctx: AppContext): string {
     model: bind('/agentDraft/model'),
   };
   return ui.column([
-    ...(ctx.admin ? [] : [ui.text('Only an admin can change agents. You can still change the tools of an agent on this machine.', 'caption', 'agents_member_note')]),
+    ...(ctx.admin ? [] : [ui.text('Only an admin can change agents. You can still change the tools of an agent here; others apply a change you share only once an admin edits the issue of the agent.', 'caption', 'agents_member_note')]),
     ui.add('List', { children: each('/agents', agentRow) }, 'agents_list'),
     ui.add('Divider', {}, 'agents_divider'),
     ui.text('Build an agent', 'h4', 'agents_build_title'),
@@ -335,7 +335,7 @@ export function agentsTab(ui: Builder, ctx: AppContext): string {
     ui.add('TextField', { label: 'Model (optional, passed to the harness as it is)', value: draft.model }, 'agents_model'),
     ui.add('CheckBox', { label: 'Critic: criticizes the output of a step (it may only have the Read tool)', value: draft.critic }, 'agents_critic'),
     ui.add('ChoicePicker', {
-      label: 'Tools (granted on this machine only; none by default)',
+      label: 'Tools (shared with the agent; none by default)',
       disabledFor: { value: draft.harness, values: HARNESSES.filter((harness) => !TOOL_HARNESSES.includes(harness.id)).map((harness) => harness.id) },
       options: [
         { label: 'Read the repository', value: 'read' },

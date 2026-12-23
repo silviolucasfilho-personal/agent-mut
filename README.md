@@ -577,7 +577,8 @@ without such parts are sent unchanged; the CLIs always get the original schema.
 Tools are for Claude Code, Google Antigravity and the Anthropic API. An agent on Pi has no tools: it rewrites spec
 text, and Pi is started with all its own tools, extensions, skills and MCP servers
 switched off, in an empty temporary directory. Saving a Pi agent with tools is
-refused, and an agent that arrives through sync on Pi has its tools dropped.
+refused. Through sync, an issue whose settings block gives a Pi agent tools is
+refused, and an old-format issue that moves an agent to Pi drops its tools.
 
 Google Antigravity is started as `agy --no-server --disable-slash-commands --output-format json
 --json-schema <schema> --sandbox --mode <mode> [--model <model>] -p=<prompt>`, where the prompt is
@@ -589,9 +590,10 @@ refused tool calls.
 
 Codex CLI, OpenCode, Grok, Muse Code and Cursor CLI are listed as
 not available yet, because their own tools cannot be switched off. An agent cannot be
-saved on them; one that arrives through sync with one of them keeps its local harness,
-with a note in the activity log. The harness and model travel through the agent's
-issue; an unknown harness id is ignored with a note.
+saved on them; one that arrives through sync in an old-format issue with one of them keeps
+its local harness, with a note in the activity log, and a settings block that names one is
+refused as a whole. The harness and model travel through the agent's issue. An unknown harness id is ignored with a note in an old-format issue, and
+refuses a settings block (see *The agent's issue*).
 
 ### The provider of the Ask box
 
@@ -752,11 +754,11 @@ An agent has no tools unless you grant them in the *Agents* tab.
   still open, it stays. A label that cannot be removed, or a state that cannot be
   read, is written once to the activity log and never fails the review, the merge
   or the sync. This label is apart from the "human needed" mark of a spec.
-- Tools are granted per machine and are not shared. If an agent's instructions
-  change on GitHub, the next sync switches its tools off until you review it. An
+- Tools are shared with the agent: an admin's edit of them on GitHub applies on
+  every machine at the next sync, so an admin can grant a tool to your copy. An
   agent saved by the assistant has no tools.
-- An agent may declare an `interface`: A2UI components, saved with the agent (on
-  this machine; not shared). Saving the agent builds its screen. The components
+- An agent may declare an `interface`: A2UI components, saved and shared with the
+  agent. Saving the agent builds its screen. The components
   go through the same catalog validator as the assistant's panels; a screen that
   fails is not shown, the failure is written to the activity log, and the agent
   is still saved. An action on that screen is delivered to the agent that
@@ -766,7 +768,7 @@ An agent has no tools unless you grant them in the *Agents* tab.
 
 The tool *Read Langfuse traces* (`traces`) lets an agent answer "why did the reviewer reject #92?" or "what did
 the builder spend on #93?" from the traces themselves. Like the other tools it is off until you grant it in the
-*Agents* tab, on this machine; granting it also grants *Read the repository*, because a model only has tools while
+*Agents* tab; granting it also grants *Read the repository*, because a model only has tools while
 it works in a checkout. The agent then gets two read-only tools (`src/agents/trace-tools.ts`), next to its file tools:
 
 - `list_traces {issue?, card?, step?, run?, outcome?, actor?, limit?}`: the rows of `agent-mut langfuse traces` for
@@ -1310,7 +1312,7 @@ machines can give two steps the same id: such a trace shows two root observation
 | A spec waiting for a person | The label `human needed`; the reason is in a comment |
 | An agent's comment | An issue comment |
 | The flow | One issue labelled `agent-mut:flow`, with the definition in a JSON block |
-| An agent | An issue labelled `agent-mut:agent`, with the definition in a JSON block (without its tools) |
+| An agent | An issue labelled `agent-mut:agent`: description and instructions as Markdown, the settings in a JSON block |
 
 Any issue you label `spec` on GitHub appears on the board at the next sync. Moving
 it there is changing its `flow:` label. A local change that has not been shared yet
@@ -1329,6 +1331,28 @@ Each sync also pulls the open pull requests whose description closes a spec's is
 merged pull request is not shown. The number follows the next sync after the pull
 request is linked or changed.
 
+### The agent's issue
+
+The issue carries the whole agent. Its first line is
+`This issue shares the agent-mut agent **<name>**: <description>`, the instructions follow under
+`## Instructions`, and the issue ends with the line `<!-- agent-mut:settings -->` and a `json` block with `id` (the
+agent's name), `harness`, `model`, `tools`, `role` and `interface`. An agent whose own text contains that marker line
+is not shared, and Activity says so.
+
+- **Pull** restores the whole agent, also one whose file in `.agent-mut/agents/` was deleted. A `tools`, `role` or
+  `interface` left out of the block means the agent has none. A `harness` or `model` left out keeps the local one.
+- **Only an admin's edit is applied**, to a new agent too. A member who changes the tools of an agent and syncs
+  becomes the last editor of its issue: other machines ignore it until an admin edits the issue again.
+  That admin edit applies everything the block says, the member's tool grant included, so an admin reads the
+  settings block before editing an agent's issue.
+- **A block that is not valid** (broken JSON, an unknown tool, a wrong value, the `id` of another agent) refuses
+  the whole issue, with the reason in Activity. The issue is not overwritten until you edit the local agent.
+- **Old issues** (one JSON block with name and instructions) are still read, and keep the local tools, role and
+  interface. The next sync rewrites one in the new format when the local agent has any of these; if machines differ,
+  the first to rewrite wins.
+- **Upgrade every machine that shares agents.** An older version ignores issues of the new format, and one that
+  saves an agent writes the old format back.
+
 ### Roles
 
 Every user is an `admin` or a `member`. The role comes from the permission on the
@@ -1343,7 +1367,7 @@ cannot be asked, you count as a member and the reason is shown.
 
 Each workspace also checks the flow issue itself: if its last edit was not made by an
 admin, the edit is ignored and the activity log gets one note. Changing local files
-does not change what other workspaces apply. Agents are not covered by roles.
+does not change what other workspaces apply. Agent issues are checked the same way.
 
 ### Automatic sync
 
