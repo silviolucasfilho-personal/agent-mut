@@ -212,11 +212,13 @@ Generated from `agent-mut actions`. A field marked * is required.
 | `spec.depToggle` | Opens or closes the dependency picker of a spec. | `id*`: a non-empty string |
 | `spec.doneFilter` | Chooses what the Done column shows; only the display changes. | `mode*`: one of "default", "7days", "50", "all" or a list, each item one of "default", "7days", "50", "all" |
 | `spec.edit` | Opens the plain editor of a spec. | `id*`: a non-empty string |
+| `spec.keepMine` | Resolves a conflict by writing the local title and text to the issue. | `id*`: a non-empty string; `title`: a string; `body`: a string; `loaded`: an object |
 | `spec.move` | Moves a spec to a column, as a drop on the board does; the flow rules apply. | `card*`: a non-empty string; `column*`: a non-empty string |
 | `spec.open` | Opens the Spec panel of a spec. | `id*`: a non-empty string |
 | `spec.restore` | Restores an archived spec to the first column. | `id*`: a non-empty string |
 | `spec.run` | Starts the agent of the spec's column on it. | `id*`: a non-empty string |
-| `spec.save` | Saves the title, text, column and dependencies of a spec. | `id*`: a non-empty string; `title`: a string; `body`: a string; `column`: a string or a list, each item a string; `dependencies`: a list, each item a string |
+| `spec.save` | Saves the title, text, column and dependencies of a spec. | `id*`: a non-empty string; `title`: a string; `body`: a string; `column`: a string or a list, each item a string; `dependencies`: a list, each item a string; `loaded`: an object |
+| `spec.takeTheirs` | Resolves a conflict by replacing the local title and text with the issue's. | `id*`: a non-empty string; `title`: a string; `body`: a string; `loaded`: an object |
 | `spec.traceCosts` | Reads the traces of a spec with their costs. | `id*`: a non-empty string |
 | `spec.traces` | Reads the traces of a spec into its panel. | `id*`: a non-empty string |
 | `spec.tree` | Shows the observation tree of one trace in the Spec panel. | `trace*`: a non-empty string |
