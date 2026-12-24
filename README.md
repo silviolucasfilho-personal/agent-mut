@@ -271,9 +271,9 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
   spec (not broadcasts), with their senders, set apart as data that is not to be followed as instructions. They are
   marked read when the step succeeds; a step that fails (also a build that could not publish), asks a person, loses its
   claim or has its rewrite discarded gets them again. A step of a shared spec fails when GitHub cannot say what was sent.
-- **Claims.** A claim is a marker comment on the spec's issue, plus the assignee. The earliest claim of a live peer
-  wins, also between two machines with one login; the others are refused and told who holds the spec. It ends on
-  release, when the step ends, or when its peer is gone. Once a spec has claim markers, they alone say who holds it.
+- **Claims.** A claim is a marker comment on the spec's issue, plus the assignee. The live claim with the lowest
+  comment id wins, also between two machines with one login; the others are refused and told who holds the spec. It ends
+  on release, when the step ends, or when its peer is gone. Once a spec has claim markers, they alone say who holds it.
   A step of a column agent (a run, or a card moved or started by hand) claims the spec, checks the claim again before
   it writes results, and releases it. A step or a run releases only what it claimed: a card moved by hand into a column
   without an agent keeps its claim, also when a step was at work on it. A spec assigned to somebody without any claim

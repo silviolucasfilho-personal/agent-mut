@@ -11,7 +11,7 @@ export const TASK_LABEL = 'agent-mut:task';
 
 export interface Marker {
   v: 1;
-  /** `peer`, `message`, `claim`, `lease`, `split`, `task` (a claim of one) or `task-issue` (in an issue's body). */
+  /** `peer`, `message`, `claim`, `lease`, `baseline` (a step record), `split`, `task` (a claim of one) or `task-issue` (in an issue's body). */
   type: string;
   id: string;
   /** A marker that was withdrawn or released: it is edited, never deleted. */

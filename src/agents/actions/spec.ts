@@ -300,7 +300,7 @@ export const specAgent: Agent = {
       if (!bus || spec.issue === undefined) throw new Error(`"${spec.title}" has no claim to release.`);
       let released: boolean;
       try {
-        released = await bus.release(spec.issue);
+        released = await bus.release(spec.issue, 'gave_up');
       } finally {
         dashboard.claimChanged();
       }

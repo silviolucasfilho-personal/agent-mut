@@ -7,6 +7,7 @@ import type { Column, Flow } from '../core/flow.ts';
 import { sanitizeQuestions } from '../core/questions.ts';
 import type { HumanQuestions } from '../core/questions.ts';
 import type { AgentOutcome, AgentRun } from './run.ts';
+import { errorMessage } from './runtime.ts';
 import type { Context } from './runtime.ts';
 import { criticRound, criticSetup, movesOn } from './steps/column.ts';
 import { recordStep } from './step-trace.ts';
@@ -43,8 +44,22 @@ export type FollowUp = { rounds: number } & (
 
 const short = (text: string, max = 300): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
-/** Does what follows a step and says what happened. */
+/**
+ * Does what follows a step and says what happened. A card that moved or waits for a person ends the step record of the
+ * column, which holds what the next hand-in would be compared with.
+ */
 export async function followStep(context: Context, specId: string, step: FinishedStep): Promise<FollowUp> {
+  const result = await follow(context, specId, step);
+  const { store, bus } = context;
+  const issue = store.getSpec(specId)?.issue;
+  if (bus && issue !== undefined && step.column.agent && (result.kind === 'moved' || result.kind === 'merged' || result.kind === 'human')) {
+    // What happened to the card stands, also when GitHub cannot be asked.
+    await bus.clearStep(issue, step.column.id).catch((error: unknown) => store.log('spec', `could not clear the step record of #${issue}: ${errorMessage(error)}`));
+  }
+  return result;
+}
+
+async function follow(context: Context, specId: string, step: FinishedStep): Promise<FollowUp> {
   const { store } = context;
   const { flow, column, outcome, maxRounds } = step;
   const index = flow.columns.findIndex((c) => c.id === column.id);
