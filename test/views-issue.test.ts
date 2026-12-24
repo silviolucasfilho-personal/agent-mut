@@ -1,7 +1,7 @@
 // Views in an issue: the body format, the two-way sync view by view, the admin rule and the size limit.
 
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { surfacesOf } from '../src/a2ui/markdown.ts';
@@ -159,6 +159,44 @@ test('a sync closes an open screen that was deleted elsewhere, and shows a chang
   await syncAll(two.store, github);
   await settle();
   assert.ok(boardTab().includes('iteration_row'));
+});
+
+test('a sync closes an open screen that was changed elsewhere, so that the change survives', async () => {
+  const { one, two, github, id } = await shared();
+  // Opened with the keys as saved here; a sync then writes the file with sorted keys.
+  const same = one.dashboard.openSavedScreen(id).surfaceId;
+  const old = two.dashboard.openSavedScreen(id).surfaceId;
+  viewsOf(two.store).rename(id, 'Renamed');
+  await syncAll(two.store, github);
+  await syncAll(one.store, github);
+  await settle();
+  assert.ok(one.surfaces.has(same), 'the same components stay open');
+
+  viewsOf(one.store).update(id, screen('remote'));
+  await syncAll(one.store, github);
+  await syncAll(two.store, github);
+  await settle();
+  assert.ok(!two.surfaces.has(old));
+  assert.deepEqual(viewsOf(two.store).get(id)!.components, screen('remote'));
+});
+
+test('a view file that cannot be read keeps its bytes when the view changes or is deleted on GitHub', async () => {
+  const { one, two, github, id } = await shared();
+  const path = join(viewsDir(two.store.dir), 'screens', `${id}.json`);
+  const synced = (): string => readFileSync(join(viewsDir(two.store.dir), 'synced.json'), 'utf8');
+  const before = synced();
+  writeFileSync(path, '{ broken');
+
+  for (const change of [() => viewsOf(one.store).rename(id, 'Changed'), () => viewsOf(one.store).delete(id)]) {
+    change();
+    await syncAll(one.store, github);
+    const body = viewIssues(github)[0]!.body;
+    const report = await syncAll(two.store, github);
+    assert.equal(readFileSync(path, 'utf8'), '{ broken');
+    assert.ok(report.notes.join(' ').includes(`screens/${id}.json cannot be read`));
+    assert.equal(viewIssues(github)[0]!.body, body);
+    assert.equal(synced(), before);
+  }
 });
 
 test('added, changed and deleted views travel both ways', async () => {

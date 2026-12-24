@@ -1,6 +1,7 @@
 // The dashboard agent generates the interface as A2UI: it turns the flow, the specs
 // and the agents into components and a data model, and keeps them up to date.
 
+import { isDeepStrictEqual } from 'node:util';
 import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
@@ -1070,7 +1071,11 @@ export class Dashboard {
     const views = kinds.has('views');
     const structure = views || kinds.has('flow') || kinds.has('agents');
     if (views) {
-      for (const [surfaceId, shown] of [...this.shownScreens]) if ('saved' in shown && !this.views.get(shown.saved)) this.closeSurface(surfaceId);
+      // An open saved screen that is no longer what is stored is closed: its Save would undo the change.
+      for (const [surfaceId, shown] of [...this.shownScreens]) {
+        // As JSON, so that a property that is undefined is none; the order of the keys is no difference.
+        if ('saved' in shown && !isDeepStrictEqual(this.views.get(shown.saved)?.components, JSON.parse(JSON.stringify(shown.components)))) this.closeSurface(surfaceId);
+      }
       this.refreshScreens();
     }
     // A line from an agent the Activity tab's picker does not offer yet: its options are part of the components.

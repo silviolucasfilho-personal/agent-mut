@@ -700,6 +700,8 @@ added to the Project.
 - When the views no longer fit in the body of an issue (65,536 characters), nothing is written, the sync says so, and
   the views stay local.
 - An issue body that cannot be read whole (a damaged block) is left as it is and changes nothing here.
+- A view file that cannot be read (not valid JSON) is never replaced or deleted by a sync, which names the file.
+- A sync that changes or deletes a saved screen closes the copies of it that are open.
 
 ## Harnesses
 

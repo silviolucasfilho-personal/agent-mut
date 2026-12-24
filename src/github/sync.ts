@@ -1076,7 +1076,7 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
       const views = await syncViews(store, github, (issue) => editRefusal(store, github, issue, 'views'));
       report.pulled += views.pulled;
       report.pushed += views.pushed;
-      if (views.problem) report.notes.push(views.problem);
+      report.notes.push(...views.problems);
     } catch (error) {
       report.notes.push(`The views were not synced: ${message(error)}`);
     }

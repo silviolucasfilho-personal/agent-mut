@@ -104,24 +104,25 @@ export interface ViewsSync {
   pulled: number;
   pushed: number;
   /** Why the views were not, or not all, synced. */
-  problem?: string;
+  problems: string[];
 }
 
 /** Brings the local views and the views issue in step. `refusal` says why the last edit of the issue is not an admin's. */
 export async function syncViews(store: Store, github: GitHub, refusal: (issue: Issue) => Promise<string | undefined>): Promise<ViewsSync> {
-  const report: ViewsSync = { pulled: 0, pushed: 0 };
+  const report: ViewsSync = { pulled: 0, pushed: 0, problems: [] };
+  const failed = (problem: string): ViewsSync => ({ ...report, problems: [...report.problems, problem] });
   const remote = (await github.listIssues(VIEWS_LABEL, 'open')).sort((a, b) => a.number - b.number)[0];
   let theirs: Views = new Map();
   if (remote) {
     const parsed = parseViewsBody(remote.body);
-    if (!parsed) return { ...report, problem: `The views in issue #${remote.number} could not be read, so none was synced.` };
+    if (!parsed) return failed(`The views in issue #${remote.number} could not be read, so none was synced.`);
     theirs = parsed;
   }
   const base = readSynced(store, github.repo, remote?.number);
   if (remote && !sameViews(theirs, base)) {
     const why = await refusal(remote);
     if (why !== undefined) {
-      return { ...report, problem: `The views in issue #${remote.number} were not synced: ${why}. No view was changed here or on GitHub. An admin can get past this by editing or re-saving the issue on GitHub.` };
+      return failed(`The views in issue #${remote.number} were not synced: ${why}. No view was changed here or on GitHub. An admin can get past this by editing or re-saving the issue on GitHub.`);
     }
   }
 
@@ -129,13 +130,18 @@ export async function syncViews(store: Store, github: GitHub, refusal: (issue: I
   const local = new ViewStore(viewsDir(store.dir));
   const { views, unreadable } = local.shared();
   const mine: Views = new Map([...views].map(([key, content]) => [key, canonical(content)]));
-  // A file that cannot be read is neither a deletion nor a change.
-  for (const key of unreadable) if (base.has(key)) mine.set(key, base.get(key)!);
-
   const merged: Views = new Map();
   const seen: Views = new Map();
-  for (const key of new Set([...mine.keys(), ...theirs.keys(), ...base.keys()])) {
+  for (const key of new Set([...mine.keys(), ...theirs.keys(), ...base.keys(), ...unreadable])) {
     const [here, there, before] = [mine.get(key), theirs.get(key), base.get(key)];
+    // A file that cannot be read is neither a deletion nor a change: it stays as it is, and so does GitHub's view.
+    if (unreadable.includes(key)) {
+      const [, kind, id] = VIEW_KEY.exec(key)!;
+      report.problems.push(`The view file .agent-mut/views/${kind === 'screen' ? 'screens' : 'custom'}/${id}.json cannot be read, so it was not synced. Repair or delete it.`);
+      if (there !== undefined) merged.set(key, there);
+      if (before !== undefined) seen.set(key, before);
+      continue;
+    }
     const conflict = here !== there && here !== before && there !== before;
     let value = here === there || there === before ? here : there;
     // Changed on one side and deleted on the other: the change wins.
@@ -170,7 +176,7 @@ export async function syncViews(store: Store, github: GitHub, refusal: (issue: I
   }
   const body = renderViewsBody(merged);
   if (body.length > BODY_LIMIT) {
-    return { ...report, problem: `The views were not shared: they take ${body.length} characters and an issue holds ${BODY_LIMIT}. They stay on this machine; delete or shrink a saved screen or a customization.` };
+    return failed(`The views were not shared: they take ${body.length} characters and an issue holds ${BODY_LIMIT}. They stay on this machine; delete or shrink a saved screen or a customization.`);
   }
   let issue = remote?.number;
   if (issue === undefined) {
@@ -179,7 +185,13 @@ export async function syncViews(store: Store, github: GitHub, refusal: (issue: I
   } else {
     await github.editIssue(issue, { body });
   }
-  writeSynced(store, github.repo, issue, merged);
+  // What was pushed is now seen; the entry of an unreadable file stays as it was.
+  const synced: Views = new Map(merged);
+  for (const key of unreadable) {
+    if (base.has(key)) synced.set(key, base.get(key)!);
+    else synced.delete(key);
+  }
+  writeSynced(store, github.repo, issue, synced);
   report.pushed++;
   return report;
 }
