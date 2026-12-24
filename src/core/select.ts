@@ -298,6 +298,21 @@ export interface Selection {
   now?: number;
   /** For each claimed spec: the issue's last activity and the branch's last commit (ms). Without an entry the claim is not stale. */
   activity?: ReadonlyMap<string, { activity?: number; commit?: number }>;
+  /** What the board alone cannot tell, by spec id: a claim marker, a lease of files or a spent budget. */
+  blocks?: ReadonlyMap<string, Block>;
+}
+
+/** Why a spec may not be worked on. `detail` says more where there is more to say; `waitsFor` goes with `dependency`. */
+export interface Block {
+  why: 'done' | 'marked' | 'conflict' | 'skipped' | 'claimed' | 'dependency' | 'wip' | 'leased' | 'budget';
+  detail?: string;
+  waitsFor?: string[];
+}
+
+/** A spec of the board: free when `blocked` is not set. */
+export interface Eligibility {
+  spec: Spec;
+  blocked?: Block;
 }
 
 /** Whether somebody else holds a claim on the spec that is not stale. */
@@ -313,35 +328,47 @@ export function claimedByOther(spec: Spec, selection: Pick<Selection, 'login' | 
  * another user, or waits for a dependency. Undefined for a spec the run may take, or one that is done.
  */
 export function skipReason(spec: Spec, selection: Selection): 'marked' | 'claimed' | 'dependency' | undefined {
-  const column = selection.flow.columns.find((c) => c.id === spec.column);
-  if (!column || column.closes) return undefined;
-  if (spec.humanNeeded !== undefined) return 'marked';
-  if (claimedByOther(spec, selection)) return 'claimed';
-  if (waitingFor(spec, selection.specs, selection.flow).length > 0) return 'dependency';
-  return undefined;
+  const why = blockOf(spec, { ...selection, skip: undefined })?.why;
+  return why === 'marked' || why === 'claimed' || why === 'dependency' ? why : undefined;
 }
 
 /**
- * The next spec a run may work on, or undefined. A spec is left out when it is done,
- * marked "human needed", skipped, claimed by another user (unless the claim is stale),
- * waiting for a dependency, or when the column it
- * would move to (other than the one that closes the issue) is full. The furthest
- * along the flow comes first, so started work is finished before new work begins;
- * then board order.
+ * Why a spec may not be worked on, or undefined when it is free. It is blocked when it is done, marked "human needed",
+ * in conflict with its issue, skipped, claimed by another user (unless the claim is stale), waiting for a dependency,
+ * when the column it would move to (other than the one that closes the issue) is full, or by an entry of `blocks`.
  */
-export function nextSpec(selection: Selection): Spec | undefined {
+function blockOf(spec: Spec, selection: Selection): Block | undefined {
   const { flow, specs, skip } = selection;
   const columns = flow.columns;
-  const eligible = specs.filter((spec) => {
-    const index = columns.findIndex((column) => column.id === spec.column);
-    if (index < 0 || columns[index]!.closes) return false;
-    if (spec.humanNeeded !== undefined || skip?.has(spec.id)) return false;
-    if (claimedByOther(spec, selection)) return false;
-    if (waitingFor(spec, specs, flow).length > 0) return false;
-    const next = columns[index + 1];
-    if (next && !next.closes && next.wipLimit && specs.filter((other) => other.column === next.id).length >= next.wipLimit) return false;
-    return true;
+  const index = columns.findIndex((column) => column.id === spec.column);
+  if (index < 0 || columns[index]!.closes) return { why: 'done' };
+  if (spec.humanNeeded !== undefined) return { why: 'marked', detail: spec.humanNeeded };
+  if (spec.theirs) return { why: 'conflict' };
+  if (skip?.has(spec.id)) return { why: 'skipped' };
+  if (claimedByOther(spec, selection)) return { why: 'claimed' };
+  const waitsFor = waitingFor(spec, specs, flow);
+  if (waitsFor.length > 0) return { why: 'dependency', waitsFor };
+  const next = columns[index + 1];
+  if (next && !next.closes && next.wipLimit && specs.filter((other) => other.column === next.id).length >= next.wipLimit) {
+    return { why: 'wip', detail: `${next.title} holds its limit of ${next.wipLimit}` };
+  }
+  return selection.blocks?.get(spec.id);
+}
+
+/** Every spec of the selection as free or blocked, with why. */
+export function eligibility(selection: Selection): Eligibility[] {
+  return selection.specs.map((spec) => {
+    const blocked = blockOf(spec, selection);
+    return blocked ? { spec, blocked } : { spec };
   });
-  const position = (spec: Spec): number => columns.findIndex((column) => column.id === spec.column);
-  return eligible.sort((a, b) => position(b) - position(a) || idNumber(a) - idNumber(b))[0];
+}
+
+/**
+ * The next spec a run may work on, or undefined: of the free specs, the furthest along the flow comes first, so started
+ * work is finished before new work begins; then board order.
+ */
+export function nextSpec(selection: Selection): Spec | undefined {
+  const free = eligibility(selection).flatMap(({ spec, blocked }) => (blocked ? [] : [spec]));
+  const position = (spec: Spec): number => selection.flow.columns.findIndex((column) => column.id === spec.column);
+  return free.sort((a, b) => position(b) - position(a) || idNumber(a) - idNumber(b))[0];
 }

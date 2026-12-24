@@ -75,9 +75,75 @@ async function verifyChange(context: Context, spec: Spec, agent: AgentDef, check
   return result.passed ? {} : { failed: result.failed };
 }
 
+/** What became of committed work: a failed check, or what happened to it and whether a pull request holds it. */
+export type Published = { failed: CheckStep } | { failed?: undefined; outcome: string; ready: boolean; description: string };
+
+/**
+ * What follows the commit of a change: the project's checks (for an agent with `run`), the publish rules, the push and
+ * the pull request. A failed check is returned to the caller, who decides what comes of it. `changed` says what was
+ * committed and `comment` is the worker's own; what was run is added to `commands`.
+ */
+export async function checkAndPublish(
+  context: Context,
+  spec: Spec,
+  agent: AgentDef,
+  checkout: Checkout,
+  run: AgentRun,
+  change: { changed: string; comment: string },
+  commands: string[],
+): Promise<Published> {
+  const { store, github } = context;
+  const branch = branchName(spec);
+  const onBranch = { metadata: stepMetadata({ branch }) };
+  const { changed, comment } = change;
+  const kept = (why: string): Published => ({ outcome: `${changed} ${why} The commit is on the local branch.`, ready: false, description: '' });
+  // The project's checks run between the local commit and the push; a change that fails them is not published.
+  const verdict: { block?: string; failed?: CheckStep } = agent.tools.includes('run') ? await verifyChange(context, spec, agent, checkout) : {};
+  if (verdict.failed) return { failed: verdict.failed };
+  if (verdict.block) return kept(verdict.block);
+  // The one check between the local commit and the push; a blocked change keeps its local branch.
+  const reasons = agent.tools.includes('publish') ? checkGuardrails(await checkout.changes(), effectiveGuardrails(store.flow.guardrails)) : [];
+  const blocked = publishBlock(context, agent, reasons);
+  if (blocked || !github) return kept(`${blocked}`);
+  // A stop is honoured until the push; from there the pull request is opened, so that nothing is left half published.
+  if (run.signal?.aborted) throw new Error('stopped before publishing');
+  // The checks may have taken long: the claim is checked again before anything is published.
+  await context.holding?.();
+  try {
+    context.progress?.('publish-branch');
+    await tracedPart(context.trace, 'publish-branch', onBranch, () => checkout.push());
+    commands.push('git push');
+    context.progress?.('open-pull-request');
+    const description = [
+      spec.issue === undefined ? `This spec (${spec.id}) has no GitHub issue yet.` : `Closes #${spec.issue}.`,
+      '',
+      comment,
+      '',
+      `Opened by the agent-mut agent **${agent.name}**.`,
+    ].join('\n');
+    const pullRequest = await tracedPart(
+      context.trace,
+      'open-pull-request',
+      onBranch,
+      async () =>
+        github.createPullRequest({
+          head: branch,
+          base: run.fromDefault ? await github.defaultBranch() : await baseBranch(store.projectDir, () => github.defaultBranch()),
+          title: spec.title,
+          body: description,
+        }),
+      (opened) => ({ output: opened.url, metadata: stepMetadata({ pull_request: /\/pull\/(\d+)/.exec(opened.url)?.[1] }) }),
+    );
+    commands.push('gh pr create');
+    return { outcome: `${changed} Pull request: ${pullRequest.url}`, ready: true, description };
+  } catch (error) {
+    return kept(`Publishing failed (${errorMessage(error)}).`);
+  }
+}
+
 /** The agent changes files on a branch of its own. agent-mut commits, and publishes only when allowed. */
 export async function changeRepository(context: Context, spec: Spec, column: Column, agent: AgentDef, run: AgentRun): Promise<AgentOutcome> {
-  const { store, llm, github } = context;
+  const { store, llm } = context;
   const branch = branchName(spec);
   // The parts outside the model are child observations of the step, in the order they happen.
   const onBranch = { metadata: stepMetadata({ branch }) };
@@ -150,68 +216,24 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
           committed.length > 0
             ? `It changed ${committed.length} file${committed.length === 1 ? '' : 's'} on the branch \`${branch}\`.`
             : `It made no new changes; the branch \`${branch}\` holds earlier commits that were not published.`;
-        // The project's checks run between the local commit and the push; a change that fails them is not published.
-        const verdict: { block?: string; failed?: CheckStep } = agent.tools.includes('run') ? await verifyChange(context, spec, agent, checkout) : {};
-        if (verdict.failed) {
-          const command = commandText(verdict.failed.command);
+        const sent = await checkAndPublish(context, spec, agent, checkout, run, { changed, comment }, commands);
+        if (sent.failed) {
+          const command = commandText(sent.failed.command);
           // The checks can run for minutes: what other workspaces used meanwhile is read before the round is counted.
           await readUsage(context, spec.id);
           const reached = specLimitReached(store.usage(spec.id), effectiveBudgets(store.flow).spec, 'attempt');
           if (!reached && !run.signal?.aborted) {
             // A round is an attempt, counted like the attempt of a rejected review.
             store.addUsage(spec.id, { attempts: 1 });
-            feedback = failureFeedback(verdict.failed);
+            feedback = failureFeedback(sent.failed);
             logStep(context, agent.name, `runs again on "${spec.title}": the check \`${command}\` failed`, context.traceId);
             commands.push('checks');
             continue;
           }
           store.setHumanNeeded(spec.id, `the check \`${command}\` failed${reached ? ` and ${reached}` : ''}`);
           outcome = `${changed} The check \`${command}\` failed${reached ? ` and the limit was reached (${reached})` : ''}, so nothing was pushed. The commit is on the local branch.`;
-        } else if (verdict.block) {
-          outcome = `${changed} ${verdict.block} The commit is on the local branch.`;
         } else {
-          // The one check between the local commit and the push; a blocked change keeps its local branch.
-          const reasons = agent.tools.includes('publish') ? checkGuardrails(await checkout.changes(), effectiveGuardrails(store.flow.guardrails)) : [];
-          const blocked = publishBlock(context, agent, reasons);
-          if (blocked || !github) {
-            outcome = `${changed} ${blocked} The commit is on the local branch.`;
-          } else {
-            // A stop is honoured until the push; from there the pull request is opened, so that nothing is left half published.
-            if (run.signal?.aborted) throw new Error('stopped before publishing');
-            // The checks may have taken long: the claim is checked again before anything is published.
-            await context.holding?.();
-            try {
-              context.progress?.('publish-branch');
-              await tracedPart(context.trace, 'publish-branch', onBranch, () => checkout.push());
-              commands.push('git push');
-              context.progress?.('open-pull-request');
-              description = [
-                spec.issue === undefined ? `This spec (${spec.id}) has no GitHub issue yet.` : `Closes #${spec.issue}.`,
-                '',
-                comment,
-                '',
-                `Opened by the agent-mut agent **${agent.name}**.`,
-              ].join('\n');
-              const pullRequest = await tracedPart(
-                context.trace,
-                'open-pull-request',
-                onBranch,
-                async () =>
-                  github.createPullRequest({
-                    head: branch,
-                    base: run.fromDefault ? await github.defaultBranch() : await baseBranch(store.projectDir, () => github.defaultBranch()),
-                    title: spec.title,
-                    body: description,
-                  }),
-                (opened) => ({ output: opened.url, metadata: stepMetadata({ pull_request: /\/pull\/(\d+)/.exec(opened.url)?.[1] }) }),
-              );
-              commands.push('gh pr create');
-              ready = true;
-              outcome = `${changed} Pull request: ${pullRequest.url}`;
-            } catch (error) {
-              outcome = `${changed} Publishing failed (${errorMessage(error)}). The commit is on the local branch.`;
-            }
-          }
+          ({ outcome, ready, description } = sent);
         }
       }
       break;

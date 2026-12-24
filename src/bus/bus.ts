@@ -414,6 +414,12 @@ export class Bus {
     return (await this.claimsOn(issue)).live[0]?.marker.peer === this.id;
   }
 
+  /** Why another peer's live claim keeps this peer from the spec, or undefined; nothing is written. */
+  async heldElsewhere(issue: number): Promise<HeldError | undefined> {
+    const claim = (await this.claimsOn(issue)).live[0];
+    return claim && claim.marker.peer !== this.id ? this.heldBy(issue, claim) : undefined;
+  }
+
   private heldBy(issue: number, { marker }: Claim): HeldError {
     return new HeldError(`#${issue} is held by ${holderOf(marker)}.`);
   }
