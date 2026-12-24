@@ -110,8 +110,85 @@ export interface PullRequestStatus {
   checks: 'passing' | 'failing' | 'pending' | 'none';
 }
 
+/** An option of a project's Status field; one without an id is new. */
+export interface StatusOption {
+  id?: string;
+  name: string;
+  color: string;
+  description: string;
+}
+
+/** A GitHub Project (v2) and its Status field. */
+export interface Project {
+  id: string;
+  title: string;
+  status: { id: string; options: Array<StatusOption & { id: string }> };
+}
+
+export interface ProjectItem {
+  id: string;
+  /** The issue of this repository behind the item; absent for drafts, pull requests and other repositories. */
+  issue?: number;
+  /** The option of its Status; absent when it has none. */
+  optionId?: string;
+  /** Who set that Status, when GitHub says. */
+  setBy?: string;
+}
+
+/** Whether a failure of `gh` says that the token lacks the `project` scope. */
+export function lacksProjectScope(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error);
+  return /INSUFFICIENT_SCOPES|\b(?:read:)?project['"\]]*\s+scope|scopes?\b[^\n]*['"[](?:read:)?project['"\]]/i.test(text);
+}
+
+/** The scopes of a classic token, from the headers of an answer; undefined when the answer names none (a fine-grained token). */
+export function scopesOf(answer: string): string[] | undefined {
+  const line = /^x-oauth-scopes:(.*)$/im.exec(answer)?.[1];
+  return line === undefined ? undefined : line.split(',').map((scope) => scope.trim()).filter(Boolean);
+}
+
+/** The nodes of every page of a GraphQL connection. */
+export async function allPages<T>(page: (cursor: string | null) => Promise<{ nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } }>): Promise<T[]> {
+  const nodes: T[] = [];
+  let cursor: string | null = null;
+  do {
+    const next = await page(cursor);
+    nodes.push(...next.nodes);
+    cursor = next.pageInfo.hasNextPage ? next.pageInfo.endCursor : null;
+  } while (cursor !== null);
+  return nodes;
+}
+
+/** An item of the `items` connection of a project, as GraphQL returns it. */
+export function parseProjectItem(node: Record<string, any>, repo: string): ProjectItem {
+  const content = node.content;
+  const here = String(content?.repository?.nameWithOwner ?? '').toLowerCase() === repo.toLowerCase();
+  const status = node.fieldValueByName;
+  return {
+    id: String(node.id),
+    ...(here && typeof content.number === 'number' ? { issue: content.number as number } : {}),
+    ...(status?.optionId ? { optionId: String(status.optionId) } : {}),
+    ...(status?.creator?.login ? { setBy: String(status.creator.login) } : {}),
+  };
+}
+
 export interface GitHub {
   readonly repo: string;
+  /** Fails when the token cannot see projects at all; with `write`, also when it can only read them (`read:project`). */
+  projectAccess(write?: boolean): Promise<void>;
+  /** Creates a project of the repository's owner and returns its number. */
+  createProject(title: string): Promise<number>;
+  /** The project with this number of the repository's owner. */
+  getProject(number: number): Promise<Project>;
+  /** Links the project to the repository. */
+  linkProject(number: number): Promise<void>;
+  /** Replaces the whole list of options: one sent without its id is new, and items of one left out lose their value. */
+  setStatusOptions(fieldId: string, options: StatusOption[]): Promise<Array<StatusOption & { id: string }>>;
+  /** Every item of the project, across all pages. */
+  listProjectItems(projectId: string): Promise<ProjectItem[]>;
+  /** Adds the issue to the project and returns the item's id; the item it has already, if it has one. */
+  addProjectItem(projectId: string, issue: number): Promise<string>;
+  setItemStatus(projectId: string, itemId: string, fieldId: string, optionId: string): Promise<void>;
   listIssues(label: string, state: 'open' | 'all'): Promise<Issue[]>;
   /** Creates an issue; the answer holds the title and body as GitHub stored them. */
   createIssue(input: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string; title: string; body: string }>;
@@ -405,6 +482,87 @@ export class GhCli implements GitHub {
     const result = await this.runner('gh', [...args, '-R', this.repo], { input, timeoutMs: 60_000 });
     if (result.code !== 0) throw ghError(`gh ${args.slice(0, 2).join(' ')}`, result.stderr, result.code);
     return result.stdout;
+  }
+
+  private get owner(): string {
+    return this.repo.split('/')[0]!;
+  }
+
+  /** `gh project` takes no -R: the owner is an option of its own. */
+  private async project(args: string[]): Promise<string> {
+    const result = await run('gh', ['project', ...args, '--owner', this.owner], { timeoutMs: 60_000 });
+    if (result.code !== 0) throw new Error(`gh project ${args[0]} failed: ${result.stderr.trim() || `exit ${result.code}`}`);
+    return result.stdout;
+  }
+
+  private async graphql(query: string, variables: Record<string, unknown> = {}): Promise<any> {
+    const result = await run('gh', ['api', 'graphql', '--input', '-'], { input: JSON.stringify({ query, variables }), timeoutMs: 60_000 });
+    if (result.code !== 0) {
+      // The type of the error is in the answer on stdout, not always in the message.
+      const scopes = result.stdout.includes('INSUFFICIENT_SCOPES') ? ' (INSUFFICIENT_SCOPES)' : '';
+      throw new Error(`gh api graphql failed: ${result.stderr.trim() || `exit ${result.code}`}${scopes}`);
+    }
+    return JSON.parse(result.stdout).data;
+  }
+
+  async projectAccess(write = false): Promise<void> {
+    await this.graphql('query{viewer{projectsV2(first:1){totalCount}}}');
+    if (!write) return;
+    // A classic token lists its scopes in a header; `read:project` passes the query above and fails the first write.
+    const result = await run('gh', ['api', '-i', 'user'], { timeoutMs: 60_000 });
+    const scopes = scopesOf(result.stdout);
+    if (result.code === 0 && scopes && !scopes.includes('project')) throw new Error('the token can read projects but not write them (INSUFFICIENT_SCOPES)');
+  }
+
+  async createProject(title: string): Promise<number> {
+    return Number((JSON.parse(await this.project(['create', '--title', title, '--format', 'json'])) as { number: number }).number);
+  }
+
+  async linkProject(number: number): Promise<void> {
+    await this.project(['link', String(number), '--repo', this.repo]);
+  }
+
+  async getProject(number: number): Promise<Project> {
+    const data = await this.graphql(
+      'query($owner:String!,$number:Int!){repositoryOwner(login:$owner){... on ProjectV2Owner{projectV2(number:$number){id title field(name:"Status"){... on ProjectV2SingleSelectField{id options{id name color description}}}}}}}',
+      { owner: this.owner, number },
+    );
+    const project = data?.repositoryOwner?.projectV2;
+    if (!project) throw new Error(`${this.owner} has no project #${number}`);
+    if (!project.field?.id) throw new Error(`project #${number} has no single-select Status field`);
+    return { id: project.id, title: project.title, status: project.field };
+  }
+
+  async setStatusOptions(fieldId: string, options: StatusOption[]): Promise<Array<StatusOption & { id: string }>> {
+    const data = await this.graphql(
+      'mutation($fieldId:ID!,$options:[ProjectV2SingleSelectFieldOptionInput!]){updateProjectV2Field(input:{fieldId:$fieldId,singleSelectOptions:$options}){projectV2Field{... on ProjectV2SingleSelectField{options{id name color description}}}}}',
+      { fieldId, options },
+    );
+    return data.updateProjectV2Field.projectV2Field.options;
+  }
+
+  async listProjectItems(projectId: string): Promise<ProjectItem[]> {
+    const query =
+      'query($id:ID!,$cursor:String){node(id:$id){... on ProjectV2{items(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id content{... on Issue{number repository{nameWithOwner}}} fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{optionId creator{login}}}}}}}}';
+    const nodes = await allPages<Record<string, any>>(async (cursor) => (await this.graphql(query, { id: projectId, cursor })).node.items);
+    return nodes.map((node) => parseProjectItem(node, this.repo));
+  }
+
+  async addProjectItem(projectId: string, issue: number): Promise<string> {
+    const [owner, name] = this.repo.split('/') as [string, string];
+    const found = await this.graphql('query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){id}}}', { owner, name, number: issue });
+    const data = await this.graphql('mutation($projectId:ID!,$contentId:ID!){addProjectV2ItemById(input:{projectId:$projectId,contentId:$contentId}){item{id}}}', {
+      projectId,
+      contentId: found.repository.issue.id,
+    });
+    return data.addProjectV2ItemById.item.id;
+  }
+
+  async setItemStatus(projectId: string, itemId: string, fieldId: string, optionId: string): Promise<void> {
+    await this.graphql(
+      'mutation($projectId:ID!,$itemId:ID!,$fieldId:ID!,$optionId:String!){updateProjectV2ItemFieldValue(input:{projectId:$projectId,itemId:$itemId,fieldId:$fieldId,value:{singleSelectOptionId:$optionId}}){projectV2Item{id}}}',
+      { projectId, itemId, fieldId, optionId },
+    );
   }
 
   async listIssues(label: string, state: 'open' | 'all'): Promise<Issue[]> {

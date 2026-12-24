@@ -8,7 +8,7 @@ import { extname, join, normalize, sep } from 'node:path';
 import { catalogDocument } from './a2ui/catalog.ts';
 import type { ServerMessage, UserAction } from './a2ui/protocol.ts';
 import { Surfaces } from './a2ui/surfaces.ts';
-import { builtinAgents } from './agents/builtin.ts';
+import { builtinAgents, changeSpec } from './agents/builtin.ts';
 import { describeAssistant, effectiveAssistant } from './agents/assistant-setting.ts';
 import { APP_SURFACE, Dashboard } from './agents/dashboard.ts';
 import type { ProgramLookup } from './agents/harness.ts';
@@ -133,6 +133,8 @@ export function createApp(options: {
           problem: (text) => dashboard.status(`⚠ ${text}`),
           // The no-op when Langfuse is off: the sync then behaves as before.
           record: stepRecorder({ store, github, langfuse }),
+          // `runtime` is made below; a sync runs only after the server has started.
+          move: (id, column) => void changeSpec(runtime.context, id, { column }),
         },
         options.autoSync,
       )

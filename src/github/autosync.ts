@@ -29,6 +29,8 @@ export interface AutoSyncHooks {
   problem(text: string): void;
   /** Records the `sync-spec` step of each spec a sync changed; left out, nothing is recorded. */
   record?: StepRecorder;
+  /** Moves a card that was moved on the GitHub Project, as a move by hand does. */
+  move?: (specId: string, column: string) => void;
 }
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -145,10 +147,10 @@ export class AutoSync {
     let problem = '';
     try {
       // Asked per spec while the sync runs: the user may open the editor after it started.
-      const report = await syncOnce(this.store, this.github, { keep: (specId) => this.hooks.editing() === specId, record: this.hooks.record });
+      const report = await syncOnce(this.store, this.github, { keep: (specId) => this.hooks.editing() === specId, record: this.hooks.record, move: this.hooks.move });
       // A sync that moved nothing says nothing.
       if (report.pushed + report.pulled + report.comments > 0) this.store.log('sync', `Automatic ${describeReport({ ...report, notes: [] }).replace(/^S/, 's')}`);
-      problem = report.notes.join(' ');
+      problem = [...report.notes, ...(report.project ? [report.project] : [])].join(' ');
       if (this.failures > 0) {
         this.failures = 0;
         this.hooks.changed();

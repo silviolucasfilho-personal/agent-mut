@@ -34,7 +34,8 @@ Open <http://127.0.0.1:4747>.
 
 When something does not work, run `agent-mut doctor` first. It checks, without changing
 anything, what a run needs: Node 22.18 or newer and a git repository; `gh`, the repository and
-your role (a warning "working locally" without a repository or with `--no-github`); the program
+your role (a warning "working locally" without a repository or with `--no-github`); the GitHub Project (a warning
+when none is connected, or it cannot be reached or the token lacks the `project` scope); the program
 or `ANTHROPIC_API_KEY` of each harness the agents of the columns use (the key's value is never
 printed); the provider of the Ask box and the chat; that every column names an agent that exists
 and that the flow can build, publish, review and merge; a sandbox program (`sandbox-exec` on
@@ -59,6 +60,7 @@ panel ("Not checked yet." before any check).
 agent-mut [serve]            start the workspace
 agent-mut doctor [--json]    check that everything a run needs is in place, and say what to fix
 agent-mut sync               share and pull through GitHub issues
+agent-mut project connect [number]  show the board on a GitHub Project (see "The GitHub Project")
 agent-mut spec new <title>   create a spec (the body is read from stdin when piped)
 agent-mut status             print the board
 agent-mut render             print the interface as Markdown
@@ -1415,6 +1417,37 @@ machines can give two steps the same id: such a trace shows two root observation
 Any issue you label `spec` on GitHub appears on the board at the next sync. Moving
 it there is changing its `flow:` label. A local change that has not been shared yet
 wins over the remote copy; otherwise the remote copy wins. A spec's title and text are the exception, below.
+
+### The GitHub Project
+
+The board can also be a GitHub Project (Projects v2) of the repository's owner, where people see and move the specs:
+
+```sh
+gh auth refresh -s project            # once: the token needs the `project` scope
+agent-mut project connect             # create a project named after the repository, or repair the connected one
+agent-mut project connect 7           # link the existing project #7 (again with another number: relink)
+```
+
+`connect` is for admins, with a token that can write projects (`project`, not only `read:project`); without it
+nothing is changed. It links the project to the repository, makes the options of its *Status* field the columns of
+the flow, and stores the number in the flow issue, so every machine that syncs uses the same project. An option keeps
+its id, so no item loses its value; options that no column matches and that items use stay until the next sync.
+`connect` never writes the Status of an item. Each sync then:
+
+- adds every shared spec that is not on the project, and keeps the options in step with the columns (add, rename,
+  reorder, remove). An item that is no spec keeps a Status that is a column, and gets the first column otherwise;
+- sets the Status of a card that moved here. When the card and the item both moved, **the card wins**, as it does for a
+  spec this machine has not seen on the project before;
+- moves the card of an item that moved on the project, as a drag on the board does: the flow's rules and column limits
+  apply, and the column's agent starts. A move they forbid is undone, with a comment on the issue and a line in the
+  Activity log. A sync that cannot start the agent (`agent-mut sync`, or a change made from a shell or over MCP, with
+  no workspace running) leaves a move into a column with an agent for the running workspace or `agent-mut act
+  sync.run`, and says which moves wait; a move into a column without an agent is applied by any sync. A move of a spec
+  that is in conflict with its issue waits too, until a side is chosen.
+
+The `flow:` labels are written with or without a project. Without one, or when it cannot be reached or the token lacks
+the scope, sync works as before and says why; `agent-mut doctor` says what is missing. The Iteration field and fields
+for the agent and "human needed" are not set yet.
 
 ### The hidden block
 

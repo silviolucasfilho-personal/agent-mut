@@ -26,7 +26,9 @@ import { AGENT_MARKER, parseAgentIssue, renderAgentIssue } from './agent-issue.t
 import type { StepRecorder } from '../agents/step-trace.ts';
 import type { GitHub, Issue, IssueComment } from './gh.ts';
 import { HUMAN_NEEDED_LABEL, unlabelHumanNeeded } from './labels.ts';
-import { refreshStanding, roleOfPermission } from './roles.ts';
+import { alignOptions, projectProblem, syncProject } from './project.ts';
+import type { ProjectSyncOptions } from './project.ts';
+import { refreshStanding, requireAdmin, roleOfPermission } from './roles.ts';
 
 export const FLOW_ISSUE_LABEL = 'agent-mut:flow';
 export const AGENT_ISSUE_LABEL = 'agent-mut:agent';
@@ -36,6 +38,8 @@ export interface SyncReport {
   pushed: number;
   comments: number;
   notes: string[];
+  /** Why the GitHub Project was not, or not fully, synced. Apart from `notes`: it does not make the sync fail. */
+  project?: string;
 }
 
 export function jsonBlock(value: unknown): string {
@@ -768,7 +772,77 @@ async function syncPullRequests(store: Store, github: GitHub, report: SyncReport
   }
 }
 
+/**
+ * Brings the connected GitHub Project and the board in step, after the issues. A card that the project moved, and the
+ * comment about an undone move, are pushed to the issue at once. A project that cannot be used is reported only.
+ */
+async function syncBoard(store: Store, github: GitHub, report: SyncReport, options: SyncOptions, changes: SpecChanges): Promise<void> {
+  const number = store.flow.project?.number;
+  if (number === undefined) return;
+  let result;
+  try {
+    result = await syncProject(store, github, number, options);
+  } catch (error) {
+    report.project = `The GitHub Project #${number} was not synced: ${projectProblem(error)}.`;
+    return;
+  }
+  if (result.problems.length > 0) report.project = `The GitHub Project #${number} was not fully synced: ${result.problems.join('; ')}.`;
+  if (result.waiting.length > 0) {
+    const waits = `Moved on the GitHub Project and waiting: ${result.waiting.join(', ')}.`;
+    report.project = report.project ? `${report.project} ${waits}` : waits;
+  }
+  report.pulled += result.moved.length;
+  for (const id of result.moved) changes.note(id, ['column']);
+  for (const id of result.changed) {
+    const spec = store.getSpec(id)!;
+    try {
+      if (spec.dirty) await pushSpec(store, github, spec, undefined, report, changes);
+    } catch (error) {
+      report.notes.push(`Spec "${spec.title}" was not shared: ${message(error)}`);
+      changes.fail(id, message(error));
+    }
+  }
+}
+
+/**
+ * `agent-mut project connect [number]`: links the project with that number, or keeps the connected one, or creates one
+ * named after the repository; brings its Status options in line with the columns; stores the link in the flow issue.
+ * It writes the Status of no item: only sync does. Returns what to tell the user.
+ */
+export function connectProject(store: Store, github: GitHub, number?: number): Promise<string> {
+  return inTurn(store, async () => {
+    await refreshStanding(github);
+    await requireAdmin(github, 'connect a GitHub Project');
+    // Before anything is written: a token without the scope to write projects changes nothing.
+    try {
+      await github.projectAccess(true);
+    } catch (error) {
+      throw new Error(`Nothing was changed: ${projectProblem(error)}.`);
+    }
+    const report: SyncReport = { pulled: 0, pushed: 0, comments: 0, notes: [] };
+    await github.ensureLabels([{ name: FLOW_ISSUE_LABEL, color: '5319e7', description: 'The agent-mut flow definition' }]);
+    // The link another machine stored is used, and the new one is written onto the shared flow.
+    await syncFlow(store, github, report);
+    let target = number ?? store.flow.project?.number;
+    if (target === undefined) {
+      target = await github.createProject(github.repo.split('/')[1]!);
+      // Kept at once: a failure below must not make a rerun create a second project.
+      store.setFlow({ ...store.flow, project: { number: target } }, { dirty: true });
+    }
+    const project = await github.getProject(target);
+    await github.linkProject(target);
+    const { extras } = await alignOptions(store, github, target, project, await github.listProjectItems(project.id));
+    if (store.flow.project?.number !== target) store.setFlow({ ...store.flow, project: { number: target } }, { dirty: true });
+    if (store.flowDirty) await syncFlow(store, github, report);
+    const kept = extras.length > 0 ? ` Kept the Status options that items use and no column has (${extras.join(', ')}); the next sync moves those items.` : '';
+    store.log('sync', `connected the GitHub Project #${target} "${project.title}"`);
+    return `Connected the GitHub Project #${target} "${project.title}".${kept} Run \`agent-mut sync\` to put the specs on it.`;
+  });
+}
+
 export interface SyncOptions {
+  /** Moves a card that was moved on the GitHub Project, as a move by hand does; left out, the column's agent is not started. */
+  move?: ProjectSyncOptions['move'];
   /**
    * Says whether a spec's local text is kept even when the issue changed (it is pulled
    * by a later sync). Asked at the moment the spec would be replaced, not when the sync
@@ -928,6 +1002,7 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     );
     await syncAgents(store, github, report);
     await syncSpecs(store, github, report, options.keep ?? (() => false), changes);
+    await syncBoard(store, github, report, options, changes);
     await syncComments(store, github, report, changes);
     await syncPullRequests(store, github, report);
     return report;
@@ -941,5 +1016,5 @@ export function describeReport(report: SyncReport): string {
   const parts = [`${report.pushed} shared`, `${report.pulled} pulled`];
   if (report.comments > 0) parts.push(`${report.comments} comments posted`);
   const summary = `Sync finished: ${parts.join(', ')}.`;
-  return report.notes.length > 0 ? `${summary} ${report.notes.join(' ')}` : summary;
+  return [summary, ...report.notes, ...(report.project ? [report.project] : [])].join(' ');
 }

@@ -125,6 +125,8 @@ export interface Flow {
   guardrails?: Guardrails;
   /** The commands agent-mut runs on an agent's change before it publishes; shared like the budgets. Absent means none. */
   checks?: Checks;
+  /** The GitHub Project that shows the board, by its number at the repository's owner; absent means none. */
+  project?: { number: number };
 }
 
 export const emptyRules = (): FlowRules => ({ allowedMoves: {}, requiredConditions: {} });
@@ -356,7 +358,9 @@ export function normalizeFlow(input: unknown): Flow {
       checks = undefined;
     }
   }
-  return { name, columns, ...(budgets ? { budgets } : {}), ...(hasRules ? { rules } : {}), ...(guardrails ? { guardrails } : {}), ...(checks ? { checks } : {}) };
+  const number = record(source?.project)?.number;
+  const project = typeof number === 'number' && Number.isInteger(number) && number > 0 ? { number } : undefined;
+  return { name, columns, ...(budgets ? { budgets } : {}), ...(hasRules ? { rules } : {}), ...(guardrails ? { guardrails } : {}), ...(checks ? { checks } : {}), ...(project ? { project } : {}) };
 }
 
 /** The column a spec belongs to when its own column no longer exists. */
