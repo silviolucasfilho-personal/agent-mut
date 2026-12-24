@@ -59,7 +59,7 @@ export const instructionsCopy = (store: Store, langfuse: Langfuse): Instructions
  * With no copy on record, an existing prompt is never overwritten. `mayWrite` is asked only before a write. Returns the
  * hash to keep as the last copy, or undefined when there is nothing to keep (not reachable, refused or failed).
  */
-export async function copyInstructions(store: Store, langfuse: Langfuse, name: string, mayWrite: () => Promise<boolean>): Promise<string | undefined> {
+export async function copyInstructions(store: Store, langfuse: Langfuse, name: string, mayWrite: (missing: boolean) => Promise<boolean>): Promise<string | undefined> {
   const agent = store.getAgent(name);
   if (!agent || !langfuse.enabled) return undefined;
   const current = instructionsHash(agent.instructions);
@@ -67,7 +67,7 @@ export async function copyInstructions(store: Store, langfuse: Langfuse, name: s
   if (state.kind === 'unknown') return undefined;
   const changed = agent.langfuseHash !== undefined && agent.langfuseHash !== current;
   if (state.kind === 'missing' || (state.kind === 'differs' && changed)) {
-    if (!(await mayWrite())) {
+    if (!(await mayWrite(state.kind === 'missing'))) {
       notePrompt(store, name, state);
       return undefined;
     }

@@ -1436,13 +1436,14 @@ step keep their 5 seconds.
   what an agent runs with. The prompt is read before each step and at each sync (60 seconds cache,
   5 seconds timeout); when it differs, the activity log says so once for each such prompt, and the
   Activity tab has a **Copy into `<name>`** button that saves its text (cut to 20,000 characters)
-  as the agent's instructions (admin only). A chat prompt is ignored.
+  as the agent's instructions (admin only) and writes nothing to Langfuse. A chat prompt is ignored.
 - **Copying.** Saving an agent with changed instructions (admin only), or a sync that finds them
   changed since the last copy, creates a new version of the prompt; a missing prompt is created.
   The hash of the copied instructions is kept in the settings block of the agent's issue, so every
   workspace knows it. While there is no hash yet, an existing prompt is never overwritten. A failed
   copy is made by a later sync. At a sync only an admin's workspace writes, and only for an issue
-  that an admin edited last. `agent-mut langfuse push` creates the prompt of every agent that has
+  that an admin edited last; for an issue in the old format, which keeps no hash, it only creates a
+  missing prompt. `agent-mut langfuse push` creates the prompt of every agent that has
   none; `agent-mut langfuse status` shows, per agent, whether its prompt is a copy of the
   instructions or differs.
 - A Langfuse failure never fails a step; it is reported once in the activity log.

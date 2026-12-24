@@ -106,6 +106,96 @@ test('a first sync of an empty workspace never overwrites a differing prompt, wi
   }
 });
 
+test('the older hash of the issue does not replace that of a saved agent', async () => {
+  const fake = new RecordingLangfuse();
+  const github = new FakeGitHub();
+  const { store, act } = workspace({ github, langfuse: fake });
+  await sync(store, github, fake);
+  await act('agent.save', { name: 'planner', instructions: 'Plan better.' });
+  await settle();
+  const written = fake.created.length;
+  manual(fake, 'planner');
+  await sync(store, github, fake);
+  await sync(store, github, fake);
+  assert.equal(fake.created.length, written);
+  assert.equal(recorded(github, 'planner'), instructionsHash('Plan better.'));
+});
+
+test('a copy whose hash could not be written to the issue is not made again', async () => {
+  const fake = new RecordingLangfuse();
+  const github = new FakeGitHub();
+  const store = new Store(tempProject());
+  await sync(store, github, fake);
+  const write = github.editIssue.bind(github);
+  github.editIssue = async (number, input) => {
+    if (input.body?.includes(instructionsHash('Plan better.'))) throw new Error('down');
+    return write(number, input);
+  };
+  edit(store, 'planner', 'Plan better.');
+  await sync(store, github, fake);
+  const written = fake.created.length;
+  assert.notEqual(recorded(github, 'planner'), instructionsHash('Plan better.'));
+
+  manual(fake, 'planner');
+  await sync(store, github, fake);
+  github.editIssue = write;
+  await sync(store, github, fake);
+  assert.equal(fake.created.length, written);
+  assert.equal(recorded(github, 'planner'), instructionsHash('Plan better.'));
+});
+
+test('copying a prompt into the agent writes no new version, also when it changed since or is too long', async () => {
+  for (const [read, now] of [
+    ['Edited once.', 'Edited twice.'],
+    ['x'.repeat(25_000), 'x'.repeat(25_000)],
+  ] as const) {
+    const fake = new RecordingLangfuse();
+    const github = new FakeGitHub();
+    const { store, surfaces, act } = workspace({ github, langfuse: fake });
+    await sync(store, github, fake);
+    const written = fake.created.length;
+    fake.prompts.set('agent-mut/planner', { text: read, version: 9, type: 'text' });
+    await sync(store, github, fake);
+    await settle();
+    const [button] =(surfaces.data('app') as { log: { differs: Array<Record<string, unknown>> } }).log.differs;
+    fake.prompts.set('agent-mut/planner', { text: now, version: 10, type: 'text' });
+    const { label: _label, ...input } = button!;
+    await act('agent.save', input);
+    await settle();
+    await sync(store, github, fake);
+    assert.equal(store.getAgent('planner')!.instructions, read.slice(0, 20_000));
+    assert.equal(fake.created.length, written);
+    assert.equal(fake.prompts.get('agent-mut/planner')!.text, now);
+  }
+});
+
+test('a hash that somebody else than an admin wrote into the issue is not taken', async () => {
+  const fake = new RecordingLangfuse();
+  const github = new FakeGitHub();
+  const store = new Store(tempProject());
+  await sync(store, github, fake);
+  const issue = issueOf(github, 'planner');
+  issue.body = issue.body.replace(recorded(github, 'planner')!, '0'.repeat(16));
+  github.permissions.set('carol', 'write');
+  github.editors.set(issue.number, 'carol');
+  await sync(store, github, fake);
+  assert.equal(store.getAgent('planner')!.langfuseHash, instructionsHash(store.getAgent('planner')!.instructions));
+  assert.equal(recorded(github, 'planner'), '0'.repeat(16));
+});
+
+test('a sync creates the missing prompt of an agent whose issue has the old format', async () => {
+  const fake = new RecordingLangfuse();
+  const github = new FakeGitHub();
+  const store = new Store(tempProject());
+  await syncAll(store, github);
+  const { name, description, instructions } = store.getAgent('planner')!;
+  const body = `\`\`\`json\n${JSON.stringify({ name, description, instructions })}\n\`\`\``;
+  issueOf(github, 'planner').body = body;
+  await sync(store, github, fake);
+  assert.equal(fake.prompts.get('agent-mut/planner')?.text, instructions);
+  assert.equal(issueOf(github, 'planner').body, body);
+});
+
 test('a member writes neither Langfuse nor the agent issue', async () => {
   const fake = new RecordingLangfuse();
   const github = new FakeGitHub();

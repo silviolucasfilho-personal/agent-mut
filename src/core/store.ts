@@ -203,6 +203,8 @@ export interface AgentDef {
   interface?: Component[];
   /** The hash of the instructions last copied to Langfuse; shared in the agent's issue, not a setting of the agent. */
   langfuseHash?: string;
+  /** `langfuseHash` as this machine last saw it in the issue: tells a newer local hash from a newer one of the issue. */
+  langfuseShared?: string;
   /** A Langfuse prompt that differs from `instructions`, as last read on this machine: offered to be copied, never used. */
   langfusePrompt?: { version: number; hash: string; text: string };
   issue?: number;
@@ -671,6 +673,7 @@ export class Store extends EventEmitter {
         // Not trusted: it is validated again before it is ever shown.
         interface: Array.isArray(meta.interface) ? (meta.interface as Component[]) : undefined,
         ...(typeof meta.langfuseHash === 'string' ? { langfuseHash: meta.langfuseHash } : {}),
+        ...(typeof meta.langfuseShared === 'string' ? { langfuseShared: meta.langfuseShared } : {}),
         ...(meta.langfusePrompt ? { langfusePrompt: meta.langfusePrompt as AgentDef['langfusePrompt'] } : {}),
         issue: typeof meta.issue === 'number' ? meta.issue : undefined,
         dirty: meta.dirty === true,

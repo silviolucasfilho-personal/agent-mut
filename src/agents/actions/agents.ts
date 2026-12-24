@@ -6,7 +6,7 @@ import { AGENT_NAME, normalizeTools } from '../../core/store.ts';
 import type { Tool } from '../../core/store.ts';
 import { assistantRequest } from '../assistant-setting.ts';
 import { agentSurfaceId } from '../dashboard.ts';
-import { copyInstructions } from '../instructions.ts';
+import { checkPrompt, copyInstructions, instructionsHash, notePrompt } from '../instructions.ts';
 import { requireAdminStep } from '../step-trace.ts';
 import { DEFAULT_HARNESS, checkAgentSave } from '../harness.ts';
 import { errorMessage, langfuseOf, textOf, tracedGeneration } from '../runtime.ts';
@@ -88,6 +88,7 @@ export function saveAgent(context: Context, input: unknown, tools: Tool[] = []):
   // What is known of the copy in Langfuse stays with the agent.
   const copy = {
     ...(existing?.langfuseHash ? { langfuseHash: existing.langfuseHash } : {}),
+    ...(existing?.langfuseShared ? { langfuseShared: existing.langfuseShared } : {}),
     ...(existing?.langfusePrompt ? { langfusePrompt: existing.langfusePrompt } : {}),
   };
   context.store.saveAgent({ ...agent, ...copy, tools, ...(role ? { role } : {}), harness, model, interface: screen, issue: existing?.issue, dirty: true });
@@ -160,8 +161,17 @@ export const agentBuilder: Agent = {
       const name = saveAgent(context, input, normalizeTools(input.tools));
       // Changed instructions are also copied to Langfuse; a failed copy is made by a later sync.
       if (existing?.instructions !== wanted.instructions) {
-        const hash = await copyInstructions(context.store, langfuseOf(context), name, async () => true);
-        if (hash) context.store.saveAgent({ ...context.store.getAgent(name)!, langfuseHash: hash });
+        const langfuse = langfuseOf(context);
+        // The text of the offered prompt ("Copy into", cut as an input is) came from Langfuse: nothing is written
+        // there, also when the prompt changed since it was read or is longer than instructions can be.
+        if (wanted.instructions === existing?.langfusePrompt?.text.trim().slice(0, 20_000)) {
+          const saved = { ...context.store.getAgent(name)!, langfuseHash: instructionsHash(wanted.instructions) };
+          context.store.saveAgent(saved);
+          notePrompt(context.store, name, await checkPrompt(langfuse, saved));
+        } else {
+          const hash = await copyInstructions(context.store, langfuse, name, async () => true);
+          if (hash) context.store.saveAgent({ ...context.store.getAgent(name)!, langfuseHash: hash });
+        }
       }
       context.dashboard.setAppData('/agentDraft', { name: '', description: '', instructions: '', tools: [], critic: false, harness: [DEFAULT_HARNESS], model: '' });
       context.dashboard.status(`Saved the agent "${name}". Assign it to a column in the Flow tab.`);
