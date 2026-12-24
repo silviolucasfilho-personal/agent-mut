@@ -236,6 +236,21 @@ export class Checkout {
     return { path, head: (await git(path, ['rev-parse', 'HEAD'], await sessionEnv(projectDir, path))).trim() };
   }
 
+  /**
+   * What the session checkout of a spec holds, only read: the head of its branch, whether nothing is uncommitted, and
+   * whether the head has a commit that `since` does not. Throws when there is no checkout on that branch.
+   */
+  static async sessionState(projectDir: string, name: string, branch: string, since: string): Promise<{ path: string; head: string; clean: boolean; added: boolean }> {
+    const path = sessionPath(projectDir, name);
+    if (!existsSync(path)) throw new Error(`There is no checkout ${path}. Give up the spec and take it again.`);
+    const own = await sessionEnv(projectDir, path);
+    if ((await sessionBranch(path, branch, own)) !== branch) throw new Error(`The checkout ${path} is not on the branch ${branch}. Check that branch out there, then try again.`);
+    const head = (await git(path, ['rev-parse', 'HEAD'], own)).trim();
+    const clean = (await git(path, ['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=all'], own)).trim() === '';
+    const added = (await git(path, ['rev-list', '--count', `${since}..${head}`], own)).trim() !== '0';
+    return { path, head, clean, added };
+  }
+
   /** Fetches the branch and returns its ref, or undefined when GitHub has no such branch. Any other failure is thrown. */
   private static async remoteBranch(projectDir: string, branch: string): Promise<string | undefined> {
     const found = await run('git', ['ls-remote', '--exit-code', '--heads', 'origin', `refs/heads/${branch}`], { cwd: projectDir, timeoutMs: 120_000 });

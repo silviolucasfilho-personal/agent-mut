@@ -4,7 +4,8 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Checkout, branchName } from '../src/agents/repo.ts';
-import { giveUp, nextWork, takeSpec } from '../src/agents/session-work.ts';
+import { giveUp, handInWork, nextWork, takeSpec } from '../src/agents/session-work.ts';
+import type { Judge, Judgement, Submission } from '../src/agents/session-work.ts';
 import { specHash } from '../src/bus/baseline.ts';
 import { Bus } from '../src/bus/bus.ts';
 import { HUMAN_LABEL, columnLabel, effectiveBudgets } from '../src/core/flow.ts';
@@ -396,6 +397,191 @@ test('a checkout with uncommitted work that is behind is neither moved nor clean
   assert.equal(git(s.path, 'rev-parse', 'HEAD'), head);
   assert.equal(readFileSync(join(s.path, 'draft.txt'), 'utf8'), 'draft\n');
 });
+
+/** A judge that answers in turn and keeps what it was given. */
+function judgeOf(...answers: Array<Judgement['kind'] | Judge>) {
+  const seen: Submission[] = [];
+  const judge: Judge = async (submission) => {
+    seen.push(submission);
+    const answer = answers.shift() ?? assert.fail('the judge was not to be called');
+    return typeof answer === 'function' ? answer(submission) : { kind: answer, message: answer };
+  };
+  return { judge, seen };
+}
+
+function commit(path: string, file: string): string {
+  writeFileSync(join(path, file), 'x\n');
+  git(path, 'add', '-A');
+  git(path, 'commit', '-q', '-m', file);
+  return git(path, 'rev-parse', 'HEAD');
+}
+
+/** A spec taken by `p-one`: in Build (commits) or in Plan (a rewritten spec). */
+async function taken(column: 'build' | 'plan') {
+  const s = await board([{ title: 'Greet', column }]);
+  const issue = s.issues[0]!;
+  const one = s.session('p-one');
+  const brief = await takeSpec(one, `#${issue}`);
+  const hand = (judge: Judge, text?: string, claim = brief.claim, who = one) => handInWork(who, `#${issue}`, claim, text, judge);
+  /** Asserts that a hand-in is refused, calls no judge and writes nothing. */
+  const refused = async (why: RegExp, text?: string, claim?: string, who?: typeof one) => {
+    const before = s.written();
+    const writes = s.github.counts.writes;
+    await assert.rejects(hand(judgeOf().judge, text, claim, who), why);
+    assert.equal(s.written(), before);
+    assert.equal(s.github.counts.writes, writes);
+  };
+  return { ...s, issue, one, claim: brief.claim, path: brief.checkout.path, hand, refused };
+}
+
+const LAPSE = 31 * 60_000;
+
+test('hand_in refuses uncommitted changes and a branch without a commit for the step', async () => {
+  const s = await taken('build');
+  await s.refused(/no commit for this step/);
+  writeFileSync(join(s.path, 'draft.txt'), 'draft\n');
+  await s.refused(/uncommitted changes/);
+  commit(s.path, 'done.txt');
+  await s.refused(/without a spec text/, 'A spec.');
+});
+
+test('committed work: changes keep the claim, a second hand-in passes, and no third one', async () => {
+  const s = await taken('build');
+  const first = commit(s.path, 'one.txt');
+  const { judge, seen } = judgeOf('changes', 'moved');
+  assert.equal((await s.hand(judge)).kind, 'changes');
+  assert.equal((await s.one.bus.claimRecord(s.issue, s.claim))!.live, true);
+  const record = await s.one.bus.stepBaseline(s.issue, 'build');
+  assert.deepEqual([record!.head, record!.judged], [first, first]);
+  await s.refused(/no commit for this step/);
+  const second = commit(s.path, 'two.txt');
+  assert.equal((await s.hand(judge)).kind, 'moved');
+  assert.deepEqual(seen.map((work) => work.handIn === 'commits' && work.head), [first, second]);
+  assert.equal((await s.one.bus.claimRecord(s.issue, s.claim))!.released, 'handed_in');
+  await s.refused(/released by hand_in/);
+});
+
+test('a rewritten spec: an identical one and one against an edited spec are refused', async () => {
+  const s = await taken('plan');
+  const { judge } = judgeOf(async () => {
+    await s.github.editIssue(s.issue, { body: 'Written.' });
+    return { kind: 'changes', message: 'more', written: 'Written.' };
+  }, 'changes', 'human');
+  await s.hand(judge, 'First.');
+  await s.refused(/judged already/, 'First.\n');
+  // The text that agent-mut wrote is no edit of a person.
+  await s.hand(judge, 'Second.');
+  await s.github.editIssue(s.issue, { body: 'A person changed it.' });
+  await s.refused(/changed on GitHub since your take/, 'Third.');
+  await s.github.editIssue(s.issue, { body: 'Written.' });
+  assert.equal((await s.hand(judge, 'Third.')).kind, 'human');
+  await s.refused(/released by hand_in/, 'Fourth.');
+});
+
+test('hand_in follows the claim table', async () => {
+  const s = await taken('plan');
+  await s.refused(/not a claim of yours/, 'New.', 'c-none');
+  await s.refused(/not a claim of yours/, 'New.', s.claim, s.session('p-two'));
+  await giveUp(s.one, `#${s.issue}`, s.claim, 'later');
+  await s.refused(/released by give_up/, 'New.');
+
+  const { claim } = await takeSpec(s.one, `#${s.issue}`);
+  s.github.advance(LAPSE);
+  const two = s.session('p-two');
+  const other = await takeSpec(two, `#${s.issue}`);
+  await s.refused(/claimed again since/, 'New.', claim);
+  await giveUp(two, `#${s.issue}`, other.claim, 'later');
+  await s.refused(/claimed again since/, 'New.', claim);
+});
+
+test('a lapsed claim is claimed again under the same id, also after `changes`; a lost claim of another does not count', async () => {
+  const s = await taken('plan');
+  s.github.advance(LAPSE);
+  const defaultBranch = s.github.defaultBranch;
+  s.github.defaultBranch = async () => 'missing';
+  await assert.rejects(takeSpec(s.session('p-two'), `#${s.issue}`), /git fetch failed/);
+  s.github.defaultBranch = defaultBranch;
+
+  const { judge } = judgeOf('changes', 'moved');
+  await s.hand(judge, 'First.');
+  assert.equal((await s.one.bus.claimRecord(s.issue, s.claim))!.live, true);
+  assert.equal((await s.hand(judge, 'Second.')).kind, 'moved');
+  assert.equal((await s.one.bus.claimRecord(s.issue, s.claim))!.released, 'handed_in');
+});
+
+test('while a hand-in is judged another is refused, and of two starting together one wins', async () => {
+  const s = await taken('plan');
+  let answer!: () => void;
+  const waiting = new Promise<void>((resolve) => (answer = resolve));
+  let called!: () => void;
+  const judging = new Promise<void>((resolve) => (called = resolve));
+  const first = s.hand(async () => {
+    called();
+    await waiting;
+    return { kind: 'changes', message: 'more' };
+  }, 'First.');
+  await judging;
+  await s.refused(/in progress/, 'Second.');
+  answer();
+  await first;
+
+  const { judge, seen } = judgeOf('changes');
+  const both = await Promise.allSettled([s.hand(judge, 'Third.'), s.hand(judge, 'Fourth.')]);
+  assert.deepEqual(both.map((result) => result.status).sort(), ['fulfilled', 'rejected']);
+  assert.equal(seen.length, 1);
+});
+
+test('the record of a hand-in that died lapses and allows a retry', async () => {
+  const s = await taken('plan');
+  await s.one.bus.startHandIn(s.issue, s.claim);
+  await s.refused(/in progress/, 'New.');
+  s.github.advance(LAPSE);
+  assert.equal((await s.hand(judgeOf('moved').judge, 'New.')).kind, 'moved');
+});
+
+for (const [column, text, why] of [['build', undefined, /no commit for this step/], ['plan', 'New.', /judged already/]] as const) {
+  test(`a hand-in in ${column} that wins only after another was judged is refused and judged by nobody`, async () => {
+    const s = await taken(column);
+    if (column === 'build') commit(s.path, 'one.txt');
+    const create = s.github.createComment.bind(s.github);
+    const { judge, seen } = judgeOf('changes');
+    // The first call runs whole between the checks of the second and its record.
+    s.github.createComment = async (number, body) => {
+      if (!body.includes('"type":"hand-in"')) return create(number, body);
+      s.github.createComment = create;
+      await s.hand(judge, text);
+      return create(number, body);
+    };
+    await assert.rejects(s.hand(judge, text), why);
+    assert.equal(seen.length, 1);
+    assert.equal(await s.one.bus.handingIn(s.issue, s.claim), false);
+  });
+}
+
+for (const [how, end] of [
+  ['give_up', async (s: Awaited<ReturnType<typeof taken>>) => void (await giveUp(s.one, `#${s.issue}`, s.claim, 'later'))],
+  ['expiry', async (s: Awaited<ReturnType<typeof taken>>) => s.github.advance(LAPSE)],
+] as const) {
+  test(`after ${how} the next taker hands in committed work that nobody judged`, async () => {
+    const s = await taken('build');
+    const head = commit(s.path, 'one.txt');
+    await end(s);
+    const two = s.session('p-two');
+    const { claim } = await takeSpec(two, `#${s.issue}`);
+    const { judge, seen } = judgeOf('moved');
+    await s.hand(judge, undefined, claim, two);
+    assert.equal(seen[0]!.handIn === 'commits' && seen[0]!.head, head);
+  });
+
+  test(`after a person's edit, ${how} and a new take a rewritten spec is accepted`, async () => {
+    const s = await taken('plan');
+    await s.github.editIssue(s.issue, { body: 'A person changed it.' });
+    await end(s);
+    const two = s.session('p-two');
+    const { claim } = await takeSpec(two, `#${s.issue}`);
+    assert.equal((await s.hand(judgeOf('moved').judge, 'New.', claim, two)).kind, 'moved');
+  });
+}
 
 test('the MCP tools next_work, take and give_up', async () => {
   const s = await board([{ title: 'Plan me', column: 'plan' }]);
