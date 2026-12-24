@@ -7,7 +7,7 @@ import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync 
 import { homedir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { PROVIDER_NAMES } from '../agents/assistant-setting.ts';
-import { DEFAULT_HARNESS, ensureInstalled, harnessById, onPath } from '../agents/harness.ts';
+import { ensureInstalled, harnessById, harnessList, onPath } from '../agents/harness.ts';
 import type { ProgramLookup } from '../agents/harness.ts';
 import { LEDGER_FILE } from '../core/ledger.ts';
 import { Store } from '../core/store.ts';
@@ -158,19 +158,20 @@ export async function checkProject(deps: DoctorDeps): Promise<Check[]> {
 
 /** One check per harness that the agents of the columns use. */
 export function checkHarnesses(deps: DoctorDeps): Check[] {
-  const users = new Map<string, string[]>();
+  const users = new Map<string, AgentDef[]>();
   for (const agent of columnAgents(deps.store)) {
-    const id = agent.harness ?? DEFAULT_HARNESS;
-    users.set(id, [...(users.get(id) ?? []), agent.name]);
+    for (const id of harnessList(agent)) users.set(id, [...(users.get(id) ?? []), agent]);
   }
   if (users.size === 0) return [check('harness', 'ok', 'no column has an agent')];
   return [...users].map(([id, agents]) => {
     const harness = harnessById(id);
     const api = harness?.kind === 'api';
     const problem = providerProblem(id, deps);
-    if (!problem) return check(`harness ${id}`, 'ok', `${api ? 'ANTHROPIC_API_KEY is set' : `\`${harness?.program}\` is on the PATH`}; used by ${agents.join(', ')}`);
+    if (!problem) return check(`harness ${id}`, 'ok', `${api ? 'ANTHROPIC_API_KEY is set' : `\`${harness?.program}\` is on the PATH`}; used by ${namesOf(agents)}`);
     const todo = api ? 'Set ANTHROPIC_API_KEY in the environment, or give these agents another harness.' : `Install ${harness?.name ?? id}, or give these agents another harness.`;
-    return check(`harness ${id}`, 'fail', `${problem} Used by ${agents.join(', ')}.`, todo);
+    // Only a warning when every agent that lists it has another harness that can be used.
+    const covered = agents.every((agent) => harnessList(agent).some((other) => !providerProblem(other, deps)));
+    return check(`harness ${id}`, covered ? 'warn' : 'fail', `${problem} Used by ${namesOf(agents)}.`, todo);
   });
 }
 

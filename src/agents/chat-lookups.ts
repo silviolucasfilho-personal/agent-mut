@@ -14,7 +14,7 @@ import { COSTS_NOT_READ, TRACES_UNREADABLE, readQuietly, traceRows, traceTreeTex
 import type { QuietRead } from '../langfuse-commands.ts';
 import { TRACE_READ_TIMEOUT_MS } from '../langfuse-read.ts';
 import type { LangfuseReader } from '../langfuse-read.ts';
-import { DEFAULT_HARNESS } from './harness.ts';
+import { DEFAULT_HARNESS, harnessSetting } from './harness.ts';
 import { renderReport, runReportData } from './run-report.ts';
 import { cutTree } from './trace-tools.ts';
 
@@ -135,7 +135,7 @@ const READERS = new Map<string, Reader>([
           name: agent.name,
           description: agent.description,
           tools: agent.tools,
-          harness: agent.harness ?? DEFAULT_HARNESS,
+          harness: harnessSetting(agent) ?? DEFAULT_HARNESS,
           model: agent.model ?? null,
           instructions: cut(agent.instructions, INSTRUCTIONS_LIMIT),
           ...(agent.instructions.length > INSTRUCTIONS_LIMIT ? { instructionsCut: true } : {}),

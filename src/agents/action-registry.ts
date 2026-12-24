@@ -178,7 +178,7 @@ export const ACTIONS: Record<string, ActionDef> = {
       description: str('One sentence: what the agent does.'),
       instructions: text('What the agent follows when it receives a spec.'),
       tools,
-      harness: picked(str('"claude" or the id of another harness.'), 'The harness the agent runs on.'),
+      harness: picked(str('"claude" or the id of another harness.'), 'The harness the agent runs on, or a non-empty list of them, tried in order.'),
       model: str('The model; "" for the default.'),
       role: str('"critic" for a critic, which only reads; anything else for none.'),
       critic: bool('The form\'s toggle for the critic role.'),

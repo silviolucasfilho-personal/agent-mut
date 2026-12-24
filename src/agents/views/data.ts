@@ -27,7 +27,7 @@ import { describeDifference } from '../../langfuse.ts';
 import { DEFAULT_TRACE_LIMIT, costNote } from '../../langfuse-commands.ts';
 import type { IssueTraceRow, NotePlace, PanelLink, TraceList, TreeNode } from '../../langfuse-commands.ts';
 import { effectiveAssistant } from '../assistant-setting.ts';
-import { DEFAULT_HARNESS, harnessById } from '../harness.ts';
+import { harnessNames } from '../harness.ts';
 import { describeRun } from '../run.ts';
 
 export const specOrder = (a: Spec, b: Spec): number => Number(a.id.slice(1)) - Number(b.id.slice(1)) || a.id.localeCompare(b.id);
@@ -160,7 +160,7 @@ export const agentFields = (agent: ReturnType<Store['agents']>[number]): Record<
   description: agent.description,
   toolCount: agent.tools.length,
   canPublish: agent.tools.includes('publish') || agent.tools.includes('merge'),
-  harness: harnessById(agent.harness ?? DEFAULT_HARNESS)?.name ?? 'Claude Code',
+  harness: harnessNames(agent),
   shared: !(agent.dirty || agent.issue === undefined),
 });
 
@@ -417,7 +417,7 @@ export function agentData(store: Store, changes: Array<{ op: string }> = []): Js
     name: agent.name,
     description: agent.description || 'No description.',
     tools: agent.tools.length > 0 ? `tools: ${agent.tools.join(', ')}` : 'no tools',
-    harness: harnessById(agent.harness ?? DEFAULT_HARNESS)?.name ?? 'Claude Code',
+    harness: harnessNames(agent),
     toolsTone: agent.tools.includes('publish') || agent.tools.includes('merge') ? 'warn' : agent.tools.length > 0 ? 'busy' : '',
     state: agent.dirty || agent.issue === undefined ? 'not shared' : `shared in #${agent.issue}`,
     tone: agent.dirty || agent.issue === undefined ? 'warn' : 'ok',

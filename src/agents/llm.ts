@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run } from '../github/gh.ts';
 import { DEFAULT_API_MODEL } from './anthropic-api.ts';
-import { API_KEY_MISSING, harnessById } from './harness.ts';
+import { API_KEY_MISSING, HarnessError, classifyFailure, harnessById } from './harness.ts';
 import type { TraceTools } from './trace-tools.ts';
 
 export interface LlmRequest {
@@ -95,7 +95,7 @@ export function metaOf(output: CliOutput): LlmMeta {
   return { ...(model ? { model } : {}), ...(Object.keys(known).length > 0 ? { usage: known } : {}), ...(cost !== undefined ? { cost } : {}) };
 }
 
-type Spawn = (command: string, args: string[], options: { cwd?: string; timeoutMs?: number; signal?: AbortSignal }) => Promise<{ code: number; stdout: string; stderr: string }>;
+type Spawn = (command: string, args: string[], options: { input?: string; cwd?: string; timeoutMs?: number; signal?: AbortSignal }) =>Promise<{ code: number; stdout: string; stderr: string }>;
 
 /** The arguments of Pi: exactly these, plus `--model` when the agent names one. */
 export function piArgs(prompt: string, model?: string): string[] {
@@ -154,11 +154,14 @@ export async function runPi(request: LlmRequest, spawnProgram: Spawn = run, time
       return parsePiOutput(result.stdout);
     } catch (error) {
       const detail = result.stderr.trim().slice(0, 300);
-      throw new Error(`The language model failed: ${(error as Error).message}${detail ? ` ${detail}` : ''}`);
+      const why = (error as Error).message;
+      // Only Pi's own errors are classified: an answer without a JSON block is the model's doing.
+      const said = why.startsWith('Pi failed:') ? `${why} ${detail}` : why === 'Pi gave no answer.' ? detail : '';
+      throw new HarnessError(`The language model failed: ${why}${detail ? ` ${detail}` : ''}`, classifyFailure(said));
     }
   } catch (error) {
     const message = (error as Error).message;
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('The language model is not available: Pi is not installed');
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new HarnessError('The language model is not available: Pi is not installed', 'not-installed');
     throw error instanceof Error && message.startsWith('The language model') ? error : new Error(`The language model is not available: ${message}`);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -217,12 +220,13 @@ export function parseAgyOutput(stdout: string, stderr = ''): AgyOutput {
     parsed = undefined;
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`The language model gave no readable answer: ${(stderr || stdout).trim().slice(0, 300)}`);
+    const said = (stderr || stdout).trim().slice(0, 300);
+    throw new HarnessError(`The language model gave no readable answer: ${said}`, classifyFailure(said));
   }
   const output = parsed as AgyOutput;
   if (output.status !== undefined && output.status !== 'SUCCESS') {
     const detail = typeof output.response === 'string' ? ` ${output.response.slice(0, 300)}` : '';
-    throw new Error(`The language model failed: status ${String(output.status).slice(0, 100)}${detail}`);
+    throw new HarnessError(`The language model failed: status ${String(output.status).slice(0, 100)}${detail}`, classifyFailure(`${detail} ${stderr.slice(0, 300)}`));
   }
   let answer = output.structured_output;
   if ((answer === undefined || answer === null) && typeof output.response === 'string') answer = jsonInText(output.response);
@@ -236,8 +240,9 @@ export async function runAgy(request: LlmRequest, mode: AgyMode, cwd: string, sp
   try {
     result = await spawnProgram('agy', agyArgs(request, mode), { cwd, timeoutMs, signal: request.signal });
   } catch (error) {
-    const reason = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'Google Antigravity is not installed' : (error as Error).message;
-    throw new Error(`The language model is not available: ${reason}`);
+    const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
+    const reason = missing ? 'Google Antigravity is not installed' : (error as Error).message;
+    throw new HarnessError(`The language model is not available: ${reason}`, missing ? 'not-installed' : 'other');
   }
   const output = parseAgyOutput(result.stdout, result.stderr);
   if (output.usage && typeof output.usage === 'object') {
@@ -266,7 +271,7 @@ export class ClaudeCli implements Llm {
   private apiFor(request: LlmRequest): Llm | undefined {
     const harness = request.harness === undefined ? undefined : harnessById(request.harness);
     if (harness?.kind !== 'api') return undefined;
-    if (!this.api) throw new Error(`${harness.name} is ${API_KEY_MISSING}`);
+    if (!this.api) throw new HarnessError(`${harness.name} is ${API_KEY_MISSING}`, 'not-signed-in');
     return this.api;
   }
 
@@ -325,19 +330,23 @@ export class ClaudeCli implements Llm {
     let result;
     try {
       // The prompt goes through stdin.
-      result = await run('claude', args, { input: request.prompt, cwd, timeoutMs, signal: request.signal });
+      result = await this.spawnProgram('claude', args, { input: request.prompt, cwd, timeoutMs, signal: request.signal });
     } catch (error) {
-      const reason = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'the `claude` CLI is not installed' : (error as Error).message;
-      throw new Error(`The language model is not available: ${reason}`);
+      const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
+      const reason = missing ? 'the `claude` CLI is not installed' : (error as Error).message;
+      throw new HarnessError(`The language model is not available: ${reason}`, missing ? 'not-installed' : 'other');
     }
     let output: CliOutput;
     try {
       output = JSON.parse(result.stdout);
     } catch {
-      throw new Error(`The language model gave no readable answer: ${(result.stderr || result.stdout).trim().slice(0, 300)}`);
+      const said = (result.stderr || result.stdout).trim().slice(0, 300);
+      throw new HarnessError(`The language model gave no readable answer: ${said}`, classifyFailure(said));
     }
     if (output.is_error || output.structured_output === undefined || output.structured_output === null) {
-      throw new Error(`The language model failed: ${String(output.result ?? 'no structured answer').slice(0, 300)}`);
+      const said = String(output.result ?? 'no structured answer').slice(0, 300);
+      // Without `is_error` the text is the model's own, which may well speak of signing in.
+      throw new HarnessError(`The language model failed: ${said}`, output.is_error ? classifyFailure(said) : 'other');
     }
     request.onMeta?.(metaOf(output));
     return output;
