@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Component } from '../a2ui/protocol.ts';
-import { harnessById } from '../agents/harness.ts';
+import { harnessById, harnessSetting } from '../agents/harness.ts';
 import { readMark, readSeen } from './conflict.ts';
 import type { Mark, Seen } from './conflict.ts';
 import { BLOCK_FIELDS } from '../github/block-merge.ts';
@@ -197,6 +197,8 @@ export interface AgentDef {
   role?: 'critic';
   /** The coding harness the agent runs on: an id of `agents/harness.ts`. Undefined means Claude Code. */
   harness?: string;
+  /** The harnesses tried after `harness`, in order, when it is not available. Absent for an agent with one harness. */
+  fallbacks?: string[];
   /** The model, passed to the harness as it is. Undefined means the harness's own default. */
   model?: string;
   /** The agent's own screen: A2UI components, kept only when they passed the catalog validator. */
@@ -414,6 +416,9 @@ export const AGENT_NAME = /^[a-z][a-z0-9-]{1,39}$/;
 const SAFE_ID = /^[a-z0-9_-]+$/i;
 /** The activity log holds the newest this many lines, in memory and in `.agent-mut/activity.jsonl`. */
 export const MAX_LOG = 200;
+
+/** A harness id of a stored agent that can still be chosen. */
+const usableHarness = (id: unknown): id is string => typeof id === 'string' && harnessById(id) !== undefined && !harnessById(id)!.unavailable;
 
 // Documents are stored as Markdown with a header of `key: <JSON value>` lines.
 export function encodeDoc(meta: Record<string, unknown>, body: string): string {
@@ -671,7 +676,8 @@ export class Store extends EventEmitter {
         instructions: body,
         tools: normalizeTools(meta.tools),
         ...(meta.role === 'critic' ? { role: 'critic' as const } : {}),
-        harness: typeof meta.harness === 'string' && harnessById(meta.harness) && !harnessById(meta.harness)!.unavailable ? meta.harness : undefined,
+        harness: usableHarness(meta.harness) ? meta.harness : undefined,
+        ...(Array.isArray(meta.fallbacks) && meta.fallbacks.some(usableHarness) ? { fallbacks: meta.fallbacks.filter(usableHarness) } : {}),
         model: typeof meta.model === 'string' && meta.model.trim() ? meta.model.trim() : undefined,
         // Not trusted: it is validated again before it is ever shown.
         interface: Array.isArray(meta.interface) ? (meta.interface as Component[]) : undefined,
@@ -945,7 +951,7 @@ export class Store extends EventEmitter {
   }
 
   /** Keeps what the model calls of the running step have reported so far. */
-  noteStep(specId: string, sums: Pick<OpenStep, 'modelCalls' | 'tokens' | 'cost'>): void {
+  noteStep(specId: string, sums: Partial<Pick<OpenStep, 'modelCalls' | 'tokens' | 'cost' | 'harness' | 'model'>>): void {
     const open = this.openSteps.get(specId);
     if (open) this.saveOpen(Object.assign(open, sums));
   }
@@ -1177,7 +1183,7 @@ export class Store extends EventEmitter {
       const agent = this.agentMap.get(seed.name);
       if (!agent || agent.issue !== undefined || agent.dirty || keep(seed.name)) continue;
       const untouched = agent.description === seed.description && agent.instructions === seed.instructions && agent.tools.length === 0;
-      if (untouched && !agent.role && !agent.harness && !agent.model && !agent.interface) this.deleteAgent(seed.name);
+      if (untouched && !agent.role && !agent.harness && !agent.fallbacks && !agent.model && !agent.interface) this.deleteAgent(seed.name);
     }
   }
 
@@ -1388,7 +1394,7 @@ export class Store extends EventEmitter {
     if (this.meta.flowDirty) parts.push(`flow:${JSON.stringify(this.flowValue)}`);
     if (this.meta.closeIssues.length > 0) parts.push(`close:${this.meta.closeIssues.join(',')}`);
     for (const agent of this.agents()) {
-      if (agent.dirty || agent.issue === undefined) parts.push(`agent:${JSON.stringify([agent.name, agent.description, agent.instructions, agent.harness, agent.model, agent.tools, agent.role, agent.interface])}`);
+      if (agent.dirty || agent.issue === undefined) parts.push(`agent:${JSON.stringify([agent.name, agent.description, agent.instructions, harnessSetting(agent), agent.model, agent.tools, agent.role, agent.interface])}`);
     }
     for (const spec of this.specMap.values()) {
       if (spec.dirty) parts.push(`spec:${spec.id}:${spec.updatedAt}:${spec.pendingComments.length}`);

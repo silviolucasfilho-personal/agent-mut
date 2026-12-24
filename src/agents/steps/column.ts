@@ -19,7 +19,7 @@ import { agentActor, outcomeLevel, seedTraceId, stepMetadata, stepTrace } from '
 import type { Outcome, StepPhase } from '../../trace-step.ts';
 import { logStep, recordStep, signedInLogin, traceRepo } from '../step-trace.ts';
 import { branchName } from '../repo.ts';
-import { DEFAULT_HARNESS, ensureInstalled, toolUnavailable } from '../harness.ts';
+import { DEFAULT_HARNESS, HarnessChain, harnessList, toolUnavailable } from '../harness.ts';
 import { createTraceTools } from '../trace-tools.ts';
 import { withClaim } from '../claimed.ts';
 import type { AgentOutcome, AgentRun } from '../run.ts';
@@ -241,12 +241,17 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
   const inner = { ...run, signal: stop.signal };
   // What the harness reports about each model call of the step, summed for the ledger whether or not Langfuse is on.
   const usage = new UsageSum();
-  const attempt = async (recorder: TraceRecorder, traceId: string | undefined): Promise<AgentOutcome> => {
+  const chain = new HarnessChain(harnessList(agent), context.lookup, (next, why) => {
+    store.log(agent.name, why);
+    // A step that is cut off is recorded with the harness that was running. Only the first one gets the agent's model.
+    store.noteStep(specId, { harness: next, model: undefined });
+  });
+  const attempt = async(recorder: TraceRecorder, traceId: string | undefined): Promise<AgentOutcome> => {
     // The lines the agent writes in the activity log during its step end with the step's trace id.
-    const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent, usage, { recorder, prompt }, progress), trace: recorder, traceId, progress };
+    const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent, chain, usage, { recorder, prompt }, progress), trace: recorder, traceId, progress };
     try {
       // Once per run; nothing deeper checks again.
-      ensureInstalled(agent.harness ?? DEFAULT_HARNESS, context.lookup);
+      chain.ready();
       // Read before the step does anything: when GitHub cannot say what was sent, the step fails here.
       if (!job) await context.mail?.();
       let outcome: AgentOutcome;
@@ -328,7 +333,7 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
     // However the step ended (done, failed or stopped), the board shows no stale line.
     store.clearProgress(specId);
     store.setRunning(specId, false);
-    ledgerStep(context, { spec, column: column.id, agent, run, attempt: attemptNumber, started, ended: Date.now(), ...describeOutcome(result), usage, traceId: stepTraceId, critique: result.critique });
+    ledgerStep(context, { spec, column: column.id, agent, run, attempt: attemptNumber, started, ended: Date.now(), ...describeOutcome(result), ran: chain, usage, traceId: stepTraceId, critique: result.critique });
   }
 }
 
@@ -343,6 +348,8 @@ interface LedgerStep {
   ended: number;
   outcome: Outcome;
   reason?: string;
+  /** The harnesses the step tried; without it, the step never ran and the agent's first one is recorded. */
+  ran?: HarnessChain;
   usage?: UsageSum;
   traceId?: string;
   /** Set for the step of a critic that answered. A critic whose step failed has none, and its line has no verdict. */
@@ -375,8 +382,8 @@ function stepLine(step: LedgerStep): StepEntry {
     title: spec.title,
     column: step.column,
     agent: agent.name,
-    harness: agent.harness ?? DEFAULT_HARNESS,
-    ...(agent.model ? { model: agent.model } : {}),
+    harness: step.ran?.current ?? agent.harness ?? DEFAULT_HARNESS,
+    ...(agent.model && (step.ran?.first ?? true) ? { model: agent.model } : {}),
     ...(step.run.runId ? { run: step.run.runId } : {}),
     attempt: step.attempt,
     outcome: step.outcome,
@@ -412,36 +419,42 @@ function meteredLlm(
   specId: string,
   runId: string | undefined,
   agent: AgentDef,
+  chain: HarnessChain,
   usage: UsageSum,
   observe?: { recorder: TraceRecorder; prompt?: unknown },
   progress?: (phase: StepPhase, detail?: string) => void,
 ): Llm {
   const { store, llm: base } = context;
-  // The harness and model of the agent travel with each request; a Claude Code agent without a model sends nothing extra.
-  const own = { ...(agent.harness && agent.harness !== DEFAULT_HARNESS ? { harness: agent.harness } : {}), ...(agent.model ? { model: agent.model } : {}) };
+  // The harness in use and the agent's model travel with each request; Claude Code without a model sends nothing extra.
+  // The model is only for the first harness of the list: model names differ between harnesses.
+  const own = (): { harness?: string; model?: string } => ({
+    ...(chain.current !== DEFAULT_HARNESS ? { harness: chain.current } : {}),
+    ...(agent.model && chain.first ? { model: agent.model } : {}),
+  });
   // Only an agent granted `traces` on a harness that offers it gets the Langfuse tools; every other agent's request is as before.
-  const traces = agent.tools.includes('traces') && toolUnavailable(agent.harness ?? DEFAULT_HARNESS, 'traces') === undefined;
+  const traces = (): boolean => agent.tools.includes('traces') && toolUnavailable(chain.current, 'traces') === undefined;
   // Every model call of the step is the phase `call-model`; the tool loop of the API reports its requests and tool calls as its detail.
   const modelProgress = (detail?: string): void => progress?.('call-model', detail);
   const llm: Llm = {
     name: base.name,
     json: (request) => {
       modelProgress();
-      return base.json({ ...own, ...request });
+      return chain.call(() => base.json({ ...own(), ...request }));
     },
     work: (request) => {
       modelProgress();
-      return base.work({ ...own, ...request, onProgress: modelProgress, ...(traces ? { traceTools: createTraceTools(context.reader, traceRepo(context), observe?.recorder) } : {}) });
+      // A later harness works in the same checkout, as the one before left it.
+      return chain.call(() => base.work({ ...own(), ...request, onProgress: modelProgress, ...(traces() ? { traceTools: createTraceTools(context.reader, traceRepo(context), observe?.recorder) } : {}) }));
     },
   };
   // Every model call of the step is a `call-model` generation below the step's observation when it is observed;
   // what the harness reports is added to the step's sums in every case.
   const observed = async <R extends LlmRequest, T>(request: R, call: (request: R) => Promise<T>, answerOf: (result: T) => unknown): Promise<T> => {
-    const generation = observe?.recorder.generation({ input: messagesOf(request), model: request.model ?? own.model, prompt: observe.prompt });
+    const generation = observe?.recorder.generation({ input: messagesOf(request), model: request.model ?? own().model, prompt: observe.prompt });
     let meta: LlmMeta = {};
     try {
       const result = await call({ ...request, onMeta: (reported) => (meta = reported) });
-      generation?.end({ output: answerOf(result), ...meta, model: meta.model ?? request.model ?? own.model });
+      generation?.end({ output: answerOf(result), ...meta, model: meta.model ?? request.model ?? own().model });
       return result;
     } catch (error) {
       generation?.end({ error: errorMessage(error) });

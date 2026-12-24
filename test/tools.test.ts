@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { encodeStepComment } from '../src/bus/marker.ts';
 import { test } from 'node:test';
 import type { ChecksOptions } from '../src/agents/checks.ts';
+import { HarnessError } from '../src/agents/harness.ts';
 import { Checkout, branchName, pruneStaleWorktrees } from '../src/agents/repo.ts';
 import { boardData } from '../src/agents/views/data.ts';
 import { Bus } from '../src/bus/bus.ts';
@@ -186,6 +187,28 @@ test('an agent that may edit and publish commits on a branch and opens a pull re
     `**builder** (agent-mut agent): Added the greeting. It changed 2 files on the branch \`${branch}\`. Pull request: https://github.com/owner/project/pull/1`,
   ]);
   assert.match(w.llm.workRequests[0]!.system, /You cannot run commands, use git or reach the network/);
+});
+
+test('an agent with tools that falls back goes on in the same checkout, with what the first harness left', async () => {
+  const w = building(['read', 'edit']);
+  w.store.saveAgent({ ...w.store.getAgent('builder')!, fallbacks: ['agy'] });
+  w.llm.worker = (request) => {
+    if (request.harness === undefined) {
+      writeFileSync(join(request.cwd, 'partial.txt'), 'half\n');
+      throw new HarnessError('Claude AI usage limit reached', 'out-of-credit');
+    }
+    assert.equal(readFileSync(join(request.cwd, 'partial.txt'), 'utf8'), 'half\n');
+    writeFileSync(join(request.cwd, 'greeting.txt'), 'hello\n');
+    return { answer: { comment: 'Added the greeting.' }, denied: [] };
+  };
+  await w.run();
+
+  const [first, second] = w.llm.workRequests;
+  assert.deepEqual(w.llm.workRequests.map((r) => r.harness), [undefined, 'agy']);
+  assert.equal(second!.cwd, first!.cwd);
+  const branch = branchName(w.spec());
+  assert.equal(git(w.dir, 'show', `${branch}:partial.txt`), 'half');
+  assert.equal(git(w.dir, 'show', `${branch}:greeting.txt`), 'hello');
 });
 
 test('a second run continues the branch and keeps the same pull request', async () => {

@@ -8,7 +8,8 @@ import { assistantRequest } from '../assistant-setting.ts';
 import { agentSurfaceId } from '../dashboard.ts';
 import { checkPrompt, copyInstructions, instructionsHash, notePrompt } from '../instructions.ts';
 import { requireAdminStep } from '../step-trace.ts';
-import { DEFAULT_HARNESS, checkAgentSave } from '../harness.ts';
+import { DEFAULT_HARNESS, checkAgentSave, harnessChoice, harnessList, readHarness } from '../harness.ts';
+import type { HarnessChoice } from '../harness.ts';
 import { errorMessage, langfuseOf, textOf, tracedGeneration } from '../runtime.ts';
 import type { Agent, Context } from '../runtime.ts';
 import { isRecord } from '../steps/shared.ts';
@@ -64,14 +65,13 @@ export function saveAgent(context: Context, input: unknown, tools: Tool[] = []):
   const agent = agentFromInput(input);
   const existing = context.store.getAgent(agent.name);
   // An input without a harness or model keeps the ones the agent has. Claude Code is stored as no harness.
-  // The form sends the picker's list; the assistant and the API may send the id itself.
-  const picked = isRecord(input) ? (Array.isArray(input.harness) ? input.harness[0] : input.harness) : undefined;
-  const asked = typeof picked === 'string' ? picked.trim() : undefined;
-  const harness = asked === undefined ? existing?.harness : asked === '' || asked === DEFAULT_HARNESS ? undefined : asked;
+  // The form sends the picker's list; the assistant and the API may send an id or a list to try in order.
+  const asked = isRecord(input) ? input.harness : undefined;
+  const { harness, fallbacks }: HarnessChoice = asked === undefined || asked === null ? { harness: existing?.harness, fallbacks: existing?.fallbacks } : harnessChoice(readHarness(asked));
   const asking = isRecord(input) && typeof input.model === 'string' ? input.model.trim() : undefined;
   const model = asking === undefined ? existing?.model : asking || undefined;
   // Refused before anything else happens, and checked once per save.
-  checkAgentSave({ harness, tools }, context.lookup);
+  checkAgentSave({ harness, fallbacks, tools }, context.lookup);
   // An input without a role keeps the one the agent has. A critic only reads.
   const role = roleOf(input, existing?.role);
   if (role === 'critic') {
@@ -91,7 +91,7 @@ export function saveAgent(context: Context, input: unknown, tools: Tool[] = []):
     ...(existing?.langfuseShared ? { langfuseShared: existing.langfuseShared } : {}),
     ...(existing?.langfusePrompt ? { langfusePrompt: existing.langfusePrompt } : {}),
   };
-  context.store.saveAgent({ ...agent, ...copy, tools, ...(role ? { role } : {}), harness, model, interface: screen, issue: existing?.issue, dirty: true });
+  context.store.saveAgent({ ...agent, ...copy, tools, ...(role ? { role } : {}), harness, ...(fallbacks ? { fallbacks } : {}), model, interface: screen, issue: existing?.issue, dirty: true });
   const granted = tools.length > 0 ? ` with the tools ${tools.join(', ')}` : '';
   context.store.log('agent', `${existing ? 'updated' : 'built'} the agent "${agent.name}"${granted}${screen ? ' and its screen' : ''}`);
   return agent.name;
@@ -152,8 +152,7 @@ export const agentBuilder: Agent = {
       const existing = context.store.getAgent(wanted.name);
       const sameInterface = !('interface' in input) || JSON.stringify(input.interface) === JSON.stringify(existing?.interface);
       // The harness and the model are shared too.
-      const pickedHarness = Array.isArray(input.harness) ? input.harness[0] : input.harness;
-      const sameHarness = typeof pickedHarness !== 'string' || (pickedHarness || DEFAULT_HARNESS) === (existing?.harness ?? DEFAULT_HARNESS);
+      const sameHarness = input.harness === undefined || input.harness === null || JSON.stringify(readHarness(input.harness)) === JSON.stringify(harnessList(existing ?? {}));
       const sameModel = typeof input.model !== 'string' || (input.model.trim() || undefined) === existing?.model;
       const sameRole = roleOf(input, existing?.role) === existing?.role;
       const toolsOnly = existing !== undefined && sameRole && existing.description === wanted.description && existing.instructions === wanted.instructions && sameInterface && sameHarness && sameModel;
@@ -180,7 +179,7 @@ export const agentBuilder: Agent = {
     edit: (input, { store, dashboard }) => {
       const agent = store.getAgent(textOf(input, 'name', 60));
       if (!agent) throw new Error('That agent no longer exists.');
-      dashboard.setAppData('/agentDraft', { name: agent.name, description: agent.description, instructions: agent.instructions, tools: agent.tools, critic: agent.role === 'critic', harness: [agent.harness ?? DEFAULT_HARNESS], model: agent.model ?? '' });
+      dashboard.setAppData('/agentDraft', { name: agent.name, description: agent.description, instructions: agent.instructions, tools: agent.tools, critic: agent.role === 'critic', harness: harnessList(agent), model: agent.model ?? '' });
       dashboard.status(`Editing "${agent.name}" in the form below.`);
     },
     delete: async (input, context) => {

@@ -711,6 +711,16 @@ that is passed to the harness as it is. Four are offered: Claude Code (`claude`,
 default), Pi (`pi`), Google Antigravity (`agy`) and the Anthropic API (`anthropic-api`). Saving an agent, and
 running one, fails when its program is not on the PATH (the API has none).
 
+An agent may also name a list, tried in order: `agent-mut config set agents.builder
+'{"instructions":"…","harness":["claude","agy"]}'`, or the same list as `harness` of `agent.save` and of the
+settings block of its issue. A step moves to the next one only when a harness is not installed, not signed in or out
+of credit (read from what the harness itself reports; any other failure fails the step as before), and works on in
+the same checkout. The agent's model is only for the first of the list; later ones use their default. Activity says
+when a step moves on, the Steps tab shows the harness that ran, and when none can run the failure names each one
+tried. Every entry has to be offered and to fit the agent's tools; saving needs the program of at least one. In the
+*Agents* tab a list shows as several chips pressed, and picking one replaces the list. Older versions of agent-mut
+refuse a settings block with a list. The Ask box has its own provider and no list.
+
 The Anthropic API runs an agent through the API instead of a CLI. It needs
 `ANTHROPIC_API_KEY` in the environment of the agent-mut process; only `src/cli/connect.ts`,
 called by `bin/agent-mut.ts`, reads it, and it loads `@anthropic-ai/sdk` only when the key is set. Without the key the
@@ -1627,7 +1637,7 @@ request is linked or changed.
 The issue carries the whole agent. Its first line is
 `This issue shares the agent-mut agent **<name>**: <description>`, the instructions follow under
 `## Instructions`, and the issue ends with the line `<!-- agent-mut:settings -->` and a `json` block with `id` (the
-agent's name), `harness`, `model`, `tools`, `role` and `interface`. An agent whose own text contains that marker line
+agent's name), `harness` (an id, or a list tried in order), `model`, `tools`, `role` and `interface`. An agent whose own text contains that marker line
 is not shared, and Activity says so.
 
 - **Pull** restores the whole agent, also one whose file in `.agent-mut/agents/` was deleted. A `tools`, `role` or
@@ -1714,7 +1724,7 @@ src/agents/dashboard.ts            generates the interface from the flow, specs 
 src/agents/views/app.ts            the components of the main `app` surface: header, status, Ask box and the tabs
 src/agents/views/data.ts           the data models of the board, the tabs, the spec editor and the generated screens
 src/agents/views/panels.ts         the components of the panels: chat, trace tree, answer form, spec editor, archive and settings
-src/agents/harness.ts              the harnesses, the install check and the save check
+src/agents/harness.ts              the harnesses, the install check, the save check and the fallback along an agent's list
 src/agents/anthropic-api.ts        the Anthropic API provider: one request, or the tool loop
 src/agents/api-tools.ts            the confined file tools of an agent on an API
 src/agents/trace-tools.ts          the read-only Langfuse tools of an agent on an API granted `traces`

@@ -4,7 +4,7 @@
 
 import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component } from '../a2ui/protocol.ts';
-import { DEFAULT_HARNESS, harnessById } from '../agents/harness.ts';
+import { DEFAULT_HARNESS, harnessById, harnessSetting } from '../agents/harness.ts';
 import { AGENT_NAME, TOOLS, normalizeTools } from '../core/store.ts';
 import type { AgentDef, Tool } from '../core/store.ts';
 
@@ -20,6 +20,8 @@ export interface SharedAgent {
   instructions: string;
   /** `claude` for Claude Code. */
   harness?: string;
+  /** The harnesses after `harness`, when the block gives a list. */
+  fallbacks?: string[];
   model?: string;
   tools: Tool[];
   role?: 'critic';
@@ -38,7 +40,7 @@ export function renderAgentIssue(agent: AgentDef): string {
   const settings = {
     id: agent.name,
     // Always written: a change back to Claude Code has to reach the other machines.
-    harness: agent.harness ?? DEFAULT_HARNESS,
+    harness: harnessSetting(agent) ?? DEFAULT_HARNESS,
     ...(agent.model ? { model: agent.model } : {}),
     ...(tools.length > 0 ? { tools } : {}),
     ...(agent.role ? { role: agent.role } : {}),
@@ -70,11 +72,14 @@ const unsaid = (value: unknown): boolean => value === undefined || value === nul
 function readSettings(raw: Record<string, unknown>): Omit<SharedAgent, 'name' | 'description' | 'instructions'> {
   const { id, harness, model, tools, role, interface: screen, langfuse } = raw;
   if (id !== undefined && (typeof id !== 'string' || !AGENT_NAME.test(id))) throw new Refused(`the id ${JSON.stringify(id)} is not an agent name`);
-  if (!unsaid(harness)) {
-    const known = typeof harness === 'string' ? harnessById(harness) : undefined;
-    if (!known) throw new Refused(`unknown harness ${JSON.stringify(harness)}`);
+  // An id or a non-empty list of ids, each of them known and offered.
+  const entries: unknown[] = unsaid(harness) ? [] : Array.isArray(harness) && harness.length > 0 ? harness : [harness];
+  for (const entry of entries) {
+    const known = typeof entry === 'string' ? harnessById(entry) : undefined;
+    if (!known) throw new Refused(`unknown harness ${JSON.stringify(entry)}`);
     if (known.unavailable) throw new Refused(`${known.name} is ${known.unavailable}`);
   }
+  const [first, ...rest] = [...new Set(entries as string[])];
   if (!unsaid(model) && typeof model !== 'string') throw new Refused(`the model ${JSON.stringify(model)} is not a text`);
 
   if (!unsaid(tools) && !Array.isArray(tools)) throw new Refused('tools is not a list');
@@ -96,7 +101,8 @@ function readSettings(raw: Record<string, unknown>): Omit<SharedAgent, 'name' | 
 
   return {
     id: id as string | undefined,
-    harness: unsaid(harness) ? undefined : (harness as string),
+    harness: first,
+    ...(rest.length > 0 ? { fallbacks: rest } : {}),
     model: unsaid(model) ? undefined : (model as string).trim(),
     tools: granted,
     role: role === 'critic' ? 'critic' : undefined,

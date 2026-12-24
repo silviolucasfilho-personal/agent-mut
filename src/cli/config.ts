@@ -3,6 +3,7 @@
 // line passes the same checks (the registry's, then the handler's) and is saved by the same code. `change.ts` runs it.
 
 import { ACTIONS, inputRefusal } from '../agents/action-registry.ts';
+import { harnessSetting } from '../agents/harness.ts';
 import { effectiveBudgets, emptyRules, readChecks } from '../core/flow.ts';
 import { ViewStore, viewsDir } from '../core/views.ts';
 import type { Store } from '../core/store.ts';
@@ -47,7 +48,7 @@ export function configOf(store: Store, env: NodeJS.ProcessEnv = process.env): Pl
     agents: Object.fromEntries(
       store.agents().map((agent) => [
         agent.name,
-        { description: agent.description, instructions: agent.instructions, tools: agent.tools, ...(agent.role ? { role: agent.role } : {}), ...(agent.harness ? { harness: agent.harness } : {}), ...(agent.model ? { model: agent.model } : {}) },
+        { description: agent.description, instructions: agent.instructions, tools: agent.tools, ...(agent.role ? { role: agent.role } : {}), ...(harnessSetting(agent) ? { harness: harnessSetting(agent) } : {}), ...(agent.model ? { model: agent.model } : {}) },
       ]),
     ),
     settings: { assistant: store.assistantSetting(), autoSync: store.autoSync, secrets },

@@ -6,6 +6,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { toolDetail } from '../core/progress.ts';
 import { createFileTools } from './api-tools.ts';
+import { HarnessError, classifyFailure } from './harness.ts';
 import type { Llm, LlmMeta, LlmRequest, WorkRequest, WorkResult } from './llm.ts';
 
 type Body = Record<string, unknown>;
@@ -29,6 +30,7 @@ const BETAS = ['server-side-fallback-2026-07-01'];
 /** One sentence for an API error, the most specific class first. Never the message of the error: it could carry the request. */
 export function describeError(error: unknown, sdk: typeof Anthropic): string {
   if (error instanceof sdk.AuthenticationError) return 'The Anthropic API did not accept the key: check ANTHROPIC_API_KEY.';
+  if (error instanceof sdk.APIError && (error.status === 402 || /credit balance is too low/i.test(error.message))) return 'The Anthropic API refused the request: the credit balance is too low.';
   if (error instanceof sdk.RateLimitError) return 'The Anthropic API is limiting the rate of requests: try again later.';
   if (error instanceof sdk.BadRequestError) return 'The Anthropic API rejected the request as invalid.';
   if (error instanceof sdk.APIConnectionError) return 'The Anthropic API could not be reached: check the network connection.';
@@ -219,7 +221,8 @@ export class AnthropicApi implements Llm {
     } catch (error) {
       if (error instanceof Stopped) throw error;
       if (signal?.aborted) throw new Stopped(why());
-      throw new Error(describeError(error, this.sdk));
+      const sentence = describeError(error, this.sdk);
+      throw new HarnessError(sentence, classifyFailure(sentence));
     }
   }
 

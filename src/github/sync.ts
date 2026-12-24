@@ -24,7 +24,8 @@ import { joinDamagedBody, joinIssueBody, splitIssueBody } from './spec-block.ts'
 import type { Block, BlockFields } from './spec-block.ts';
 import { DEFAULT_BUDGETS, FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
 import type { Flow } from '../core/flow.ts';
-import { DEFAULT_HARNESS, TOOL_HARNESSES, harnessById, toolUnavailable } from '../agents/harness.ts';
+import { DEFAULT_HARNESS, TOOL_HARNESSES, harnessById, harnessChoice, harnessList, harnessSetting, toolUnavailable } from '../agents/harness.ts';
+import type { HarnessChoice } from '../agents/harness.ts';
 import { AGENT_NAME, normalizeTools } from '../core/store.ts';
 import type { AgentDef, Spec, SpecComment, Store, Tool } from '../core/store.ts';
 import { AGENT_MARKER, parseAgentIssue, renderAgentIssue, withCopiedHash } from './agent-issue.ts';
@@ -184,29 +185,32 @@ const refusedHarness = new WeakMap<Store, Set<string>>();
  * The harness an agent issue names. An unknown id is ignored with a note, and an unavailable one is
  * refused with a note in the activity log; in both the agent keeps its local harness.
  */
-function sharedHarness(store: Store, report: SyncReport, name: string, shared: unknown, local: string | undefined): string | undefined {
-  if (shared === undefined || shared === null || shared === DEFAULT_HARNESS) return undefined;
-  const harness = typeof shared === 'string' ? harnessById(shared) : undefined;
-  if (!harness) {
-    report.notes.push(`The agent "${name}" names an unknown harness (${JSON.stringify(shared)}); it was ignored and the agent keeps its local harness.`);
-    return local;
-  }
-  if (harness.unavailable) {
-    const seen = refusedHarness.get(store) ?? new Set<string>();
-    refusedHarness.set(store, seen);
-    if (!seen.has(`${name}:${harness.id}`)) {
-      seen.add(`${name}:${harness.id}`);
-      store.log('sync', `the agent "${name}" names ${harness.name}, which is ${harness.unavailable}; it keeps its local harness`);
+function sharedHarness(store: Store, report: SyncReport, name: string, shared: unknown, local: HarnessChoice): HarnessChoice {
+  if (shared === undefined || shared === null || shared === DEFAULT_HARNESS) return {};
+  const entries: unknown[] = Array.isArray(shared) && shared.length > 0 ? shared : [shared];
+  for (const entry of entries) {
+    const harness = typeof entry === 'string' ? harnessById(entry) : undefined;
+    if (!harness) {
+      report.notes.push(`The agent "${name}" names an unknown harness (${JSON.stringify(entry)}); it was ignored and the agent keeps its local harness.`);
+      return local;
     }
-    return local;
+    if (harness.unavailable) {
+      const seen = refusedHarness.get(store) ?? new Set<string>();
+      refusedHarness.set(store, seen);
+      if (!seen.has(`${name}:${harness.id}`)) {
+        seen.add(`${name}:${harness.id}`);
+        store.log('sync', `the agent "${name}" names ${harness.name}, which is ${harness.unavailable}; it keeps its local harness`);
+      }
+      return local;
+    }
   }
-  return harness.id;
+  return harnessChoice(entries as string[]);
 }
 
 /** What a pull compares of an agent. Settings it does not have count as none, however they are written. */
 function comparableAgent(agent: AgentDef): string {
   const screen = agent.interface && agent.interface.length > 0 ? agent.interface : undefined;
-  return JSON.stringify([agent.description, agent.instructions, agent.issue, agent.harness, agent.model, normalizeTools(agent.tools), agent.role, screen]);
+  return JSON.stringify([agent.description, agent.instructions, agent.issue, harnessSetting(agent), agent.model, normalizeTools(agent.tools), agent.role, screen]);
 }
 
 /** Writes a line of the agent builder to the activity log once for each `key`. */
@@ -358,8 +362,8 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
     if (parsed.kind === 'old') return 1;
     const { id, name: written, harness, tools } = parsed.agent;
     if (id !== undefined && id !== written && store.getAgent(id)) return 2;
-    const runsOn = harness ?? store.getAgent(id ?? written)?.harness ?? DEFAULT_HARNESS;
-    return tools.some((tool) => !TOOL_HARNESSES.includes(runsOn) || toolUnavailable(runsOn, tool) !== undefined) ? 2 : 1;
+    const runsOn = harnessList(harness === undefined ? (store.getAgent(id ?? written) ?? {}) : { harness, fallbacks: parsed.agent.fallbacks });
+    return tools.some((tool) => runsOn.some((on) => !TOOL_HARNESSES.includes(on) || toolUnavailable(on, tool) !== undefined)) ? 2 : 1;
   };
   for (const issue of [0, 1, 2].flatMap((wanted) => listed.filter((i) => rank(i) === wanted))) {
     const parsed = parseAgentIssue(issue.body);
@@ -408,29 +412,32 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
     if (name !== undefined && problem === undefined) {
       const shared = parsed.kind === 'valid' ? parsed.agent : undefined;
       // A block that says nothing about the harness or the model keeps the local one.
-      const harness = shared
+      const own: HarnessChoice = { harness: local?.harness, fallbacks: local?.fallbacks };
+      const { harness, fallbacks }: HarnessChoice = shared
         ? shared.harness === undefined
-          ? local?.harness
-          : shared.harness === DEFAULT_HARNESS
-            ? undefined
-            : shared.harness
-        : sharedHarness(store, report, name, definition.harness, local?.harness);
+          ? own
+          : harnessChoice([shared.harness, ...(shared.fallbacks ?? [])])
+        : sharedHarness(store, report, name, definition.harness, own);
+      // Every harness of the list has to take the tools.
+      const runsOn = harnessList({ harness, fallbacks });
+      const toolless = runsOn.find((on) => !TOOL_HARNESSES.includes(on));
+      const refusing = (tool: Tool): string | undefined => runsOn.find((on) => !TOOL_HARNESSES.includes(on) || toolUnavailable(on, tool) !== undefined);
       const model = shared ? (shared.model ?? local?.model) : typeof definition.model === 'string' && definition.model.trim() ? definition.model.trim() : undefined;
       // Only Claude Code, Google Antigravity and Anthropic API agents have tools.
-      const hasTools = TOOL_HARNESSES.includes(harness ?? DEFAULT_HARNESS);
+      const hasTools = toolless === undefined;
       // The old format says nothing about tools, role and interface: the local ones stay.
-      const impossible = (tool: Tool): boolean => !hasTools || toolUnavailable(harness ?? DEFAULT_HARNESS, tool) !== undefined;
+      const impossible = (tool: Tool): boolean => refusing(tool) !== undefined;
       const kept = hasTools ? (local?.tools ?? []) : [];
       // An old-format issue keeps the local tools that its harness can have; the others would be refused once migrated.
       const tools = shared ? shared.tools : kept.filter((tool) => !impossible(tool));
       if (shared) {
         const unfit = tools.find(impossible);
-        if (unfit) problem = `the tool "${unfit}" is not possible on ${harnessById(harness ?? DEFAULT_HARNESS)!.name}`;
+        if (unfit) problem = `the tool "${unfit}" is not possible on ${harnessById(refusing(unfit)!)!.name}`;
       } else if (!hasTools && local && local.tools.length > 0) {
-        dropped = `The agent "${name}" now runs on ${harnessById(harness!)!.name}, which has no tools, so its tools were dropped.`;
+        dropped = `The agent "${name}" now runs on ${harnessById(toolless!)!.name}, which has no tools, so its tools were dropped.`;
       } else if (tools.length < kept.length) {
-        const gone = kept.filter(impossible).map((tool) => `"${tool}"`).join(', ');
-        dropped = `The agent "${name}" now runs on ${harnessById(harness ?? DEFAULT_HARNESS)!.name}, which cannot have ${gone}, so it was dropped.`;
+        const gone = kept.filter(impossible);
+        dropped = `The agent "${name}" now runs on ${harnessById(refusing(gone[0]!)!)!.name}, which cannot have ${gone.map((tool) => `"${tool}"`).join(', ')}, so it was dropped.`;
       }
       const role = shared ? shared.role : local?.role;
       next = {
@@ -440,6 +447,7 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
         tools,
         ...(role ? { role } : {}),
         harness,
+        ...(fallbacks ? { fallbacks } : {}),
         model,
         interface: shared ? shared.interface : local?.interface,
         ...(local ? { langfuseHash: local.langfuseHash, langfuseShared: local.langfuseShared } : { langfuseHash: copied, langfuseShared: copied }),
@@ -475,7 +483,7 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
     const kept = store.getAgent(next.name)!;
     // An old-format issue that names a harness agent-mut refuses is not rewritten over that value.
     const named = definition.harness;
-    const rejectedHarness = parsed.kind === 'old' && typeof named === 'string' && named !== DEFAULT_HARNESS && (!harnessById(named) || harnessById(named)!.unavailable !== undefined);
+    const rejectedHarness = parsed.kind === 'old' && [named].flat().some((id) => typeof id === 'string' && id !== DEFAULT_HARNESS && (!harnessById(id) || harnessById(id)!.unavailable !== undefined));
     if (parsed.kind === 'old' && !rejectedHarness && (kept.tools.length > 0 || kept.role !== undefined || (kept.interface?.length ?? 0) > 0)) migrate.add(kept.name);
   }
 

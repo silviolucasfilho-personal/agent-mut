@@ -94,6 +94,13 @@ test('harness: the program of each harness on the PATH, the key of the Anthropic
   assert.match(missing[1]!.found, /ANTHROPIC_API_KEY is not set/);
 });
 
+test('harness: a missing one only warns while every agent that lists it has another that can be used', () => {
+  const writer: AgentDef = { ...agent('writer'), fallbacks: ['agy'] };
+  const levels = (agents: AgentDef[]) => checkHarnesses(fakeDeps({ store: fakeStore({ agents }), has: (program) => program === 'agy' })).map((c) => [c.name, c.level]);
+  assert.deepEqual(levels([writer]), [['harness claude', 'warn'], ['harness agy', 'ok']]);
+  assert.deepEqual(levels([writer, agent('solo')]), [['harness claude', 'fail'], ['harness agy', 'ok']]);
+});
+
 test('ask box and chat: a missing provider only warns', () => {
   assert.equal(checkAssistant(fakeDeps()).level, 'ok');
   assert.equal(checkAssistant(fakeDeps({ has: () => false })).level, 'warn');
