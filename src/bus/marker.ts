@@ -23,10 +23,12 @@ export interface Marker {
 // The header after it is that of an agent's comment (see `isAgentComment`), so it is never taken for a person's answer.
 const COMMENT = /^<!-- agent-mut:bus (\{[^\n]*\}) -->(?:\n\*\*[^*\n]+\*\* \(agent-mut agent\):[^\n]*)?(?:\n\n?([\s\S]*))?$/;
 
+// `<` and `>` are escaped, so that no value ends the HTML comment.
+const hidden = (value: unknown): string => JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+
 /** The body of a comment with a marker: the marker, the header of `sender`, and the text. */
 export function encodeComment(sender: string, title: string, marker: Marker, text?: string): string {
-  // `<` and `>` are escaped, so that no value ends the HTML comment.
-  const json = JSON.stringify(marker).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+  const json = hidden(marker);
   return `<!-- agent-mut:bus ${json} -->\n**${sender}** (agent-mut agent): ${title}${text === undefined ? '' : `\n\n${text}`}`;
 }
 
@@ -37,6 +39,56 @@ export function parseComment(body: string): { marker: Marker; text: string } | u
     const marker = JSON.parse(match[1]!) as Marker;
     if (marker?.v !== 1 || typeof marker.type !== 'string' || typeof marker.id !== 'string') return undefined;
     return { marker, text: match[2] ?? '' };
+  } catch {
+    return undefined;
+  }
+}
+
+// A finished step is a kind of its own, with its own tag: the bus never reads it, and a step reader never reads the bus's.
+// It is the marker and one readable line, nothing else.
+const STEP = /^<!-- agent-mut:step (\{[^\n]*\}) -->\n\*\*[^*\n]+\*\* \(agent-mut agent\):[^\n]*$/;
+
+/** A ledger record as a step marker carries it. */
+export interface StepMarker {
+  v: 1;
+  id: string;
+  agent: string;
+  [field: string]: unknown;
+}
+
+/** `1500` as `1.5k`, for the readable line. */
+const short = (n: number): string => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+
+/** The body of the comment of a finished step: the hidden record, and one line for people. */
+export function encodeStepComment(record: StepMarker): string {
+  const { agent, column, outcome, verdict, seconds, modelCalls, tokens, cost } = record as StepMarker & {
+    column?: string;
+    outcome?: string;
+    verdict?: string;
+    seconds?: number;
+    modelCalls?: number;
+    tokens?: { input?: number; output?: number };
+    cost?: number;
+  };
+  const parts = [
+    `${column ?? 'a'} step ${outcome ?? 'ended'}`,
+    ...(verdict ? [`verdict ${verdict}`] : []),
+    ...(typeof seconds === 'number' ? [`${seconds} s`] : []),
+    ...(typeof modelCalls === 'number' ? [`${modelCalls} model call${modelCalls === 1 ? '' : 's'}`] : []),
+    ...(tokens ? [`${short(tokens.input ?? 0)} tokens in / ${short(tokens.output ?? 0)} out`] : []),
+    ...(typeof cost === 'number' ? [`$${cost.toFixed(4)}`] : []),
+  ];
+  // The line stays one line whatever a name holds.
+  const line = `**${agent}** (agent-mut agent): ${parts.join(' · ')}`.replace(/[\r\n]+/g, ' ');
+  return `<!-- agent-mut:step ${hidden(record)} -->\n${line}`;
+}
+
+export function parseStepComment(body: string): StepMarker | undefined {
+  const match = STEP.exec(body.replace(/\r\n/g, '\n').trimEnd());
+  if (!match) return undefined;
+  try {
+    const record = JSON.parse(match[1]!) as StepMarker;
+    return record?.v === 1 && typeof record.id === 'string' && typeof record.agent === 'string' ? record : undefined;
   } catch {
     return undefined;
   }
@@ -62,6 +114,16 @@ export function writerCheck(github: GitHub, clock: () => number): (login: string
     known.set(login, { writer, at: clock() });
     return writer;
   };
+}
+
+/** The step records of the comments whose author has write access. */
+export async function stepsOf(comments: IssueComment[], isWriter: (login: string) => Promise<boolean>): Promise<StepMarker[]> {
+  const found: StepMarker[] = [];
+  for (const comment of comments) {
+    const record = parseStepComment(comment.body);
+    if (record && (await isWriter(comment.author))) found.push(record);
+  }
+  return found;
 }
 
 /** The comments with a marker whose author has write access, parsed. */
