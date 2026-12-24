@@ -134,7 +134,10 @@ export const agentBuilder: Agent = {
         }),
         (request) => llm.json(request),
       );
-      dashboard.setAppData('/agentDraft', { ...agentFromInput(answer), tools: [], harness: [DEFAULT_HARNESS], model: '' });
+      const draft = agentFromInput(answer);
+      dashboard.setAppData('/agentDraft', { ...draft, tools: [], harness: [DEFAULT_HARNESS], model: '' });
+      // The model call is kept in the step ledger.
+      if (context.store.origin) context.store.log('agent', `drafted the agent "${draft.name}" into the form`);
       dashboard.status('The draft is in the form. Review it, then save the agent.');
     },
     save: async (input, context) => {

@@ -49,7 +49,8 @@ Options:
   --repo <owner/name>  GitHub repository (default: the repository of the current directory)
   --no-github        Work without GitHub
   --dry-run          act, config set, spec new, sync, run start|stop, iteration start|end, langfuse push: run the checks,
-                     print what would change in words and as a diff of the configuration, and change nothing
+                     print what would change in words and as a diff of the configuration, and change nothing;
+                     mcp install|uninstall: print the file and the entry, and write nothing
   --no-auto-sync     Do not sync on its own in this run (serve, act, spec new)
   --sync-interval <seconds>  serve: time between automatic syncs (default 60, at least 15)
   --model <name>     Claude Code model for the agents (default: sonnet, or $AGENT_MUT_MODEL);

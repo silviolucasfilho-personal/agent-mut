@@ -6,8 +6,9 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSy
 import { dirname, join, resolve } from 'node:path';
 import { HARNESSES, onPath } from '../agents/harness.ts';
 import type { ProgramLookup } from '../agents/harness.ts';
+import { describeForm, entryFor } from '../mcp/entry.ts';
 import { MCP_HARNESSES, targetOf } from '../mcp/harnesses.ts';
-import type { Edit, McpHarness } from '../mcp/harnesses.ts';
+import type { Edit, Launch, McpHarness } from '../mcp/harnesses.ts';
 
 export interface McpInstallOptions {
   cwd: string;
@@ -64,10 +65,10 @@ function writeConfig(path: string, text: string): void {
 }
 
 /** Reads a file and runs the editor on it; a file that cannot be read or edited gives a refusal. */
-function editFile(path: string, harness: McpHarness, args?: string[]): Edit & { bom?: string } {
+function editFile(path: string, harness: McpHarness, launch?: Launch): Edit & { bom?: string; source?: string } {
   try {
     const { bom, text } = readConfig(path);
-    return { ...harness.edit(text, args), bom };
+    return { ...harness.edit(text, launch), bom, source: text };
   } catch (error) {
     return { refusal: messageOf(error) };
   }
@@ -86,6 +87,8 @@ export function mcpInstall(action: 'install' | 'uninstall', options: McpInstallO
   if (selected.length === 0) return { code: 0, stdout: 'No harness was found on the PATH: nothing written. Name one with --harness <id>.\n', stderr: '' };
   const out: string[] = [];
   const errors: string[] = [];
+  // Which form of the command was written, or would be; unset while no entry was.
+  let written: 'path' | 'node' | undefined;
   for (const { id, name } of selected) {
     const label = `${id} (${name})`;
     const known = MCP_HARNESSES[id];
@@ -94,13 +97,15 @@ export function mcpInstall(action: 'install' | 'uninstall', options: McpInstallO
       continue;
     }
     const { path, args } = targetOf(known, options);
-    const edit = editFile(path, known, action === 'install' ? args : undefined);
+    const entry = action === 'install' ? entryFor(args, has) : undefined;
+    const edit = editFile(path, known, entry);
     if ('refusal' in edit) {
       errors.push(`${label}: ${path} was not changed: ${edit.refusal}`);
     } else if (edit.change === 'none') {
       out.push(`${label}: no agent-mut entry in ${path}`);
     } else if (options.dryRun) {
       out.push(`${label}: the entry ${WOULD[edit.change]} ${path}`, edit.entry!.replace(/^/gm, '    '));
+      written = entry?.form;
     } else {
       try {
         // The editor's own check: what is about to be written can be edited again.
@@ -108,11 +113,13 @@ export function mcpInstall(action: 'install' | 'uninstall', options: McpInstallO
         if ('refusal' in check || (check.change === 'none') !== (action === 'uninstall')) throw new Error('the result did not pass the check');
         writeConfig(path, edit.bom + edit.text);
         out.push(`${label}: ${DONE[edit.change]} ${path}`);
+        written = entry?.form;
       } catch (error) {
         errors.push(`${label}: ${path} was not changed: ${messageOf(error)}`);
       }
     }
   }
+  if (written) out.push(describeForm(written, options.dryRun));
   const lines = (list: string[]): string => list.map((line) => `${line}\n`).join('');
   return { code: errors.length > 0 ? 1 : 0, stdout: lines(out), stderr: lines(errors) };
 }
@@ -123,18 +130,23 @@ export interface Registration {
   found: string[];
   /** The files that cannot be read, with the reason. */
   unreadable: string[];
+  /** What the entry of each file in `found` starts. */
+  entries: Array<{ path: string; launch: Launch | undefined }>;
 }
 
 /** Where the server is registered, per harness with an MCP configuration. Reads only. */
 export function mcpRegistrations(cwd: string, home: string): Registration[] {
   return Object.entries(MCP_HARNESSES).map(([id, harness]) => {
     const files = [...(harness.project ? [{ path: join(cwd, harness.project), scope: 'project' }] : []), { path: join(home, harness.user), scope: 'user' }];
-    const registration: Registration = { id, found: [], unreadable: [] };
+    const registration: Registration = { id, found: [], unreadable: [], entries: [] };
     for (const { path, scope } of files) {
       // Asking the editor to remove the entry tells whether there is one; nothing is written.
       const edit = editFile(path, harness);
       if ('refusal' in edit) registration.unreadable.push(`${path}: ${edit.refusal}`);
-      else if (edit.change === 'remove') registration.found.push(`${path} (${scope})`);
+      else if (edit.change === 'remove') {
+        registration.found.push(`${path} (${scope})`);
+        registration.entries.push({ path, launch: harness.launchOf(edit.source!) });
+      }
     }
     return registration;
   });

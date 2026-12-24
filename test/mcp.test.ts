@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { chmodSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { test } from 'node:test';
 import { createInterface } from 'node:readline';
@@ -21,8 +23,8 @@ interface Reply {
 }
 
 /** `agent-mut mcp serve` in `dir`. Every line of its stdout must be a JSON-RPC message. */
-function serve(t: TestContext, dir: string, port = 1) {
-  const child = spawn('node', [bin, 'mcp', 'serve', '--port', String(port), '--no-github'], { cwd: dir, env: { ...process.env, AGENT_MUT_LANGFUSE: 'off' } });
+function serve(t: TestContext, dir: string, port = 1, env: Record<string, string> = {}) {
+  const child = spawn(process.execPath, [bin, 'mcp', 'serve', '--port', String(port), '--no-github'], { cwd: dir, env: { ...process.env, AGENT_MUT_LANGFUSE: 'off', ...env } });
   t.after(() => void child.kill());
   const replies: Reply[] = [];
   const stray: string[] = [];
@@ -166,6 +168,66 @@ test('the server ends when its input ends', async (t) => {
   const ended = new Promise<number | null>((resolve) => server.child.on('exit', resolve));
   server.child.stdin.end();
   assert.equal(await ended, 0);
+});
+
+const exitOf = (server: ReturnType<typeof serve>): Promise<number | null> => new Promise((resolve) => server.child.on('exit', resolve));
+const noSignals = process.platform === 'win32' && 'there are no POSIX signals';
+
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  test(`${signal} stops the run of the server, which then exits`, { skip: noSignals, timeout: 30_000 }, async (t) => {
+    const dir = tempProject();
+    new Store(dir).createSpec({ title: 'Login' });
+    // A `claude` that never answers, so that the run is still going when the signal arrives.
+    const programs = tempProject();
+    const started = join(programs, 'started');
+    writeFileSync(join(programs, 'claude'), `#!/bin/sh\n: > '${started}'\nexec sleep 60\n`);
+    chmodSync(join(programs, 'claude'), 0o755);
+    const server = serve(t, dir, 1, { PATH: `${programs}:/usr/bin:/bin` });
+    await server.initialize();
+    await server.call('agent_mut_run_start');
+    await until(() => existsSync(started), { timeoutMs: 15_000 });
+
+    const ended = exitOf(server);
+    server.child.kill(signal);
+    assert.equal(await ended, 0);
+    assert.equal(new Store(dir, { readOnly: true }).runs()[0]?.status, 'stopped');
+  });
+
+  test(`${signal} with no run going lets the queued changes finish and exits`, { skip: noSignals, timeout: 30_000 }, async (t) => {
+    const dir = tempProject();
+    const server = serve(t, dir);
+    await server.initialize();
+    for (const [id, title] of [[101, 'One'], [102, 'Two']] as const) {
+      server.raw(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'agent_mut_spec_new', arguments: { title } } }));
+    }
+    // Lines are taken in order, so both changes are queued once the ping is answered.
+    await server.request('ping');
+
+    const ended = exitOf(server);
+    server.child.kill(signal);
+    assert.equal(await ended, 0);
+    assert.deepEqual(titles(dir), ['One', 'Two']);
+  });
+}
+
+test('render writes nothing: no workspace is made, and an existing one is left as it is', async (t) => {
+  const empty = tempProject();
+  const first = serve(t, empty);
+  await first.initialize();
+  const none = await first.call('agent_mut_render');
+  assert.equal(none.isError, undefined, none.content[0].text);
+  assert.match(none.content[0].text, /no workspace yet/);
+  assert.deepEqual(readdirSync(empty), []);
+
+  const dir = tempProject();
+  new Store(dir).createSpec({ title: 'Login' });
+  const files = (): string[] =>
+    (readdirSync(dir, { recursive: true }) as string[]).sort().map((path) => (statSync(join(dir, path)).isFile() ? `${path}\n${readFileSync(join(dir, path), 'utf8')}` : path));
+  const before = files();
+  const second = serve(t, dir);
+  await second.initialize();
+  assert.match((await second.call('agent_mut_render', { tab: 'Board' })).content[0].text, /Login/);
+  assert.deepEqual(files(), before);
 });
 
 test('with the web app running a change goes through it, reaches a browser and names the MCP client', async (t) => {

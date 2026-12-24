@@ -85,6 +85,8 @@ export const screensAgent: Agent = {
         }),
         (call) => llm.json(call),
       );
+      // The model call is kept in the step ledger, whatever it answered.
+      if (context.store.origin) context.store.log('screens', `asked the model to change the ${screen} screen`);
       const { changes, reason } = parseAnswer(answer);
       // An empty answer is not a preview: nothing changes on the screen, the field stays open with the request.
       if (Array.isArray(changes) && changes.length === 0) {
