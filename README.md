@@ -1127,7 +1127,7 @@ tab.
 
 Every step of a column agent and every model call outside a step is one line of
 `.agent-mut/steps.jsonl`, written when it ends, however it ends. The file is
-append-only and of this machine. It works without
+append-only and written by this machine only. It works without
 Langfuse: tokens and cost are what the harness reports, collected either way.
 
 **Steps on GitHub.** Each finished step of a spec with an issue is also posted as a comment on that issue: one
@@ -1136,7 +1136,13 @@ it. The `reason` of an unsuccessful step is left out and stays on this machine: 
 paths, and the record is readable by anyone who can read the issue. A step that cannot be posted stays local and is posted by a later
 sync, once; a step of a spec that has no issue yet is posted once the spec is shared. The posted records are listed in
 `.agent-mut/steps-posted.jsonl`. Lines written before this, and `call` lines, are not posted. These comments are not
-shown in the spec panel, and the *Steps* tab, *Insights* and budgets still read this machine's ledger only.
+shown in the spec panel.
+
+**Steps of other workspaces.** Each sync reads the new step comments of the repository into
+`.agent-mut/steps-remote.json`; a comment counts only when its author may write to the repository. The *Steps* tab,
+*Insights*, the history of a spec, `agent-mut steps` and `agent-mut insights` show this machine's ledger together with
+those records, each step once. A step of another machine has no `reason`, and names its spec `#12` when this board has
+no card for the issue. Budgets still count this machine's use only.
 
 The ledger starts when a workspace first runs with it: it holds no step from before (the step ledger came on
 2026-12-18), and nothing is rebuilt from earlier runs. That older work is in the *Activity* tab (the newest 200
@@ -1659,7 +1665,7 @@ src/cli/                           helpers of bin/agent-mut.ts: help text and op
 src/bus/                           peers and messages on GitHub: the markers, the bus and the operations of MCP and `agent-mut bus`
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
 src/core/activity.ts               the matching of the activity log, shared by the Activity tab and `agent-mut activity`
-src/core/ledger.ts                 the step ledger `.agent-mut/steps.jsonl`: its entries, read, append, filters and table
+src/core/ledger.ts                 the step ledger `.agent-mut/steps.jsonl`: its entries, read, append, merge with the shared ones, filters and table
 src/core/specHistory.ts            the history of a spec from the ledger: rows, totals, totals line and Markdown
 src/core/doneFilter.ts             the filter of the Done column: sort by completion time, the modes, the total
 src/core/format.ts                 how the observability views write token counts, durations and cost

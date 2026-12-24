@@ -1,7 +1,8 @@
-// The step ledger: `.agent-mut/steps.jsonl`, one JSON object per line, appended on this machine and never
-// shared. One `step` line per finished step of a column agent and one `call` line per model call outside a step.
+// The step ledger: `.agent-mut/steps.jsonl`, one JSON object per line, appended on this machine.
+// One `step` line per finished step of a column agent and one `call` line per model call outside a step.
 // Only names, ids, numbers, outcomes and reasons go in, never the text of a spec, a prompt or an answer.
 // A step line with `outbox` is also posted on the spec's issue (see `github/outbox.ts`); its line is never rewritten.
+// The posted steps of every workspace are read back into a cache (see `github/step-cache.ts`) and merged with the ledger.
 
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
@@ -70,6 +71,19 @@ export interface CallEntry {
 
 export type LedgerEntry = StepEntry | CallEntry;
 
+/** The cache of the step comments read from GitHub: `.agent-mut/steps-remote.json`. It can be read again at any time. */
+export const REMOTE_FILE = 'steps-remote.json';
+
+export interface RemoteSteps {
+  /** The repository the records were read from: another one starts a new cache. */
+  repo?: string;
+  /** Where the next read starts, and the ETag of that query. */
+  since?: string;
+  etag?: string;
+  /** The record of each step comment, by the comment's id. */
+  records: Record<string, StepEntry>;
+}
+
 /** What `agent-mut steps` selects; every filter that is set must match. */
 export interface LedgerFilter {
   issue?: number;
@@ -124,8 +138,34 @@ export const roundSeconds = (ms: number): number => Math.round(Math.max(0, ms) /
 /** A reason cut at 500 characters. */
 export const cutReason = (reason: string): string => reason.slice(0, MAX_REASON);
 
+/**
+ * The ledger of this machine (`local`, with the `ids` of `recordIds`) and the records read from GitHub, each id once:
+ * a local record wins over its comment. A remote record names the card of the machine that made it, so it gets the
+ * card this workspace has for its issue (`#12` when it has none). A flagged local record of a spec that was shared
+ * after the step gets the issue it is posted on, as the other workspaces see it.
+ */
+export function mergeSteps(
+  local: LedgerEntry[],
+  ids: string[],
+  remote: StepEntry[],
+  cards: { issueOf: (card: string) => number | undefined; cardOf: (issue: number) => string | undefined },
+): LedgerEntry[] {
+  const merged = local.map((entry) => {
+    if (entry.kind !== 'step' || !entry.outbox || entry.issue !== undefined) return entry;
+    const issue = cards.issueOf(entry.spec);
+    return issue === undefined ? entry : { ...entry, issue };
+  });
+  const seen = new Set(ids);
+  for (const record of remote) {
+    if (record.id === undefined || seen.has(record.id)) continue;
+    seen.add(record.id);
+    merged.push(record.issue === undefined ? record : { ...record, spec: cards.cardOf(record.issue) ?? `#${record.issue}` });
+  }
+  return merged;
+}
+
 /** Whether a parsed line has the shape of an entry: the fields the filters and the table read. */
-function isEntry(value: unknown): value is LedgerEntry {
+export function isEntry(value: unknown): value is LedgerEntry {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const e = value as Record<string, unknown>;
   if (typeof e.time !== 'string' || typeof e.seconds !== 'number' || typeof e.outcome !== 'string') return false;

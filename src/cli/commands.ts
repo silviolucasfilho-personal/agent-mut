@@ -14,7 +14,7 @@ import { describeRun } from '../agents/run.ts';
 import { renderReport, runReportData } from '../agents/run-report.ts';
 import { ACTIVITY_PAGE, activityLines, parseActivity } from '../core/activity.ts';
 import { endIteration, iterationStatus, startIteration } from '../core/iteration.ts';
-import { filterEntries, formatEntries, ledgerPath, parseWhole, readLedgerFile } from '../core/ledger.ts';
+import { filterEntries, formatEntries, parseWhole } from '../core/ledger.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_EMPTY, STEPS_NO_MATCH, STEPS_PAGE, buildStepsView, stepsMarkdown } from '../core/stepsView.ts';
 import type { LedgerFilter } from '../core/ledger.ts';
 import { historyMarkdown, recordedSince, specHistory } from '../core/specHistory.ts';
@@ -348,7 +348,7 @@ export async function render(ctx: CommandContext): Promise<number> {
   } else if (values.tab?.trim().toLowerCase() === 'steps' && values.data === undefined && values.surface === undefined) {
     // The filters are the workspace's, in memory: here none, and the first 50 rows, as a table.
     const view = buildStepsView(store.steps(), DEFAULT_STEPS_FILTER, STEPS_PAGE);
-    process.stdout.write(`## Steps\n\n${stepsMarkdown(view)}\n\n_read from .agent-mut/steps.jsonl, with no filters_\n`);
+    process.stdout.write(`## Steps\n\n${stepsMarkdown(view)}\n\n_read from .agent-mut, with no filters_\n`);
     return 0;
   } else {
     const live = await liveSnapshot(port, store.projectDir);
@@ -689,8 +689,8 @@ export async function steps(ctx: CommandContext): Promise<number> {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     return 2;
   }
-  // Through the running workspace when there is one, like `status`; otherwise the file, which is of this machine anyway.
-  const entries = (await liveSteps(port, store.projectDir)) ?? readLedgerFile(ledgerPath(store.projectDir)).entries;
+  // Through the running workspace when there is one, like `status`; otherwise the files.
+  const entries = (await liveSteps(port, store.projectDir)) ?? store.steps();
   const selected = filterEntries(entries, filter);
   if (values.json) {
     process.stdout.write(`${JSON.stringify(selected, null, 2)}\n`);
@@ -705,7 +705,7 @@ export async function steps(ctx: CommandContext): Promise<number> {
 
 /**
  * `agent-mut insights [--days N] [--json]`: the figures of the Insights tab for the last N days (7 by default), from the
- * ledger file and the specs on disk; no running workspace is needed. `--json` prints the object of `insights()`, with
+ * ledger, the cached steps of other workspaces and the specs on disk; no running workspace is needed. `--json` prints the object of `insights()`, with
  * each spec's title added.
  */
 export async function insightsCommand(ctx: CommandContext): Promise<number> {
@@ -716,7 +716,7 @@ export async function insightsCommand(ctx: CommandContext): Promise<number> {
     return 2;
   }
   const title = (issue: number): string | undefined => store.specByIssue(issue)?.title;
-  const json = insightsJson(readLedgerFile(ledgerPath(store.projectDir)).entries, Number(raw), Date.now(), title);
+  const json = insightsJson(store.steps(), Number(raw), Date.now(), title);
   process.stdout.write(`${values.json ? JSON.stringify(json, null, 2) : insightsText(json, title)}\n`);
   return 0;
 }

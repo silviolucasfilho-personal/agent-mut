@@ -15,8 +15,8 @@ import { readBlockFields } from '../github/spec-block.ts';
 import { defaultFlow, fallbackColumn, normalizeFlow } from './flow.ts';
 import type { Flow } from './flow.ts';
 import { parseActivity } from './activity.ts';
-import { LEDGER_FILE, appendLedgerLine, readLedgerFile } from './ledger.ts';
-import type { LedgerEntry } from './ledger.ts';
+import { LEDGER_FILE, REMOTE_FILE, appendLedgerLine, mergeSteps, readLedgerFile, recordIds } from './ledger.ts';
+import type { LedgerEntry, RemoteSteps, StepEntry } from './ledger.ts';
 import { readStoredQuestions } from './questions.ts';
 import type { HumanQuestions } from './questions.ts';
 import { dependencyEntries } from './select.ts';
@@ -516,6 +516,10 @@ export class Store extends EventEmitter {
   private chatQueueValue: string[] = [];
   /** The step ledger, all of it, in the order it was appended. */
   private ledger: LedgerEntry[] = [];
+  /** `recordIds` of the ledger, computed when first needed after a change of it. */
+  private ledgerIds: string[] | undefined;
+  /** The step records read from GitHub, of every workspace. */
+  private remote: RemoteSteps = { records: {} };
   /** Set once an append failed: the activity log gets one note, not one per step. */
   private ledgerFailed = false;
   /** The origin of the action being run for the command line or MCP (see `withOrigin`); in memory only. */
@@ -669,6 +673,8 @@ export class Store extends EventEmitter {
 
     const ledger = readLedgerFile(join(this.dir, LEDGER_FILE));
     this.ledger = ledger.entries;
+    const remote = readJson(join(this.dir, REMOTE_FILE)) as RemoteSteps | undefined;
+    if (remote?.records !== null && typeof remote?.records === 'object') this.remote = remote;
     // `log` writes activity.jsonl: a read-only store does not note the skipped lines.
     if (ledger.skipped > 0 && !options.readOnly) this.log('ledger', `skipped ${ledger.skipped} line${ledger.skipped === 1 ? '' : 's'} of ${LEDGER_FILE} that ${ledger.skipped === 1 ? 'is' : 'are'} not a valid entry`);
 
@@ -1270,16 +1276,42 @@ export class Store extends EventEmitter {
     return this.logEntries;
   }
 
-  // Step ledger: `.agent-mut/steps.jsonl`, of this machine; sync posts its flagged step records as comments and reads nothing back
+  // Step ledger: `.agent-mut/steps.jsonl`, of this machine; sync posts its flagged step records as comments and reads
+  // those of every workspace into `.agent-mut/steps-remote.json`.
 
-  /** Every entry of the ledger, in the order it was appended. */
+  /**
+   * Every step and call that is known: the ledger in the order it was appended, then the steps of other workspaces,
+   * each record once. What the views count.
+   */
   steps(): LedgerEntry[] {
+    const remote: StepEntry[] = Object.values(this.remote.records);
+    if (remote.length === 0) return [...this.ledger];
+    this.ledgerIds ??= recordIds(this.ledger);
+    const cards = new Map(this.allSpecs().flatMap((spec) => (spec.issue === undefined ? [] : [[spec.issue, spec.id] as const])));
+    return mergeSteps(this.ledger, this.ledgerIds, remote, { issueOf: (card) => this.specMap.get(card)?.issue, cardOf: (issue) => cards.get(issue) });
+  }
+
+  /** The entries of this machine's ledger alone, in the order they were appended: what the outbox posts from. */
+  localSteps(): LedgerEntry[] {
     return [...this.ledger];
+  }
+
+  /** The cache of the records read from GitHub. */
+  remoteSteps(): RemoteSteps {
+    return this.remote;
+  }
+
+  saveRemoteSteps(next: RemoteSteps): void {
+    const changed = JSON.stringify(next.records) !== JSON.stringify(this.remote.records);
+    this.remote = next;
+    writeAtomic(join(this.dir, REMOTE_FILE), JSON.stringify(next) + '\n');
+    if (changed) this.emit('change', 'steps');
   }
 
   /** Records an entry. Never throws: a failed write is noted once in the activity log, and the work goes on. */
   appendStep(entry: LedgerEntry): void {
     this.ledger.push(entry);
+    this.ledgerIds = undefined;
     try {
       appendLedgerLine(join(this.dir, LEDGER_FILE), entry);
     } catch (error) {
