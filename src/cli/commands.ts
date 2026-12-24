@@ -24,6 +24,7 @@ import type { Store } from '../core/store.ts';
 import { ViewStore, savedAtLabel, sourceLabel, viewsDir } from '../core/views.ts';
 import type { GitHub } from '../github/gh.ts';
 import { connectProject, describeReport, syncAll } from '../github/sync.ts';
+import { flushOutbox } from '../github/outbox.ts';
 import { createApp, runAndReport } from '../server.ts';
 import type { ActionReport, App } from '../server.ts';
 import { renderMarkdown, resolveRefs, surfacesOf } from '../a2ui/markdown.ts';
@@ -269,12 +270,13 @@ async function syncHere(ctx: CommandContext, github: GitHub, options: { restore?
 
 /**
  * `agent-mut rebuild`: recreates the workspace from GitHub, as the first sync of an empty project does. It adds to and
- * updates `.agent-mut/` and clears nothing, so what is only there stays.
+ * updates `.agent-mut/` and clears nothing, so what is only there stays. With `--push-history`, the old step and run
+ * records are posted afterwards, when the specs of this workspace have their issues.
  */
 export async function rebuild(ctx: CommandContext): Promise<number> {
   const { values, positionals, port, store, github } = ctx;
   if (values['dry-run'] || positionals.length > 1) {
-    process.stderr.write('Usage: agent-mut rebuild [--repo <owner/name>]\n');
+    process.stderr.write('Usage: agent-mut rebuild [--push-history] [--repo <owner/name>]\n');
     return 2;
   }
   // A running workspace holds its state in memory and would not see the files written here.
@@ -286,7 +288,17 @@ export async function rebuild(ctx: CommandContext): Promise<number> {
     process.stderr.write('No GitHub repository was found. Run inside a repository that `gh` can reach, or pass --repo.\n');
     return 1;
   }
-  return await syncHere(ctx, github, { restore: true });
+  const code = await syncHere(ctx, github, { restore: true });
+  if (!values['push-history']) return code;
+  const { history, problem } = await flushOutbox(store, github, { history: true });
+  const { runs, steps, skipped } = history!;
+  const posted = `History: posted ${runs} old run record${runs === 1 ? '' : 's'} and ${steps} old step record${steps === 1 ? '' : 's'}.`;
+  if (problem) {
+    process.stdout.write(`${posted} Not all was posted: ${problem}. Run it again.\n`);
+    return 1;
+  }
+  process.stdout.write(`${posted}${skipped > 0 ? ` Skipped ${skipped} with no spec issue and no run issue.` : ''}\n`);
+  return code;
 }
 
 /** `agent-mut project connect [number]`. A running workspace gets the link from the flow issue at its next sync. */

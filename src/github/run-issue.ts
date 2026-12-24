@@ -8,6 +8,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { hidden, writerCheck } from '../bus/marker.ts';
+import { contentId } from '../core/ledger.ts';
 import type { RunRecord, Store } from '../core/store.ts';
 import { GitHubRateLimitError, GitHubUnreachableError } from './gh.ts';
 import type { AuthoredIssue, GitHub } from './gh.ts';
@@ -163,17 +164,40 @@ export function pendingRuns(store: Store): RunRecord[] {
 }
 
 /**
- * Opens, updates and closes the issues of the pending runs. `alive` says whether the lock is still held; a run is left as
- * soon as it is not. Returns why runs stay unposted.
+ * The old run records, without the flag, that GitHub has not confirmed closed: what `rebuild --push-history` posts. The
+ * files are read here, since a record may have no id; it gets one from its content. One with no end was interrupted.
  */
-export async function postRuns(store: Store, github: GitHub, alive: () => boolean): Promise<string | undefined> {
-  const runs = pendingRuns(store);
+function oldRuns(store: Store): RunRecord[] {
+  const posted = postedRuns(store);
+  return store.runIds().flatMap((name) => {
+    let run: Partial<RunRecord>;
+    try {
+      run = JSON.parse(readFileSync(join(store.dir, 'runs', `${name}.json`), 'utf8')) as Partial<RunRecord>;
+      if (run.outbox || typeof run.startedAt !== 'string' || !Array.isArray(run.specs) || !Array.isArray(run.steps) || !run.limits) return [];
+    } catch {
+      return [];
+    }
+    const id = typeof run.id === 'string' && /^[a-z0-9_-]+$/i.test(run.id) ? run.id : contentId(run);
+    if (posted.get(id)?.closed) return [];
+    const ended = run.endedAt !== undefined && run.status !== 'running';
+    return [{ ...(run as RunRecord), id, use: run.use ?? { agentRuns: 0, seconds: 0 }, ...(ended ? {} : { interrupted: true as const }) }];
+  });
+}
+
+/**
+ * Opens, updates and closes the issues of the pending runs. `alive` says whether the lock is still held; a run is left as
+ * soon as it is not. Returns why runs stay unposted. With `history`, the old records get a closed issue too, and
+ * `history.runs` counts those made; an issue that is there already is closed and never rewritten.
+ */
+export async function postRuns(store: Store, github: GitHub, alive: () => boolean, history?: { runs: number }): Promise<string | undefined> {
+  const runs = [...pendingRuns(store), ...(history ? oldRuns(store) : [])];
   if (runs.length === 0) return undefined;
   let problem: string | undefined;
   let listed: Awaited<ReturnType<typeof runIssues>> | undefined;
   for (const run of runs) {
     try {
-      const final = run.status !== 'running';
+      const old = !run.outbox;
+      const final = old || run.status !== 'running';
       let issue = postedRuns(store).get(run.id)?.issue;
       let open = true;
       let written = false;
@@ -189,12 +213,14 @@ export async function postRuns(store: Store, github: GitHub, alive: () => boolea
           await github.ensureLabels([{ name: RUN_LABEL, color: '5319e7', description: 'An autonomous run of agent-mut' }]);
           issue = (await github.createIssue({ title: `agent-mut run ${run.id}`, body: renderRunBody(blockOf(run, store)), labels: [RUN_LABEL] })).number;
           written = true;
+          if (old) history!.runs++;
         }
         confirm(store, run.id, issue, false);
       }
       if (!final) continue;
       if (!alive()) return problem;
-      if (!written) await github.editIssue(issue, { body: renderRunBody(blockOf(run, store)) });
+      // An old record may be the shortened one restored from that issue: it never replaces what is there.
+      if (!written && !old) await github.editIssue(issue, { body: renderRunBody(blockOf(run, store)) });
       if (open) await github.setState(issue, 'closed');
       confirm(store, run.id, issue, true);
     } catch (error) {
@@ -287,7 +313,8 @@ export async function refreshRuns(store: Store, github: GitHub, options: { resto
   try {
     const listed = await runIssues(github);
     const runs = listed
-      .filter(({ issue }) => issue.state === 'open')
+      // An open issue of a run that has ended, whose close failed, is not an active run.
+      .filter(({ issue, block }) => issue.state === 'open' && block.state === 'running')
       .map(({ issue, block }) => ({ id: block.id, host: block.host, startedAt: block.startedAt, issue: issue.number }));
     store.saveRemoteRuns({ repo: github.repo, runs });
     if (!options.restore) return {};

@@ -151,13 +151,16 @@ function canonical(value: unknown): string {
     .join(',')}}`;
 }
 
+/** An id derived from the content of an old record, step or run: a copy of it gets the same one. */
+export const contentId = (value: unknown): string => `old-${createHash('sha256').update(canonical(value)).digest('hex').slice(0, 24)}`;
+
 /**
  * The id of a record, the same for every reader and writer: the one written with it, or for an old record one derived
  * from its fields and `occurrence`, the number of identical records before it. Nothing of this machine goes into it.
  */
 export function recordId(entry: Recorded, occurrence = 0): string {
   if (entry.kind !== 'call' && entry.id !== undefined) return entry.id;
-  return `old-${createHash('sha256').update(canonical(entry)).digest('hex').slice(0, 24)}-${occurrence}`;
+  return `${contentId(entry)}-${occurrence}`;
 }
 
 /** `recordId` of every entry of a ledger, in its order: identical old records get different ids. */

@@ -898,6 +898,11 @@ export class Store extends EventEmitter {
     return usageOf(open ? [...records, open] : records, specId, this.carry);
   }
 
+  /** The ids of the old records that the budgets of this machine count no more (see `Carry.skip`). */
+  uncounted(): Set<string> {
+    return new Set(this.carry?.skip);
+  }
+
   /**
    * Counts use (synchronously, so two agent runs never count the same slot): into the record of the spec's running step,
    * or without one into a usage record of its own. `attempts: 0` in `set` marks a clean step, and `run` names the run
