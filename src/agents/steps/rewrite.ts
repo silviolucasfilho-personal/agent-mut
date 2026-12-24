@@ -4,6 +4,7 @@
 import { markedSince } from '../../core/conflict.ts';
 import type { Column } from '../../core/flow.ts';
 import type { AgentDef, Spec } from '../../core/store.ts';
+import { dropTrailingBlock } from '../../github/spec-block.ts';
 import { logStep } from '../step-trace.ts';
 import { Checkout } from '../repo.ts';
 import type { AgentOutcome, AgentRun } from '../run.ts';
@@ -56,7 +57,8 @@ export async function rewriteSpec(context: Context, spec: Spec, column: Column, 
   } else {
     answer = await llm.json(request);
   }
-  const body = isRecord(answer) && typeof answer.body === 'string' ? answer.body.trim() : '';
+  // A marked comment at the end would be taken for the hidden block of the issue.
+  const body = isRecord(answer) && typeof answer.body === 'string' ? dropTrailingBlock(answer.body.trim()) : '';
   const comment = isRecord(answer) && typeof answer.comment === 'string' ? answer.comment.trim() : '';
   if (!body) throw new Error('the agent returned an empty spec');
   const latest = store.getSpec(spec.id);
