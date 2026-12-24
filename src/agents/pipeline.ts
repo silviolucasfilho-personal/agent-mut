@@ -1,0 +1,160 @@
+// What follows a step, whoever did it: the answer to a failed check, the critics of the column, the move of the card
+// or the "human needed" mark, and the count of the rounds. It leaves the claim of the spec to its caller.
+
+import { criticFeedback } from '../core/critic.ts';
+import { DEFAULT_CRITIC_ROUNDS, checkMove } from '../core/flow.ts';
+import type { Column, Flow } from '../core/flow.ts';
+import { sanitizeQuestions } from '../core/questions.ts';
+import type { HumanQuestions } from '../core/questions.ts';
+import type { AgentOutcome, AgentRun } from './run.ts';
+import type { Context } from './runtime.ts';
+import { criticRound, criticSetup, movesOn } from './steps/column.ts';
+import { recordStep } from './step-trace.ts';
+
+/** A step that has ended, and where its card stands. */
+export interface FinishedStep {
+  flow: Flow;
+  /** The column the step was done in. */
+  column: Column;
+  /** What the step did; without it the column has no agent and the card only moves on. */
+  outcome?: AgentOutcome;
+  /** How many rounds were used before this one. */
+  rounds: number;
+  /** The most rounds of review and rebuild; checks and critics have the limit of the column. */
+  maxRounds: number;
+  /** Who moves the card, for the record of the move. */
+  actor: string;
+  run?: string;
+  /** Set when the critics of the column have not run on the output yet: they run one round, with this. */
+  critics?: AgentRun;
+}
+
+/** What happened to the card. `rounds` is the number of rounds used by now. */
+export type FollowUp = { rounds: number } & (
+  | { kind: 'moved'; to: Column; feedback?: string }
+  | { kind: 'merged'; closing: Column }
+  /** Approved but not mergeable yet: the same column's step is done again. */
+  | { kind: 'again'; message: string }
+  /** A check or a critic asks for changes: the card stays and the worker may try again. */
+  | { kind: 'changes'; feedback: string }
+  | { kind: 'human'; reason: string; questions?: HumanQuestions }
+  | { kind: 'stays'; message?: string; comment?: boolean }
+);
+
+const short = (text: string, max = 300): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+/** Does what follows a step and says what happened. */
+export async function followStep(context: Context, specId: string, step: FinishedStep): Promise<FollowUp> {
+  const { store } = context;
+  const { flow, column, outcome, maxRounds } = step;
+  const index = flow.columns.findIndex((c) => c.id === column.id);
+  let rounds = step.rounds;
+
+  const human = (reason: string, questions?: HumanQuestions): FollowUp => {
+    store.setHumanNeeded(specId, reason, questions);
+    return { kind: 'human', reason, questions, rounds };
+  };
+  const move = (target: Column, feedback?: string): FollowUp => {
+    const refused = moveCard(context, specId, column.id, target, step);
+    return refused ? { kind: 'stays', ...refused, rounds } : { kind: 'moved', to: target, feedback, rounds };
+  };
+
+  if (outcome?.checkFailed !== undefined) {
+    const limit = column.criticRounds ?? DEFAULT_CRITIC_ROUNDS;
+    // The output of the command is not part of the reason: the mark is posted on the issue.
+    if (rounds >= limit) return human(`the checks still fail after ${rounds} round${rounds === 1 ? '' : 's'}`);
+    rounds++;
+    return { kind: 'changes', feedback: outcome.checkFailed, rounds };
+  }
+
+  if (outcome) {
+    if (!outcome.ok) return human(short(outcome.reason ?? 'the agent could not finish'));
+    if (outcome.discarded) return { kind: 'stays', message: `the rewrite was discarded because of a conflict; the spec stays in ${column.title}`, rounds };
+    // A merged spec is done: a question asked alongside the merge does not mark it again.
+    if (outcome.ask && !outcome.merged) {
+      const questions = outcome.questions ?? sanitizeQuestions({ question: outcome.ask });
+      return human(`a person is asked: ${outcome.ask}`, questions.length > 0 ? { askedBy: column.agent!, askedAt: new Date().toISOString(), questions } : undefined);
+    }
+  }
+
+  const setup = step.critics && outcome && movesOn(outcome) ? criticSetup(context, specId) : undefined;
+  if (setup) {
+    const verdict = await criticRound(context, setup, step.critics!, outcome!, rounds);
+    if (verdict.kind === 'changes') {
+      rounds++;
+      return { kind: 'changes', feedback: criticFeedback(verdict.critic, verdict.critique), rounds };
+    }
+    if (verdict.kind === 'held') {
+      const reason = verdict.outcome.reason ?? 'a critic holds the spec';
+      // A spec that another session took is not marked.
+      return store.getSpec(specId)?.humanNeeded !== undefined ? { kind: 'human', reason, rounds } : { kind: 'stays', message: reason, rounds };
+    }
+  }
+
+  if (outcome?.verdict === 'reject') {
+    rounds++;
+    const building = buildingColumn(context, index);
+    if (rounds >= maxRounds || !building) {
+      return human(`the review rejected the change${rounds > 1 ? ` ${rounds} times` : ''}; the last review: ${short(outcome.review ?? '')}`);
+    }
+    return move(building, outcome.review);
+  }
+  if (outcome?.verdict === 'approve' && !outcome.merged && outcome.stale) {
+    // The merge step runs before every review, so reviewing again brings the moved base in; rounds count against the limit.
+    rounds++;
+    if (rounds < maxRounds) return { kind: 'again', message: `approved but GitHub cannot merge it; merging the base in and reviewing again (round ${rounds + 1})`, rounds };
+    return human(`approved but not merged after ${rounds} rounds: ${short(outcome.reason ?? '')}`);
+  }
+  if (outcome?.verdict === 'approve' && !outcome.merged) {
+    // Without a reviewer that may merge, or when a rule stops it, a person takes over at Review.
+    return human(`approved but not merged: ${short(outcome.reason ?? 'merging is not allowed')}`);
+  }
+  if (outcome?.merged) {
+    // The reviewing agent moved the card to the column that closes the issue.
+    const closing = flow.columns.find((c) => c.closes);
+    if (!closing) return { kind: 'stays', message: 'was merged; the flow has no column that closes the issue', comment: true, rounds };
+    return { kind: 'merged', closing, rounds };
+  }
+
+  const next = flow.columns[index + 1];
+  if (!next) return { kind: 'stays', rounds };
+  if (next.closes) return human(`ready in ${column.title}: a person reviews and merges it`);
+  if (next.wipLimit && store.specs().filter((s) => s.column === next.id).length >= next.wipLimit) {
+    return { kind: 'stays', message: `stays in ${column.title}: ${next.title} holds its limit of ${next.wipLimit}`, rounds };
+  }
+  return move(next);
+}
+
+/** The column to send a rejected change back to: the closest earlier one whose agent changes files. */
+function buildingColumn(context: Context, reviewIndex: number): Column | undefined {
+  const { store } = context;
+  for (let i = reviewIndex - 1; i >= 0; i--) {
+    const column = store.flow.columns[i]!;
+    if (column.agent && store.getAgent(column.agent)?.tools.includes('edit')) return column;
+  }
+  return undefined;
+}
+
+/**
+ * Moves the card, unless a person changed it since the caller last looked or the target is full. Returns why it was not
+ * moved, and whether that is said on the issue too.
+ */
+function moveCard(context: Context, specId: string, fromColumn: string, target: Column, by: { actor: string; run?: string }): { message: string; comment?: boolean } | undefined {
+  const { store } = context;
+  const latest = store.getSpec(specId);
+  const full = target.wipLimit && store.specs().filter((s) => s.column === target.id).length >= target.wipLimit;
+  if (!latest || latest.humanNeeded !== undefined || latest.column !== fromColumn || full) {
+    return { message: `was not moved to ${target.title}: a person changed it, or the column is full` };
+  }
+  if (latest.theirs) return { message: `was not moved to ${target.title}: resolve the conflict first`, comment: true };
+  // The rules of the flow apply to every worker: a refused move leaves the card where it is and says why.
+  const check = checkMove(store.flow, latest, fromColumn, target.id);
+  const mover = { actor: by.actor, run: by.run, metadata: { to_column: target.id } };
+  if (!check.allowed) {
+    void recordStep(context, latest, 'move-card', { ...mover, outcome: 'blocked', reason: check.message });
+    return { message: `was not moved to ${target.title}: ${check.message}`, comment: true };
+  }
+  store.saveSpec({ ...latest, column: target.id, dirty: true, updatedAt: new Date().toISOString() });
+  void recordStep(context, latest, 'move-card', { ...mover, outcome: 'done', log: { agent: 'spec', message: `moved "${latest.title}" to ${target.title}` } });
+  return undefined;
+}

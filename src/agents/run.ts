@@ -6,13 +6,10 @@
 import { hostname } from 'node:os';
 import { HeldError } from '../bus/bus.ts';
 import type { Bus } from '../bus/bus.ts';
-import { planFiles } from '../bus/paths.ts';
 import { runLimitReached } from '../core/budget.ts';
-import { checkMove, effectiveBudgets } from '../core/flow.ts';
-import type { Column } from '../core/flow.ts';
+import { effectiveBudgets } from '../core/flow.ts';
 import type { Critique } from '../core/critic.ts';
-import { sanitizeQuestions } from '../core/questions.ts';
-import type { HumanQuestion, HumanQuestions } from '../core/questions.ts';
+import type { HumanQuestion } from '../core/questions.ts';
 import { CLAIM_HOURS, claimActivity, dependencyCycles, isStale, nextSpec, skipReason, waitingFor } from '../core/select.ts';
 import type { Selection } from '../core/select.ts';
 import type { RunLimits, RunRecord, RunSkip, Spec, Store } from '../core/store.ts';
@@ -21,6 +18,8 @@ import { processAlive } from '../github/run-issue.ts';
 import type { TraceRecorder } from '../langfuse.ts';
 import { RUN_STEP, runTrace, seedTraceId, stepMetadata } from '../trace-step.ts';
 import type { Outcome, RunDecision } from '../trace-step.ts';
+import { claimsSeen, leaseOn } from './eligibility.ts';
+import { followStep } from './pipeline.ts';
 import { branchLastCommit, branchName, pruneStaleWorktrees } from './repo.ts';
 import type { Context } from './runtime.ts';
 import { errorMessage, langfuseOf } from './runtime.ts';
@@ -66,6 +65,8 @@ export interface AgentOutcome {
   held?: boolean;
   /** Set with `held` when the files of the plan are leased by another session. */
   leased?: boolean;
+  /** The output of a failed check, when the worker is to fix it itself: answered like a critic that asks for changes. */
+  checkFailed?: string;
   /** Set when a budget stopped the agent: the scope and the limit reached, e.g. "spec: attempts 3/3". */
   budget?: { scope: 'spec' | 'run'; limit: string };
   denied: string[];
@@ -375,8 +376,7 @@ export class RunController {
     for (;;) {
       const spec = store.getSpec(specId);
       if (!spec) return;
-      const index = flow.columns.findIndex((c) => c.id === spec.column);
-      const column = flow.columns[index];
+      const column = flow.columns.find((c) => c.id === spec.column);
       if (!column) return;
       if (spec.humanNeeded !== undefined) return this.step(runId, 'marked "human needed" meanwhile; left alone', specId);
       if (expected !== undefined && spec.column !== expected) return this.step(runId, `was moved to ${column.title} by a person; left there`, specId);
@@ -414,59 +414,33 @@ export class RunController {
           return this.rewind(runId, specId, expected, origin);
         }
         this.step(runId, `${column.agent} finished in ${Math.round((Date.now() - began) / 1000)}s`, specId, outcome.commands);
-        const problem = this.problem(outcome);
-        if (problem) return this.park(runId, specId, problem);
-        if (outcome.discarded) return this.step(runId, `the rewrite was discarded because of a conflict; the spec stays in ${column.title}`, specId);
-        // A merged spec is done: a question asked alongside the merge does not mark it again.
-        if (outcome.ask && !outcome.merged) {
-          const questions = outcome.questions ?? sanitizeQuestions({ question: outcome.ask });
-          return this.park(runId, specId, `a person is asked: ${outcome.ask}`, questions.length > 0 ? { askedBy: column.agent, askedAt: now(), questions } : undefined);
-        }
       }
 
-      if (outcome?.verdict === 'reject') {
-        const limits = store.getRun(runId)!.limits;
-        rounds++;
-        const building = this.buildingColumn(index);
-        if (rounds >= limits.maxRounds || !building) {
-          return this.park(runId, specId, `the review rejected the change${rounds > 1 ? ` ${rounds} times` : ''}; the last review: ${short(outcome.review ?? '')}`);
-        }
-        if (!this.move(runId, specId, column.id, building)) return;
-        feedback = outcome.review;
-        origin = column.id;
-        expected = building.id;
-        continue;
-      }
-      if (outcome?.verdict === 'approve' && !outcome.merged && outcome.stale) {
-        // The merge step runs before every review, so reviewing again brings the moved base in; rounds count against the limit.
-        rounds++;
-        if (rounds < store.getRun(runId)!.limits.maxRounds) {
-          this.step(runId, `approved but GitHub cannot merge it; merging the base in and reviewing again (round ${rounds + 1})`, specId, undefined, true);
+      // The critics of the column have run inside the step.
+      const result = await followStep(this.context, specId, { flow, column, outcome, rounds, maxRounds: store.getRun(runId)!.limits.maxRounds, actor: 'run', run: runId });
+      rounds = result.rounds;
+      switch (result.kind) {
+        case 'human':
+          return this.parked(runId, specId, result.reason);
+        case 'moved':
+          this.step(runId, `moved to ${result.to.title}`, specId, undefined, true);
+          feedback = result.feedback;
+          origin = column.id;
+          expected = result.to.id;
           continue;
-        }
-        return this.park(runId, specId, `approved but not merged after ${rounds} rounds: ${short(outcome.reason ?? '')}`);
+        case 'again':
+          this.step(runId, result.message, specId, undefined, true);
+          continue;
+        case 'merged':
+          expected = result.closing.id;
+          continue;
+        case 'stays':
+          if (result.message) this.step(runId, result.message, specId, undefined, result.comment);
+          return;
+        case 'changes':
+          // Only a step that answers a failed check with changes leads here; an agent of a run reruns inside its step.
+          return;
       }
-      if (outcome?.verdict === 'approve' && !outcome.merged) {
-        // Without a reviewer that may merge, or when a rule stops it, a person takes over at Review.
-        return this.park(runId, specId, `approved but not merged: ${short(outcome.reason ?? 'merging is not allowed')}`);
-      }
-      if (outcome?.merged) {
-        // The reviewing agent moved the card to the column that closes the issue.
-        const closing = flow.columns.find((c) => c.closes);
-        if (!closing) return this.step(runId, 'was merged; the flow has no column that closes the issue', specId, undefined, true);
-        expected = closing.id;
-        continue;
-      }
-
-      const next = flow.columns[index + 1];
-      if (!next) return;
-      if (next.closes) return this.park(runId, specId, `ready in ${column.title}: a person reviews and merges it`);
-      if (next.wipLimit && store.specs().filter((s) => s.column === next.id).length >= next.wipLimit) {
-        return this.step(runId, `stays in ${column.title}: ${next.title} holds its limit of ${next.wipLimit}`, specId);
-      }
-      if (!this.move(runId, specId, column.id, next)) return;
-      origin = column.id;
-      expected = next.id;
     }
   }
 
@@ -501,49 +475,6 @@ export class RunController {
     return release;
   }
 
-  /** A reason to park the spec when the agent did not do a clean job, or undefined. */
-  private problem(outcome: AgentOutcome): string | undefined {
-    if (!outcome.ok) return short(outcome.reason ?? 'the agent could not finish');
-    return undefined;
-  }
-
-  /** The column to send a rejected change back to: the closest earlier one whose agent changes files. */
-  private buildingColumn(reviewIndex: number): Column | undefined {
-    const { store } = this.context;
-    for (let i = reviewIndex - 1; i >= 0; i--) {
-      const column = store.flow.columns[i]!;
-      if (column.agent && store.getAgent(column.agent)?.tools.includes('edit')) return column;
-    }
-    return undefined;
-  }
-
-  /** Moves the card, unless a person changed it since the run last looked or the target is full. */
-  private move(runId: string, specId: string, fromColumn: string, target: Column): boolean {
-    const { store } = this.context;
-    const latest = store.getSpec(specId);
-    const full = target.wipLimit && store.specs().filter((s) => s.column === target.id).length >= target.wipLimit;
-    if (!latest || latest.humanNeeded !== undefined || latest.column !== fromColumn || full) {
-      this.step(runId, `was not moved to ${target.title}: a person changed it, or the column is full`, specId);
-      return false;
-    }
-    if (latest.theirs) {
-      this.step(runId, `was not moved to ${target.title}: resolve the conflict first`, specId, undefined, true);
-      return false;
-    }
-    // The rules of the flow apply to a run too: a refused move leaves the card where it is and says why.
-    const check = checkMove(store.flow, latest, fromColumn, target.id);
-    const mover = { actor: 'run', run: runId, metadata: { to_column: target.id } };
-    if (!check.allowed) {
-      void recordStep(this.context, latest, 'move-card', { ...mover, outcome: 'blocked', reason: check.message });
-      this.step(runId, `was not moved to ${target.title}: ${check.message}`, specId, undefined, true);
-      return false;
-    }
-    store.saveSpec({ ...latest, column: target.id, dirty: true, updatedAt: now() });
-    void recordStep(this.context, latest, 'move-card', { ...mover, outcome: 'done', log: { agent: 'spec', message: `moved "${latest.title}" to ${target.title}` } });
-    this.step(runId, `moved to ${target.title}`, specId, undefined, true);
-    return true;
-  }
-
   /** After a stop: the work of the column the card entered was not finished, so the card goes back. */
   private rewind(runId: string, specId: string, expected: string | undefined, origin: string | undefined): void {
     const { store } = this.context;
@@ -565,9 +496,13 @@ export class RunController {
   }
 
   /** Marks the spec "human needed" with the reason and goes on with the next spec. */
-  private async park(runId: string, specId: string, reason: string, questions?: HumanQuestions): Promise<void> {
-    const { store } = this.context;
-    store.setHumanNeeded(specId, reason, questions);
+  private async park(runId: string, specId: string, reason: string): Promise<void> {
+    this.context.store.setHumanNeeded(specId, reason);
+    await this.parked(runId, specId, reason);
+  }
+
+  /** Records that the spec is marked "human needed" and gives up its claim. */
+  private async parked(runId: string, specId: string, reason: string): Promise<void> {
     this.step(runId, `marked "human needed": ${reason}`, specId, undefined, true);
     await this.release(runId, specId);
   }
@@ -584,7 +519,7 @@ export class RunController {
 
   /** What `nextSpec` needs to leave out specs that others claimed: the login, the time and the sign of life of each foreign claim. */
   private async claimsSeen(specs: Spec[]): Promise<Pick<Selection, 'login' | 'now' | 'activity'>> {
-    const { github, store } = this.context;
+    const { github } = this.context;
     if (!github) return {};
     let login: string;
     try {
@@ -593,23 +528,7 @@ export class RunController {
       // `claim` says why the spec is not worked on.
       return {};
     }
-    const closing = new Set(store.flow.columns.filter((c) => c.closes).map((c) => c.id));
-    const activity = new Map<string, { activity?: number; commit?: number }>();
-    for (const spec of specs) {
-      const others = (spec.assignees ?? []).filter((assignee) => assignee !== login);
-      if (spec.issue === undefined || others.length === 0 || closing.has(spec.column) || spec.humanNeeded !== undefined) continue;
-      try {
-        // Claim markers decide over assignees: such a spec is picked, and `claim` asks who holds it.
-        if (await this.context.bus?.marked(spec.issue)) {
-          activity.set(spec.id, { activity: 0 });
-          continue;
-        }
-        const seen = await github.assignments(spec.issue);
-        activity.set(spec.id, { activity: claimActivity(seen, others), commit: await branchLastCommit(store.projectDir, branchName(spec)) });
-      } catch {
-        // Not known: the claim counts as fresh.
-      }
-    }
+    const activity = await claimsSeen(this.context, specs, login);
     return { login, now: this.clock(), activity };
   }
 
@@ -624,7 +543,7 @@ export class RunController {
     const issue = spec.issue;
     try {
       // A spec to be built whose files another session has leased is not claimed at all.
-      const held = bus && (await this.leased(spec, bus));
+      const held = bus && (await leaseOn(store, bus, spec));
       if (held) {
         this.step(runId, `left alone: ${held.message}`, spec.id);
         this.skip(runId, spec, 'leased');
@@ -677,21 +596,6 @@ export class RunController {
       this.step(runId, `not worked on: GitHub could not be asked (${short(errorMessage(error))})`, spec.id);
       return false;
     }
-  }
-
-  /** The lease of another session on the files of the spec's plan, when its column's agent changes files. */
-  private async leased(spec: Spec, bus: Bus): Promise<Error | undefined> {
-    const { store } = this.context;
-    const agent = store.flow.columns.find((c) => c.id === spec.column)?.agent;
-    if (!agent || !store.getAgent(agent)?.tools.includes('edit')) return undefined;
-    let files: string[];
-    try {
-      files = planFiles(spec.body);
-    } catch {
-      // The step says what is wrong with the entry.
-      return undefined;
-    }
-    return files.length > 0 ? bus.leasedBy(files) : undefined;
   }
 
   /** Claims through the bus. A spec that another session holds is noted as claimed and left alone. */
