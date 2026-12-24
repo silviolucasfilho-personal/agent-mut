@@ -215,6 +215,8 @@ export function boardData(store: Store, mode: DoneMode = DEFAULT_DONE_MODE, now:
     const asked = questionsToAnswer(spec.humanQuestions).length;
     const waitingText = `${asked} question${asked === 1 ? '' : 's'}`;
     const pullRequest = pullRequestToShow(spec.pullRequests);
+    // Only a shared spec can be taken by a session.
+    const forWorker = spec.issue !== undefined && store.externalAgent(spec.column) !== undefined;
     cards.push({
       id: spec.id,
       title: spec.title,
@@ -223,8 +225,8 @@ export function boardData(store: Store, mode: DoneMode = DEFAULT_DONE_MODE, now:
       pr: pullRequest ? `PR [#${pullRequest.number}](${pullRequest.url})` : '',
       // Who has claimed the spec; empty when nobody.
       claim: spec.assignees && spec.assignees.length > 0 ? `claimed by ${spec.assignees.join(', ')}` : '',
-      state: spec.theirs ? 'conflict' : running ? 'agent working' : waiting ? `human needed · ${waitingText}` : spec.dirty ? 'not shared' : 'shared',
-      tone: spec.theirs ? 'warn' : running ? 'busy' : waiting || spec.dirty ? 'warn' : 'ok',
+      state: spec.theirs ? 'conflict' : running ? 'agent working' : waiting ? `human needed · ${waitingText}` : forWorker ? 'waiting for a worker' : spec.dirty ? 'not shared' : 'shared',
+      tone: spec.theirs ? 'warn' : running ? 'busy' : waiting || forWorker || spec.dirty ? 'warn' : 'ok',
       // What the agent is doing now, e.g. `builder · call-model · request 7 · edit_file src/x.ts · 3 min`; shown as plain text, empty when no agent works.
       progress: running ? specProgress(store, spec.id) : '',
     });

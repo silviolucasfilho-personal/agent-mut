@@ -48,6 +48,13 @@ export function movesOn(outcome: AgentOutcome): boolean {
  * When the outcome would move the card on, the critics of the column run first (see `criticize`).
  */
 export async function runColumnAgentOutcome(context: Context, specId: string, run: AgentRun = {}): Promise<AgentOutcome> {
+  // agent-mut starts no external agent: nothing is claimed, and the card waits for a session.
+  const spec = context.store.getSpec(specId);
+  const external = spec && context.store.externalAgent(spec.column);
+  if (spec && external) {
+    context.store.log(external.name, `"${spec.title}" is waiting for a worker`);
+    return { ...failed(`${external.name} is external: the spec is waiting for a worker`), held: true };
+  }
   // Without a bus there is nothing to claim, and the step starts at once.
   const outcome = !context.bus
     ? await stepWithCritics(context, specId, run)

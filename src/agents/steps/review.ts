@@ -75,7 +75,8 @@ async function mergeBaseIntoBranch(
   let builder: AgentDef | undefined;
   for (let i = index - 1; i >= 0 && !builder; i--) {
     const candidate = store.flow.columns[i]!.agent ? store.getAgent(store.flow.columns[i]!.agent!) : undefined;
-    if (candidate?.tools.includes('edit')) builder = candidate;
+    // agent-mut starts this one to resolve a conflict, so an external agent will not do.
+    if (candidate?.tools.includes('edit') && !candidate.external) builder = candidate;
   }
   const start = await Checkout.fetchBranch(store.projectDir, pullRequest.head);
   const checkout = await Checkout.open(store.projectDir, spec.id, pullRequest.head, start);

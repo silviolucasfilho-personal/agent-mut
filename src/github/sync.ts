@@ -210,7 +210,8 @@ function sharedHarness(store: Store, report: SyncReport, name: string, shared: u
 /** What a pull compares of an agent. Settings it does not have count as none, however they are written. */
 function comparableAgent(agent: AgentDef): string {
   const screen = agent.interface && agent.interface.length > 0 ? agent.interface : undefined;
-  return JSON.stringify([agent.description, agent.instructions, agent.issue, harnessSetting(agent), agent.model, normalizeTools(agent.tools), agent.role, screen]);
+  // `external` only when set: the text of every other agent stays as versions that were refused before have it stored.
+  return JSON.stringify([agent.description, agent.instructions, agent.issue, harnessSetting(agent), agent.model, normalizeTools(agent.tools), agent.role, screen, ...(agent.external ? [true] : [])]);
 }
 
 /** Writes a line of the agent builder to the activity log once for each `key`. */
@@ -362,6 +363,8 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
     if (parsed.kind === 'old') return 1;
     const { id, name: written, harness, tools } = parsed.agent;
     if (id !== undefined && id !== written && store.getAgent(id)) return 2;
+    // Any tool goes with any harness of an external agent.
+    if (parsed.agent.external) return 1;
     const runsOn = harnessList(harness === undefined ? (store.getAgent(id ?? written) ?? {}) : { harness, fallbacks: parsed.agent.fallbacks });
     return tools.some((tool) => runsOn.some((on) => !TOOL_HARNESSES.includes(on) || toolUnavailable(on, tool) !== undefined)) ? 2 : 1;
   };
@@ -412,7 +415,11 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
     if (name !== undefined && problem === undefined) {
       const shared = parsed.kind === 'valid' ? parsed.agent : undefined;
       // A block that says nothing about the harness or the model keeps the local one.
-      const own: HarnessChoice = { harness: local?.harness, fallbacks: local?.fallbacks };
+      // The old format says nothing about `external`: the local one stays.
+      const external = shared ? shared.external : local?.external;
+      // An agent that is external no longer does not keep a harness that agent-mut does not start.
+      const startable = external || !harnessList(local ?? {}).some((on) => harnessById(on)?.unavailable);
+      const own: HarnessChoice = startable ? { harness: local?.harness, fallbacks: local?.fallbacks } : {};
       const { harness, fallbacks }: HarnessChoice = shared
         ? shared.harness === undefined
           ? own
@@ -420,8 +427,8 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
         : sharedHarness(store, report, name, definition.harness, own);
       // Every harness of the list has to take the tools.
       const runsOn = harnessList({ harness, fallbacks });
-      const toolless = runsOn.find((on) => !TOOL_HARNESSES.includes(on));
-      const refusing = (tool: Tool): string | undefined => runsOn.find((on) => !TOOL_HARNESSES.includes(on) || toolUnavailable(on, tool) !== undefined);
+      const toolless = external ? undefined : runsOn.find((on) => !TOOL_HARNESSES.includes(on));
+      const refusing = (tool: Tool): string | undefined => (external ? undefined : runsOn.find((on) => !TOOL_HARNESSES.includes(on) || toolUnavailable(on, tool) !== undefined));
       const model = shared ? (shared.model ?? local?.model) : typeof definition.model === 'string' && definition.model.trim() ? definition.model.trim() : undefined;
       // Only Claude Code, Google Antigravity and Anthropic API agents have tools.
       const hasTools = toolless === undefined;
@@ -446,6 +453,7 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
         instructions: shared ? shared.instructions : normalizeText(definition.instructions as string),
         tools,
         ...(role ? { role } : {}),
+        ...(external ? { external } : {}),
         harness,
         ...(fallbacks ? { fallbacks } : {}),
         model,
@@ -484,7 +492,7 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
     // An old-format issue that names a harness agent-mut refuses is not rewritten over that value.
     const named = definition.harness;
     const rejectedHarness = parsed.kind === 'old' && [named].flat().some((id) => typeof id === 'string' && id !== DEFAULT_HARNESS && (!harnessById(id) || harnessById(id)!.unavailable !== undefined));
-    if (parsed.kind === 'old' && !rejectedHarness && (kept.tools.length > 0 || kept.role !== undefined || (kept.interface?.length ?? 0) > 0)) migrate.add(kept.name);
+    if (parsed.kind === 'old' && !rejectedHarness && (kept.tools.length > 0 || kept.role !== undefined || kept.external || (kept.interface?.length ?? 0) > 0)) migrate.add(kept.name);
   }
 
   if (recreate && listed.length > 0) store.dropSeedAgents((name) => remoteByName.has(name) || refused.has(name));

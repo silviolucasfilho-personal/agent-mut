@@ -159,7 +159,8 @@ export async function checkProject(deps: DoctorDeps): Promise<Check[]> {
 /** One check per harness that the agents of the columns use. */
 export function checkHarnesses(deps: DoctorDeps): Check[] {
   const users = new Map<string, AgentDef[]>();
-  for (const agent of columnAgents(deps.store)) {
+  // agent-mut starts no harness of an external agent, so none has to be here.
+  for (const agent of columnAgents(deps.store).filter((one) => !one.external)) {
     for (const id of harnessList(agent)) users.set(id, [...(users.get(id) ?? []), agent]);
   }
   if (users.size === 0) return [check('harness', 'ok', 'no column has an agent')];

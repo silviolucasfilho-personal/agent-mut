@@ -792,11 +792,25 @@ is its `structured_output`, else the JSON in its `response`. It reports tokens b
 refused tool calls.
 
 Codex CLI, OpenCode, Grok, Muse Code and Cursor CLI are listed as
-not available yet, because their own tools cannot be switched off. An agent cannot be
-saved on them; one that arrives through sync in an old-format issue with one of them keeps
+not available yet, because their own tools cannot be switched off. Only an external agent (below) may name them. Any
+other agent cannot be saved on them; one that arrives through sync in an old-format issue with one of them keeps
 its local harness, with a note in the activity log, and a settings block that names one is
 refused as a whole. The harness and model travel through the agent's issue. An unknown harness id is ignored with a note in an old-format issue, and
 refuses a settings block (see *The agent's issue*).
+
+### External agents
+
+An agent with `external: true` is never started by agent-mut: a session of any harness does its column's step (see "Work
+by a session"). Set it with `agent-mut config set agents.<name>` or the `agent.save` action (`"external": true`); the
+Agents tab has no control for it and keeps what is set.
+
+- It may name any harness, also Codex CLI, OpenCode, Grok, Muse Code and Cursor CLI, with any tools; no program has to
+  be installed. Its tools still say what is handed in: with `edit` commits, else a rewritten spec.
+- A critic and an agent with `review` cannot be external; saving one, or an issue that says so, is refused.
+- A run leaves its cards alone and the board shows a shared one as "waiting for a worker". `agent_mut_next_work` offers
+  it. Moving a card there starts nothing, and a claim that the move made is released at once. A claim that your
+  workspace already held stays: release it first.
+- agent-mut does not use an external agent to resolve a merge conflict.
 
 ### The provider of the Ask box
 

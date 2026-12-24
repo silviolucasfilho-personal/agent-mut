@@ -289,6 +289,7 @@ export const specAgent: Agent = {
       if (!context.store.getAgent(column.agent)) throw new Error(`The agent "${column.agent}" no longer exists.`);
       if (spec.humanNeeded !== undefined) throw new Error(`"${spec.title}" is marked "human needed" (${spec.humanNeeded}). Clear the mark first.`);
       if (spec.theirs) throw new Error(conflictRefusal(spec));
+      if (context.store.externalAgent(column.id)) throw new Error(`"${spec.title}" is waiting for a worker: ${column.agent} is external, so a session takes it with agent_mut_take.`);
       context.dashboard.status(`${column.agent} is working on "${spec.title}"…`);
       void runColumnAgent(context, spec.id);
     },

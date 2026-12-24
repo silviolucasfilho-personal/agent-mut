@@ -114,13 +114,15 @@ export function readHarness(value: unknown): string[] {
 
 /**
  * The checks of saving an agent, in order: every harness of its list is offered and fits its tools, and the program of at
- * least one is installed. Called once per save.
+ * least one is installed. Called once per save. agent-mut starts no harness of an external agent, so its harnesses only
+ * have to be known.
  */
-export function checkAgentSave(agent: HarnessChoice & { tools: Tool[] }, lookup: ProgramLookup = onPath): void {
+export function checkAgentSave(agent: HarnessChoice & { tools: Tool[]; external?: boolean }, lookup: ProgramLookup = onPath): void {
   const ids = harnessList(agent);
   for (const id of ids) {
     const harness = harnessById(id);
     if (!harness) throw new Error(`Unknown harness "${id}".`);
+    if (agent.external) continue;
     if (harness.unavailable) throw new Error(`${harness.name} is ${harness.unavailable}.`);
     if (!TOOL_HARNESSES.includes(harness.id) && agent.tools.length > 0) {
       throw new Error(`${harness.name} cannot have tools: tools are only for Claude Code, Google Antigravity and Anthropic API.`);
@@ -128,6 +130,8 @@ export function checkAgentSave(agent: HarnessChoice & { tools: Tool[] }, lookup:
     const apiOnly = agent.tools.find((tool) => toolUnavailable(harness.id, tool) !== undefined);
     if (apiOnly) throw new Error(`${harness.name} cannot have the ${apiOnly} tool: ${TRACES_API_ONLY}.`);
   }
+  // The sessions of an external agent may run on other machines.
+  if (agent.external) return;
   const missing: string[] = [];
   for (const id of ids) {
     try {

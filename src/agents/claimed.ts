@@ -158,10 +158,13 @@ async function claimedMove<T>(context: Context, bus: Bus, id: string, issue: num
   const { created } = await bus.claim(issue);
   // A move that starts a step hands its claim to the step; any other keeps it, also while a step is at work.
   const agent = context.store.flow.columns.find((c) => c.id === column)?.agent;
-  const startsStep = agent !== undefined && context.store.getAgent(agent) !== undefined && !context.store.running.has(id);
+  // A move to a card that waits for a worker does not keep the claim it made: a session is to take the spec.
+  const waits = context.store.externalAgent(column) !== undefined;
+  const startsStep = !waits && agent !== undefined && context.store.getAgent(agent) !== undefined && !context.store.running.has(id);
   try {
     const result = change();
     bus.setStepClaim(issue, startsStep);
+    if (waits && created) await bus.release(issue).catch((failure: unknown) => context.store.log('spec', `could not release the claim of #${issue}; it is tried again: ${errorMessage(failure)}`));
     return result;
   } catch (error) {
     // The card did not move: only a claim that this move made is ended.
