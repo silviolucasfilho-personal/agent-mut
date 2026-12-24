@@ -53,6 +53,12 @@ test('globs overlap unless they are proved to be disjoint', () => {
     ['src/a**', 'src/z', true],
     ['lib/a**', 'src/z', false],
     ['src/bus', 'src/bus/bus.ts', true],
+    ['src/bus', '**/*.ts', true],
+    ['src/bus', '**/x.ts', true],
+    ['src', '**/*.ts', true],
+    ['.github', '**/*.yml', true],
+    ['src/bus', 'docs/**', false],
+    ['src/bus', 'src/*.ts', false],
   ];
   for (const [a, b, expected] of table) assert.deepEqual([globsOverlap(a, b), globsOverlap(b, a)], [expected, expected], `${a} ${b}`);
 });

@@ -40,6 +40,17 @@ export function globsOverlap(one: string, two: string): boolean {
   const a = one.split('/');
   const b = two.split('/');
   if (mayHold(a, b) || mayHold(b, a)) return true;
+  // A path that reads like a directory (`src/bus`) also stands for everything below it, however deep the other goes.
+  return walk(a, b) || (directoryLike(a) && walk([...a, '**'], b)) || (directoryLike(b) && walk(a, [...b, '**']));
+}
+
+/** Whether a path has no wildcard and its last part no extension (the dot of `.github` is none). */
+function directoryLike(parts: string[]): boolean {
+  return !parts.some((part) => /[*?]/.test(part)) && !parts.at(-1)!.slice(1).includes('.');
+}
+
+/** Whether the two lists of parts can match the same path. */
+function walk(a: string[], b: string[]): boolean {
   const failed = new Set<number>();
   const from = (i: number, j: number): boolean => {
     if (i === a.length && j === b.length) return true;
