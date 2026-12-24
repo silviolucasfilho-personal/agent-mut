@@ -430,6 +430,7 @@ export const chatAgent: Agent = {
       if (store.chatBusy) {
         if (store.chatQueue.length >= MAX_QUEUED) throw new Error(CHAT_QUEUE_FULL);
         store.queueChatMessage(text);
+        if (store.origin) store.log('chat', 'was sent a message, which waits its turn');
         if (input.from === FROM_HEADER) dashboard.setAppData('/prompt', '');
         else dashboard.clearChatInput(text);
         dashboard.openChat();
@@ -450,6 +451,8 @@ export const chatAgent: Agent = {
         // sends the context the request already had.
         const about = resent ? last?.about : dashboard.takeChatContext();
         if (!resent) store.addChatMessage({ role: 'user', text, time: new Date().toISOString(), ...(about ? { about } : {}) });
+        // The text is the person's own and stays in the conversation; the line only says that there was one.
+        if (store.origin) store.log('chat', 'was sent a message');
         // Accepted: the field the message came from is emptied, and only that one, so what is typed in the other
         // stays. From the header's Ask field the chat also opens to show the answer; a message from the chat panel
         // or the command line opens nothing. The panel's answering line follows the busy state. A message that
@@ -600,6 +603,7 @@ export const chatAgent: Agent = {
       if (store.chatBusy) throw new Error(CHAT_BUSY);
       store.endChatRun(true);
       store.newChat();
+      if (store.origin) store.log('chat', 'started a new conversation');
       dashboard.endChatHistory();
       dashboard.status('A new conversation has started.');
     },
@@ -612,6 +616,7 @@ export const chatAgent: Agent = {
     reopen: (input, { store, dashboard }) => {
       if (store.chatBusy) throw new Error(CHAT_BUSY);
       store.openChat(textOf(input, 'id', 80));
+      if (store.origin) store.log('chat', 'opened an earlier conversation');
       store.endChatRun(true);
       dashboard.endChatHistory(true);
       dashboard.status('An earlier conversation is open. You can continue it.');
@@ -628,6 +633,7 @@ export const chatAgent: Agent = {
       if (store.chatBusy && id === store.currentChat) throw new Error(CHAT_BUSY);
       if (id === store.currentChat) store.endChatRun(true);
       store.deleteChat(id);
+      if (store.origin) store.log('chat', 'deleted a conversation');
       dashboard.endChatHistory();
       dashboard.status('Deleted the conversation.');
     },
@@ -688,6 +694,7 @@ export const chatAgent: Agent = {
         } else if (operation.op === 'updateSpec' && typeof operation.id === 'string') link = { kind: 'spec', id: operation.id };
         else if (operation.op === 'saveAgent' && typeof operation.name === 'string') link = { kind: 'agent', id: operation.name.trim() };
         store.setChatProposal(message, proposal, 'applied', undefined, { result, ...(link ? { link } : {}) });
+        if (store.origin) store.log('chat', `applied a proposal: ${result}`);
         dashboard.status(`${result}.`);
         return;
       }
@@ -699,6 +706,7 @@ export const chatAgent: Agent = {
     dismiss: (input, { store, dashboard }) => {
       const { message, proposal, found } = openProposal(store, input);
       store.setChatProposal(message, proposal, 'dismissed');
+      if (store.origin) store.log('chat', `dismissed the proposal "${found.title}"`);
       dashboard.status(`Dismissed "${found.title}".`);
     },
     // Opens the screen of an answer again (`message` is its index in the conversation, as for `chat.accept`). No model call.

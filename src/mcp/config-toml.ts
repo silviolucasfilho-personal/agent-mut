@@ -159,6 +159,40 @@ function sectionsOf(statements: Statement[], path: string[]): Array<{ from: numb
   return sections;
 }
 
+/** The strings of a value, comments left out. Throws on an escape that cannot be read. */
+function stringsOf(value: string): string[] {
+  const found: string[] = [];
+  for (let i = 0; i < value.length; ) {
+    const c = value[i]!;
+    if (c === '#') i = lineEnd(value, i);
+    else if (c === '"' || c === "'") {
+      const end = skipString(value, i);
+      const quotes = value.startsWith(c.repeat(3), i) ? 3 : 1;
+      found.push(c === "'" ? value.slice(i + quotes, end - quotes) : (JSON.parse(value.slice(i, end)) as string));
+      i = end;
+    } else i++;
+  }
+  return found;
+}
+
+/** `command` and `args` of the table `path`; undefined without a command that can be read. */
+export function readToml(text: string, path: string[]): { command: string; args: string[] } | undefined {
+  try {
+    const statements = statementsOf(text);
+    const main = sectionsOf(statements, path).find((section) => section.main);
+    if (!main) return undefined;
+    const values = new Map<string, string[]>();
+    for (const { kind, key, start, end } of statements.slice(main.from, main.to + 1)) {
+      const source = text.slice(start, end);
+      if (kind === 'value' && key.length === 1) values.set(key[0]!, stringsOf(source.slice(source.indexOf('=') + 1)));
+    }
+    const command = values.get('command')?.[0];
+    return command === undefined ? undefined : { command, args: values.get('args') ?? [] };
+  } catch {
+    return undefined;
+  }
+}
+
 /** A TOML basic string: as JSON writes it, and DEL escaped as TOML asks. */
 const quoted = (value: string): string => JSON.stringify(value).replaceAll('\u007f', '\\u007F');
 

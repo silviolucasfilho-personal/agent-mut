@@ -25,10 +25,11 @@ export async function connectAnthropic(): Promise<void> {
   }
 }
 
-export async function connect(store: Store, repoOption: string | undefined, enabled: boolean): Promise<GitHub | undefined> {
+/** `save` false (for `mcp serve`, whose reads write nothing) does not keep the repository in the workspace. */
+export async function connect(store: Store, repoOption: string | undefined, enabled: boolean, save = true): Promise<GitHub | undefined> {
   if (!enabled) return undefined;
   const repo = repoOption ?? (await GhCli.detectRepo(process.cwd())) ?? store.repo;
   if (!repo) return undefined;
-  if (repo !== store.repo) store.setRepo(repo);
+  if (save && repo !== store.repo) store.setRepo(repo);
   return new GhCli(repo);
 }

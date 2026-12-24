@@ -104,8 +104,10 @@ async function main(): Promise<number> {
   await connectLangfuse();
   await connectAnthropic();
   const port = Number(values.port);
-  const store = new Store(process.cwd());
-  const github = await connect(store, values.repo, !values['no-github']);
+  // The MCP server creates nothing until a change asks for it: its tools open the workspace themselves.
+  const serving = command === 'mcp';
+  const store = new Store(process.cwd(), { readOnly: serving });
+  const github = await connect(store, values.repo, !values['no-github'], !serving);
 
   /** Shares local changes when automatic sync is on; returns what to tell the user. */
   const share = async (target: Store): Promise<string | undefined> => {

@@ -32,8 +32,8 @@ class RpcError extends Error {
   }
 }
 
-/** Serves until `input` ends, then waits for the answers and for the work that was started. */
-export async function serveMcp(input: Readable, write: (line: string) => void, tools: Tools): Promise<void> {
+/** Serves until `input` ends or `stop` aborts, then waits for the answers and for the work that was started. */
+export async function serveMcp(input: Readable, write: (line: string) => void, tools: Tools, stop?: AbortSignal): Promise<void> {
   let origin = mcpOrigin(undefined);
   const pending = new Set<Promise<void>>();
   const send = (message: Record<string, unknown>): void => write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
@@ -88,7 +88,9 @@ export async function serveMcp(input: Readable, write: (line: string) => void, t
     }
   };
 
-  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  stop?.addEventListener('abort', () => lines.close(), { once: true });
+  for await (const line of lines) {
     if (!line.trim()) continue;
     const done = receive(line).finally(() => pending.delete(done));
     pending.add(done);

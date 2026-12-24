@@ -479,6 +479,7 @@ const SEED_AGENTS: AgentDef[] = [
 export class Store extends EventEmitter {
   readonly projectDir: string;
   readonly dir: string;
+  private readonly readOnly: boolean;
   private flowValue: Flow;
   private meta: Meta;
   private readonly specMap = new Map<string, Spec>();
@@ -510,11 +511,12 @@ export class Store extends EventEmitter {
   private readonly origins = new AsyncLocalStorage<{ origin: Origin | undefined; open: boolean }>();
 
   /**
-   * `readOnly` (for `agent-mut doctor`) creates no directory and writes no file while loading: a new workspace is
-   * seeded in memory only. Its caller must not call a method that saves.
+   * `readOnly` (for `agent-mut doctor` and the reads of MCP) creates no directory and writes no file while loading: a
+   * new workspace is seeded in memory only. Its caller must not call a method that saves; `log` keeps its line in memory.
    */
   constructor(projectDir: string, options: { readOnly?: boolean } = {}) {
     super();
+    this.readOnly = options.readOnly === true;
     this.projectDir = projectDir;
     this.dir = join(projectDir, '.agent-mut');
     if (!options.readOnly) {
@@ -1224,7 +1226,8 @@ export class Store extends EventEmitter {
     const entry: LogEntry = { time: new Date().toISOString(), agent, message, ...(traceId ? { traceId } : {}), ...(origin ? { origin } : {}) };
     this.logEntries.push(entry);
     if (this.logEntries.length > MAX_LOG) this.logEntries = this.logEntries.slice(-MAX_LOG);
-    writeAtomic(join(this.dir, 'activity.jsonl'), this.logEntries.map((e) => JSON.stringify(e)).join('\n') + '\n');
+    // Drawing a screen may note a refused file: a read-only store does not write it.
+    if (!this.readOnly) writeAtomic(join(this.dir, 'activity.jsonl'), this.logEntries.map((e) => JSON.stringify(e)).join('\n') + '\n');
     this.emit('change', 'log');
   }
 

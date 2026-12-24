@@ -3,6 +3,8 @@
 // running workspace when there is one, through the files otherwise, one at a time in the order received. Every input
 // schema comes from the action registry.
 
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { resolveRefs, renderMarkdown, surfacesOf } from '../a2ui/markdown.ts';
 import type { JsonObject } from '../a2ui/protocol.ts';
 import { ACTIONS, TOOL_DEFS, actionNames, jsonSchemaOf, refusalMessage, validate } from '../agents/action-registry.ts';
@@ -27,6 +29,8 @@ import { createApp, runAndReport } from '../server.ts';
 import type { ActionReport, App } from '../server.ts';
 
 const PREFIX = 'agent_mut_';
+
+const NO_WORKSPACE = 'There is no workspace yet in this project (no .agent-mut/). A change, such as agent_mut_spec_new, makes one.';
 
 /** The change tools that are one action of the registry. */
 const DIRECT: Record<string, string> = {
@@ -82,6 +86,8 @@ export interface Tools {
   call(name: string, args: JsonObject, origin: Origin): Promise<ToolResult> | undefined;
   /** Resolves when every change and every run started here has ended. */
   idle(): Promise<void>;
+  /** Stops the run of this process, and any that a queued change starts afterwards; `idle` still waits for the queue. */
+  stop(): void;
 }
 
 export function createTools(options: ToolOptions): Tools {
@@ -98,12 +104,16 @@ export function createTools(options: ToolOptions): Tools {
   const open = (): { store: Store; app: App } => (held && busy() ? held : (held = build()));
   const load = (): Store => (held && busy() ? held.store : new Store(projectDir, { readOnly: true }));
 
+  /** Set by `stop`: from then on a run is stopped instead of waited for. */
+  let stopping = false;
+
   /** Resolves when no run and no agent of the held workspace is working: an agent started by a change during a run outlives the run. */
   const settled = async (): Promise<void> => {
     while (held && busy()) {
       const { context } = held.app.runtime;
-      if (runInProgress(context)) await runController(context).idle();
-      else await new Promise((resolve) => setTimeout(resolve, 100));
+      if (!runInProgress(context)) await new Promise((resolve) => setTimeout(resolve, 100));
+      else if (stopping) await runController(context).stop();
+      else await runController(context).idle();
     }
   };
 
@@ -239,7 +249,15 @@ export function createTools(options: ToolOptions): Tools {
       return result(lines.join('\n') || 'No activity.', { entries });
     },
     render: async (input) => {
-      const messages = (await liveSnapshot(port, projectDir)) ?? (held && busy() ? held : build()).app.surfaces.snapshot();
+      let messages = await liveSnapshot(port, projectDir);
+      if (!messages) {
+        // Without the web app a read writes nothing: the workspace is opened read-only, and none is made.
+        if (!(held && busy()) && !existsSync(join(projectDir, '.agent-mut'))) {
+          return result(NO_WORKSPACE, { markdown: NO_WORKSPACE });
+        }
+        const app = held && busy() ? held.app : createApp({ store: load(), llm: newLlm(), apiKeySet, github, langfuse, reader });
+        messages = app.surfaces.snapshot();
+      }
       const surface = input.surface as string | undefined;
       const tab = input.tab as string | undefined;
       const rendered = surfacesOf(messages)
@@ -287,6 +305,11 @@ export function createTools(options: ToolOptions): Tools {
         await settled();
         if (seen === queue && !busy()) return;
       }
+    },
+    stop() {
+      stopping = true;
+      // At once, also while a queued change waits; a failure to stop must not end the server before the queue is done.
+      if (held && runInProgress(held.app.runtime.context)) void runController(held.app.runtime.context).stop().catch(() => {});
     },
   };
 }

@@ -179,7 +179,8 @@ export class RunController {
   /** Stops the run: ends the working agent, discards what it did not publish and puts the card where it really is. */
   async stop(): Promise<boolean> {
     if (!this.active) return false;
-    this.step(this.active.id, 'stop requested');
+    // Asked once in the log, also when a signal and `run stop` both ask.
+    if (!this.active.abort.signal.aborted) this.step(this.active.id, 'stop requested');
     this.active.abort.abort();
     await this.active.done;
     return true;

@@ -182,7 +182,12 @@ conversation. Copy the folder into another project's `.claude/skills/` to use it
 
 `agent-mut mcp serve` is an MCP server over stdio, for any coding harness that speaks MCP. It serves the current
 directory, or the one of `--project <dir>`. `agent-mut mcp install` registers it under the name `agent-mut`, with each
-harness found on the PATH, or with the one of `--harness <id>`; `agent-mut` itself must be on the harness's PATH.
+harness found on the PATH, or with the one of `--harness <id>`.
+
+The entry starts `agent-mut` when that is on the PATH of the `install` command, which the harness then needs on its own
+PATH too. Otherwise (agent-mut run from its checkout) it starts the Node that runs `install`, by its absolute path, with
+the absolute path of the checkout's `bin/agent-mut.ts`; after a Node upgrade or a moved checkout, run `install` again.
+The output says which of the two was written, also with `--dry-run`.
 
 | Harness (id) | Default | With `--global` |
 | --- | --- | --- |
@@ -202,7 +207,12 @@ the entry. A second `install` replaces the entry (in Codex's file, sub-tables su
 safely, is left as it is, is named with the reason, and the command exits with 1 after the other harnesses.
 `agent-mut mcp uninstall` removes the entry, from every known harness without `--harness`, and keeps the file.
 `--dry-run` on both prints the file and the entry and writes nothing. `agent-mut doctor` says per harness in which
-project and user files the server is registered.
+project and user files the server is registered, and warns when an entry cannot be run (its program or script is
+missing, not executable or not on the PATH), naming `agent-mut mcp install`; it does not start the server.
+
+A read writes nothing: in a project without `.agent-mut/`, `agent_mut_render` without the web app answers that there
+is no workspace yet. On SIGINT or SIGTERM the server stops the run that lives in its process, finishes the queued
+changes and exits; a second signal of the same kind ends it at once.
 
 | Tools | What they do |
 | --- | --- |
@@ -1392,7 +1402,9 @@ not count). When only one side changed it is pulled or pushed; the same edit on 
 changed and differ, neither is written: the card shows **conflict**, *Activity* says so once, and the Spec panel shows
 *Mine* and *Theirs* with **Keep mine** (writes the local title and text to the issue) and **Take theirs** (replaces the
 local ones). Both apply to the fields of the hidden block in conflict too. When only fields are in conflict, a text
-that changed on one side alone is no part of the choice: it is kept, and pulled or pushed as usual. From a shell: `agent-mut act spec.keepMine '{"id":"s3"}'` and `spec.takeTheirs`.
+that changed on one side alone is no part of the choice: a change on the issue is pulled as usual, while a local change
+is kept and pushed only after you choose a side. From a shell: `agent-mut act spec.keepMine '{"id":"s3"}'` and
+`spec.takeTheirs`.
 
 - Both choices read the issue again. If it changed once more, nothing is written and you choose again.
 - While in conflict a run leaves the spec alone, the column's agent does not rewrite it, and agent-mut does not move
@@ -1524,6 +1536,7 @@ src/cli/commands.ts                the commands, one function each: a new comman
 src/cli/doctor.ts                  `agent-mut doctor`: the read-only checks of the workspace, run before the shared set-up
 src/cli/mcp-install.ts             `agent-mut mcp install | uninstall`: the edits of the harnesses' files, and where the server is registered
 src/mcp/harnesses.ts               the MCP files and entry of each harness; `config-json.ts` and `config-toml.ts` edit them in place
+src/mcp/entry.ts                   the command of that entry: `agent-mut`, or this Node with this checkout's `bin/agent-mut.ts`
 src/cli/                           helpers of bin/agent-mut.ts: help text and options, the Anthropic API and GitHub connections, the client of the running workspace
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
 src/core/activity.ts               the matching of the activity log, shared by the Activity tab and `agent-mut activity`
