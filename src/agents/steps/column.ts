@@ -21,7 +21,7 @@ import { withClaim } from '../claimed.ts';
 import type { AgentOutcome, AgentRun } from '../run.ts';
 import { errorMessage, langfuseOf, messagesOf } from '../runtime.ts';
 import type { Context } from '../runtime.ts';
-import { failed, now } from './shared.ts';
+import { failed, messageBlock, now } from './shared.ts';
 import { rewriteSpec } from './rewrite.ts';
 import { changeRepository } from './build.ts';
 import { reviewPullRequest } from './review.ts';
@@ -50,9 +50,30 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
   return withClaim(context, specId, (claimed, signal) => stepWithCritics(claimed, specId, signal ? { ...run, signal: run.signal ? AbortSignal.any([run.signal, signal]) : signal } : run));
 }
 
+/**
+ * The step of the column's agent, with its reruns for the critics. The unread messages for the agent are read once, are
+ * in every one of its prompts, and are marked read only when the step succeeds: it did not fail, ask a person, lose its
+ * claim or discard its result.
+ */
 async function stepWithCritics(context: Context, specId: string, run: AgentRun): Promise<AgentOutcome> {
-  const outcome = await runAgentStep(context, specId, run);
-  return movesOn(outcome) && !run.signal?.aborted ? criticize(context, specId, run, outcome) : outcome;
+  const { bus, store } = context;
+  const spec = store.getSpec(specId);
+  const agent = store.flow.columns.find((c) => c.id === spec?.column)?.agent;
+  const issue = spec?.issue;
+  let read: ReturnType<NonNullable<typeof bus>['agentMail']> | undefined;
+  const deliver = bus && agent && issue !== undefined ? () => (read ??= bus.agentMail(agent, issue)) : undefined;
+  // The messages are kept, not the block: each prompt gets a delimiter of its own.
+  const inStep = deliver ? { ...context, mail: async () => messageBlock((await deliver()).messages) } : context;
+  let outcome = await runAgentStep(inStep, specId, run);
+  if (movesOn(outcome) && !run.signal?.aborted) outcome = await criticize(inStep, specId, run, outcome);
+  if (read && outcome.ok && !outcome.ask && !outcome.discarded && !context.lost?.()) {
+    try {
+      (await read).markRead();
+    } catch (error) {
+      store.log(agent!, `could not mark its messages read, so they are delivered again: ${errorMessage(error)}`);
+    }
+  }
+  return outcome;
 }
 
 /** Reads the claim again before a mark is written: a spec that another session took is not marked. */
@@ -206,6 +227,8 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
     try {
       // Once per run; nothing deeper checks again.
       ensureInstalled(agent.harness ?? DEFAULT_HARNESS, context.lookup);
+      // Read before the step does anything: when GitHub cannot say what was sent, the step fails here.
+      if (!job) await context.mail?.();
       let outcome: AgentOutcome;
       if (job) outcome = await judge(metered, spec, column, job, inner, working);
       else if (agent.tools.includes('edit')) outcome = await changeRepository(metered, spec, column, working, inner);

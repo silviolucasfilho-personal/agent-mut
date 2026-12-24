@@ -40,6 +40,8 @@ export interface Context {
   holding?: () => Promise<void>;
   /** Whether `holding` found the claim lost: then nothing more is written for the spec, not even a mark. Set with it. */
   lost?: () => boolean;
+  /** The unread messages for the column's agent as a part of its prompt; read once, set only inside its step, with a bus. */
+  mail?: () => Promise<string>;
   store: Store;
   surfaces: Surfaces;
   dashboard: Dashboard;

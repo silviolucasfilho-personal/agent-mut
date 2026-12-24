@@ -233,6 +233,31 @@ test('right after a poll, an unreachable GitHub still fails the inbox: no empty 
   assert.deepEqual((await two.bus.inbox()).map((message) => message.body), ['keep']);
 });
 
+test('of two inbox calls at once only one returns a message', async () => {
+  const github = new FakeGitHub();
+  const two = peer(github, 'p-two', { agent: 'builder' });
+  await two.bus.refresh();
+  await peer(github, 'p-one').bus.send({ to: 'builder', body: 'once' });
+  const answers = await Promise.all([two.bus.inbox(), two.bus.inbox()]);
+  assert.deepEqual(answers.flat().map((message) => message.body), ['once']);
+});
+
+test('an inbox that waits answers when the process is about to end', async () => {
+  const two = peer(new FakeGitHub(), 'p-two', { sleep: () => new Promise<void>(() => {}) });
+  const waiting = two.bus.inbox(60_000);
+  await settle();
+  two.bus.stopWaiting();
+  assert.deepEqual(await waiting, []);
+});
+
+test('a bus command refuses an AGENT_MUT_AGENT that is no agent name', async () => {
+  const errors: string[] = [];
+  const ctx = { values: {} as never, positionals: ['bus', 'peers'], store: new Store(tempProject()), github: new FakeGitHub() };
+  const code = await busCommand(ctx, { AGENT_MUT_AGENT: 'Builder' }, () => {}, (text) => void errors.push(text));
+  assert.equal(code, 1);
+  assert.match(errors.join(''), /AGENT_MUT_AGENT is not an agent name/);
+});
+
 test('the MCP server is a peer from initialize, stays live with no tool call, and ends its heartbeat after idle', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const github = new FakeGitHub();

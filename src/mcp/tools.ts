@@ -92,6 +92,8 @@ export interface Tools {
   call(name: string, args: JsonObject, origin: Origin): Promise<ToolResult> | undefined;
   /** Resolves when every change and every run started here has ended. */
   idle(): Promise<void>;
+  /** Called when no more requests come: calls that only wait end. */
+  inputClosed(): void;
   /** Stops the run of this process, and any that a queued change starts afterwards; `idle` still waits for the queue. */
   stop(): void;
   /** A harness connected: registers the server as a peer and keeps it alive until `close`. */
@@ -306,6 +308,9 @@ export function createTools(options: ToolOptions): Tools {
       const bus = busOf(harness);
       // Without GitHub now, the next beat or tool call registers; stderr is not part of the protocol.
       if (bus) endHeartbeat ??= startHeartbeat(bus, (error) => process.stderr.write(`agent-mut could not refresh its peer: ${messageOf(error)}\n`));
+    },
+    inputClosed() {
+      peer?.stopWaiting();
     },
     close() {
       endHeartbeat?.();

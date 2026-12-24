@@ -97,6 +97,8 @@ export async function serveMcp(input: Readable, write: (line: string) => void, t
     const done = receive(line).finally(() => pending.delete(done));
     pending.add(done);
   }
+  // No request follows: an inbox that waits for a message answers now.
+  tools.inputClosed();
   await Promise.all(pending);
   await tools.idle();
   // Only now: a run that was still going kept the peer alive.
