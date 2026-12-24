@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,8 +14,8 @@ import type { GenerationEnd, GenerationStart, Langfuse, ObservationStart, Prompt
 import type { ContentMode } from '../src/trace-content.ts';
 import { costOf } from '../src/langfuse-read.ts';
 import type { LangfuseReader, Observation, RootQuery } from '../src/langfuse-read.ts';
-import { closesIssue, parseTimeline } from '../src/github/gh.ts';
-import type { Assignments, GitHub, Issue, IssueComment, Label, Project, ProjectItem, PullRequest, PullRequestStatus, StatusOption } from '../src/github/gh.ts';
+import { GitHubNotFoundError, GitHubRateLimitError, GitHubUnreachableError, closesIssue, parseTimeline } from '../src/github/gh.ts';
+import type { Assignments, CommentQuery, CommentRead, GitHub, Issue, IssueComment, Label, Project, ProjectItem, PullRequest, PullRequestStatus, StatusOption } from '../src/github/gh.ts';
 
 export const tempProject = (): string => mkdtempSync(join(tmpdir(), 'agent-mut-test-'));
 
@@ -153,7 +154,77 @@ export class FakeGitHub implements GitHub {
     this.timeline.push({ number: issue.number, event, created_at: issue.updatedAt, ...extra });
   }
 
+  /** Switches for the calls of the bus; set on a view (`as`), they hold for that workspace only. */
+  unreachable = false;
+  rateLimited = false;
+  noSubIssues = false;
+  /** Writes after this many fail; the write with the number `loseReplyAt` is made, and its answer is lost. */
+  failAfterWrites = Infinity;
+  loseReplyAt = 0;
+  /** Writes made, and the last comment id; shared by the views. */
+  readonly counts = { writes: 0, commentId: 1000 };
+  readonly subIssues = new Map<number, number[]>();
+
+  private reach(): void {
+    if (this.unreachable) throw new GitHubUnreachableError('GitHub could not be reached');
+    if (this.rateLimited) throw new GitHubRateLimitError("GitHub's rate limit is reached");
+  }
+
+  private write<T>(apply: () => T): T {
+    this.reach();
+    if (this.counts.writes >= this.failAfterWrites) throw new GitHubUnreachableError('GitHub could not be reached');
+    const made = apply();
+    if (++this.counts.writes === this.loseReplyAt) throw new GitHubUnreachableError('the reply was lost');
+    return made;
+  }
+
+  async createComment(number: number, body: string): Promise<IssueComment> {
+    return this.write(() => {
+      this.touch(this.get(number), 'commented');
+      const at = this.get(number).updatedAt;
+      const comment = { id: ++this.counts.commentId, author: this.user, bot: false, body, createdAt: at, updatedAt: at };
+      this.remoteComments.push({ number, ...comment });
+      return { ...comment };
+    });
+  }
+
+  async editComment(id: number, body: string): Promise<IssueComment> {
+    return this.write(() => {
+      const found = this.remoteComments.find((c) => c.id === id);
+      if (!found) throw new GitHubNotFoundError('gh api failed: HTTP 404');
+      Object.assign(found, { body, updatedAt: this.tick() });
+      const { number: _number, ...comment } = found;
+      return { ...comment };
+    });
+  }
+
+  async deleteComment(id: number): Promise<void> {
+    this.write(() => this.remoteComments.splice(this.remoteComments.findIndex((c) => c.id === id), 1));
+  }
+
+  async readComments(query: CommentQuery): Promise<CommentRead> {
+    this.reach();
+    const comments = this.remoteComments
+      .filter((c) => (query.issue === undefined || c.number === query.issue) && (query.since === undefined || c.updatedAt >= query.since))
+      .map(({ number, ...comment }) => ({ ...comment, issue: number }));
+    const etag = createHash('sha256').update(JSON.stringify(comments)).digest('hex');
+    const notModified = etag === query.etag;
+    return { comments: notModified ? [] : comments, notModified, etag, now: new Date(this.now()).toISOString() };
+  }
+
+  async listSubIssues(number: number): Promise<number[]> {
+    this.reach();
+    if (this.noSubIssues) throw new GitHubNotFoundError('gh api failed: HTTP 404');
+    return [...(this.subIssues.get(number) ?? [])];
+  }
+
+  async addSubIssue(parent: number, child: number): Promise<void> {
+    if (this.noSubIssues) throw new GitHubNotFoundError('gh api failed: HTTP 404');
+    this.write(() => this.subIssues.set(parent, [...(this.subIssues.get(parent) ?? []), child]));
+  }
+
   async listIssues(label: string, state: 'open' | 'all'): Promise<Issue[]> {
+    this.reach();
     return this.issues.filter((i) => i.labels.includes(label) && (state === 'all' || i.state === 'open')).map((i) => structuredClone(i));
   }
 
@@ -161,12 +232,14 @@ export class FakeGitHub implements GitHub {
   stored: (body: string) => string = (body) => body;
 
   async createIssue(input: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string; title: string; body: string }> {
-    const number = this.issues.length + 1;
-    const url = `https://github.com/${this.repo}/issues/${number}`;
-    const issue: Issue = { number, title: input.title, body: this.stored(input.body), labels: [...input.labels], state: 'open', updatedAt: '', url, assignees: [] };
-    this.issues.push(issue);
-    this.touch(issue, 'labeled');
-    return { number, url, title: issue.title, body: issue.body };
+    return this.write(() => {
+      const number = this.issues.length + 1;
+      const url = `https://github.com/${this.repo}/issues/${number}`;
+      const issue: Issue = { number, title: input.title, body: this.stored(input.body), labels: [...input.labels], state: 'open', updatedAt: '', url, assignees: [] };
+      this.issues.push(issue);
+      this.touch(issue, 'labeled');
+      return { number, url, title: issue.title, body: issue.body };
+    });
   }
 
   async editIssue(number: number, input: { title?: string; body?: string; addLabels?: string[]; removeLabels?: string[] }): Promise<{ title: string; body: string } | undefined> {
@@ -179,6 +252,7 @@ export class FakeGitHub implements GitHub {
   }
 
   async getIssue(number: number): Promise<Issue> {
+    this.reach();
     return structuredClone(this.get(number));
   }
 
