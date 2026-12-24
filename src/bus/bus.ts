@@ -397,8 +397,9 @@ export class Bus {
     const peer = await this.refresh();
     const { github } = this.options;
     const login = this.login!;
-    let mine = (await this.claimsOn(issue)).live[0];
-    if (mine && mine.marker.peer !== this.id) throw this.heldBy(issue, mine);
+    // Typed as `Claim`: a claim written below comes without the `issue` that a comment read from a list has.
+    let mine: Claim | undefined = (await this.claimsOn(issue)).live[0];
+    if (mine &&mine.marker.peer !== this.id) throw this.heldBy(issue, mine);
     const others = mine ? [] : await this.assignedOnly(issue);
     if (others.length > 0) throw new HeldError(`#${issue} is assigned to ${others.join(', ')}.`);
     const created = !mine;
