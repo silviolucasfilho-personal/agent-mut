@@ -4,7 +4,7 @@ import { checkProject } from '../src/cli/doctor.ts';
 import type { Column, Flow } from '../src/core/flow.ts';
 import { Store } from '../src/core/store.ts';
 import { allPages, lacksProjectScope, parseProjectItem } from '../src/github/gh.ts';
-import { connectProject, describeReport, syncAll } from '../src/github/sync.ts';
+import { connectProject, describeReport, keepMine, syncAll } from '../src/github/sync.ts';
 import { fakeDeps, fakeStore } from './doctor-fakes.ts';
 import { FakeGitHub, FakeLlm, settle, tempProject, workspace } from './helpers.ts';
 
@@ -209,7 +209,7 @@ test('a sync that cannot start the agent leaves a move on the project for one th
   // As `agent-mut sync` with no workspace running, twice.
   for (let i = 0; i < 2; i++) {
     const report = await syncAll(store, github);
-    assert.match(report.project!, /waiting for the running workspace.*"Login" to Plan/);
+    assert.match(report.project!, /waiting: "Login" to Plan \(needs the running workspace/);
     assert.deepEqual([store.getSpec(id)!.column, statusOf(github, issue), store.getSpec(id)!.seenStatus?.column], ['build', 'Plan', 'build']);
   }
   const moves: string[] = [];
@@ -288,4 +288,53 @@ test('a project that cannot be reached does not make the sync fail', async () =>
   const report = await syncAll(store, github);
   assert.match(report.project!, /was not synced: it cannot be reached: .*HTTP 502/);
   assert.deepEqual([report.notes, github.issues.find((i) => i.number === issueOf(store, id))!.body.startsWith('edited'), store.getSpec(id)!.dirty], [[], true, false]);
+});
+
+test('a move on the project of a spec in conflict waits, untouched, until a side is chosen', async () => {
+  const { github, store, id } = await connected();
+  const issue = issueOf(store, id);
+  store.setHumanNeeded(id, 'a person is asked');
+  await syncAll(store, github);
+  // The text changes on both sides: the spec is in conflict.
+  store.saveSpec({ ...store.getSpec(id)!, body: 'mine', dirty: true, updatedAt: 'later' });
+  await github.editIssue(issue, { body: 'theirs' });
+  drag(github, issue, 'Review');
+  const report = await syncAll(store, github, { move: moveCard(store) });
+  assert.ok(store.getSpec(id)!.theirs);
+  assert.match(report.project!, /waiting: "Login" to Review \(the spec is in conflict/);
+  const held = store.getSpec(id)!;
+  assert.deepEqual([held.column, held.humanNeeded, statusOf(github, issue), held.seenStatus?.column], ['build', 'a person is asked', 'Review', 'build']);
+  // Resolved: the next sync applies the move.
+  await keepMine(store, github, id, 'alice');
+  await syncAll(store, github, { move: moveCard(store) });
+  assert.equal(store.getSpec(id)!.column, 'review');
+});
+
+test('a move that waits survives a renamed column, and a spec open in an editor is left for a later sync', async () => {
+  const { github, store, id } = await connected();
+  const issue = issueOf(store, id);
+  drag(github, issue, 'Plan');
+  await syncAll(store, github);
+  // The column is renamed while the move waits: the option keeps its id, so the move is still there.
+  setColumns(store, (columns) => columns.map((c) => (c.id === 'plan' ? { ...c, title: 'Planning' } : c)));
+  await syncAll(store, github);
+  assert.deepEqual([statusOf(github, issue), store.getSpec(id)!.column], ['Planning', 'build']);
+  // Open in an editor: nothing moves.
+  await syncAll(store, github, { move: moveCard(store), keep: (spec) => spec === id });
+  assert.deepEqual([statusOf(github, issue), store.getSpec(id)!.column], ['Planning', 'build']);
+  await syncAll(store, github, { move: moveCard(store) });
+  assert.equal(store.getSpec(id)!.column, 'plan');
+});
+
+test('a failure after connect created the project does not make a rerun create a second one', async () => {
+  const github = new FakeGitHub();
+  const store = new Store(tempProject());
+  const link = github.linkProject.bind(github);
+  github.linkProject = async () => {
+    throw new Error('gh project link failed: HTTP 502');
+  };
+  await assert.rejects(connectProject(store, github), /HTTP 502/);
+  github.linkProject = link;
+  await connectProject(store, github);
+  assert.deepEqual([github.projects.size, store.flow.project, board(github).linked], [1, { number: 1 }, true]);
 });

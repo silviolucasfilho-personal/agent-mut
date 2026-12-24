@@ -126,13 +126,17 @@ export async function syncProject(store: Store, github: GitHub, number: number, 
       } else {
         // A sync that cannot start the column's agent leaves the move for one that can: neither the card nor what was
         // seen changes, so the move is not used up.
+        // A spec in conflict refuses a move by hand: the move waits, untouched, until a side is chosen.
+        if (spec.theirs) {
+          result.waiting.push(`"${name}" to ${title(there)} (the spec is in conflict with its issue)`);
+          return;
+        }
         if (!options.move && store.flow.columns.find((c) => c.id === there)!.agent) {
-          result.waiting.push(`"${name}" to ${title(there)}`);
+          result.waiting.push(`"${name}" to ${title(there)} (needs the running workspace or \`agent-mut act sync.run\`, which starts the column's agent)`);
           return;
         }
         store.log('sync', `${who} moved "${name}" to ${title(there)} in the GitHub Project`);
-        // A spec in conflict refuses a move by hand, but its column is still shared.
-        if (options.move && !spec.theirs) options.move(id, there);
+        if (options.move) options.move(id, there);
         else store.saveSpec({ ...spec, column: there, humanNeeded: undefined, humanQuestions: undefined, dirty: true, updatedAt: new Date().toISOString() });
         see(there);
         result.moved.push(id);

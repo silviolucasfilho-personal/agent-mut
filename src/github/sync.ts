@@ -785,7 +785,7 @@ async function syncBoard(store: Store, github: GitHub, report: SyncReport, optio
   }
   if (result.problems.length > 0) report.project = `The GitHub Project #${number} was not fully synced: ${result.problems.join('; ')}.`;
   if (result.waiting.length > 0) {
-    const waits = `Moved on the GitHub Project and waiting for the running workspace (or \`agent-mut act sync.run\`), which starts the column's agent: ${result.waiting.join(', ')}.`;
+    const waits = `Moved on the GitHub Project and waiting: ${result.waiting.join(', ')}.`;
     report.project = report.project ? `${report.project} ${waits}` : waits;
   }
   report.pulled += result.moved.length;
@@ -820,14 +820,17 @@ export function connectProject(store: Store, github: GitHub, number?: number): P
     await github.ensureLabels([{ name: FLOW_ISSUE_LABEL, color: '5319e7', description: 'The agent-mut flow definition' }]);
     // The link another machine stored is used, and the new one is written onto the shared flow.
     await syncFlow(store, github, report);
-    const target = number ?? store.flow.project?.number ?? (await github.createProject(github.repo.split('/')[1]!));
+    let target = number ?? store.flow.project?.number;
+    if (target === undefined) {
+      target = await github.createProject(github.repo.split('/')[1]!);
+      // Kept at once: a failure below must not make a rerun create a second project.
+      store.setFlow({ ...store.flow, project: { number: target } }, { dirty: true });
+    }
     const project = await github.getProject(target);
     await github.linkProject(target);
     const { extras } = await alignOptions(store, github, target, project, await github.listProjectItems(project.id));
-    if (store.flow.project?.number !== target) {
-      store.setFlow({ ...store.flow, project: { number: target } }, { dirty: true });
-      await syncFlow(store, github, report);
-    }
+    if (store.flow.project?.number !== target) store.setFlow({ ...store.flow, project: { number: target } }, { dirty: true });
+    if (store.flowDirty) await syncFlow(store, github, report);
     const kept = extras.length > 0 ? ` Kept the Status options that items use and no column has (${extras.join(', ')}); the next sync moves those items.` : '';
     store.log('sync', `connected the GitHub Project #${target} "${project.title}"`);
     return `Connected the GitHub Project #${target} "${project.title}".${kept} Run \`agent-mut sync\` to put the specs on it.`;

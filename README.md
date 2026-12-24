@@ -1419,7 +1419,8 @@ its id, so no item loses its value; options that no column matches and that item
   apply, and the column's agent starts. A move they forbid is undone, with a comment on the issue and a line in the
   Activity log. A sync that cannot start the agent (`agent-mut sync`, or a change made from a shell or over MCP, with
   no workspace running) leaves a move into a column with an agent for the running workspace or `agent-mut act
-  sync.run`, and says which moves wait; a move into a column without an agent is applied by any sync.
+  sync.run`, and says which moves wait; a move into a column without an agent is applied by any sync. A move of a spec
+  that is in conflict with its issue waits too, until a side is chosen.
 
 The `flow:` labels are written with or without a project. Without one, or when it cannot be reached or the token lacks
 the scope, sync works as before and says why; `agent-mut doctor` says what is missing. The Iteration field and fields
