@@ -15,6 +15,7 @@ import { LEDGER_FILE, appendLedgerLine, readLedgerFile } from './ledger.ts';
 import type { LedgerEntry } from './ledger.ts';
 import { readStoredQuestions } from './questions.ts';
 import type { HumanQuestions } from './questions.ts';
+import { dependencyEntries } from './select.ts';
 import type { Progress } from './progress.ts';
 
 /** The surfaces hear of a spec's progress at most once in this many ms; the last report of the interval is sent at its end. */
@@ -51,7 +52,7 @@ export interface Spec {
   assignees?: string[];
   /** Archived: the issue is closed as "not planned" and the card is off the board. */
   archived?: boolean;
-  /** Ids of the specs this one depends on; undefined when none. Set in the spec's metadata. */
+  /** The specs this one depends on, as `#N`, or `sN` while the target has no issue; undefined when none. */
   dependencies?: string[];
   /** How many steps of the spec were traced on this machine: the `n` of their trace-id seeds. Never shared. */
   traceCount?: number;
@@ -567,6 +568,7 @@ export class Store extends EventEmitter {
         taken: typeof meta.taken === 'number' ? meta.taken : undefined,
       });
     }
+    if (!options.readOnly) this.shareDependencies();
 
     for (const file of list('comments')) {
       const id = file.slice(0, -5);
@@ -732,6 +734,17 @@ export class Store extends EventEmitter {
     const { id: _id, body, ...meta } = spec;
     writeAtomic(join(this.dir, 'specs', `${spec.id}.md`), encodeDoc(meta, body));
     this.emit('change', 'specs');
+  }
+
+  /** Replaces each `sN` dependency on a spec that has an issue by now with `#N`. Not an edit: `updatedAt` and `dirty` stay. */
+  shareDependencies(): void {
+    const specs = this.allSpecs();
+    for (const { id } of specs) {
+      const spec = this.specMap.get(id)!;
+      if (!spec.dependencies) continue;
+      const dependencies = dependencyEntries(spec.dependencies, specs);
+      if (JSON.stringify(dependencies) !== JSON.stringify(spec.dependencies)) this.saveSpec({ ...spec, dependencies });
+    }
   }
 
   /**

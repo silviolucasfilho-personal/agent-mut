@@ -595,6 +595,8 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
       if (latest && remote && !latest.seen) store.saveSpec({ ...latest, seen: seenAs(textOfIssue(remote)) });
     }
   }
+  // A spec shared just now has an issue number, which the dependencies on it name from here on.
+  store.shareDependencies();
 }
 
 // agent-mut posts its agents' comments through the user's own account, so they are told apart by what they begin with.
