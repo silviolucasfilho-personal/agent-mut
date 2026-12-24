@@ -3,6 +3,10 @@
 // set) and no title or body is written until a person chooses a side or the two no longer conflict.
 
 import { createHash } from 'node:crypto';
+import { BLOCK_FIELDS } from '../github/block-merge.ts';
+import type { BlockField } from '../github/block-merge.ts';
+import { readBlockFields } from '../github/spec-block.ts';
+import type { BlockFields } from '../github/spec-block.ts';
 import type { Spec, Store } from './store.ts';
 
 export interface Text {
@@ -13,6 +17,12 @@ export interface Text {
 /** A version of a title and body: the hash that is compared, and the text. */
 export interface Stamp extends Text {
   hash: string;
+}
+
+/** The mark "conflict": the issue's text and, when block fields changed on both sides, which ones and the issue's values. */
+export interface Mark extends Stamp {
+  fields?: BlockField[];
+  block?: BlockFields;
 }
 
 /**
@@ -56,9 +66,11 @@ export const conflictRefusal = (spec: Pick<Spec, 'title'>): string => `"${spec.t
 /** Whether a title or body rewrite that started on `then` must be discarded: the spec is marked, or was marked since. */
 export const markedSince = (latest: Spec, then: Spec): boolean => latest.theirs !== undefined || (latest.conflicts ?? 0) !== (then.conflicts ?? 0);
 
+const sameMark = (a: Mark | undefined, b: Mark): boolean => a !== undefined && JSON.stringify([a.hash, a.fields, a.block]) === JSON.stringify([b.hash, b.fields, b.block]);
+
 /** Marks the spec, or refreshes "theirs" of a marked one. The Activity log gets one line when the mark is made. */
-function mark(store: Store, spec: Spec, theirs: Stamp): void {
-  if (spec.theirs?.hash === theirs.hash) return;
+export function mark(store: Store, spec: Spec, theirs: Mark): void {
+  if (sameMark(spec.theirs, theirs)) return;
   store.saveSpec({ ...spec, theirs, conflicts: (spec.conflicts ?? 0) + (spec.theirs ? 0 : 1) });
   if (!spec.theirs) store.log('sync', `"${spec.title}" is in conflict: it and issue #${spec.issue} were both changed. Choose Keep mine or Take theirs.`);
 }
@@ -70,9 +82,12 @@ function mark(store: Store, spec: Spec, theirs: Stamp): void {
 export function judge(store: Store, id: string, issue: Text): Verdict {
   const spec = store.getSpec(id)!;
   const verdict = compare(spec.seen!, spec, issue);
-  if (verdict === 'conflict') mark(store, spec, stamp(issue));
-  else if (verdict === 'record') store.saveSpec({ ...spec, theirs: undefined, seen: { local: stamp(spec), issue: stamp(issue) } });
-  else if (spec.theirs) store.saveSpec({ ...spec, theirs: undefined });
+  // A conflict of block fields is not the text's to clear.
+  const block = spec.theirs?.fields ? { fields: spec.theirs.fields, block: spec.theirs.block } : undefined;
+  const theirs = block ? { ...stamp(issue), ...block } : undefined;
+  if (verdict === 'conflict') mark(store, spec, { ...stamp(issue), ...block });
+  else if (verdict === 'record') store.saveSpec({ ...spec, theirs, seen: { local: stamp(spec), issue: stamp(issue) } });
+  else if (spec.theirs && !(theirs && sameMark(spec.theirs, theirs))) store.saveSpec({ ...spec, theirs });
   return verdict;
 }
 
@@ -95,6 +110,15 @@ export function readStamp(raw: unknown): Stamp | undefined {
   if (raw === null || typeof raw !== 'object') return undefined;
   const { hash, title, body } = raw as Record<string, unknown>;
   return typeof hash === 'string' && typeof title === 'string' && typeof body === 'string' ? { hash, title, body } : undefined;
+}
+
+/** A stored mark, or undefined when it is not one. */
+export function readMark(raw: unknown): Mark | undefined {
+  const found = readStamp(raw);
+  if (!found) return undefined;
+  const { fields, block } = raw as Record<string, unknown>;
+  const names = Array.isArray(fields) ? BLOCK_FIELDS.filter((field) => fields.includes(field)) : [];
+  return names.length > 0 ? { ...found, fields: names, block: readBlockFields(block) ?? {} } : found;
 }
 
 /** A stored "last seen", or undefined when it is not one. */

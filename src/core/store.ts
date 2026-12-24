@@ -6,8 +6,11 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, w
 import { join } from 'node:path';
 import type { Component } from '../a2ui/protocol.ts';
 import { harnessById } from '../agents/harness.ts';
-import { readSeen, readStamp } from './conflict.ts';
-import type { Seen, Stamp } from './conflict.ts';
+import { readMark, readSeen } from './conflict.ts';
+import type { Mark, Seen } from './conflict.ts';
+import { BLOCK_FIELDS } from '../github/block-merge.ts';
+import type { BlockBase } from '../github/block-merge.ts';
+import { readBlockFields } from '../github/spec-block.ts';
 import { defaultFlow, fallbackColumn, normalizeFlow } from './flow.ts';
 import type { Flow } from './flow.ts';
 import { parseActivity } from './activity.ts';
@@ -63,7 +66,13 @@ export interface Spec {
   /** The column, archived state and human-needed mark as of the last pull or push, so that a move on GitHub is told from a move here. */
   seenRest?: string;
   /** The mark "conflict": the issue's title and body, which differ from the local ones; undefined when there is none. */
-  theirs?: Stamp;
+  theirs?: Mark;
+  /** The fields of the issue's hidden block as of the last pull or push; undefined before the first. */
+  seenBlock?: BlockBase;
+  /** The mark "damaged block": a hash of the content of the issue's block that cannot be read. */
+  damaged?: string;
+  /** A person saved a block field while the block was damaged: the next sync writes a fresh one. */
+  replaceBlock?: boolean;
   /** How many times the spec was marked "conflict", so that an agent that started before a mark is told. */
   conflicts?: number;
   /** How many times "Take theirs" replaced the local text, so that an open editor keeps what was typed meanwhile. */
@@ -410,6 +419,14 @@ function readJson(path: string): unknown {
   }
 }
 
+function readBlockBase(raw: unknown): BlockBase | undefined {
+  if (raw === null || typeof raw !== 'object') return undefined;
+  const { fields, unknown } = raw as Record<string, unknown>;
+  const read = readBlockFields(fields);
+  const names = Array.isArray(unknown) ? BLOCK_FIELDS.filter((field) => unknown.includes(field)) : [];
+  return read && { fields: read, ...(names.length > 0 ? { unknown: names } : {}) };
+}
+
 function readIteration(raw: unknown): OpenIteration | undefined {
   if (raw === null || typeof raw !== 'object') return undefined;
   const r = raw as Record<string, unknown>;
@@ -563,7 +580,10 @@ export class Store extends EventEmitter {
         completedAt: typeof meta.completedAt === 'string' ? meta.completedAt : undefined,
         seen: readSeen(meta.seen),
         seenRest: typeof meta.seenRest === 'string' ? meta.seenRest : undefined,
-        theirs: readStamp(meta.theirs),
+        theirs: readMark(meta.theirs),
+        seenBlock: readBlockBase(meta.seenBlock),
+        damaged: typeof meta.damaged === 'string' ? meta.damaged : undefined,
+        replaceBlock: meta.replaceBlock === true ? true : undefined,
         conflicts: typeof meta.conflicts === 'number' ? meta.conflicts : undefined,
         taken: typeof meta.taken === 'number' ? meta.taken : undefined,
       });

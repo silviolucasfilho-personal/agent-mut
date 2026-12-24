@@ -9,6 +9,8 @@ export interface HumanQuestion {
   kind: QuestionKind;
   /** The choices of a `one` or `many` question. */
   options?: string[];
+  /** The answer, when there is one. Only stored questions carry it: an agent's input never sets it. */
+  answer?: string;
 }
 
 /** What was asked, by whom and when. Stored with the mark on the spec. */
@@ -22,6 +24,7 @@ export const MAX_QUESTIONS = 8;
 export const MAX_OPTIONS = 8;
 export const MAX_QUESTION_LENGTH = 500;
 export const MAX_OPTION_LENGTH = 120;
+export const MAX_ANSWER_LENGTH = 2000;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -63,6 +66,12 @@ export const questionsToAnswer = (stored: HumanQuestions | undefined): HumanQues
 /** Stored questions, read back from a spec file; anything that does not fit is dropped. */
 export function readStoredQuestions(value: unknown): HumanQuestions | undefined {
   if (!isRecord(value) || typeof value.askedBy !== 'string' || typeof value.askedAt !== 'string') return undefined;
-  const questions = sanitizeQuestions({ questions: Array.isArray(value.questions) ? value.questions.map((q) => (isRecord(q) ? { text: q.text, kind: q.kind, options: q.options } : q)) : [] });
+  // Items without a text are left out first, so that each answer stays with its question.
+  const items = (Array.isArray(value.questions) ? value.questions : []).filter((q) => clean(isRecord(q) ? q.text : q, MAX_QUESTION_LENGTH));
+  const questions = sanitizeQuestions({ questions: items.map((q) => (isRecord(q) ? { text: q.text, kind: q.kind, options: q.options } : q)) }).map((question, index) => {
+    const item: unknown = items[index];
+    const answer = clean(isRecord(item) ? item.answer : undefined, MAX_ANSWER_LENGTH);
+    return answer ? { ...question, answer } : question;
+  });
   return questions.length > 0 ? { askedBy: value.askedBy, askedAt: value.askedAt, questions } : undefined;
 }
