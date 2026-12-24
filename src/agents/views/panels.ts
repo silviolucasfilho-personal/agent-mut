@@ -467,7 +467,8 @@ export interface EditorDeps {
  * The Dependencies section of the Spec panel, bound to `/spec/deps` (`dependencyView`): Depends on (or "None."), Blocks
  * when other specs depend on this one, the *Add dependency* button and, while the picker is open, its Filter, *Show
  * Done specs*, the count and the candidates. What shows is decided from `deps`, so the dashboard sends the components
- * again when they change. *Open* shows on a row only when its `open` list holds the spec, so not for a missing one.
+ * again when they change. *Open* shows on a row only when its `open` list holds the spec, so not for a missing one;
+ * *Remove* likewise follows its `remove` list, so not for a dependency that the text names.
  */
 function dependencySection(ui: Builder, view: DependencyView, picker: DepPicker): string[] {
   const row = (buttons: string[], id: string): string =>
@@ -477,7 +478,7 @@ function dependencySection(ui: Builder, view: DependencyView, picker: DepPicker)
   if (view.selected.length === 0) section.push(ui.text('None.', 'caption'));
   else {
     const remove = ui.button('Remove', event('spec.depRemove', { id: bind('/spec/id'), dep: bind('id') }), 'borderless', 'dep_remove');
-    section.push(ui.column(each('/spec/deps/selected', row([ui.row(each('open', open('dep_selected_open'))), remove], 'dep_selected_row')), {}, 'deps_selected'));
+    section.push(ui.column(each('/spec/deps/selected', row([ui.row(each('open', open('dep_selected_open'))), ui.row(each('remove', remove))], 'dep_selected_row')), {}, 'deps_selected'));
   }
   if (view.blocks.length > 0) section.push(ui.text('Blocks', 'h5'), ui.column(each('/spec/deps/blocks', row([open('dep_blocks_open')], 'dep_blocks_row')), {}, 'deps_blocks'));
   section.push(ui.button(picker.open ? 'Done adding' : 'Add dependency', event('spec.depToggle', { id: bind('/spec/id') }), undefined, 'deps_toggle'));

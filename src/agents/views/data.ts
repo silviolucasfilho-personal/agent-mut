@@ -15,7 +15,7 @@ import { specProgress } from '../../core/progress.ts';
 import { CRITIC_COMMENT_MARK } from '../../core/critic.ts';
 import { DEFAULT_CHECK_TIMEOUT_SECONDS, effectiveBudgets } from '../../core/flow.ts';
 import { questionsToAnswer } from '../../core/questions.ts';
-import { dependencyGraph, dependencyTarget, pullRequestToShow } from '../../core/select.ts';
+import { dependencyGraph, dependencyTarget, effectiveDependencies, pullRequestToShow } from '../../core/select.ts';
 import { specHistory, totalsLine } from '../../core/specHistory.ts';
 import type { HistoryRow, OutcomeTone } from '../../core/specHistory.ts';
 import { DEFAULT_STEPS_FILTER, buildStepsView } from '../../core/stepsView.ts';
@@ -532,8 +532,10 @@ export function depBadgeTone(store: Store, spec: Spec | undefined): BadgeTone {
 // Type aliases, not interfaces, so that they are assignable to the Json the dashboard serves.
 /** One row of the Dependencies section: the reference and title, the column as a Badge, and the spec to open (none when it is missing). */
 export type DepRow = { id: string; label: string; column: string; tone: BadgeTone; open: Array<{ id: string }> };
+/** A row under *Depends on*: `remove` holds the entry to remove, and nothing when the text names the dependency. */
+export type SelectedDepRow = DepRow & { remove: Array<{ id: string }> };
 /** What the Dependencies section shows, at `/spec/deps`. */
-export type DependencyView = { selected: DepRow[]; blocks: DepRow[]; candidates: DepRow[]; caption: string };
+export type DependencyView = { selected: SelectedDepRow[]; blocks: DepRow[]; candidates: DepRow[]; caption: string };
 
 function depRow(store: Store, spec: Spec): DepRow {
   const column = store.flow.columns.find((c) => c.id === spec.column)?.title ?? spec.column;
@@ -542,23 +544,28 @@ function depRow(store: Store, spec: Spec): DepRow {
 
 /**
  * The Dependencies section of the spec `specId`, from the dependencies selected now (`depSel`, saved or not) and the
- * picker: the selected rows in their order, each with its entry as id (a deleted spec is `sN (missing)`, a `#N` that
- * no spec here has is `#N (not a spec of this workspace)`); the specs on the board whose saved
- * dependencies hold `specId` (Blocks); and the candidates, in board order: the other specs on the board that are not
- * selected, without the last column unless `showDone`, matched by the trimmed filter (case ignored) against `#N`,
- * `sN` and the title, at most 20. The caption gives the number of matches and of candidates before the filter.
+ * picker: the effective dependencies, the selected ones in their order and then those only the saved text names, each
+ * with its entry as id (a deleted spec is `sN (missing)`, a `#N` that no spec here has is
+ * `#N (not a spec of this workspace)`), marked "(from the text)" and without *Remove* when the text names it; the specs
+ * on the board whose saved dependencies hold `specId` (Blocks); and the candidates, in board order: the other specs on
+ * the board that are not a dependency already, without the last column unless `showDone`, matched by the trimmed filter
+ * (case ignored) against `#N`, `sN` and the title, at most 20. The caption gives the number of matches and of
+ * candidates before the filter.
  */
 export function dependencyView(store: Store, specId: string, depSel: string[], picker: DepPicker): DependencyView {
   const all = store.allSpecs();
   const targetId = (entry: string): string => dependencyTarget(entry, all)?.id ?? entry;
-  const selected = depSel.map((entry): DepRow => {
+  const open = store.getSpec(specId);
+  const effective = effectiveDependencies({ id: specId, issue: open?.issue, body: open?.body ?? '', dependencies: depSel }, all);
+  const selected = effective.map(({ entry, source }): SelectedDepRow => {
     const spec = dependencyTarget(entry, all);
-    // The row's id is the entry, which *Remove* sends back.
-    if (spec) return { ...depRow(store, spec), id: entry };
     const why = entry.startsWith('#') ? 'not a spec of this workspace' : 'missing';
-    return { id: entry, label: `${entry} (${why})`, column: 'missing', tone: 'warn', open: [] };
+    // The row's id is the entry, which *Remove* sends back.
+    const row: DepRow = spec ? { ...depRow(store, spec), id: entry } : { id: entry, label: `${entry} (${why})`, column: 'missing', tone: 'warn', open: [] };
+    // What the text names is removed by editing the text.
+    return source === 'list' ? { ...row, remove: [{ id: entry }] } : { ...row, label: `${row.label} (from the text)`, remove: [] };
   });
-  const chosen = new Set(depSel.map(targetId));
+  const chosen = new Set(effective.map(({ entry }) => targetId(entry)));
   const others = store
     .specs()
     .filter((spec) => spec.id !== specId)

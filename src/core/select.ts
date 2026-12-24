@@ -68,6 +68,27 @@ export function dependencyEntries(entries: string[], specs: Spec[]): string[] {
   return [...new Set(stored)];
 }
 
+/** Where an effective dependency is written: the stored list (the panel, or the hidden block), the text, or both. */
+export type DependencySource = 'list' | 'text' | 'both';
+
+/**
+ * Everything a spec depends on: its stored list and the "Depends on" lines of its text, each spec once and never the
+ * spec itself. `entry` is the stored entry, or `#N` for one that only the text has.
+ */
+export function effectiveDependencies(spec: Pick<Spec, 'id' | 'issue' | 'body' | 'dependencies'>, specs: Spec[]): Array<{ entry: string; source: DependencySource }> {
+  const found = new Map<string, { entry: string; source: DependencySource }>();
+  const add = (entry: string, source: 'list' | 'text'): void => {
+    const target = dependencyTarget(entry, specs)?.id;
+    if (target === spec.id || entry === `#${spec.issue}`) return;
+    const known = found.get(target ?? entry);
+    if (!known) found.set(target ?? entry, { entry, source });
+    else if (known.source !== source) known.source = 'both';
+  };
+  for (const entry of spec.dependencies ?? []) add(entry, 'list');
+  for (const issue of parseDependencies(spec.body)) add(`#${issue}`, 'text');
+  return [...found.values()];
+}
+
 /** The files a spec's Plan section names (paths with a slash, or names with an extension). */
 export function planFiles(body: string): Set<string> {
   const text = body.replace(/\r\n/g, '\n');
@@ -94,16 +115,15 @@ export function inferredDependencies(spec: Spec, specs: Spec[]): Spec[] {
 }
 
 /**
- * The specs a spec waits for: explicit and inferred dependencies that are not in the
- * column that closes the issue yet (an issue that is not on the board counts as not merged).
+ * The specs a spec waits for: effective and inferred dependencies that are not in the
+ * column that closes the issue yet (an entry that no spec on the board has counts as not merged).
  */
 export function waitingFor(spec: Spec, specs: Spec[], flow: Flow): string[] {
   const closing = new Set(flow.columns.filter((column) => column.closes).map((column) => column.id));
   const waiting = new Set<string>();
-  for (const issue of parseDependencies(spec.body)) {
-    if (issue === spec.issue) continue;
-    const dependency = specs.find((other) => other.issue === issue);
-    if (!dependency || !closing.has(dependency.column)) waiting.add(dependency ? dependency.id : `#${issue}`);
+  for (const { entry } of effectiveDependencies(spec, specs)) {
+    const dependency = dependencyTarget(entry, specs);
+    if (!dependency || !closing.has(dependency.column)) waiting.add(dependency ? dependency.id : entry);
   }
   for (const dependency of inferredDependencies(spec, specs)) if (!closing.has(dependency.column)) waiting.add(dependency.id);
   return [...waiting];
@@ -114,9 +134,9 @@ export function dependencyCycles(specs: Spec[]): string[][] {
   const edges = new Map<string, string[]>();
   for (const spec of specs) {
     const ids = new Set<string>(inferredDependencies(spec, specs).map((other) => other.id));
-    for (const issue of parseDependencies(spec.body)) {
-      const other = specs.find((candidate) => candidate.issue === issue);
-      if (other && other.id !== spec.id) ids.add(other.id);
+    for (const { entry } of effectiveDependencies(spec, specs)) {
+      const other = dependencyTarget(entry, specs);
+      if (other) ids.add(other.id);
     }
     edges.set(spec.id, [...ids]);
   }
