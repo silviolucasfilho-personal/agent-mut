@@ -248,23 +248,30 @@ async function editedByAdmin(store: Store, github: GitHub, issue: Issue, kind: '
   return false;
 }
 
+/** The limits in effect: every limit, with the default where `limits` names none. */
+const inEffect = (limits: Limits): Limits => ({ ...limitsOf(DEFAULT_BUDGETS), ...limits });
+
 async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promise<void> {
   const remote = (await github.listIssues(FLOW_ISSUE_LABEL, 'open')).sort((a, b) => a.number - b.number)[0];
   if (!remote) {
     const created = await github.createIssue({ title: 'agent-mut flow', body: flowIssueBody(store.flow), labels: [FLOW_ISSUE_LABEL] });
     store.setFlow(store.flow, { dirty: false, issue: created.number });
-    store.setBudgetBase(limitsOf(store.flow.budgets));
+    store.setBudgetBase(inEffect(limitsOf(store.flow.budgets)));
     report.pushed++;
     return;
   }
   const raw = extractJsonBlock(remote.body) as { budgets?: unknown } | undefined;
   // The budget limits are merged one by one; the rest of the flow is taken whole from one side.
-  const base = store.budgetBase;
-  const mine = limitsOf(store.flow.budgets);
+  // The three sides are compared as the limits in effect: a limit that a side does not name is the default there. A
+  // flow always has every limit once it names one, so a limit removed on GitHub would otherwise come back as a local
+  // addition at the next sync.
+  const base = store.budgetBase && inEffect(store.budgetBase);
+  const mine = inEffect(limitsOf(store.flow.budgets));
+  const named = raw ? limitsOf(raw.budgets, base) : undefined;
   // A body without a readable block says nothing about the limits: it removes none.
-  let theirs = raw ? limitsOf(raw.budgets, base) : (base ?? {});
-  const own = JSON.stringify(mine) !== JSON.stringify(limitsOf(DEFAULT_BUDGETS)) && Object.keys(mine).length > 0;
-  const neverStored = base === undefined && Object.keys(theirs).length === 0;
+  let theirs = named ? inEffect(named) : (base ?? inEffect({}));
+  const own = JSON.stringify(mine) !== JSON.stringify(inEffect({}));
+  const neverStored = base === undefined && Object.keys(named ?? {}).length === 0;
   const merge = (): Limits => {
     if (base === undefined) {
       if (neverStored) return mine;
@@ -283,7 +290,7 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
     const flow = normalizeFlow({ ...store.flow, budgets: budgetsInput(merge()) });
     await github.editIssue(remote.number, { body: flowIssueBody(flow) });
     store.setFlow(flow, { dirty: false, issue: remote.number });
-    store.setBudgetBase(limitsOf(flow.budgets));
+    store.setBudgetBase(inEffect(limitsOf(flow.budgets)));
     report.pushed++;
     return;
   }
@@ -291,7 +298,7 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
     const remoteFlow = normalizeFlow(raw);
     const merged = merge();
     // A shared flow that names no limits, merged to nothing but the defaults, still names none.
-    const defaults = raw?.budgets === undefined && JSON.stringify(merged) === JSON.stringify(limitsOf(DEFAULT_BUDGETS));
+    const defaults = raw?.budgets === undefined && JSON.stringify(merged) === JSON.stringify(inEffect({}));
     const next = defaults ? remoteFlow : normalizeFlow({ ...remoteFlow, budgets: budgetsInput(merged) });
     if (JSON.stringify(next) !== JSON.stringify(store.flow)) {
       if (!(await editedByAdmin(store, github, remote))) return;

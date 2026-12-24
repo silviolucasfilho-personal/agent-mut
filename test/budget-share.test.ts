@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -11,6 +11,7 @@ import { effectiveBudgets, readBudgets } from '../src/core/flow.ts';
 import type { Budgets } from '../src/core/flow.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
 import { Store } from '../src/core/store.ts';
+import { takeInterrupted } from '../src/core/usage.ts';
 import { flushOutbox } from '../src/github/outbox.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, FakeLlm, tempProject, workspace } from './helpers.ts';
@@ -131,5 +132,55 @@ test('a limit removed on GitHub is removed here', async () => {
   await github.editIssue(flow.number, { body: flow.body.replace(/"modelRuns": 10,\s*/, '') });
   await syncAll(a.store, github);
   assert.equal(limits(a.store).modelRuns, 20);
-  assert.equal(a.store.budgetBase?.['spec.modelRuns'], undefined);
+  // It stays so, and the default that fills its place is not taken for a limit added here.
+  await syncAll(a.store, github);
+  assert.deepEqual([limits(a.store).modelRuns, a.store.budgetBase?.['spec.modelRuns']], [20, 20]);
+  assert.ok(!/"modelRuns": 10/.test(github.issues.find((issue) => issue.number === flow.number)!.body));
+  // A later edit here is a change of this side only: it is pushed, not lost to the removal.
+  limited(a.store, { spec: { modelRuns: 30 } });
+  await syncAll(a.store, github);
+  await syncAll(a.store, github);
+  assert.equal(limits(a.store).modelRuns, 30);
+  assert.match(github.issues.find((issue) => issue.number === flow.number)!.body, /"modelRuns": 30/);
+  assert.ok(!a.store.activity().some((entry) => /was changed here and on GitHub/.test(entry.message)));
+});
+
+test('limits that only this workspace has are pushed once by an admin, and not by anybody else', async () => {
+  for (const [permission, pushed] of [['admin', true], ['write', false]] as const) {
+    const github = new FakeGitHub();
+    // The flow is shared, and its issue names no limits.
+    await syncAll(workspace({ github }).store, github);
+    const shared = github.issues.find((issue) => issue.title === 'agent-mut flow')!;
+    const strip = (json: string): string => {
+      const { budgets: _budgets, ...rest } = JSON.parse(json) as Record<string, unknown>;
+      return JSON.stringify(rest, null, 2);
+    };
+    await github.editIssue(shared.number, { body: shared.body.replace(/(```json\n)([\s\S]*?)(\n```)/, (_all, open: string, json: string, close: string) => `${open}${strip(json)}${close}`) });
+    const mine = workspace({ github }).store;
+    mine.setFlow({ ...mine.flow, budgets: readBudgets({ spec: { modelRuns: 12 } }, effectiveBudgets(mine.flow)) }, { dirty: false });
+    github.permissions.set('alice', permission);
+    const body = (): string => github.issues.find((issue) => issue.number === shared.number)!.body;
+    await syncAll(mine, github);
+    assert.equal(/"modelRuns": 12/.test(body()), pushed, permission);
+    const after = body();
+    await syncAll(mine, github);
+    assert.equal(body(), after, permission);
+    assert.equal(limits(mine).modelRuns, 12, permission);
+  }
+});
+
+test('two processes that find the same interrupted step close it once', () => {
+  const dir = tempProject();
+  new Store(dir);
+  const step = { ...old({ id: 'dead-2', outbox: true, modelCalls: 2 }), used: { modelRuns: 2, attempts: 1, seconds: 7 } };
+  mkdirSync(join(dir, '.agent-mut', 'open'), { recursive: true });
+  const path = join(dir, '.agent-mut', 'open', 'dead-2.json');
+  writeFileSync(path, JSON.stringify({ pid: spawnSync(process.execPath, ['-e', '']).pid!, host: hostname(), step }));
+  // The other process removed the file between this one's read and its own removal.
+  const read = (file: string): string => {
+    const text = readFileSync(file, 'utf8');
+    unlinkSync(file);
+    return text;
+  };
+  assert.deepEqual(takeInterrupted(join(dir, '.agent-mut'), new Set(), read), []);
 });

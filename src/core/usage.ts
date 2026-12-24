@@ -1,7 +1,7 @@
 // Spec budget usage, counted from the records of every workspace. Also what a machine carries over from `usage.json`,
 // and the record of a step that is still running.
 
-import { readFileSync, readdirSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync, rmSync, unlinkSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { Recorded, StepEntry, UsageEntry, Used } from './ledger.ts';
@@ -106,7 +106,7 @@ export const openFile = (step: OpenStep): string => JSON.stringify({ pid: proces
  * The steps that a dead process of this host left unfinished, closed as interrupted; their files are removed. A step
  * whose line is already in the ledger (`known`) only has its file removed.
  */
-export function takeInterrupted(dir: string, known: Set<string>): StepEntry[] {
+export function takeInterrupted(dir: string, known: Set<string>, read = (path: string): string => readFileSync(path, 'utf8')): StepEntry[] {
   const open = join(dir, OPEN_DIR);
   let files: string[];
   try {
@@ -116,9 +116,14 @@ export function takeInterrupted(dir: string, known: Set<string>): StepEntry[] {
   }
   return files.flatMap((file) => {
     try {
-      const { pid, host, step } = JSON.parse(readFileSync(join(open, file), 'utf8')) as { pid: number; host: string; step: OpenStep };
+      const { pid, host, step } = JSON.parse(read(join(open, file))) as { pid: number; host: string; step: OpenStep };
       if (host !== hostname() || !Number.isInteger(pid) || alive(pid)) return [];
-      rmSync(join(open, file), { force: true });
+      // Only the process that removes the file closes the step: two that start together both read it.
+      try {
+        unlinkSync(join(open, file));
+      } catch {
+        return [];
+      }
       if (known.has(step.id)) return [];
       return [{ ...step, seconds: step.used.seconds, outcome: 'failed' as const, reason: 'interrupted: the process ended during the step' }];
     } catch {
