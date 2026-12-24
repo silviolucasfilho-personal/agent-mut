@@ -215,6 +215,7 @@ Generated from `agent-mut actions`. A field marked * is required.
 | `spec.keepMine` | Resolves a conflict by writing the local title and text to the issue. | `id*`: a non-empty string; `title`: a string; `body`: a string; `loaded`: an object; `column`: a string or a list, each item a string |
 | `spec.move` | Moves a spec to a column, as a drop on the board does; the flow rules apply. | `card*`: a non-empty string; `column*`: a non-empty string |
 | `spec.open` | Opens the Spec panel of a spec. | `id*`: a non-empty string |
+| `spec.release` | Releases the claim that this workspace holds on a spec. | `id*`: a non-empty string |
 | `spec.restore` | Restores an archived spec to the first column. | `id*`: a non-empty string |
 | `spec.run` | Starts the agent of the spec's column on it. | `id*`: a non-empty string |
 | `spec.save` | Saves the title, text, column and dependencies of a spec. | `id*`: a non-empty string; `title`: a string; `body`: a string; `column`: a string or a list, each item a string; `dependencies`: a list, each item a string; `loaded`: an object |
