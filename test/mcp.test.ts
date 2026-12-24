@@ -356,3 +356,49 @@ test('a line written after the action has returned, because the login was asked 
   await until(() => lines().length === 1);
   assert.deepEqual(lines(), ['mcp:late']);
 });
+
+test('two changes that overlap each keep their own origin, and none is left afterwards', async () => {
+  const store = new Store(tempProject());
+  let endFirst!: () => void;
+  let endSecond!: () => void;
+  const first = store.withOrigin('mcp:one', async () => {
+    await new Promise<void>((resolve) => (endFirst = resolve));
+    store.log('test', 'first');
+  });
+  const second = store.withOrigin('mcp:two', async () => {
+    await new Promise<void>((resolve) => (endSecond = resolve));
+    store.log('test', 'second');
+  });
+  // The first ends first: with one shared field the second would have restored the first's origin for good.
+  endFirst();
+  await first;
+  endSecond();
+  await second;
+  assert.equal(store.origin, undefined);
+  store.log('test', 'a person, later');
+  assert.deepEqual(store.activity().slice(-3).map((entry) => [entry.message, entry.origin]), [['first', 'mcp:one'], ['second', 'mcp:two'], ['a person, later', undefined]]);
+});
+
+test('work that an action started and that goes on after it writes its lines without the origin', async () => {
+  const store = new Store(tempProject());
+  let go!: () => void;
+  let done!: () => void;
+  const late = new Promise<void>((resolve) => (done = resolve));
+  await store.withOrigin('mcp:one', async () => {
+    void new Promise<void>((resolve) => (go = resolve)).then(() => {
+      store.log('agent', 'worked on it');
+      done();
+    });
+  });
+  go();
+  await late;
+  assert.equal(store.activity().at(-1)!.origin, undefined);
+});
+
+test('turning automatic sync on or off over MCP leaves an Activity line with the origin', async () => {
+  const t = offline({ github: new FakeGitHub() });
+  const answer = await t.call('act', { action: 'sync.auto', args: { on: false } });
+  assert.equal(answer.isError, undefined, answer.content[0]!.text);
+  const line = new Store(t.dir, { readOnly: true }).activity().at(-1)!;
+  assert.deepEqual([line.message, line.origin], ['turned automatic sync off', 'mcp:test']);
+});
