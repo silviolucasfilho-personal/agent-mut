@@ -35,6 +35,55 @@ export interface IssueComment {
   updatedAt: string;
 }
 
+/** A comment with the issue it is on. */
+export type RepoComment = IssueComment & { issue: number };
+
+export interface CommentQuery {
+  /** Only this issue's comments; left out, those of every issue of the repository. */
+  issue?: number;
+  /** Only comments created or edited at or after this time (ISO). */
+  since?: string;
+  /** The `etag` of an earlier read of the same query: unchanged comments are then not sent again. */
+  etag?: string;
+}
+
+export interface CommentRead {
+  /** Empty when `notModified`. */
+  comments: RepoComment[];
+  notModified: boolean;
+  /** For the next read of the same query; undefined when the answer had several pages. */
+  etag?: string;
+  /** The time of GitHub at the answer (ISO). */
+  now: string;
+}
+
+/** GitHub could not be reached. */
+export class GitHubUnreachableError extends Error {}
+export class GitHubRateLimitError extends Error {}
+/** HTTP 404: it is not there, or the repository does not have the feature. */
+export class GitHubNotFoundError extends Error {}
+
+/** The error of a failed `gh` call, told apart by what gh printed. */
+export function ghError(what: string, stderr: string, code: number): Error {
+  const message = `${what} failed: ${stderr.trim() || `exit ${code}`}`;
+  if (/rate limit|HTTP 429/i.test(stderr)) return new GitHubRateLimitError(`GitHub's rate limit is reached, try again later (${message})`);
+  if (/HTTP 404/.test(stderr)) return new GitHubNotFoundError(message);
+  // Something that does not exist ("Could not resolve to a Repository …") is no network failure, whatever its name is.
+  if (/could not resolve to an? /i.test(stderr)) return new Error(message);
+  if (/error connecting|could not resolve host|dial tcp|connection (refused|reset)|i\/o timeout|handshake timeout|timeout exceeded|network is unreachable|no route to host|HTTP 5\d\d/i.test(stderr)) {
+    return new GitHubUnreachableError(`GitHub could not be reached (${message})`);
+  }
+  return new Error(message);
+}
+
+/** The output of `gh api -i`: the status line, the headers (names in lower case) and the body. */
+export function parseResponse(out: string): { status: number; headers: Map<string, string>; body: string } {
+  const gap = /\r?\n\r?\n/.exec(out);
+  const [first = '', ...lines] = (gap ? out.slice(0, gap.index) : out).split(/\r?\n/);
+  const headers = new Map(lines.map((line): [string, string] => [line.slice(0, line.indexOf(':')).toLowerCase(), line.slice(line.indexOf(':') + 1).trim()]));
+  return { status: Number(/^HTTP\/\S+ (\d{3})/.exec(first)?.[1] ?? 0), headers, body: gap ? out.slice(gap.index + gap[0].length) : '' };
+}
+
 export interface Label {
   name: string;
   color: string;
@@ -158,6 +207,15 @@ export interface GitHub {
   unassign(number: number, login: string): Promise<void>;
   /** Every comment of an issue, oldest first, across all pages. */
   listComments(number: number): Promise<IssueComment[]>;
+  /** Posts a comment and returns it as stored. */
+  createComment(number: number, body: string): Promise<IssueComment>;
+  editComment(id: number, body: string): Promise<IssueComment>;
+  deleteComment(id: number): Promise<void>;
+  /** Comments of one issue or of the whole repository, across all pages, as a conditional request. */
+  readComments(query: CommentQuery): Promise<CommentRead>;
+  /** The numbers of an issue's sub-issues; `GitHubNotFoundError` when sub-issues are not available. */
+  listSubIssues(number: number): Promise<number[]>;
+  addSubIssue(parent: number, child: number): Promise<void>;
   ensureLabels(labels: Label[]): Promise<void>;
   defaultBranch(): Promise<string>;
   /** Opens a pull request, or returns the open one that already exists for `head`. */
@@ -342,9 +400,74 @@ export class GhCli implements GitHub {
   readonly repo: string;
   private readonly knownLabels = new Set<string>();
 
-  constructor(repo: string) {
+  private readonly runner: typeof run;
+
+  /** `runner` runs `gh`; a test passes its own. */
+  constructor(repo: string, runner: typeof run = run) {
     if (!REPO.test(repo)) throw new Error(`Not a GitHub repository name: ${repo}`);
     this.repo = repo;
+    this.runner = runner;
+  }
+
+  /** A REST call with a JSON input; returns what gh printed. */
+  private async rest(method: string, path: string, input?: unknown): Promise<string> {
+    const args = ['api', '-X', method, `repos/${this.repo}/${path}`, ...(input === undefined ? [] : ['--input', '-'])];
+    const result = await this.runner('gh', args, { input: input === undefined ? undefined : JSON.stringify(input), timeoutMs: 60_000 });
+    if (result.code !== 0) throw ghError('gh api', result.stderr, result.code);
+    return result.stdout;
+  }
+
+  async createComment(number: number, body: string): Promise<IssueComment> {
+    return parseComments([JSON.parse(await this.rest('POST', `issues/${number}/comments`, { body }))])[0]!;
+  }
+
+  async editComment(id: number, body: string): Promise<IssueComment> {
+    return parseComments([JSON.parse(await this.rest('PATCH', `issues/comments/${id}`, { body }))])[0]!;
+  }
+
+  async deleteComment(id: number): Promise<void> {
+    await this.rest('DELETE', `issues/comments/${id}`);
+  }
+
+  async readComments(query: CommentQuery): Promise<CommentRead> {
+    const since = query.since === undefined ? '' : `&since=${encodeURIComponent(query.since)}`;
+    let url: string | undefined =
+      query.issue === undefined
+        ? `repos/${this.repo}/issues/comments?per_page=100&sort=updated&direction=asc${since}`
+        : `repos/${this.repo}/issues/${query.issue}/comments?per_page=100${since}`;
+    const comments: RepoComment[] = [];
+    let etag: string | undefined;
+    let now = '';
+    for (let page = 1; url; page++) {
+      const condition = page === 1 && query.etag ? ['-H', `If-None-Match: ${query.etag}`] : [];
+      const result = await this.runner('gh', ['api', '-i', ...condition, url], { timeoutMs: 60_000 });
+      const response = parseResponse(result.stdout);
+      // gh exits with an error on 304 too, so the status says what happened.
+      if (response.status !== 200 && !(response.status === 304 && condition.length > 0)) throw ghError('gh api', result.stderr || `HTTP ${response.status}`, result.code);
+      const date = Date.parse(response.headers.get('date') ?? '');
+      if (Number.isNaN(date)) throw new Error('gh api did not say the time of GitHub');
+      // The first page's time: a comment edited while later pages load is then read again by `since`.
+      now ||= new Date(date).toISOString();
+      if (response.status === 304) return { comments: [], notModified: true, etag: query.etag, now };
+      const rows = JSON.parse(response.body || '[]') as Array<{ id: number; issue_url?: string }>;
+      const numbers = new Map(rows.map((row) => [row.id, Number(String(row.issue_url ?? '').split('/').pop())]));
+      comments.push(...parseComments(rows).map((comment) => ({ ...comment, issue: query.issue ?? numbers.get(comment.id)! })));
+      url = /<([^>]+)>;\s*rel="next"/.exec(response.headers.get('link') ?? '')?.[1];
+      // A change on a later page does not change the first page's ETag, and a full page may get a later page.
+      etag = page === 1 && !url && rows.length < 100 ? response.headers.get('etag') : undefined;
+    }
+    return { comments, notModified: false, etag, now };
+  }
+
+  async listSubIssues(number: number): Promise<number[]> {
+    const out = await this.api([`repos/${this.repo}/issues/${number}/sub_issues?per_page=100`, '--paginate', '--jq', '.[].number']);
+    return out.split('\n').filter(Boolean).map(Number);
+  }
+
+  async addSubIssue(parent: number, child: number): Promise<void> {
+    // The API names a sub-issue by its database id, not by its number.
+    const id = Number(await this.api([`repos/${this.repo}/issues/${child}`, '--jq', '.id']));
+    await this.rest('POST', `issues/${parent}/sub_issues`, { sub_issue_id: id });
   }
 
   /** The repository of the project in `cwd`, or undefined when gh cannot tell. */
@@ -359,8 +482,8 @@ export class GhCli implements GitHub {
   }
 
   private async gh(args: string[], input?: string): Promise<string> {
-    const result = await run('gh', [...args, '-R', this.repo], { input, timeoutMs: 60_000 });
-    if (result.code !== 0) throw new Error(`gh ${args.slice(0, 2).join(' ')} failed: ${result.stderr.trim() || `exit ${result.code}`}`);
+    const result = await this.runner('gh', [...args, '-R', this.repo], { input, timeoutMs: 60_000 });
+    if (result.code !== 0) throw ghError(`gh ${args.slice(0, 2).join(' ')}`, result.stderr, result.code);
     return result.stdout;
   }
 
@@ -468,9 +591,7 @@ export class GhCli implements GitHub {
 
   /** Sends JSON to the REST API and reads the issue it answers with: the text as stored, not as a later read has it. */
   private async writeIssue(method: 'POST' | 'PATCH', path: string, input: unknown): Promise<Issue> {
-    const result = await run('gh', ['api', '-X', method, `repos/${this.repo}/${path}`, '--input', '-'], { input: JSON.stringify(input), timeoutMs: 60_000 });
-    if (result.code !== 0) throw new Error(`gh api failed: ${result.stderr.trim() || `exit ${result.code}`}`);
-    return parseRestIssue(result.stdout);
+    return parseRestIssue(await this.rest(method, path, input));
   }
 
   async createIssue(input: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string; title: string; body: string }> {
@@ -596,8 +717,8 @@ export class GhCli implements GitHub {
 
   /** `gh api` takes no -R, so the repository is part of the path. */
   private async api(args: string[]): Promise<string> {
-    const result = await run('gh', ['api', ...args], { timeoutMs: 60_000 });
-    if (result.code !== 0) throw new Error(`gh api failed: ${result.stderr.trim() || `exit ${result.code}`}`);
+    const result = await this.runner('gh', ['api', ...args], { timeoutMs: 60_000 });
+    if (result.code !== 0) throw ghError('gh api', result.stderr, result.code);
     return result.stdout.trim();
   }
 
