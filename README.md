@@ -269,13 +269,14 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
   wins, also between two machines with one login; the others are refused and told who holds the spec. It ends on
   release, when the step ends, or when its peer is gone. Once a spec has claim markers, they alone say who holds it.
   A step of a column agent (a run, or a card moved or started by hand) claims the spec, checks the claim again before
-  it writes results, and releases it. A card moved by hand into a column without an agent keeps its claim. A spec
-  assigned to somebody without any claim marker moves by hand as before, unclaimed.
+  it writes results, and releases it. A step or a run releases only what it claimed: a card moved by hand into a column
+  without an agent keeps its claim, also when a step was at work on it. A spec assigned to somebody without any claim
+  marker moves and runs by hand as before, unclaimed.
 - **Who claims.** The web app, a run started on its own and an MCP server are each a peer; commands without a running
-  workspace are the saved command-line peer, so `bus release` ends their claims. With a running workspace, a move from
-  the command line or MCP is the web app's: there is no release button yet, so its claim lasts until the web app stops.
-  Run one command-line step on a spec at a time. An agent working inside a step is another peer: it cannot claim the
-  spec of its own step.
+  workspace are the saved command-line peer. With a running workspace, a move from the command line or MCP is the web
+  app's. The web app releases a claim with *Release claim* in the spec's panel (`act spec.release`), and `bus release`
+  asks a running workspace to do so when the command line holds none. Run one command-line step on a spec at a time. An
+  agent working inside a step is another peer: it cannot claim the spec of its own step.
 - **A failed release** is saved in `.agent-mut/bus/` and tried again at the next refresh or bus command.
 - **Reading.** What was read is kept in `.agent-mut/bus/`; without it, old messages may show as unread again. The inbox
   asks GitHub at most every 10 seconds and waits at most 60.

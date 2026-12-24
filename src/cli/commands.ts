@@ -147,12 +147,12 @@ const busFor = (store: Store, github: GitHub, peer: { id: string; harness: strin
 
 /** `agent-mut bus peers|send|inbox|claim|release [json]`: the operations of the MCP tools, as the peer saved in the workspace. */
 export async function bus(
-  ctx: Pick<CommandContext, 'values' | 'positionals' | 'store' | 'github'>,
+  ctx: Pick<CommandContext, 'values' | 'positionals' | 'store' | 'github'> & { port?: number },
   env: Record<string, string | undefined> = process.env,
   out: (text: string) => void = (text) => void process.stdout.write(text),
   err: (text: string) => void = (text) => void process.stderr.write(text),
 ): Promise<number> {
-  const { values, positionals, store, github } = ctx;
+  const { values, positionals, port, store, github } = ctx;
   const name = positionals[1] ?? '';
   if (!Object.hasOwn(BUS_OPS, name)) {
     err(`Usage: agent-mut bus ${Object.keys(BUS_OPS).join('|')} [json] [--json]\n`);
@@ -171,7 +171,14 @@ export async function bus(
   }
   try {
     const peer = github && busFor(store, github, { id: cliPeerId(store.dir, env), harness: 'cli', agent: env.AGENT_MUT_AGENT });
-    const { text, data } = await runBusOp(peer, name, args as JsonObject);
+    let { text, data } = await runBusOp(peer, name, args as JsonObject);
+    // A move made while a workspace runs is claimed by the workspace: it is asked to release the claim of its peer.
+    if (name === 'release' && data.released === false && port !== undefined && (await liveSnapshot(port, store.projectDir))) {
+      const { report, error } = await postAction(port, APP_SURFACE, 'spec.release', { id: String(data.spec) });
+      if (!report || report.status?.startsWith('⚠')) throw new Error(error ?? report?.status ?? 'The workspace did not answer.');
+      text = report.status ?? 'Done.';
+      data = { ...data, released: text.startsWith('Released') };
+    }
     out(`${values.json ? JSON.stringify(data, null, 2) : text}\n`);
     return 0;
   } catch (error) {

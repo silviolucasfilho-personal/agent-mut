@@ -120,6 +120,8 @@ export function createApp(options: {
   };
   const dashboard = new Dashboard(store, surfaces, info());
   dashboard.apiKeySet = apiKeySet;
+  const { bus } = options;
+  if (bus) dashboard.claimedHere = (issue) => bus.claimedHere(issue);
   const clients = new Set<ServerResponse>();
   const showAutoSync = (): void => {
     if (!autoSync) return;

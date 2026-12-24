@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import type { ChecksOptions } from '../src/agents/checks.ts';
 import { Checkout, branchName, pruneStaleWorktrees } from '../src/agents/repo.ts';
 import { boardData } from '../src/agents/views/data.ts';
+import { Bus } from '../src/bus/bus.ts';
 import { Store, normalizeTools } from '../src/core/store.ts';
 import type { Tool } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
@@ -535,6 +536,27 @@ test('an agent with run publishes when every command passes, and the results go 
   assert.match(w.spec().body, /## Check results\n\nCommit `[0-9a-f]{7}`: all checks passed\./);
   assert.ok(w.spec().pendingComments.some((c) => /## Check results/.test(c)));
   assert.match(w.log(), /ran the checks on "Add a greeting".*passed/);
+});
+
+test('a claim lost while the checks run writes and publishes nothing', async () => {
+  const w = checked([1]);
+  for (let n = 1; n <= 7; n++) await w.github.createIssue({ title: 'Add a greeting', body: '', labels: n === 7 ? ['spec'] : [] });
+  const peer = (id: string, dir: string): Bus => new Bus({ github: w.github, dir, id, harness: 'test', host: 'host' });
+  w.runtime.context.bus = peer('p-web', w.store.dir);
+  const other = peer('p-other', join(tempProject(), '.agent-mut'));
+  let taken = false;
+  w.runtime.context.checks!.execute = async () => {
+    if (!taken) {
+      taken = true;
+      const claim = w.github.remoteComments.find((c) => c.body.includes('"type":"claim"'))!;
+      await w.github.deleteComment(claim.id);
+      await other.claim(7);
+    }
+    return { code: 1, stdout: 'FAILED\n', stderr: '' };
+  };
+  await w.run();
+  assert.deepEqual([taken, w.spec().humanNeeded, w.spec().body, w.spec().pendingComments], [true, undefined, 'Say hello.', []]);
+  assert.equal(git(w.origin, 'branch', '--list', 'agent-mut/*'), '');
 });
 
 test('failed checks are not published; the builder is run again with the output, and the limit marks the spec', async () => {

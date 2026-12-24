@@ -38,6 +38,8 @@ export interface Context {
   bus?: Bus;
   /** Throws when the claim of the spec was lost; set only inside a column agent's step that holds one. */
   holding?: () => Promise<void>;
+  /** Whether `holding` found the claim lost: then nothing more is written for the spec, not even a mark. Set with it. */
+  lost?: () => boolean;
   store: Store;
   surfaces: Surfaces;
   dashboard: Dashboard;

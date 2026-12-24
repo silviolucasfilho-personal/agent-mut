@@ -47,6 +47,8 @@ async function verifyChange(context: Context, spec: Spec, agent: AgentDef, check
     }
   };
   const result = await checked();
+  // The checks may have taken long: nothing of their outcome is written for a spec whose claim was lost.
+  await context.holding?.();
   if (result.status === 'none') {
     logStep(context, agent.name, `ran no checks on "${spec.title}": the flow declares none`, context.traceId);
     return {};

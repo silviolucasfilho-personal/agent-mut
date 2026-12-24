@@ -531,7 +531,7 @@ function damagedCard(ui: Builder): string {
   return ui.add('Card', { child: ui.column([ui.add('Text', { text: bind('text'), plain: true }, 'damaged_text'), keep], {}, 'damaged_body') }, 'damaged_card');
 }
 
-export function editorComponents(store: Store, traceReads: TraceReads | undefined, specId: string, deps?: EditorDeps): Component[] {
+export function editorComponents(store: Store, traceReads: TraceReads | undefined, specId: string, deps?: EditorDeps, claimed = false): Component[] {
   const ui = new Builder('editor');
   const flow = store.flow;
   const sel = deps?.sel ?? store.getSpec(specId)?.dependencies ?? [];
@@ -552,6 +552,7 @@ export function editorComponents(store: Store, traceReads: TraceReads | undefine
     ),
     ui.button('Clear "human needed"', event('spec.clear', { id: bind('/spec/id') }), undefined, 'spec_clear'),
   ];
+  if (claimed) actions.push(ui.button('Release claim', event('spec.release', { id: bind('/spec/id') }), undefined, 'spec_release'));
   actions.push(ui.button('Archive', event('spec.archive', { id: bind('/spec/id') }), undefined, 'spec_archive'));
   if (flow.columns.some((column) => column.agent)) {
     actions.push(ui.button("Run the column's agent", event('spec.run', { id: bind('/spec/id') }), undefined, 'spec_run'));

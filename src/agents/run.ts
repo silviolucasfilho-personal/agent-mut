@@ -369,16 +369,17 @@ export class RunController {
         feedback = undefined;
         // A run limit reached inside the agent stops the whole run; the other specs are stopped too.
         if (outcome.budget?.scope === 'run') this.stopForBudget(runId, outcome.budget.limit);
+        // Before anything else is written: another session holds the spec.
+        if (outcome.held) {
+          this.step(runId, `left alone: ${outcome.reason}`, specId);
+          return this.skip(runId, spec, 'claimed');
+        }
         if (signal.aborted) {
           // An agent that had finished by the time of the stop keeps its work; otherwise the card goes back.
           if (outcome.ok) return this.step(runId, `stopped after ${column.agent} finished; the spec stays in ${column.title}`, specId, outcome.commands, true);
           return this.rewind(runId, specId, expected, origin);
         }
         this.step(runId, `${column.agent} finished in ${Math.round((Date.now() - began) / 1000)}s`, specId, outcome.commands);
-        if (outcome.held) {
-          this.step(runId, `left alone: ${outcome.reason}`, specId);
-          return this.skip(runId, spec, 'claimed');
-        }
         const problem = this.problem(outcome);
         if (problem) return this.park(runId, specId, problem);
         if (outcome.discarded) return this.step(runId, `the rewrite was discarded because of a conflict; the spec stays in ${column.title}`, specId);
@@ -640,7 +641,7 @@ export class RunController {
   /** Claims through the bus. A spec that another session holds is noted as claimed and left alone. */
   private async busClaim(runId: string, spec: Spec, bus: Bus, issue: number): Promise<boolean> {
     try {
-      await bus.claim(issue);
+      if ((await bus.claim(issue)).created) bus.setStepClaim(issue, true);
     } catch (error) {
       if (!(error instanceof HeldError)) throw error;
       this.step(runId, `left alone: ${error.message}`, spec.id);
@@ -659,7 +660,8 @@ export class RunController {
     if (!github || !spec || spec.issue === undefined) return;
     try {
       if (bus) {
-        if (!(await bus.release(spec.issue))) return;
+        // Only what the run or its steps claimed: a claim from a move by hand stays.
+        if (!bus.isStepClaim(spec.issue) || !(await bus.release(spec.issue))) return;
         this.step(runId, 'released the claim', specId);
         void recordStep(this.context, spec, 'release-spec', { outcome: 'done', actor: 'run', run: runId });
         return;
@@ -710,7 +712,9 @@ export class RunController {
     const ended: RunRecord = { ...run, status, endedAt: now(), current: undefined, stopReason: reason, use: { ...run.use, seconds } };
     store.saveRun(ended);
     store.log('run', `${runId} ${status}: ${reason} (${ended.specs.length} specs, ${ended.use.agentRuns} agent runs, ${seconds}s)`);
-    for (const id of ended.specs) {
+    // A spec that another session holds gets no comment of this run.
+    const held = new Set(ended.skipped?.filter((s) => s.reason === 'claimed').map((s) => s.spec));
+    for (const id of ended.specs.filter((specId) => !held.has(specId))) {
       const spec = store.getSpec(id);
       const column = store.flow.columns.find((c) => c.id === spec?.column)?.title ?? '?';
       const mark = spec?.humanNeeded ? ` It waits for a person: ${spec.humanNeeded}` : '';

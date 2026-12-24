@@ -159,6 +159,8 @@ export class Bus {
   private failed = false;
   /** The claims this process made or reused: a release then needs no read to know what to end. */
   private readonly claimed = new Map<number, Claim>();
+  /** The claims that the end of a step releases: those a step made, or a move that started one. Any other stays. */
+  private readonly stepClaims = new Set<number>();
 
   constructor(options: BusOptions) {
     this.options = options;
@@ -388,8 +390,24 @@ export class Bus {
     }
     // Forgotten at once: a claim with a pending end is never used again.
     this.claimed.delete(issue);
+    this.stepClaims.delete(issue);
     for (const claim of claims) await this.end(issue, claim);
     return claims.length > 0;
+  }
+
+  /** Whether this process claimed the spec and did not release it; no read, so another may hold it by now. */
+  claimedHere(issue: number): boolean {
+    return this.claimed.has(issue);
+  }
+
+  /** Says whether the end of a step releases the claim of the spec (a step's claim) or not (a move by hand). */
+  setStepClaim(issue: number, step: boolean): void {
+    if (step) this.stepClaims.add(issue);
+    else this.stepClaims.delete(issue);
+  }
+
+  isStepClaim(issue: number): boolean {
+    return this.stepClaims.has(issue);
   }
 
   async peers(): Promise<Peer[]> {

@@ -53,9 +53,17 @@ async function stepWithCritics(context: Context, specId: string, run: AgentRun):
   return movesOn(outcome) && !run.signal?.aborted ? criticize(context, specId, run, outcome) : outcome;
 }
 
+/** Reads the claim again before a mark is written: a spec that another session took is not marked. */
+async function claimLost(context: Context): Promise<boolean> {
+  // A claim that cannot be read is not a lost one.
+  await context.holding?.().catch(() => {});
+  return context.lost?.() === true;
+}
+
 /** Marks the spec "human needed" for a critic's hold (unless a budget stop already did) and returns the outcome that says why. */
-function hold(context: Context, specId: string, reason: string, step?: AgentOutcome): AgentOutcome {
+async function hold(context: Context, specId: string, reason: string, step?: AgentOutcome): Promise<AgentOutcome> {
   const { store } = context;
+  if (context.holding && (await claimLost(context))) return failed(reason);
   if (store.getSpec(specId)?.humanNeeded === undefined) store.setHumanNeeded(specId, reason);
   store.log('critic', `holds "${store.getSpec(specId)?.title ?? specId}": ${reason}`);
   return { ...failed(reason), ...(step?.budget ? { budget: step.budget } : {}) };
@@ -85,9 +93,9 @@ async function criticize(context: Context, specId: string, run: AgentRun, produc
     let sent: { critic: string; critique: Critique } | undefined;
     for (const name of critics) {
       const critic = store.getAgent(name);
-      if (!critic) return hold(context, specId, `the critic "${name}" does not exist`);
+      if (!critic) return await hold(context, specId, `the critic "${name}" does not exist`);
       const step = await runAgentStep(context, specId, run, { critic, output: current.output ?? '', producer });
-      if (!step.ok || !step.critique) return hold(context, specId, step.reason ?? `the critic "${name}" could not finish`, step);
+      if (!step.ok || !step.critique) return await hold(context, specId, step.reason ?? `the critic "${name}" could not finish`, step);
       // The one place a verdict is reported: the issue comment and the Activity line, once per critic step.
       const turn: CriticRound = { critic: name, title: spec.title, column: column.title, round: rounds + 1, rounds: limit + 1 };
       postComment(context, specId, criticComment(turn, step.critique));
@@ -100,7 +108,7 @@ async function criticize(context: Context, specId: string, run: AgentRun, produc
     }
     if (!sent) return current;
     if (rounds >= limit) {
-      return hold(context, specId, `the critic "${sent.critic}" still asks for changes after ${rounds} round${rounds === 1 ? '' : 's'}: ${sent.critique.summary}\n${describeFindings(sent.critique.findings)}`);
+      return await hold(context, specId, `the critic "${sent.critic}" still asks for changes after ${rounds} round${rounds === 1 ? '' : 's'}: ${sent.critique.summary}\n${describeFindings(sent.critique.findings)}`);
     }
     current = await runAgentStep(context, specId, { ...run, feedback: criticFeedback(sent.critic, sent.critique) });
     // A rerun that failed, asks a person or was rejected is not criticized: the caller handles it.
@@ -427,9 +435,10 @@ function meteredLlm(
 }
 
 /** Stops the spec because a limit was reached: it waits for a person, and the log and the issue name the limit. */
-function stopSpec(context: Context, spec: Spec, limit: string): AgentOutcome {
+async function stopSpec(context: Context, spec: Spec, limit: string): Promise<AgentOutcome> {
   const { store } = context;
   const reason = `budget reached, ${limit}`;
+  if (context.holding && (await claimLost(context))) return { ...failed(reason), budget: { scope: 'spec', limit } };
   store.addUsage(spec.id, {}, { stoppedBy: limit });
   store.setHumanNeeded(spec.id, reason);
   const latest = store.getSpec(spec.id);

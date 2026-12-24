@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { runColumnAgentOutcome } from '../src/agents/builtin.ts';
+import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { RunController } from '../src/agents/run.ts';
 import { Bus, GONE_MS } from '../src/bus/bus.ts';
 import type { BusOptions } from '../src/bus/bus.ts';
 import { encodeComment, parseComment } from '../src/bus/marker.ts';
+import { bus as busCommand } from '../src/cli/commands.ts';
+import { postAction } from '../src/cli/live.ts';
+import { Store } from '../src/core/store.ts';
 import { GitHubRateLimitError, GitHubUnreachableError } from '../src/github/gh.ts';
 import { isAgentComment, syncAll } from '../src/github/sync.ts';
-import { FakeGitHub, FakeLlm, tempProject, until, workspace } from './helpers.ts';
+import { createApp } from '../src/server.ts';
+import { FakeGitHub, FakeLlm, settle, tempProject, until, workspace } from './helpers.ts';
 
 /** A peer with a workspace of its own on `github`. */
 function peer(github: FakeGitHub, id: string, options: Partial<BusOptions> = {}): Bus {
@@ -207,6 +213,129 @@ test('a failed step releases its claim, and a claim lost during a step writes no
   await w.idle();
   assert.equal(w.store.getSpec(w.id)!.body, 'v1');
   assert.deepEqual(open(w.github), ['p-other']);
+});
+
+/** A run of the workspace's real column agents, to its end. */
+async function runAll(w: Awaited<ReturnType<typeof claiming>>): Promise<void> {
+  const controller = new RunController(w.runtime.context, (id, run) => runColumnAgentOutcome(w.runtime.context, id, run), () => w.github.now());
+  controller.start();
+  await controller.idle();
+}
+
+test('a spec assigned to a person without a claim starts its agent, by move and by spec.run, unclaimed', async () => {
+  const w = await claiming();
+  await w.github.assign(w.issue, 'carol');
+  const held: string[][] = [];
+  w.llm.json = async () => (held.push(open(w.github)), { body: `v${held.length + 1}`, comment: 'done' });
+  await w.act('spec.move', { card: w.id, column: 'spec' });
+  await w.idle();
+  await w.act('spec.run', { id: w.id });
+  await w.idle();
+  assert.deepEqual([held, w.store.getSpec(w.id)!.body, assignees(w.github, w.issue)], [[[], []], 'v3', ['carol']]);
+});
+
+test('a move by hand during a step of a run keeps the claim after both end', async () => {
+  const w = await claiming();
+  w.store.saveSpec({ ...w.store.getSpec(w.id)!, column: 'spec' });
+  w.llm.json = async () => {
+    await w.act('spec.move', { card: w.id, column: 'backlog' });
+    return { body: 'v2', comment: 'done' };
+  };
+  await runAll(w);
+  assert.deepEqual([w.column(), open(w.github)], ['backlog', ['p-web']]);
+});
+
+test('a move with a stale cache is refused, and one whose reply was lost can be made again', async () => {
+  const w = await claiming();
+  await w.bus.peers();
+  await w.other.claim(w.issue);
+  await w.act('spec.move', { card: w.id, column: 'build' });
+  assert.match(w.status(), /held by p-other/);
+  await w.other.release(w.issue);
+  // The writes of the move: the refresh of the peer, then the claim.
+  w.github.loseReplyAt = w.github.counts.writes + 2;
+  await w.act('spec.move', { card: w.id, column: 'build' });
+  assert.match(w.status(), /reply was lost/);
+  assert.equal(w.column(), 'backlog');
+  await w.act('spec.move', { card: w.id, column: 'build' });
+  assert.deepEqual([w.column(), open(w.github)], ['build', ['p-web']]);
+});
+
+test('a move by the assistant claims the spec, and is refused for a held one', async () => {
+  const w = await claiming();
+  const ask = async (column: string): Promise<void> => {
+    w.llm.answers.push({ reply: 'Done.', operations: [{ op: 'updateSpec', id: w.id, column }] });
+    await w.act('assistant.prompt', { prompt: `Move it to ${column}` });
+  };
+  await ask('build');
+  assert.deepEqual([w.column(), open(w.github)], ['build', ['p-web']]);
+  await w.bus.release(w.issue);
+  await w.other.claim(w.issue);
+  await ask('backlog');
+  assert.equal(w.column(), 'build');
+  assert.match(w.status(), /held by p-other/);
+});
+
+test('a claim lost while a critic works marks nothing', async () => {
+  const w = await claiming();
+  w.store.saveAgent({ name: 'critic-a', description: 'Criticizes.', instructions: 'Check.', tools: [], dirty: true });
+  w.store.setFlow({ ...w.store.flow, columns: w.store.flow.columns.map((c) => (c.id === 'spec' ? { ...c, critics: ['critic-a'] } : c)) }, { dirty: true });
+  let calls = 0;
+  w.llm.json = async () => {
+    if (++calls === 1) return { body: 'v2', comment: 'done' };
+    await w.github.deleteComment(claims(w.github).find((c) => !c.marker!.ended)!.comment.id);
+    await w.other.claim(w.issue);
+    return { verdict: 'changes', summary: 'No.', findings: [] };
+  };
+  await w.act('spec.move', { card: w.id, column: 'spec' });
+  await w.idle();
+  const spec = w.store.getSpec(w.id)!;
+  assert.deepEqual([calls, spec.humanNeeded, spec.pendingComments.length], [2, undefined, 1]);
+});
+
+test('the web app releases its claim from the Spec panel, shows a failure, and a run then takes the spec', async () => {
+  const w = await claiming();
+  w.runtime.context.dashboard.claimedHere = (issue) => w.bus.claimedHere(issue);
+  // Whether the row of actions of the panel holds the button.
+  const button = (): boolean => JSON.stringify(w.surfaces.snapshot()).includes('"spec_release","spec_archive"');
+  await w.act('spec.open', { id: w.id });
+  assert.equal(button(), false);
+  await w.act('spec.move', { card: w.id, column: 'build' });
+  await settle();
+  assert.equal(button(), true);
+  w.github.unreachable = true;
+  await w.act('spec.release', { id: w.id });
+  assert.match(w.status(), /could not be reached/);
+  w.github.unreachable = false;
+  await w.act('spec.move', { card: w.id, column: 'backlog' });
+  await w.act('spec.release', { id: w.id });
+  assert.match(w.status(), /Released the claim/);
+  assert.deepEqual([button(), open(w.github)], [false, []]);
+  w.store.saveSpec({ ...w.store.getSpec(w.id)!, column: 'spec' });
+  const before = claims(w.github).length;
+  w.llm.json = async () => ({ body: 'v2', comment: 'done' });
+  await runAll(w);
+  assert.equal(w.store.getSpec(w.id)!.body, 'v2');
+  assert.ok(claims(w.github).length > before);
+});
+
+test('bus release ends the claim of a command-line move made while the workspace runs', async (t) => {
+  const github = new FakeGitHub();
+  const store = new Store(tempProject());
+  const spec = store.createSpec({ title: 'Login', body: 'v1' });
+  await syncAll(store, github);
+  const app = createApp({ store, llm: new FakeLlm(), github, bus: peer(github, 'p-web', { dir: store.dir }) });
+  await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => void app.server.close());
+  const { port } = app.server.address() as { port: number };
+  await postAction(port, APP_SURFACE, 'spec.move', { card: spec.id, column: 'build' });
+  assert.deepEqual(open(github), ['p-web']);
+  const out: string[] = [];
+  const push = (text: string): void => void out.push(text);
+  const ctx = { values: {} as never, positionals: ['bus', 'release', JSON.stringify({ spec: `#${store.getSpec(spec.id)!.issue}` })], port, store, github };
+  assert.equal(await busCommand(ctx, { AGENT_MUT_PEER: 'p-cli' }, push, push), 0, out.join(''));
+  assert.match(out.join(''), /Released the claim/);
+  assert.deepEqual(open(github), []);
 });
 
 test('a run leaves a held spec alone, and takes one whose holder is gone', async () => {

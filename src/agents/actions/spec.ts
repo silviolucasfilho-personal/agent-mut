@@ -292,6 +292,22 @@ export const specAgent: Agent = {
       context.dashboard.status(`${column.agent} is working on "${spec.title}"…`);
       void runColumnAgent(context, spec.id);
     },
+    // Ends the claim that this process holds on a spec, as after a move by hand.
+    release: async (input, context) => {
+      const { store, bus, dashboard } = context;
+      const spec = store.getSpec(specIdOf(store, input));
+      if (!spec) throw new Error('That spec no longer exists.');
+      if (!bus || spec.issue === undefined) throw new Error(`"${spec.title}" has no claim to release.`);
+      let released: boolean;
+      try {
+        released = await bus.release(spec.issue);
+      } finally {
+        dashboard.claimChanged();
+      }
+      if (!released) return dashboard.status(`This workspace holds no claim of "${spec.title}".`);
+      store.log('spec', `released the claim of "${spec.title}"`);
+      dashboard.status(`Released the claim of "${spec.title}".`);
+    },
     // Asks first: nothing changes until `archiveConfirm`.
     archive: (input, { store, dashboard }) => dashboard.confirmArchive(specIdOf(store, input)),
     archiveConfirm: async (input, context) => {

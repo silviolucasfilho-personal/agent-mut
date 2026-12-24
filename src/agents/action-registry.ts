@@ -109,6 +109,7 @@ export const ACTIONS: Record<string, ActionDef> = {
   'spec.takeTheirs': define('Resolves a conflict by replacing the local title and text with the issue\'s.', choice, { id: 's1' }, ['id']),
   'spec.move': define('Moves a spec to a column, as a drop on the board does; the flow rules apply.', { card: specId, column: text('The id of the column.') }, { card: 's1', column: 'build' }, ['card', 'column']),
   'spec.run': define("Starts the agent of the spec's column on it.", { id: specId }, { id: 's1' }, ['id']),
+  'spec.release': define('Releases the claim that this workspace holds on a spec.', { id: specId }, { id: 's1' }, ['id']),
   'spec.archive': define('Asks to archive a spec; nothing changes until spec.archiveConfirm.', { id: specId }, { id: 's1' }, ['id']),
   'spec.archiveConfirm': define('Archives a spec.', { id: specId }, { id: 's1' }, ['id']),
   'spec.restore': define('Restores an archived spec to the first column.', { id: specId }, { id: 's1' }, ['id']),
