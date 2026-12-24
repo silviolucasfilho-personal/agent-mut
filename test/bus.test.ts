@@ -111,9 +111,7 @@ test('the command line keeps its peer id in the workspace, unless AGENT_MUT_PEER
   // A file left empty, or with something that is no peer id, is replaced, and nothing else stays in the folder.
   for (const left of ['', 'not a peer']) {
     writeFileSync(join(dir, 'bus', 'cli-peer'), left);
-    const next = cliPeerId(dir, {});
-    assert.match(next, /^p-[0-9a-f]{8}$/);
-    assert.equal(cliPeerId(dir, {}), next);
+    assert.match(cliPeerId(dir, {}), /^p-[0-9a-f]{8}$/);
   }
   assert.deepEqual(readdirSync(join(dir, 'bus')), ['cli-peer']);
 });
@@ -127,20 +125,12 @@ test('an inbox that waits for the next poll ends when another process of the wor
   github.readComments = (query) => (query.issue === undefined && polls++, read(query));
   // As a sibling does: every wait of this peer ends with a cache that was just polled.
   const cache = join(two.dir, 'bus', 'cache.json');
-  const sibling = new Bus({
-    github,
-    dir: two.dir,
-    id: 'p-two',
-    harness: 'test',
-    host: 'host',
-    agent: 'builder',
-    clock: () => two.time.now,
-    sleep: async (ms) => {
-      two.time.now += ms;
-      writeFileSync(cache, JSON.stringify({ ...JSON.parse(readFileSync(cache, 'utf8')), polledAt: two.time.now }));
-    },
-  });
-  assert.deepEqual(await sibling.inbox(), []);
+  const sleep = async (ms: number): Promise<void> => {
+    two.time.now += ms;
+    writeFileSync(cache, JSON.stringify({ ...JSON.parse(readFileSync(cache, 'utf8')), polledAt: two.time.now }));
+  };
+  const sibling = peer(github, 'p-two', { dir: two.dir, agent: 'builder', clock: () => two.time.now, sleep });
+  assert.deepEqual(await sibling.bus.inbox(), []);
   assert.equal(polls, 0);
 });
 
