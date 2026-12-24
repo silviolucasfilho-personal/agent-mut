@@ -230,7 +230,6 @@ export interface GitHub {
   /** Posts a comment and returns it as stored. */
   createComment(number: number, body: string): Promise<IssueComment>;
   editComment(id: number, body: string): Promise<IssueComment>;
-  deleteComment(id: number): Promise<void>;
   /** Comments of one issue or of the whole repository, across all pages, as a conditional request. */
   readComments(query: CommentQuery): Promise<CommentRead>;
   /** The numbers of an issue's sub-issues; `GitHubNotFoundError` when sub-issues are not available. */
@@ -454,10 +453,6 @@ export class GhCli implements GitHub {
 
   async editComment(id: number, body: string): Promise<IssueComment> {
     return parseComments([JSON.parse(await this.rest('PATCH', `issues/comments/${id}`, { body }))])[0]!;
-  }
-
-  async deleteComment(id: number): Promise<void> {
-    await this.rest('DELETE', `issues/comments/${id}`);
   }
 
   async readComments(query: CommentQuery): Promise<CommentRead> {

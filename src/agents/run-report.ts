@@ -89,7 +89,7 @@ const costOf = (entries: StepEntry[]): number | undefined => {
   return reported.length === 0 ? undefined : Math.round(reported.reduce((sum, e) => sum + e.cost!, 0) * 1e6) / 1e6;
 };
 
-/** The report as data: what `--json` prints, and what `runReport` and `reportText` render. */
+/** The report as data: what `--json` prints, and what `renderReport` and `reportText` render. */
 export function runReportData(run: RunRecord, entries: LedgerEntry[], specs: Spec[], flow: Flow): RunReportData {
   const steps = entries.filter((e): e is StepEntry => e.kind === 'step' && e.run === run.id);
   const byId = new Map(specs.map((spec) => [spec.id, spec]));
@@ -241,9 +241,4 @@ export function renderReport(data: RunReportData): string {
 export function reportText(data: RunReportData): string[] {
   const plain = { title: (t: string) => t, heading: (t: string) => t, item: (t: string) => `• ${t}`, sub: (t: string) => `    – ${t}`, text: (t: string) => t };
   return reportLines(data, (text) => text).map((line) => plain[line.kind](line.text));
-}
-
-/** The report of a run as Markdown, from its record, the ledger entries of the run and the specs. */
-export function runReport(run: RunRecord, entries: LedgerEntry[], specs: Spec[], flow: Flow): string {
-  return renderReport(runReportData(run, entries, specs, flow));
 }

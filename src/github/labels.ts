@@ -1,5 +1,5 @@
 // The label "human needed" on pull requests. The reviewer adds it when it rejects a pull request
-// (`labelHumanNeeded` in `agents/builtin.ts`); it is taken off once the pull request is approved,
+// (`labelHumanNeeded` in `agents/steps/review.ts`); it is taken off once the pull request is approved,
 // merged or closed. Only the GitHub type is imported, so that the agents and the sync can both use it.
 
 import type { GitHub } from './gh.ts';

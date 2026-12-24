@@ -228,6 +228,7 @@ export class FakeGitHub implements GitHub {
     });
   }
 
+  /** A person deleting a comment on GitHub; agent-mut itself never does. */
   async deleteComment(id: number): Promise<void> {
     this.write(() => {
       const at = this.remoteComments.findIndex((c) => c.id === id);

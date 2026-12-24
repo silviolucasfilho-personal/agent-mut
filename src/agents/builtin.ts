@@ -28,10 +28,7 @@ import { screensAgent } from './actions/screens.ts';
 //   merge         agent-mut merges a pull request the agent approved, when its rules allow
 //   traces        on the Anthropic API, the agent also gets two read-only Langfuse tools (list_traces, get_trace)
 
-// They live in `github/labels.ts`, so that the sync uses them too; also exported here, next to `labelHumanNeeded`.
-export { HUMAN_NEEDED_LABEL, unlabelHumanNeeded } from '../github/labels.ts';
-export { labelHumanNeeded } from './steps/review.ts';
-export { runColumnAgent, runColumnAgentOutcome } from './steps/column.ts';
+export { runColumnAgentOutcome } from './steps/column.ts';
 export { changeSpec } from './actions/spec.ts';
 export { runController, runInProgress } from './actions/run.ts';
 
