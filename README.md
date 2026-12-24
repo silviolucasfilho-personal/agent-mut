@@ -101,7 +101,7 @@ conversation of a coding agent:
 agent-mut render                  # everything: header, status, the tabs, open panels
 agent-mut render --tab board      # one tab: board, flow, agents, activity, insights or screens
 agent-mut render --screen "Specs table"   # one saved screen, with the current data (see "Saved screens")
-agent-mut render --spec 6         # one spec, by issue number or by card id (s3), with its history as a table
+agent-mut render --spec 6         # one spec, by issue number (or '#6') or by card id (s3), with its history as a table
 agent-mut render --actions        # also what every button, card and column sends
 agent-mut render --data /flow/columns   # a part of the interface's data, as JSON
 
@@ -113,6 +113,17 @@ agent-mut act flow.add '{"title": "QA", "columns": {"@path": "/flow/columns"}}'
 `act` prints the status line the agents answer with and exits with 1 when they
 refuse. `{"@path": "/pointer"}` in a context is replaced by the current value at
 that place of the interface's data, as a button does.
+
+**Naming a spec.** The issue number is the identity of a shared spec: it is the same on every machine. Every action
+that takes a spec id (`spec.open`, `spec.move`, `spec.save` and its dependencies, …), `render --spec`, the MCP tool
+`agent_mut_spec` and the chat take `#12` or `12`. The card id (`s3`) keeps working on the machine that made it, and is
+the only id of a spec that is not shared yet. Many shells read an unquoted `#12` as a comment, so on the command line
+write `12`, or quote it (`'#12'`).
+
+```sh
+agent-mut render --spec 12
+agent-mut act spec.move '{"card": "12", "column": "plan"}'
+```
 
 `agent-mut actions` lists every action with a one-line description, and `agent-mut actions spec.move --json` prints
 the input of one as a JSON Schema, with an example. `act` (and `run start`) check the input against that schema before
@@ -206,7 +217,7 @@ project and user files the server is registered.
 
 | Tools | What they do |
 | --- | --- |
-| `agent_mut_board`, `_spec`, `_flow`, `_agents`, `_steps`, `_activity`, `_config`, `_render` | Read. `_spec` takes a card id or issue number and gives the comments, history and pull requests too. |
+| `agent_mut_board`, `_spec`, `_flow`, `_agents`, `_steps`, `_activity`, `_config`, `_render` | Read. `_spec` takes an issue number (`12` or `#12`) or a card id and gives the comments, history and pull requests too. |
 | `agent_mut_actions` | The actions of the registry; with `name`, one's input schema and example. |
 | `agent_mut_act` | Any action by name (`action`, `args`), with `dry_run`. |
 | `agent_mut_spec_new`, `_spec_save`, `_spec_move`, `_sync`, `_run_start`, `_run_stop` | `spec.create`, `spec.save`, `spec.move`, `sync.run`, `run.start`, `run.stop`, with their input. |

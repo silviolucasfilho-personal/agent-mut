@@ -230,10 +230,9 @@ export async function render(ctx: CommandContext): Promise<number> {
   if (values.spec !== undefined) {
     // A spec is read from the files (the running workspace saves every change), so
     // that looking at one does not open a panel in somebody's browser.
-    const key = values.spec.trim().replace(/^#/, '');
-    const spec = /^\d+$/.test(key) ? store.specByIssue(Number(key)) : store.getSpec(key);
+    const spec = store.specByRef(values.spec);
     if (!spec) {
-      process.stderr.write(`There is no spec "${values.spec}". Use its id (s3) or its issue number (6).\n`);
+      process.stderr.write(`There is no spec "${values.spec}". Use its issue number (6, or '#6' in quotes) or, on this machine, its id (s3).\n`);
       return 1;
     }
     const app = local();

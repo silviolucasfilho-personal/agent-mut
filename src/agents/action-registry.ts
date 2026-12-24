@@ -52,7 +52,7 @@ function define(description: string, properties: Record<string, Schema>, example
   return { description, input: { type: 'object', properties, ...(required.length > 0 ? { required } : {}), ...(open ? {} : { additionalProperties: false }) }, example };
 }
 
-const specId = text('The id of the spec, e.g. s3.');
+const specId = text('The spec: its issue number (#12 or 12), or its id on this machine (s3).');
 const column = { id: text('The id of the column.'), title: text('The title of the column.') };
 /** The title and body an editor loaded; the Spec panel sends it, the command line leaves it out. */
 const loaded: Schema = { type: 'object', description: 'What the editor loaded; leave it out from the command line.', properties: { title: str('The title.'), body: str('The text.') } };
@@ -100,7 +100,7 @@ export const ACTIONS: Record<string, ActionDef> = {
   'spec.edit': define('Opens the plain editor of a spec.', { id: specId }, { id: 's1' }, ['id']),
   'spec.save': define(
     'Saves the title, text, column and dependencies of a spec.',
-    { id: specId, title: str('The title.'), body: str('The text of the spec.'), column: picked(str('The id of the column.'), 'The column to move it to.'), dependencies: list(str('The id of a spec.'), 'The specs it depends on.'), loaded },
+    { id: specId, title: str('The title.'), body: str('The text of the spec.'), column: picked(str('The id of the column.'), 'The column to move it to.'), dependencies: list(str('A spec: #12, 12 or s3.'), 'The specs it depends on.'), loaded },
     { id: 's1', title: 'Login', body: 'Nobody can sign in.' },
     ['id'],
     true,
@@ -121,8 +121,8 @@ export const ACTIONS: Record<string, ActionDef> = {
   'spec.treeSelect': define('Selects a node of the trace tree and shows its detail.', { id: text('The id of the node.') }, { id: 'node1' }, ['id']),
   'spec.depToggle': define('Opens or closes the dependency picker of a spec.', { id: specId }, { id: 's1' }, ['id']),
   'spec.depFilter': define('Filters the dependency picker of a spec.', { id: specId, filter: str('The text to find.'), showDone: bool('Also show specs in Done.') }, { id: 's1', filter: 'login' }, ['id']),
-  'spec.depAdd': define('Adds a dependency to the picker of a spec; spec.save keeps it.', { id: specId, dep: text('The id of the spec it depends on.') }, { id: 's1', dep: 's2' }, ['id', 'dep']),
-  'spec.depRemove': define('Removes a dependency from the picker of a spec; spec.save keeps it.', { id: specId, dep: text('The id of the spec.') }, { id: 's1', dep: 's2' }, ['id', 'dep']),
+  'spec.depAdd': define('Adds a dependency to the picker of a spec; spec.save keeps it.', { id: specId, dep: text('The spec it depends on: #12, 12 or s3.') }, { id: 's1', dep: 's2' }, ['id', 'dep']),
+  'spec.depRemove': define('Removes a dependency from the picker of a spec; spec.save keeps it.', { id: specId, dep: text('The spec to remove: #12, 12 or s3.') }, { id: 's1', dep: 's2' }, ['id', 'dep']),
 
   // The flow: columns, budgets, rules, guardrails and checks. Only an admin changes them.
   'flow.save': define('Saves the columns of the flow: titles, agents, limits, closing and critics.', { columns }, { columns: exampleColumns }, ['columns']),
@@ -296,7 +296,7 @@ export const ACTIONS: Record<string, ActionDef> = {
  */
 export const TOOL_DEFS: Record<string, ActionDef> = {
   board: define('Lists the columns of the board and their cards, with the card id of each.', {}, {}),
-  spec: define('Reads one spec: its text, comments, history and pull requests.', { spec: text('The id of the spec (s3) or its issue number (6).') }, { spec: 's1' }, ['spec']),
+  spec: define('Reads one spec: its text, comments, history and pull requests.', { spec: text('The issue number of the spec (6 or #6), or its id on this machine (s3).') }, { spec: 's1' }, ['spec']),
   flow: define('Reads the columns, rules, budgets, checks and guardrails of the flow.', {}, {}),
   agents: define('Reads the agents of the columns.', {}, {}),
   steps: define(

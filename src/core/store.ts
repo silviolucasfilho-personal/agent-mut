@@ -730,6 +730,16 @@ export class Store extends EventEmitter {
     return this.allSpecs().find((spec) => spec.issue === issue);
   }
 
+  /**
+   * The spec a person or a harness names: `#12` or `12` (its issue, the same on every machine), or its id on this
+   * machine (`s3`). Archived specs count too.
+   */
+  specByRef(ref: string): Spec | undefined {
+    const text = ref.trim();
+    const issue = /^#?(\d+)$/.exec(text)?.[1];
+    return issue === undefined ? this.specMap.get(text) : this.specByIssue(Number(issue));
+  }
+
   createSpec(input: { title: string; body?: string; column?: string; issue?: number }): Spec {
     const spec: Spec = {
       id: `s${this.meta.nextSpec++}`,
