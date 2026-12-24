@@ -19,7 +19,7 @@ import type { Mark, Text, Verdict } from '../core/conflict.ts';
 import { MARKED_ON_GITHUB, applyFields, emptyFields, localFields, mergeBlock, sameField, sameFields, withField, writtenBase } from './block-merge.ts';
 import { joinDamagedBody, joinIssueBody, splitIssueBody } from './spec-block.ts';
 import type { Block, BlockFields } from './spec-block.ts';
-import { FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
+import { DEFAULT_BUDGETS, FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
 import type { Flow } from '../core/flow.ts';
 import { DEFAULT_HARNESS, TOOL_HARNESSES, harnessById, toolUnavailable } from '../agents/harness.ts';
 import { AGENT_NAME, normalizeTools } from '../core/store.ts';
@@ -30,7 +30,9 @@ import type { GitHub, Issue, IssueComment } from './gh.ts';
 import { HUMAN_NEEDED_LABEL, unlabelHumanNeeded } from './labels.ts';
 import { alignOptions, ensureHumanNeeded, humanNeededProblem, projectProblem, syncHumanNeeded, syncProject } from './project.ts';
 import type { ProjectSyncOptions } from './project.ts';
-import { refreshStanding, requireAdmin, roleOfPermission } from './roles.ts';
+import { refreshStanding, requireAdmin, roleOfLogin, roleOfPermission } from './roles.ts';
+import { budgetsInput, limitsOf, mergeLimits } from '../core/budget.ts';
+import type { Limits } from '../core/budget.ts';
 
 export const FLOW_ISSUE_LABEL = 'agent-mut:flow';
 export const AGENT_ISSUE_LABEL = 'agent-mut:agent';
@@ -246,27 +248,76 @@ async function editedByAdmin(store: Store, github: GitHub, issue: Issue, kind: '
   return false;
 }
 
+/** The limits in effect: every limit, with the default where `limits` names none. */
+const inEffect = (limits: Limits): Limits => ({ ...limitsOf(DEFAULT_BUDGETS), ...limits });
+
 async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promise<void> {
   const remote = (await github.listIssues(FLOW_ISSUE_LABEL, 'open')).sort((a, b) => a.number - b.number)[0];
   if (!remote) {
     const created = await github.createIssue({ title: 'agent-mut flow', body: flowIssueBody(store.flow), labels: [FLOW_ISSUE_LABEL] });
     store.setFlow(store.flow, { dirty: false, issue: created.number });
+    store.setBudgetBase(inEffect(limitsOf(store.flow.budgets)));
     report.pushed++;
     return;
   }
+  const raw = extractJsonBlock(remote.body) as { budgets?: unknown } | undefined;
+  // The budget limits are merged one by one; the rest of the flow is taken whole from one side.
+  // The three sides are compared as the limits in effect: a limit that a side does not name is the default there. A
+  // flow always has every limit once it names one, so a limit removed on GitHub would otherwise come back as a local
+  // addition at the next sync.
+  const base = store.budgetBase && inEffect(store.budgetBase);
+  const mine = inEffect(limitsOf(store.flow.budgets));
+  const named = raw ? limitsOf(raw.budgets, base) : undefined;
+  // A body without a readable block says nothing about the limits: it removes none.
+  let theirs = named ? inEffect(named) : (base ?? inEffect({}));
+  const own = JSON.stringify(mine) !== JSON.stringify(inEffect({}));
+  const neverStored = base === undefined && Object.keys(named ?? {}).length === 0;
+  // What the merge has to say goes to Activity only once its result is applied.
+  const notes: string[] = [];
+  const say = (): void => notes.splice(0).forEach((note) => store.log('flow', note));
+  const merge = (): Limits => {
+    if (base === undefined) {
+      if (neverStored) return mine;
+      if (own && JSON.stringify(mine) !== JSON.stringify(theirs)) {
+        notes.push(`the budget limits of this workspace (${JSON.stringify(mine)}) were replaced by those on GitHub (${JSON.stringify(theirs)})`);
+      }
+      return theirs;
+    }
+    const { merged, conflicts } = mergeLimits(base, mine, theirs);
+    for (const name of conflicts) notes.push(`the budget limit ${name} was changed here and on GitHub: GitHub's value (${theirs[name] ?? 'removed'}) wins over ${mine[name] ?? 'removed'}`);
+    return merged;
+  };
   if (store.flowDirty) {
-    await github.editIssue(remote.number, { body: flowIssueBody(store.flow) });
-    store.setFlow(store.flow, { dirty: false, issue: remote.number });
+    // A change of the limits on GitHub counts only when an admin made it.
+    if (base !== undefined && JSON.stringify(theirs) !== JSON.stringify(base) && !(await editedByAdmin(store, github, remote))) theirs = base;
+    const flow = normalizeFlow({ ...store.flow, budgets: budgetsInput(merge()) });
+    say();
+    await github.editIssue(remote.number, { body: flowIssueBody(flow) });
+    store.setFlow(flow, { dirty: false, issue: remote.number });
+    store.setBudgetBase(inEffect(limitsOf(flow.budgets)));
     report.pushed++;
     return;
   }
   try {
-    const remoteFlow = normalizeFlow(extractJsonBlock(remote.body));
-    if (JSON.stringify(remoteFlow) !== JSON.stringify(store.flow)) {
+    const remoteFlow = normalizeFlow(raw);
+    const merged = merge();
+    // A shared flow that names no limits, merged to nothing but the defaults, still names none.
+    const defaults = raw?.budgets === undefined && JSON.stringify(merged) === JSON.stringify(inEffect({}));
+    const next = defaults ? remoteFlow : normalizeFlow({ ...remoteFlow, budgets: budgetsInput(merged) });
+    if (JSON.stringify(next) !== JSON.stringify(store.flow)) {
       if (!(await editedByAdmin(store, github, remote))) return;
-      store.setFlow(remoteFlow, { dirty: false, issue: remote.number });
+      store.setFlow(next, { dirty: false, issue: remote.number });
       report.pulled++;
     }
+    say();
+    // The first push of limits that only this workspace has; an edit of anybody but an admin would be refused.
+    if (neverStored && own) {
+      if ((await roleOfLogin(github, await github.currentLogin())) !== 'admin') return;
+      await github.editIssue(remote.number, { body: flowIssueBody(next) });
+      report.pushed++;
+    }
+    // Default limits that nobody stored stay "never stored", so that limits added on GitHub later are simply taken.
+    if (!neverStored || own) store.setBudgetBase(merged);
   } catch (error) {
     report.notes.push(`The flow in issue #${remote.number} was ignored: ${message(error)}`);
   }

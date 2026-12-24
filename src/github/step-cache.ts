@@ -5,7 +5,7 @@
 import { stepsOf, writerCheck } from '../bus/marker.ts';
 import type { StepMarker } from '../bus/marker.ts';
 import { isEntry } from '../core/ledger.ts';
-import type { RemoteSteps, StepEntry } from '../core/ledger.ts';
+import type { RemoteSteps, StepEntry, UsageEntry } from '../core/ledger.ts';
 import type { Store } from '../core/store.ts';
 import type { GitHub } from './gh.ts';
 
@@ -13,10 +13,10 @@ import type { GitHub } from './gh.ts';
 const OVERLAP_MS = 60_000;
 
 /** The ledger record of a step marker; undefined when it lacks what the views read. */
-function recordOf(marker: StepMarker): StepEntry | undefined {
+function recordOf(marker: StepMarker): StepEntry | UsageEntry | undefined {
   const { v: _v, outbox: _outbox, ...record } = marker;
   // Without its issue a record would keep the card id of the machine that posted it, which may be another card here.
-  return isEntry(record) && record.kind === 'step' && typeof record.issue === 'number' && !Number.isNaN(Date.parse(record.time)) ? record : undefined;
+  return isEntry(record) && record.kind !== 'call' && typeof record.issue === 'number' && !Number.isNaN(Date.parse(record.time)) ? record : undefined;
 }
 
 /** Brings the cache up to date. Never throws: after a failure the cache stays as it was, and the next read tries again. */

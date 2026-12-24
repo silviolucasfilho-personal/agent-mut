@@ -49,7 +49,7 @@ test('the counters add up and are kept', () => {
   assert.deepEqual(store.usage('s1'), { modelRuns: 0, attempts: 0, seconds: 0 });
   store.addUsage('s1', { modelRuns: 2, attempts: 1, seconds: 30 });
   store.addUsage('s1', { modelRuns: 1, seconds: 5 });
-  assert.deepEqual(new Store(dir).usage('s1'), { modelRuns: 3, attempts: 1, seconds: 35, stoppedBy: undefined });
+  assert.deepEqual(new Store(dir).usage('s1'), { modelRuns: 3, attempts: 1, seconds: 35 });
   store.resetUsage('s1');
   assert.equal(store.usage('s1').modelRuns, 0);
 });

@@ -1,5 +1,6 @@
 // The step ledger: `.agent-mut/steps.jsonl`, one JSON object per line, appended on this machine.
-// One `step` line per finished step of a column agent and one `call` line per model call outside a step.
+// One `step` line per finished step of a column agent, one `call` line per model call outside a step, and `usage` lines
+// for budget use outside a step.
 // Only names, ids, numbers, outcomes and reasons go in, never the text of a spec, a prompt or an answer.
 // A step line with `outbox` is also posted on the spec's issue (see `github/outbox.ts`); its line is never rewritten.
 // The posted steps of every workspace are read back into a cache (see `github/step-cache.ts`) and merged with the ledger.
@@ -54,6 +55,39 @@ export interface StepEntry {
   verdict?: 'pass' | 'changes';
   /** The number of findings of a critic's answer. */
   findings?: number;
+  /** What the step counted against the spec budget; a line written before this has none. */
+  used?: Used;
+  /** The step was a clean one: the count of attempts starts again after it. */
+  clean?: true;
+  /** The limit that stopped the spec during this step. */
+  stopped?: string;
+}
+
+/** What is counted against the spec budget. */
+export interface Used {
+  modelRuns: number;
+  attempts: number;
+  seconds: number;
+}
+
+/**
+ * Budget use outside a step, such as the stop of a step that never started, or (`reset`) the point where a person resumed
+ * a stopped spec and its count started again. It counts for the budgets only: it is no step, and no view lists it.
+ */
+export interface UsageEntry {
+  kind: 'usage';
+  id: string;
+  outbox?: true;
+  time: string;
+  ended: string;
+  seconds: number;
+  spec: string;
+  issue?: number;
+  agent: string;
+  outcome: 'done';
+  used: Used;
+  stopped?: string;
+  reset?: true;
 }
 
 /** One model call outside a step: the Ask box, the chat, an agent draft, an action on an agent's screen. */
@@ -71,6 +105,9 @@ export interface CallEntry {
 
 export type LedgerEntry = StepEntry | CallEntry;
 
+/** A line of the ledger: what the views list, and the usage records that only the budgets read. */
+export type Recorded = LedgerEntry | UsageEntry;
+
 /** The cache of the step comments read from GitHub: `.agent-mut/steps-remote.json`. It can be read again at any time. */
 export const REMOTE_FILE = 'steps-remote.json';
 
@@ -81,7 +118,7 @@ export interface RemoteSteps {
   since?: string;
   etag?: string;
   /** The record of each step comment, by the comment's id. */
-  records: Record<string, StepEntry>;
+  records: Record<string, StepEntry | UsageEntry>;
 }
 
 /** What `agent-mut steps` selects; every filter that is set must match. */
@@ -116,13 +153,13 @@ function canonical(value: unknown): string {
  * The id of a record, the same for every reader and writer: the one written with it, or for an old record one derived
  * from its fields and `occurrence`, the number of identical records before it. Nothing of this machine goes into it.
  */
-export function recordId(entry: LedgerEntry, occurrence = 0): string {
-  if (entry.kind === 'step' && entry.id !== undefined) return entry.id;
+export function recordId(entry: Recorded, occurrence = 0): string {
+  if (entry.kind !== 'call' && entry.id !== undefined) return entry.id;
   return `old-${createHash('sha256').update(canonical(entry)).digest('hex').slice(0, 24)}-${occurrence}`;
 }
 
 /** `recordId` of every entry of a ledger, in its order: identical old records get different ids. */
-export function recordIds(entries: LedgerEntry[]): string[] {
+export function recordIds(entries: Recorded[]): string[] {
   const seen = new Map<string, number>();
   return entries.map((entry) => {
     const first = recordId(entry);
@@ -145,13 +182,13 @@ export const cutReason = (reason: string): string => reason.slice(0, MAX_REASON)
  * after the step gets the issue it is posted on, as the other workspaces see it.
  */
 export function mergeSteps(
-  local: LedgerEntry[],
+  local: Recorded[],
   ids: string[],
-  remote: StepEntry[],
+  remote: Array<StepEntry | UsageEntry>,
   cards: { issueOf: (card: string) => number | undefined; cardOf: (issue: number) => string | undefined },
-): LedgerEntry[] {
+): Recorded[] {
   const merged = local.map((entry) => {
-    if (entry.kind !== 'step' || !entry.outbox || entry.issue !== undefined) return entry;
+    if (entry.kind === 'call' || !entry.outbox || entry.issue !== undefined) return entry;
     const issue = cards.issueOf(entry.spec);
     return issue === undefined ? entry : { ...entry, issue };
   });
@@ -165,17 +202,18 @@ export function mergeSteps(
 }
 
 /** Whether a parsed line has the shape of an entry: the fields the filters and the table read. */
-export function isEntry(value: unknown): value is LedgerEntry {
+export function isEntry(value: unknown): value is Recorded {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const e = value as Record<string, unknown>;
   if (typeof e.time !== 'string' || typeof e.seconds !== 'number' || typeof e.outcome !== 'string') return false;
   if (e.kind === 'step') return typeof e.spec === 'string' && typeof e.agent === 'string' && typeof e.modelCalls === 'number';
+  if (e.kind === 'usage') return typeof e.spec === 'string' && typeof e.ended === 'string' && e.used !== null && typeof e.used === 'object';
   return e.kind === 'call' && typeof e.name === 'string';
 }
 
 /** The entries of the file's text; a line that is not a valid entry is skipped and counted. */
-export function parseLedger(text: string): { entries: LedgerEntry[]; skipped: number } {
-  const entries: LedgerEntry[] = [];
+export function parseLedger(text: string): { entries: Recorded[]; skipped: number } {
+  const entries: Recorded[] = [];
   let skipped = 0;
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
@@ -193,7 +231,7 @@ export function parseLedger(text: string): { entries: LedgerEntry[]; skipped: nu
 }
 
 /** Reads the ledger file; a missing (or unreadable) file is an empty ledger. */
-export function readLedgerFile(path: string): { entries: LedgerEntry[]; skipped: number } {
+export function readLedgerFile(path: string): { entries: Recorded[]; skipped: number } {
   let text: string;
   try {
     text = readFileSync(path, 'utf8');
@@ -204,7 +242,7 @@ export function readLedgerFile(path: string): { entries: LedgerEntry[]; skipped:
 }
 
 /** Appends one line; the directory is made when it is missing. Throws when the file cannot be written. */
-export function appendLedgerLine(path: string, entry: LedgerEntry): void {
+export function appendLedgerLine(path: string, entry: Recorded): void {
   mkdirSync(dirname(path), { recursive: true });
   appendFileSync(path, `${JSON.stringify(entry)}\n`);
 }

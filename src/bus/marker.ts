@@ -78,8 +78,11 @@ export function encodeStepComment(record: StepMarker): string {
     ...(tokens ? [`${short(tokens.input ?? 0)} tokens in / ${short(tokens.output ?? 0)} out`] : []),
     ...(typeof cost === 'number' ? [`$${cost.toFixed(4)}`] : []),
   ];
+  // A record of budget use is no step, and its line says what it does.
+  const { kind, reset, stopped } = record;
+  const said = kind !== 'usage' ? parts.join(' · ') : reset ? 'the budget count starts again' : stopped ? `budget reached, ${String(stopped)}` : 'budget use recorded';
   // The line stays one line whatever a name holds.
-  const line = `**${agent}** (agent-mut agent): ${parts.join(' · ')}`.replace(/[\r\n]+/g, ' ');
+  const line = `**${agent}** (agent-mut agent): ${said}`.replace(/[\r\n]+/g, ' ');
   return `<!-- agent-mut:step ${hidden(record)} -->\n${line}`;
 }
 

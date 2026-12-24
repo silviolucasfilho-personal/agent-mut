@@ -1066,7 +1066,17 @@ are counted; cost in money is not.
   (figures left out keep their value; each is a positive whole number). Sync to
   share the change.
 - The spec editor and the run line show the use so far next to each limit, while
-  an agent works and after it stops. Spec use is kept in `.agent-mut/usage.json`.
+  an agent works and after it stops.
+- **Spec use is counted for the whole repository**, from the records of the step ledger and the step comments of
+  other workspaces, which are read before each check. When GitHub cannot be reached, what is cached and local counts.
+  Two machines that run at the same moment may overshoot a limit. Use of a spec with no issue counts on its machine
+  only. Chat and Ask box calls count against no spec. Clearing the mark of a stopped spec writes a record from which
+  the count starts again, posted like a step. A step whose process died is recorded as `failed` (interrupted) at the
+  next start. What `.agent-mut/usage.json` held before is carried over once, on that machine only
+  (`.agent-mut/usage-carry.json`), until the count starts again. Run budgets count one run on its own machine.
+- **Limits are merged one by one** on sync: a limit changed or removed on one side only is taken from that side, and
+  one changed on both takes GitHub's value, which the activity log says. A workspace syncing limits for the first time
+  takes those on GitHub.
 
 ### Flow rules
 
@@ -1142,7 +1152,9 @@ shown in the spec panel.
 `.agent-mut/steps-remote.json`; a comment counts only when its author may write to the repository. The *Steps* tab,
 *Insights*, the history of a spec, `agent-mut steps` and `agent-mut insights` show this machine's ledger together with
 those records, each step once. A step of another machine has no `reason`, and names its spec `#12` when this board has
-no card for the issue. Budgets still count this machine's use only.
+no card for the issue. The [spec budgets](#budgets) count the same records, and also small records of use outside a
+step (`kind: "usage"`: a step refused by a budget, or the count starting again), which are posted the same way but are
+not listed as steps.
 
 The ledger starts when a workspace first runs with it: it holds no step from before (the step ledger came on
 2026-12-18), and nothing is rebuilt from earlier runs. That older work is in the *Activity* tab (the newest 200

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { encodeStepComment } from '../src/bus/marker.ts';
 import { test } from 'node:test';
 import type { ChecksOptions } from '../src/agents/checks.ts';
 import { Checkout, branchName, pruneStaleWorktrees } from '../src/agents/repo.ts';
@@ -571,6 +572,26 @@ test('failed checks are not published; the builder is run again with the output,
   assert.match(w.spec().body, /- fail \(install\): `npm ci --ignore-scripts`, exit code 1/);
   assert.equal(w.spec().body.match(/## Check results/g)!.length, 1);
   assert.equal(w.store.usage(w.spec().id).attempts, 3);
+});
+
+test('attempts used on another workspace while the checks ran are read before a round is counted', async () => {
+  const w = checked([1]);
+  for (let n = 1; n <= 7; n++) await w.github.createIssue({ title: 'Add a greeting', body: '', labels: n === 7 ? ['spec'] : [] });
+  const execute = w.runtime.context.checks!.execute!;
+  let posted = false;
+  w.runtime.context.checks!.execute = async (...args) => {
+    if (!posted) {
+      posted = true;
+      const at = new Date().toISOString();
+      const far = { kind: 'step', id: 'far-1', time: at, ended: at, seconds: 0, spec: 's9', issue: 7, title: 'Add a greeting', column: 'build', agent: 'builder', harness: 'claude', attempt: 1, outcome: 'failed', modelCalls: 0, used: { modelRuns: 0, attempts: 2, seconds: 0 } };
+      await w.github.createComment(7, encodeStepComment({ v: 1, ...far }));
+    }
+    return execute(...args);
+  };
+  await w.run();
+  // One attempt here and two there reach the limit of three: no second round.
+  assert.equal(w.llm.workRequests.length, 1);
+  assert.match(w.spec().humanNeeded ?? '', /the check `npm ci --ignore-scripts` failed/);
 });
 
 test('a later round that passes publishes', async () => {
