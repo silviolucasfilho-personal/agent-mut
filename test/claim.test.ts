@@ -169,7 +169,7 @@ test('a move by hand claims the spec and keeps the claim; a move of a held spec 
 
 test('a refused or unreachable move leaves the card and no claim', async () => {
   const w = await claiming();
-  w.store.setFlow({ ...w.store.flow, rules: { allowedMoves: { backlog: ['spec'] } } }, { dirty: true });
+  w.store.setFlow({ ...w.store.flow, rules: { allowedMoves: { backlog: ['spec'] }, requiredConditions: {} } }, { dirty: true });
   await w.act('spec.move', { card: w.id, column: 'build' });
   assert.deepEqual([w.column(), open(w.github)], ['backlog', []]);
   w.github.unreachable = true;
