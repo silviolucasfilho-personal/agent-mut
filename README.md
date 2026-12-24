@@ -68,7 +68,7 @@ agent-mut screens            list the saved screens (see "Saved screens")
 agent-mut act <action> [json]  send an action, as a button of the interface would
 agent-mut mcp serve [--project <dir>]  an MCP server over stdio (see "MCP server")
 agent-mut mcp install|uninstall [--harness <id>] [--global] [--dry-run]  register that server with the harnesses, or remove it
-agent-mut bus peers|send|inbox [json] [--json]  talk to other sessions through GitHub (see "Peers and messages")
+agent-mut bus peers|send|inbox|claim|release [json] [--json]  talk to other sessions through GitHub (see "Peers and messages")
 agent-mut actions [name] [--json]  list every action; with a name, its input and an example (--json: a JSON Schema)
 agent-mut skill install [--harness <id>] [--global]  write the generated agent-mut skill (Claude Code: .claude/skills/agent-mut/SKILL.md); --global also writes under the home directory
 agent-mut config get [path] | set <path> <json>  read the configuration (no secret is printed) or change one part; see "Read and change the configuration"
@@ -236,7 +236,7 @@ changes and exits; a second signal of the same kind ends it at once.
 | `agent_mut_actions` | The actions of the registry; with `name`, one's input schema and example. |
 | `agent_mut_act` | Any action by name (`action`, `args`), with `dry_run`. |
 | `agent_mut_spec_new`, `_spec_save`, `_spec_move`, `_sync`, `_run_start`, `_run_stop` | `spec.create`, `spec.save`, `spec.move`, `sync.run`, `run.start`, `run.stop`, with their input. |
-| `agent_mut_peers`, `_send`, `_inbox` | The other sessions on the repository and their messages (see "Peers and messages"). |
+| `agent_mut_peers`, `_send`, `_inbox`, `_claim`, `_release` | The other sessions on the repository, their messages and claims of specs (see "Peers and messages"). |
 
 Each result has text and `structuredContent`. A refused action or a wrong input is a tool error that names the field
 (`args.<field>` through `agent_mut_act`) and changes nothing. Changes go through the running workspace when there is
@@ -254,6 +254,7 @@ order than the requests were sent.
 Sessions that work on one repository, on any machine and with any harness, find each other and send messages through
 GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over MCP; `agent-mut bus peers`,
 `bus send '{"to": "all", "body": "…"}'` and `bus inbox '{"wait_ms": 30000}'` do the same from a terminal.
+`agent_mut_claim` and `agent_mut_release` (`bus claim '{"spec": "#12"}'`, `bus release`) claim and release a spec.
 
 - **The bus issue** is the open issue labelled `agent-mut:bus` (the lowest number), made when first needed. It is not a
   spec. Comments there, and on spec issues, carry a hidden marker; a marker counts only when its author may write to
@@ -263,8 +264,19 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
   terminals apart. `AGENT_MUT_AGENT` gives a session an agent name.
 - **Messages** go to a peer id, an agent name, `all`, or about a spec (`"#12"`, a comment on its issue), with at most
   8,000 characters. A message to an agent name waits until a session of that name reads it. A new peer does not get
-  earlier broadcasts. Messages about a spec reach the peer that holds it; claiming specs is not built yet, so for now
-  they are only comments on the issue.
+  earlier broadcasts. Messages about a spec reach the peer that holds it.
+- **Claims.** A claim is a marker comment on the spec's issue, plus the assignee. The earliest claim of a live peer
+  wins, also between two machines with one login; the others are refused and told who holds the spec. It ends on
+  release, when the step ends, or when its peer is gone. Once a spec has claim markers, they alone say who holds it.
+  A step of a column agent (a run, or a card moved or started by hand) claims the spec, checks the claim again before
+  it writes results, and releases it. A card moved by hand into a column without an agent keeps its claim. A spec
+  assigned to somebody without any claim marker moves by hand as before, unclaimed.
+- **Who claims.** The web app, a run started on its own and an MCP server are each a peer; commands without a running
+  workspace are the saved command-line peer, so `bus release` ends their claims. With a running workspace, a move from
+  the command line or MCP is the web app's: there is no release button yet, so its claim lasts until the web app stops.
+  Run one command-line step on a spec at a time. An agent working inside a step is another peer: it cannot claim the
+  spec of its own step.
+- **A failed release** is saved in `.agent-mut/bus/` and tried again at the next refresh or bus command.
 - **Reading.** What was read is kept in `.agent-mut/bus/`; without it, old messages may show as unread again. The inbox
   asks GitHub at most every 10 seconds and waits at most 60.
 
@@ -919,10 +931,12 @@ workspace, `agent-mut run start` runs in that process and Ctrl-C stops it.
   claim is stale after 24 hours without a comment, a change to the issue or a
   commit on the spec's branch; another run then takes it over and comments on the
   issue. Marking a spec "human needed" releases the claim; a merged spec keeps
-  its assignee. The card shows who has claimed the spec. A person who moves a card
-  is not stopped by a claim. Issues already assigned to people for other reasons
-  are skipped by runs. If GitHub cannot be asked, the spec is not worked on and
-  the log says why; without a GitHub repository there are no claims.
+  its assignee. The card shows who has claimed the spec. Issues already assigned to
+  people for other reasons are skipped by runs. If GitHub cannot be asked, the spec
+  is not worked on and the log says why; without a GitHub repository there are no
+  claims. A claim is also a marker on the issue (see *Peers and messages*): a person's
+  move of a spec that another session holds is refused, and a claim made this way ends,
+  with its assignee, when the step ends.
 - **Limits:** at most 10 specs per run and 3 build-and-review rounds per spec;
   change them with `--max-specs` and `--max-rounds` (or `maxSpecs`/`maxRounds` in
   `act run.start '{...}'`). The reason a run ended says which limit fired.

@@ -173,6 +173,8 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
           } else {
             // A stop is honoured until the push; from there the pull request is opened, so that nothing is left half published.
             if (run.signal?.aborted) throw new Error('stopped before publishing');
+            // The checks may have taken long: the claim is checked again before anything is published.
+            await context.holding?.();
             try {
               context.progress?.('publish-branch');
               await tracedPart(context.trace, 'publish-branch', onBranch, () => checkout.push());

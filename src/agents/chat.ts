@@ -12,7 +12,7 @@ import { specProgress } from '../core/progress.ts';
 import { pullRequestToShow, waitingFor } from '../core/select.ts';
 import type { ChatAbout, ChatMessage, ChatProposal, ChatScreen, Spec, Store } from '../core/store.ts';
 import { AGENTS_RULE } from './actions/agents.ts';
-import { ASSISTANT_SCHEMA, applyOperation, screenRules } from './actions/assistant.ts';
+import { ASSISTANT_SCHEMA, applyByHand, applyOperation, screenRules } from './actions/assistant.ts';
 import { screensAgent } from './actions/screens.ts';
 import { createSpec } from './actions/spec.ts';
 import { assistantRequest } from './assistant-setting.ts';
@@ -677,7 +677,7 @@ export const chatAgent: Agent = {
         openProposal(store, input);
         const columns = store.flow.columns.map((c) => ({ id: c.id, title: c.title }));
         const specIds = new Set(store.specs().map((s) => s.id));
-        const done = applyOperation(context, operation);
+        const done = await applyByHand(context, operation);
         let result = capital(done);
         let link: ChatProposal['link'];
         if (operation.op === 'setFlow') {

@@ -108,7 +108,8 @@ export function createTools(options: ToolOptions): Tools {
   const busy = (): boolean => held !== undefined && (held.store.running.size > 0 || runInProgress(held.app.runtime.context));
   const build = (): { store: Store; app: App } => {
     const store = new Store(projectDir);
-    return { store, app: createApp({ store, llm: newLlm(), apiKeySet, github, langfuse, reader }) };
+    // Changes made here, without a running workspace, claim as the server's own peer.
+    return { store, app: createApp({ store, llm: newLlm(), apiKeySet, github, langfuse, reader, bus: busOf('unknown') }) };
   };
   // Only a queued change calls this: a read never replaces the workspace a change is working in.
   const open = (): { store: Store; app: App } => (held && busy() ? held : (held = build()));

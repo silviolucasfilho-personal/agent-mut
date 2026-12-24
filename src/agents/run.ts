@@ -3,6 +3,8 @@
 // reached or somebody stops it. One run at a time; the record of every run is kept
 // in `.agent-mut/runs/`, and its steps go to the activity log and to each spec's issue.
 
+import { HeldError } from '../bus/bus.ts';
+import type { Bus } from '../bus/bus.ts';
 import { runLimitReached } from '../core/budget.ts';
 import { checkMove, effectiveBudgets } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
@@ -56,6 +58,8 @@ export interface AgentOutcome {
   stale?: boolean;
   /** The agent's rewrite of the text was not applied, because the spec was marked "conflict" meanwhile. */
   discarded?: boolean;
+  /** Another session holds the spec: the step did not start, or lost its claim. The spec is left alone, not parked. */
+  held?: boolean;
   /** Set when a budget stopped the agent: the scope and the limit reached, e.g. "spec: attempts 3/3". */
   budget?: { scope: 'spec' | 'run'; limit: string };
   denied: string[];
@@ -305,7 +309,9 @@ export class RunController {
       // A failure ends the work on this spec only; the others go on.
       const working = this.work(runId, next.id, signal)
         .catch((error) => this.park(runId, next.id, `the run failed on this spec: ${errorMessage(error)}`))
-        .finally(() => {
+        .finally(async () => {
+          // A claim that no step released, as when the spec was moved on without one.
+          if (this.context.bus) await this.release(runId, next.id);
           inflight.delete(next.id);
         });
       inflight.set(next.id, working);
@@ -369,6 +375,10 @@ export class RunController {
           return this.rewind(runId, specId, expected, origin);
         }
         this.step(runId, `${column.agent} finished in ${Math.round((Date.now() - began) / 1000)}s`, specId, outcome.commands);
+        if (outcome.held) {
+          this.step(runId, `left alone: ${outcome.reason}`, specId);
+          return this.skip(runId, spec, 'claimed');
+        }
         const problem = this.problem(outcome);
         if (problem) return this.park(runId, specId, problem);
         if (outcome.discarded) return this.step(runId, `the rewrite was discarded because of a conflict; the spec stays in ${column.title}`, specId);
@@ -554,6 +564,11 @@ export class RunController {
       const others = (spec.assignees ?? []).filter((assignee) => assignee !== login);
       if (spec.issue === undefined || others.length === 0 || closing.has(spec.column) || spec.humanNeeded !== undefined) continue;
       try {
+        // Claim markers decide over assignees: such a spec is picked, and `claim` asks who holds it.
+        if (await this.context.bus?.marked(spec.issue)) {
+          activity.set(spec.id, { activity: 0 });
+          continue;
+        }
         const seen = await github.assignments(spec.issue);
         activity.set(spec.id, { activity: claimActivity(seen, others), commit: await branchLastCommit(store.projectDir, branchName(spec)) });
       } catch {
@@ -569,10 +584,12 @@ export class RunController {
    * or GitHub could not be asked. Without a GitHub repository (or an issue) there is nothing to claim.
    */
   private async claim(runId: string, spec: Spec): Promise<boolean> {
-    const { github, store } = this.context;
+    const { github, store, bus } = this.context;
     if (!github || spec.issue === undefined) return true;
     const issue = spec.issue;
     try {
+      // With claim markers on the spec, they alone decide.
+      if (bus && (await bus.marked(issue))) return await this.busClaim(runId, spec, bus, issue);
       const login = await this.signedIn();
       const commit = await branchLastCommit(store.projectDir, branchName(spec));
       const before = await github.assignments(issue);
@@ -585,11 +602,14 @@ export class RunController {
       }
       const taken = others.length > 0;
       for (const other of names) await github.unassign(issue, other);
-      if (!before.assignees.some((a) => a.login === login)) await github.assign(issue, login);
+      // With a bus, the claim marker is written first and the assignment follows it.
+      if (!bus && !before.assignees.some((a) => a.login === login)) await github.assign(issue, login);
       if (taken) {
         await github.comment(issue, `**agent-mut run ${runId}**: took over this spec from ${names.join(', ')}: no activity for ${CLAIM_HOURS} hours. It is now claimed by ${login}.`);
         this.step(runId, `took over the claim of ${names.join(', ')}: no activity for ${CLAIM_HOURS} hours`, spec.id);
       }
+
+      if (bus) return await this.busClaim(runId, spec, bus, issue);
 
       // Another run may have assigned at the same time: the earliest assignment wins, a tie goes to the first login.
       const after = await github.assignments(issue);
@@ -617,12 +637,33 @@ export class RunController {
     }
   }
 
+  /** Claims through the bus. A spec that another session holds is noted as claimed and left alone. */
+  private async busClaim(runId: string, spec: Spec, bus: Bus, issue: number): Promise<boolean> {
+    try {
+      await bus.claim(issue);
+    } catch (error) {
+      if (!(error instanceof HeldError)) throw error;
+      this.step(runId, `left alone: ${error.message}`, spec.id);
+      this.skip(runId, spec, 'claimed');
+      return false;
+    }
+    this.step(runId, 'claimed', spec.id);
+    void recordStep(this.context, spec, 'claim-spec', { outcome: 'done', actor: 'run', run: runId });
+    return true;
+  }
+
   /** Gives up the claim of a spec that now waits for a person, so that anybody can answer. */
   private async release(runId: string, specId: string): Promise<void> {
-    const { github } = this.context;
+    const { github, bus } = this.context;
     const spec = this.context.store.getSpec(specId);
     if (!github || !spec || spec.issue === undefined) return;
     try {
+      if (bus) {
+        if (!(await bus.release(spec.issue))) return;
+        this.step(runId, 'released the claim', specId);
+        void recordStep(this.context, spec, 'release-spec', { outcome: 'done', actor: 'run', run: runId });
+        return;
+      }
       const login = await this.signedIn();
       if (!(spec.assignees ?? []).includes(login)) return;
       await github.unassign(spec.issue, login);

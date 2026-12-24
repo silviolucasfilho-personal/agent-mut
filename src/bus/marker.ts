@@ -1,6 +1,6 @@
-// The hidden markers of the bus: what agent-mut shares between peers is a comment that begins with
-// `<!-- agent-mut:bus {json} -->`, after at most one visible header line. A marker anywhere else (quoted, or inside the
-// text of a message) is plain text. Markers count only from authors with write access to the repository.
+// The hidden markers of the bus: what agent-mut shares between peers is a comment whose first line is
+// `<!-- agent-mut:bus {json} -->`. A marker anywhere else (quoted, inside the text of a message, or in an agent's step
+// comment, which begins with the agent's header) is plain text. Markers count only from authors with write access.
 
 import { GitHubNotFoundError } from '../github/gh.ts';
 import type { GitHub, IssueComment } from '../github/gh.ts';
@@ -9,7 +9,7 @@ export const BUS_LABEL = 'agent-mut:bus';
 
 export interface Marker {
   v: 1;
-  /** `peer` or `message`. */
+  /** `peer`, `message` or `claim`. */
   type: string;
   id: string;
   /** A marker that was withdrawn or released: it is edited, never deleted. */
@@ -17,14 +17,15 @@ export interface Marker {
   [field: string]: string | number | boolean | undefined;
 }
 
-// The header is that of an agent's comment (see `isAgentComment`), so it is never taken for a person's answer.
-const COMMENT = /^(?:\*\*[^*\n]+\*\* \(agent-mut agent\):[^\n]*\n)?<!-- agent-mut:bus (\{[^\n]*\}) -->(?:\n\n?([\s\S]*))?$/;
+// The marker comes first: the text of a model follows the header of a step comment, so it can never be in that place.
+// The header after it is that of an agent's comment (see `isAgentComment`), so it is never taken for a person's answer.
+const COMMENT = /^<!-- agent-mut:bus (\{[^\n]*\}) -->(?:\n\*\*[^*\n]+\*\* \(agent-mut agent\):[^\n]*)?(?:\n\n?([\s\S]*))?$/;
 
-/** The body of a comment with a marker: the header of `sender`, the marker, and the text. */
+/** The body of a comment with a marker: the marker, the header of `sender`, and the text. */
 export function encodeComment(sender: string, title: string, marker: Marker, text?: string): string {
   // `<` and `>` are escaped, so that no value ends the HTML comment.
   const json = JSON.stringify(marker).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
-  return `**${sender}** (agent-mut agent): ${title}\n<!-- agent-mut:bus ${json} -->${text === undefined ? '' : `\n\n${text}`}`;
+  return `<!-- agent-mut:bus ${json} -->\n**${sender}** (agent-mut agent): ${title}${text === undefined ? '' : `\n\n${text}`}`;
 }
 
 export function parseComment(body: string): { marker: Marker; text: string } | undefined {

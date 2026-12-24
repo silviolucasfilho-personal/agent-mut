@@ -7,7 +7,7 @@ import { basename, join } from 'node:path';
 import type { parseArgs } from 'node:util';
 import { inputRefusal } from '../agents/action-registry.ts';
 import { runController, runInProgress } from '../agents/builtin.ts';
-import { Bus, cliPeerId, newPeerId } from '../bus/bus.ts';
+import { Bus, cliPeerId, newPeerId, startHeartbeat } from '../bus/bus.ts';
 import { BUS_OPS, runBusOp } from '../bus/ops.ts';
 import type { ClaudeCli } from '../agents/llm.ts';
 import { describeRun } from '../agents/run.ts';
@@ -84,8 +84,11 @@ export async function serve(ctx: CommandContext): Promise<number> {
     process.stderr.write(`Invalid --sync-interval: ${values['sync-interval']} (seconds, at least 15)\n`);
     return 2;
   }
+  // The web app is one peer for as long as it serves.
+  const peer = github && busFor(store, github, { id: newPeerId(), harness: 'web', agent: process.env.AGENT_MUT_AGENT });
   const app = createApp({
     store,
+    bus: peer,
     llm: newLlm(values.model),
     apiKeySet: anthropicApi !== undefined,
     github,
@@ -106,6 +109,7 @@ export async function serve(ctx: CommandContext): Promise<number> {
     const auto = app.autoSync?.on ? `, syncing on its own every ${interval} seconds` : ', syncing only when asked';
     process.stdout.write(github ? `Sharing through issues of ${github.repo}${auto}\n` : 'No GitHub repository found: working locally\n');
     app.autoSync?.start();
+    if (peer) startHeartbeat(peer, (error) => process.stderr.write(`agent-mut could not refresh its peer: ${error instanceof Error ? error.message : String(error)}\n`));
   });
   // The workspace stops on a signal: the traces still waiting are sent first.
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
@@ -141,7 +145,7 @@ export async function mcp(ctx: CommandContext, share: (store: Store) => Promise<
 const busFor = (store: Store, github: GitHub, peer: { id: string; harness: string; agent?: string }): Bus =>
   new Bus({ github, dir: store.dir, isAgent: (name) => store.getAgent(name) !== undefined, ...peer });
 
-/** `agent-mut bus peers|send|inbox [json]`: the operations of the MCP tools, as the peer saved in the workspace. */
+/** `agent-mut bus peers|send|inbox|claim|release [json]`: the operations of the MCP tools, as the peer saved in the workspace. */
 export async function bus(
   ctx: Pick<CommandContext, 'values' | 'positionals' | 'store' | 'github'>,
   env: Record<string, string | undefined> = process.env,
@@ -461,7 +465,9 @@ export async function act(ctx: CommandContext): Promise<number> {
     report = posted.report;
   } else {
     // The reader serves the Traces section and the `traces` tools of the agents this action starts.
-    const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined });
+    // Moves and steps claim as the command line's saved peer, so that `bus release` can release them.
+    const peer = github && busFor(store, github, { id: cliPeerId(store.dir, process.env), harness: 'cli', agent: process.env.AGENT_MUT_AGENT });
+    const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined, bus: peer });
     if (!app.runtime.has(name)) {
       process.stderr.write(`unknown action: ${name}\n`);
       return 1;
@@ -518,7 +524,9 @@ export async function run(ctx: CommandContext): Promise<number> {
     if (verb === 'status') for (const line of workingLines(liveBoard(live))) process.stdout.write(`${line}\n`);
     return report.status?.startsWith('⚠') ? 1 : 0;
   }
-  const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined });
+  // A run is a peer of its own.
+  const peer = verb === 'start' && github ? busFor(store, github, { id: newPeerId(), harness: 'run', agent: process.env.AGENT_MUT_AGENT }) : undefined;
+  const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined, bus: peer });
   const report = await store.withOrigin('cli', () => runAndReport(app.runtime, { name: `run.${verb}`, context }));
   process.stdout.write(`${report.status ?? 'Done.'}\n`);
   if (report.status?.startsWith('⚠')) return 1;
@@ -526,7 +534,9 @@ export async function run(ctx: CommandContext): Promise<number> {
     // Nobody else owns the run: this process works until it ends, and Ctrl-C stops it cleanly.
     const controller = runController(app.runtime.context);
     onStopSignal(['SIGINT'], () => void controller.stop());
+    const stopHeartbeat = peer && startHeartbeat(peer);
     await controller.idle();
+    stopHeartbeat?.();
     process.stdout.write(`${describeRun(controller.current, store, 12)}\n`);
   }
   return 0;

@@ -14,6 +14,7 @@ import type { GitHub } from '../../github/gh.ts';
 import { replacesDamaged } from '../../github/block-merge.ts';
 import { dropTrailingBlock } from '../../github/spec-block.ts';
 import { keepMine, syncOnce, takeTheirs } from '../../github/sync.ts';
+import { byHand } from '../claimed.ts';
 import { ANSWER_SURFACE, ARCHIVE_SURFACE } from '../dashboard.ts';
 import { recordStep, signedInLogin, stepRecorder } from '../step-trace.ts';
 import { errorMessage, textOf } from '../runtime.ts';
@@ -225,7 +226,7 @@ export const specAgent: Agent = {
       dashboard.closeSurface(ANSWER_SURFACE);
       dashboard.status(`Recorded ${answers.filter(Boolean).length} of ${answers.length} answers for "${spec.title}". The column's agent looks at it again on the next run.`);
     },
-    move: (input, context) => {
+    move: async (input, context) => {
       const id = specIdOf(context.store, input, 'card');
       const column = textOf(input, 'column', 60);
       const spec = context.store.getSpec(id);
@@ -233,7 +234,7 @@ export const specAgent: Agent = {
       if (spec && spec.column === column && context.dashboard.columnSorted(column)) {
         throw new Error(`The order of this column is fixed by its view (sorted), so "${spec.title}" cannot be reordered in it. Move it to another column, or reset the view.`);
       }
-      changeSpec(context, id, { column });
+      await byHand(context, id, column, () => changeSpec(context, id, { column }));
     },
     // The filter of the Done column: a mode, or a one-item list as the picker binds it. Only the display changes.
     doneFilter: (input, { dashboard }) => {
@@ -242,7 +243,7 @@ export const specAgent: Agent = {
       if (!found) throw new Error(`Pick a filter: ${DONE_MODES.map((m) => m.value).join(', ')}.`);
       dashboard.setDoneFilter(found.value);
     },
-    save: (input, context) => {
+    save: async (input, context) => {
       const selected = Array.isArray(input.column) ? input.column[0] : input.column;
       let body = typeof input.body === 'string' ? input.body.slice(0, 60_000) : undefined;
       let title: string | undefined = textOf(input, 'title', 200);
@@ -256,13 +257,16 @@ export const specAgent: Agent = {
         if (textHash(typed) === textHash(loaded)) title = body = undefined;
         else older = textHash(typed) !== textHash(before);
       }
-      const spec = changeSpec(context, id, {
-        title,
-        body,
-        column: typeof selected === 'string' ? selected : undefined,
-        // Absent from the action: the stored dependencies stay as they are.
-        dependencies: Array.isArray(input.dependencies) ? input.dependencies.filter((d): d is string => typeof d === 'string').map((d) => dependencyRef(context.store, d)) : undefined,
-      });
+      const column = typeof selected === 'string' ? selected : undefined;
+      const spec = await byHand(context, id, column, () =>
+        changeSpec(context, id, {
+          title,
+          body,
+          column,
+          // Absent from the action: the stored dependencies stay as they are.
+          dependencies: Array.isArray(input.dependencies) ? input.dependencies.filter((d): d is string => typeof d === 'string').map((d) => dependencyRef(context.store, d)) : undefined,
+        }),
+      );
       if (older && loaded && markOlderSave(context.store, id, loaded)) {
         const why = 'This spec changed elsewhere while you were editing; choose Keep mine or Take theirs.';
         context.store.log('spec', `saved "${spec.title}" from an editor with an older text, and marked it "conflict"`);

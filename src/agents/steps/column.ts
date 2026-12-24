@@ -17,6 +17,7 @@ import { logStep, recordStep, signedInLogin, traceRepo } from '../step-trace.ts'
 import { branchName } from '../repo.ts';
 import { DEFAULT_HARNESS, ensureInstalled, toolUnavailable } from '../harness.ts';
 import { createTraceTools } from '../trace-tools.ts';
+import { withClaim } from '../claimed.ts';
 import type { AgentOutcome, AgentRun } from '../run.ts';
 import { errorMessage, langfuseOf, messagesOf } from '../runtime.ts';
 import type { Context } from '../runtime.ts';
@@ -43,6 +44,11 @@ function movesOn(outcome: AgentOutcome): boolean {
  * When the outcome would move the card on, the critics of the column run first (see `criticize`).
  */
 export async function runColumnAgentOutcome(context: Context, specId: string, run: AgentRun = {}): Promise<AgentOutcome> {
+  // Without a bus there is nothing to claim, and the step starts at once.
+  return context.bus ? withClaim(context, specId, (claimed) => stepWithCritics(claimed, specId, run)) : stepWithCritics(context, specId, run);
+}
+
+async function stepWithCritics(context: Context, specId: string, run: AgentRun): Promise<AgentOutcome> {
   const outcome = await runAgentStep(context, specId, run);
   return movesOn(outcome) && !run.signal?.aborted ? criticize(context, specId, run, outcome) : outcome;
 }
@@ -408,7 +414,10 @@ function meteredLlm(
     if (spec) throw new BudgetStop('spec', spec);
     store.addUsage(specId, { modelRuns: 1 });
     if (record) store.saveRun({ ...record, use: { ...record.use, modelRuns: (record.use.modelRuns ?? 0) + 1 } });
-    return call();
+    const result = await call();
+    // Every result of a step is written after a model call: the claim is checked again in between.
+    await context.holding?.();
+    return result;
   };
   return {
     name: llm.name,

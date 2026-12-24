@@ -4,6 +4,7 @@
 import { shapeRefusal } from './action-registry.ts';
 import type { JsonObject, UserAction } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
+import type { Bus } from '../bus/bus.ts';
 import type { DoctorDeps } from '../cli/doctor.ts';
 import type { Git } from '../core/iteration.ts';
 import { UsageSum, roundSeconds } from '../core/ledger.ts';
@@ -33,6 +34,10 @@ export interface Context {
   traceId?: string;
   /** Reports the part of the column agent's step that runs now (the name of its trace observation) to the board; set only inside that step. */
   progress?: (phase: StepPhase, detail?: string) => void;
+  /** The peer of this process on the bus, which claims specs; undefined without GitHub. */
+  bus?: Bus;
+  /** Throws when the claim of the spec was lost; set only inside a column agent's step that holds one. */
+  holding?: () => Promise<void>;
   store: Store;
   surfaces: Surfaces;
   dashboard: Dashboard;

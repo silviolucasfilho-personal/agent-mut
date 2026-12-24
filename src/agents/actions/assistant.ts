@@ -9,6 +9,7 @@ import { errorMessage, textOf, tracedGeneration } from '../runtime.ts';
 import type { Agent, Context } from '../runtime.ts';
 import { isRecord } from '../steps/shared.ts';
 import { applyFlow } from './flow.ts';
+import { byHand } from '../claimed.ts';
 import { changeSpec } from './spec.ts';
 import { AGENTS_RULE, saveAgent } from './agents.ts';
 import { saveAssistant, settingsLine } from './settings.ts';
@@ -108,6 +109,13 @@ function workspaceState(context: Context): string {
   });
 }
 
+/** `applyOperation` for what a person asked for: a spec that it moves is claimed first, as a move by hand. */
+export async function applyByHand(context: Context, operation: Record<string, unknown>): Promise<string> {
+  const column = operation.op === 'updateSpec' && typeof operation.column === 'string' && operation.column ? operation.column : undefined;
+  if (column === undefined) return applyOperation(context, operation);
+  return await byHand(context, String(operation.id ?? ''), column, () => applyOperation(context, operation));
+}
+
 export function applyOperation(context: Context, operation: Record<string, unknown>): string {
   const { store, dashboard } = context;
   const text = (key: string): string | undefined => (typeof operation[key] === 'string' ? (operation[key] as string) : undefined);
@@ -190,7 +198,7 @@ export const assistant: Agent = {
         try {
           if (isRecord(operation) && operation.op === 'setFlow') await requireAdminStep(context, 'change-columns', 'change the board columns');
           if (isRecord(operation) && operation.op === 'saveAgent') await requireAdminStep(context, 'save-agent', AGENTS_RULE);
-          const done = applyOperation(context, isRecord(operation) ? operation : {});
+          const done = await applyByHand(context, isRecord(operation) ? operation : {});
           store.log('assistant', done);
           if (isRecord(operation) && operation.op === 'openScreen') opened.push(done.replace(/^opened the saved screen /, ''));
         } catch (error) {
