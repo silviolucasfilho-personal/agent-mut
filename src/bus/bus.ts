@@ -442,21 +442,21 @@ export class Bus {
     return (await this.claimsOn(issue)).live[0]?.marker.peer === this.id;
   }
 
-  /**
-   * Why a live claim keeps this peer from the spec, or undefined; nothing is written. A claim with a time limit (a
-   * session took the spec) counts also when it is this peer's: a step or a run of the same process leaves it alone.
-   */
-  async heldElsewhere(issue: number): Promise<HeldError | undefined> {
+  /** Why `take` would refuse the spec for its claims: any live claim, also one of this peer. Nothing is written. */
+  async heldClaim(issue: number): Promise<HeldError | undefined> {
     const claim = (await this.claimsOn(issue)).live[0];
-    return claim && this.holdsOff(claim) ? this.heldBy(issue, claim) : undefined;
+    return claim && this.heldBy(issue, claim);
   }
 
+  /** A claim with a time limit (a session took the spec) holds off also the peer that made it, for a step or a run. */
   private holdsOff({ marker }: Claim): boolean {
     return marker.peer !== this.id || marker.minutes !== undefined;
   }
 
   private heldBy(issue: number, { marker }: Claim): HeldError {
-    return new HeldError(`#${issue} is held by ${holderOf(marker)}.`);
+    // Our own claim without a time limit does not end by itself while this process lives.
+    const release = marker.peer === this.id && marker.minutes === undefined ? ' That claim is yours: call agent_mut_release for it first.' : '';
+    return new HeldError(`#${issue} is held by ${holderOf(marker)}.${release}`);
   }
 
   /**

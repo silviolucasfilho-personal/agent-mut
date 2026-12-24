@@ -83,20 +83,26 @@ const BLOCKED: Record<Block['why'], string> = {
   marked: 'it is marked "human needed"',
   conflict: 'it is in conflict with its issue',
   skipped: 'an agent is working on it',
-  claimed: 'somebody else holds it',
+  claimed: 'it is claimed',
   dependency: 'it waits for a dependency',
   wip: 'the next column is full',
   leased: 'files of its plan are leased',
   budget: 'its budget is reached',
 };
 
-/** Refuses a spec that GitHub knows to be further than this workspace does. Changes not shared yet win over GitHub. */
+/**
+ * Refuses a spec that GitHub knows to be further than this workspace does. A column or mark that was changed here and is
+ * not shared yet wins over GitHub; other unshared changes (the text, a comment) do not.
+ */
 async function upToDate(github: GitHub, spec: Spec, issue: number): Promise<void> {
   const remote = await github.getIssue(issue);
   if (remote.state !== 'open') throw new Error(`#${issue} is closed on GitHub.`);
-  if (spec.dirty) return;
-  const moved = remote.labels.some((label) => label.startsWith(FLOW_LABEL_PREFIX)) && !remote.labels.includes(columnLabel(spec.column));
-  if (moved || remote.labels.includes(HUMAN_LABEL)) {
+  // The column, archived state and mark as last synced (see `seenRest`); unknown, a dirty spec counts as changed here.
+  const seen = spec.seenRest === undefined ? undefined : (JSON.parse(spec.seenRest) as [string, boolean, boolean]);
+  const movedHere = spec.dirty && (!seen || seen[0] !== spec.column);
+  const markedHere = spec.dirty && (!seen || seen[2] !== (spec.humanNeeded !== undefined));
+  const moved = !movedHere && remote.labels.some((label) => label.startsWith(FLOW_LABEL_PREFIX)) && !remote.labels.includes(columnLabel(spec.column));
+  if (moved || (!markedHere && remote.labels.includes(HUMAN_LABEL))) {
     throw new Error(`#${issue} changed on GitHub (its column or the label "${HUMAN_LABEL}"); call agent_mut_sync and try again.`);
   }
 }

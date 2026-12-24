@@ -258,7 +258,8 @@ tool to hand the work in yet**: a session can take a spec, work on it and give i
 
 - `agent_mut_next_work` lists the specs you may take, filtered as a run filters them (claims, dependencies, WIP limits,
   leases of files and the spec's budget). Only columns whose agent rewrites the spec or commits are offered, not those
-  whose agent reviews or criticizes.
+  whose agent reviews or criticizes. A spec that your own server claimed with `agent_mut_claim`, or kept by a move by
+  hand, is not listed: `agent_mut_release` it first.
 - `agent_mut_take {"spec": "#12"}` claims the spec for 30 minutes and answers with the claim id, the spec's text as it
   is on GitHub, the agent's instructions, the findings of the last critic or review that asked for changes, unread
   messages, what to hand in, and a checkout on the spec's branch under `.agent-mut/sessions/`. A spec that changed
