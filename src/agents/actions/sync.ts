@@ -22,10 +22,12 @@ export const syncAgent: Agent = {
       autoSync?.succeeded();
     },
     // Turns automatic sync on or off; the choice is kept for this machine.
-    auto: (input, { dashboard, autoSync }) => {
+    auto: (input, { store, dashboard, autoSync }) => {
       if (!autoSync) throw new Error('No GitHub repository was found, so there is nothing to sync with.');
       const on = typeof input.on === 'boolean' ? input.on : !autoSync.on;
       autoSync.setOn(on);
+      // From the command line or over MCP the change is logged, so that what a harness changed can be seen.
+      if (store.origin) store.log('sync', `turned automatic sync ${on ? 'on' : 'off'}`);
       dashboard.status(on ? 'Automatic sync is on.' : 'Automatic sync is off. Use "Sync with GitHub" to share and pull.');
     },
   },

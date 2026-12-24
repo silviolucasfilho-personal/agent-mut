@@ -66,7 +66,7 @@ test('over stdio: initialize, ping, tools/list, board, spec_new and a dry-run ac
   assert.equal(hello.serverInfo.name, 'agent-mut');
   assert.match(hello.instructions, /agent-mut is a spec-driven workspace/);
   assert.match(hello.instructions, /dry_run[\s\S]*person says yes/);
-  assert.match(hello.instructions, /origin of every change is recorded/);
+  assert.match(hello.instructions, /origin of a change is recorded/);
   server.raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
   assert.deepEqual((await server.request('ping')).result, {});
 
@@ -243,6 +243,9 @@ test('spec_save and spec_move change the files, and each successful change is sh
   const saved = await t.call('spec_save', { id, title: 'Sign in', body: 'v2' });
   assert.equal(saved.isError, undefined, saved.content[0]!.text);
   assert.deepEqual([t.spec('Sign in').body, t.shared.length], ['v2', 2]);
+  // The edit leaves a line in Activity that names the harness.
+  const edit = new Store(t.dir, { readOnly: true }).activity().at(-1)!;
+  assert.deepEqual([edit.message, edit.origin], ['edited "Sign in" (title, body)', 'mcp:test']);
 
   // No agent on Build in a fresh flow, so the move starts nothing.
   const moved = await t.call('spec_move', { card: id, column: 'build' });
@@ -337,4 +340,19 @@ test('an agent started by a change during a run outlives the run: idle waits for
   await waiting;
   assert.equal(t.spec('Second').body, 'second, rewritten');
   assert.ok(t.shared.length > sharedBefore);
+});
+
+test('a line written after the action has returned, because the login was asked first, still names the harness', async () => {
+  const github = new FakeGitHub();
+  let answer!: (login: string) => void;
+  github.currentLogin = () => new Promise<string>((resolve) => (answer = resolve));
+  const dir = tempProject();
+  const tools = createTools({ projectDir: dir, port: 1, github, newLlm: () => new FakeLlm(), apiKeySet: false, langfuse: { ...noopLangfuse, enabled: true }, reader: undefined, share: async () => undefined });
+  const created = await tools.call('agent_mut_spec_new', { title: 'Login', body: 'v1' }, 'mcp:late')!;
+  assert.equal(created.isError, undefined, created.content[0]!.text);
+  const lines = (): Array<string | undefined> => new Store(dir, { readOnly: true }).activity().filter((entry) => entry.message.startsWith('created "Login"')).map((entry) => entry.origin);
+  assert.deepEqual(lines(), []);
+  answer('someone');
+  await until(() => lines().length === 1);
+  assert.deepEqual(lines(), ['mcp:late']);
 });

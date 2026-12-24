@@ -16,7 +16,7 @@ const VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
 export const INSTRUCTIONS = [
   'agent-mut is a spec-driven workspace of this project: specs move across the columns of a board, agents work on them, and GitHub issues are how they are shared. Start with agent_mut_board; agent_mut_actions lists what agent_mut_act can do.',
   'Before anything is removed or archived, call agent_mut_act with dry_run: true, tell the person what would be removed, and go on only after the person says yes.',
-  'The origin of every change is recorded: the activity log says which harness made it over MCP.',
+  'The origin of a change is recorded: its line in the activity log says which harness made it over MCP.',
 ].join('\n');
 
 const VERSION = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;

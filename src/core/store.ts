@@ -1191,8 +1191,14 @@ export class Store extends EventEmitter {
     }
   }
 
-  log(agent: string, message: string, traceId?: string): void {
-    const entry: LogEntry = { time: new Date().toISOString(), agent, message, ...(traceId ? { traceId } : {}), ...(this.originValue ? { origin: this.originValue } : {}) };
+  /** The origin of the action being run now, for a line that is written after the action has returned. */
+  get origin(): Origin | undefined {
+    return this.originValue;
+  }
+
+  /** `origin` is given by a caller that writes its line later than the action it belongs to; otherwise the current one is used. */
+  log(agent: string, message: string, traceId?: string, origin: Origin | undefined = this.originValue): void {
+    const entry: LogEntry = { time: new Date().toISOString(), agent, message, ...(traceId ? { traceId } : {}), ...(origin ? { origin } : {}) };
     this.logEntries.push(entry);
     if (this.logEntries.length > MAX_LOG) this.logEntries = this.logEntries.slice(-MAX_LOG);
     writeAtomic(join(this.dir, 'activity.jsonl'), this.logEntries.map((e) => JSON.stringify(e)).join('\n') + '\n');
