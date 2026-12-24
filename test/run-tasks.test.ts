@@ -7,7 +7,7 @@ import type { TestContext } from 'node:test';
 import { RENEW_MS } from '../src/agents/run-tasks.ts';
 import { RunController } from '../src/agents/run.ts';
 import type { WorkRequest, WorkResult } from '../src/agents/llm.ts';
-import { delegate } from '../src/agents/session-tasks.ts';
+import { delegate, openTasks } from '../src/agents/session-tasks.ts';
 import { Bus } from '../src/bus/bus.ts';
 import { readBudgets } from '../src/core/flow.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
@@ -146,6 +146,40 @@ test('the budget of the linked spec and of the run keep a task from starting', a
   assert.equal(s.llm.workRequests.length, 1);
   assert.deepEqual((await s.tasks()).map((t) => [t.done, t.holder]), [[false, undefined], [true, undefined], [false, undefined]]);
   assert.ok(run.steps.some((step) => /budget reached, spec: model runs 1\/1/.test(step.message)));
+});
+
+test('the budget of the run stops the agent of a task', { timeout: 30_000 }, async () => {
+  const s = await setup();
+  s.store.setFlow({ ...s.store.flow, budgets: readBudgets({ run: { modelRuns: 1 } }) }, { dirty: true });
+  const { task } = await delegate(s.asker, { request: 'Slow.', agent: 'helper' });
+  // Works until it is stopped: the run's own timer sees that its one model run is used.
+  s.llm.work = (request) =>
+    new Promise((_resolve, reject) => {
+      const abort = (): void => reject(new Error('aborted'));
+      if (request.signal!.aborted) abort();
+      else request.signal!.addEventListener('abort', abort);
+    });
+  await s.run();
+  assert.deepEqual((await s.tasks()).map((t) => [t.done, t.holder]), [[false, undefined]]);
+  assert.deepEqual(s.steps().map((entry) => [entry.delegated, entry.outcome]), [[task, 'budget-stopped']]);
+});
+
+test('a delegation marker with an id that delegate does not make is ignored', async () => {
+  const s = await setup();
+  await delegate(s.asker, { request: 'Do.', agent: 'helper' });
+  const comment = s.github.remoteComments.find((c) => c.body.includes('"delegation"'))!;
+  const made = comment.body;
+  const forged = 'x/../../../../evil';
+  comment.body = made.replace(/"id":"d-[0-9a-f]{12}"/, `"id":"${forged}"`).replace('"toAgent":"helper"', '"toHarness":"codex"');
+  await s.github.createComment(comment.number, made.replace(/"id":"d-[0-9a-f]{12}"/, `"id":"${forged}"`));
+  const worktrees = () => git(s.store.projectDir, 'worktree', 'list');
+  const before = worktrees();
+  await s.run();
+  assert.equal(s.llm.workRequests.length, 0);
+  assert.deepEqual(await openTasks(s.session('p-codex')), []);
+  assert.equal(worktrees(), before);
+  assert.equal(existsSync(join(s.store.projectDir, '..', 'evil')), false);
+  assert.equal(s.github.remoteComments.some((c) => c.body.includes('"claim"')), false);
 });
 
 test('two tasks of one spec in a parallel run do not pass its budget', async () => {

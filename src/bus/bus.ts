@@ -33,6 +33,8 @@ export const MAX_LEASE_MINUTES = 4 * 60;
 /** A poll asks again for this much before the newest comment seen, for comments that GitHub lists late. */
 const OVERLAP_MS = 30_000;
 const PEER_ID = /^p-[a-z0-9-]{1,38}$/;
+/** The id that `delegate` makes. A marker with any other is ignored: the id names the checkout of its task. */
+const DELEGATION_ID = /^d-[0-9a-f]{12}$/;
 
 export interface Peer {
   id: string;
@@ -634,7 +636,7 @@ export class Bus {
     const now = Date.parse(read.now);
     const text = (value: Marker[string]): string | undefined => (typeof value === 'string' ? value : undefined);
     const tasks = markers
-      .filter(({ marker }) => marker.type === 'delegation' && !marker.ended)
+      .filter(({ marker }) => marker.type === 'delegation' && !marker.ended && DELEGATION_ID.test(marker.id))
       .map(({ marker, text: request }): Delegation => {
         const claims = markers.filter(({ marker: m }) => m.type === 'claim' && m.delegated === marker.id && m.released !== 'lost');
         const open = claims.filter(({ comment, marker: m }) => !m.ended && !ending.has(comment.id));

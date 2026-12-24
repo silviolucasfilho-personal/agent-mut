@@ -48,6 +48,8 @@ export interface TaskRun {
   runId: string;
   /** Called once, right before the agent starts: counts it against the run budget, and throws when that is reached. */
   starting: () => void;
+  /** The limit of the run that was reached and stopped it, if one did. */
+  budgetReached: () => string | undefined;
 }
 
 /**
@@ -205,8 +207,9 @@ export async function doTask(context: Context, found: Delegation, run: TaskRun):
     await renewing;
     await release('gave_up');
     // The abort makes the agent fail with an error of its own: the limit is what is reported.
-    const failure = timeStop ? new BudgetStop('spec', timeStop) : error;
-    await record(timeStop ? 'budget-stopped' : 'failed', errorMessage(failure)).catch(problem('could not record the step'));
+    const runStop = run.signal.aborted ? run.budgetReached() : undefined;
+    const failure = timeStop ? new BudgetStop('spec', timeStop) : runStop ? new BudgetStop('run', runStop) : error;
+    await record(failure instanceof BudgetStop ? 'budget-stopped' : 'failed', errorMessage(failure)).catch(problem('could not record the step'));
     throw failure;
   } finally {
     clearInterval(clock);

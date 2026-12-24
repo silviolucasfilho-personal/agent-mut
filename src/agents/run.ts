@@ -417,7 +417,7 @@ export class RunController {
         store.saveRun({ ...run, use: { ...run.use, agentRuns: run.use.agentRuns + 1, modelRuns: (run.use.modelRuns ?? 0) + 1 } });
         this.step(runId, `${task.toAgent} works on the delegated task ${task.id}`, specId);
       };
-      const sent = await doTask(this.context, task, { signal, runId, starting });
+      const sent = await doTask(this.context, task, { signal, runId, starting, budgetReached: () => this.budgetReason });
       this.step(runId, sent ? `sent the result of the delegated task ${task.id} to ${sent.to}` : `left the delegated task ${task.id}: another worker has it or it is done`, specId);
     } catch (error) {
       this.step(runId, `the delegated task ${task.id} failed and can be taken again: ${short(errorMessage(error))}`, specId);
