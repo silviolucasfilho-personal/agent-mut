@@ -68,7 +68,9 @@ export function ghError(what: string, stderr: string, code: number): Error {
   const message = `${what} failed: ${stderr.trim() || `exit ${code}`}`;
   if (/rate limit|HTTP 429/i.test(stderr)) return new GitHubRateLimitError(`GitHub's rate limit is reached, try again later (${message})`);
   if (/HTTP 404/.test(stderr)) return new GitHubNotFoundError(message);
-  if (/error connecting|could not resolve host|dial tcp|connection (refused|reset)|timeout|unreachable|HTTP 5\d\d/i.test(stderr)) {
+  // Something that does not exist ("Could not resolve to a Repository …") is no network failure, whatever its name is.
+  if (/could not resolve to an? /i.test(stderr)) return new Error(message);
+  if (/error connecting|could not resolve host|dial tcp|connection (refused|reset)|i\/o timeout|handshake timeout|timeout exceeded|network is unreachable|no route to host|HTTP 5\d\d/i.test(stderr)) {
     return new GitHubUnreachableError(`GitHub could not be reached (${message})`);
   }
   return new Error(message);
@@ -444,7 +446,8 @@ export class GhCli implements GitHub {
       if (response.status !== 200 && !(response.status === 304 && condition.length > 0)) throw ghError('gh api', result.stderr || `HTTP ${response.status}`, result.code);
       const date = Date.parse(response.headers.get('date') ?? '');
       if (Number.isNaN(date)) throw new Error('gh api did not say the time of GitHub');
-      now = new Date(date).toISOString();
+      // The first page's time: a comment edited while later pages load is then read again by `since`.
+      now ||= new Date(date).toISOString();
       if (response.status === 304) return { comments: [], notModified: true, etag: query.etag, now };
       const rows = JSON.parse(response.body || '[]') as Array<{ id: number; issue_url?: string }>;
       const numbers = new Map(rows.map((row) => [row.id, Number(String(row.issue_url ?? '').split('/').pop())]));
