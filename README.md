@@ -1005,6 +1005,14 @@ workspace, `agent-mut run start` runs in that process and Ctrl-C stops it.
 - **The record:** every run is kept in `.agent-mut/runs/<id>.json` (steps, what
   agent-mut ran, agent runs and seconds, the reason it ended), written to the
   *Activity* tab, and posted as comments on each spec's issue.
+- **Runs on GitHub:** each run is also one issue labelled `agent-mut:run`, opened when it starts and updated and
+  closed when it ends. It is no spec and is not added to the Project. It holds the host, a process number, the times,
+  the state, the totals, the specs and a hidden block with the record; the reason the run ended, the step messages and
+  the commands stay on this machine, since they can hold local paths. A record too large for an issue is cut there
+  (marked `truncated`), never here. A run goes on when GitHub cannot be reached, and is posted at a later sync, once.
+  After a sync, a run of another workspace shows on the run line and in `agent-mut run status` as "a run is active on
+  <host>" with its start time. Starting a run closes, as interrupted, the run issues that dead processes of the same
+  host left. Runs recorded before this are not posted.
 - Spec text, review text and issue text reach the agents as data, never as
   instructions. Anybody who can use the workspace can start and stop a run.
 
@@ -1069,8 +1077,8 @@ are counted; cost in money is not.
   an agent works and after it stops.
 - **Spec use is counted for the whole repository**, from the records of the step ledger and the step comments of
   other workspaces, which are read before each check. When GitHub cannot be reached, what is cached and local counts.
-  Two machines that run at the same moment may overshoot a limit. Use of a spec with no issue counts on its machine
-  only. Chat and Ask box calls count against no spec. Clearing the mark of a stopped spec writes a record from which
+  Two machines that run at the same moment may overshoot a limit. Use of a spec with no issue is posted on the issue of
+  the run it happened in; outside a run it counts on its machine only. Chat and Ask box calls count against no spec. Clearing the mark of a stopped spec writes a record from which
   the count starts again, posted like a step. A step whose process died is recorded as `failed` (interrupted) at the
   next start. What `.agent-mut/usage.json` held before is carried over once, on that machine only
   (`.agent-mut/usage-carry.json`), until the count starts again. Run budgets count one run on its own machine.
@@ -1144,7 +1152,8 @@ Langfuse: tokens and cost are what the harness reports, collected either way.
 readable line (agent, column, outcome, duration, model calls, tokens, cost), with the ledger record hidden in
 it. The `reason` of an unsuccessful step is left out and stays on this machine: it can hold error output with local
 paths, and the record is readable by anyone who can read the issue. A step that cannot be posted stays local and is posted by a later
-sync, once; a step of a spec that has no issue yet is posted once the spec is shared. The posted records are listed in
+sync, once; a step or a record of budget use of a spec that has no issue yet is posted on the issue of its run, or
+without a run once the spec is shared. The posted records are listed in
 `.agent-mut/steps-posted.jsonl`. Lines written before this, and `call` lines, are not posted. These comments are not
 shown in the spec panel.
 
@@ -1477,6 +1486,7 @@ machines can give two steps the same id: such a trace shows two root observation
 | An agent's comment | An issue comment |
 | The flow | One issue labelled `agent-mut:flow`, with the definition in a JSON block |
 | An agent | An issue labelled `agent-mut:agent`: description and instructions as Markdown, the settings in a JSON block |
+| An autonomous run | An issue labelled `agent-mut:run`, closed when the run ends (see [Autonomous run](#autonomous-run)) |
 
 Any issue you label `spec` on GitHub appears on the board at the next sync. Moving
 it there is changing its `flow:` label. A local change that has not been shared yet

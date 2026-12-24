@@ -24,7 +24,7 @@ export interface Marker {
 const COMMENT = /^<!-- agent-mut:bus (\{[^\n]*\}) -->(?:\n\*\*[^*\n]+\*\* \(agent-mut agent\):[^\n]*)?(?:\n\n?([\s\S]*))?$/;
 
 // `<` and `>` are escaped, so that no value ends the HTML comment.
-const hidden = (value: unknown): string => JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+export const hidden = (value: unknown): string => JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
 
 /** The body of a comment with a marker: the marker, the header of `sender`, and the text. */
 export function encodeComment(sender: string, title: string, marker: Marker, text?: string): string {

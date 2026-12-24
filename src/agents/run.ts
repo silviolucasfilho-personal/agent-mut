@@ -3,6 +3,7 @@
 // reached or somebody stops it. One run at a time; the record of every run is kept
 // in `.agent-mut/runs/`, and its steps go to the activity log and to each spec's issue.
 
+import { hostname } from 'node:os';
 import { HeldError } from '../bus/bus.ts';
 import type { Bus } from '../bus/bus.ts';
 import { planFiles } from '../bus/paths.ts';
@@ -15,6 +16,8 @@ import type { HumanQuestion, HumanQuestions } from '../core/questions.ts';
 import { CLAIM_HOURS, claimActivity, dependencyCycles, isStale, nextSpec, skipReason, waitingFor } from '../core/select.ts';
 import type { Selection } from '../core/select.ts';
 import type { RunLimits, RunRecord, RunSkip, Spec, Store } from '../core/store.ts';
+import { flushOutbox } from '../github/outbox.ts';
+import { processAlive } from '../github/run-issue.ts';
 import type { TraceRecorder } from '../langfuse.ts';
 import { RUN_STEP, runTrace, seedTraceId, stepMetadata } from '../trace-step.ts';
 import type { Outcome, RunDecision } from '../trace-step.ts';
@@ -81,9 +84,14 @@ export function limitFrom(value: unknown, fallback: number, max: number): number
   return typeof number === 'number' && Number.isInteger(number) && number >= 1 ? Math.min(number, max) : fallback;
 }
 
+/** One line for each run that is open on GitHub and is not one of this workspace. */
+const activeElsewhere = (store: Store): string[] =>
+  store.remoteRuns().map((run) => `a run is active on ${run.host}, started ${run.startedAt.slice(0, 19).replace('T', ' ')} UTC (#${run.issue})`);
+
 /** The run as text for the status line and the command line; `steps` is how many of the last steps to show. */
 export function describeRun(run: RunRecord | undefined, store: Store, steps = 0): string {
-  if (!run) return 'No run yet. Start one to let the agents work through the board.';
+  const others = activeElsewhere(store);
+  if (!run) return ['No run yet. Start one to let the agents work through the board.', ...others].join(' · ');
   const title = (id: string | undefined): string => (id ? `"${store.getSpec(id)?.title ?? id}"` : '');
   const state =
     run.status === 'running'
@@ -93,7 +101,7 @@ export function describeRun(run: RunRecord | undefined, store: Store, steps = 0)
   const used = `model runs ${run.use.modelRuns ?? 0}/${budget.modelRuns}, time ${(run.use.seconds / 3600).toFixed(1)}/${budget.hours} h`;
   const head = `Run ${run.id} ${state} · ${run.specs.length}/${run.limits.maxSpecs} specs · ${run.use.agentRuns} agent runs · ${run.use.seconds}s · budget ${used}`;
   const last = run.steps.slice(-steps).map((step) => `  ${step.time.slice(11, 19)} ${step.message}`);
-  return [head, ...(steps > 0 ? last : [])].join('\n');
+  return [[head, ...others].join(' · '), ...(steps > 0 ? last : [])].join('\n');
 }
 
 export class RunController {
@@ -140,8 +148,13 @@ export class RunController {
     const { store } = this.context;
     if (this.active) throw new Error(`Run ${this.active.id} is still going. Stop it first.`);
     // A record that says "running" but belongs to no live run was cut off when agent-mut closed.
-    for (const old of store.runs().filter((r) => r.status === 'running')) {
-      store.saveRun({ ...old, status: 'stopped', endedAt: now(), current: undefined, stopReason: 'agent-mut was closed while the run was going' });
+    for (const loaded of store.runs().filter((r) => r.status === 'running')) {
+      // Another process of this host may run it, or have ended it since this one read it.
+      const old = store.readRun(loaded.id) ?? loaded;
+      const elsewhere = old.host === hostname() && old.pid !== process.pid && processAlive(old.pid ?? 0);
+      if (old.status !== 'running' || elsewhere) continue;
+      const interrupted = old.outbox ? { interrupted: true as const } : {};
+      store.saveRun({ ...old, ...interrupted, status: 'stopped', endedAt: now(), current: undefined, stopReason: 'agent-mut was closed while the run was going' });
     }
     const base = `r${Date.now().toString(36)}`;
     let id = base;
@@ -158,6 +171,9 @@ export class RunController {
       specs: [],
       steps: [],
       use: { agentRuns: 0, seconds: 0, modelRuns: 0 },
+      outbox: true,
+      host: hostname(),
+      pid: process.pid,
     };
     store.saveRun(record);
     this.step(record.id, `started (at most ${record.limits.maxSpecs} specs, ${record.limits.maxRounds} rounds each, ${record.limits.maxParallelBuilds} at a time)`);
@@ -175,7 +191,13 @@ export class RunController {
         this.failure = `the run failed: ${errorMessage(error)}`;
         this.finish(record.id, 'finished', this.failure, Date.parse(record.startedAt));
       });
-    active.done = this.traced(record, work)
+    // With GitHub, the run's issue is opened before the work and closed after it.
+    const published = async (): Promise<void> => {
+      await this.publish(true);
+      await this.traced(record, work);
+      await this.publish(false);
+    };
+    active.done = (this.context.github ? published() : this.traced(record, work))
       .finally(() => {
         clearInterval(timer);
         this.active = undefined;
@@ -191,6 +213,15 @@ export class RunController {
     this.active.abort.abort();
     await this.active.done;
     return true;
+  }
+
+  // The issue of the run
+
+  /** Posts the run records as issues. A failure never stops the run: the record stays and is posted later. */
+  private async publish(closeDead: boolean): Promise<void> {
+    const { store, github } = this.context;
+    const { problem } = await flushOutbox(store, github!, { closeDead });
+    if (problem) store.log('run', `the run is not recorded on GitHub yet and is tried again at the next sync: ${problem}`);
   }
 
   // The trace of the run

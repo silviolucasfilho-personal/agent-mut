@@ -15,8 +15,11 @@ const OVERLAP_MS = 60_000;
 /** The ledger record of a step marker; undefined when it lacks what the views read. */
 function recordOf(marker: StepMarker): StepEntry | UsageEntry | undefined {
   const { v: _v, outbox: _outbox, ...record } = marker;
-  // Without its issue a record would keep the card id of the machine that posted it, which may be another card here.
-  return isEntry(record) && record.kind !== 'call' && typeof record.issue === 'number' && !Number.isNaN(Date.parse(record.time)) ? record : undefined;
+  if (!isEntry(record) || record.kind === 'call' || Number.isNaN(Date.parse(record.time))) return undefined;
+  if (typeof record.issue === 'number') return record;
+  // Without its issue a record would keep the card id of the machine that posted it, which may be another card here. A
+  // step or usage record of a run whose spec has no issue (posted on the run issue) is named after its run instead.
+  return record.issue === undefined && typeof record.run === 'string' ? { ...record, spec: `run:${record.run}` } : undefined;
 }
 
 /** Brings the cache up to date. Never throws: after a failure the cache stays as it was, and the next read tries again. */

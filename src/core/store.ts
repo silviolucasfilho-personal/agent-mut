@@ -139,7 +139,23 @@ export interface RunRecord {
   stopReason?: string;
   /** The specs the run left alone, one entry per spec with the newest reason. Absent in records written before the run report. */
   skipped?: RunSkip[];
+  /** The run is to be posted as an issue. A record without it is old history, which is never posted on its own. */
+  outbox?: true;
+  /** The host and process that ran it, so that a later start on the host can tell that it died. */
+  host?: string;
+  pid?: number;
+  /** The process of the run ended before the run did. */
+  interrupted?: true;
 }
+
+/** The open run issues as last read from GitHub: `.agent-mut/runs-remote.json`. */
+export interface RemoteRuns {
+  /** The repository they were read from. */
+  repo?: string;
+  runs: Array<{ id: string; host: string; startedAt: string; issue: number }>;
+}
+
+const REMOTE_RUNS_FILE = 'runs-remote.json';
 
 /** What the agents of one spec have used so far; it is compared with the spec budget. */
 export interface SpecUsage {
@@ -502,6 +518,7 @@ export class Store extends EventEmitter {
   private readonly specMap = new Map<string, Spec>();
   private readonly agentMap = new Map<string, AgentDef>();
   private readonly runMap = new Map<string, RunRecord>();
+  private remoteRunsValue: RemoteRuns = { runs: [] };
   private readonly commentMap = new Map<string, SpecComment[]>();
   private logEntries: LogEntry[] = [];
   /** What `usage.json` held before the records counted the usage. */
@@ -630,11 +647,12 @@ export class Store extends EventEmitter {
       if (Array.isArray(saved)) this.commentMap.set(id, saved as SpecComment[]);
     }
 
-    for (const file of list('runs')) {
-      if (!file.endsWith('.json')) continue;
-      const run = readJson(join(this.dir, 'runs', file)) as RunRecord | undefined;
-      if (run && typeof run.id === 'string' && SAFE_ID.test(run.id) && Array.isArray(run.steps) && Array.isArray(run.specs)) this.runMap.set(run.id, run);
+    for (const id of this.runIds()) {
+      const run = this.readRun(id);
+      if (run) this.runMap.set(run.id, run);
     }
+    const remoteRuns = readJson(join(this.dir, REMOTE_RUNS_FILE)) as RemoteRuns | undefined;
+    if (Array.isArray(remoteRuns?.runs)) this.remoteRunsValue = remoteRuns;
 
     for (const file of list('agents')) {
       if (!file.endsWith('.md')) continue;
@@ -875,9 +893,10 @@ export class Store extends EventEmitter {
 
   /**
    * Counts use (synchronously, so two agent runs never count the same slot): into the record of the spec's running step,
-   * or without one into a usage record of its own. `attempts: 0` in `set` marks a clean step.
+   * or without one into a usage record of its own. `attempts: 0` in `set` marks a clean step, and `run` names the run
+   * that a record of its own belongs to (a step's record has its run already).
    */
-  addUsage(specId: string, add: Partial<Pick<SpecUsage, 'modelRuns' | 'attempts' | 'seconds'>>, set: { attempts?: 0; stoppedBy?: string } = {}): SpecUsage {
+  addUsage(specId: string, add: Partial<Pick<SpecUsage, 'modelRuns' | 'attempts' | 'seconds'>>, set: { attempts?: 0; stoppedBy?: string; run?: string } = {}): SpecUsage {
     if (!SAFE_ID.test(specId)) throw new Error(`Invalid spec id: ${specId}`);
     const used = { modelRuns: add.modelRuns ?? 0, attempts: add.attempts ?? 0, seconds: add.seconds ?? 0 };
     const stopped = set.stoppedBy === undefined ? {} : { stopped: set.stoppedBy };
@@ -887,7 +906,7 @@ export class Store extends EventEmitter {
       if (set.attempts === 0) open.clean = true;
       this.saveOpen(Object.assign(open, stopped));
     } else if (used.modelRuns || used.attempts || used.seconds || set.stoppedBy !== undefined) {
-      this.appendUsage(specId, { used, ...stopped });
+      this.appendUsage(specId, { used, ...stopped, ...(set.run === undefined ? {} : { run: set.run }) });
     }
     this.emit('change', 'specs');
     return this.usage(specId);
@@ -901,7 +920,7 @@ export class Store extends EventEmitter {
     this.emit('change', 'specs');
   }
 
-  private appendUsage(specId: string, fields: Pick<UsageEntry, 'used' | 'stopped' | 'reset'>): void {
+  private appendUsage(specId: string, fields: Pick<UsageEntry, 'used' | 'stopped' | 'reset' | 'run'>): void {
     const at = new Date().toISOString();
     const issue = this.specMap.get(specId)?.issue;
     this.appendStep({ kind: 'usage', id: randomUUID(), outbox: true, time: at, ended: at, seconds: 0, spec: specId, ...(issue === undefined ? {} : { issue }), agent: 'budget', outcome: 'done', ...fields });
@@ -979,6 +998,31 @@ export class Store extends EventEmitter {
 
   getRun(id: string): RunRecord | undefined {
     return this.runMap.get(id);
+  }
+
+  /** The ids of the run files, also of runs another process saved since this store was loaded. */
+  runIds(): string[] {
+    const dir = join(this.dir, 'runs');
+    return existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.json')).map((file) => file.slice(0, -5)) : [];
+  }
+
+  /** A run as its file holds it now, which may be newer than `getRun`'s when another process runs it. */
+  readRun(id: string): RunRecord | undefined {
+    if (!SAFE_ID.test(id)) return undefined;
+    const run = readJson(join(this.dir, 'runs', `${id}.json`)) as RunRecord | undefined;
+    return run && typeof run.id === 'string' && SAFE_ID.test(run.id) && Array.isArray(run.steps) && Array.isArray(run.specs) ? run : undefined;
+  }
+
+  /** The open run issues of runs this workspace has no record of. */
+  remoteRuns(): RemoteRuns['runs'] {
+    return this.remoteRunsValue.runs.filter((run) => !this.runMap.has(run.id));
+  }
+
+  saveRemoteRuns(next: RemoteRuns): void {
+    if (JSON.stringify(next.runs) === JSON.stringify(this.remoteRunsValue.runs)) return;
+    this.remoteRunsValue = next;
+    writeAtomic(join(this.dir, REMOTE_RUNS_FILE), JSON.stringify(next) + '\n');
+    this.emit('change', 'runs');
   }
 
   saveRun(run: RunRecord): void {
