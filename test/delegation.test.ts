@@ -36,6 +36,7 @@ test('delegate takes exactly one address, refuses an external agent and posts on
   await assert.rejects(delegate(s.asker, { request: 'Do.', agent: 'outside' }), /external.*delegate to a harness/);
   await assert.rejects(delegate(s.asker, { request: 'Do.', agent: 'nobody' }), /no agent/);
   await assert.rejects(delegate(s.asker, { request: 'Do.', harness: 'nothing' }), /no harness/);
+  await assert.rejects(delegate(s.asker, { request: 'Do.', harness: 'anthropic-api' }), /No session runs on/);
   await assert.rejects(delegate(s.asker, { request: ' ', harness: 'codex' }), /empty/);
   await assert.rejects(delegate(s.asker, { request: 'x'.repeat(MAX_BODY + 1), harness: 'codex' }), /at most/);
   assert.equal(s.github.remoteComments.some((c) => c.body.includes('"delegation"')), false);
@@ -72,6 +73,16 @@ test('one session holds a task: a second claim is refused, after give_up or expi
   assert.equal((await openTasks(one)).length, 1);
   await takeTask(one, task);
   await assert.rejects(handInTask(two, task, second.claim, 'Late.', report), /claimed again/);
+});
+
+test('a session is not offered its own task and cannot take it; harness names match in any case', async () => {
+  const s = await setup();
+  const own = s.session('p-own', 'Codex-MCP-Client');
+  const { task } = await delegate(own, { request: 'Do.', harness: 'codex' });
+  assert.deepEqual(await openTasks(own), []);
+  await assert.rejects(takeTask(own, task), /yourself/);
+  assert.deepEqual((await openTasks(s.session('p-two', 'Codex-MCP-Client'))).map((t) => t.id), [task]);
+  await takeTask(s.session('p-two', 'CODEX'), task);
 });
 
 test('of two sessions that both write a claim before either reads, one wins', async () => {
@@ -144,8 +155,24 @@ test('over MCP: a task without a spec is delegated, taken and handed in, and ano
     assert.equal(answer.isError, undefined, answer.content[0]!.text);
     return answer.structuredContent;
   };
-  const task = (await call('delegate', { request: 'Name it.', harness: 'grok' })).task as string;
-  assert.deepEqual(((await call('next_work')).tasks as Array<{ id: string }>).map((t) => t.id), [task]);
+  // Asked by another session: nobody is offered a task of its own.
+  const { task } = await delegate(s.asker, { request: 'SECRET-REQUEST', harness: 'grok' });
+  await call('delegate', { request: 'Mine.', harness: 'grok' });
+  const listing = await tools.call('agent_mut_next_work', {}, 'mcp:test')!;
+  assert.equal(JSON.stringify(listing).includes('SECRET-REQUEST'), false);
+  assert.deepEqual((listing.structuredContent.tasks as Array<{ task: string; from: string }>).map((t) => [t.task, t.from]), [[task, 'p-asker']]);
+  const others: Array<[string, Record<string, string>]> = [
+    ['take', {}],
+    ['hand_in', { claim: 'c-0123456789ab', summary: 'S.' }],
+    ['give_up', { claim: 'c-0123456789ab', reason: 'R.' }],
+  ];
+  for (const [name, rest] of others) {
+    for (const which of [{}, { spec: `#${s.issue}`, task: task }] as Array<Record<string, string>>) {
+      const refused = await tools.call(`agent_mut_${name}`, { ...rest, ...which }, 'mcp:test')!;
+      assert.equal(refused.isError, true);
+      assert.match(refused.content[0]!.text, /exactly one of `spec` or `task`/);
+    }
+  }
   const brief = await call('take', { task });
   assert.equal(brief.spec, undefined);
   await call('hand_in', { task, claim: brief.claim as string, summary: 'Named.', text: 'Mux.', tokensIn: 5, cost: 0.5 });

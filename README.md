@@ -294,8 +294,11 @@ spec (`"spec": "#12"`). Name exactly one of `harness` or `agent`; an external ag
 waits for a run that does delegated tasks, **which this version does not do yet**: delegate to a harness for now.
 
 - A session sees the tasks for its harness in `agent_mut_next_work` (its MCP client name is the harness id, or starts
-  with it and `-`), takes one with `agent_mut_take {"task": "d-…"}` (the request and the linked spec, no checkout), and
-  answers with `agent_mut_hand_in {"task": "d-…", "claim": "c-…", "summary": "…", "text": "…"}`.
+  with it and `-`, in any case of letters), takes one with `agent_mut_take {"task": "d-…"}` (the request and the linked
+  spec, no checkout), and answers with `agent_mut_hand_in {"task": "d-…", "claim": "c-…", "summary": "…", "text": "…"}`.
+  The names that real clients send are not verified, so a client may never match its harness.
+- The harness is that of a session, so `anthropic-api` is refused. The session that asked is not offered its own task
+  and cannot take it.
 - One session holds a task, for 30 minutes, as with a spec; `agent_mut_give_up` or the time limit frees it. A session
   that holds a task cannot delegate.
 - The summary and result go to the asker as one message (`agent_mut_inbox`), at most 8,000 characters together. No

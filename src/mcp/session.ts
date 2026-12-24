@@ -72,7 +72,9 @@ export const SESSION_TOOLS: Record<string, (context: Context, input: JsonObject,
     const lines = specs.map((offer) => `#${offer.issue} ${offer.title} (${offer.column}, ${offer.agent}; hand in ${offer.handIn}): ${offer.why}`);
     const tasks = await openTasks(context);
     lines.push(...tasks.map((task) => `task ${task.id}${task.spec === undefined ? '' : ` about #${task.spec}`}, from ${task.fromAgent ?? task.from}: for your harness and held by nobody`));
-    return { text: lines.join('\n') || 'Nothing to take.', data: { specs, tasks } };
+    // The request is read with `take`, which tags it as written by another: a listing does not carry it.
+    const listed = tasks.map(({ id, spec, from, fromAgent }) => ({ task: id, spec, from, fromAgent }));
+    return { text: lines.join('\n') || 'Nothing to take.', data: { specs, tasks: listed } };
   },
   async delegate(context, input) {
     const { task } = await delegate(context, input as unknown as Parameters<typeof delegate>[1]);

@@ -26,13 +26,17 @@ export interface TaskBrief {
 }
 
 /** Whether a task for the harness `to` is for a session of `harness`, the client name it connected with (`codex-mcp-client`). */
-const addressed = (to: string | undefined, harness: string): boolean => to !== undefined && (harness === to || harness.startsWith(`${to}-`));
+const addressed = (to: string | undefined, harness: string): boolean => {
+  const [name, wanted] = [harness.toLowerCase(), to?.toLowerCase()];
+  return wanted !== undefined && (name === wanted || name.startsWith(`${wanted}-`));
+};
 
 export async function delegate(context: Context, input: { request: string; spec?: string; agent?: string; harness?: string }): Promise<{ task: string }> {
   const { bus } = connected(context);
   const { request, spec, agent, harness } = input;
   if ((agent === undefined) === (harness === undefined)) throw new Error('Name exactly one of `agent` or `harness`.');
   if (harness !== undefined && !harnessById(harness)) throw new Error(`There is no harness "${harness}".`);
+  if (harness !== undefined && harnessById(harness)!.kind !== 'cli') throw new Error(`No session runs on "${harness}": name the harness of a session, such as codex or claude.`);
   if (agent !== undefined) {
     const known = context.store.getAgent(agent);
     if (!known) throw new Error(`There is no agent "${agent}".`);
@@ -47,10 +51,13 @@ export async function delegate(context: Context, input: { request: string; spec?
   return { task: id };
 }
 
-/** The tasks that this session may take: addressed to its harness, not done and held by nobody. */
+/**
+ * The tasks that this session may take: addressed to its harness, not done, held by nobody and not asked by itself,
+ * since its inbox never shows a message of its own.
+ */
 export async function openTasks(context: Context): Promise<Delegation[]> {
   const { bus } = connected(context);
-  return (await bus.delegations()).tasks.filter((task) => !task.done && !task.holder?.live && addressed(task.toHarness, bus.harness));
+  return (await bus.delegations()).tasks.filter((task) => !task.done && !task.holder?.live && task.from !== bus.id && addressed(task.toHarness, bus.harness));
 }
 
 export async function takeTask(context: Context, id: string): Promise<TaskBrief> {
@@ -61,6 +68,7 @@ export async function takeTask(context: Context, id: string): Promise<TaskBrief>
     if (!task) throw new Error(`There is no delegated task "${id}"; agent_mut_next_work lists what you may take.`);
     if (!addressed(task.toHarness, bus.harness)) throw new Error(`Task ${id} is for ${task.toAgent ? `the agent ${task.toAgent}` : `a session of ${task.toHarness}`}.`);
     if (task.done) throw new Error(`Task ${id} is done.`);
+    if (task.from === bus.id) throw new Error(`You asked for task ${id} yourself; another session has to take it.`);
     return { issue, task };
   };
   const { issue } = await read();
