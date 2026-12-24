@@ -566,8 +566,8 @@ screen that is open closes it).
   `screens.save`: only agent-mut's button under the screen may.
 - **Where they are kept:** one JSON file per screen in `.agent-mut/views/screens/<id>.json`
   (`{id, name, source, savedAt, components}`; the file is named by an id, not by the name). They survive a restart, are
-  the same in every browser tab (a tab sees a change the next time the list is drawn) and are of this machine: sync
-  never reads or shares them.
+  the same in every browser tab (a tab sees a change the next time the list is drawn) and are shared by sync (see
+  [Shared views](#shared-views)).
 - **A file is checked each time it is read**, with the catalog check and the action limit of a generated screen. A file
   that is not JSON, or whose components fail, stays in the list with a one-line note ("This screen cannot be opened:
   …") and without *Open*, and the refusal is written once to the activity log (agent `views`); the workspace starts
@@ -584,8 +584,8 @@ agent-mut act screens.open '{"id":"<id>"}'      # also screens.rename {"id","nam
 ## Customizations
 
 A customization is a list of changes on top of one built-in tab (Board, Flow, Agents, Activity, Steps, Archived,
-Dependencies, Insights, Screens), kept in `.agent-mut/views/custom/<tab>.json` as `{"screenId","changes"}`. It is local
-to this machine (never shared) and is shown without the model, in the app and in `agent-mut render`. Each change aims at
+Dependencies, Insights, Screens), kept in `.agent-mut/views/custom/<tab>.json` as `{"screenId","changes"}`. It is shared
+by sync (see [Shared views](#shared-views)) and is shown without the model, in the app and in `agent-mut render`. Each change aims at
 a component by a stable id (for example `iteration_row` on the Board tab) and is one of `hide`, `move`, `set` (text,
 label and style properties only) or `add` (components with ids starting `user_`, sending only the actions of a
 generated screen). Because the changes sit on top of the built-in tab, a new column or button of agent-mut still shows.
@@ -681,6 +681,20 @@ Changes that are refused (an action or binding change, the Customize or Reset co
 may not send) are not previewed; a message says why. To go back to the built-in tab, use **Reset to default** in the
 mark; it is on tabs and panels only. A screen that is open in another browser tab shows a saved customization the next
 time it loads that screen; when two tabs save the same screen, the last write wins.
+
+## Shared views
+
+Saved screens and customizations are kept in one issue labelled `agent-mut:views` (the lowest number if there are
+several), made when there is first a view to share. Its body holds one JSON block per view. It is no spec and is not
+added to the Project.
+
+- A sync carries added, changed and deleted views both ways, view by view. A view changed here and on GitHub takes
+  GitHub's version, which the activity log says. A change is shared at the next scheduled or manual sync.
+- **Only an admin's edit is applied**, so only an admin's workspace writes the issue: a member's own screens and
+  customizations stay on the member's machine, which the activity log says.
+- When the views no longer fit in the body of an issue (65,536 characters), nothing is written, the sync says so, and
+  the views stay local.
+- An issue body that cannot be read whole (a damaged block) is left as it is and changes nothing here.
 
 ## Harnesses
 
@@ -1487,6 +1501,7 @@ machines can give two steps the same id: such a trace shows two root observation
 | The flow | One issue labelled `agent-mut:flow`, with the definition in a JSON block |
 | An agent | An issue labelled `agent-mut:agent`: description and instructions as Markdown, the settings in a JSON block |
 | An autonomous run | An issue labelled `agent-mut:run`, closed when the run ends (see [Autonomous run](#autonomous-run)) |
+| Saved screens and customizations | One issue labelled `agent-mut:views`, a JSON block per view (see [Shared views](#shared-views)) |
 
 Any issue you label `spec` on GitHub appears on the board at the next sync. Moving
 it there is changing its `flow:` label. A local change that has not been shared yet

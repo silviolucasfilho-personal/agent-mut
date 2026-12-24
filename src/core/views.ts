@@ -1,6 +1,6 @@
 // Views: what the user saved of the interface, kept in `.agent-mut/views/` and shown without the model. A saved
 // screen is a generated screen (the Ask box's `showSurface`, the chat's `screen`) stored under a name, one JSON file
-// per screen in `.agent-mut/views/screens/`. Views are of this machine: sync never reads or shares them.
+// per screen in `.agent-mut/views/screens/`. Sync shares the views through one issue (see `github/views-issue.ts`).
 //
 // A stored view is not trusted: every read checks it again with the catalog validator and the action limit of a
 // generated screen. A file that fails gives a one-line note instead of the screen, and is written to the log once;
@@ -44,6 +44,8 @@ export interface ScreenEntry {
 }
 
 const SAFE_ID = /^[a-z0-9-]+$/;
+/** The key of a shared view: a saved screen or a customization, by the name of its file. */
+export const VIEW_KEY = /^(screen|custom)\/([a-z0-9-]+)$/;
 
 /** How the Screens tab and `agent-mut screens` name a source. */
 export const sourceLabel = (source: ScreenSource | ''): string => (source === 'ask' ? 'the Ask box' : source === 'chat' ? 'the chat' : 'unknown');
@@ -161,6 +163,42 @@ export class ViewStore {
     if (!entry) throw new Error(NO_SAVED_SCREEN);
     rmSync(join(this.screensDir, `${id}.json`), { force: true });
     return entry;
+  }
+
+  // What sync shares: the files as they are, by key. They are checked when they are read to be shown, not here.
+
+  /** Every view as its file holds it, and the keys of the files that cannot be read. */
+  shared(): { views: Map<string, Record<string, unknown>>; unreadable: string[] } {
+    const views = new Map<string, Record<string, unknown>>();
+    const unreadable: string[] = [];
+    for (const [kind, dir] of [['screen', this.screensDir], ['custom', this.customDir]] as const) {
+      // A folder that cannot be listed throws: its views must not count as deleted.
+      for (const file of existsSync(dir) ? readdirSync(dir) : []) {
+        const key = `${kind}/${file.slice(0, -'.json'.length)}`;
+        if (!file.endsWith('.json') || !VIEW_KEY.test(key)) continue;
+        try {
+          const content: unknown = JSON.parse(readFileSync(join(dir, file), 'utf8'));
+          if (!isRecord(content)) unreadable.push(key);
+          // An empty customization is none.
+          else if (!(kind === 'custom' && Array.isArray(content.changes) && content.changes.length === 0)) views.set(key, content);
+        } catch {
+          unreadable.push(key);
+        }
+      }
+    }
+    return { views, unreadable };
+  }
+
+  /** Writes the file of a shared view, or removes it when `content` is undefined. A key that names no file is ignored. */
+  putShared(key: string, content: unknown): void {
+    const [, kind, id] = VIEW_KEY.exec(key) ?? [];
+    if (!id) return;
+    const dir = kind === 'screen' ? this.screensDir : this.customDir;
+    const path = join(dir, `${id}.json`);
+    if (content === undefined) return rmSync(path, { force: true });
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(`${path}.tmp`, JSON.stringify(content, null, 2) + '\n');
+    renameSync(`${path}.tmp`, path);
   }
 
   /** Reads one file; a file that is not a valid screen gives its note, and is logged once. */

@@ -1066,7 +1066,13 @@ export class Dashboard {
   private flush(): void {
     const kinds = this.pending;
     this.pending = new Set();
-    const structure = kinds.has('flow') || kinds.has('agents');
+    // A sync changed saved screens or customizations: the tabs are built and filled again through them.
+    const views = kinds.has('views');
+    const structure = views || kinds.has('flow') || kinds.has('agents');
+    if (views) {
+      for (const [surfaceId, shown] of [...this.shownScreens]) if ('saved' in shown && !this.views.get(shown.saved)) this.closeSurface(surfaceId);
+      this.refreshScreens();
+    }
     // A line from an agent the Activity tab's picker does not offer yet: its options are part of the components.
     const newLogAgents = kinds.has('log') && agentNames(this.store.activity()).join('\n') !== this.logAgents;
     // An iteration started or ended: the Board tab's iteration row switches its field and button.
@@ -1094,7 +1100,7 @@ export class Dashboard {
       // The form goes away once the mark is gone (answered, cleared, or the card moved); what is typed is never overwritten.
       if (this.answering && this.surfaces.has(ANSWER_SURFACE) && this.store.getSpec(this.answering)?.humanNeeded === undefined) this.closeSurface(ANSWER_SURFACE);
     }
-    if (kinds.has('steps')) {
+    if (views || kinds.has('steps')) {
       this.refreshHistory();
       this.surfaces.setData(APP_SURFACE, '/insights', this.insightsView());
       this.refreshSteps();
@@ -1104,7 +1110,7 @@ export class Dashboard {
       for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) this.surfaces.setData(id, '/settings', settingsData(this.store, this.apiKeySet));
     }
     // The filter is applied again, so a new line shows at once when it matches, and only then.
-    if (kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', this.logModel());
+    if (views || kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', this.logModel());
     // The numbers of the lines above the viewed lists follow the data they count.
     if (structure || kinds.has('specs') || kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
     if (kinds.has('runs') || kinds.has('specs')) this.surfaces.setData(APP_SURFACE, '/run', runData(this.store));

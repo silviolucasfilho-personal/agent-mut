@@ -2,6 +2,7 @@
 //   spec   <-> an issue labelled `spec`; its column is the label `flow:<column id>`
 //   flow   <-> one issue labelled `agent-mut:flow` with the definition in a JSON block
 //   agent  <-> an issue labelled `agent-mut:agent` with the whole agent (see `agent-issue.ts`)
+//   views  <-> one issue labelled `agent-mut:views` with the saved screens and customizations (see `views-issue.ts`)
 // A local change that has not been shared yet (dirty) wins over the remote copy, except for a spec's title and body:
 // those are compared with what was last seen of each side, and an edit of both is a conflict (see `core/conflict.ts`).
 // An agent's tools, role and interface are shared too, and like the rest only an admin's edit of them is applied.
@@ -15,6 +16,7 @@ import { BUS_LABEL, TASK_LABEL, parseStepComment } from '../bus/marker.ts';
 import { flushOutbox } from './outbox.ts';
 import { refreshSteps } from './step-cache.ts';
 import { RUN_LABEL, refreshRuns } from './run-issue.ts';
+import { VIEWS_LABEL, syncViews } from './views-issue.ts';
 import { compare, judge, mark, pushedAs, seenAs, stamp, textHash } from '../core/conflict.ts';
 import type { Mark, Text, Verdict } from '../core/conflict.ts';
 import { MARKED_ON_GITHUB, applyFields, emptyFields, localFields, mergeBlock, sameField, sameFields, withField, writtenBase } from './block-merge.ts';
@@ -229,7 +231,7 @@ export function columnOfIssue(issue: Issue, flow: Flow): string {
 const noted = new WeakMap<Store, Set<string>>();
 
 /** Whether an admin made the last edit of the flow issue. A refused edit gets one note in the activity log. */
-async function editedByAdmin(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent' = 'flow'): Promise<boolean> {
+async function editedByAdmin(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent' | 'views' = 'flow'): Promise<boolean> {
   let editor: string | undefined;
   let problem: string | undefined;
   try {
@@ -668,8 +670,8 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
   const remotes = new Map<number, Issue>();
 
   for (const remote of await github.listIssues(SPEC_LABEL, 'all')) {
-    // The bus issue, a task of a spec and a run are never specs, also when somebody gives them the label.
-    if (remote.labels.includes(BUS_LABEL) || remote.labels.includes(TASK_LABEL) || remote.labels.includes(RUN_LABEL)) continue;
+    // The bus issue, a task of a spec, a run and the views are never specs, also when somebody gives them the label.
+    if ([BUS_LABEL, TASK_LABEL, RUN_LABEL, VIEWS_LABEL].some((label) => remote.labels.includes(label))) continue;
     remotes.set(remote.number, remote);
     const local = store.specByIssue(remote.number);
     const column = columnOfIssue(remote, flow);
@@ -1065,6 +1067,14 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
       store.flow.columns.map((column) => ({ name: columnLabel(column.id), color: 'c5def5', description: `agent-mut column: ${column.title}` })),
     );
     await syncAgents(store, github, report);
+    try {
+      const views = await syncViews(store, github, (issue) => editedByAdmin(store, github, issue, 'views'));
+      report.pulled += views.pulled;
+      report.pushed += views.pushed;
+      if (views.problem) report.notes.push(views.problem);
+    } catch (error) {
+      report.notes.push(`The views were not synced: ${message(error)}`);
+    }
     await syncSpecs(store, github, report, options.keep ?? (() => false), changes);
     // After the specs: a step of a spec shared just now has its issue.
     const outbox = await flushOutbox(store, github);
