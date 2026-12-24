@@ -269,7 +269,10 @@ order than the requests were sent.
    **See how specs depend on each other.** The *Dependencies* section of a spec's
    editor lists what it *Depends on* ("None." without any), each with its reference
    (`#12`, or `s7` without an issue), title, column, *Open* and *Remove*, and under
-   *Blocks* the specs whose saved dependencies name it. *Add dependency* opens a
+   *Blocks* the specs whose saved dependencies name it. *Depends on* also lists what the
+   "Depends on" lines of the saved text name, marked "(from the text)" and without
+   *Remove*: edit the text to remove those. *Blocks* and the *Dependencies* tab show the
+   saved list only. *Add dependency* opens a
    picker (*Done adding* closes it): type in *Filter* (part of `#12`, `s7` or the
    title, any case) and press *Apply*; specs in the last column show only with
    *Show Done specs*. It lists at most 20 candidates with *Add*, under a line such as
@@ -861,9 +864,11 @@ workspace, `agent-mut run start` runs in that process and Ctrl-C stops it.
 - **Order:** the spec furthest along the flow first, so that started work is
   finished before new work begins; then board order. Column limits are respected.
   A spec found in a column with an agent is given to that agent first.
-- **Dependencies:** a spec whose text has a "Depends on" line or section
-  (`Depends on: #4, #5`) waits until those issues are in the column that closes the
-  issue. Other mentions of an issue are not dependencies. A spec also waits for an
+- **Dependencies:** a spec waits for the dependencies saved in its editor and for
+  those of a "Depends on" line or section in its text (`Depends on: #4, #5`), until
+  they are in the column that closes the issue. One that is no spec on the board
+  (another issue, an archived or deleted spec) keeps it waiting. Other mentions of
+  an issue are not dependencies. A spec also waits for an
   earlier spec whose Plan section names a file that its own Plan names (inferred;
   it errs on the side of waiting). Specs that wait for each other are never
   started, and the run's end reason names them.

@@ -8,7 +8,9 @@ import { DEFAULT_DEP_PICKER, depBadgeTone, dependencyView, specRef } from '../sr
 import type { DependencyView } from '../src/agents/views/data.ts';
 import { editorComponents } from '../src/agents/views/panels.ts';
 import { Store } from '../src/core/store.ts';
-import { tempProject, until, workspace } from './helpers.ts';
+import { joinIssueBody, splitIssueBody } from '../src/github/spec-block.ts';
+import { syncAll } from '../src/github/sync.ts';
+import { FakeGitHub, tempProject, until, workspace } from './helpers.ts';
 
 function board() {
   const store = new Store(tempProject());
@@ -55,8 +57,8 @@ test('the selected rows follow /spec/depSel, and a deleted spec is "sN (missing)
   const done = make('Logout', 'done', 12);
   const view = dependencyView(store, open.id, ['s99', done.id], DEFAULT_DEP_PICKER);
   assert.deepEqual(view.selected, [
-    { id: 's99', label: 's99 (missing)', column: 'missing', tone: 'warn', open: [] },
-    { id: done.id, label: '#12 Logout', column: 'Done', tone: 'ok', open: [{ id: done.id }] },
+    { id: 's99', label: 's99 (missing)', column: 'missing', tone: 'warn', open: [], remove: [{ id: 's99' }] },
+    { id: done.id, label: '#12 Logout', column: 'Done', tone: 'ok', open: [{ id: done.id }], remove: [{ id: done.id }] },
   ]);
   assert.deepEqual(dependencyView(store, open.id, [], DEFAULT_DEP_PICKER).selected, []);
 });
@@ -177,6 +179,59 @@ test('opening a spec shows its dependencies with a Badge, Open and Remove, and a
   const lines = markdown(space).split('\n');
   assert.equal(lines.find((line) => line.startsWith('s2 Logout')), 's2 Logout · `Backlog` · [Open] · [Remove]');
   assert.equal(lines.find((line) => line.startsWith('s99')), 's99 (missing) · `missing` · [Remove]');
+});
+
+test('dependencies from the text are shown and marked, without Remove, and are no candidates', async () => {
+  const space = workspace();
+  const open = space.store.createSpec({ title: 'Login', body: 'Depends on #12, #13 and #99' });
+  const other = space.store.createSpec({ title: 'Logout', issue: 12 });
+  const both = space.store.createSpec({ title: 'Signup', issue: 13 });
+  space.store.saveSpec({ ...open, dependencies: ['#13'] });
+  await space.act('spec.open', { id: open.id });
+  await space.act('spec.depToggle', { id: open.id });
+  assert.deepEqual(editor(space).deps.selected.map((row) => [row.id, row.label, row.remove]), [
+    ['#13', '#13 Signup (from the text)', []],
+    ['#12', '#12 Logout (from the text)', []],
+    ['#99', '#99 (not a spec of this workspace) (from the text)', []],
+  ]);
+  assert.deepEqual(ids(editor(space).deps), []);
+  assert.doesNotMatch(markdown(space), /\[Remove\]/);
+  // The text is not part of what Save stores.
+  assert.deepEqual(editor(space).depSel, ['#13']);
+  assert.deepEqual(dependencyView(space.store, other.id, [], DEFAULT_DEP_PICKER).selected, []);
+  assert.deepEqual(dependencyView(space.store, both.id, ['#12'], DEFAULT_DEP_PICKER).selected.map((row) => row.remove), [[{ id: '#12' }]]);
+});
+
+test('a converted sN entry is removed on the issue from the panel, and here when the issue drops it', async () => {
+  const space = workspace();
+  const github = new FakeGitHub();
+  const first = space.store.createSpec({ title: 'Logout' });
+  const second = space.store.createSpec({ title: 'Signup' });
+  const open = space.store.createSpec({ title: 'Login', body: 'v1' });
+  space.store.saveSpec({ ...open, dependencies: [first.id, second.id] });
+  await syncAll(space.store, github);
+  await syncAll(space.store, github);
+  const issue = (id: string): number => space.store.getSpec(id)!.issue!;
+  const onIssue = (): number[] | undefined => {
+    const { block } = splitIssueBody(github.issues.find((one) => one.number === issue(open.id))!.body);
+    assert.equal(block.state, 'valid');
+    return block.state === 'valid' ? block.fields.dependencies : undefined;
+  };
+  assert.deepEqual(onIssue(), [issue(first.id), issue(second.id)].sort((a, b) => a - b));
+  await space.act('spec.open', { id: open.id });
+  assert.equal(editor(space).deps.selected.length, 2);
+
+  await space.act('spec.depRemove', { id: open.id, dep: `#${issue(first.id)}` });
+  await space.act('spec.save', { id: open.id, title: 'Login', dependencies: editor(space).depSel });
+  await syncAll(space.store, github);
+  assert.deepEqual(onIssue(), [issue(second.id)]);
+  assert.deepEqual(space.store.getSpec(open.id)!.dependencies, [`#${issue(second.id)}`]);
+
+  await github.editIssue(issue(open.id), { body: joinIssueBody('v1', {}, true) });
+  await syncAll(space.store, github);
+  assert.equal(space.store.getSpec(open.id)!.dependencies, undefined);
+  await until(() => editor(space).deps.selected.length === 0);
+  assert.deepEqual(editor(space).depSel, []);
 });
 
 test('Add dependency opens the picker and reads Done adding; pressed again it collapses', async () => {
