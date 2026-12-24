@@ -326,7 +326,8 @@ test('a request_id that another list takes while the task list is written is ref
 });
 
 test('the same list split twice at once shows each task once, with the lower issue number', async () => {
-  const lower = [['A', 3], ['B', 4]];
+  // #1 and #2 are the specs and #3 is the bus issue.
+  const lower = [['A', 4], ['B', 5]];
   const shown = async (bus: Bus) => (await bus.tasks(1)).map((task) => [task.title, task.issue]);
 
   // The other split makes its issues first: both report those.
