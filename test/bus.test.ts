@@ -283,13 +283,22 @@ test('the MCP server is a peer from initialize, stays live with no tool call, an
   assert.equal((await seen())!.lastSeen, last);
 });
 
-const ARGS: Record<string, Record<string, string>> = { peers: {}, send: { to: 'builder', body: 'hi' }, inbox: {}, claim: { spec: '#1' }, release: { spec: '#1' } };
+const ARGS: Record<string, Record<string, string | string[]>> = {
+  peers: {},
+  send: { to: 'builder', body: 'hi' },
+  inbox: {},
+  claim: { spec: '#1' },
+  release: { spec: '#1' },
+  lease: { spec: '#1', paths: ['src/**'] },
+  unlease: { spec: '#1' },
+};
 
-/** A repository with the spec #1 and one message waiting for the agent `builder`. */
-async function repository(): Promise<FakeGitHub> {
+/** A repository with the spec #1 and one message waiting for the agent `builder`; for a lease, `p-me` holds the spec. */
+async function repository(name: string): Promise<FakeGitHub> {
   const github = new FakeGitHub();
   await github.createIssue({ title: 'Login', body: '', labels: ['spec'] });
   await peer(github, 'p-sender').bus.send({ to: 'builder', body: 'waiting' });
+  if (name.endsWith('lease')) await peer(github, 'p-me', { agent: 'builder' }).bus.claim(1);
   return github;
 }
 
@@ -325,13 +334,13 @@ const stable = (data: unknown): unknown =>
 test('every operation answers the same over MCP and the command line, and fails without writing when GitHub does', async () => {
   assert.deepEqual(Object.keys(ARGS), Object.keys(BUS_OPS));
   for (const name of Object.keys(BUS_OPS)) {
-    const mcp = await viaMcp(await repository(), name);
-    const cli = await viaCli(await repository(), name);
+    const mcp = await viaMcp(await repository(name), name);
+    const cli = await viaCli(await repository(name), name);
     assert.deepEqual([mcp.failed, cli.failed], [false, false], `${name}: ${mcp.text}${cli.text}`);
     assert.deepEqual(stable(mcp.data), stable(cli.data), name);
     for (const state of ['unreachable', 'rateLimited'] as const) {
       for (const call of [viaMcp, viaCli]) {
-        const github = await repository();
+        const github = await repository(name);
         github[state] = true;
         const before = github.counts.writes;
         const answer = await call(github, name);

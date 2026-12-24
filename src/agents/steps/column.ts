@@ -45,7 +45,9 @@ function movesOn(outcome: AgentOutcome): boolean {
  */
 export async function runColumnAgentOutcome(context: Context, specId: string, run: AgentRun = {}): Promise<AgentOutcome> {
   // Without a bus there is nothing to claim, and the step starts at once.
-  return context.bus ? withClaim(context, specId, (claimed) => stepWithCritics(claimed, specId, run)) : stepWithCritics(context, specId, run);
+  if (!context.bus) return stepWithCritics(context, specId, run);
+  // The claim's signal stops the agent as a person's stop does, when its file lease cannot be kept.
+  return withClaim(context, specId, (claimed, signal) => stepWithCritics(claimed, specId, signal ? { ...run, signal: run.signal ? AbortSignal.any([run.signal, signal]) : signal } : run));
 }
 
 async function stepWithCritics(context: Context, specId: string, run: AgentRun): Promise<AgentOutcome> {

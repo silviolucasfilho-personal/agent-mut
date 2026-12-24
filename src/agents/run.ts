@@ -5,6 +5,7 @@
 
 import { HeldError } from '../bus/bus.ts';
 import type { Bus } from '../bus/bus.ts';
+import { planFiles } from '../bus/paths.ts';
 import { runLimitReached } from '../core/budget.ts';
 import { checkMove, effectiveBudgets } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
@@ -60,6 +61,8 @@ export interface AgentOutcome {
   discarded?: boolean;
   /** Another session holds the spec: the step did not start, or lost its claim. The spec is left alone, not parked. */
   held?: boolean;
+  /** Set with `held` when the files of the plan are leased by another session. */
+  leased?: boolean;
   /** Set when a budget stopped the agent: the scope and the limit reached, e.g. "spec: attempts 3/3". */
   budget?: { scope: 'spec' | 'run'; limit: string };
   denied: string[];
@@ -372,7 +375,7 @@ export class RunController {
         // Before anything else is written: another session holds the spec.
         if (outcome.held) {
           this.step(runId, `left alone: ${outcome.reason}`, specId);
-          return this.skip(runId, spec, 'claimed');
+          return this.skip(runId, spec, outcome.leased ? 'leased' : 'claimed');
         }
         if (signal.aborted) {
           // An agent that had finished by the time of the stop keeps its work; otherwise the card goes back.
@@ -589,6 +592,13 @@ export class RunController {
     if (!github || spec.issue === undefined) return true;
     const issue = spec.issue;
     try {
+      // A spec to be built whose files another session has leased is not claimed at all.
+      const held = bus && (await this.leased(spec, bus));
+      if (held) {
+        this.step(runId, `left alone: ${held.message}`, spec.id);
+        this.skip(runId, spec, 'leased');
+        return false;
+      }
       // With claim markers on the spec, they alone decide.
       if (bus && (await bus.marked(issue))) return await this.busClaim(runId, spec, bus, issue);
       const login = await this.signedIn();
@@ -636,6 +646,21 @@ export class RunController {
       this.step(runId, `not worked on: GitHub could not be asked (${short(errorMessage(error))})`, spec.id);
       return false;
     }
+  }
+
+  /** The lease of another session on the files of the spec's plan, when its column's agent changes files. */
+  private async leased(spec: Spec, bus: Bus): Promise<Error | undefined> {
+    const { store } = this.context;
+    const agent = store.flow.columns.find((c) => c.id === spec.column)?.agent;
+    if (!agent || !store.getAgent(agent)?.tools.includes('edit')) return undefined;
+    let files: string[];
+    try {
+      files = planFiles(spec.body);
+    } catch {
+      // The step says what is wrong with the entry.
+      return undefined;
+    }
+    return files.length > 0 ? bus.leasedBy(files) : undefined;
   }
 
   /** Claims through the bus. A spec that another session holds is noted as claimed and left alone. */
@@ -713,7 +738,7 @@ export class RunController {
     store.saveRun(ended);
     store.log('run', `${runId} ${status}: ${reason} (${ended.specs.length} specs, ${ended.use.agentRuns} agent runs, ${seconds}s)`);
     // A spec that another session holds gets no comment of this run.
-    const held = new Set(ended.skipped?.filter((s) => s.reason === 'claimed').map((s) => s.spec));
+    const held = new Set(ended.skipped?.filter((s) => s.reason === 'claimed' || s.reason === 'leased').map((s) => s.spec));
     for (const id of ended.specs.filter((specId) => !held.has(specId))) {
       const spec = store.getSpec(id);
       const column = store.flow.columns.find((c) => c.id === spec?.column)?.title ?? '?';

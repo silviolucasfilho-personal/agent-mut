@@ -114,7 +114,7 @@ export interface RunStep {
 export interface RunSkip {
   spec: string;
   issue?: number;
-  reason: 'marked' | 'claimed' | 'dependency';
+  reason: 'marked' | 'claimed' | 'leased' | 'dependency';
   waitsFor?: string[];
 }
 
@@ -478,6 +478,7 @@ const SEED_AGENTS: AgentDef[] = [
       'You plan implementation work. Keep the existing spec text unchanged and add or replace these sections at the end:',
       '## Plan - the approach in a few short paragraphs: the parts to build or change and how they fit together.',
       '## Tasks - a checklist (`- [ ]`) of small tasks in the order they should be done, each one independently verifiable.',
+      '## Files - the files the change touches, one bullet each with a path or glob (`*`, `**`, `?`) relative to the repository, in backticks; leave the section out if there is none.',
       '## Risks - what could go wrong and how to notice it; leave the section out if there is none.',
       'Plan only what the acceptance criteria need.',
     ].join('\n'),
