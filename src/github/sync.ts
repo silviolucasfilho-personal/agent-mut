@@ -435,7 +435,7 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
   const label = columnLabel(column.id);
   const archived = spec.archived === true;
   const state = column.closes || archived ? 'closed' : 'open';
-  const labels = [SPEC_LABEL, label, ...(spec.humanNeeded === undefined ? [] : [HUMAN_LABEL])];
+  let labels = [SPEC_LABEL, label, ...(spec.humanNeeded === undefined ? [] : [HUMAN_LABEL])];
   // The title and body go out only when they are a local change: with a "last seen", the comparison decides.
   let text: Text | undefined = { title: spec.title, body: spec.body };
   if (spec.issue !== undefined) {
@@ -443,6 +443,8 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
     if (spec.seen && judge(store, spec.id, textOfIssue(remote)) !== 'push') text = undefined;
     // While in conflict no title or body is written, also for a conflict of block fields only.
     if (store.getSpec(spec.id)!.theirs) text = undefined;
+    // While the reason is in conflict the mark is not decided: the label stays as the issue has it.
+    if (reasonHeld(store.getSpec(spec.id)!)) labels = [SPEC_LABEL, label, ...(remote.labels.includes(HUMAN_LABEL) ? [HUMAN_LABEL] : [])];
   }
   // What the issue is after the push, compared with what it was; each part is noted once GitHub has it.
   const sent = text ?? (remote && textOfIssue(remote));
@@ -463,7 +465,7 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
   } else {
     const current = remote?.labels ?? [];
     const addLabels = labels.filter((l) => !current.includes(l));
-    const removeLabels = current.filter((l) => (l.startsWith(FLOW_LABEL_PREFIX) && l !== label) || (l === HUMAN_LABEL && spec.humanNeeded === undefined));
+    const removeLabels = current.filter((l) => (l.startsWith(FLOW_LABEL_PREFIX) && l !== label) || (l === HUMAN_LABEL && !labels.includes(HUMAN_LABEL)));
     const changed = changedFields(remote ? issueSyncState(remote) : {}, {
       ...pushed,
       labels: withoutColumn([...current, ...addLabels].filter((l) => !removeLabels.includes(l))),
@@ -514,7 +516,8 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
     url,
     dirty: !unchanged,
     remoteUpdatedAt: undefined,
-    seenRest: restOf(column.id, archived, spec.humanNeeded !== undefined),
+    // The mark as the issue now has it: while the reason is in conflict the label was left alone.
+    seenRest: restOf(column.id, archived, labels.includes(HUMAN_LABEL)),
     pendingComments: latest.pendingComments.slice(spec.pendingComments.length),
   });
   report.pushed++;
@@ -543,6 +546,16 @@ function bodyToWrite(latest: Spec, spec: Spec, remote: Issue, text: Text | undef
   const { merged, conflicts } = mergeBlock(latest.seenBlock, local, block.fields);
   const fields = conflicts.reduce((next, field) => withField(next, field, block.fields), merged);
   return text || !sameFields(fields, block.fields) ? { body: joinIssueBody(body, fields, true), fields } : undefined;
+}
+
+/** Whether the human-needed reason of a spec is marked as in conflict: until a side is chosen, neither the label nor the mark moves. */
+const reasonHeld = (spec: Spec): boolean => spec.theirs?.fields?.includes('humanNeeded') === true;
+
+/** Whether this pull would find the reason changed on both sides, so that the label must not decide the mark first. */
+function reasonConflicts(spec: Spec, remote: Issue, before: BlockFields): boolean {
+  if (reasonHeld(spec)) return true;
+  const { block } = splitIssueBody(remote.body);
+  return block.state === 'valid' && mergeBlock(spec.seenBlock, before, block.fields).conflicts.includes('humanNeeded');
 }
 
 /** The mark "damaged block", with one line in the Activity log for each damaged content. */
@@ -635,7 +648,8 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
       const pullText = local.seen ? verdict === 'pull' && !keep(local.id) : pullRest && !current.dirty;
       if (pullRest || pullText) {
         // The label is the mark: added on GitHub it marks the spec, removed there it clears the mark.
-        const humanNeeded = remote.labels.includes(HUMAN_LABEL) ? (current.humanNeeded ?? MARKED_ON_GITHUB) : undefined;
+        const held = reasonConflicts(current, remote, before);
+        const humanNeeded = held ? current.humanNeeded : remote.labels.includes(HUMAN_LABEL) ? (current.humanNeeded ?? MARKED_ON_GITHUB) : undefined;
         const next: Spec = {
           ...current,
           ...(pullText ? { title, body, seen: seenAs(theirs) } : {}),
@@ -816,9 +830,12 @@ async function reread(store: Store, github: GitHub, id: string, damagedToo = fal
     return { spec, remote, theirs, block };
   }
   const { fields, block: seen = {} } = spec.theirs;
-  const moved = block.state === 'valid' && fields?.some((field) => !sameField(field, block.fields, seen));
+  // A field that came into conflict since the mark was shown: the person has not seen it, so nothing is chosen for it.
+  const unseen = block.state === 'valid' ? mergeBlock(spec.seenBlock, localFields(spec), block.fields).conflicts.filter((field) => !fields?.includes(field)) : [];
+  const moved = (block.state === 'valid' && fields?.some((field) => !sameField(field, block.fields, seen)) === true) || unseen.length > 0;
   if (textHash(theirs) !== spec.theirs.hash || moved) {
-    store.saveSpec({ ...spec, theirs: { ...stamp(theirs), ...(fields ? { fields, block: block.state === 'valid' ? block.fields : seen } : {}) } });
+    const listed = [...(fields ?? []), ...unseen];
+    store.saveSpec({ ...spec, theirs: { ...stamp(theirs), ...(listed.length > 0 ? { fields: listed, block: block.state === 'valid' ? block.fields : seen } : {}) } });
     throw again(moved ? 'fields' : 'text');
   }
   return { spec, remote, theirs, block };
@@ -838,7 +855,8 @@ export function keepMine(store: Store, github: GitHub, id: string, who: string):
     const body = joinIssueBody(sent.body, fields, block.state !== 'absent');
     const stored = await github.editIssue(spec.issue, { ...(spec.theirs ? { title: sent.title } : {}), body });
     // What changed only on the issue's side comes here too.
-    const latest = applyFields(store.getSpec(id)!, local, fields, remote.labels.includes(HUMAN_LABEL));
+    const held = reasonHeld(spec);
+    const latest = applyFields(store.getSpec(id)!, local, fields, held ? spec.humanNeeded !== undefined : remote.labels.includes(HUMAN_LABEL));
     const unsent = spec.theirs !== undefined && textHash(latest) !== textHash(sent);
     store.saveSpec({
       ...latest,
@@ -864,15 +882,20 @@ export function keepMine(store: Store, github: GitHub, id: string, who: string):
 export function takeTheirs(store: Store, github: GitHub, id: string, who: string): Promise<string> {
   return inTurn(store, async () => {
     const { spec, remote, theirs, block } = await reread(store, github, id);
-    let next: Spec = { ...spec, ...theirs, theirs: undefined, seen: seenAs(theirs), taken: (spec.taken ?? 0) + 1, updatedAt: new Date().toISOString() };
+    // A conflict of block fields only: a local text edit that the issue did not change is no part of it, and stays to be pushed.
+    const mineOnly = spec.theirs?.fields !== undefined && spec.seen !== undefined && compare(spec.seen, spec, theirs) === 'push';
+    let next: Spec = { ...spec, ...(mineOnly ? { dirty: true } : { ...theirs, seen: seenAs(theirs) }), theirs: undefined, taken: (spec.taken ?? 0) + 1, updatedAt: new Date().toISOString() };
     if (block.state === 'valid') {
       const local = localFields(spec);
       const { merged, conflicts } = mergeBlock(spec.seenBlock, local, block.fields);
       const fields = conflicts.reduce((all, field) => withField(all, field, block.fields), merged);
       next = { ...applyFields(next, local, fields, remote.labels.includes(HUMAN_LABEL)), seenBlock: { fields: block.fields } };
+      // The reason of the issue with its label gone is no mark: the label is the mark.
+      if (reasonHeld(spec) && !remote.labels.includes(HUMAN_LABEL)) next = { ...next, humanNeeded: undefined, humanQuestions: undefined };
     }
     store.saveSpec(next);
-    store.log('spec', `${who} chose "Take theirs" for "${theirs.title}": the title and text of issue #${spec.issue} replaced the local ones`);
+    const took = mineOnly ? `the fields of issue #${spec.issue} replaced the local ones; the local text stays` : `the title and text of issue #${spec.issue} replaced the local ones`;
+    store.log('spec', `${who} chose "Take theirs" for "${theirs.title}": ${took}`);
     return theirs.title;
   });
 }

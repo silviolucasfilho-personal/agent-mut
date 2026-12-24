@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { conflictData } from '../src/agents/views/data.ts';
+import { HUMAN_LABEL } from '../src/core/flow.ts';
 import { Store } from '../src/core/store.ts';
 import type { Spec } from '../src/core/store.ts';
 import type { HumanQuestions } from '../src/core/questions.ts';
@@ -216,4 +218,95 @@ test('a CRLF body and a text with an unclosed fence report no change', async () 
   await t.github.editIssue(t.number, { body: t.issue().body.replace(/\n/g, '\r\n') });
   const report = await t.sync();
   assert.deepEqual([report.pulled, report.pushed, t.spec().body, t.spec().theirs], [0, 0, '```\nopen', undefined]);
+});
+
+// A conflict on the human-needed reason: neither the label nor the mark moves until a side is chosen.
+
+const labelled = (t: Awaited<ReturnType<typeof shared>>): boolean => t.issue().labels.includes(HUMAN_LABEL);
+
+/** A marked spec, shared with its reason. */
+async function markedSpec() {
+  const t = await shared();
+  t.store.setHumanNeeded(t.id, 'first reason', questions);
+  await t.sync();
+  assert.deepEqual([t.fields().humanNeeded, labelled(t)], ['first reason', true]);
+  return t;
+}
+
+/** This machine changes the reason while the mark is cleared on GitHub (label and block value removed). */
+async function reasonHereClearedThere() {
+  const t = await markedSpec();
+  t.store.setHumanNeeded(t.id, 'my reason', questions);
+  await t.github.editIssue(t.number, { body: joinIssueBody('v1', {}, true), removeLabels: [HUMAN_LABEL] });
+  await t.sync();
+  return t;
+}
+
+/** This machine clears the mark while the reason is changed on GitHub. */
+async function clearedHereReasonThere() {
+  const t = await markedSpec();
+  t.store.setHumanNeeded(t.id, undefined);
+  await t.remote({ ...t.fields(), humanNeeded: 'their reason' });
+  await t.sync();
+  return t;
+}
+
+test('reason changed here, mark cleared there: the local reason stays until a side is chosen, and each choice does what it says', async () => {
+  const mine = await reasonHereClearedThere();
+  assert.deepEqual([mine.spec().theirs?.fields?.includes('humanNeeded'), mine.spec().humanNeeded, mine.spec().humanQuestions, labelled(mine)], [true, 'my reason', questions, false]);
+  // Another sync changes neither side.
+  await mine.sync();
+  assert.deepEqual([mine.spec().humanNeeded, labelled(mine), mine.fields().humanNeeded], ['my reason', false, undefined]);
+  await keepMine(mine.store, mine.github, mine.id, 'alice');
+  await mine.sync();
+  assert.deepEqual([mine.spec().theirs, mine.spec().humanNeeded, mine.fields().humanNeeded, labelled(mine)], [undefined, 'my reason', 'my reason', true]);
+
+  const theirs = await reasonHereClearedThere();
+  await takeTheirs(theirs.store, theirs.github, theirs.id, 'alice');
+  await theirs.sync();
+  assert.deepEqual([theirs.spec().theirs, theirs.spec().humanNeeded, theirs.spec().humanQuestions, theirs.fields().humanNeeded, labelled(theirs)], [undefined, undefined, undefined, undefined, false]);
+});
+
+test('mark cleared here, reason changed there: the label stays until a side is chosen, and each choice does what it says', async () => {
+  const theirs = await clearedHereReasonThere();
+  assert.deepEqual([theirs.spec().theirs?.fields?.includes('humanNeeded'), theirs.spec().humanNeeded, labelled(theirs), theirs.fields().humanNeeded], [true, undefined, true, 'their reason']);
+  await theirs.sync();
+  assert.deepEqual([labelled(theirs), theirs.fields().humanNeeded], [true, 'their reason']);
+  await takeTheirs(theirs.store, theirs.github, theirs.id, 'alice');
+  await theirs.sync();
+  assert.deepEqual([theirs.spec().theirs, theirs.spec().humanNeeded, theirs.fields().humanNeeded, labelled(theirs)], [undefined, 'their reason', 'their reason', true]);
+
+  const mine = await clearedHereReasonThere();
+  await keepMine(mine.store, mine.github, mine.id, 'alice');
+  await mine.sync();
+  assert.deepEqual([mine.spec().theirs, mine.spec().humanNeeded, mine.fields().humanNeeded, labelled(mine)], [undefined, undefined, undefined, false]);
+});
+
+test('a field that came into conflict after the mark was shown refuses the choice, and is then listed', async () => {
+  for (const choose of [keepMine, takeTheirs]) {
+    const t = await markedSpec();
+    t.edit({ dependencies: ['#7'] });
+    await t.sync();
+    t.edit({ dependencies: ['#7', '#8'] });
+    await t.remote({ ...t.fields(), dependencies: [9] });
+    await t.sync();
+    assert.deepEqual(t.spec().theirs?.fields, ['dependencies']);
+    // Before the next sync the reason changes on both sides.
+    t.store.setHumanNeeded(t.id, 'my reason', questions);
+    await t.remote({ ...t.fields(), humanNeeded: 'their reason' });
+    await assert.rejects(choose(t.store, t.github, t.id, 'alice'), /changed again/);
+    assert.deepEqual([t.spec().theirs?.fields, t.spec().humanNeeded, t.fields().humanNeeded], [['dependencies', 'humanNeeded'], 'my reason', 'their reason']);
+    assert.equal(conflictData(t.spec())[0]!.fields, 'Differs: Dependencies, Human-needed reason');
+  }
+});
+
+test('"Take theirs" on a conflict of fields only keeps a local text edit that the issue did not change', async () => {
+  const t = await conflicted();
+  t.edit({ body: 'my text' });
+  await t.sync();
+  assert.equal(splitIssueBody(t.issue().body).text, 'v1');
+  await takeTheirs(t.store, t.github, t.id, 'alice');
+  assert.deepEqual([t.spec().body, t.spec().theirs], ['my text', undefined]);
+  await t.sync();
+  assert.deepEqual([splitIssueBody(t.issue().body).text, t.fields().dependencies], ['my text', [9]]);
 });

@@ -100,6 +100,12 @@ export function mergeBlock(base: BlockBase | undefined, local: BlockFields, remo
     merged = withField(merged, field, value);
     seen = withField(seen, field, next);
   }
+  // The questions belong to the mark: while its reason is in conflict they are not taken from the issue on their own.
+  if (conflicts.includes('humanNeeded') && !conflicts.includes('questions') && !sameField('questions', local, remote)) {
+    merged = withField(merged, 'questions', local);
+    seen = withField(seen, 'questions', base?.fields ?? {});
+    conflicts.push('questions');
+  }
   return { merged, base: { fields: seen, ...(unknown.length > 0 ? { unknown } : {}) }, conflicts };
 }
 
