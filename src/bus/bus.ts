@@ -1,5 +1,5 @@
-// The coordination layer on GitHub: peers, messages, claims of specs and leases of files. All shared data is comments with a marker (see
-// `marker.ts`), on the bus issue or, for a claim, a lease or a message about a spec, on that spec's issue. Expiry and order use GitHub's times; the local
+// The coordination layer on GitHub: peers, messages, claims of specs, leases of files and tasks (see `tasks.ts`). All shared data is comments with a marker (see
+// `marker.ts`), on the bus issue or, for a claim, a lease, a task or a message about a spec, on that spec's issue. Expiry and order use GitHub's times; the local
 // clock only spaces out the requests. `.agent-mut/bus/` holds a cache of the comments and what was read.
 
 import { randomBytes } from 'node:crypto';
@@ -10,9 +10,11 @@ import { SPEC_LABEL } from '../core/flow.ts';
 import { AGENT_NAME } from '../core/store.ts';
 import { GitHubNotFoundError } from '../github/gh.ts';
 import type { GitHub, IssueComment, RepoComment } from '../github/gh.ts';
-import { BUS_LABEL, encodeComment, markersOf, parseComment, writerCheck } from './marker.ts';
+import { BUS_LABEL, TASK_LABEL, encodeComment, markersOf, parseComment, writerCheck } from './marker.ts';
 import type { Marker } from './marker.ts';
 import { globsOverlap, repoPath } from './paths.ts';
+import { TASK_KEY, committedSplits, splitTasks, taskIssues, taskLines } from './tasks.ts';
+import type { SplitTask, TaskState } from './tasks.ts';
 
 export const HEARTBEAT_MS = 2 * 60_000;
 export const GONE_MS = 10 * 60_000;
@@ -98,6 +100,29 @@ interface End {
 
 const claimBody = (issue: number, marker: Marker): string => encodeComment(String(marker.agent ?? marker.peer), `${marker.ended ? 'ended the claim' : 'claim'} of #${issue}`, marker);
 const leaseBody = (issue: number, marker: Marker): string => encodeComment(String(marker.agent ?? marker.peer), `${marker.ended ? 'ended the lease' : 'lease'} of files for #${issue}`, marker);
+
+const taskBody = (_issue: number, marker: Marker): string => encodeComment(String(marker.agent ?? marker.peer), `${marker.ended ? 'ended the claim' : 'claim'} of task ${marker.task}`, marker);
+const BODIES: Record<string, typeof claimBody> = { claim: claimBody, lease: leaseBody, task: taskBody };
+
+/** A task of a spec with its state, and who claimed or finished it. */
+export interface Task extends SplitTask {
+  state: TaskState;
+  by?: string;
+}
+
+/**
+ * The state of a task from the markers of its spec: the first final one, else the claim of the earliest claimer that is
+ * alive in the epoch it claimed, else open.
+ */
+function stateOf(markers: Claim[], key: string, peers: Peer[], ending: Set<number>): { state: TaskState; marker?: Marker } {
+  const own = markers
+    .filter(({ comment, marker }) => marker.task === key && !marker.ended && !ending.has(comment.id))
+    .sort((a, b) => a.comment.createdAt.localeCompare(b.comment.createdAt) || a.comment.id - b.comment.id);
+  const final = own.find(({ marker }) => marker.type === 'message' && (marker.state === 'done' || marker.state === 'failed'));
+  if (final) return { state: final.marker.state as TaskState, marker: final.marker };
+  const claim = own.find(({ marker }) => marker.type === 'task' && peers.some((peer) => peer.id === marker.peer && !peer.gone && peer.epoch === marker.epoch));
+  return claim ? { state: 'claimed', marker: claim.marker } : { state: 'open' };
+}
 
 /** The session that wrote a claim or lease, for a refusal. */
 const holderOf = (marker: Marker): string => `${marker.agent ? `${marker.agent}, ` : ''}${marker.peer} (${marker.harness} on ${marker.host})`;
@@ -348,11 +373,10 @@ export class Bus {
 
   private async finishEnd(end: End): Promise<void> {
     const { github } = this.options;
-    const lease = end.marker.type === 'lease';
-    await github.editComment(end.comment, (lease ? leaseBody : claimBody)(end.issue, end.marker)).catch((error: unknown) => {
+    await github.editComment(end.comment, BODIES[end.marker.type]!(end.issue, end.marker)).catch((error: unknown) => {
       if (!(error instanceof GitHubNotFoundError)) throw error;
     });
-    if (!lease) {
+    if (end.marker.type === 'claim') {
       // The assignee stays while another claim of the same login is live.
       const { live } = await this.claimsOn(end.issue);
       if (!live.some(({ comment }) => comment.author === end.author)) await github.unassign(end.issue, end.author);
@@ -364,7 +388,7 @@ export class Bus {
   async specIssue(ref: string): Promise<number> {
     const number = /^#?([1-9]\d*)$/.exec(ref.trim())?.[1];
     const issue = number ? await this.options.github.getIssue(Number(number)) : undefined;
-    if (!issue?.labels.includes(SPEC_LABEL)) throw new Error(`${ref} is not a spec.`);
+    if (!issue?.labels.includes(SPEC_LABEL) || issue.labels.includes(TASK_LABEL)) throw new Error(`${ref} is not a spec.`);
     return issue.number;
   }
 
@@ -559,6 +583,84 @@ export class Bus {
     return own.length > 0;
   }
 
+  /** Splits a spec into tasks; see `splitTasks`. */
+  async split(issue: number, titles: string[], requestId?: string): Promise<{ batch: string; tasks: SplitTask[] }> {
+    await this.ensure();
+    return splitTasks({ github: this.options.github, isWriter: this.isWriter, from: this.id, agent: this.agent }, issue, titles, requestId);
+  }
+
+  /** The markers of a spec's comments, and then the peers as they are now: what a task's state is read from. */
+  private async readTasks(issue: number) {
+    const read = await this.options.github.readComments({ issue });
+    const markers = await markersOf(read.comments, this.isWriter);
+    const ending = new Set(this.pendingEnds().map((end) => end.comment));
+    const peers = markers.some(({ marker }) => marker.type === 'task') ? (await this.readPeers()).peers : [];
+    return { markers, ending, peers };
+  }
+
+  /** The tasks of the committed batches of a spec. */
+  async tasks(issue: number): Promise<Task[]> {
+    await this.ensure();
+    const { markers, ending, peers } = await this.readTasks(issue);
+    const all = committedSplits(markers).flatMap((split) => split.tasks);
+    const { github } = this.options;
+    const issues = all.some((task) => task.issue !== undefined) ? [...(await taskIssues({ github, isWriter: this.isWriter })).values()] : [];
+    const lines = all.some((task) => task.issue === undefined) ? taskLines((await github.getIssue(issue)).body) : undefined;
+    return all.map(({ key, issue: number }) => {
+      const { state, marker } = stateOf(markers, key, peers, ending);
+      const title = (number === undefined ? lines?.get(key)?.title : issues.find((task) => task.number === number)?.title) ?? '(removed)';
+      const by = marker && String(marker.peer ?? marker.from);
+      return { id: key, title, ...(number === undefined ? {} : { issue: number }), state, ...(by ? { by } : {}) };
+    });
+  }
+
+  /**
+   * Claims a task, or finishes one that this peer claimed. A claim is written and read back, and the earliest of a live
+   * peer wins. A final state does not change; its marker is also the message to who split, so both are one write.
+   * `changed` is false when the task was in that state already.
+   */
+  async updateTask(key: string, state: 'claimed' | 'done' | 'failed', note?: string): Promise<{ changed: boolean }> {
+    const spec = TASK_KEY.exec(key)?.[1];
+    if (!spec) throw new Error(`"${key}" is not a task id; agent_mut_tasks lists them.`);
+    const issue = await this.specIssue(spec);
+    // A claim records the epoch of a refresh made now.
+    const peer = state === 'claimed' ? await this.refresh() : await this.ensure();
+    const read = await this.readTasks(issue);
+    const split = committedSplits(read.markers).find(({ tasks }) => tasks.some((task) => task.key === key));
+    if (!split) throw new Error(`There is no task ${key}.`);
+    const now = stateOf(read.markers, key, read.peers, read.ending);
+    if (now.state === 'done' || now.state === 'failed') {
+      if (now.state === state && now.marker!.from === this.id) return { changed: false };
+      throw new Error(`Task ${key} is ${now.state}; a final state does not change.`);
+    }
+    if (now.marker && now.marker.peer !== this.id) throw new HeldError(`Task ${key} is claimed by ${holderOf(now.marker)}.`);
+    const agent = this.agent ? { agent: this.agent } : {};
+    if (state === 'claimed') {
+      if (now.state === 'claimed') return { changed: false };
+      const marker: Marker = { v: 1, type: 'task', id: `t-${randomBytes(6).toString('hex')}`, task: key, state, peer: this.id, ...agent, harness: peer.harness, host: peer.host, epoch: peer.epoch };
+      const mine: Claim = { comment: await this.options.github.createComment(issue, taskBody(issue, marker)), marker };
+      try {
+        const back = await this.readTasks(issue);
+        const { state: found, marker: winner } = stateOf(back.markers, key, back.peers, back.ending);
+        // A final marker is a message: it names no holder.
+        if (found === 'done' || found === 'failed') throw new Error(`Task ${key} is ${found}; a final state does not change.`);
+        if (!winner)throw new Error(`The claim of task ${key} could not be read back; try again.`);
+        if (winner.id !== marker.id) throw new HeldError(`Task ${key} is claimed by ${holderOf(winner)}.`);
+      } catch (error) {
+        await this.end(issue, mine).catch(() => {});
+        throw error;
+      }
+    } else {
+      if (now.state !== 'claimed') throw new Error(`Claim task ${key} before you mark it ${state}.`);
+      const to = split.agent ?? split.from;
+      const text = `Task \`${key}\` of #${issue} is ${state}.${note ? `\n\n${note.replace(/\r\n/g, '\n')}` : ''}`;
+      if (text.length > MAX_BODY) throw new Error(`The note is too long: the message has ${text.length} characters; at most ${MAX_BODY} are allowed.`);
+      const marker: Marker = { v: 1, type: 'message', id: `m-${randomBytes(6).toString('hex')}`, from: this.id, ...agent, to, topic: 'task', task: key, state };
+      await this.options.github.createComment(issue, encodeComment(this.agent ?? this.id, `message to ${to}`, marker, text));
+    }
+    return { changed: true };
+  }
+
   async peers(): Promise<Peer[]> {
     await this.ensure();
     const { peers } = await this.readPeers();
@@ -663,8 +765,9 @@ export class Bus {
       if (type !== 'message' || ended || typeof from !== 'string' || typeof to !== 'string' || from === this.id) continue;
       const spec = /^#(\d+)$/.exec(to);
       const mine = spec ? held.has(Number(spec[1])) : to === 'all' || to === this.id || to === this.agent;
-      // A message counts only on the issue it belongs to.
-      if (!mine || comment.issue !== (spec ? Number(spec[1]) : this.issue)) continue;
+      // A message counts only on the issue it belongs to; that of a finished task, on the issue of its spec.
+      const about = typeof marker.task === 'string' ? Number(TASK_KEY.exec(marker.task)?.[1]) : spec ? Number(spec[1]) : this.issue;
+      if (!mine || comment.issue !== about) continue;
       if (to === 'all' && comment.createdAt < peer.registeredAt) continue;
       const record = this.readRecord(to);
       if (!read.has(record)) read.set(record, new Set(this.readIds(record)));

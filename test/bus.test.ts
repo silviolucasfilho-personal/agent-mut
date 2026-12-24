@@ -291,14 +291,18 @@ const ARGS: Record<string, Record<string, string | string[]>> = {
   release: { spec: '#1' },
   lease: { spec: '#1', paths: ['src/**'] },
   unlease: { spec: '#1' },
+  task_split: { spec: '#1', tasks: ['Second'] },
+  task_update: { task: '1/r-setup/1', state: 'claimed' },
+  tasks: { spec: '#1' },
 };
 
-/** A repository with the spec #1 and one message waiting for the agent `builder`; for a lease, `p-me` holds the spec. */
+/** A repository with the spec #1 and one message waiting for the agent `builder`; for a lease, `p-me` holds the spec; for a task, it has one. */
 async function repository(name: string): Promise<FakeGitHub> {
   const github = new FakeGitHub();
   await github.createIssue({ title: 'Login', body: '', labels: ['spec'] });
   await peer(github, 'p-sender').bus.send({ to: 'builder', body: 'waiting' });
   if (name.endsWith('lease')) await peer(github, 'p-me', { agent: 'builder' }).bus.claim(1);
+  if (name.startsWith('task')) await peer(github, 'p-sender').bus.split(1, ['First'], 'setup');
   return github;
 }
 
