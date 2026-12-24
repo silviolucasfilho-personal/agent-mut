@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { MAX_BODY } from '../bus/bus.ts';
 import type { ClaimRecord, Delegation } from '../bus/bus.ts';
 import { roundSeconds } from '../core/ledger.ts';
+import type { StepEntry } from '../core/ledger.ts';
 import { externalUse } from '../core/usage.ts';
 import { flushOutbox } from '../github/outbox.ts';
 import { splitIssueBody } from '../github/spec-block.ts';
@@ -43,7 +44,9 @@ export async function delegate(context: Context, input: { request: string; spec?
     if (known.external) throw new Error(`The agent "${agent}" is external, so no run starts it: delegate to a harness instead.`);
   }
   const { tasks } = await bus.delegations();
-  if (tasks.some((task) => !task.done && task.holder?.peer === bus.id)) {
+  // A session can take only a task addressed to a harness: the claim on a task for an agent is a run's, which may be a
+  // run of this process, with the same peer.
+  if (tasks.some((task) => !task.done && task.toAgent === undefined && task.holder?.peer === bus.id)) {
     throw new Error('You hold a delegated task, and a delegated task cannot delegate again; hand it in or give it up first.');
   }
   const issue = spec === undefined ? undefined : await bus.specIssue(spec);
@@ -122,35 +125,47 @@ export async function handInTask(context: Context, id: string, claim: string, re
     const sent = await bus.finishDelegation(issue, task, message);
     await bus.releaseClaim(issue, claim, 'handed_in', id).catch(problem('could not release the claim; it is tried again'));
 
-    const spec = task.spec === undefined ? undefined : store.specByIssue(task.spec);
-    const ended = Date.now();
-    store.appendStep({
-      kind: 'step',
-      id: randomUUID(),
-      outbox: true,
-      time: new Date(started).toISOString(),
-      ended: new Date(ended).toISOString(),
-      seconds: roundSeconds(ended - started),
-      // Without a spec the record is posted on the issue of the task.
-      spec: spec?.id ?? (task.spec === undefined ? `task:${id}` : `#${task.spec}`),
-      ...(task.spec === undefined ? { postOn: issue } : { issue: task.spec }),
-      title: spec?.title ?? `Delegated task ${id}`,
-      column: 'delegated',
+    await recordTask(context, issue, task, started, {
       agent: 'delegated',
       harness: record.harness,
       peer: record.peer,
       host: record.host,
-      attempt: 1,
       outcome: 'done',
-      delegated: id,
       ...externalUse(report),
     });
-    const { problem: unposted } = await flushOutbox(store, github);
-    if (unposted) store.log('ledger', `a step is not posted yet and is tried again at the next sync: ${unposted}`);
     return sent;
   } finally {
     await bus.endHandIn(running).catch(problem('could not end the hand-in record; it lapses'));
   }
+}
+
+/** What the worker of a task adds to its step record. */
+export type TaskWork = Pick<StepEntry, 'agent' | 'harness' | 'model' | 'peer' | 'host' | 'run' | 'outcome' | 'reason' | 'modelCalls' | 'tokens' | 'cost' | 'used'>;
+
+/** Records the step of a delegated task, by a session or a run, and posts it. It is no round of a column. */
+export async function recordTask(context: Context, issue: number, task: Delegation, started: number, work: TaskWork): Promise<void> {
+  const { store } = context;
+  const { github } = connected(context);
+  const spec = task.spec === undefined ? undefined : store.specByIssue(task.spec);
+  const ended = Date.now();
+  store.appendStep({
+    kind: 'step',
+    id: randomUUID(),
+    outbox: true,
+    time: new Date(started).toISOString(),
+    ended: new Date(ended).toISOString(),
+    seconds: roundSeconds(ended - started),
+    // Without a spec the record is posted on the issue of the task.
+    spec: spec?.id ?? (task.spec === undefined ? `task:${task.id}` : `#${task.spec}`),
+    ...(task.spec === undefined ? { postOn: issue } : { issue: task.spec }),
+    title: spec?.title ?? `Delegated task ${task.id}`,
+    column: 'delegated',
+    attempt: 1,
+    delegated: task.id,
+    ...work,
+  });
+  const { problem } = await flushOutbox(store, github);
+  if (problem) store.log('ledger', `a step is not posted yet and is tried again at the next sync: ${problem}`);
 }
 
 /** Releases the claim of a task, which can then be taken again. The reason stays in the activity log of this machine. */

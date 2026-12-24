@@ -312,7 +312,7 @@ export const TOOL_DEFS: Record<string, ActionDef> = {
   actions: define('Lists the actions that agent_mut_act takes; with a name, its input schema and an example.', { name: str('The name of an action.') }, { name: 'spec.move' }),
   next_work: define('Lists what this session may take: free specs in a column whose agent rewrites the spec or commits on its branch, and delegated tasks for its harness.', {}, {}),
   delegate: define(
-    'Asks for a piece of work that returns text, of an agent or of a session of a harness (exactly one of the two). The result comes to you as a message. No card moves. A task for an agent waits for a run that does such tasks, which this version does not do yet.',
+    'Asks for a piece of work that returns text, of an agent or of a session of a harness (exactly one of the two). The result comes to you as a message. No card moves. A task for an agent waits for a run of a workspace that has that agent.',
     {
       request: text('What is asked for, at most 8,000 characters; posted on GitHub.'),
       spec: text('The spec it is about, "#N".'),

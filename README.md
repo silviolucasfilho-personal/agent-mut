@@ -290,8 +290,20 @@ an agent of agent-mut. It needs GitHub, and the specs must be shared.
 ### Delegated tasks
 
 `agent_mut_delegate {"request": "…", "harness": "codex"}` asks for a piece of work that returns text, optionally about a
-spec (`"spec": "#12"`). Name exactly one of `harness` or `agent`; an external agent is refused. A task for an agent
-waits for a run that does delegated tasks, **which this version does not do yet**: delegate to a harness for now.
+spec (`"spec": "#12"`). Name exactly one of `harness` or `agent`; an external agent is refused.
+
+A task for an agent is done by a run (`agent-mut run start`) of a workspace that has the agent:
+
+- The run claims it as a session does and renews the claim while the agent works. The agent gets the request and the
+  linked spec's text, can read and search a checkout of the default branch (also without the `read` tool; Pi has no file
+  tools) and cannot delegate. The result is cut to fit the message.
+- It counts against the run budget and, with a linked spec, that spec's budget; a task whose spec is at its limit is
+  left. When that spec's time runs out while the agent works, the agent is stopped; the spec is not marked "human
+  needed". It does not count as one of the run's specs, an attempt or a round.
+- When the agent fails, is stopped or no harness of its list can run, the claim is released and a later run can take the
+  task again. A task for an agent that the workspace does not have, or that is external, stays open.
+
+For a task for a harness:
 
 - A session sees the tasks for its harness in `agent_mut_next_work` (its MCP client name is the harness id, or starts
   with it and `-`, in any case of letters), takes one with `agent_mut_take {"task": "d-…"}` (the request and the linked
@@ -304,7 +316,7 @@ waits for a run that does delegated tasks, **which this version does not do yet*
 - The summary and result go to the asker as one message (`agent_mut_inbox`), at most 8,000 characters together. No
   card moves, no pull request is opened and no critic runs. The request and the result are comments on the bus issue.
 - The Steps tab shows the task in the column "delegated", with the harness and machine, and tokens and cost only when
-  reported. It counts nothing against a budget or a round limit.
+  reported. A task done by a session counts nothing against a budget, and no task counts towards a round limit.
 
 ## Peers and messages
 
