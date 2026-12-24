@@ -61,7 +61,7 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
 async function postSteps(context: Context): Promise<void> {
   if (!context.github) return;
   const { problem } = await flushOutbox(context.store, context.github);
-  if (problem) context.store.log('ledger', `a step is not posted yet and is tried again at the next sync: ${problem}`);
+  if (problem) context.store.log('ledger', `a step or a run is not posted yet and is tried again at the next sync: ${problem}`);
 }
 
 /**

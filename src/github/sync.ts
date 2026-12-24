@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto';
 import { BUS_LABEL, TASK_LABEL, parseStepComment } from '../bus/marker.ts';
 import { flushOutbox } from './outbox.ts';
 import { refreshSteps } from './step-cache.ts';
+import { RUN_LABEL, refreshRuns } from './run-issue.ts';
 import { compare, judge, mark, pushedAs, seenAs, stamp, textHash } from '../core/conflict.ts';
 import type { Mark, Text, Verdict } from '../core/conflict.ts';
 import { MARKED_ON_GITHUB, applyFields, emptyFields, localFields, mergeBlock, sameField, sameFields, withField, writtenBase } from './block-merge.ts';
@@ -667,8 +668,8 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
   const remotes = new Map<number, Issue>();
 
   for (const remote of await github.listIssues(SPEC_LABEL, 'all')) {
-    // The bus issue and a task of a spec are never specs, also when somebody gives them the label.
-    if (remote.labels.includes(BUS_LABEL) || remote.labels.includes(TASK_LABEL)) continue;
+    // The bus issue, a task of a spec and a run are never specs, also when somebody gives them the label.
+    if (remote.labels.includes(BUS_LABEL) || remote.labels.includes(TASK_LABEL) || remote.labels.includes(RUN_LABEL)) continue;
     remotes.set(remote.number, remote);
     const local = store.specByIssue(remote.number);
     const column = columnOfIssue(remote, flow);
@@ -1067,9 +1068,11 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     await syncSpecs(store, github, report, options.keep ?? (() => false), changes);
     // After the specs: a step of a spec shared just now has its issue.
     const outbox = await flushOutbox(store, github);
-    if (outbox.problem) report.notes.push(`Steps were not posted: ${outbox.problem}`);
+    if (outbox.problem) report.notes.push(`Steps or runs were not posted: ${outbox.problem}`);
     const steps = await refreshSteps(store, github);
     if (steps.problem) report.notes.push(`Steps of other workspaces were not read: ${steps.problem}`);
+    const runs = await refreshRuns(store, github);
+    if (runs.problem) report.notes.push(`Runs of other workspaces were not read: ${runs.problem}`);
     await syncBoard(store, github, report, options, changes);
     await syncComments(store, github, report, changes);
     await syncPullRequests(store, github, report);
