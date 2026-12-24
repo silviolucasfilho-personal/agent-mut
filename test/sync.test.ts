@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { normalizeFlow } from '../src/core/flow.ts';
 import { pullRequestToShow } from '../src/core/select.ts';
 import { Store } from '../src/core/store.ts';
-import { parseComments, parsePullRequestState, parseIssues, parseTimeline } from '../src/github/gh.ts';
+import { parseComments, parsePullRequestState, parseIssues, parseRestIssue, parseTimeline } from '../src/github/gh.ts';
 import type { PullRequest } from '../src/github/gh.ts';
 import { AGENT_ISSUE_LABEL, FLOW_ISSUE_LABEL, changedFields, columnOfIssue, extractJsonBlock, isAgentComment, jsonBlock, syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, ReviewGitHub, settle, tempProject, workspace } from './helpers.ts';
@@ -428,4 +428,32 @@ test('a deleted agent has its issue closed; a broken flow issue is reported, not
   assert.equal(store.getAgent('planner'), undefined);
   assert.match(report.notes.join(), /flow in issue #\d+ was ignored/);
   assert.deepEqual(store.flow, before);
+});
+
+test('an issue from the REST API is read with its labels, state reason and assignees; a null body is empty text', () => {
+  const row = {
+    number: 12,
+    title: 'Login',
+    body: null,
+    labels: [{ name: 'spec' }, { name: 'flow:plan' }],
+    state: 'closed',
+    state_reason: 'not_planned',
+    updated_at: '2026-12-24T00:00:00Z',
+    html_url: 'https://github.com/owner/project/issues/12',
+    assignees: [{ login: 'alice' }],
+  };
+  assert.deepEqual(parseRestIssue(JSON.stringify(row)), {
+    number: 12,
+    title: 'Login',
+    body: '',
+    labels: ['spec', 'flow:plan'],
+    state: 'closed',
+    stateReason: 'not_planned',
+    updatedAt: '2026-12-24T00:00:00Z',
+    url: 'https://github.com/owner/project/issues/12',
+    assignees: ['alice'],
+  });
+  const open = parseRestIssue(JSON.stringify({ number: 1, title: 'A', body: 'text', state: 'open', state_reason: null }));
+  assert.deepEqual([open.state, open.stateReason, open.labels, open.assignees, open.body], ['open', undefined, [], [], 'text']);
+  assert.throws(() => parseRestIssue('{"message":"Not Found"}'), /did not return an issue/);
 });

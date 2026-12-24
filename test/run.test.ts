@@ -666,3 +666,21 @@ test('a spec marked "conflict" while its agent works is not moved on, and the ru
   assert.equal(b.column(spec.id), b.calls[0]!.column);
   assert.match(JSON.stringify(b.store.getRun(run.id)), /resolve the conflict first/);
 });
+
+test('stopping does not move a spec in conflict back to its origin column', async () => {
+  const space = board();
+  let enter!: () => void;
+  const entered = new Promise<void>((resolve) => (enter = resolve));
+  const controller = new RunController(space.runtime.context, async (id, run) => {
+    if (space.store.getSpec(id)!.column !== 'build') return { ok: true, denied: [], commands: [] };
+    enter();
+    await new Promise((resolve) => run.signal!.addEventListener('abort', resolve));
+    return { ok: false, reason: 'stopped', denied: [], commands: [] };
+  });
+  const spec = space.add('Stopped');
+  controller.start();
+  await entered;
+  space.store.saveSpec({ ...space.store.getSpec(spec.id)!, theirs: { hash: 'h', title: 'Stopped', body: 'theirs' } });
+  assert.equal(await controller.stop(), true);
+  assert.equal(space.column(spec.id), 'build');
+});

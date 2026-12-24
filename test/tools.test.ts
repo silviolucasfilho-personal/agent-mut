@@ -755,3 +755,18 @@ test('a critic of Build reads the pull request description and the diff of the b
   assert.equal(w.github.pullRequests[0]!.body, 'Closes #7.\n\nAdded the greeting.\n\nOpened by the agent-mut agent **builder**.');
   assert.equal(w.spec().humanNeeded, undefined);
 });
+
+test('check results are not written into a spec that was marked "conflict" while the builder worked; the comment still has them', async () => {
+  const w = checked([0]);
+  const worker = w.llm.worker!;
+  w.llm.worker = (request) => {
+    const spec = w.spec();
+    w.store.saveSpec({ ...spec, theirs: { hash: 'h', title: spec.title, body: 'theirs' }, conflicts: (spec.conflicts ?? 0) + 1 });
+    return worker(request);
+  };
+  const body = w.spec().body;
+  await w.run();
+  assert.equal(w.spec().body, body);
+  assert.ok(w.spec().pendingComments.some((c) => /## Check results/.test(c)));
+  assert.match(w.log(), /did not write the check results into "Add a greeting": the spec was in conflict/);
+});

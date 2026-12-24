@@ -372,3 +372,30 @@ test('a move of a spec in conflict is refused with the reason, and "Take theirs"
   await t.act('spec.takeTheirs', { id: t.id, title: 'Mine', body: 'v1', loaded: { title: 'Mine', body: 'v1' }, column: ['backlog'] });
   assert.equal(t.store.getSpec(t.id)!.title, 'Theirs');
 });
+
+test('without a "last seen", a move on GitHub is pulled but unshared text is never pulled over', async () => {
+  const t = await shared();
+  assert.ok(t.spec().seenRest);
+  t.store.saveSpec({ ...t.spec(), seen: undefined, body: 'mine', dirty: true, updatedAt: 'later' });
+  await t.github.editIssue(t.number, { body: 'theirs' });
+  await move(t, 'backlog', 'plan');
+  const editIssue = t.github.editIssue.bind(t.github);
+  t.github.editIssue = async () => {
+    throw new Error('HTTP 502');
+  };
+  await syncAll(t.store, t.github);
+  t.github.editIssue = editIssue;
+  assert.deepEqual([t.spec().column, t.spec().body, t.spec().dirty, t.issue().body], ['plan', 'mine', true, 'theirs']);
+});
+
+test('a save from an older editor that was not typed in keeps the stored text and adds no mark', async () => {
+  const github = new FakeGitHub();
+  const space = workspace({ github, llm: new FakeLlm() });
+  const { id } = space.store.createSpec({ title: 'Login', body: 'v1' });
+  await syncAll(space.store, github);
+  // An agent rewrote the text after the panel loaded it.
+  space.store.saveSpec({ ...space.store.getSpec(id)!, body: 'v2 by an agent', dirty: true, updatedAt: 'later' });
+  await space.act('spec.open', { id });
+  await space.act('spec.save', { id, title: 'Login', body: 'v1', loaded: { title: 'Login', body: 'v1' } });
+  assert.deepEqual([space.store.getSpec(id)!.body, space.store.getSpec(id)!.theirs], ['v2 by an agent', undefined]);
+});

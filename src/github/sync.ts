@@ -550,7 +550,8 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
       const remoteRest = restOf(column, archived === true, remote.labels.includes(HUMAN_LABEL));
       const movedThere = current.seenRest !== undefined && remoteRest !== current.seenRest && restOfSpec(current) === current.seenRest;
       const pullRest = !keep(local.id) && (movedThere || (!current.dirty && current.remoteUpdatedAt !== remote.updatedAt));
-      const pullText = local.seen ? verdict === 'pull' && !keep(local.id) : pullRest;
+      // Without a "last seen" today's rule holds: unshared text is never pulled over, also when a move there is pulled.
+      const pullText = local.seen ? verdict === 'pull' && !keep(local.id) : pullRest && !current.dirty;
       if (pullRest || pullText) {
         // The label is the mark: added on GitHub it marks the spec, removed there it clears the mark.
         const humanNeeded = remote.labels.includes(HUMAN_LABEL) ? (current.humanNeeded ?? MARKED_ON_GITHUB) : undefined;
