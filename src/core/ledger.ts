@@ -41,6 +41,10 @@ export interface StepEntry {
   /** Set for a step of an external worker (a harness session): its peer on the bus and its machine. */
   peer?: string;
   host?: string;
+  /** Set for a delegated task, which is no step of a column: its id. */
+  delegated?: string;
+  /** For a task without a spec: the issue its record is posted on. */
+  postOn?: number;
   run?: string;
   attempt: number;
   outcome: Outcome;

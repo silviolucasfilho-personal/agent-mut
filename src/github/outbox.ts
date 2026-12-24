@@ -79,7 +79,9 @@ function unposted(store: Store, history: boolean): Unposted[] {
     const run = entry.run !== undefined ? runs.get(entry.run)?.issue : undefined;
     // What the budgets here count no more must count nothing on the other workspaces either.
     const used = old && uncounted.has(id) ? { used: { modelRuns: 0, attempts: 0, seconds: 0 } } : {};
-    return [{ entry: { ...entry, ...used, id }, old, target: issue ?? run, issue }];
+    // A delegated task without a spec goes on the issue that holds the task.
+    const postOn = 'postOn' in entry ? entry.postOn : undefined;
+    return [{ entry: { ...entry, ...used, id }, old, target: issue ?? postOn ?? run, issue }];
   });
 }
 

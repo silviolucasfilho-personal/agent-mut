@@ -238,7 +238,8 @@ changes and exits; a second signal of the same kind ends it at once.
 | `agent_mut_act` | Any action by name (`action`, `args`), with `dry_run`. |
 | `agent_mut_spec_new`, `_spec_save`, `_spec_move`, `_sync`, `_run_start`, `_run_stop` | `spec.create`, `spec.save`, `spec.move`, `sync.run`, `run.start`, `run.stop`, with their input. |
 | `agent_mut_peers`, `_send`, `_inbox`, `_claim`, `_release`, `_lease`, `_unlease`, `_task_split`, `_task_update`, `_tasks` | The other sessions on the repository, their messages, claims of specs, leases of files and tasks (see "Peers and messages"). |
-| `agent_mut_next_work`, `_take`, `_hand_in`, `_give_up` | Take a spec from the board, work on it in your own session and hand it in (see "Work by a session"). |
+| `agent_mut_next_work`, `_take`, `_hand_in`, `_give_up` | Take a spec from the board or a delegated task, work on it in your own session and hand it in (see "Work by a session"). |
+| `agent_mut_delegate` | Ask an agent or a session of a harness for a piece of work (see "Delegated tasks"). |
 
 Each result has text and `structuredContent`. A refused action or a wrong input is a tool error that names the field
 (`args.<field>` through `agent_mut_act`) and changes nothing. Changes go through the running workspace when there is
@@ -285,6 +286,25 @@ an agent of agent-mut. It needs GitHub, and the specs must be shared.
   uncommitted; otherwise the step fails and names it.
 - A checkout with a detached HEAD is never removed: a take and a step that needs the branch fail and name it. Put its
   commits on the spec's branch and check that branch out there.
+
+### Delegated tasks
+
+`agent_mut_delegate {"request": "…", "harness": "codex"}` asks for a piece of work that returns text, optionally about a
+spec (`"spec": "#12"`). Name exactly one of `harness` or `agent`; an external agent is refused. A task for an agent
+waits for a run that does delegated tasks, **which this version does not do yet**: delegate to a harness for now.
+
+- A session sees the tasks for its harness in `agent_mut_next_work` (its MCP client name is the harness id, or starts
+  with it and `-`, in any case of letters), takes one with `agent_mut_take {"task": "d-…"}` (the request and the linked
+  spec, no checkout), and answers with `agent_mut_hand_in {"task": "d-…", "claim": "c-…", "summary": "…", "text": "…"}`.
+  The names that real clients send are not verified, so a client may never match its harness.
+- The harness is that of a session, so `anthropic-api` is refused. The session that asked is not offered its own task
+  and cannot take it.
+- One session holds a task, for 30 minutes, as with a spec; `agent_mut_give_up` or the time limit frees it. A session
+  that holds a task cannot delegate.
+- The summary and result go to the asker as one message (`agent_mut_inbox`), at most 8,000 characters together. No
+  card moves, no pull request is opened and no critic runs. The request and the result are comments on the bus issue.
+- The Steps tab shows the task in the column "delegated", with the harness and machine, and tokens and cost only when
+  reported. It counts nothing against a budget or a round limit.
 
 ## Peers and messages
 

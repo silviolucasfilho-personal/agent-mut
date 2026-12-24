@@ -97,7 +97,8 @@ function stepsRow(entry: LedgerEntry): StepsRow {
     cost: row.cost === MISSING ? '' : row.cost,
     reason: row.tone !== 'ok' && row.reason !== MISSING ? row.reason : '',
     spec: step ? [step.issue !== undefined ? `#${step.issue}` : step.spec, step.title].filter(Boolean).join(' ') : '',
-    specId: step?.spec ?? '',
+    // A delegated task without a spec has no card to open.
+    specId: step && !step.spec.startsWith('task:') ? step.spec : '',
   };
 }
 

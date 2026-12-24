@@ -17,6 +17,8 @@ function recordOf(marker: StepMarker): StepEntry | UsageEntry | undefined {
   const { v: _v, outbox: _outbox, ...record } = marker;
   if (!isEntry(record) || record.kind === 'call' || Number.isNaN(Date.parse(record.time))) return undefined;
   if (typeof record.issue === 'number') return record;
+  // A delegated task without a spec is named after the task.
+  if (record.issue === undefined && record.kind === 'step' && typeof record.delegated === 'string') return { ...record, spec: `task:${record.delegated}` };
   // Without its issue a record would keep the card id of the machine that posted it, which may be another card here. A
   // step or usage record of a run whose spec has no issue (posted on the run issue) is named after its run instead.
   return record.issue === undefined && typeof record.run === 'string' ? { ...record, spec: `run:${record.run}` } : undefined;
