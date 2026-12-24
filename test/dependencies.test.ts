@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { defaultFlow } from '../src/core/flow.ts';
-import { dependencyGraph } from '../src/core/select.ts';
+import { dependencyEntries, dependencyGraph } from '../src/core/select.ts';
 import { Store } from '../src/core/store.ts';
 import type { Spec } from '../src/core/store.ts';
-import { tempProject } from './helpers.ts';
+import { syncAll } from '../src/github/sync.ts';
+import { FakeGitHub, tempProject, workspace } from './helpers.ts';
 
 const spec = (id: string, column: string, dependencies?: string[]): Spec => ({
   id,
@@ -55,6 +56,60 @@ test('a 2-node cycle, a longer cycle and a self-loop are marked, and other specs
 test('only the edges inside a cycle are marked', () => {
   const { edges } = dependencyGraph([spec('s1', 'plan', ['s2']), spec('s2', 'plan', ['s1']), spec('s3', 'plan', ['s1']), spec('s4', 'plan', ['s4'])], flow);
   assert.deepEqual(edges.filter((e) => e.cycle).map((e) => `${e.from}>${e.to}`), ['s1>s2', 's2>s1', 's4>s4']);
+});
+
+test('a dependency on a spec with an issue is stored as #N and listed once', () => {
+  const specs = [{ ...spec('s1', 'plan'), issue: 12 }, spec('s2', 'plan')];
+  assert.deepEqual(dependencyEntries(['s1', '#12', 's2', 's9', '#99'], specs), ['#12', 's2', 's9', '#99']);
+});
+
+test('the graph draws a #N dependency to its spec, and a #N that no spec has as missing', () => {
+  const { nodes, edges } = dependencyGraph([spec('s1', 'plan', ['#12', '#99']), { ...spec('s2', 'plan'), issue: 12 }], flow);
+  assert.deepEqual(edges.map((e) => `${e.from}>${e.to}`), ['s1>s2', 's1>#99']);
+  assert.deepEqual(nodes.filter((n) => n.missing).map((n) => n.id), ['#99']);
+});
+
+test('loading a workspace replaces sN by #N once the target has an issue, without duplicates', () => {
+  const dir = tempProject();
+  const first = new Store(dir);
+  const a = first.createSpec({ title: 'A', issue: 5 });
+  const b = first.createSpec({ title: 'B' });
+  first.saveSpec({ ...b, dependencies: [a.id, '#5'] });
+  const loaded = new Store(dir).getSpec(b.id)!;
+  assert.deepEqual(loaded.dependencies, ['#5']);
+  assert.equal(loaded.updatedAt, b.updatedAt);
+});
+
+test('the push that shares a spec replaces sN by #N, and a failed push leaves sN', async () => {
+  const store = new Store(tempProject());
+  const github = new FakeGitHub();
+  const a = store.createSpec({ title: 'A' });
+  const b = store.createSpec({ title: 'B' });
+  store.saveSpec({ ...b, dependencies: [a.id] });
+  const create = github.createIssue.bind(github);
+  github.createIssue = async (input) => {
+    if (input.title === 'A') throw new Error('gh failed');
+    return create(input);
+  };
+  await syncAll(store, github);
+  assert.deepEqual(store.getSpec(b.id)!.dependencies, [a.id]);
+  github.createIssue = create;
+  await syncAll(store, github);
+  assert.deepEqual(store.getSpec(b.id)!.dependencies, [`#${store.getSpec(a.id)!.issue}`]);
+});
+
+test('a dependency added after the target is shared is stored as #N, and the panel removes it by either name', async () => {
+  const space = workspace();
+  const a = space.store.createSpec({ title: 'A', issue: 12 });
+  const b = space.store.createSpec({ title: 'B' });
+  await space.act('spec.save', { id: b.id, title: 'B', dependencies: [a.id] });
+  assert.deepEqual(space.store.getSpec(b.id)!.dependencies, ['#12']);
+  await space.act('spec.open', { id: b.id });
+  assert.equal(space.dashboard.unsavedDeps(b.id), false);
+  await space.act('spec.depRemove', { id: b.id, dep: a.id });
+  assert.equal(space.dashboard.unsavedDeps(b.id), true);
+  await space.act('spec.depAdd', { id: b.id, dep: a.id });
+  assert.equal(space.dashboard.unsavedDeps(b.id), false);
 });
 
 test('dependencies persist, and specs saved without them still load', () => {

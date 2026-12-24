@@ -7,6 +7,7 @@ import { DONE_MODES } from '../../core/doneFilter.ts';
 import { checkMove } from '../../core/flow.ts';
 import { questionsToAnswer } from '../../core/questions.ts';
 import type { HumanQuestion } from '../../core/questions.ts';
+import { dependencyEntries, dependencyTarget } from '../../core/select.ts';
 import type { Spec } from '../../core/store.ts';
 import type { GitHub } from '../../github/gh.ts';
 import { keepMine, syncOnce, takeTheirs } from '../../github/sync.ts';
@@ -30,10 +31,15 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
   if (!target) throw new Error(`There is no column "${column}".`);
   const moved = column !== spec.column;
   // The spec itself and new unknown ids are dropped. A stored reference to a deleted spec stays until it is removed.
+  const specs = store.allSpecs();
+  const stored = dependencyEntries(spec.dependencies ?? [], specs);
   const dependencies = patch.dependencies
-    ? [...new Set(patch.dependencies)].filter((d) => d !== id && (store.getSpec(d) || spec.dependencies?.includes(d)))
-    : (spec.dependencies ?? []);
-  const depsChanged = JSON.stringify(dependencies) !== JSON.stringify(spec.dependencies ?? []);
+    ? dependencyEntries(patch.dependencies, specs).filter((entry) => {
+        const found = dependencyTarget(entry, specs);
+        return found?.id !== id && (found !== undefined || stored.includes(entry));
+      })
+    : stored;
+  const depsChanged = JSON.stringify(dependencies) !== JSON.stringify(stored);
   if (!moved && !depsChanged && title === spec.title && body === spec.body) return spec;
   // The rules of the flow: a refused move changes nothing, so the card stays where it is. The refusal is a blocked trace.
   const refuse = (reason: string): never => {

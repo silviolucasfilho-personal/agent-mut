@@ -50,6 +50,24 @@ export function parseDependencies(body: string): number[] {
   return [...found].sort((a, b) => a - b);
 }
 
+/** The spec a stored dependency names: `#N` by its issue, anything else by its id. */
+export function dependencyTarget(entry: string, specs: Spec[]): Spec | undefined {
+  const issue = /^#(\d+)$/.exec(entry)?.[1];
+  return specs.find((spec) => (issue === undefined ? spec.id === entry : spec.issue === Number(issue)));
+}
+
+/**
+ * Dependencies as they are stored: `#N` for a spec that has an issue, so that it means the same on every machine, else
+ * the entry as given; each once.
+ */
+export function dependencyEntries(entries: string[], specs: Spec[]): string[] {
+  const stored = entries.map((entry) => {
+    const issue = dependencyTarget(entry, specs)?.issue;
+    return issue === undefined ? entry : `#${issue}`;
+  });
+  return [...new Set(stored)];
+}
+
 /** The files a spec's Plan section names (paths with a slash, or names with an extension). */
 export function planFiles(body: string): Set<string> {
   const text = body.replace(/\r\n/g, '\n');
@@ -165,7 +183,7 @@ export function dependencyGraph(specs: Spec[], flow: Flow): { nodes: GraphNode[]
   const links: Array<{ from: string; to: string }> = [];
   const missing: string[] = [];
   for (const spec of board) {
-    for (const to of new Set(spec.dependencies ?? [])) {
+    for (const to of new Set((spec.dependencies ?? []).map((entry) => dependencyTarget(entry, specs)?.id ?? entry))) {
       links.push({ from: spec.id, to });
       if (!known.has(to) && !missing.includes(to)) missing.push(to);
     }

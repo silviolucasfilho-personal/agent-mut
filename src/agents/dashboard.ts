@@ -8,6 +8,7 @@ import type { ChangeKind, ChatAbout, Spec, Store } from '../core/store.ts';
 import { iterationStatus } from '../core/iteration.ts';
 import { specProgress } from '../core/progress.ts';
 import { questionsToAnswer } from '../core/questions.ts';
+import { dependencyEntries, dependencyTarget } from '../core/select.ts';
 import { DEFAULT_TRACE_LIMIT, TRACES_UNREADABLE, noSuchTrace } from '../langfuse-commands.ts';
 import type { IssueTraceRow, QuietRead, TraceReads, TreeNode } from '../langfuse-commands.ts';
 import { effectiveAssistant } from './assistant-setting.ts';
@@ -622,8 +623,9 @@ export class Dashboard {
   /** Whether the open panel of `id` holds a dependency selection that Save has not stored. */
   unsavedDeps(id: string): boolean {
     if (this.editingSpec !== id) return false;
-    const saved = this.store.getSpec(id)?.dependencies ?? [];
-    return JSON.stringify([...this.deps.sel].sort()) !== JSON.stringify([...saved].sort());
+    const specs = this.store.allSpecs();
+    const sorted = (entries: string[]): string => JSON.stringify(dependencyEntries(entries, specs).sort());
+    return sorted(this.deps.sel) !== sorted(this.store.getSpec(id)?.dependencies ?? []);
   }
 
   // The Dependencies section of the Spec panel. Nothing is saved until Save, which sends `/spec/depSel`; an action for
@@ -647,17 +649,25 @@ export class Dashboard {
   /** Adds `dep` to the dependencies of the open spec, without saving. */
   addDep(id: string, dep: string): void {
     if (this.editingSpec !== id || this.deps.sel.includes(dep)) return;
-    const spec = this.store.getSpec(dep);
+    const specs = this.store.allSpecs();
+    const spec = dependencyTarget(dep, specs);
     if (!spec || spec.archived) throw new Error('That spec no longer exists.');
-    if (dep === id) throw new Error('A spec cannot depend on itself.');
-    this.deps = { ...this.deps, sel: [...this.deps.sel, dep] };
+    if (spec.id === id) throw new Error('A spec cannot depend on itself.');
+    const [entry] = dependencyEntries([dep], specs);
+    if (dependencyEntries(this.deps.sel, specs).includes(entry!)) return;
+    this.deps = { ...this.deps, sel: [...this.deps.sel, entry!] };
     this.showDeps('/spec/depSel', this.deps.sel);
   }
 
   /** Removes `dep` from the dependencies of the open spec, without saving; also a reference to a deleted spec. */
   removeDep(id: string, dep: string): void {
-    if (this.editingSpec !== id || !this.deps.sel.includes(dep)) return;
-    this.deps = { ...this.deps, sel: this.deps.sel.filter((d) => d !== dep) };
+    if (this.editingSpec !== id) return;
+    // `sN` and `#N` of the same spec are one dependency.
+    const specs = this.store.allSpecs();
+    const named = (entry: string): string => dependencyEntries([entry], specs)[0]!;
+    const sel = this.deps.sel.filter((d) => named(d) !== named(dep));
+    if (sel.length === this.deps.sel.length) return;
+    this.deps = { ...this.deps, sel };
     this.showDeps('/spec/depSel', this.deps.sel);
   }
 
