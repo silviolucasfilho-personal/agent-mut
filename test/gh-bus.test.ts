@@ -32,10 +32,13 @@ test('gh reads comments conditionally across pages, and tells its errors apart',
   const gh = new GhCli('owner/project', async (_command, args) => (calls.push(args), answers.shift()!));
   const head = 'HTTP/2.0 200 OK\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\nEtag: "a"\r\n';
   const row = (id: number) => JSON.stringify([{ id, issue_url: 'https://api.github.com/repos/owner/project/issues/7', user: { login: 'alice' }, body: 'b' }]);
-  answers.push({ code: 0, stderr: '', stdout: `${head}Link: <https://api.github.com/next>; rel="next"\r\n\r\n${row(1)}` }, { code: 0, stderr: '', stdout: `${head}\r\n${row(2)}` });
+  const later = head.replace('00:00:00 GMT', '00:00:09 GMT');
+  answers.push({ code: 0, stderr: '', stdout: `${head}Link: <https://api.github.com/next>; rel="next"\r\n\r\n${row(1)}` }, { code: 0, stderr: '', stdout: `${later}\r\n${row(2)}` });
   const paged = await gh.readComments({ since: '2026-01-01T00:00:00.000Z' });
   assert.deepEqual(paged.comments.map((c) => [c.id, c.issue]), [[1, 7], [2, 7]]);
   assert.equal(paged.etag, undefined);
+  // The time of the first page, not of the last.
+  assert.equal(paged.now, '2026-01-01T00:00:00.000Z');
   assert.equal(calls[0]!.at(-1), 'repos/owner/project/issues/comments?per_page=100&sort=updated&direction=asc&since=2026-01-01T00%3A00%3A00.000Z');
   assert.equal(calls[1]!.at(-1), 'https://api.github.com/next');
   answers.push({ code: 1, stderr: 'gh: HTTP 304', stdout: 'HTTP/2.0 304 Not Modified\r\nDate: Thu, 01 Jan 2026 00:00:01 GMT\r\n\r\n' });
@@ -49,6 +52,13 @@ test('gh reads comments conditionally across pages, and tells its errors apart',
   // Something that does not exist is not a GitHub that is down.
   const missing = ghError('gh pr view', 'GraphQL: Could not resolve to a PullRequest with the number of 9. (repository.pullRequest)', 1);
   assert.ok(!(missing instanceof GitHubUnreachableError));
+  // Nor when its name reads like a network failure.
+  for (const text of ["GraphQL: Could not resolve to a Repository with the name 'acme/session-timeout'.", "could not add label: 'unreachable' not found", 'HTTP 422: Validation Failed (https://api.github.com/repos/acme/timeout/labels)']) {
+    assert.ok(!(ghError('gh', text, 1) instanceof GitHubUnreachableError), text);
+  }
+  for (const text of ['dial tcp 140.82.112.6:443: i/o timeout', 'net/http: TLS handshake timeout', 'connect: network is unreachable']) {
+    assert.ok(ghError('gh', text, 1) instanceof GitHubUnreachableError, text);
+  }
   // A full single page keeps no ETag: comment 101 lands on a second page and leaves the first unchanged.
   const full = JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ id: i + 1, user: { login: 'alice' }, body: 'b' })));
   answers.push({ code: 0, stderr: '', stdout: `${head}\r\n${full}` }, { code: 0, stderr: '', stdout: `${head}\r\n${row(1)}` });
