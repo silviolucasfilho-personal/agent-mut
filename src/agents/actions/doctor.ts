@@ -8,6 +8,7 @@ import { gitRepoAt, runDoctor, stateReader } from '../../cli/doctor.ts';
 import type { DoctorDeps } from '../../cli/doctor.ts';
 import type { Store } from '../../core/store.ts';
 import { roleOfPermission } from '../../github/roles.ts';
+import { unsharedState } from '../../github/unshared.ts';
 import { HEALTH_SURFACE } from '../dashboard.ts';
 import { onPath } from '../harness.ts';
 import type { Agent, Context } from '../runtime.ts';
@@ -36,8 +37,14 @@ export function workspaceDoctorDeps(context: Context): DoctorDeps {
     env: process.env,
     // The workspace's own connection: who is signed in, and that user's permission on the repository.
     github: github
-      ? { repo: github.repo, role: async () => roleOfPermission(await github.permissionOf(await github.currentLogin())), project: (number) => github.getProject(number) }
+      ? {
+          repo: github.repo,
+          role: async () => roleOfPermission(await github.permissionOf(await github.currentLogin())),
+          project: (number) => github.getProject(number),
+          tokenScopes: (signal) => github.tokenScopes(signal),
+        }
       : null,
+    unshared: (repo) => unsharedState(store, repo),
     state: stateReader(store.dir),
     platform: process.platform,
     nodeVersion: process.versions.node,

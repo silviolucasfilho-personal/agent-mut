@@ -488,6 +488,8 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
       store.saveAgent(next);
       report.pulled++;
     }
+    // Taken now: an earlier refusal of this issue says nothing any more.
+    store.setRefusedAgent(next.name, undefined);
     const kept = store.getAgent(next.name)!;
     // An old-format issue that names a harness agent-mut refuses is not rewritten over that value.
     const named = definition.harness;

@@ -62,8 +62,8 @@ interface Unposted {
   issue?: number;
 }
 
-/** The flagged records that are not posted, and with `history` the old ones too. */
-function unposted(store: Store, history: boolean): Unposted[] {
+/** The flagged records that are not posted, and with `history` the old ones too. Reads only. */
+export function unposted(store: Store, history: boolean): Unposted[] {
   const posted = postedIds(join(store.dir, POSTED_FILE));
   const runs = postedRuns(store);
   const records = store.localRecords();

@@ -1194,6 +1194,11 @@ export class Store extends EventEmitter {
     this.writeMeta();
   }
 
+  /** Issues waiting to be closed, left as they are. */
+  closingIssues(): number[] {
+    return [...this.meta.closeIssues];
+  }
+
   /** Issues waiting to be closed; the list is emptied once they are taken. */
   takeIssuesToClose(): number[] {
     const issues = this.meta.closeIssues;
@@ -1227,10 +1232,16 @@ export class Store extends EventEmitter {
   dropSeedAgents(keep: (name: string) => boolean): void {
     for (const seed of SEED_AGENTS) {
       const agent = this.agentMap.get(seed.name);
-      if (!agent || agent.issue !== undefined || agent.dirty || keep(seed.name)) continue;
-      const untouched = agent.description === seed.description && agent.instructions === seed.instructions && agent.tools.length === 0;
-      if (untouched && !agent.role && !agent.harness && !agent.fallbacks && !agent.model && !agent.interface) this.deleteAgent(seed.name);
+      if (agent && !keep(seed.name) && this.isSeedAgent(agent)) this.deleteAgent(seed.name);
     }
+  }
+
+  /** Whether an agent is a default one that was never shared or changed: nothing of it is lost with this workspace. */
+  isSeedAgent(agent: AgentDef): boolean {
+    const seed = SEED_AGENTS.find((one) => one.name === agent.name);
+    if (!seed || agent.issue !== undefined || agent.dirty) return false;
+    const untouched = agent.description === seed.description && agent.instructions === seed.instructions && agent.tools.length === 0;
+    return untouched && !agent.role && !agent.harness && !agent.fallbacks && !agent.model && !agent.interface;
   }
 
   get autoSync(): boolean {

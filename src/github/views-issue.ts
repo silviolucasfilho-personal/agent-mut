@@ -89,6 +89,25 @@ function writeSynced(store: Store, repo: string, issue: number | undefined, view
 
 const sameViews = (a: Views, b: Views): boolean => a.size === b.size && [...a].every(([key, value]) => b.get(key) === value);
 
+/**
+ * The keys of the views that were added, changed or deleted here since GitHub last held them (of this repository).
+ * Reads only; throws when a view file cannot be read.
+ */
+export function unsharedViews(store: Store, repo: string): string[] {
+  const { views, unreadable } = new ViewStore(viewsDir(store.dir)).shared();
+  if (unreadable.length > 0) throw new Error(`cannot read the view files ${unreadable.join(', ')}`);
+  let base: Views = new Map();
+  try {
+    const synced = JSON.parse(readFileSync(syncedPath(store), 'utf8')) as Synced;
+    if (synced.repo === repo) base = new Map(Object.entries(synced.views));
+  } catch (error) {
+    // Never synced: nothing is on GitHub.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const mine: Views = new Map([...views].map(([key, content]) => [key, canonical(content)]));
+  return [...new Set([...mine.keys(), ...base.keys()])].filter((key) => mine.get(key) !== base.get(key)).sort();
+}
+
 /** How Activity names a view: by its name and its key. */
 function viewLabel(key: string, content: string): string {
   const { name } = JSON.parse(content) as { name?: unknown };

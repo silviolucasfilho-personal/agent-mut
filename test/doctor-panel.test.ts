@@ -40,7 +40,7 @@ const check = (name: string, level: Check['level']): Check => ({ name, level, fo
 
 test('the summary line has the three counts, "1 warning" for one, and the local time; the label counts failures only', () => {
   const checks = [check('a', 'ok'), check('b', 'warn'), check('c', 'fail'), check('d', 'fail')];
-  assert.deepEqual(levelCounts(checks), { ok: 1, warn: 1, fail: 2 });
+  assert.deepEqual(levelCounts(checks), { ok: 1, warn: 1, fail: 2, unknown: 0 });
   assert.equal(healthSummary(checks, AT), `1 ok · 1 warning · 2 failed · checked at ${CLOCK}`);
   assert.equal(healthSummary([check('a', 'ok')], AT), `1 ok · 0 warnings · 0 failed · checked at ${CLOCK}`);
   assert.match(CLOCK, /^\d\d:\d\d:\d\d$/);
@@ -65,10 +65,10 @@ test('pressing Health opens the panel: one row per check in order, the summary, 
   await act('doctor.run');
   const health = healthOf(surfaces)!;
   assert.equal(health.state, '');
-  assert.equal(health.summary, `10 ok · 0 warnings · 1 failed · checked at ${CLOCK}`);
+  assert.equal(health.summary, `13 ok · 0 warnings · 1 failed · checked at ${CLOCK}`);
   assert.deepEqual(
     health.rows.map((r) => r.name),
-    ['node', 'git', 'github', 'harness claude', 'ask box and chat', 'columns', 'flow', 'checks', 'langfuse', 'workspace', 'state'],
+    ['node', 'git', 'github', 'token', 'harnesses', 'harness claude', 'ask box and chat', 'columns', 'flow', 'checks', 'langfuse', 'workspace', 'state', 'rebuild'],
   );
   const git = health.rows.find((r) => r.name === 'git')!;
   assert.deepEqual([git.level, git.tone], ['fail', 'warn']);
@@ -88,7 +88,7 @@ test('pressing Health opens the panel: one row per check in order, the summary, 
 test('agent-mut act doctor.run answers with the summary line; a check without failures and warnings only keep the label "Health"', async () => {
   const { runtime, surfaces } = space(() => fakeDeps({ github: null }));
   const report = await runAndReport(runtime, { name: 'doctor.run', context: {} });
-  assert.equal(report.status, `10 ok · 1 warning · 0 failed · checked at ${CLOCK}`);
+  assert.equal(report.status, `11 ok · 2 warnings · 0 failed · 2 unknown · checked at ${CLOCK}`);
   assert.equal(labelOf(surfaces), 'Health');
 });
 
@@ -143,7 +143,7 @@ test('"Checking…" while the checks run; a second request starts no second run;
   await first;
   await until(() => healthOf(surfaces)?.summary !== '');
   assert.equal(calls, 1);
-  assert.equal(healthOf(surfaces)!.rows.length, 11);
+  assert.equal(healthOf(surfaces)!.rows.length, 14);
   await act('doctor.run');
   assert.equal(calls, 2);
 });
@@ -156,7 +156,7 @@ test('checks that throw leave the panel usable: no "Checking…", and the next r
   assert.match((surfaces.data(APP_SURFACE) as { status: string }).status, /git broke/);
   broken = false;
   await act('doctor.run');
-  await until(() => healthOf(surfaces)?.rows.length === 11);
+  await until(() => healthOf(surfaces)?.rows.length === 14);
 });
 
 const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
