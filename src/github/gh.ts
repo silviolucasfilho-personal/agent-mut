@@ -16,6 +16,8 @@ export interface Issue {
   assignees: string[];
 }
 
+export type AuthoredIssue = Issue & { author: string };
+
 /** Who holds an issue, and when the issue last showed life. */
 export interface Assignments {
   /** The current assignees, each with the time of the assignment (ISO). */
@@ -192,6 +194,8 @@ export interface GitHub {
   addProjectItem(projectId: string, issue: number): Promise<string>;
   setItemStatus(projectId: string, itemId: string, fieldId: string, optionId: string): Promise<void>;
   listIssues(label: string, state: 'open' | 'all'): Promise<Issue[]>;
+  /** Every issue with the label, open or closed, with its author. A plain list, not a search, so a new issue is in it. */
+  listLabelled(label: string): Promise<AuthoredIssue[]>;
   /** Creates an issue; the answer holds the title and body as GitHub stored them. */
   createIssue(input: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string; title: string; body: string }>;
   /** Edits an issue; with a title or body, returns both as GitHub stored them. */
@@ -317,7 +321,16 @@ export function parseIssues(out: string): Issue[] {
 
 /** An issue as the REST API returns it. */
 export function parseRestIssue(out: string): Issue {
-  const row = JSON.parse(out) as Record<string, any>;
+  return restIssue(JSON.parse(out) as Record<string, any>);
+}
+
+/** The issues of the REST API's list (a list of pages of them); it holds pull requests too, which are left out. */
+export function parseLabelled(out: string): AuthoredIssue[] {
+  const rows = (JSON.parse(out || '[]') as unknown[]).flat() as Array<Record<string, any>>;
+  return rows.filter((row) => !row.pull_request).map((row) => ({ ...restIssue(row), author: String(row.user?.login ?? 'unknown') }));
+}
+
+function restIssue(row: Record<string, any>): Issue {
   if (typeof row?.number !== 'number' || typeof row.title !== 'string') throw new Error('gh api did not return an issue');
   return {
     number: row.number,
@@ -574,6 +587,10 @@ export class GhCli implements GitHub {
       '--json', 'number,title,body,labels,state,stateReason,updatedAt,url,assignees',
     ]);
     return parseIssues(out);
+  }
+
+  async listLabelled(label: string): Promise<AuthoredIssue[]> {
+    return parseLabelled(await this.api([`repos/${this.repo}/issues?labels=${encodeURIComponent(label)}&state=all&per_page=100`, '--paginate', '--slurp']));
   }
 
   async assignments(number: number): Promise<Assignments> {

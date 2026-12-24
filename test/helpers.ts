@@ -232,6 +232,13 @@ export class FakeGitHub implements GitHub {
     return this.issues.filter((i) => i.labels.includes(label) && (state === 'all' || i.state === 'open')).map((i) => structuredClone(i));
   }
 
+  /** Who made each issue. */
+  readonly authors = new Map<number, string>();
+
+  async listLabelled(label: string): Promise<Array<Issue & { author: string }>> {
+    return (await this.listIssues(label, 'all')).map((issue) => ({ ...issue, author: this.authors.get(issue.number) ?? 'alice' }));
+  }
+
   /** What GitHub stores of a body it is sent; a test sets it to store other text than was sent. */
   stored: (body: string) => string = (body) => body;
 
@@ -241,18 +248,23 @@ export class FakeGitHub implements GitHub {
       const url = `https://github.com/${this.repo}/issues/${number}`;
       const issue: Issue = { number, title: input.title, body: this.stored(input.body), labels: [...input.labels], state: 'open', updatedAt: '', url, assignees: [] };
       this.issues.push(issue);
+      this.authors.set(number, this.user);
       this.touch(issue, 'labeled');
       return { number, url, title: issue.title, body: issue.body };
     });
   }
 
   async editIssue(number: number, input: { title?: string; body?: string; addLabels?: string[]; removeLabels?: string[] }): Promise<{ title: string; body: string } | undefined> {
-    const issue = this.get(number);
-    if (input.title !== undefined) issue.title = input.title;
-    if (input.body !== undefined) issue.body = this.stored(input.body);
-    issue.labels = [...new Set([...issue.labels, ...(input.addLabels ?? [])])].filter((l) => !(input.removeLabels ?? []).includes(l));
-    this.touch(issue, 'labeled');
-    return { title: issue.title, body: issue.body };
+    const apply = (): { title: string; body: string } => {
+      const issue = this.get(number);
+      if (input.title !== undefined) issue.title = input.title;
+      if (input.body !== undefined) issue.body = this.stored(input.body);
+      issue.labels = [...new Set([...issue.labels, ...(input.addLabels ?? [])])].filter((l) => !(input.removeLabels ?? []).includes(l));
+      this.touch(issue, 'labeled');
+      return { title: issue.title, body: issue.body };
+    };
+    // An edit of the body alone is how the bus writes a task list: it can fail like its other writes.
+    return input.body !== undefined && input.title === undefined ? this.write(apply) : apply();
   }
 
   async getIssue(number: number): Promise<Issue> {

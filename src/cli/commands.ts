@@ -145,7 +145,7 @@ export async function mcp(ctx: CommandContext, share: (store: Store) => Promise<
 const busFor = (store: Store, github: GitHub, peer: { id: string; harness: string; agent?: string }): Bus =>
   new Bus({ github, dir: store.dir, isAgent: (name) => store.getAgent(name) !== undefined, ...peer });
 
-/** `agent-mut bus peers|send|inbox|claim|release|lease|unlease [json]`: the operations of the MCP tools, as the peer saved in the workspace. */
+/** `agent-mut bus <operation> [json]`: the operations of the MCP tools (`BUS_OPS`), as the peer saved in the workspace. */
 export async function bus(
   ctx: Pick<CommandContext, 'values' | 'positionals' | 'store' | 'github'> & { port?: number },
   env: Record<string, string | undefined> = process.env,

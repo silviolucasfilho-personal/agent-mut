@@ -68,7 +68,7 @@ agent-mut screens            list the saved screens (see "Saved screens")
 agent-mut act <action> [json]  send an action, as a button of the interface would
 agent-mut mcp serve [--project <dir>]  an MCP server over stdio (see "MCP server")
 agent-mut mcp install|uninstall [--harness <id>] [--global] [--dry-run]  register that server with the harnesses, or remove it
-agent-mut bus peers|send|inbox|claim|release|lease|unlease [json] [--json]  talk to other sessions through GitHub (see "Peers and messages")
+agent-mut bus peers|send|inbox|claim|release|lease|unlease|task_split|task_update|tasks [json] [--json]  talk to other sessions through GitHub (see "Peers and messages")
 agent-mut actions [name] [--json]  list every action; with a name, its input and an example (--json: a JSON Schema)
 agent-mut skill install [--harness <id>] [--global]  write the generated agent-mut skill (Claude Code: .claude/skills/agent-mut/SKILL.md); --global also writes under the home directory
 agent-mut config get [path] | set <path> <json>  read the configuration (no secret is printed) or change one part; see "Read and change the configuration"
@@ -236,7 +236,7 @@ changes and exits; a second signal of the same kind ends it at once.
 | `agent_mut_actions` | The actions of the registry; with `name`, one's input schema and example. |
 | `agent_mut_act` | Any action by name (`action`, `args`), with `dry_run`. |
 | `agent_mut_spec_new`, `_spec_save`, `_spec_move`, `_sync`, `_run_start`, `_run_stop` | `spec.create`, `spec.save`, `spec.move`, `sync.run`, `run.start`, `run.stop`, with their input. |
-| `agent_mut_peers`, `_send`, `_inbox`, `_claim`, `_release`, `_lease`, `_unlease` | The other sessions on the repository, their messages, claims of specs and leases of files (see "Peers and messages"). |
+| `agent_mut_peers`, `_send`, `_inbox`, `_claim`, `_release`, `_lease`, `_unlease`, `_task_split`, `_task_update`, `_tasks` | The other sessions on the repository, their messages, claims of specs, leases of files and tasks (see "Peers and messages"). |
 
 Each result has text and `structuredContent`. A refused action or a wrong input is a tool error that names the field
 (`args.<field>` through `agent_mut_act`) and changes nothing. Changes go through the running workspace when there is
@@ -286,6 +286,15 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
   skips a spec whose files another peer has leased. Without the section nothing is leased; an absolute path or one with
   `..` stops the step. Leases are between peers: two builds of one run do not block each other, and a spec that runs
   unclaimed takes no lease. A workspace made before this keeps its `planner`; add the section to its instructions.
+- **Tasks.** `bus task_split '{"spec": "#12", "tasks": ["Add the form", "Test it"]}'` (`agent_mut_task_split`) makes a
+  sub-issue per task, labelled `agent-mut:task`; these are not specs. Where GitHub has no sub-issues, the tasks are a
+  task list under `## Split tasks` in the spec's text (the checkboxes are not ticked: the states are in comments).
+  Splitting another list adds tasks; the same list again adds none, and finishes a split that was interrupted. With
+  your own `request_id`, using it again for another list is refused.
+  `bus tasks '{"spec": "#12"}'` lists them as open, claimed, done or failed.
+  `bus task_update '{"task": "<id>", "state": "claimed"}'` claims one; only its claimer can then mark it `done` or
+  `failed` (with an optional `note`), which is final and sends a message to who split the spec. A task of a gone peer is
+  open again.
 - **A failed release or unlease** is saved in `.agent-mut/bus/` and tried again at the next refresh or bus command.
 - **Reading.** What was read is kept in `.agent-mut/bus/`; without it, old messages may show as unread again. The inbox
   asks GitHub at most every 10 seconds and waits at most 60.

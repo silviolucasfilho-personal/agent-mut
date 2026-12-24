@@ -93,6 +93,54 @@ export const BUS_OPS: Record<string, BusOp> = {
       return { text: ended ? `Ended your leases for #${issue}.` : `You hold no lease for #${issue}.`, data: { spec: `#${issue}`, ended } };
     },
   },
+  task_split: {
+    def: {
+      description: 'Splits a spec "#N" into tasks: sub-issues of it, or a task list in its text. Splitting again adds tasks.',
+      input: input(
+        {
+          spec: str('The spec, "#N".'),
+          tasks: { type: 'array', items: str('The title of one task, one line.'), description: 'The tasks.' },
+          request_id: str('Your own id of this split: run again with it and the same list, no task is made twice.'),
+        },
+        ['spec', 'tasks'],
+      ),
+      example: { spec: '#12', tasks: ['Add the form', 'Test the form'] },
+    },
+    async run(bus, args) {
+      const issue = await bus.specIssue(args.spec as string);
+      const { batch, tasks } = await bus.split(issue, args.tasks as string[], args.request_id as string | undefined);
+      return { text: tasks.map((task) => `${task.id}  ${task.title}`).join('\n'), data: { spec: `#${issue}`, batch, tasks } };
+    },
+  },
+  task_update: {
+    def: {
+      description: 'Claims a task, or marks one you claimed "done" or "failed", which is final and tells who split the spec.',
+      input: input(
+        {
+          task: str('The id of the task, as agent_mut_tasks shows it.'),
+          state: { type: 'string', enum: ['claimed', 'done', 'failed'], description: 'The new state.' },
+          note: str('For "done" or "failed": text added to the message.'),
+        },
+        ['task', 'state'],
+      ),
+      example: { task: '12/h-0123456789abcdef/1', state: 'claimed' },
+    },
+    async run(bus, args) {
+      const task = args.task as string;
+      const state = args.state as 'claimed' | 'done' | 'failed';
+      const { changed } = await bus.updateTask(task, state, args.note as string | undefined);
+      return { text: `Task ${task} is ${state}${changed ? '' : ' already'}.`, data: { task, state, changed } };
+    },
+  },
+  tasks: {
+    def: { description: 'Lists the tasks of a spec "#N": open, claimed, done or failed.', input: input({ spec: str('The spec, "#N".') }, ['spec']), example: { spec: '#12' } },
+    async run(bus, args) {
+      const issue = await bus.specIssue(args.spec as string);
+      const tasks = await bus.tasks(issue);
+      const text = tasks.map((task) => `${task.id}  ${task.state}${task.by ? ` (${task.by})` : ''}  ${task.title}`);
+      return { text: text.join('\n') || 'No tasks.', data: { spec: `#${issue}`, tasks } };
+    },
+  },
 };
 
 /** Checks the input and runs one operation; a refusal or a failure is thrown. */

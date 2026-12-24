@@ -6,10 +6,12 @@ import { GitHubNotFoundError } from '../github/gh.ts';
 import type { GitHub, IssueComment } from '../github/gh.ts';
 
 export const BUS_LABEL = 'agent-mut:bus';
+/** The sub-issues of a split spec. They are not specs. */
+export const TASK_LABEL = 'agent-mut:task';
 
 export interface Marker {
   v: 1;
-  /** `peer`, `message`, `claim` or `lease`. */
+  /** `peer`, `message`, `claim`, `lease`, `split`, `task` (a claim of one) or `task-issue` (in an issue's body). */
   type: string;
   id: string;
   /** A marker that was withdrawn or released: it is edited, never deleted. */
