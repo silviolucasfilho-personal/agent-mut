@@ -290,7 +290,9 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
   try {
     const remoteFlow = normalizeFlow(raw);
     const merged = merge();
-    const next = normalizeFlow({ ...remoteFlow, budgets: budgetsInput(merged) });
+    // A shared flow that names no limits, merged to nothing but the defaults, still names none.
+    const defaults = raw?.budgets === undefined && JSON.stringify(merged) === JSON.stringify(limitsOf(DEFAULT_BUDGETS));
+    const next = defaults ? remoteFlow : normalizeFlow({ ...remoteFlow, budgets: budgetsInput(merged) });
     if (JSON.stringify(next) !== JSON.stringify(store.flow)) {
       if (!(await editedByAdmin(store, github, remote))) return;
       store.setFlow(next, { dirty: false, issue: remote.number });
