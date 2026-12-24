@@ -51,6 +51,14 @@ test('a member changes only the tools of an existing agent', async () => {
   assert.equal(refused(store), false);
 });
 
+test('a member cannot change only `external` of an agent', async () => {
+  const { store, act } = workspace({ github: team('carol') });
+  store.saveAgent({ ...fields, tools: [], interface: undefined, issue: undefined, dirty: false });
+  await act('agent.save', { ...fields, external: true });
+  assert.equal(store.getAgent('designer')!.external, undefined);
+  assert.ok(refused(store));
+});
+
 test('without a GitHub repository the local user saves and deletes agents', async () => {
   const { store, act } = workspace();
   await act('agent.save', fields);

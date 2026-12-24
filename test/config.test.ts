@@ -58,6 +58,14 @@ test('config get holds the flow, rules, budgets, checks, agents, settings and vi
   assert.deepEqual(Object.keys(config.agents as object).includes('planner'), true);
 });
 
+test('config get says which agent is external', () => {
+  const store = new Store(tempProject());
+  store.saveAgent({ name: 'outside', description: 'd', instructions: 'i', tools: [], external: true, dirty: false });
+  const config = configOf(store, {});
+  assert.deepEqual(lookup(config, 'agents.outside.external'), { found: true, value: true });
+  assert.equal(lookup(config, 'agents.planner.external').found, false);
+});
+
 test('a path finds one part, and an unknown path says what there is', () => {
   const config = configOf(new Store(tempProject()), {});
   const found = lookup(config, 'budgets.spec.modelRuns');

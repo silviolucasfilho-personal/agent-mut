@@ -152,6 +152,17 @@ test('a critic step that fails or answers in a wrong format holds the card', asy
   assert.match(broken.store.getSpec(broken.spec.id)!.humanNeeded ?? '', /critic-a failed/);
 });
 
+test('a listed critic that is external holds the card, and no critic is started', async () => {
+  const w = gated([plan], ['critic-a', 'critic-b']);
+  // As a sync leaves it: external, without the critic role, and still connected to the column.
+  w.store.saveAgent({ ...w.store.getAgent('critic-b')!, role: undefined, external: true });
+  const outcome = await runColumnAgentOutcome(w.runtime.context, w.spec.id);
+  assert.equal(outcome.ok, false);
+  // Only the planner ran: not even the critic listed before the external one.
+  assert.equal(w.llm.requests.length, 1);
+  assert.match(w.store.getSpec(w.spec.id)!.humanNeeded ?? '', /configuration error: the critic "critic-b" is external/);
+});
+
 test('a step that failed or asked a person is not criticized', async () => {
   const failing = gated([{ body: '' }]);
   assert.equal((await runColumnAgentOutcome(failing.runtime.context, failing.spec.id)).ok, false);

@@ -233,6 +233,13 @@ test('a pending admin edit of an old-format issue is pulled with the local setti
   assert.equal(valid(issue.body).instructions, 'Edited on GitHub.');
 });
 
+test('a pull of an old-format issue keeps the local `external`', async () => {
+  const { github, store, issue, agent } = await old({ external: true }, { instructions: 'Edited on GitHub.' });
+  await syncAll(store, github);
+  assert.deepEqual([agent().instructions, agent().external], ['Edited on GitHub.', true]);
+  assert.equal(valid(issue.body).external, true);
+});
+
 test('a member version of an old-format issue is not overwritten by the migration', async () => {
   const { github, store, issue } = await old({ tools: ['read'] }, { instructions: 'By a member.' });
   github.editors.set(issue.number, 'carol');

@@ -61,6 +61,27 @@ test('a sync brings an external agent to another workspace', async () => {
   assert.deepEqual([pulled.external, pulled.harness, pulled.tools], [true, 'codex', ['read', 'edit']]);
 });
 
+test('an issue that drops `external` does not leave the local agent on a harness that agent-mut does not start', async () => {
+  const github = new FakeGitHub();
+  const { store } = workspace({ github });
+  store.saveAgent({ ...agent, tools: [], external: true, harness: 'codex', dirty: true });
+  await syncAll(store, github);
+  const issue = github.issues.find((one) => one.number === store.getAgent('outside')!.issue)!;
+  // The new block says nothing about the harness, so the local one would stay if agent-mut could start it.
+  await github.editIssue(issue.number, { body: issue.body.replace(/```json[\s\S]*```$/, '```json\n{ "id": "outside" }\n```') });
+  await syncAll(store, github);
+  const pulled = store.getAgent('outside')!;
+  assert.deepEqual([pulled.external, pulled.harness], [undefined, undefined]);
+});
+
+test('the file of a critic or a reviewer that says `external` loads as not external', () => {
+  const { store } = workspace();
+  store.saveAgent({ ...agent, name: 'judge', tools: ['read'], role: 'critic', external: true, dirty: false });
+  store.saveAgent({ ...agent, name: 'checker', tools: ['read', 'review'], external: true, dirty: false });
+  const loaded = new Store(store.projectDir);
+  assert.deepEqual([loaded.getAgent('judge')!.external, loaded.getAgent('checker')!.external], [undefined, undefined]);
+});
+
 test('a run starts no external agent, the card waits for a worker and next_work offers it', async () => {
   const github = new FakeGitHub();
   const { store, runtime } = workspace({ github });
