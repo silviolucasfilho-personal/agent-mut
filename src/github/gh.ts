@@ -114,7 +114,7 @@ export interface PullRequestStatus {
   checks: 'passing' | 'failing' | 'pending' | 'none';
 }
 
-/** An option of a project's Status field; one without an id is new. */
+/** An option of a single-select field of a project; one without an id is new. */
 export interface StatusOption {
   id?: string;
   name: string;
@@ -129,6 +129,12 @@ export interface Project {
   status: { id: string; options: Array<StatusOption & { id: string }> };
 }
 
+/** A field of a project; `options` is absent when it is not a single-select field. */
+export interface ProjectField {
+  id: string;
+  options?: Array<StatusOption & { id: string }>;
+}
+
 export interface ProjectItem {
   id: string;
   /** The issue of this repository behind the item; absent for drafts, pull requests and other repositories. */
@@ -137,6 +143,8 @@ export interface ProjectItem {
   optionId?: string;
   /** Who set that Status, when GitHub says. */
   setBy?: string;
+  /** The option of its "Human needed"; absent when it has none. */
+  humanNeededOptionId?: string;
 }
 
 /** Whether a failure of `gh` says that the token lacks the `project` scope. */
@@ -173,6 +181,7 @@ export function parseProjectItem(node: Record<string, any>, repo: string): Proje
     ...(here && typeof content.number === 'number' ? { issue: content.number as number } : {}),
     ...(status?.optionId ? { optionId: String(status.optionId) } : {}),
     ...(status?.creator?.login ? { setBy: String(status.creator.login) } : {}),
+    ...(node.humanNeeded?.optionId ? { humanNeededOptionId: String(node.humanNeeded.optionId) } : {}),
   };
 }
 
@@ -187,12 +196,19 @@ export interface GitHub {
   /** Links the project to the repository. */
   linkProject(number: number): Promise<void>;
   /** Replaces the whole list of options: one sent without its id is new, and items of one left out lose their value. */
-  setStatusOptions(fieldId: string, options: StatusOption[]): Promise<Array<StatusOption & { id: string }>>;
+  setFieldOptions(fieldId: string, options: StatusOption[]): Promise<Array<StatusOption & { id: string }>>;
+  /** The field of the project with exactly this name; undefined when there is none. */
+  getProjectField(projectId: string, name: string): Promise<ProjectField | undefined>;
+  /** Creates a single-select field with these options. */
+  createSelectField(projectId: string, name: string, options: StatusOption[]): Promise<ProjectField>;
   /** Every item of the project, across all pages. */
   listProjectItems(projectId: string): Promise<ProjectItem[]>;
   /** Adds the issue to the project and returns the item's id; the item it has already, if it has one. */
   addProjectItem(projectId: string, issue: number): Promise<string>;
-  setItemStatus(projectId: string, itemId: string, fieldId: string, optionId: string): Promise<void>;
+  /** Sets the value of an item in a single-select field (the Status is one). */
+  setItemOption(projectId: string, itemId: string, fieldId: string, optionId: string): Promise<void>;
+  /** Empties the value of an item in a field. */
+  clearItemValue(projectId: string, itemId: string, fieldId: string): Promise<void>;
   listIssues(label: string, state: 'open' | 'all'): Promise<Issue[]>;
   /** Every issue with the label, open or closed, with its author. A plain list, not a search, so a new issue is in it. */
   listLabelled(label: string): Promise<AuthoredIssue[]>;
@@ -549,7 +565,24 @@ export class GhCli implements GitHub {
     return { id: project.id, title: project.title, status: project.field };
   }
 
-  async setStatusOptions(fieldId: string, options: StatusOption[]): Promise<Array<StatusOption & { id: string }>> {
+  async getProjectField(projectId: string, name: string): Promise<ProjectField | undefined> {
+    const data = await this.graphql(
+      'query($id:ID!){node(id:$id){... on ProjectV2{fields(first:100){nodes{... on ProjectV2Field{id name} ... on ProjectV2IterationField{id name} ... on ProjectV2SingleSelectField{id name options{id name color description}}}}}}}',
+      { id: projectId },
+    );
+    const found = (data.node.fields.nodes as Array<ProjectField & { name: string }>).find((field) => field.name === name);
+    return found && { id: found.id, ...(found.options ? { options: found.options } : {}) };
+  }
+
+  async createSelectField(projectId: string, name: string, options: StatusOption[]): Promise<ProjectField> {
+    const data = await this.graphql(
+      'mutation($projectId:ID!,$name:String!,$options:[ProjectV2SingleSelectFieldOptionInput!]){createProjectV2Field(input:{projectId:$projectId,dataType:SINGLE_SELECT,name:$name,singleSelectOptions:$options}){projectV2Field{... on ProjectV2SingleSelectField{id options{id name color description}}}}}',
+      { projectId, name, options },
+    );
+    return data.createProjectV2Field.projectV2Field;
+  }
+
+  async setFieldOptions(fieldId: string, options: StatusOption[]): Promise<Array<StatusOption & { id: string }>> {
     const data = await this.graphql(
       'mutation($fieldId:ID!,$options:[ProjectV2SingleSelectFieldOptionInput!]){updateProjectV2Field(input:{fieldId:$fieldId,singleSelectOptions:$options}){projectV2Field{... on ProjectV2SingleSelectField{options{id name color description}}}}}',
       { fieldId, options },
@@ -559,7 +592,7 @@ export class GhCli implements GitHub {
 
   async listProjectItems(projectId: string): Promise<ProjectItem[]> {
     const query =
-      'query($id:ID!,$cursor:String){node(id:$id){... on ProjectV2{items(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id content{... on Issue{number repository{nameWithOwner}}} fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{optionId creator{login}}}}}}}}';
+      'query($id:ID!,$cursor:String){node(id:$id){... on ProjectV2{items(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id content{... on Issue{number repository{nameWithOwner}}} fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{optionId creator{login}}} humanNeeded:fieldValueByName(name:"Human needed"){... on ProjectV2ItemFieldSingleSelectValue{optionId}}}}}}}';
     const nodes = await allPages<Record<string, any>>(async (cursor) => (await this.graphql(query, { id: projectId, cursor })).node.items);
     return nodes.map((node) => parseProjectItem(node, this.repo));
   }
@@ -574,7 +607,14 @@ export class GhCli implements GitHub {
     return data.addProjectV2ItemById.item.id;
   }
 
-  async setItemStatus(projectId: string, itemId: string, fieldId: string, optionId: string): Promise<void> {
+  async clearItemValue(projectId: string, itemId: string, fieldId: string): Promise<void> {
+    await this.graphql(
+      'mutation($projectId:ID!,$itemId:ID!,$fieldId:ID!){clearProjectV2ItemFieldValue(input:{projectId:$projectId,itemId:$itemId,fieldId:$fieldId}){projectV2Item{id}}}',
+      { projectId, itemId, fieldId },
+    );
+  }
+
+  async setItemOption(projectId: string, itemId: string, fieldId: string, optionId: string): Promise<void> {
     await this.graphql(
       'mutation($projectId:ID!,$itemId:ID!,$fieldId:ID!,$optionId:String!){updateProjectV2ItemFieldValue(input:{projectId:$projectId,itemId:$itemId,fieldId:$fieldId,value:{singleSelectOptionId:$optionId}}){projectV2Item{id}}}',
       { projectId, itemId, fieldId, optionId },

@@ -1484,8 +1484,13 @@ its id, so no item loses its value; options that no column matches and that item
   that is in conflict with its issue waits too, until a side is chosen.
 
 The `flow:` labels are written with or without a project. Without one, or when it cannot be reached or the token lacks
-the scope, sync works as before and says why; `agent-mut doctor` says what is missing. The Iteration field and fields
-for the agent and "human needed" are not set yet.
+the scope, sync works as before and says why; `agent-mut doctor` says what is missing. The Iteration field and a field
+for the agent are not set yet.
+
+The project also has a single-select field *Human needed* with the option `yes`. `connect`, or the next sync, creates
+it (or adds `yes` to it); a field of that name with another type is left unchanged and reported. Each sync sets it to
+`yes` on the specs whose issue has the `human needed` label and empties it on the others. It only shows the label: an
+edit of it in the project changes nothing and is overwritten by the next sync.
 
 ### The hidden block
 

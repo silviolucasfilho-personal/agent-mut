@@ -1,8 +1,9 @@
 // The GitHub Project of a workspace: its Status field is the board. `alignOptions` is the only place that replaces the
 // Status options (`project connect` and sync use it), and `syncProject` is the only place that reads and writes the
 // Status of items. A move is told from the column each spec was last seen with (`spec.seenStatus`, of this machine).
+// Its "Human needed" field only shows the label of the issue: `syncHumanNeeded` writes it, and nothing reads it back.
 
-import { checkMove } from '../core/flow.ts';
+import { HUMAN_LABEL, SPEC_LABEL, checkMove } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
 import type { Spec, Store } from '../core/store.ts';
 import { lacksProjectScope } from './gh.ts';
@@ -49,10 +50,53 @@ export async function alignOptions(store: Store, github: GitHub, number: number,
   const { columns } = store.flow;
   const used = new Set(items.flatMap((item) => (item.optionId ? [item.optionId] : [])));
   const plan = planOptions(columns, project.status.options, store.projectOptions(number), used);
-  const options = plan.changed ? await github.setStatusOptions(project.status.id, plan.options) : project.status.options;
+  const options = plan.changed ? await github.setFieldOptions(project.status.id, plan.options) : project.status.options;
   const ids = Object.fromEntries(columns.map((column, i) => [column.id, options[i]!.id]));
   store.setProjectOptions(number, ids);
   return { ids, extras: plan.extras };
+}
+
+const HUMAN_FIELD = 'Human needed';
+const HUMAN_YES: StatusOption = { name: 'yes', color: 'RED', description: '' };
+
+/** Makes sure the project has the field "Human needed" with its option "yes". A field of another type is left as it is. */
+export async function ensureHumanNeeded(github: GitHub, projectId: string): Promise<{ fieldId: string; yes: string }> {
+  const field = (await github.getProjectField(projectId, HUMAN_FIELD)) ?? (await github.createSelectField(projectId, HUMAN_FIELD, [HUMAN_YES]));
+  if (!field.options) throw new Error(`the project's field "${HUMAN_FIELD}" is not a single-select field, so it is left unchanged`);
+  // The existing options go with their ids, so that their items keep the value.
+  const options = field.options.some((o) => o.name === HUMAN_YES.name) ? field.options : await github.setFieldOptions(field.id, [...field.options, HUMAN_YES]);
+  return { fieldId: field.id, yes: options.find((o) => o.name === HUMAN_YES.name)!.id };
+}
+
+/** Why the "Human needed" field could not be used, for a report. */
+export const humanNeededProblem = (error: unknown): string =>
+  `the "${HUMAN_FIELD}" field: ${lacksProjectScope(error) ? projectProblem(error) : message(error)}`;
+
+/**
+ * Sets "Human needed" to "yes" on the items whose spec issue has the label, and empties it on the other spec issues, as
+ * the issues are on GitHub now. Returns what went wrong; it never throws, so that the rest of the sync goes on.
+ */
+export async function syncHumanNeeded(github: GitHub, projectId: string, items: readonly ProjectItem[]): Promise<string[]> {
+  const problems: string[] = [];
+  try {
+    const { fieldId, yes } = await ensureHumanNeeded(github, projectId);
+    const marked = new Map((await github.listLabelled(SPEC_LABEL)).map((issue) => [issue.number, issue.labels.includes(HUMAN_LABEL)]));
+    for (const item of items) {
+      const wanted = item.issue === undefined ? undefined : marked.get(item.issue);
+      // No spec, or already right.
+      if (wanted === undefined || (wanted ? item.humanNeededOptionId === yes : item.humanNeededOptionId === undefined)) continue;
+      try {
+        if (wanted) await github.setItemOption(projectId, item.id, fieldId, yes);
+        else await github.clearItemValue(projectId, item.id, fieldId);
+      } catch (error) {
+        if (lacksProjectScope(error)) throw error;
+        problems.push(`"${HUMAN_FIELD}" of #${item.issue}: ${message(error)}`);
+      }
+    }
+  } catch (error) {
+    problems.push(humanNeededProblem(error));
+  }
+  return problems;
 }
 
 export interface ProjectSyncOptions {
@@ -70,16 +114,19 @@ export interface ProjectSyncResult {
   /** Moves on the project that wait for a sync that can start the column's agent (one of a running workspace). */
   waiting: string[];
   problems: string[];
+  /** The project and its items, those added by this sync included, for `syncHumanNeeded`. */
+  projectId: string;
+  items: ProjectItem[];
 }
 
 export async function syncProject(store: Store, github: GitHub, number: number, options: ProjectSyncOptions = {}): Promise<ProjectSyncResult> {
-  const result: ProjectSyncResult = { changed: [], moved: [], waiting: [], problems: [] };
   const project = await github.getProject(number);
   const items = await github.listProjectItems(project.id);
+  const result: ProjectSyncResult = { changed: [], moved: [], waiting: [], problems: [], projectId: project.id, items: [...items] };
   const { ids, extras } = await alignOptions(store, github, number, project, items);
   const columnOf = (optionId: string | undefined): string | undefined => store.flow.columns.find((c) => ids[c.id] === optionId)?.id;
   const title = (id: string): string => store.flow.columns.find((c) => c.id === id)?.title ?? id;
-  const setStatus = (itemId: string, column: string): Promise<void> => github.setItemStatus(project.id, itemId, project.status.id, ids[column]!);
+  const setStatus = (itemId: string, column: string): Promise<void> => github.setItemOption(project.id, itemId, project.status.id, ids[column]!);
   /** One failed item does not stop the others; a token without the scope stops them all. */
   const attempt = async (what: string, work: () => Promise<void>): Promise<void> => {
     try {
@@ -95,6 +142,7 @@ export async function syncProject(store: Store, github: GitHub, number: number, 
   for (const { id, issue, title: name } of specs) {
     await attempt(`"${name}" (#${issue})`, async () => {
       const item: ProjectItem = byIssue.get(issue!) ?? { id: await github.addProjectItem(project.id, issue!), issue };
+      if (!byIssue.has(issue!)) result.items.push(item);
       const spec = store.getSpec(id)!;
       const card = spec.column;
       const seen = spec.seenStatus;

@@ -40,6 +40,110 @@ const setColumns = (store: Store, change: (columns: Column[]) => Column[]): void
   store.setFlow({ ...store.flow, columns: change(store.flow.columns) }, { dirty: true });
 const setRules = (store: Store, rules: Flow['rules']): void => store.setFlow({ ...store.flow, rules }, { dirty: true });
 
+const fieldsOf = (github: FakeGitHub) => board(github).fields;
+const humanOf = (github: FakeGitHub, issue: number): string | undefined => {
+  const value = board(github).items.find((i) => i.issue === issue)!.humanNeededOptionId;
+  return fieldsOf(github).find((f) => f.name === 'Human needed')?.options?.find((o) => o.id === value)?.name;
+};
+const labelled = (github: FakeGitHub, issue: number): boolean => github.issues.find((i) => i.number === issue)!.labels.includes('human needed');
+
+test('"Human needed" shows the label of the issue from either workspace, and is emptied with it', async () => {
+  const { github, store, id } = await connected();
+  const issue = issueOf(store, id);
+  assert.equal(humanOf(github, issue), undefined);
+  store.setHumanNeeded(id, 'a person is asked');
+  await syncAll(store, github);
+  assert.equal(humanOf(github, issue), 'yes');
+
+  // A second workspace writes nothing that is already right, and creates no second field or option.
+  const writes: string[] = [];
+  const set = github.setItemOption.bind(github);
+  const clear = github.clearItemValue.bind(github);
+  github.setItemOption = async (...args) => (writes.push('set'), set(...args));
+  github.clearItemValue = async (...args) => (writes.push('clear'), clear(...args));
+  const other = new Store(tempProject());
+  await syncAll(other, github);
+  await syncAll(other, github);
+  assert.deepEqual([writes, humanOf(github, issue)], [[], 'yes']);
+  assert.deepEqual(fieldsOf(github).map((f) => [f.name, f.options!.map((o) => o.name)]), [['Human needed', ['yes']]]);
+
+  // The label is removed on GitHub: the second workspace empties the field.
+  await github.editIssue(issue, { removeLabels: ['human needed'] });
+  await syncAll(other, github);
+  assert.deepEqual([writes, humanOf(github, issue)], [['clear'], undefined]);
+});
+
+test('a manual edit of "Human needed" changes no label or card and is overwritten by the next sync', async () => {
+  const { github, store, id } = await connected();
+  const issue = issueOf(store, id);
+  const item = () => board(github).items.find((i) => i.issue === issue)!;
+  item().humanNeededOptionId = fieldsOf(github)[0]!.options![0]!.id;
+  await syncAll(store, github);
+  assert.deepEqual([humanOf(github, issue), labelled(github, issue), store.getSpec(id)!.humanNeeded, store.getSpec(id)!.column], [undefined, false, undefined, 'build']);
+
+  store.setHumanNeeded(id, 'a person is asked');
+  await syncAll(store, github);
+  delete item().humanNeededOptionId;
+  await syncAll(store, github);
+  assert.deepEqual([humanOf(github, issue), labelled(github, issue)], ['yes', true]);
+});
+
+test('a move on the project that clears the mark empties "Human needed" in the same sync', async () => {
+  const { github, store, id } = await connected();
+  const issue = issueOf(store, id);
+  store.setHumanNeeded(id, 'a person is asked');
+  await syncAll(store, github);
+  drag(github, issue, 'Review');
+  await syncAll(store, github);
+  assert.deepEqual([store.getSpec(id)!.column, labelled(github, issue), humanOf(github, issue)], ['review', false, undefined]);
+});
+
+test('"yes" is added to an existing field, and the other options keep their ids and items', async () => {
+  const github = new FakeGitHub();
+  const store = new Store(tempProject());
+  await github.createProject('mine');
+  const field = await github.createSelectField(board(github).id, 'Human needed', [{ name: 'maybe', color: 'GRAY', description: '' }]);
+  board(github).items.push({ id: 'draft', humanNeededOptionId: field.options![0]!.id });
+  await connectProject(store, github, 1);
+  assert.deepEqual(fieldsOf(github)[0]!.options!.map((o) => o.name), ['maybe', 'yes']);
+  assert.equal(fieldsOf(github)[0]!.options![0]!.id, field.options![0]!.id);
+  assert.equal(board(github).items[0]!.humanNeededOptionId, field.options![0]!.id);
+});
+
+test('a "Human needed" field of another type, or one that cannot be used, is reported and Status still syncs', async () => {
+  const github = new FakeGitHub();
+  const store = new Store(tempProject());
+  await github.createProject('mine');
+  fieldsOf(github).push({ id: 'text', name: 'Human needed' });
+  assert.match(await connectProject(store, github, 1), /not a single-select field/);
+  const spec = store.createSpec({ title: 'Login', column: 'build' });
+  const report = await syncAll(store, github);
+  assert.match(report.project!, /not fully synced: the "Human needed" field: .*not a single-select field/);
+  assert.equal(statusOf(github, issueOf(store, spec.id)), 'Build');
+  assert.deepEqual(fieldsOf(github), [{ id: 'text', name: 'Human needed' }]);
+
+  // Missing again: the next sync creates it; a failed read, creation or write is reported.
+  fieldsOf(github).length = 0;
+  for (const call of ['getProjectField', 'createSelectField', 'setItemOption'] as const) {
+    const real = github[call];
+    const status = board(github).status.id;
+    store.setHumanNeeded(spec.id, 'a person is asked');
+    github[call] = async function (this: FakeGitHub, ...args: any[]): Promise<any> {
+      // Writes of the Status go through.
+      if (call === 'setItemOption' && args[2] === status) return (real as any).apply(this, args);
+      throw new Error('gh api graphql failed: HTTP 502');
+    } as any;
+    store.saveSpec({ ...store.getSpec(spec.id)!, column: call === 'createSelectField' ? 'build' : 'review', dirty: true });
+    const failed = await syncAll(store, github);
+    github[call] = real as any;
+    assert.match(failed.project!, /Human needed.*HTTP 502/, call);
+    assert.equal(statusOf(github, issueOf(store, spec.id)), call === 'createSelectField' ? 'Build' : 'Review', call);
+  }
+  await syncAll(store, github);
+  assert.equal(humanOf(github, issueOf(store, spec.id)), 'yes');
+  assert.deepEqual(fieldsOf(github).map((f) => f.name), ['Human needed']);
+});
+
 test('connect creates a project named after the repository, with the columns as options, and a second machine uses it', async () => {
   const { github, store } = await connected();
   assert.equal(board(github).title, 'project');
