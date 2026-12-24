@@ -4,11 +4,16 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Checkout, branchName } from '../src/agents/repo.ts';
+import { pipelineJudge } from '../src/agents/session-judge.ts';
+import type { Report } from '../src/agents/session-judge.ts';
 import { giveUp, handInWork, nextWork, takeSpec } from '../src/agents/session-work.ts';
 import type { Judge, Judgement, Submission } from '../src/agents/session-work.ts';
+import { stepsData } from '../src/agents/views/data.ts';
 import { specHash } from '../src/bus/baseline.ts';
 import { Bus } from '../src/bus/bus.ts';
 import { HUMAN_LABEL, columnLabel, effectiveBudgets } from '../src/core/flow.ts';
+import { DEFAULT_STEPS_FILTER, buildStepsView } from '../src/core/stepsView.ts';
+import { Store } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { noopLangfuse } from '../src/langfuse.ts';
 import { createTools } from '../src/mcp/tools.ts';
@@ -401,10 +406,10 @@ test('a checkout with uncommitted work that is behind is neither moved nor clean
 /** A judge that answers in turn and keeps what it was given. */
 function judgeOf(...answers: Array<Judgement['kind'] | Judge>) {
   const seen: Submission[] = [];
-  const judge: Judge = async (submission) => {
+  const judge: Judge = async (submission, keep) => {
     seen.push(submission);
     const answer = answers.shift() ?? assert.fail('the judge was not to be called');
-    return typeof answer === 'function' ? answer(submission) : { kind: answer, message: answer };
+    return typeof answer === 'function' ? answer(submission, keep) : { kind: answer, message: answer };
   };
   return { judge, seen };
 }
@@ -580,6 +585,278 @@ for (const [how, end] of [
     const two = s.session('p-two');
     const { claim } = await takeSpec(two, `#${s.issue}`);
     assert.equal((await s.hand(judgeOf('moved').judge, 'New.', claim, two)).kind, 'moved');
+  });
+}
+
+const PASS = { verdict: 'pass', findings: [], summary: 'Fine.' };
+const CHANGES = { verdict: 'changes', findings: [{ problem: 'No test.', where: 'app' }], summary: 'Add a test.' };
+
+/** A board where the column has the critic "checker", the flow a check, and the builder may run and publish. */
+async function gated(column: 'build' | 'plan', criticRounds = 2) {
+  const s = await board([{ title: 'Greet', column }]);
+  s.store.saveAgent({ name: 'builder', description: 'Builds.', instructions: 'Build it.', tools: ['read', 'edit', 'run', 'publish'], dirty: true });
+  s.store.saveAgent({ name: 'checker', description: 'Criticizes.', instructions: 'Judge it.', tools: [], role: 'critic', dirty: true });
+  const columns = s.store.flow.columns.map((c) => (c.id === column ? { ...c, critics: ['checker'], criticRounds } : c));
+  s.store.setFlow({ ...s.store.flow, columns, checks: { install: [], commands: [['npm', 'test']], timeoutSeconds: 60 } }, { dirty: true });
+  await syncAll(s.store, s.github);
+  /** The exit codes of the checks, in turn; 0 when none is left. */
+  const exits: number[] = [];
+  const checks = { execute: async () => ({ code: exits.shift() ?? 0, stdout: '', stderr: '' }), developerDir: null };
+  const one = { ...s.session('p-one'), checks };
+  const answers = (one.llm as FakeLlm).answers;
+  const issue = s.issues[0]!;
+  const brief = await takeSpec(one, `#${issue}`);
+  const hand = (text?: string, report: Partial<Report> = {}) =>
+    handInWork(one, `#${issue}`, brief.claim, text, pipelineJudge(one, brief.claim, { summary: 'Did it.', ...report }, () => syncAll(s.store, s.github)));
+  const external = () => s.store.steps().flatMap((e) => (e.kind === 'step' && e.peer ? [e] : []));
+  return { ...s, one, issue, claim: brief.claim, path: brief.checkout.path, hand, answers, exits, external, spec: () => s.store.getSpec(s.ids[0]!)! };
+}
+
+test('a rewritten spec: `changes` of a critic keeps the claim, the next hand-in passes and the card moves', async () => {
+  const s = await gated('plan');
+  s.answers.push(CHANGES, PASS);
+  const first = await s.hand('First.');
+  assert.equal(first.kind, 'changes');
+  assert.match(first.message, /Add a test\./);
+  assert.equal((await s.one.bus.claimRecord(s.issue, s.claim))!.live, true);
+  assert.equal((await s.github.getIssue(s.issue)).body.startsWith('First.'), true);
+  assert.deepEqual(await s.one.bus.stepBaseline(s.issue, 'plan'), {
+    head: (await s.one.bus.stepBaseline(s.issue, 'plan'))!.head,
+    specHash: specHash('First.'),
+    judged: specHash('First.'),
+    written: specHash('First.'),
+    rounds: 1,
+  });
+
+  assert.equal((await s.hand('Second.', { tokensIn: 100, tokensOut: 20, cost: 0.5 })).kind, 'moved');
+  assert.equal(s.spec().column, 'build');
+  assert.equal((await s.one.bus.claimRecord(s.issue, s.claim))!.released, 'handed_in');
+
+  const [without, withCost] = s.external();
+  assert.deepEqual([without!.harness, without!.peer, without!.host, without!.outcome], ['codex', 'p-one', 'host', 'rejected']);
+  assert.ok(!('tokens' in without!) && !('cost' in without!));
+  assert.deepEqual([withCost!.tokens, withCost!.cost], [{ input: 100, output: 20 }, 0.5]);
+  // Only the two calls of the critic count against the budget, with and without a reported cost.
+  assert.equal(s.store.usage(s.ids[0]!).modelRuns, 2);
+
+  const view = buildStepsView(s.store.steps(), { ...DEFAULT_STEPS_FILTER, agent: 'writer' }, 50);
+  const blank = view.rows.find((row) => row.outcome === 'rejected')!;
+  assert.deepEqual([blank.agent, blank.tokensIn, blank.tokensOut, blank.cost], ['writer (codex on host)', '', '', '']);
+  const reported = view.rows.find((row) => row.outcome === 'done')!;
+  assert.ok(reported.tokensIn && reported.tokensOut && reported.cost);
+  const data = stepsData(view).rows as unknown as Array<{ tokens: string; cost: string; outcome: string }>;
+  assert.deepEqual(data.filter((row) => row.outcome === 'rejected').map((row) => [row.tokens, row.cost]), [['', '']]);
+});
+
+test('a hand-in that reaches the round limit of the column marks the spec "human needed" and releases the claim', async () => {
+  const s = await gated('plan', 1);
+  s.answers.push(CHANGES, CHANGES);
+  assert.equal((await s.hand('First.')).kind, 'changes');
+  const last = await s.hand('Second.');
+  assert.equal(last.kind, 'human');
+  assert.match(s.spec().humanNeeded!, /still asks for changes after 1 round/);
+  assert.ok((await s.github.getIssue(s.issue)).labels.includes(HUMAN_LABEL));
+  assert.equal((await s.one.bus.claimRecord(s.issue, s.claim))!.released, 'handed_in');
+  assert.equal(await s.one.bus.stepBaseline(s.issue, 'plan'), undefined);
+});
+
+test('committed work: a failed check answers like `changes`, then the pull request opens and the card moves', async () => {
+  const s = await gated('build');
+  commit(s.path, 'one.txt');
+  s.exits.push(1);
+  const first = await s.hand();
+  assert.equal(first.kind, 'changes');
+  assert.match(first.message, /`npm test` failed/);
+  assert.equal(s.github.pullRequests.length, 0);
+  assert.equal((await s.one.bus.stepBaseline(s.issue, 'build'))!.rounds, 1);
+
+  commit(s.path, 'two.txt');
+  s.answers.push(PASS);
+  assert.equal((await s.hand()).kind, 'moved');
+  assert.equal(s.github.pullRequests.length, 1);
+  assert.equal(s.spec().column, 'review');
+  // The checkout is the session's: it stays.
+  assert.ok(existsSync(join(s.path, 'two.txt')));
+});
+
+test('`keep` renews the claim and the record of a hand-in past their first time limit', async () => {
+  const s = await taken('plan');
+  await s.hand(async (_submission, keep) => {
+    s.github.advance(LAPSE - 11 * 60_000);
+    await keep();
+    s.github.advance(LAPSE - 11 * 60_000);
+    assert.equal((await s.one.bus.claimRecord(s.issue, s.claim))!.live, true);
+    assert.equal(await s.one.bus.handingIn(s.issue, s.claim), true);
+    return { kind: 'moved', message: 'moved' };
+  }, 'New.');
+  assert.equal(await s.one.bus.handingIn(s.issue, s.claim), false);
+});
+
+for (const [sharing, share] of [
+  ['a share with nothing unshared does nothing', async (s: Awaited<ReturnType<typeof board>>) => (s.store.unshared() ? syncAll(s.store, s.github) : undefined)],
+  ['automatic sync is off', async () => undefined],
+] as const) {
+  test(`a person's edit made before take is no conflict after the hand-in when ${sharing}`, async () => {
+    const s = await board([{ title: 'Greet', column: 'plan' }]);
+    const issue = s.issues[0]!;
+    await s.github.editIssue(issue, { body: 'A person changed it.' });
+    const one = s.session('p-one');
+    const { claim } = await takeSpec(one, `#${issue}`);
+    const judge = pipelineJudge(one, claim, { summary: 'Did it.' }, () => share(s));
+    assert.equal((await handInWork(one, `#${issue}`, claim, 'New.', judge)).kind, 'moved');
+    await syncAll(s.store, s.github);
+    assert.equal(s.store.getSpec(s.ids[0]!)!.theirs, undefined);
+    assert.equal((await s.github.getIssue(issue)).body.startsWith('New.'), true);
+  });
+
+  test(`check results of committed work are written into the newest text when ${sharing}`, async () => {
+    const s = await gated('build');
+    await s.github.editIssue(s.issue, { body: 'A person changed it.' });
+    commit(s.path, 'one.txt');
+    s.answers.push(PASS);
+    const judge = pipelineJudge(s.one, s.claim, { summary: 'Did it.' }, () => share(s));
+    assert.equal((await handInWork(s.one, `#${s.issue}`, s.claim, undefined, judge)).kind, 'moved');
+    await syncAll(s.store, s.github);
+    assert.equal(s.spec().theirs, undefined);
+    assert.equal((await s.github.getIssue(s.issue)).body.startsWith('A person changed it.'), true);
+  });
+}
+
+test('a commit made while the checks run is not pushed', async () => {
+  const s = await gated('build');
+  const checked = commit(s.path, 'one.txt');
+  let late: string | undefined;
+  s.one.checks = {
+    execute: async () => {
+      late ??= commit(s.path, 'late.txt');
+      return { code: 0, stdout: '', stderr: '' };
+    },
+    developerDir: null,
+  };
+  s.answers.push(PASS);
+  assert.equal((await s.hand()).kind, 'moved');
+  const branch = branchName(s.spec());
+  assert.ok(late);
+  assert.equal(git(s.dir, 'ls-remote', 'origin', `refs/heads/${branch}`).split('\t')[0], checked);
+  assert.equal(git(s.dir, 'rev-parse', `refs/heads/${branch}`), late);
+});
+
+test('committed work: after `changes` of a critic the next hand-in uses the open pull request', async () => {
+  const s = await gated('build');
+  commit(s.path, 'one.txt');
+  s.answers.push(CHANGES, PASS);
+  assert.equal((await s.hand()).kind, 'changes');
+  assert.equal(s.github.pullRequests.length, 1);
+  const second = commit(s.path, 'two.txt');
+  assert.equal((await s.hand()).kind, 'moved');
+  assert.equal(s.github.pullRequests.length, 1);
+  assert.equal(git(s.dir, 'ls-remote', 'origin', `refs/heads/${branchName(s.spec())}`).split('\t')[0], second);
+});
+
+test('a hand-in whose card stays keeps the claim, and the same text can be handed in once there is room', async () => {
+  const s = await taken('plan');
+  const full = ['A', 'B', 'C'].map((title) => s.store.createSpec({ title, column: 'build' }).id);
+  const hand = () => handInWork(s.one, `#${s.issue}`, s.claim, 'New.', pipelineJudge(s.one, s.claim, { summary: 'Did it.' }, () => syncAll(s.store, s.github)));
+  const first = await hand();
+  assert.equal(first.kind, 'stays');
+  assert.match(first.message, /holds its limit/);
+  assert.equal((await s.one.bus.claimRecord(s.issue, s.claim))!.live, true);
+  for (const id of full) s.store.archiveSpec(id);
+  assert.equal((await hand()).kind, 'moved');
+});
+
+for (const sync of ['on', 'off']) {
+  test(`a hand-in does not overwrite a local edit that is not shared, with automatic sync ${sync}`, async () => {
+    const s = await taken('plan');
+    const id = s.ids[0]!;
+    s.store.saveSpec({ ...s.store.getSpec(id)!, body: 'Edited here.', dirty: true });
+    const share = async () => (sync === 'on' ? syncAll(s.store, s.github) : undefined);
+    const judge = pipelineJudge(s.one, s.claim, { summary: 'Did it.' }, share);
+    const writes = s.github.counts.writes;
+    await assert.rejects(handInWork(s.one, `#${s.issue}`, s.claim, 'New.', judge), /local edit of its text that is not shared yet/);
+    assert.equal(s.github.counts.writes, writes);
+    assert.equal(s.store.getSpec(id)!.body, 'Edited here.');
+  });
+}
+
+test('with automatic sync off, a second round passes over the rewrite of the first that is only here', async () => {
+  const s = await gated('plan');
+  s.answers.push(CHANGES, PASS);
+  const hand = (text: string) => handInWork(s.one, `#${s.issue}`, s.claim, text, pipelineJudge(s.one, s.claim, { summary: 'Did it.' }, async () => undefined));
+  assert.equal((await hand('\nFirst.\n')).kind, 'changes');
+  assert.equal((await s.github.getIssue(s.issue)).body.startsWith('First.'), false);
+  assert.equal((await hand('Second.')).kind, 'moved');
+  assert.equal(s.spec().body, 'Second.');
+});
+
+test('a running workspace does not undo the rewrite and the move of a hand-in when it next saves the spec', async () => {
+  const s = await taken('plan');
+  const id = s.ids[0]!;
+  const running = new Store(s.dir);
+  const other = new Store(s.dir);
+  const context = { ...s.one, store: other };
+  const judge = pipelineJudge(context, s.claim, { summary: 'Did it.' }, async () => undefined);
+  assert.equal((await handInWork(context, `#${s.issue}`, s.claim, 'New.', judge)).kind, 'moved');
+  running.saveSpec({ ...running.getSpec(id)!, dirty: true });
+  const saved = new Store(s.dir).getSpec(id)!;
+  assert.deepEqual([saved.body, saved.column], ['New.', 'build']);
+});
+
+test('the text that `share` returns is logged', async () => {
+  const s = await taken('plan');
+  const judge = pipelineJudge(s.one, s.claim, { summary: 'Did it.' }, async () => 'Not shared yet, GitHub could not be reached: down');
+  await s.hand(judge, 'New.');
+  assert.ok(s.store.activity().some((entry) => entry.message.includes('GitHub could not be reached: down')));
+});
+
+/** The MCP tools of a server whose peer is of `harness`, with a `call` that fails the test on a tool error. */
+function mcp(s: Awaited<ReturnType<typeof board>>, harness: string) {
+  const tools = createTools({
+    projectDir: s.dir,
+    port: 1,
+    github: s.github,
+    newLlm: () => new FakeLlm([PASS]),
+    apiKeySet: false,
+    langfuse: noopLangfuse,
+    reader: undefined,
+    share: async (store) => void (await syncAll(store, s.github)),
+    newBus: () => new Bus({ github: s.github, dir: join(s.dir, '.agent-mut'), id: 'p-mcp', harness, host: 'host', clock: () => s.github.now() }),
+    lookup: () => true,
+    checks: { execute: async () => ({ code: 0, stdout: '', stderr: '' }), developerDir: null },
+  });
+  return async (name: string, args: Record<string, string> = {}) => {
+    const answer = await tools.call(`agent_mut_${name}`, args, 'mcp:test')!;
+    assert.equal(answer.isError, undefined, answer.content[0]!.text);
+    return answer.structuredContent;
+  };
+}
+
+test('over MCP: next_work, take, a commit and hand_in run the checks and the critic, and the card moves on', async () => {
+  const s = await gated('build');
+  await giveUp(s.one, `#${s.issue}`, s.claim, 'for the server');
+  const call = mcp(s, 'codex');
+  const spec = `#${s.issue}`;
+  assert.equal(((await call('next_work')).specs as unknown[]).length, 1);
+  const brief = await call('take', { spec });
+  commit((brief.checkout as { path: string }).path, 'hello.txt');
+  const handed = await call('hand_in', { spec, claim: brief.claim as string, summary: 'Said hello.' });
+  assert.equal(handed.result, 'moved', handed.message as string);
+  const store = new Store(s.dir);
+  assert.equal(store.getSpec(s.ids[0]!)!.column, 'review');
+  assert.ok(store.steps().some((e) => e.kind === 'step' && e.agent === 'checker' && e.verdict === 'pass'));
+  assert.equal(s.github.pullRequests.length, 1);
+  assert.match(s.written(), /ran the project's checks/);
+});
+
+for (const harness of ['codex', 'opencode', 'grok', 'muse', 'cursor-agent']) {
+  test(`a session of ${harness} takes a step and hands it in`, async () => {
+    const s = await board([{ title: 'Plan me', column: 'plan' }]);
+    const call = mcp(s, harness);
+    const spec = `#${s.issues[0]}`;
+    const brief = await call('take', { spec });
+    assert.equal((await call('hand_in', { spec, claim: brief.claim as string, summary: 'Planned.', text: 'The plan.' })).result, 'moved');
+    const step = new Store(s.dir).steps().find((e) => e.kind === 'step' && e.peer === 'p-mcp');
+    assert.equal(step?.kind === 'step' && step.harness, harness);
   });
 }
 

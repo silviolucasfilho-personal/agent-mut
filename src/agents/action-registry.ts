@@ -311,10 +311,24 @@ export const TOOL_DEFS: Record<string, ActionDef> = {
   actions: define('Lists the actions that agent_mut_act takes; with a name, its input schema and an example.', { name: str('The name of an action.') }, { name: 'spec.move' }),
   next_work: define('Lists the specs this session may take: free ones in a column whose agent rewrites the spec or commits on its branch.', {}, {}),
   take: define(
-    'Claims one spec for 30 minutes and returns its brief: the text, the agent\'s instructions, the last findings, unread messages, a checkout on its branch and what to hand in. There is no tool to hand in yet.',
+    'Claims one spec for 30 minutes and returns its brief: the text, the agent\'s instructions, the last findings, unread messages, a checkout on its branch and what to hand in.',
     { spec: text('The issue number of the spec (6 or #6), or its id on this machine (s3).') },
     { spec: '#12' },
     ['spec'],
+  ),
+  hand_in: define(
+    'Hands in the work of a taken spec: the whole rewritten spec in `text`, or without it the commits on the spec\'s branch. Runs the checks and critics, opens the pull request and moves the card or marks it "human needed"; when changes are asked for, you keep the claim and hand in again. You also keep it when the card stays where it is.',
+    {
+      spec: text('The spec, "#N".'),
+      claim: text('The claim id that agent_mut_take returned.'),
+      summary: text('A few sentences for the team about what you did; posted on the issue.'),
+      text: text('The whole rewritten spec in Markdown; leave it out for committed work.'),
+      tokensIn: int('Tokens the model read, when you know them.', 0),
+      tokensOut: int('Tokens the model wrote, when you know them.', 0),
+      cost: { type: 'number', description: 'Cost in USD, when you know it.', minimum: 0 },
+    },
+    { spec: '#12', claim: 'c-0123456789ab', summary: 'Added the login form and its test.' },
+    ['spec', 'claim', 'summary'],
   ),
   give_up: define(
     'Releases the claim that agent_mut_take returned. The reason stays on this machine; the checkout and its commits are kept.',

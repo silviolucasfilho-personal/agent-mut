@@ -93,7 +93,8 @@ export async function checkAndPublish(
   commands: string[],
 ): Promise<Published> {
   const { store, github } = context;
-  const branch = branchName(spec);
+  // The branch of the checkout: the title may have changed since it was made.
+  const branch = checkout.branch!;
   const onBranch = { metadata: stepMetadata({ branch }) };
   const { changed, comment } = change;
   const kept = (why: string): Published => ({ outcome: `${changed} ${why} The commit is on the local branch.`, ready: false, description: '' });

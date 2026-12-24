@@ -29,6 +29,11 @@ export async function endHandIn({ github, sender }: RecordContext, { issue, comm
   await github.editComment(comment.id, body(sender, issue, { ...marker, ended: true }));
 }
 
+/** Starts the time limit of an open record again; `beat` makes the edit a change, so that GitHub moves the comment's time. */
+export async function renewHandIn({ github, sender }: RecordContext, { issue, comment, marker }: HandInRecord): Promise<void> {
+  await github.editComment(comment.id, body(sender, issue, { ...marker, beat: Date.now() }));
+}
+
 /**
  * Appends a record and reads all back: the open one with the lowest id wins. Returns undefined, with the own record
  * ended, when another hand-in of the claim is in progress.

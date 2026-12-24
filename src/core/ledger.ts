@@ -38,6 +38,9 @@ export interface StepEntry {
   agent: string;
   harness: string;
   model?: string;
+  /** Set for a step of an external worker (a harness session): its peer on the bus and its machine. */
+  peer?: string;
+  host?: string;
   run?: string;
   attempt: number;
   outcome: Outcome;

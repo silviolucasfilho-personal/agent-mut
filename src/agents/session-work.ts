@@ -3,7 +3,7 @@
 // tools only parse the arguments and format the answers.
 
 import { specHash } from '../bus/baseline.ts';
-import type { Bus, ClaimRecord, Message } from '../bus/bus.ts';
+import type { Bus, ClaimRecord, Message, Worker } from '../bus/bus.ts';
 import { writerCheck } from '../bus/marker.ts';
 import { NO_BUS } from '../bus/ops.ts';
 import { CRITIC_COMMENT_MARK } from '../core/critic.ts';
@@ -160,7 +160,7 @@ export async function takeSpec(context: Context, ref: string): Promise<Brief> {
     // An empty branch restarts at the current code only before the first take: later, its head would look like work.
     const checkout = await Checkout.session(store.projectDir, found.id, branch, start, !known?.head);
     const findings = await lastFindings(github, found, issue, column, handIn);
-    // Not marked read: that is for the hand-in that succeeds.
+    // Not marked read: a message that came after this take would be marked unseen.
     const { messages } = await bus.agentMail(agent.name, issue);
     await bus.startStep(issue, column.id, { head: checkout.head, specHash: specHash(text) });
     return {
@@ -181,24 +181,30 @@ export async function takeSpec(context: Context, ref: string): Promise<Brief> {
 }
 
 /** The work of one hand-in, as the judge gets it: a rewritten spec, or the commits up to `head`. */
-export type Submission = { spec: Spec; column: Column; agent: AgentDef } & (
+export type Submission = { spec: Spec; column: Column; agent: AgentDef; worker: Worker } & (
   | { handIn: 'spec'; text: string }
   | { handIn: 'commits'; head: string; checkout: { path: string; branch: string } }
 );
 
 /** What the judge did with a submission. */
 export interface Judgement {
-  /** The card moved, a person is needed, or the worker is to change its work and hand in again. */
-  kind: 'moved' | 'human' | 'changes';
+  /** The card moved, a person is needed, the work was taken but the card stays, or the worker is to change its work. */
+  kind: 'moved' | 'human' | 'stays' | 'changes';
+  /** With `changes`, the number of rounds used by now. */
+  rounds?: number;
   /** Said to the session: the findings of `changes`, else what happened. */
   message: string;
   /** The text that agent-mut wrote as the spec in this round, when it did. */
   written?: string;
 }
 
-export type Judge = (submission: Submission) => Promise<Judgement>;
+/** `keep` renews the claim and the record of the hand-in; a judge calls it before each long part of its work. */
+export type Judge = (submission: Submission, keep: () => Promise<void>) => Promise<Judgement>;
 
 const IN_PROGRESS = 'A hand-in with this claim is in progress; wait for its answer.';
+
+/** How often a hand-in that is being judged renews its claim and its record. */
+const RENEW_MS = 10 * 60_000;
 
 /**
  * Everything a hand-in must pass before it is judged, only read; throws why it is refused. `text` is the rewritten spec,
@@ -223,26 +229,32 @@ async function checkHandIn(context: Context, ref: string, claim: string, text: s
   const known = step && (await bus.stepBaseline(issue, step.column.id));
   if (!step || !known?.head) throw new Error(`#${issue} is not in the column you took it in; give it up and take it again.`);
   const { column, agent, handIn } = step;
+  const worker: Worker = { harness: record.harness, peer: record.peer, host: record.host };
   if (handIn === 'spec') {
     if (!text?.trim()) throw new Error(`Hand in the whole rewritten spec of #${issue}.`);
     if (specHash(splitIssueBody(remote.body).text) !== known.specHash) {
       throw new Error(`The text of #${issue} changed on GitHub since your take; give it up, take it again and rewrite the new text.`);
     }
     if (specHash(text) === known.judged) throw new Error(`This text of #${issue} was judged already; change it before you hand it in again.`);
-    return { issue, record, submission: { spec, column, agent, handIn, text } };
+    // The brief holds GitHub's text, so the session never saw an edit that is only here: the rewrite must not replace it.
+    const edited = spec.dirty && (!spec.seen || specHash(spec.body) !== specHash(spec.seen.local.body));
+    if (edited && ![known.specHash, known.judged, known.written].includes(specHash(spec.body))) {
+      throw new Error(`#${issue} has a local edit of its text that is not shared yet; give it up, sync (agent_mut_sync) and take it again.`);
+    }
+    return { issue, record, submission: { spec, column, agent, worker, handIn, text } };
   }
   if (text !== undefined) throw new Error(`#${issue} takes committed work: commit it on the branch and hand in without a spec text.`);
   const branch = branchName(spec);
   const { path, head, clean, added } = await Checkout.sessionState(store.projectDir, spec.id, branch, known.head);
   if (!clean) throw new Error(`The checkout ${path} has uncommitted changes; commit or remove them.`);
   if (!added) throw new Error(`The branch ${branch} has no commit for this step that was not judged already; commit your work first.`);
-  return { issue, record, submission: { spec, column, agent, handIn, head, checkout: { path, branch } } };
+  return { issue, record, submission: { spec, column, agent, worker, handIn, head, checkout: { path, branch } } };
 }
 
 /**
  * Takes the work of the holder of a claim and has `judge` judge it. A refused hand-in changes nothing. On `changes` the
- * claim is kept and the step record moves on to what was judged; otherwise the claim is released. A lapsed claim that
- * nobody else followed is claimed again, and keeps its id.
+ * claim is kept and the step record moves on to what was judged; on `stays` it is kept too; on a move or "human needed"
+ * it is released. A lapsed claim that nobody else followed is claimed again, and keeps its id.
  */
 export async function handInWork(context: Context, ref: string, claim: string, text: string | undefined, judge: Judge): Promise<Judgement> {
   const { bus } = connected(context);
@@ -250,22 +262,39 @@ export async function handInWork(context: Context, ref: string, claim: string, t
   const problem = (what: string) => (error: unknown): void => context.store.log('spec', `${what} of #${issue}: ${errorMessage(error)}`);
   const started = await bus.startHandIn(issue, claim);
   if (!started) throw new Error(IN_PROGRESS);
+  // One renewal at a time, and none after the record is ended: a late edit would open it again.
+  let renewing: Promise<void> = Promise.resolve();
+  const keep = (): Promise<void> => {
+    const done = renewing.then(async () => {
+      await bus.renewClaim(issue, claim);
+      await bus.renewHandIn(started);
+    });
+    renewing = done.catch(() => {});
+    return done;
+  };
+  let timer: ReturnType<typeof setInterval> | undefined;
   try {
     // Checked again: a hand-in that ended since the first check may have moved what the work is compared with.
     const { record, submission } = await checkHandIn(context, ref, claim, text, false);
     if (record.live) await bus.renewClaim(issue, claim);
     else await bus.take(issue, claim);
-    const judgement = await judge(submission);
+    timer = setInterval(() => void keep().catch(problem('could not renew the claim')), RENEW_MS);
+    timer.unref?.();
+    const judgement = await judge(submission, keep);
     // What was judged stands, also when GitHub cannot record it.
-    if (judgement.kind === 'changes') {
-      const judged = submission.handIn === 'spec' ? { judged: specHash(submission.text) } : { head: submission.head, judged: submission.head };
+    if (judgement.kind === 'changes' || judgement.kind === 'stays') {
+      // Work that only could not move on is not marked as judged: the same work may be handed in once there is room.
+      const judged = judgement.kind === 'stays' ? {} : submission.handIn === 'spec' ? { judged: specHash(submission.text) } : { head: submission.head, judged: submission.head };
       const written = judgement.written === undefined ? {} : { specHash: specHash(judgement.written) };
-      await bus.judgeStep(issue, submission.column.id, { ...judged, ...written }).catch(problem('could not update the step record'));
+      const rounds = judgement.rounds === undefined ? {} : { rounds: judgement.rounds };
+      await bus.judgeStep(issue, submission.column.id, { ...judged, ...written, ...rounds }).catch(problem('could not update the step record'));
     } else {
       await bus.releaseClaim(issue, claim, 'handed_in').catch(problem('could not release the claim; it is tried again'));
     }
     return judgement;
   } finally {
+    clearInterval(timer);
+    await renewing;
     await bus.endHandIn(started).catch(problem('could not end the hand-in record; it lapses'));
   }
 }

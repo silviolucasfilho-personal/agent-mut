@@ -86,8 +86,14 @@ export function ledgerFilterOf(filter: StepsFilter): { filter: LedgerFilter; val
 function stepsRow(entry: LedgerEntry): StepsRow {
   const row = historyRow(entry);
   const step = entry.kind === 'step' ? entry : undefined;
+  // A step of an external worker names its harness and machine; the tokens it did not report are blank.
+  const external = step?.host !== undefined;
+  const tokens = (value: string): string => (external && value === MISSING ? '' : value);
   return {
     ...row,
+    agent: external ? `${row.agent} (${step.harness} on ${step.host})` : row.agent,
+    tokensIn: tokens(row.tokensIn),
+    tokensOut: tokens(row.tokensOut),
     cost: row.cost === MISSING ? '' : row.cost,
     reason: row.tone !== 'ok' && row.reason !== MISSING ? row.reason : '',
     spec: step ? [step.issue !== undefined ? `#${step.issue}` : step.spec, step.title].filter(Boolean).join(' ') : '',

@@ -629,7 +629,7 @@ export function stepsData(view: StepsView): JsonObject {
       tone: BADGE_TONES[row.tone],
       duration: row.duration,
       calls: `model calls: ${row.calls}`,
-      tokens: `tokens: ${row.tokensIn} in / ${row.tokensOut} out`,
+      tokens: row.tokensIn || row.tokensOut ? `tokens: ${row.tokensIn || '–'} in / ${row.tokensOut || '–'} out` : '',
       cost: row.cost ? `cost: ${row.cost}` : '',
       reason: row.reason,
       open: row.specId ? [{ id: row.specId, label: row.spec }] : [],

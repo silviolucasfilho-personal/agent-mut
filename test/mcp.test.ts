@@ -73,7 +73,7 @@ test('over stdio: initialize, ping, tools/list, board, spec_new and a dry-run ac
   assert.deepEqual((await server.request('ping')).result, {});
 
   const listed = (await server.request('tools/list')).result.tools.map((tool: { name: string }) => tool.name);
-  const expected = ['board', 'spec', 'flow', 'agents', 'steps', 'activity', 'config', 'render', 'act', 'spec_new', 'spec_save', 'spec_move', 'sync', 'run_start', 'run_stop', 'actions', 'next_work', 'take', 'give_up', 'peers', 'send', 'inbox', 'claim', 'release', 'lease', 'unlease', 'task_split', 'task_update', 'tasks'];
+  const expected = ['board', 'spec', 'flow', 'agents', 'steps', 'activity', 'config', 'render', 'act', 'spec_new', 'spec_save', 'spec_move', 'sync', 'run_start', 'run_stop', 'actions', 'next_work', 'take', 'hand_in', 'give_up', 'peers', 'send', 'inbox', 'claim', 'release', 'lease', 'unlease', 'task_split', 'task_update', 'tasks'];
   assert.deepEqual([...listed].sort(), expected.map((name) => `agent_mut_${name}`).sort());
 
   const board = await server.call('agent_mut_board');
