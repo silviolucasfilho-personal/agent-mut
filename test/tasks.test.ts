@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Bus, GONE_MS } from '../src/bus/bus.ts';
-import { TASK_LABEL, parseComment } from '../src/bus/marker.ts';
+import { TASK_LABEL, encodeComment, parseComment } from '../src/bus/marker.ts';
 import { GitHubNotFoundError, GitHubRateLimitError, GitHubUnreachableError, parseLabelled } from '../src/github/gh.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { Store } from '../src/core/store.ts';
@@ -182,6 +182,90 @@ test('a task of a gone peer is open again, and every task operation fails while 
   for (const state of ['claimed', 'done', 'failed'] as const) await assert.rejects(two.updateTask(id, state), GitHubUnreachableError);
   assert.equal(github.counts.writes, before);
   assert.equal(github.remoteComments.filter((comment) => parseComment(comment.body)?.marker.state === 'done').length, 0);
+});
+
+/** The claim comment of a task that `id` wrote. */
+const claimOf = (github: FakeGitHub, id: string) =>
+  github.remoteComments.find((comment) => {
+    const marker = parseComment(comment.body)?.marker;
+    return marker?.type === 'task' && marker.peer === id;
+  })!;
+
+test('a claim of a task that another peer claimed and finished meanwhile is refused as finished', async () => {
+  const { github, lead } = await repository();
+  const id = (await lead.split(1, ['A'])).tasks[0]!.id;
+  const one = peer(github, 'p-one');
+  const two = peer(github, 'p-two');
+  await one.refresh();
+  await two.refresh();
+
+  const create = github.createComment.bind(github);
+  github.createComment = async (number, body) => {
+    github.createComment = create;
+    await two.updateTask(id, 'claimed');
+    await two.updateTask(id, 'done');
+    return create(number, body);
+  };
+  await assert.rejects(one.updateTask(id, 'claimed'), /is done; a final state does not change/);
+  assert.equal(parseComment(claimOf(github, 'p-one').body)!.marker.ended, true);
+});
+
+test('a task issue of an author without write access is ignored', async () => {
+  const { github, lead } = await repository();
+  const body = encodeComment('mallory', 'task of #1', { v: 1, type: 'task-issue', id: '1/r-x/1', hash: '0000000000000000' });
+  // Its number is lower than that of the real task.
+  const planted = await github.as('mallory').createIssue({ title: 'planted', body, labels: [TASK_LABEL] });
+
+  const { tasks } = await lead.split(1, ['A'], 'x');
+  assert.notEqual(tasks[0]!.issue, planted.number);
+  assert.deepEqual(github.subIssues.get(1), [tasks[0]!.issue]);
+  assert.deepEqual(await titles(lead), ['A']);
+});
+
+test('without sub-issues a request_id of an uncommitted list is not used for another list', async () => {
+  const { github, lead } = await repository();
+  github.noSubIssues = true;
+  // The text is edited, and the commit comment fails.
+  github.failAfterWrites = github.counts.writes + 1;
+  await assert.rejects(lead.split(1, ['F', 'G'], 'z'), GitHubUnreachableError);
+  github.failAfterWrites = Infinity;
+  assert.match(github.issues[0]!.body, /agent-mut:task 1\/r-z\/2 /);
+
+  const before = github.counts.writes;
+  await assert.rejects(lead.split(1, ['H'], 'z'), /pass a new one/);
+  assert.equal(github.counts.writes, before);
+});
+
+test('a lost claim of a task whose withdrawal fails does not count and is ended later, leaving the assignee', async () => {
+  const { github, lead } = await repository();
+  const id = (await lead.split(1, ['A'])).tasks[0]!.id;
+  await github.assign(1, 'alice');
+  const one = peer(github, 'p-one');
+  const two = peer(github, 'p-two');
+  await one.refresh();
+  await two.refresh();
+
+  const edit = github.editComment.bind(github);
+  github.editComment = async (comment, body) => {
+    if (body.includes('ended the claim of task')) throw new GitHubUnreachableError('down');
+    return edit(comment, body);
+  };
+  const create = github.createComment.bind(github);
+  github.createComment = async (number, body) => {
+    github.createComment = create;
+    await two.updateTask(id, 'claimed');
+    return create(number, body);
+  };
+  await assert.rejects(one.updateTask(id, 'claimed'), /claimed by p-two/);
+  // Without the winner's claim only the pending one is left.
+  await github.deleteComment(claimOf(github, 'p-two').id);
+  assert.equal(parseComment(claimOf(github, 'p-one').body)!.marker.ended, undefined);
+  assert.equal((await one.tasks(1))[0]!.state, 'open');
+
+  github.editComment = edit;
+  await one.tasks(1);
+  assert.equal(parseComment(claimOf(github, 'p-one').body)!.marker.ended, true);
+  assert.deepEqual(github.issues[0]!.assignees, ['alice']);
 });
 
 test('the list of labelled issues leaves out pull requests and names the author', () => {

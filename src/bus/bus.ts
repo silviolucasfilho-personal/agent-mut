@@ -641,8 +641,10 @@ export class Bus {
       const mine: Claim = { comment: await this.options.github.createComment(issue, taskBody(issue, marker)), marker };
       try {
         const back = await this.readTasks(issue);
-        const winner = stateOf(back.markers, key, back.peers, back.ending).marker;
-        if (!winner) throw new Error(`The claim of task ${key} could not be read back; try again.`);
+        const { state: found, marker: winner } = stateOf(back.markers, key, back.peers, back.ending);
+        // A final marker is a message: it names no holder.
+        if (found === 'done' || found === 'failed') throw new Error(`Task ${key} is ${found}; a final state does not change.`);
+        if (!winner)throw new Error(`The claim of task ${key} could not be read back; try again.`);
         if (winner.id !== marker.id) throw new HeldError(`Task ${key} is claimed by ${holderOf(winner)}.`);
       } catch (error) {
         await this.end(issue, mine).catch(() => {});
