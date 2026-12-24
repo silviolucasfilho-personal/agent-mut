@@ -1,15 +1,18 @@
 # agent-mut
 
-A local workspace where agents run a spec-driven development flow and generate
+A workspace where agents run a spec-driven development flow and generate
 their own interface.
 
-- **Everything runs on your machine.** State lives in `.agent-mut/` inside the project.
-- **Agents do the work.** Each part of the workspace belongs to an agent: the flow,
-  the specs, syncing, building new agents, and the interface itself.
-- **The interface is generated.** Agents describe what to show as
-  [A2UI](https://a2ui.org) v1.0 messages; the browser only renders them.
-- **GitHub issues are how things are shared.** Specs, the flow and the agent
-  definitions travel between people as issues. Nothing else is needed.
+- **Spec driven.** Work is a spec that moves across the columns of a board.
+- **Agent driven.** Agents do the work of the columns, and describe the interface as
+  [A2UI](https://a2ui.org) v1.0 messages that the browser only renders.
+- **No backend but GitHub.** Issues and a GitHub Project hold the shared state.
+  `.agent-mut/` in the project is a cache that can be rebuilt from them, plus a few
+  things that stay on your machine.
+- **Any harness.** Coding harnesses take part through MCP.
+
+[docs/architecture.md](docs/architecture.md) says what lives where, what is posted and the known limits.
+[docs/protocol.md](docs/protocol.md) has every MCP tool, how to register each harness and a worked example.
 
 ## Requirements
 
@@ -18,7 +21,8 @@ their own interface.
 - [`claude`](https://claude.com/claude-code) for the agents that use a language model
   (or `pi` for agents on Pi, `agy` for agents on Google Antigravity)
 
-Without `gh` the workspace works locally. Without `claude`, everything works except
+Without `gh` nothing is shared: changes stay in `.agent-mut/` until a sync can post them, and the tools for
+peers, messages and work by a session are refused. Without `claude`, everything works except
 the column agents, the assistant and "Draft with the model" (with `ANTHROPIC_API_KEY` set,
 the assistant and the draft use the Anthropic API instead). Agents with tools also
 need the project to be a git repository.
@@ -201,7 +205,8 @@ conversation. Copy the folder into another project's `.claude/skills/` to use it
 
 ## MCP server
 
-`agent-mut mcp serve` is an MCP server over stdio, for any coding harness that speaks MCP. It serves the current
+`agent-mut mcp serve` is an MCP server over stdio, for any coding harness that speaks MCP (each tool with its inputs
+is in [docs/protocol.md](docs/protocol.md)). It serves the current
 directory, or the one of `--project <dir>`. `agent-mut mcp install` registers it under the name `agent-mut`, with each
 harness found on the PATH, or with the one of `--harness <id>`.
 
@@ -894,7 +899,8 @@ posted yet as "not posted yet". The *Activity* tab has one line each for a criti
 for changes, and the round limit being reached. *Insights* has a *Critics* section with, per critic, how many times
 it ran (each round) and how many of those asked for changes; the section is absent when no critic ran.
 
-agent-mut ships no critic. To try one, copy this file to `.agent-mut/agents/plan-critic.md`, then connect
+agent-mut ships no critic. To try one, save an agent with these settings and instructions in the *Agents* tab, or
+with `agent-mut config set agents.plan-critic '<json>'`, so that it is shared as an issue; then connect
 `plan-critic` to the *Plan* column in the *Flow* tab:
 
 ```md
@@ -1616,6 +1622,11 @@ machines can give two steps the same id: such a trace shows two root observation
 | An agent | An issue labelled `agent-mut:agent`: description and instructions as Markdown, the settings in a JSON block |
 | An autonomous run | An issue labelled `agent-mut:run`, closed when the run ends (see [Autonomous run](#autonomous-run)) |
 | Saved screens and customizations | One issue labelled `agent-mut:views`, a JSON block per view (see [Shared views](#shared-views)) |
+| A step of an agent or a session | A comment on the spec's issue (see [The step ledger](#the-step-ledger)) |
+| Peers, messages, claims, leases and tasks | Comments on the bus issue and on spec issues, and task sub-issues (see [Peers and messages](#peers-and-messages)) |
+
+The whole table, with the GitHub Project's fields and the marker formats, is in
+[docs/architecture.md](docs/architecture.md).
 
 Any issue you label `spec` on GitHub appears on the board at the next sync. Moving
 it there is changing its `flow:` label. A local change that has not been shared yet
@@ -1755,8 +1766,7 @@ Roles are changed on GitHub, not in agent-mut. The Flow tab shows your role and 
 admins. Without a GitHub repository the local user is an admin.
 
 Only an admin can change the board columns (the interface, `agent-mut act flow.*` and
-the assistant) and start a run with limits other than the defaults (until budgets
-exist, these limits are the budgets). A member is refused and told why. When GitHub
+the assistant) and start a run with limits other than the defaults. A member is refused and told why. When GitHub
 cannot be asked, you count as a member and the reason is shown.
 
 Each workspace also checks the flow issue itself: if its last edit was not made by an
@@ -1784,7 +1794,9 @@ public as the repository's issues are.
 - **Without a running workspace,** `agent-mut act` and `agent-mut spec new` sync
   right after the change they make, unless automatic sync is off.
 
-## Architecture
+## Source layout
+
+Where the shared state lives is in [docs/architecture.md](docs/architecture.md).
 
 ```
 browser (web/renderer.js)          A2UI renderer: no application logic
@@ -1820,6 +1832,7 @@ src/agents/views/panels.ts         the components of the panels: chat, trace tre
 src/agents/harness.ts              the harnesses, the install check, the save check and the fallback along an agent's list
 src/agents/anthropic-api.ts        the Anthropic API provider: one request, or the tool loop
 src/agents/api-tools.ts            the confined file tools of an agent on an API
+src/agents/agent-rules.ts          the rules of the generated skill and of the MCP server instructions
 src/agents/trace-tools.ts          the read-only Langfuse tools of an agent on an API granted `traces`
 src/agents/llm.ts                  the model, through `claude -p` or `pi`; no tools unless a Claude Code agent was granted them
 src/agents/repo.ts                 git worktree, commit and push for agents with tools
@@ -1908,8 +1921,6 @@ npm run typecheck
 
 ## Not in this version
 
-- Agents that run commands (tests, builds). That needs a sandbox.
-- Showing an issue's discussion inside agent-mut.
-- Rules about which column a spec may move to.
-- Deleting a spec from the interface.
+- A shell for the model: agent-mut runs only the declared [checks](#agents-with-tools).
+- Deleting a spec from the interface; it can be archived.
 - A2UI capability negotiation: the bundled renderer and the server share one catalog.

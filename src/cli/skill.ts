@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { ACTIONS, actionNames, expectation } from '../agents/action-registry.ts';
 import type { ActionDef } from '../agents/action-registry.ts';
+import { SKILL_WORDS, numberedRules } from '../agents/agent-rules.ts';
 import { HARNESSES } from '../agents/harness.ts';
 
 /** Where the skill of one harness goes. `none`: the harness has no skill or rules mechanism that agent-mut knows. */
@@ -37,18 +38,19 @@ function inputShape(def: ActionDef): string {
   return fields.length > 0 ? fields.join('; ') : 'none';
 }
 
-/** The hand-written part of the skill, with the place of the table of actions; it ships next to this file. */
+/** The hand-written part of the skill, with the places of the rules and of the table of actions; it ships next to this file. */
 const TEMPLATE = readFileSync(new URL('./skill-template.md', import.meta.url), 'utf8');
+const RULES_PLACE = '@@RULES@@';
 const ACTIONS_PLACE = '@@ACTIONS@@';
 
 /**
- * The skill text for a list of actions: the template with one table row per action. Pure: the same list gives the same
- * text. The guidance (how to show, what to ask first, what costs a model call) is written by hand in the template; the
- * table of actions never is.
+ * The skill text for a list of actions: the template with the rules and one table row per action. Pure: the same list
+ * gives the same text. The guidance (how to show, what costs a model call) is written by hand in the template, the rules
+ * come from `agents/agent-rules.ts`, which the MCP server uses too; the table of actions is never written by hand.
  */
 export function generateSkill(actions: Record<string, ActionDef> = ACTIONS, names: string[] = actionNames()): string {
   const rows = names.map((name) => `| \`${name}\` | ${cell(actions[name]!.description)} | ${cell(inputShape(actions[name]!))} |`);
-  return TEMPLATE.replace(ACTIONS_PLACE, () => rows.join('\n'));
+  return TEMPLATE.replace(RULES_PLACE, () => numberedRules(SKILL_WORDS)).replace(ACTIONS_PLACE, () => rows.join('\n'));
 }
 
 export interface SkillInstallOptions {

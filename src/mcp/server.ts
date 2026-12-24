@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import type { Readable } from 'node:stream';
 import type { JsonObject } from '../a2ui/protocol.ts';
+import { MCP_WORDS, numberedRules } from '../agents/agent-rules.ts';
 import { mcpOrigin } from '../core/activity.ts';
 import { toolList } from './tools.ts';
 import type { Tools } from './tools.ts';
@@ -15,7 +16,8 @@ const VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
 
 export const INSTRUCTIONS = [
   'agent-mut is a spec-driven workspace of this project: specs move across the columns of a board, agents work on them, and GitHub issues are how they are shared. Start with agent_mut_board; agent_mut_actions lists what agent_mut_act can do.',
-  'Before anything is removed or archived, call agent_mut_act with dry_run: true, tell the person what would be removed, and go on only after the person says yes.',
+  'Rules:',
+  numberedRules(MCP_WORDS),
   'The origin of a change is recorded: its line in the activity log says which harness made it over MCP.',
 ].join('\n');
 

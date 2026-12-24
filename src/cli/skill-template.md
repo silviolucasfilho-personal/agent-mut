@@ -20,10 +20,7 @@ Run the commands from the project root. Use `agent-mut` when it is on the PATH, 
 
 ## Rules
 
-1. **Read first.** Run `agent-mut actions` and `agent-mut config get` before you change anything. `agent-mut actions <name> --json` shows the input of one action as a schema with an example.
-2. **Removals ask first.** Before a change that removes something (a column, an agent, a saved screen, a customization), run it with `--dry-run`, show the user the result, and apply it only after the user says yes.
-3. **Other changes are applied at once.** Do not ask for confirmation for a change that removes nothing and that the user asked for.
-4. **Prefer direct commands.** Use `agent-mut act <action> '<json>'` and `agent-mut config set <path> <json>`. Do not use `chat.send`, `assistant.prompt`, `agent.draft`, `screens.preview` or `agent-mut chat` for something you already understood: they cost a model call of agent-mut's own and may do something else than what was asked. They are for a question about the board, or when the user asks for them.
+@@RULES@@
 
 ## Show
 
