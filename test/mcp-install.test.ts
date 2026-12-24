@@ -11,6 +11,7 @@ import { mcpInstall } from '../src/cli/mcp-install.ts';
 import type { McpInstallOptions } from '../src/cli/mcp-install.ts';
 import { editJson } from '../src/mcp/config-json.ts';
 import { editToml } from '../src/mcp/config-toml.ts';
+import { entryFor, formOf } from '../src/mcp/entry.ts';
 import { fakeDeps } from './doctor-fakes.ts';
 
 const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
@@ -30,7 +31,7 @@ const put = (path: string, text: string): void => {
 };
 const read = (path: string): string => readFileSync(path, 'utf8');
 const run = (action: 'install' | 'uninstall', at: { cwd: string; home: string }, options: Partial<McpInstallOptions> = {}) =>
-  mcpInstall(action, { ...at, global: false, dryRun: false, has: () => false, ...options });
+  mcpInstall(action, { ...at, global: false, dryRun: false, has: (program) => program === 'agent-mut', ...options });
 
 const ENTRY = { command: 'agent-mut', args: ['mcp', 'serve'] };
 const text = (edit: ReturnType<typeof editJson>): string => {
@@ -242,6 +243,111 @@ test('the command line installs what is on the PATH, without creating a workspac
   execFileSync(process.execPath, [bin, 'mcp', 'install'], { cwd: at.cwd, env: { HOME: at.home, PATH: programs } });
   assert.deepEqual(readdirSync(at.cwd), ['.mcp.json']);
   assert.match(HELP, /agent-mut mcp install\|uninstall/);
+});
+
+const OTHER = '/elsewhere/agent-mut/bin/agent-mut.ts';
+
+test('the entry is `agent-mut` when on the PATH, else this Node with this checkout; both forms are recognised', () => {
+  assert.deepEqual(entryFor(['mcp', 'serve'], () => true), { command: 'agent-mut', args: ['mcp', 'serve'], form: 'path' });
+  assert.deepEqual(entryFor(['mcp', 'serve'], () => false), { command: process.execPath, args: [bin, 'mcp', 'serve'], form: 'node' });
+  assert.equal(formOf({ command: 'agent-mut', args: [] }), 'path');
+  assert.equal(formOf({ command: '/old/bin/node', args: [OTHER, 'mcp', 'serve'] }), 'node');
+  assert.equal(formOf({ command: '/usr/bin/node', args: ['/somewhere/server.js'] }), undefined);
+  assert.equal(formOf({ command: 'python', args: [OTHER] }), undefined);
+});
+
+test('install says which form it writes, also with --dry-run; a second install replaces either form, uninstall removes it', () => {
+  const at = dirs();
+  const onPath = (program: string): boolean => program === 'agent-mut';
+  const entries = (): unknown[] => [
+    JSON.parse(read(join(at.cwd, '.mcp.json'))).mcpServers,
+    JSON.parse(read(join(at.cwd, 'opencode.json'))).mcp,
+    read(join(at.home, '.codex', 'config.toml')).match(/^\[mcp_servers\.agent-mut\]$/gm)!.length,
+  ];
+  const harnesses = ['claude', 'opencode', 'codex'];
+  for (const harness of harnesses) {
+    assert.match(run('install', at, { harness, has: () => false, dryRun: true }).stdout, /entry command would be Node .*agent-mut\.ts, because `agent-mut` is not on the PATH/);
+    assert.match(run('install', at, { harness, has: onPath, dryRun: true }).stdout, /entry command would be `agent-mut`, which is on the PATH/);
+    assert.match(run('install', at, { harness, has: () => false }).stdout, /entry command is Node /);
+  }
+  const serve = [bin, 'mcp', 'serve'];
+  assert.deepEqual(entries(), [
+    { 'agent-mut': { command: process.execPath, args: serve } },
+    { 'agent-mut': { type: 'local', command: [process.execPath, ...serve] } },
+    1,
+  ]);
+  for (const harness of harnesses) assert.match(run('install', at, { harness, has: onPath }).stdout, /replaced in[\s\S]*entry command is `agent-mut`/);
+  assert.deepEqual(entries(), [{ 'agent-mut': ENTRY }, { 'agent-mut': { type: 'local', command: ['agent-mut', 'mcp', 'serve'] } }, 1]);
+  for (const has of [onPath, () => false]) {
+    for (const harness of harnesses) {
+      run('install', at, { harness, has });
+      assert.match(run('uninstall', at, { harness }).stdout, /removed from/);
+      assert.match(run('uninstall', at, { harness }).stdout, /no agent-mut entry/);
+    }
+  }
+});
+
+test('without agent-mut on the PATH, the entry written for Claude Code starts from another directory and answers initialize', () => {
+  const at = dirs();
+  const empty = join(at.home, 'empty');
+  mkdirSync(empty);
+  const env = { HOME: at.home, PATH: empty, AGENT_MUT_LANGFUSE: 'off' };
+  execFileSync(process.execPath, [bin, 'mcp', 'install', '--harness', 'claude'], { cwd: at.cwd, env });
+  const entry = JSON.parse(read(join(at.cwd, '.mcp.json'))).mcpServers['agent-mut'];
+  assert.equal(entry.command, process.execPath);
+  assert.equal(entry.args[0], bin);
+  const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', clientInfo: {} } };
+  const result = spawnSync(entry.command, entry.args, { cwd: at.home, env, input: `${JSON.stringify(initialize)}\n`, timeout: 30_000 });
+  assert.equal(result.status, 0, String(result.stderr));
+  assert.equal(JSON.parse(String(result.stdout)).result.serverInfo.name, 'agent-mut');
+});
+
+test('with agent-mut on the PATH, the command line writes the entry as before', () => {
+  const at = dirs();
+  const programs = join(at.home, 'bin');
+  put(join(programs, 'agent-mut'), '#!/bin/sh\n');
+  chmodSync(join(programs, 'agent-mut'), 0o755);
+  const out = execFileSync(process.execPath, [bin, 'mcp', 'install', '--harness', 'claude'], { cwd: at.cwd, env: { HOME: at.home, PATH: programs } });
+  assert.match(String(out), /which is on the PATH/);
+  assert.deepEqual(JSON.parse(read(join(at.cwd, '.mcp.json'))).mcpServers['agent-mut'], ENTRY);
+});
+
+test('doctor warns, naming `agent-mut mcp install`, for an entry that cannot be run, and is fine for one that can', () => {
+  const at = dirs();
+  const file = join(at.cwd, '.mcp.json');
+  const plain = join(at.cwd, 'plain');
+  put(plain, '');
+  chmodSync(plain, 0o644);
+  const claude = (command: string, args: string[], has = true) => {
+    put(file, JSON.stringify({ mcpServers: { 'agent-mut': { command, args } } }));
+    return checkMcp(fakeDeps({ mcp: at, has: () => has })).find((c) => c.name === 'mcp claude')!;
+  };
+  assert.equal(claude('agent-mut', ['mcp', 'serve']).level, 'ok');
+  assert.equal(claude(process.execPath, [bin, 'mcp', 'serve']).level, 'ok');
+  for (const [check, why] of [
+    [claude('agent-mut', ['mcp', 'serve'], false), /`agent-mut` is not on the PATH/],
+    [claude(join(at.cwd, 'gone', 'node'), [bin]), /does not exist or cannot be executed/],
+    [claude(plain, [bin]), /cannot be executed/],
+    [claude(process.execPath, [join(at.cwd, 'bin', 'agent-mut.ts')]), /bin\/agent-mut\.ts does not exist/],
+  ] as const) {
+    assert.equal(check.level, 'warn');
+    assert.match(check.found, why);
+    assert.match(check.todo!, /agent-mut mcp install/);
+  }
+});
+
+test('doctor reads the command of a TOML and of an OpenCode entry', () => {
+  const at = dirs();
+  for (const harness of ['codex', 'opencode']) run('install', at, { harness, has: () => false });
+  const level = (has: boolean): string[] => checkMcp(fakeDeps({ mcp: at, has: () => has })).filter((c) => /codex|opencode/.test(c.name)).map((c) => c.level);
+  assert.deepEqual(level(false), ['ok', 'ok']);
+  for (const harness of ['codex', 'opencode']) run('install', at, { harness });
+  assert.deepEqual(level(true), ['ok', 'ok']);
+  assert.deepEqual(level(false), ['warn', 'warn']);
+});
+
+test('the help of --dry-run lists mcp install|uninstall', () => {
+  assert.match(HELP, /--dry-run {10}[\s\S]*mcp install\|uninstall:[\s\S]*--no-auto-sync/);
 });
 
 test('mcp serve --project serves that directory', () => {

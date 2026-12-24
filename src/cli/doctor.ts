@@ -3,9 +3,9 @@
 // pass fakes and never start a program, reach the network or touch the disk. Nothing here writes: no file, no issue,
 // no setting.
 
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { PROVIDER_NAMES } from '../agents/assistant-setting.ts';
 import { DEFAULT_HARNESS, ensureInstalled, harnessById, onPath } from '../agents/harness.ts';
 import type { ProgramLookup } from '../agents/harness.ts';
@@ -15,6 +15,8 @@ import type { AgentDef, Tool } from '../core/store.ts';
 import { run } from '../github/gh.ts';
 import type { Role } from '../github/roles.ts';
 import { hostOf, langfuseConfig, scrubSecrets } from '../langfuse.ts';
+import { formOf } from '../mcp/entry.ts';
+import type { Launch } from '../mcp/harnesses.ts';
 import { liveSnapshot } from './live.ts';
 import { mcpRegistrations } from './mcp-install.ts';
 
@@ -276,13 +278,46 @@ export function checkState(deps: DoctorDeps): Check {
   return check('state', 'ok', `${count} ${count === 1 ? 'file' : 'files'} in .agent-mut/ can be read; ${ledger ? `the step ledger ${LEDGER_FILE} included` : 'no step ledger yet'}`);
 }
 
-/** Where the MCP server is registered, one line per harness. A missing registration is fine; an unreadable file warns. */
+function isExecutable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Why an entry cannot be run on this machine, or undefined when it can. Looks at files and the PATH; starts nothing. */
+function launchProblem(launch: Launch | undefined, has: ProgramLookup, cwd: string): string | undefined {
+  if (!launch) return 'it has no command';
+  const { command, args } = launch;
+  if (command.includes('/') || command.includes(sep)) {
+    if (!isExecutable(resolve(cwd, command))) return `${command} does not exist or cannot be executed`;
+  } else if (!has(command)) return `\`${command}\` is not on the PATH`;
+  if (formOf(launch) === 'node' && !existsSync(resolve(cwd, args[0]!))) return `${args[0]} does not exist`;
+  return undefined;
+}
+
+/**
+ * Where the MCP server is registered, one line per harness. A missing registration is fine; an unreadable file or an
+ * entry that cannot be run warns.
+ */
 export function checkMcp(deps: DoctorDeps): Check[] {
   if (!deps.mcp) return [];
-  return mcpRegistrations(deps.mcp.cwd, deps.mcp.home).map(({ id, found, unreadable }) => {
+  const { cwd, home } = deps.mcp;
+  return mcpRegistrations(cwd, home).map(({ id, found, unreadable, entries }) => {
     const where = found.length > 0 ? `registered in ${found.join(' and ')}` : 'not registered';
-    if (unreadable.length === 0) return check(`mcp ${id}`, 'ok', where);
-    return check(`mcp ${id}`, 'warn', `${where}; cannot read ${unreadable.join('; ')}`, 'Fix the file: agent-mut cannot tell or change what it registers.');
+    const broken = entries.flatMap(({ path, launch }) => {
+      const problem = launchProblem(launch, deps.has, cwd);
+      return problem ? [`the entry in ${path} cannot be run: ${problem}`] : [];
+    });
+    const problems = [...broken, ...(unreadable.length > 0 ? [`cannot read ${unreadable.join('; ')}`] : [])];
+    if (problems.length === 0) return check(`mcp ${id}`, 'ok', where);
+    const todo = [
+      ...(broken.length > 0 ? [`Run \`agent-mut mcp install --harness ${id}\` again (with --global for the entry of a user file that was installed that way).`] : []),
+      ...(unreadable.length > 0 ? ['Fix the file: agent-mut cannot tell or change what it registers.'] : []),
+    ];
+    return check(`mcp ${id}`, 'warn', [where, ...problems].join('; '), todo.join(' '));
   });
 }
 

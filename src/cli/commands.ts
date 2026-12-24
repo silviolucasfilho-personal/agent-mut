@@ -42,6 +42,7 @@ import type { OPTIONS } from './help.ts';
 import { anthropicApi } from './connect.ts';
 import { liveBoard, liveSnapshot, liveSteps, postAction, printBoard, stdinText, workingLines } from './live.ts';
 import { applyChange, dryRun } from './change.ts';
+import { onStopSignal } from './signals.ts';
 import { serveMcp } from '../mcp/server.ts';
 import { createTools } from '../mcp/tools.ts';
 import { configOf, lookup, plan } from './config.ts';
@@ -111,7 +112,7 @@ export async function serve(ctx: CommandContext): Promise<number> {
   return await new Promise<number>(() => {});
 }
 
-/** `agent-mut mcp serve`: the MCP server over stdio, until the harness closes its input. */
+/** `agent-mut mcp serve`: the MCP server over stdio, until the harness closes its input or a signal stops it. */
 export async function mcp(ctx: CommandContext, share: (store: Store) => Promise<string | undefined>): Promise<number> {
   const { values, positionals, port, store, github, langfuse, langfuseReader, newLlm } = ctx;
   if (positionals[1] !== 'serve') {
@@ -122,7 +123,13 @@ export async function mcp(ctx: CommandContext, share: (store: Store) => Promise<
   const stdout = process.stdout.write.bind(process.stdout);
   process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
   const tools = createTools({ projectDir: store.projectDir, port, github, newLlm: () => newLlm(values.model), apiKeySet: anthropicApi !== undefined, langfuse, reader: langfuseReader, share });
-  await serveMcp(process.stdin, (line) => void stdout(line), tools);
+  // A signal stops the run of this process as Ctrl-C stops `run start`; the queued changes are finished either way.
+  const stop = new AbortController();
+  onStopSignal(['SIGINT', 'SIGTERM'], () => {
+    tools.stop();
+    stop.abort();
+  });
+  await serveMcp(process.stdin, (line) => void stdout(line), tools, stop.signal);
   // The last answers leave before the process ends.
   await new Promise<void>((resolve) => stdout('', () => resolve()));
   return 0;
@@ -455,7 +462,7 @@ export async function run(ctx: CommandContext): Promise<number> {
   if (verb === 'start') {
     // Nobody else owns the run: this process works until it ends, and Ctrl-C stops it cleanly.
     const controller = runController(app.runtime.context);
-    process.once('SIGINT', () => void controller.stop());
+    onStopSignal(['SIGINT'], () => void controller.stop());
     await controller.idle();
     process.stdout.write(`${describeRun(controller.current, store, 12)}\n`);
   }
