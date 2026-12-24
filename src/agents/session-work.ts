@@ -136,7 +136,11 @@ export async function takeSpec(context: Context, ref: string): Promise<Brief> {
   if (!found) throw new Error(`There is no spec "${ref}"; agent_mut_next_work lists what you may take.`);
   if (found.issue === undefined) throw new Error(`${found.id} has no issue yet; call agent_mut_sync first.`);
   const issue = found.issue;
-  const blocked = (await boardEligibility(context)).find((entry) => entry.spec.id === found.id)?.blocked;
+  if (found.archived) throw new Error(`#${issue} cannot be taken: it is archived.`);
+  const entry = (await boardEligibility(context)).find((candidate) => candidate.spec.id === found.id);
+  // A spec that the board does not list was not checked, so it does not count as free.
+  if (!entry) throw new Error(`#${issue} cannot be taken: it is not on the board.`);
+  const { blocked } = entry;
   if (blocked) {
     const detail = blocked.detail ?? blocked.waitsFor?.join(', ');
     throw new Error(`#${issue} cannot be taken: ${BLOCKED[blocked.why]}${detail ? ` (${detail})` : ''}.`);

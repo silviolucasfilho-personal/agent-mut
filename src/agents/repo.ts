@@ -149,32 +149,55 @@ export class Checkout {
 
   /**
    * The worktree of a harness session on the spec's branch, which stays until agent-mut needs the branch. One that is
-   * there is used as it is, with its uncommitted work. A new branch starts at the remote's copy of it, else at
-   * `startPoint`; with `restart`, a branch without commits of its own that is not on the remote moves to `startPoint`.
-   * Returns the path and the head of the branch.
+   * there is used with its uncommitted work. A new branch starts at the remote's copy of it, else at `startPoint`; with
+   * `restart`, a branch without commits of its own that is not on the remote moves to `startPoint`. A branch that is
+   * behind the remote's copy is fast-forwarded, unless the checkout has uncommitted work; one that has diverged from it
+   * is refused. Returns the path and the head of the branch.
    */
   static async session(projectDir: string, name: string, branch: string, startPoint: string, restart: boolean): Promise<{ path: string; head: string }> {
     const path = sessionPath(projectDir, name);
+    const remote = await Checkout.remoteBranch(projectDir, branch);
     await serialized(async () => {
       await git(projectDir, ['worktree', 'prune']);
-      if (existsSync(path)) {
-        const current = await git(path, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => '');
-        if (current.trim() === branch) return;
+      let there = existsSync(path);
+      if (there && (await git(path, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => '')).trim() !== branch) {
         // Refused by git when it holds uncommitted work.
         await git(projectDir, ['worktree', 'remove', path]);
+        there = false;
       }
-      if (!(await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]))) {
-        const remote = await Checkout.fetchBranch(projectDir, branch).catch(() => undefined);
+      const local = `refs/heads/${branch}`;
+      if (!there && !(await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', local]))) {
         await git(projectDir, ['worktree', 'add', '-b', branch, path, remote ?? startPoint]);
         return;
       }
-      const published = await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`]);
-      if (restart && !published && (await git(projectDir, ['rev-list', '--count', `${startPoint}..refs/heads/${branch}`])).trim() === '0') {
+      let behind = false;
+      if (remote !== undefined && !(await gitOk(projectDir, ['merge-base', '--is-ancestor', remote, local]))) {
+        behind = await gitOk(projectDir, ['merge-base', '--is-ancestor', local, remote]);
+        if (!behind) {
+          throw new Error(`The branch ${branch} here and on GitHub have diverged: each has commits that the other does not. Merge or rebase it, then take the spec again.`);
+        }
+      }
+      if (there) {
+        if (behind && (await git(path, ['status', '--porcelain'])).trim() === '') await git(path, ['merge', '--ff-only', '-q', remote!]);
+        return;
+      }
+      const published = remote !== undefined || (await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`]));
+      if (behind) await git(projectDir, ['branch', '-f', branch, remote!]);
+      else if (restart && !published && (await git(projectDir, ['rev-list', '--count', `${startPoint}..${local}`])).trim() === '0') {
         await git(projectDir, ['branch', '-f', branch, startPoint]);
       }
       await git(projectDir, ['worktree', 'add', path, branch]);
     });
     return { path, head: (await git(path, ['rev-parse', 'HEAD'])).trim() };
+  }
+
+  /** Fetches the branch and returns its ref, or undefined when GitHub has no such branch. Any other failure is thrown. */
+  private static async remoteBranch(projectDir: string, branch: string): Promise<string | undefined> {
+    const found = await run('git', ['ls-remote', '--exit-code', '--heads', 'origin', `refs/heads/${branch}`], { cwd: projectDir, timeoutMs: 120_000 });
+    // Git's exit code for "no matching ref".
+    if (found.code === 2) return undefined;
+    if (found.code !== 0) throw new Error(`git ls-remote failed: ${found.stderr.trim() || `exit ${found.code}`}`);
+    return Checkout.fetchBranch(projectDir, branch);
   }
 
   /** Fetches the branch as it is on GitHub and returns the ref to start from. */

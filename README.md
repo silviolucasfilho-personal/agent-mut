@@ -267,8 +267,9 @@ tool to hand the work in yet**: a session can take a spec, work on it and give i
 - `agent_mut_give_up {"spec": "#12", "claim": "c-…", "reason": "…"}` releases the claim. The reason goes to the
   Activity log of your machine only. Only the server that took the spec can give it up: after a restart of the
   harness, the claim ends with its time limit.
-- The checkout and its commits are kept, and the next take on this machine continues in it. When a step of agent-mut
-  needs the branch, it removes the checkout if nothing is uncommitted; otherwise the step fails and names it.
+- The checkout and its commits are kept, and the next take on this machine continues in it. A take first fetches the
+  spec's branch and fast-forwards the local one when it is behind and nothing is uncommitted; a branch that has diverged
+  from GitHub's is refused until you merge or rebase it. When a step of agent-mut needs the branch, it removes the checkout if nothing is uncommitted; otherwise the step fails and names it.
 
 ## Peers and messages
 

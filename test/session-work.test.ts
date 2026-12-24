@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { Checkout } from '../src/agents/repo.ts';
+import { Checkout, branchName } from '../src/agents/repo.ts';
 import { giveUp, nextWork, takeSpec } from '../src/agents/session-work.ts';
 import { specHash } from '../src/bus/baseline.ts';
 import { Bus } from '../src/bus/bus.ts';
@@ -262,6 +262,57 @@ test('a step of agent-mut takes over a clean session checkout and leaves one wit
   assert.ok(existsSync(join(checkout.path, 'draft.txt')));
   assert.ok(!existsSync(path));
   await checkout.close();
+});
+
+test('an archived spec that is not synced yet cannot be taken, and nothing is written', async () => {
+  const s = await board([{ title: 'Plan me', column: 'plan' }]);
+  s.store.archiveSpec(s.ids[0]!);
+  const before = s.written();
+  const writes = s.github.counts.writes;
+  await assert.rejects(takeSpec(s.session('p-one'), `#${s.issues[0]}`), /it is archived/);
+  assert.equal(s.written(), before);
+  assert.equal(s.github.counts.writes, writes);
+});
+
+test('take brings the local branch up to the one on GitHub, and refuses a diverged one', async () => {
+  const s = await board([{ title: 'Greet', column: 'build' }]);
+  const issue = s.issues[0]!;
+  const one = s.session('p-one');
+  const branch = branchName(s.store.getSpec(s.ids[0]!)!);
+  git(s.dir, 'branch', branch);
+  git(s.dir, 'branch', 'elsewhere');
+  /** A commit on the branch on GitHub that this machine has not fetched. */
+  const pushed = (file: string): string => {
+    git(s.dir, 'checkout', '-q', 'elsewhere');
+    writeFileSync(join(s.dir, file), 'x\n');
+    git(s.dir, 'add', file);
+    git(s.dir, 'commit', '-q', '-m', file);
+    git(s.dir, 'push', '-q', 'origin', `elsewhere:refs/heads/${branch}`);
+    git(s.dir, 'update-ref', '-d', `refs/remotes/origin/${branch}`);
+    const head = git(s.dir, 'rev-parse', 'HEAD');
+    git(s.dir, 'checkout', '-q', 'main');
+    return head;
+  };
+
+  // Without a checkout yet.
+  const newer = pushed('one.txt');
+  const first = await takeSpec(one, `#${issue}`);
+  assert.equal(git(first.checkout.path, 'rev-parse', 'HEAD'), newer);
+  assert.equal((await one.bus.stepBaseline(issue, 'build'))!.head, newer);
+  await giveUp(one, `#${issue}`, first.claim, 'next');
+
+  // In the checkout that is there.
+  const newest = pushed('two.txt');
+  const second = await takeSpec(one, `#${issue}`);
+  assert.equal(git(second.checkout.path, 'rev-parse', 'HEAD'), newest);
+  await giveUp(one, `#${issue}`, second.claim, 'next');
+
+  writeFileSync(join(second.checkout.path, 'local.txt'), 'local\n');
+  git(second.checkout.path, 'add', '-A');
+  git(second.checkout.path, 'commit', '-q', '-m', 'local');
+  pushed('three.txt');
+  await assert.rejects(takeSpec(one, `#${issue}`), /have diverged/);
+  assert.equal((await nextWork(s.session('p-two'))).length, 1);
 });
 
 test('the MCP tools next_work, take and give_up', async () => {
