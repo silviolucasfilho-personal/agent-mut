@@ -48,7 +48,7 @@ function postedIds(path: string): Set<string> {
 /** The flagged records that are not posted and have an issue, with that issue. */
 function pending(store: Store): Array<{ entry: StepEntry & { id: string }; issue: number }> {
   const posted = postedIds(join(store.dir, POSTED_FILE));
-  return store.steps().flatMap((entry) => {
+  return store.localSteps().flatMap((entry) => {
     if (entry.kind !== 'step' || !entry.outbox || entry.id === undefined || posted.has(entry.id)) return [];
     // A spec that was shared after the step ran has its issue by now.
     const issue = entry.issue ?? store.getSpec(entry.spec)?.issue;

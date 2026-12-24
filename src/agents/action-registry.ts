@@ -301,7 +301,7 @@ export const TOOL_DEFS: Record<string, ActionDef> = {
   flow: define('Reads the columns, rules, budgets, checks and guardrails of the flow.', {}, {}),
   agents: define('Reads the agents of the columns.', {}, {}),
   steps: define(
-    'Reads the step ledger of this machine, newest first.',
+    'Reads the steps of this machine and those of other workspaces read from GitHub, newest first.',
     { issue: int('Only this issue.', 1), card: str('Only this card id.'), agent: str('Only this agent.'), run: str('Only this run.'), outcome: str('Only this outcome.'), limit: int('At most this many; 20 by default.', 1) },
     { agent: 'planner' },
   ),
