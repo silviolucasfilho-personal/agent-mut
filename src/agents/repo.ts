@@ -104,6 +104,18 @@ async function sessionEnv(projectDir: string, path: string): Promise<{ env: Reco
   throw new Error(`${path} is not a worktree of this project. Move it away and take the spec again.`);
 }
 
+/**
+ * The branch that a session checkout is on. Throws on a detached HEAD: commits made there may be on no branch, so such
+ * a checkout is never removed.
+ */
+async function sessionBranch(path: string, branch: string, env: { env: Record<string, string> }): Promise<string> {
+  const head = (await git(path, ['symbolic-ref', '--short', '-q', 'HEAD'], env).catch(() => '')).trim();
+  if (head === '') {
+    throw new Error(`The checkout ${path} has a detached HEAD. Put its commits on the branch ${branch} and check that branch out there, then try again.`);
+  }
+  return head;
+}
+
 export class Checkout {
   readonly path: string;
   readonly branch: string | undefined;
@@ -144,8 +156,15 @@ export class Checkout {
     const created = await serialized(async () => {
       if (existsSync(path)) await git(projectDir, ['worktree', 'remove', '--force', path]);
       // A session's checkout of the spec holds the branch. Without `--force` git removes only one with nothing uncommitted.
+      // One that is not a worktree of the project is left alone.
       const session = sessionPath(projectDir, name);
-      if (branch !== undefined && existsSync(session)) await git(projectDir, ['worktree', 'remove', session]).catch(() => {});
+      if (branch !== undefined && existsSync(session)) {
+        const own = await sessionEnv(projectDir, session).catch(() => undefined);
+        if (own) {
+          await sessionBranch(session, branch, own);
+          await git(projectDir, ['worktree', 'remove', session]).catch(() => {});
+        }
+      }
       await git(projectDir, ['worktree', 'prune']);
       if (branch === undefined) await git(projectDir, ['worktree', 'add', '--detach', path, startPoint]);
       else if (await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])) {
@@ -174,7 +193,8 @@ export class Checkout {
    * there is used with its uncommitted work. A new branch starts at the remote's copy of it, else at `startPoint`; with
    * `restart`, a branch without commits of its own that is not on the remote moves to `startPoint` when the checkout is
    * made, not when it is there already. A branch that is behind the remote's copy is fast-forwarded, unless the checkout
-   * has uncommitted work; one that has diverged from it is refused. Returns the path and the head of the branch.
+   * has uncommitted work; one that has diverged from it is refused, and so is a checkout with a detached HEAD. Returns
+   * the path and the head of the branch.
    */
   static async session(projectDir: string, name: string, branch: string, startPoint: string, restart: boolean): Promise<{ path: string; head: string }> {
     const path = sessionPath(projectDir, name);
@@ -184,7 +204,7 @@ export class Checkout {
       let there = existsSync(path);
       // Git in the checkout is always told where its repository is: the session can edit the `.git` file there.
       const own = there ? await sessionEnv(projectDir, path) : undefined;
-      if (there && (await git(path, ['symbolic-ref', '--short', '-q', 'HEAD'], own).catch(() => '')).trim() !== branch) {
+      if (own && (await sessionBranch(path, branch, own)) !== branch) {
         // Refused by git when it holds uncommitted work.
         await git(projectDir, ['worktree', 'remove', path]);
         there = false;

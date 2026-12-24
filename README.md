@@ -272,6 +272,8 @@ tool to hand the work in yet**: a session can take a spec, work on it and give i
   from GitHub's is refused until you merge or rebase it. A directory there that is no longer a worktree of the project
   is refused too: move it away. When a step of agent-mut needs the branch, it removes the checkout if nothing is
   uncommitted; otherwise the step fails and names it.
+- A checkout with a detached HEAD is never removed: a take and a step that needs the branch fail and name it. Put its
+  commits on the spec's branch and check that branch out there.
 
 ## Peers and messages
 

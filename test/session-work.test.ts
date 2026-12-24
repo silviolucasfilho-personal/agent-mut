@@ -328,6 +328,35 @@ async function checkedOut() {
   return { ...s, issue, one, ...brief.checkout, main };
 }
 
+test('a session checkout with a detached HEAD is kept, with its commits, by a take and by a step', async () => {
+  const s = await checkedOut();
+  git(s.path, 'checkout', '-q', '--detach');
+  writeFileSync(join(s.path, 'detached.txt'), 'detached\n');
+  git(s.path, 'add', '-A');
+  git(s.path, 'commit', '-q', '-m', 'detached');
+  const head = git(s.path, 'rev-parse', 'HEAD');
+  const refused = (error: Error) => error.message.includes(s.path) && /detached HEAD.*on the branch/.test(error.message);
+
+  await assert.rejects(takeSpec(s.one, `#${s.issue}`), refused);
+  await assert.rejects(Checkout.open(s.dir, s.ids[0]!, s.branch), refused);
+  assert.equal(git(s.path, 'rev-parse', 'HEAD'), head);
+  assert.ok(existsSync(join(s.path, 'detached.txt')));
+});
+
+test('a clean session checkout on another branch is made again on the branch of the spec', async () => {
+  const s = await checkedOut();
+  git(s.path, 'checkout', '-q', '-b', 'other');
+  writeFileSync(join(s.path, 'other.txt'), 'other\n');
+  git(s.path, 'add', '-A');
+  git(s.path, 'commit', '-q', '-m', 'other');
+  const head = git(s.path, 'rev-parse', 'HEAD');
+
+  await takeSpec(s.one, `#${s.issue}`);
+  assert.equal(git(s.path, 'symbolic-ref', '--short', 'HEAD'), s.branch);
+  assert.ok(!existsSync(join(s.path, 'other.txt')));
+  assert.equal(git(s.dir, 'rev-parse', 'refs/heads/other'), head);
+});
+
 test('take runs nothing from the configuration that a session put in its checkout', async () => {
   const s = await checkedOut();
   const newer = pushed(s.dir, s.branch, 'one.txt');
