@@ -688,10 +688,15 @@ Saved screens and customizations are kept in one issue labelled `agent-mut:views
 several), made when there is first a view to share. Its body holds one JSON block per view. It is no spec and is not
 added to the Project.
 
-- A sync carries added, changed and deleted views both ways, view by view. A view changed here and on GitHub takes
-  GitHub's version, which the activity log says. A change is shared at the next scheduled or manual sync.
+- A sync carries added, changed and deleted views both ways, view by view. A change is shared at the next scheduled
+  or manual sync.
+- **A conflict loses no view.** A view changed on one side and deleted on the other is kept. A view changed on both
+  sides takes GitHub's version, and the local one is first copied to
+  `.agent-mut/views/conflicts/<kind>-<id>-<time>.json`, which is never shared. The activity log says both.
 - **Only an admin's edit is applied**, so only an admin's workspace writes the issue: a member's own screens and
   customizations stay on the member's machine, which the activity log says.
+- When the last edit of the issue is not an admin's, or the editor's role cannot be checked, no view is changed here
+  or on GitHub and the sync says why. An admin gets past it by editing or re-saving the issue on GitHub.
 - When the views no longer fit in the body of an issue (65,536 characters), nothing is written, the sync says so, and
   the views stay local.
 - An issue body that cannot be read whole (a damaged block) is left as it is and changes nothing here.

@@ -201,6 +201,15 @@ export class ViewStore {
     renameSync(`${path}.tmp`, path);
   }
 
+  /** Copies the local version of a view that a sync is about to replace into `conflicts/`, which is never shared. */
+  keepConflict(key: string, content: unknown): string {
+    const dir = join(this.screensDir, '..', 'conflicts');
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, `${key.replace('/', '-')}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+    writeFileSync(path, JSON.stringify(content, null, 2) + '\n', { flag: 'wx' });
+    return path;
+  }
+
   /** Reads one file; a file that is not a valid screen gives its note, and is logged once. */
   private read(id: string): ScreenEntry | undefined {
     const path = join(this.screensDir, `${id}.json`);

@@ -1,8 +1,10 @@
 // Views in an issue: the saved screens and customizations are one issue labelled `agent-mut:views` (the lowest number),
 // with one JSON block per view in its body. A sync merges them view by view against what was synced last, which is kept
 // in `.agent-mut/views/synced.json`, as `block-merge.ts` does for fields: a change of one side is taken from that side,
-// a deletion included. A view changed on both sides takes GitHub's version, since there is no place to choose.
-// Only an admin's edit of the issue is applied, so only an admin's workspace writes it.
+// a deletion included. No view is lost to a conflict: an edit wins over a deletion, and a view edited on both sides
+// takes GitHub's version, since there is no place to choose, after the local one is copied to `views/conflicts/`.
+// Only an admin's edit of the issue is applied, so only an admin's workspace writes it. While the last edit is refused
+// or cannot be checked, nothing is written on either side: it would overwrite views that were not read.
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -87,6 +89,14 @@ function writeSynced(store: Store, repo: string, issue: number | undefined, view
 
 const sameViews = (a: Views, b: Views): boolean => a.size === b.size && [...a].every(([key, value]) => b.get(key) === value);
 
+/** How Activity names a view: by its name and its key. */
+function viewLabel(key: string, content: string): string {
+  const { name } = JSON.parse(content) as { name?: unknown };
+  const [kind, id] = key.split('/');
+  if (kind === 'custom') return `the customization of ${id} (${key})`;
+  return typeof name === 'string' && name.trim() ? `the screen "${name.trim().slice(0, 60)}" (${key})` : `the screen ${key}`;
+}
+
 /** The stores whose member was already told that local views are not shared. */
 const told = new WeakSet<Store>();
 
@@ -97,8 +107,8 @@ export interface ViewsSync {
   problem?: string;
 }
 
-/** Brings the local views and the views issue in step. `trusted` says whether an admin made the last edit of the issue. */
-export async function syncViews(store: Store, github: GitHub, trusted: (issue: Issue) => Promise<boolean>): Promise<ViewsSync> {
+/** Brings the local views and the views issue in step. `refusal` says why the last edit of the issue is not an admin's. */
+export async function syncViews(store: Store, github: GitHub, refusal: (issue: Issue) => Promise<string | undefined>): Promise<ViewsSync> {
   const report: ViewsSync = { pulled: 0, pushed: 0 };
   const remote = (await github.listIssues(VIEWS_LABEL, 'open')).sort((a, b) => a.number - b.number)[0];
   let theirs: Views = new Map();
@@ -108,8 +118,12 @@ export async function syncViews(store: Store, github: GitHub, trusted: (issue: I
     theirs = parsed;
   }
   const base = readSynced(store, github.repo, remote?.number);
-  // A refused edit counts as no edit: what was synced last stands in for it.
-  if (remote && !sameViews(theirs, base) && !(await trusted(remote))) theirs = new Map(base);
+  if (remote && !sameViews(theirs, base)) {
+    const why = await refusal(remote);
+    if (why !== undefined) {
+      return { ...report, problem: `The views in issue #${remote.number} were not synced: ${why}. No view was changed here or on GitHub. An admin can get past this by editing or re-saving the issue on GitHub.` };
+    }
+  }
 
   // Read after the calls above, and written before the next one, so that no local change is lost in between.
   const local = new ViewStore(viewsDir(store.dir));
@@ -122,17 +136,27 @@ export async function syncViews(store: Store, github: GitHub, trusted: (issue: I
   const seen: Views = new Map();
   for (const key of new Set([...mine.keys(), ...theirs.keys(), ...base.keys()])) {
     const [here, there, before] = [mine.get(key), theirs.get(key), base.get(key)];
-    const value = here === there || there === before ? here : there;
-    if (here !== there && here !== before && there !== before) {
-      store.log('views', `the view ${key} was changed here and on GitHub: GitHub's version replaced the local one`);
+    const conflict = here !== there && here !== before && there !== before;
+    let value = here === there || there === before ? here : there;
+    // Changed on one side and deleted on the other: the change wins.
+    const keptHere = conflict && there === undefined;
+    if (keptHere) {
+      value = here;
+      store.log('views', `${viewLabel(key, here!)} was deleted on GitHub and changed here: the change wins, so it is kept and goes back to the issue`);
+    } else if (conflict && here === undefined) {
+      store.log('views', `${viewLabel(key, there!)} was deleted here and changed on GitHub: the change wins, so it is kept`);
+    } else if (conflict) {
+      const copy = local.keepConflict(key, JSON.parse(here!) as unknown);
+      store.log('views', `${viewLabel(key, here!)} was changed here and on GitHub: GitHub's version replaced the local one, which is kept in ${copy}`);
     }
     if (value !== here) {
       local.putShared(key, value === undefined ? undefined : (JSON.parse(value) as unknown));
       report.pulled++;
     }
     if (value !== undefined) merged.set(key, value);
-    // A local change that GitHub does not hold yet stays a change.
-    const agreed = value === there ? value : before;
+    // A local change that GitHub does not hold yet stays a change. One that won over a deletion is then new here,
+    // so that the conflict is said once, also when the issue is not written.
+    const agreed = value === there || keptHere ? there : before;
     if (agreed !== undefined) seen.set(key, agreed);
   }
   writeSynced(store, github.repo, remote?.number, seen);

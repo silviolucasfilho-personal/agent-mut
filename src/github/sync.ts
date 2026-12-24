@@ -231,24 +231,29 @@ export function columnOfIssue(issue: Issue, flow: Flow): string {
 const noted = new WeakMap<Store, Set<string>>();
 
 /** Whether an admin made the last edit of the flow issue. A refused edit gets one note in the activity log. */
-async function editedByAdmin(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent' | 'views' = 'flow'): Promise<boolean> {
+async function editedByAdmin(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent' = 'flow'): Promise<boolean> {
+  return (await editRefusal(store, github, issue, kind)) === undefined;
+}
+
+/** Why the last edit of an issue is not taken, noted once in the activity log; undefined when an admin made it. */
+async function editRefusal(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent' | 'views'): Promise<string | undefined> {
   let editor: string | undefined;
   let problem: string | undefined;
   try {
     editor = await github.lastEditor(issue.number);
-    if (editor !== undefined && roleOfPermission(await github.permissionOf(editor)) === 'admin') return true;
+    if (editor !== undefined && roleOfPermission(await github.permissionOf(editor)) === 'admin') return undefined;
   } catch (error) {
     problem = message(error);
   }
+  const why = problem ? `its editor could not be checked (${problem})` : `${editor ?? 'its editor'} is not an admin`;
   const key = `${issue.number}@${issue.updatedAt}`;
   const seen = noted.get(store) ?? new Set<string>();
   noted.set(store, seen);
   if (!seen.has(key)) {
     seen.add(key);
-    const why = problem ? `its editor could not be checked (${problem})` : `${editor ?? 'its editor'} is not an admin`;
     store.log(kind, `ignored an edit of the ${kind} issue #${issue.number}: ${why}`);
   }
-  return false;
+  return why;
 }
 
 /** The limits in effect: every limit, with the default where `limits` names none. */
@@ -1068,7 +1073,7 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     );
     await syncAgents(store, github, report);
     try {
-      const views = await syncViews(store, github, (issue) => editedByAdmin(store, github, issue, 'views'));
+      const views = await syncViews(store, github, (issue) => editRefusal(store, github, issue, 'views'));
       report.pulled += views.pulled;
       report.pushed += views.pushed;
       if (views.problem) report.notes.push(views.problem);

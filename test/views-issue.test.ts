@@ -1,7 +1,10 @@
 // Views in an issue: the body format, the two-way sync view by view, the admin rule and the size limit.
 
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import type { Change } from '../src/core/customize.ts';
@@ -54,7 +57,111 @@ test('the views issue is made with the first view; of several, the lowest number
   assert.equal(viewIssues(github)[0]!.number, first!.number);
 });
 
-test('added, changed and deleted views travel both ways; a conflicting edit takes GitHub’s', async () => {
+/** Two admin workspaces that both hold the screen "Table". */
+async function shared() {
+  const one = setup();
+  const two = workspace({ github: one.github });
+  const saved = viewsOf(one.store).save({ name: 'Table', source: 'chat', components: screen('1') });
+  await syncAll(one.store, one.github);
+  await syncAll(two.store, one.github);
+  return { one, two, github: one.github, id: saved.id };
+}
+
+test('a view edited on both sides takes GitHub’s, and the local one is kept in a copy that is not shared', async () => {
+  const { one, two, github, id } = await shared();
+  viewsOf(one.store).rename(id, 'Mine');
+  const mine = viewsOf(one.store).get(id);
+  viewsOf(two.store).rename(id, 'Theirs');
+  await syncAll(two.store, github);
+  await syncAll(one.store, github);
+  assert.equal(viewsOf(one.store).get(id)!.name, 'Theirs');
+  const dir = join(viewsDir(one.store.dir), 'conflicts');
+  const [copy, ...rest] = readdirSync(dir);
+  assert.equal(rest.length, 0);
+  assert.match(copy!, new RegExp(`^screen-${id}-.+\\.json$`));
+  const { id: _id, ...held } = JSON.parse(readFileSync(join(dir, copy!), 'utf8')) as Record<string, unknown>;
+  const { id: _mine, ...expected } = mine!;
+  assert.deepEqual(held, expected);
+  assert.ok(logged(one.store).includes(`the screen "Mine" (screen/${id}) was changed here and on GitHub`));
+  assert.ok(logged(one.store).includes(join(dir, copy!)));
+  await syncAll(one.store, github);
+  assert.equal(parseViewsBody(viewIssues(github)[0]!.body)!.size, 1);
+});
+
+test('a view edited on one side and deleted on the other is kept, whichever side syncs', async () => {
+  // Edited here, deleted on GitHub: it is written back.
+  const first = await shared();
+  viewsOf(first.two.store).delete(first.id);
+  await syncAll(first.two.store, first.github);
+  viewsOf(first.one.store).rename(first.id, 'Edited');
+  await syncAll(first.one.store, first.github);
+  await syncAll(first.two.store, first.github);
+  assert.deepEqual([names(first.one.store), names(first.two.store)], [['Edited'], ['Edited']]);
+  assert.match(logged(first.one.store), /"Edited" \(screen\/.+\) was deleted on GitHub and changed here/);
+
+  // Deleted here, edited on GitHub: it comes back.
+  const second = await shared();
+  viewsOf(second.two.store).rename(second.id, 'Edited');
+  await syncAll(second.two.store, second.github);
+  viewsOf(second.one.store).delete(second.id);
+  await syncAll(second.one.store, second.github);
+  assert.deepEqual(names(second.one.store), ['Edited']);
+  assert.equal(parseViewsBody(viewIssues(second.github)[0]!.body)!.size, 1);
+  assert.match(logged(second.one.store), /"Edited" \(screen\/.+\) was deleted here and changed on GitHub/);
+});
+
+test('while the last edit is refused or cannot be checked, the issue and every view stay as they are', async () => {
+  for (const failing of [false, true]) {
+    const { one, github, id } = await shared();
+    const [issue] = viewIssues(github);
+    issue!.body = renderViewsBody(new Map([['custom/board', JSON.stringify({ changes: hide, screenId: 'board' })]]));
+    if (!failing) github.editors.set(issue!.number, 'bob');
+    const before = issue!.body;
+
+    const view = github.as('alice');
+    view.rolesFail = failing;
+    const fresh = workspace({ github: view });
+    viewsOf(fresh.store).save({ name: 'New here', source: 'ask', components: screen('n') });
+    const report = await syncAll(fresh.store, view);
+    await syncAll(one.store, view);
+
+    const notes = report.notes.join(' ');
+    assert.match(notes, failing ? /its editor could not be checked \(.*HTTP 403/ : /bob is not an admin/);
+    assert.match(notes, /An admin can get past this by editing or re-saving the issue/);
+    assert.equal(viewIssues(github)[0]!.body, before);
+    assert.deepEqual(names(fresh.store), ['New here']);
+    assert.deepEqual(viewsOf(fresh.store).customizations(), {});
+    assert.deepEqual(names(one.store), ['Table']);
+    assert.ok(viewsOf(one.store).get(id));
+    assert.deepEqual(viewsOf(one.store).customizations(), {});
+  }
+});
+
+test('a sync closes an open screen that was deleted elsewhere, and shows a changed or removed customization on its tab', async () => {
+  const { one, two, github, id } = await shared();
+  const boardTab = (): string[] => {
+    const app = surfacesOf(two.surfaces.snapshot()).find((view) => view.surfaceId === APP_SURFACE)!;
+    return app.components.find((component) => component.id === 'board_tab')!.children as string[];
+  };
+  const open = two.dashboard.openSavedScreen(id).surfaceId;
+  assert.ok(two.surfaces.has(open));
+
+  viewsOf(one.store).delete(id);
+  viewsOf(one.store).saveCustomization('board', hide);
+  await syncAll(one.store, github);
+  await syncAll(two.store, github);
+  await settle();
+  assert.ok(!two.surfaces.has(open));
+  assert.ok(!boardTab().includes('iteration_row'));
+
+  viewsOf(one.store).deleteCustomization('board');
+  await syncAll(one.store, github);
+  await syncAll(two.store, github);
+  await settle();
+  assert.ok(boardTab().includes('iteration_row'));
+});
+
+test('added, changed and deleted views travel both ways', async () => {
   const one = setup();
   const two = workspace({ github: one.github });
   const saved = viewsOf(one.store).save({ name: 'Table', source: 'chat', components: screen('1') });
@@ -82,14 +189,6 @@ test('added, changed and deleted views travel both ways; a conflicting edit take
   await syncAll(one.store, one.github);
   assert.deepEqual(names(one.store), ['From one', 'From two', 'Renamed']);
   assert.deepEqual(names(two.store), names(one.store));
-
-  // The same view changed on both sides: what reached GitHub first wins, and Activity says so.
-  viewsOf(one.store).rename(saved.id, 'Mine');
-  viewsOf(two.store).rename(saved.id, 'Theirs');
-  await syncAll(two.store, one.github);
-  await syncAll(one.store, one.github);
-  assert.equal(viewsOf(one.store).get(saved.id)!.name, 'Theirs');
-  assert.match(logged(one.store), /was changed here and on GitHub/);
 
   viewsOf(one.store).delete(saved.id);
   await syncAll(one.store, one.github);
