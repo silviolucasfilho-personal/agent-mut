@@ -456,6 +456,32 @@ test('a conflict goes to the building agent, which sees the markers; the resolve
   assert.match(t.spec().pendingComments.join('\n'), /with conflicts in app\.txt/);
 });
 
+test('the merge step starts no model for an external builder: a conflict is abandoned', async () => {
+  const t = withMovedBase({ conflict: true });
+  t.store.saveAgent({ ...t.store.getAgent('builder')!, external: true });
+  await t.run();
+  assert.equal(t.builds.length, 0);
+  assert.equal(t.reviews.length, 0);
+  assert.equal(git(t.dir, 'ls-remote', 'origin', 'feature').split('\t')[0], t.headOid);
+  assert.match(t.log(), /no agent in the flow can resolve it\. The merge was abandoned\./);
+});
+
+test('a clean merge is not pushed when the nearest builder is external and lacks publish', async () => {
+  for (const earlier of [false, true]) {
+    const t = withMovedBase({ conflict: false });
+    t.store.saveAgent({ ...t.store.getAgent('builder')!, tools: ['read', 'edit'], external: true });
+    if (earlier) {
+      // An earlier builder that agent-mut starts, and that may publish, does not decide for the nearer one.
+      t.store.saveAgent({ name: 'drafter', description: 'Drafts.', instructions: 'Draft.', tools: ['read', 'edit', 'publish'], dirty: true });
+      t.store.setFlow({ ...t.store.flow, columns: t.store.flow.columns.map((c) => (c.id === 'plan' ? { ...c, agent: 'drafter' } : c)) }, { dirty: true });
+    }
+    await t.run();
+    assert.equal(git(t.dir, 'ls-remote', 'origin', 'feature').split('\t')[0], t.headOid);
+    assert.equal(t.builds.length, 0);
+    assert.match(t.log(), /Publishing is not allowed for this agent, so nothing was pushed\./);
+  }
+});
+
 test('conflict markers that remain abort the merge, push nothing and mark the spec "human needed" with the files named', async () => {
   const t = withMovedBase({ conflict: true });
   await t.runBoard();

@@ -810,7 +810,9 @@ Agents tab has no control for it and keeps what is set.
 - A run leaves its cards alone and the board shows a shared one as "waiting for a worker". `agent_mut_next_work` offers
   it. Moving a card there starts nothing, and a claim that the move made is released at once. A claim that your
   workspace already held stays: release it first.
-- agent-mut does not use an external agent to resolve a merge conflict.
+- agent-mut does not use an external agent to resolve a merge conflict. The `publish` tool of the nearest building
+  agent, external or not, still decides whether a merge of the base branch is pushed.
+- A machine on an older agent-mut ignores `external` and may start the agent when it can run its harness.
 
 ### The provider of the Ask box
 
