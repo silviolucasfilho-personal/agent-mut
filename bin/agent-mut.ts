@@ -19,6 +19,7 @@ import { chat } from '../src/cli/chat.ts';
 import { doctor } from '../src/cli/doctor.ts';
 import { actionsCommand } from '../src/cli/actions.ts';
 import { skillInstall } from '../src/cli/skill.ts';
+import { mcpInstall } from '../src/cli/mcp-install.ts';
 import { homedir } from 'node:os';
 
 // The only place that reads the environment for Langfuse. Every other module receives the client.
@@ -91,6 +92,15 @@ async function main(): Promise<number> {
     process.stderr.write(result.stderr);
     return result.code;
   }
+  // Registering the server edits the harnesses' files only: no workspace either.
+  if (command === 'mcp' && (positionals[1] === 'install' || positionals[1] === 'uninstall')) {
+    const result = mcpInstall(positionals[1], { cwd: process.cwd(), home: homedir(), harness: values.harness, global: values.global === true, dryRun: values['dry-run'] === true });
+    process.stdout.write(result.stdout);
+    process.stderr.write(result.stderr);
+    return result.code;
+  }
+  // A harness that starts the server elsewhere names the project; everything below then works in it.
+  if (command === 'mcp' && values.project !== undefined) process.chdir(values.project);
   await connectLangfuse();
   await connectAnthropic();
   const port = Number(values.port);

@@ -16,7 +16,9 @@ Usage:
   agent-mut act <action> [json]  Send an action, as a button of the interface would (context from the argument or stdin)
   agent-mut actions [<name>] [--json]  List every action with a one-line description; with a name, its input (--json: as a JSON Schema)
                                  and an example. A wrong input to "act" is refused with exit 1, naming the field and what was expected
-  agent-mut mcp serve            Run an MCP server over stdio, for a coding harness to register
+  agent-mut mcp serve [--project <dir>]  Run an MCP server over stdio, for a coding harness, on this directory or <dir>
+  agent-mut mcp install|uninstall [--harness <id>] [--global] [--dry-run]  Register that server with the harnesses on the
+                                 PATH, or remove it (from every harness); --global uses the user files
   agent-mut config get [path]    Print the configuration as JSON: flow, rules, budgets, checks, guardrails, agents, settings, views.
                                  A secret is never printed, only whether it is set; with a path (budgets.spec) only that part
   agent-mut config set <path> <json>  Change one part (flow.columns, rules, budgets, checks, guardrails, agents.<name>,
@@ -59,8 +61,9 @@ Options:
   --actions          render: show the action behind every button, card and column
   --data <pointer>   render: print the data at this JSON Pointer instead, as JSON
   --new              chat: start a new conversation first
-  --harness <id>     skill install: only this harness (ids as in the agent settings)
-  --global           skill install: also write the file in the home directory
+  --harness <id>     skill install, mcp install|uninstall: only this harness (ids as in the agent settings)
+  --global           skill install: also write the file in the home directory; mcp install|uninstall: the user file
+  --project <dir>    mcp serve: the project to serve (default: the current directory)
   --json             doctor: print the checks as a JSON list of {name, level, found, todo?}
   --outcome <text>   iteration end: what the work achieved, one paragraph; langfuse traces, steps: only this outcome
   --issue, --card, --step, --run, --actor, --trace, -n, --last, --open, --cost  langfuse traces | show | web: see above
@@ -101,6 +104,7 @@ export const OPTIONS = {
   new: { type: 'boolean', default: false },
   harness: { type: 'string' },
   global: { type: 'boolean', default: false },
+  project: { type: 'string' },
   json: { type: 'boolean', default: false },
   outcome: { type: 'string' },
   issue: { type: 'string' },

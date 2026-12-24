@@ -3,6 +3,7 @@
 // `src/cli/doctor.ts`; this agent only builds what they inspect and shows the result. The last result is kept in
 // memory, one per store: nothing is saved, and the checks never run on their own.
 
+import { homedir } from 'node:os';
 import { gitRepoAt, runDoctor, stateReader } from '../../cli/doctor.ts';
 import type { DoctorDeps } from '../../cli/doctor.ts';
 import type { Store } from '../../core/store.ts';
@@ -43,6 +44,7 @@ export function workspaceDoctorDeps(context: Context): DoctorDeps {
     // Never asked: inside the workspace, the workspace check says "this workspace".
     workspace: { port: 0, running: async () => true },
     insideWorkspace: true,
+    mcp: { cwd: store.projectDir, home: homedir() },
   };
 }
 

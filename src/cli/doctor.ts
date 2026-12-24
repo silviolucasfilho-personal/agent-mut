@@ -4,6 +4,7 @@
 // no setting.
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { PROVIDER_NAMES } from '../agents/assistant-setting.ts';
 import { DEFAULT_HARNESS, ensureInstalled, harnessById, onPath } from '../agents/harness.ts';
@@ -15,6 +16,7 @@ import { run } from '../github/gh.ts';
 import type { Role } from '../github/roles.ts';
 import { hostOf, langfuseConfig, scrubSecrets } from '../langfuse.ts';
 import { liveSnapshot } from './live.ts';
+import { mcpRegistrations } from './mcp-install.ts';
 
 export type Level = 'ok' | 'warn' | 'fail';
 
@@ -61,6 +63,8 @@ export interface DoctorDeps {
   timeoutMs?: number;
   /** Set when the checks run inside the workspace (its Health panel): the workspace check then says "this workspace" without asking the port. */
   insideWorkspace?: boolean;
+  /** The project and home directories whose harness files are read for the MCP registration; no such check without them. */
+  mcp?: { cwd: string; home: string };
 }
 
 const check = (name: string, level: Level, found: string, todo?: string): Check => ({ name, level, found, ...(todo !== undefined && level !== 'ok' ? { todo } : {}) });
@@ -272,6 +276,16 @@ export function checkState(deps: DoctorDeps): Check {
   return check('state', 'ok', `${count} ${count === 1 ? 'file' : 'files'} in .agent-mut/ can be read; ${ledger ? `the step ledger ${LEDGER_FILE} included` : 'no step ledger yet'}`);
 }
 
+/** Where the MCP server is registered, one line per harness. A missing registration is fine; an unreadable file warns. */
+export function checkMcp(deps: DoctorDeps): Check[] {
+  if (!deps.mcp) return [];
+  return mcpRegistrations(deps.mcp.cwd, deps.mcp.home).map(({ id, found, unreadable }) => {
+    const where = found.length > 0 ? `registered in ${found.join(' and ')}` : 'not registered';
+    if (unreadable.length === 0) return check(`mcp ${id}`, 'ok', where);
+    return check(`mcp ${id}`, 'warn', `${where}; cannot read ${unreadable.join('; ')}`, 'Fix the file: agent-mut cannot tell or change what it registers.');
+  });
+}
+
 /** Environment variables whose values never reach the output. */
 const SECRET_NAME = /KEY|SECRET|TOKEN|PASSWORD/i;
 
@@ -288,6 +302,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<Check[]> {
     await checkLangfuse(deps),
     await checkWorkspace(deps),
     checkState(deps),
+    ...checkMcp(deps),
   ];
   // The texts are built from names only; an error message that quotes a key is cleaned all the same.
   const secrets = Object.entries(deps.env)
@@ -393,6 +408,7 @@ export async function doctor(options: { cwd: string; port: number; repo?: string
     gitRepo: () => gitRepoAt(options.cwd),
     fetch: (url, init) => fetch(url, init),
     workspace: { port: options.port, running: async () => (await liveSnapshot(options.port, options.cwd)) !== undefined },
+    mcp: { cwd: options.cwd, home: homedir() },
   };
   return print(await runDoctor(deps));
 }

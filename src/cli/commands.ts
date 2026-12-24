@@ -115,7 +115,7 @@ export async function serve(ctx: CommandContext): Promise<number> {
 export async function mcp(ctx: CommandContext, share: (store: Store) => Promise<string | undefined>): Promise<number> {
   const { values, positionals, port, store, github, langfuse, langfuseReader, newLlm } = ctx;
   if (positionals[1] !== 'serve') {
-    process.stderr.write('Usage: agent-mut mcp serve\n');
+    process.stderr.write('Usage: agent-mut mcp serve [--project <dir>] | mcp install|uninstall [--harness <id>] [--global] [--dry-run]\n');
     return 2;
   }
   // stdout carries the protocol only: whatever else would be printed there goes to stderr.
