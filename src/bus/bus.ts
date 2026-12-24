@@ -442,14 +442,23 @@ export class Bus {
     return (await this.claimsOn(issue)).live[0]?.marker.peer === this.id;
   }
 
-  /** Why another peer's live claim keeps this peer from the spec, or undefined; nothing is written. */
-  async heldElsewhere(issue: number): Promise<HeldError | undefined> {
+  /** Why `take` would refuse the spec for its claims: any live claim, also one of this peer. Nothing is written. */
+  async heldClaim(issue: number): Promise<HeldError | undefined> {
     const claim = (await this.claimsOn(issue)).live[0];
-    return claim && claim.marker.peer !== this.id ? this.heldBy(issue, claim) : undefined;
+    return claim && this.heldBy(issue, claim);
+  }
+
+  /** A claim with a time limit (a session took the spec) holds off also the peer that made it, for a step or a run. */
+  private holdsOff({ marker }: Claim): boolean {
+    return marker.peer !== this.id || marker.minutes !== undefined;
   }
 
   private heldBy(issue: number, { marker }: Claim): HeldError {
-    return new HeldError(`#${issue} is held by ${holderOf(marker)}.`);
+    // Our own claim without a time limit does not end by itself while this process lives. One with a time limit is a
+    // session's, which `give_up` ends.
+    const tool = marker.minutes === undefined ? 'call agent_mut_release for it first' : 'call agent_mut_give_up with the claim id from agent_mut_take to release it';
+    const release = marker.peer === this.id ? ` That claim is yours: ${tool}.` : '';
+    return new HeldError(`#${issue} is held by ${holderOf(marker)}.${release}`);
   }
 
   /**
@@ -596,7 +605,7 @@ export class Bus {
     const login = this.login!;
     // Typed as `Claim`: a claim written below comes without the `issue` that a comment read from a list has.
     let mine: Claim | undefined = (await this.claimsOn(issue)).live[0];
-    if (mine && mine.marker.peer !== this.id) throw this.heldBy(issue, mine);
+    if (mine && this.holdsOff(mine)) throw this.heldBy(issue, mine);
     const others = mine ? [] : await this.assignedOnly(issue);
     if (others.length > 0) throw new HeldError(`#${issue} is assigned to ${others.join(', ')}.`);
     const created = !mine;

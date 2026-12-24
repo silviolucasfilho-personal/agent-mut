@@ -71,7 +71,7 @@ export async function boardEligibility(context: Context, now: number = Date.now(
   // Only the specs that the board leaves free are asked about.
   for (const { spec, blocked } of eligibility(selection)) {
     if (blocked) continue;
-    const held = bus && spec.issue !== undefined ? await bus.heldElsewhere(spec.issue) : undefined;
+    const held = bus && spec.issue !== undefined ? await bus.heldClaim(spec.issue) : undefined;
     if (held) {
       blocks.set(spec.id, { why: 'claimed', detail: held.message });
       continue;

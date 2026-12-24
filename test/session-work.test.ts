@@ -1,0 +1,426 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { Checkout, branchName } from '../src/agents/repo.ts';
+import { giveUp, nextWork, takeSpec } from '../src/agents/session-work.ts';
+import { specHash } from '../src/bus/baseline.ts';
+import { Bus } from '../src/bus/bus.ts';
+import { HUMAN_LABEL, columnLabel, effectiveBudgets } from '../src/core/flow.ts';
+import { syncAll } from '../src/github/sync.ts';
+import { noopLangfuse } from '../src/langfuse.ts';
+import { createTools } from '../src/mcp/tools.ts';
+import { FakeGitHub, FakeLlm, tempProject, workspace } from './helpers.ts';
+
+const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+/** A project with one commit on `main`, pushed to a bare repository that stands in for GitHub. */
+function project(): string {
+  const origin = tempProject();
+  git(origin, 'init', '-q', '--bare', '-b', 'main');
+  const dir = tempProject();
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'user.email', 'dev@example.com');
+  git(dir, 'config', 'user.name', 'Dev');
+  writeFileSync(join(dir, '.gitignore'), '.agent-mut/\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'first');
+  git(dir, 'remote', 'add', 'origin', origin);
+  git(dir, 'push', '-q', '-u', 'origin', 'main');
+  return dir;
+}
+
+/** A commit on the branch on GitHub that this machine has not fetched. Needs a local branch `elsewhere`. */
+function pushed(dir: string, branch: string, file: string): string {
+  git(dir, 'checkout', '-q', 'elsewhere');
+  writeFileSync(join(dir, file), 'x\n');
+  git(dir, 'add', file);
+  git(dir, 'commit', '-q', '-m', file);
+  git(dir, 'push', '-q', 'origin', `elsewhere:refs/heads/${branch}`);
+  git(dir, 'update-ref', '-d', `refs/remotes/origin/${branch}`);
+  const head = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'checkout', '-q', 'main');
+  return head;
+}
+
+/** Plan has an agent that rewrites, Build one that commits, Review one that only gives a verdict. */
+async function board(specs: Array<{ title: string; column: string; body?: string }>) {
+  const dir = project();
+  const github = new FakeGitHub();
+  const { store, runtime } = workspace({ dir, github });
+  store.saveAgent({ name: 'writer', description: 'Writes.', instructions: 'Write the plan.', tools: [], dirty: true });
+  store.saveAgent({ name: 'builder', description: 'Builds.', instructions: 'Build it.', tools: ['read', 'edit'], dirty: true });
+  store.saveAgent({ name: 'reviewer', description: 'Reviews.', instructions: 'Review it.', tools: ['read', 'review'], dirty: true });
+  const agents: Record<string, string> = { plan: 'writer', build: 'builder', review: 'reviewer' };
+  store.setFlow({ ...store.flow, columns: store.flow.columns.map(({ agent: _agent, ...c }) => (agents[c.id] ? { ...c, agent: agents[c.id] } : c)) }, { dirty: true });
+  const ids = specs.map(({ title, column, body }) => store.createSpec({ title, column, body: body ?? 'Text.' }).id);
+  await syncAll(store, github);
+  const issues = ids.map((id) => store.getSpec(id)!.issue!);
+  const session = (id: string) => ({ ...runtime.context, bus: new Bus({ github, dir: tempProject(), id, harness: 'codex', host: 'host', clock: () => github.now() }) });
+  /** Everything that was written to GitHub, as one text. */
+  const written = () => JSON.stringify([github.issues, github.remoteComments, github.comments, github.pullRequests]);
+  return { dir, github, store, ids, issues, session, written };
+}
+
+test('next_work lists the free specs of columns that rewrite or commit, the furthest first', async () => {
+  const s = await board([
+    { title: 'Idea', column: 'backlog' },
+    { title: 'Planning', column: 'plan' },
+    { title: 'Building', column: 'build' },
+    { title: 'Reviewing', column: 'review' },
+  ]);
+  s.store.createSpec({ title: 'Not shared', column: 'plan' });
+  const one = s.session('p-one');
+  const offers = await nextWork(one);
+  assert.deepEqual(
+    offers.map((o) => [o.title, o.agent, o.handIn]),
+    [['Building', 'builder', 'commits'], ['Planning', 'writer', 'spec']],
+  );
+  assert.match(offers[0]!.why, /nobody holds it/);
+  await assert.rejects(takeSpec(one, `#${s.issues[3]}`), /no agent that rewrites the spec or commits/);
+});
+
+test('a spec blocked by a dependency, a budget or a full column is neither listed nor taken', async () => {
+  const s = await board([
+    { title: 'Waits', column: 'plan', body: 'Depends on #999' },
+    { title: 'Spent', column: 'plan' },
+  ]);
+  s.store.addUsage(s.ids[1]!, { attempts: effectiveBudgets(s.store.flow).spec.attempts });
+  const one = s.session('p-one');
+  const before = s.written();
+  assert.deepEqual(await nextWork(one), []);
+  await assert.rejects(takeSpec(one, `#${s.issues[0]}`), /waits for a dependency/);
+  await assert.rejects(takeSpec(one, `#${s.issues[1]}`), /budget is reached/);
+  assert.equal(s.written(), before);
+
+  const full = await board([{ title: 'Planned', column: 'plan' }, ...['A', 'B', 'C'].map((title) => ({ title, column: 'build' }))]);
+  assert.ok(!(await nextWork(full.session('p-one'))).some((o) => o.title === 'Planned'));
+  await assert.rejects(takeSpec(full.session('p-one'), `#${full.issues[0]}`), /next column is full/);
+});
+
+test("this server's own claim without a time limit keeps the spec off the list until it is released", async () => {
+  const s = await board([{ title: 'Plan me', column: 'plan' }]);
+  const issue = s.issues[0]!;
+  const one = s.session('p-one');
+  await one.bus.claim(issue);
+  assert.deepEqual(await nextWork(one), []);
+  await assert.rejects(takeSpec(one, `#${issue}`), /held by p-one.*call agent_mut_release for it first/);
+  // Another session cannot release it, so it is not told to.
+  await assert.rejects(takeSpec(s.session('p-two'), `#${issue}`), (error: Error) => !error.message.includes('agent_mut_release'));
+  await one.bus.release(issue);
+  assert.equal((await nextWork(one)).length, 1);
+  await takeSpec(one, `#${issue}`);
+});
+
+test('a spec whose planned files another session leased is neither listed nor taken', async () => {
+  const s = await board([
+    { title: 'Leased', column: 'build', body: '## Files\n- `src/a.ts`' },
+    { title: 'Other', column: 'plan' },
+  ]);
+  const two = s.session('p-two');
+  await two.bus.claim(s.issues[1]!);
+  await two.bus.lease(s.issues[1]!, ['src/a.ts']);
+  const one = s.session('p-one');
+  assert.deepEqual(await nextWork(one), []);
+  await assert.rejects(takeSpec(one, `#${s.issues[0]}`), /files of its plan are leased/);
+});
+
+test('take refuses a spec that GitHub has closed, moved or marked "human needed"', async () => {
+  const s = await board([
+    { title: 'Closed', column: 'plan' },
+    { title: 'Moved', column: 'plan' },
+    { title: 'Marked', column: 'plan' },
+  ]);
+  const [closed, moved, marked] = s.issues as [number, number, number];
+  await s.github.setState(closed, 'closed');
+  await s.github.editIssue(moved, { removeLabels: [columnLabel('plan')], addLabels: [columnLabel('backlog')] });
+  await s.github.editIssue(marked, { addLabels: [HUMAN_LABEL] });
+  const one = s.session('p-one');
+  await assert.rejects(takeSpec(one, `#${closed}`), /is closed on GitHub/);
+  await assert.rejects(takeSpec(one, `#${moved}`), /changed on GitHub/);
+  await assert.rejects(takeSpec(one, `#${marked}`), /changed on GitHub/);
+
+  // A comment that waits to be posted does not hide what GitHub says.
+  for (const id of [s.ids[1]!, s.ids[2]!]) s.store.saveSpec({ ...s.store.getSpec(id)!, dirty: true, pendingComments: ['A note.'] });
+  await assert.rejects(takeSpec(one, `#${moved}`), /changed on GitHub/);
+  await assert.rejects(takeSpec(one, `#${marked}`), /changed on GitHub/);
+
+  // A column changed here and not shared yet wins over GitHub's label.
+  s.store.saveSpec({ ...s.store.getSpec(s.ids[1]!)!, column: 'build' });
+  assert.equal((await takeSpec(one, `#${moved}`)).column, 'Build');
+  // So does a mark cleared here: the last sync saw it, the spec no longer has it.
+  s.store.saveSpec({ ...s.store.getSpec(s.ids[2]!)!, seenRest: JSON.stringify(['plan', false, true]) });
+  assert.equal((await takeSpec(one, `#${marked}`)).column, 'Plan');
+});
+
+test('the findings of take are those of the last verdict of a writer that asked for changes', async () => {
+  const s = await board([{ title: 'Greet', column: 'build' }]);
+  const issue = s.issues[0]!;
+  const one = s.session('p-one');
+  const findings = async (): Promise<string | undefined> => {
+    const brief = await takeSpec(one, `#${issue}`);
+    await giveUp(one, `#${issue}`, brief.claim, 'next');
+    return brief.findings;
+  };
+  const critic = (verdict: string) => `**checker** (agent-mut critic): round 1 of 3, ${verdict} in Build. Summary.`;
+  const review = (verdict: string) => `**reviewer** (agent-mut agent): ${verdict} at \`abc1234\`. Summary.`;
+
+  await s.github.as('mallory').createComment(issue, critic('asked for changes'));
+  assert.equal(await findings(), undefined);
+  await s.github.createComment(issue, critic('asked for changes'));
+  assert.equal(await findings(), critic('asked for changes'));
+  await s.github.createComment(issue, critic('passed'));
+  assert.equal(await findings(), undefined);
+  await s.github.createComment(issue, review('Changes requested'));
+  assert.equal(await findings(), review('Changes requested'));
+  await s.github.createComment(issue, review('Approved'));
+  assert.equal(await findings(), undefined);
+});
+
+test('a take that fails after winning the claim releases it and leaves the spec takeable', async () => {
+  const s = await board([{ title: 'Greet', column: 'build' }]);
+  const issue = s.issues[0]!;
+  const one = s.session('p-one');
+  const defaultBranch = s.github.defaultBranch;
+  s.github.defaultBranch = async () => 'missing';
+  await assert.rejects(takeSpec(one, `#${issue}`), /git fetch failed/);
+  s.github.defaultBranch = defaultBranch;
+  assert.ok(s.written().includes('lost'));
+  assert.equal(await one.bus.stepBaseline(issue, 'build'), undefined);
+  assert.equal((await nextWork(s.session('p-two'))).length, 1);
+  await takeSpec(s.session('p-two'), `#${issue}`);
+});
+
+test('take returns the whole brief, with a checkout on the branch and the step record', async () => {
+  const s = await board([{ title: 'Greet', column: 'build' }]);
+  const issue = s.issues[0]!;
+  await s.github.createComment(issue, '**checker** (agent-mut critic): round 1 of 3, asked for changes in Build. No test.\n\n1. Add one (app)');
+  await s.session('p-sender').bus.send({ to: 'builder', body: 'mind the tests' });
+  const brief = await takeSpec(s.session('p-one'), `#${issue}`);
+  assert.match(brief.claim, /^c-/);
+  assert.deepEqual(brief.spec, { id: s.ids[0], issue, title: 'Greet', text: 'Text.' });
+  assert.equal(brief.column, 'Build');
+  assert.deepEqual(brief.agent, { name: 'builder', description: 'Builds.', instructions: 'Build it.' });
+  assert.match(brief.findings!, /No test\./);
+  assert.deepEqual(brief.messages.map((m) => m.body), ['mind the tests']);
+  assert.equal(brief.handIn, 'commits');
+  assert.equal(git(brief.checkout.path, 'symbolic-ref', '--short', 'HEAD'), brief.checkout.branch);
+  assert.deepEqual(await s.session('p-one').bus.stepBaseline(issue, 'build'), { head: git(brief.checkout.path, 'rev-parse', 'HEAD'), specHash: specHash('Text.') });
+});
+
+test('a second session is refused and writes no hash, also when it loses the race', async () => {
+  const s = await board([{ title: 'Plan me', column: 'plan' }]);
+  const issue = s.issues[0]!;
+  const one = s.session('p-one');
+  const two = s.session('p-two');
+  const create = s.github.createComment.bind(s.github);
+  // The first takes the spec between the second's checks and its claim; then a person edits the text.
+  s.github.createComment = async (number, body) => {
+    if (!body.includes('"type":"claim"')) return create(number, body);
+    s.github.createComment = create;
+    await takeSpec(one, `#${issue}`);
+    await s.github.editIssue(issue, { body: 'Changed.' });
+    return create(number, body);
+  };
+  await assert.rejects(takeSpec(two, `#${issue}`), /held by p-one/);
+  assert.equal((await one.bus.stepBaseline(issue, 'plan'))!.specHash, specHash('Text.'));
+
+  const writes = s.github.counts.writes;
+  assert.deepEqual(await nextWork(two), []);
+  await assert.rejects(takeSpec(two, `#${issue}`), /held by p-one/);
+  assert.equal(s.github.counts.writes, writes);
+  // The same process does not run the spec while its session holds it.
+  await assert.rejects(one.bus.claim(issue), /held by p-one/);
+});
+
+test('give_up frees the spec, keeps the work, and its reason reaches no GitHub write', async () => {
+  const s = await board([{ title: 'Greet', column: 'build' }]);
+  const issue = s.issues[0]!;
+  const one = s.session('p-one');
+  const two = s.session('p-two');
+  const first = await takeSpec(one, `#${issue}`);
+  const head = git(first.checkout.path, 'rev-parse', 'HEAD');
+  writeFileSync(join(first.checkout.path, 'hello.txt'), 'hello\n');
+  git(first.checkout.path, 'add', '-A');
+  git(first.checkout.path, 'commit', '-q', '-m', 'hello');
+
+  await assert.rejects(giveUp(two, `#${issue}`, first.claim, 'mine now'), /not a claim of yours/);
+  await assert.rejects(giveUp(one, `#${issue}`, 'c-none', 'x'), /not a claim of yours/);
+  await giveUp(one, `#${issue}`, first.claim, 'SECRET-REASON');
+  await assert.rejects(giveUp(one, `#${issue}`, first.claim, 'again'), /released already \(gave_up\)/);
+  assert.ok(existsSync(join(first.checkout.path, 'hello.txt')));
+
+  await s.github.editIssue(issue, { body: 'A person changed it.' });
+  const second = await takeSpec(two, `#${issue}`);
+  assert.equal(second.spec.text, 'A person changed it.');
+  assert.equal(second.checkout.path, first.checkout.path);
+  // The head of the first take is inherited, the hash is this taker's.
+  assert.deepEqual(await two.bus.stepBaseline(issue, 'build'), { head, specHash: specHash('A person changed it.') });
+  await syncAll(s.store, s.github);
+  assert.ok(!s.written().includes('SECRET-REASON'));
+  assert.ok(s.store.activity().some((entry) => entry.message.includes('SECRET-REASON')));
+});
+
+test('a step of agent-mut takes over a clean session checkout and leaves one with uncommitted work', async () => {
+  const s = await board([{ title: 'Greet', column: 'build' }]);
+  const brief = await takeSpec(s.session('p-one'), `#${s.issues[0]}`);
+  const { path, branch } = brief.checkout;
+  writeFileSync(join(path, 'draft.txt'), 'draft\n');
+  await assert.rejects(Checkout.open(s.dir, s.ids[0]!, branch), /git (branch|worktree) failed/);
+  assert.ok(existsSync(join(path, 'draft.txt')));
+  git(path, 'add', '-A');
+  git(path, 'commit', '-q', '-m', 'draft');
+  const checkout = await Checkout.open(s.dir, s.ids[0]!, branch);
+  assert.ok(existsSync(join(checkout.path, 'draft.txt')));
+  assert.ok(!existsSync(path));
+  await checkout.close();
+});
+
+test('an archived spec that is not synced yet cannot be taken, and nothing is written', async () => {
+  const s = await board([{ title: 'Plan me', column: 'plan' }]);
+  s.store.archiveSpec(s.ids[0]!);
+  const before = s.written();
+  const writes = s.github.counts.writes;
+  await assert.rejects(takeSpec(s.session('p-one'), `#${s.issues[0]}`), /it is archived/);
+  assert.equal(s.written(), before);
+  assert.equal(s.github.counts.writes, writes);
+});
+
+test('take brings the local branch up to the one on GitHub, and refuses a diverged one', async () => {
+  const s = await board([{ title: 'Greet', column: 'build' }]);
+  const issue = s.issues[0]!;
+  const one = s.session('p-one');
+  const branch = branchName(s.store.getSpec(s.ids[0]!)!);
+  git(s.dir, 'branch', branch);
+  git(s.dir, 'branch', 'elsewhere');
+  // Without a checkout yet.
+  const newer = pushed(s.dir, branch, 'one.txt');
+  const first = await takeSpec(one, `#${issue}`);
+  assert.equal(git(first.checkout.path, 'rev-parse', 'HEAD'), newer);
+  assert.equal((await one.bus.stepBaseline(issue, 'build'))!.head, newer);
+  await giveUp(one, `#${issue}`, first.claim, 'next');
+
+  // In the checkout that is there.
+  const newest = pushed(s.dir, branch, 'two.txt');
+  const second = await takeSpec(one, `#${issue}`);
+  assert.equal(git(second.checkout.path, 'rev-parse', 'HEAD'), newest);
+  await giveUp(one, `#${issue}`, second.claim, 'next');
+
+  writeFileSync(join(second.checkout.path, 'local.txt'), 'local\n');
+  git(second.checkout.path, 'add', '-A');
+  git(second.checkout.path, 'commit', '-q', '-m', 'local');
+  pushed(s.dir, branch, 'three.txt');
+  await assert.rejects(takeSpec(one, `#${issue}`), /have diverged/);
+  assert.equal((await nextWork(s.session('p-two'))).length, 1);
+});
+
+/** A spec taken and given up, so that its session checkout is there, with the branch `elsewhere` for `pushed`. */
+async function checkedOut() {
+  const s = await board([{ title: 'Greet', column: 'build' }]);
+  const issue = s.issues[0]!;
+  const one = s.session('p-one');
+  git(s.dir, 'branch', 'elsewhere');
+  const brief = await takeSpec(one, `#${issue}`);
+  await giveUp(one, `#${issue}`, brief.claim, 'next');
+  /** What the user's own checkout is at and holds. */
+  const main = () => [git(s.dir, 'symbolic-ref', 'HEAD'), git(s.dir, 'rev-parse', 'HEAD'), git(s.dir, 'status', '--porcelain')];
+  return { ...s, issue, one, ...brief.checkout, main };
+}
+
+test('a session checkout with a detached HEAD is kept, with its commits, by a take and by a step', async () => {
+  const s = await checkedOut();
+  git(s.path, 'checkout', '-q', '--detach');
+  writeFileSync(join(s.path, 'detached.txt'), 'detached\n');
+  git(s.path, 'add', '-A');
+  git(s.path, 'commit', '-q', '-m', 'detached');
+  const head = git(s.path, 'rev-parse', 'HEAD');
+  const refused = (error: Error) => error.message.includes(s.path) && /detached HEAD.*on the branch/.test(error.message);
+
+  await assert.rejects(takeSpec(s.one, `#${s.issue}`), refused);
+  await assert.rejects(Checkout.open(s.dir, s.ids[0]!, s.branch), refused);
+  assert.equal(git(s.path, 'rev-parse', 'HEAD'), head);
+  assert.ok(existsSync(join(s.path, 'detached.txt')));
+});
+
+test('a clean session checkout on another branch is made again on the branch of the spec', async () => {
+  const s = await checkedOut();
+  git(s.path, 'checkout', '-q', '-b', 'other');
+  writeFileSync(join(s.path, 'other.txt'), 'other\n');
+  git(s.path, 'add', '-A');
+  git(s.path, 'commit', '-q', '-m', 'other');
+  const head = git(s.path, 'rev-parse', 'HEAD');
+
+  await takeSpec(s.one, `#${s.issue}`);
+  assert.equal(git(s.path, 'symbolic-ref', '--short', 'HEAD'), s.branch);
+  assert.ok(!existsSync(join(s.path, 'other.txt')));
+  assert.equal(git(s.dir, 'rev-parse', 'refs/heads/other'), head);
+});
+
+test('take runs nothing from the configuration that a session put in its checkout', async () => {
+  const s = await checkedOut();
+  const newer = pushed(s.dir, s.branch, 'one.txt');
+  // The `.git` file is replaced by a repository of the session's own, on the same branch, with a command to run.
+  const elsewhere = tempProject();
+  const marker = join(elsewhere, 'ran');
+  const script = join(elsewhere, 'monitor.sh');
+  writeFileSync(script, `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+  rmSync(join(s.path, '.git'));
+  git(s.path, 'init', '-q');
+  git(s.path, 'symbolic-ref', 'HEAD', `refs/heads/${s.branch}`);
+  git(s.path, 'config', 'core.fsmonitor', script);
+  const before = s.main();
+
+  await takeSpec(s.one, `#${s.issue}`);
+  assert.ok(!existsSync(marker));
+  assert.deepEqual(s.main(), before);
+  // The project's repository was used: its branch is the one that moved.
+  assert.equal(git(s.dir, 'rev-parse', `refs/heads/${s.branch}`), newer);
+});
+
+test('take refuses a session checkout whose `.git` is gone and leaves the main checkout alone', async () => {
+  const s = await checkedOut();
+  pushed(s.dir, s.branch, 'one.txt');
+  rmSync(join(s.path, '.git'));
+  const before = s.main();
+  await assert.rejects(takeSpec(s.one, `#${s.issue}`), /is not a worktree of this project/);
+  assert.deepEqual(s.main(), before);
+});
+
+test('a checkout with uncommitted work that is behind is neither moved nor cleaned', async () => {
+  const s = await checkedOut();
+  const head = git(s.path, 'rev-parse', 'HEAD');
+  writeFileSync(join(s.path, 'draft.txt'), 'draft\n');
+  pushed(s.dir, s.branch, 'one.txt');
+  await takeSpec(s.one, `#${s.issue}`);
+  assert.equal(git(s.path, 'rev-parse', 'HEAD'), head);
+  assert.equal(readFileSync(join(s.path, 'draft.txt'), 'utf8'), 'draft\n');
+});
+
+test('the MCP tools next_work, take and give_up', async () => {
+  const s = await board([{ title: 'Plan me', column: 'plan' }]);
+  const tools = createTools({
+    projectDir: s.dir,
+    port: 1,
+    github: s.github,
+    newLlm: () => new FakeLlm(),
+    apiKeySet: false,
+    langfuse: noopLangfuse,
+    reader: undefined,
+    share: async () => undefined,
+    newBus: (harness) => new Bus({ github: s.github, dir: join(s.dir, '.agent-mut'), id: 'p-mcp', harness, host: 'host', clock: () => s.github.now() }),
+  });
+  const call = (name: string, args: Record<string, string> = {}) => tools.call(`agent_mut_${name}`, args, 'mcp:test')!;
+  const spec = `#${s.issues[0]}`;
+  assert.match((await call('next_work')).content[0]!.text, /Plan me \(Plan, writer; hand in spec\)/);
+  const taken = await call('take', { spec });
+  assert.equal(taken.isError, undefined, taken.content[0]!.text);
+  assert.match(taken.content[0]!.text, /Write the plan\.[\s\S]*<spec-\w+>\nText\./);
+  assert.equal((await call('take', { spec })).isError, true);
+  const moved = await call('spec_move', { card: s.ids[0]!, column: 'build' });
+  assert.equal(moved.isError, true);
+  assert.match(moved.content[0]!.text, /That claim is yours: call agent_mut_give_up/);
+  const given = await call('give_up', { spec, claim: taken.structuredContent.claim as string, reason: 'later' });
+  assert.equal(given.isError, undefined, given.content[0]!.text);
+  assert.match((await call('next_work')).content[0]!.text, /Plan me/);
+});

@@ -309,6 +309,19 @@ export const TOOL_DEFS: Record<string, ActionDef> = {
   config: define('Reads the configuration, without any secret.', { path: str('Only this part, e.g. budgets.spec.') }, { path: 'budgets' }),
   render: define('Draws the interface as Markdown.', { tab: str('Only this tab, e.g. Board.'), surface: str('Only this surface, e.g. app.') }, { tab: 'Board' }),
   actions: define('Lists the actions that agent_mut_act takes; with a name, its input schema and an example.', { name: str('The name of an action.') }, { name: 'spec.move' }),
+  next_work: define('Lists the specs this session may take: free ones in a column whose agent rewrites the spec or commits on its branch.', {}, {}),
+  take: define(
+    'Claims one spec for 30 minutes and returns its brief: the text, the agent\'s instructions, the last findings, unread messages, a checkout on its branch and what to hand in. There is no tool to hand in yet.',
+    { spec: text('The issue number of the spec (6 or #6), or its id on this machine (s3).') },
+    { spec: '#12' },
+    ['spec'],
+  ),
+  give_up: define(
+    'Releases the claim that agent_mut_take returned. The reason stays on this machine; the checkout and its commits are kept.',
+    { spec: text('The spec, "#N".'), claim: text('The claim id that agent_mut_take returned.'), reason: text('Why the work is given up.') },
+    { spec: '#12', claim: 'c-0123456789ab', reason: 'The spec needs a decision.' },
+    ['spec', 'claim', 'reason'],
+  ),
   act: define(
     'Runs any action by name, as a button of the interface would. A removal needs dry_run first, then the yes of the person.',
     { action: text('The name of the action, as agent_mut_actions lists it.'), args: { type: 'object', description: 'The input of that action.' }, dry_run: bool('true: check it and say what would change, without changing anything.') },
