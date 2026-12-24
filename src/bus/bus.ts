@@ -153,7 +153,7 @@ interface Cache {
 /** Whether a session may go by this agent name. */
 export const isAgentName = (name: string): boolean => AGENT_NAME.test(name) && name !== 'all';
 
-export const newPeerId =(): string => `p-${randomBytes(4).toString('hex')}`;
+export const newPeerId = (): string => `p-${randomBytes(4).toString('hex')}`;
 
 function writeJson(path: string, value: unknown): void {
   // A name of its own, as two processes of one workspace may write the same record.

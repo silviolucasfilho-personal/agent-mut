@@ -60,12 +60,10 @@ async function stepWithCritics(context: Context, specId: string, run: AgentRun):
   const spec = store.getSpec(specId);
   const agent = store.flow.columns.find((c) => c.id === spec?.column)?.agent;
   const issue = spec?.issue;
-  let read: Promise<{ text: string; markRead(): void }> | undefined;
-  const deliver =
-    bus && agent && issue !== undefined
-      ? () => (read ??= bus.agentMail(agent, issue).then(({ messages, markRead }) => ({ text: messageBlock(messages), markRead })))
-      : undefined;
-  const inStep = deliver ? { ...context, mail: async () => (await deliver()).text } : context;
+  let read: ReturnType<NonNullable<typeof bus>['agentMail']> | undefined;
+  const deliver = bus && agent && issue !== undefined ? () => (read ??= bus.agentMail(agent, issue)) : undefined;
+  // The messages are kept, not the block: each prompt gets a delimiter of its own.
+  const inStep = deliver ? { ...context, mail: async () => messageBlock((await deliver()).messages) } : context;
   let outcome = await runAgentStep(inStep, specId, run);
   if (movesOn(outcome) && !run.signal?.aborted) outcome = await criticize(inStep, specId, run, outcome);
   if (read && outcome.ok && !outcome.ask && !outcome.discarded && !context.lost?.()) {

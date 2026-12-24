@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runColumnAgentOutcome } from '../src/agents/builtin.ts';
+import { RENEW_TICK_MS } from '../src/agents/claimed.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { RunController } from '../src/agents/run.ts';
 import { messageBlock } from '../src/agents/steps/shared.ts';
@@ -11,10 +14,11 @@ import { encodeComment, parseComment } from '../src/bus/marker.ts';
 import { bus as busCommand } from '../src/cli/commands.ts';
 import { postAction } from '../src/cli/live.ts';
 import { Store } from '../src/core/store.ts';
+import type { Tool } from '../src/core/store.ts';
 import { GitHubRateLimitError, GitHubUnreachableError } from '../src/github/gh.ts';
 import { isAgentComment, syncAll } from '../src/github/sync.ts';
 import { createApp } from '../src/server.ts';
-import { FakeGitHub, FakeLlm, settle, tempProject, until, workspace } from './helpers.ts';
+import { FakeGitHub, FakeLlm, ReviewGitHub, settle, tempProject, until, workspace } from './helpers.ts';
 
 /** A peer with a workspace of its own on `github`. */
 function peer(github: FakeGitHub, id: string, options: Partial<BusOptions> = {}): Bus {
@@ -146,9 +150,8 @@ test('a message about a spec reaches the session that claimed it', async () => {
 });
 
 /** A workspace with a bus and one shared spec in the column Spec, whose agent answers from `llm`. */
-async function claiming(llm = new FakeLlm()) {
-  const github = new FakeGitHub();
-  const space = workspace({ github, llm });
+async function claiming(llm = new FakeLlm(), { github = new FakeGitHub(), dir }: { github?: FakeGitHub; dir?: string } = {}) {
+  const space = workspace({ github, llm, dir });
   const spec = space.store.createSpec({ title: 'Login', body: 'v1' });
   await syncAll(space.store, github);
   const bus = peer(github, 'p-web', { dir: space.store.dir });
@@ -306,6 +309,157 @@ test('messages to the column agent or about its spec are in its prompts until a 
   await syncAll(w.store, w.github);
   assert.doesNotMatch(await run(), /<messages-|Use OAuth/);
   assert.equal(w.store.getSpec(w.id)!.body, 'v3');
+});
+
+const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+/** A project on `main`, pushed to a bare repository that stands in for GitHub. */
+function gitProject(): string {
+  const origin = tempProject();
+  git(origin, 'init', '-q', '--bare', '-b', 'main');
+  const dir = tempProject();
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'user.email', 'dev@example.com');
+  git(dir, 'config', 'user.name', 'Dev');
+  writeFileSync(join(dir, '.gitignore'), '.agent-mut/\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'first');
+  git(dir, 'remote', 'add', 'origin', origin);
+  git(dir, 'push', '-q', '-u', 'origin', 'main');
+  return dir;
+}
+
+/** Puts the spec into `column`, whose agent is `name`, with one unread message to that agent. */
+async function mailFor(w: Awaited<ReturnType<typeof claiming>>, column: string, name: string, tools: Tool[]): Promise<void> {
+  w.store.saveAgent({ name, description: 'Works.', instructions: 'Work.', tools, dirty: true });
+  w.store.setFlow({ ...w.store.flow, columns: w.store.flow.columns.map((c) => (c.id === column ? { ...c, agent: name } : c)) }, { dirty: true });
+  w.store.saveSpec({ ...w.store.getSpec(w.id)!, column, dirty: true });
+  await w.other.send({ to: name, body: `for the ${name}` });
+}
+
+const step = (w: Awaited<ReturnType<typeof claiming>>) => runColumnAgentOutcome(w.runtime.context, w.id);
+const tagOf = (prompt: string): string => /<messages-([0-9a-f]{16})>/.exec(prompt)![1]!;
+
+/** A workspace in a git project, whose builder writes a file and publishes it. */
+async function buildingMail() {
+  const w = await claiming(new FakeLlm(), { dir: gitProject() });
+  await mailFor(w, 'build', 'builder', ['read', 'edit', 'publish']);
+  w.llm.worker = (request) => {
+    writeFileSync(join(request.cwd, 'greeting.txt'), 'hello\n');
+    return { answer: { comment: 'done' }, denied: [] };
+  };
+  return w;
+}
+
+test('a message to the builder is in its prompt, and not again after the step succeeded', async () => {
+  const w = await buildingMail();
+  assert.equal((await step(w)).ok, true);
+  assert.equal((await step(w)).ok, true);
+  const [first, second] = w.llm.workRequests.map((r) => r.prompt);
+  assert.match(first!, /for the builder/);
+  assert.doesNotMatch(second!, /<messages-|for the builder/);
+});
+
+test('a message to the reviewer is in its prompt, and not again after the step succeeded', async () => {
+  const dir = gitProject();
+  git(dir, 'checkout', '-q', '-b', 'feature');
+  writeFileSync(join(dir, 'greeting.txt'), 'hello\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'greeting');
+  git(dir, 'push', '-q', 'origin', 'feature');
+  const headOid = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'checkout', '-q', 'main');
+  const github = new ReviewGitHub();
+  const w = await claiming(new FakeLlm(), { dir, github });
+  const url = 'https://github.com/owner/project/pull/7';
+  github.open.push({ number: 7, url, title: 'Login', body: `Closes #${w.issue}.`, head: 'feature', base: 'main', headOid, draft: false, fork: false });
+  await mailFor(w, 'review', 'reviewer', ['read', 'review']);
+  w.llm.worker = () => ({ answer: { verdict: 'approve', comment: 'Fine.' }, denied: [] });
+  assert.equal((await step(w)).ok, true);
+  assert.equal((await step(w)).ok, true);
+  const [first, second] = w.llm.workRequests.map((r) => r.prompt);
+  assert.match(first!, /for the reviewer/);
+  assert.doesNotMatch(second!, /<messages-|for the reviewer/);
+});
+
+test('messages stay unread when the file lease lapses after the pull request is opened', async (t) => {
+  const w = await buildingMail();
+  w.store.saveSpec({ ...w.store.getSpec(w.id)!, body: '## Files\n- `greeting.txt`' });
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const create = w.github.createPullRequest.bind(w.github);
+  // After the last check of the lease: the step itself ends well, and only the lost lease keeps the messages unread.
+  w.github.createPullRequest = async (input) => {
+    w.github.createPullRequest = create;
+    for (let minute = 0; minute < 30; minute++) t.mock.timers.tick(RENEW_TICK_MS);
+    return create(input);
+  };
+  assert.match((await step(w)).reason!, /lapsed/);
+  assert.equal(w.github.pullRequests.length, 1);
+  await step(w);
+  assert.match(w.llm.workRequests[1]!.prompt, /for the builder/);
+});
+
+/** A step of the column Spec that does `during` while the model answers, then a second step: whether it gets the message. */
+async function interrupted(answer: Record<string, unknown>, during: (w: Awaited<ReturnType<typeof claiming>>) => Promise<void>, after: (w: Awaited<ReturnType<typeof claiming>>) => Promise<void> = async () => {}) {
+  const w = await claiming();
+  await mailFor(w, 'spec', 'spec-writer', []);
+  const json = w.llm.json.bind(w.llm);
+  w.llm.json = async (request) => {
+    const result = await json(request);
+    await during(w);
+    return result;
+  };
+  w.llm.answers.push(answer);
+  const first = await step(w);
+  w.llm.json = json;
+  await after(w);
+  w.llm.answers.push({ body: 'v3', comment: 'done' });
+  assert.equal((await step(w)).ok, true);
+  assert.match(w.llm.requests[1]!.prompt, /for the spec-writer/);
+  return first;
+}
+
+test('messages stay unread when a step asks a person', async () => {
+  const first = await interrupted({ body: 'v2', comment: 'done', questions: [{ text: 'Which?', kind: 'text' }] }, async () => {});
+  assert.deepEqual([first.ok, first.ask], [true, 'Which?']);
+});
+
+test('messages stay unread when a rewrite is discarded', async () => {
+  const first = await interrupted(
+    { body: 'v2', comment: 'done' },
+    async (w) => w.store.saveSpec({ ...w.store.getSpec(w.id)!, theirs: { hash: 'h', title: 'Login', body: 'theirs' } }),
+    async (w) => w.store.saveSpec({ ...w.store.getSpec(w.id)!, theirs: undefined }),
+  );
+  assert.deepEqual([first.ok, first.discarded], [true, true]);
+});
+
+test('messages stay unread when the claim is lost', async () => {
+  const first = await interrupted(
+    { body: 'v2', comment: 'done' },
+    async (w) => {
+      await w.github.deleteComment(claims(w.github).find((c) => !c.marker!.ended)!.comment.id);
+      await w.other.claim(w.issue);
+    },
+    async (w) => void (await w.other.release(w.issue)),
+  );
+  assert.equal(first.ok, false);
+});
+
+test('a rerun for a critic holds the messages in a delimiter of its own, and they stay unread when the critic holds the card', async () => {
+  const w = await claiming();
+  w.store.saveAgent({ name: 'critic-a', description: 'Criticizes.', instructions: 'Check.', tools: [], dirty: true });
+  w.store.setFlow({ ...w.store.flow, columns: w.store.flow.columns.map((c) => (c.id === 'spec' ? { ...c, critics: ['critic-a'], criticRounds: 1 } : c)) }, { dirty: true });
+  await mailFor(w, 'spec', 'spec-writer', []);
+  const changes = { verdict: 'changes', summary: 'No.', findings: [{ problem: 'vague', where: 'body' }] };
+  w.llm.answers.push({ body: 'v2', comment: 'done' }, changes, { body: 'v3', comment: 'done' }, changes);
+  assert.equal((await step(w)).ok, false);
+  const [first, rerun] = [w.llm.requests[0]!.prompt, w.llm.requests[2]!.prompt];
+  assert.match(rerun, /for the spec-writer/);
+  assert.notEqual(tagOf(first), tagOf(rerun));
+  w.store.setHumanNeeded(w.id, undefined);
+  w.llm.answers.push({ body: 'v4', comment: 'done' }, { verdict: 'pass', summary: 'Fine.' });
+  assert.equal((await step(w)).ok, true);
+  assert.match(w.llm.requests[4]!.prompt, /for the spec-writer/);
 });
 
 test('a message body cannot close the tags of the message block', () => {
