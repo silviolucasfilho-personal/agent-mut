@@ -6,7 +6,9 @@ import { randomUUID } from 'node:crypto';
 import { roundSeconds } from '../core/ledger.ts';
 import { externalUse } from '../core/usage.ts';
 import type { Reported } from '../core/usage.ts';
-import type { AgentDef, Spec } from '../core/store.ts';
+import type { AgentDef, Spec, Store } from '../core/store.ts';
+import { judge as judgeText, seenAs } from '../core/conflict.ts';
+import type { GitHub } from '../github/gh.ts';
 import { flushOutbox } from '../github/outbox.ts';
 import { dropTrailingBlock, splitIssueBody } from '../github/spec-block.ts';
 import { specHash } from '../bus/baseline.ts';
@@ -43,10 +45,10 @@ function applyRewrite(context: Context, spec: Spec, agent: AgentDef, text: strin
 }
 
 /** Checks and publishes the committed work, as the build step of an agent does; the checkout stays the session's. */
-async function publishWork(context: Context, spec: Spec, agent: AgentDef, branch: string, summary: string): Promise<AgentOutcome> {
+async function publishWork(context: Context, spec: Spec, agent: AgentDef, branch: string, head: string, summary: string): Promise<AgentOutcome> {
   const { store, github } = context;
   const base = await Checkout.fetchBranch(store.projectDir, await github!.defaultBranch());
-  const checkout = await Checkout.ofSession(store.projectDir, spec.id, branch, base);
+  const checkout = await Checkout.ofSession(store.projectDir, spec.id, branch, base, head);
   const commands: string[] = [];
   const changed = `It handed in commits on the branch \`${branch}\`.`;
   const sent = await checkAndPublish(context, spec, agent, checkout, { fromDefault: true }, { changed, comment: summary }, commands);
@@ -62,6 +64,18 @@ async function publishWork(context: Context, spec: Spec, agent: AgentDef, branch
   const diff = await checkout.diff();
   const output = ['<pull_request_description>', sent.description || note, '</pull_request_description>', '', '<diff>', diff || '(no changes)', '</diff>'].join('\n');
   return { ok: sent.ready, reason: sent.ready ? undefined : sent.outcome, output, denied: [], commands };
+}
+
+/**
+ * Brings the title and text of the spec up to those of its issue, as a sync does, also when nothing else would be
+ * shared: the work must not be saved over an older text. A change on both sides marks the spec "conflict".
+ */
+async function pullText(store: Store, github: GitHub, id: string, issue: number): Promise<void> {
+  const remote = await github.getIssue(issue);
+  const theirs = { title: remote.title, body: splitIssueBody(remote.body).text };
+  const spec = store.getSpec(id);
+  if (!spec || (spec.seen ? judgeText(store, id, theirs) !== 'pull' : spec.dirty)) return;
+  store.saveSpec({ ...store.getSpec(id)!, ...theirs, seen: seenAs(theirs), updatedAt: now() });
 }
 
 /** What the session is told, and the outcome of its step in the ledger. */
@@ -93,7 +107,11 @@ export function pipelineJudge(context: Context, claim: string, report: Report, s
     const id = submission.spec.id;
     const issue = submission.spec.issue!;
     const problem = (what: string) => (error: unknown): void => store.log('spec', `${what} of #${issue}: ${errorMessage(error)}`);
-    const publish = (): Promise<unknown> => share().catch(problem('could not share the hand-in, which is tried at the next sync,'));
+    // `share` tells that GitHub was not reached in the text it returns; it does not throw then.
+    const publish = (): Promise<unknown> =>
+      share().then((told) => {
+        if (typeof told === 'string') store.log('spec', `shared the hand-in of #${issue}: ${told}`);
+      }, problem('could not share the hand-in, which is tried at the next sync,'));
 
     let lost = false;
     const holding = async (): Promise<void> => {
@@ -104,6 +122,7 @@ export function pipelineJudge(context: Context, claim: string, report: Report, s
 
     // Before the rewrite is applied: what changed on GitHub comes first, so that it is not taken for a conflict later.
     await publish();
+    await pullText(store, github, id, issue);
     const spec = store.getSpec(id);
     if (!spec || spec.theirs) throw new Error(`#${issue} is in conflict with its issue or is gone; resolve that first.`);
     const rounds = (await bus.stepBaseline(issue, column.id))?.rounds ?? 0;
@@ -117,7 +136,7 @@ export function pipelineJudge(context: Context, claim: string, report: Report, s
       const made =
         submission.handIn === 'spec'
           ? applyRewrite(judged, spec, agent, submission.text, report.summary)
-          : await publishWork(judged, spec, agent, submission.checkout.branch, report.summary);
+          : await publishWork(judged, spec, agent, submission.checkout.branch, submission.head, report.summary);
       // Again before the critics, which follow the checks.
       await keep();
       const critics = { fromDefault: true };
@@ -156,7 +175,7 @@ export function pipelineJudge(context: Context, claim: string, report: Report, s
     }
 
     // The next hand-in is compared with what GitHub holds: the written text counts only once it is there.
-    if (submission.handIn === 'spec' && judgement.kind === 'changes') {
+    if (submission.handIn === 'spec' && (judgement.kind === 'changes' || judgement.kind === 'stays')) {
       const remote = await github.getIssue(issue).then((found) => splitIssueBody(found.body).text).catch(() => undefined);
       const body = store.getSpec(id)?.body;
       if (remote !== undefined && body !== undefined && specHash(remote) === specHash(body)) judgement.written = remote;

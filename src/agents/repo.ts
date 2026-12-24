@@ -129,6 +129,8 @@ export class Checkout {
   restarted = false;
   /** The base branch merged in by `mergeBase`; the branch's own changes are then counted from the merge base with it. */
   private base: string | undefined;
+  /** Set for a session's checkout: the one commit that is checked, compared and pushed, whatever is committed later. */
+  private tip: string | undefined;
 
   private constructor(projectDir: string, path: string, branch: string | undefined, gitDir: string, startPoint = 'HEAD', created = false) {
     this.projectDir = projectDir;
@@ -252,13 +254,15 @@ export class Checkout {
   }
 
   /**
-   * The session checkout of a spec as a checkout that can be checked and pushed; its own changes are counted from
-   * `startPoint`. It is the session's: it is not closed or discarded here.
+   * The session checkout of a spec as a checkout that can be checked and pushed up to the commit `tip`; its own changes
+   * are counted from `startPoint`. It is the session's: it is not closed or discarded here.
    */
-  static async ofSession(projectDir: string, name: string, branch: string, startPoint: string): Promise<Checkout> {
+  static async ofSession(projectDir: string, name: string, branch: string, startPoint: string, tip: string): Promise<Checkout> {
     const path = sessionPath(projectDir, name);
     const { env } = await sessionEnv(projectDir, path);
-    return new Checkout(projectDir, path, branch, env.GIT_DIR!, startPoint);
+    const checkout = new Checkout(projectDir, path, branch, env.GIT_DIR!, startPoint);
+    checkout.tip = tip;
+    return checkout;
   }
 
   /** Fetches the branch and returns its ref, or undefined when GitHub has no such branch. Any other failure is thrown. */
@@ -322,7 +326,7 @@ export class Checkout {
    * `.git`) into `dir`, which must exist and be empty. Returns the commit.
    */
   async archiveTo(dir: string): Promise<string> {
-    const commit = (await git(this.path, ['rev-parse', 'HEAD'], { env: this.env })).trim();
+    const commit = this.tip ?? (await git(this.path, ['rev-parse', 'HEAD'], { env: this.env })).trim();
     await new Promise<void>((resolve, reject) => {
       const archive = spawn('git', ['-c', 'core.hooksPath=/dev/null', 'archive', '--format=tar', commit], {
         cwd: this.path,
@@ -356,7 +360,7 @@ export class Checkout {
    */
   async ahead(): Promise<{ files: string[]; published: boolean }> {
     if (!this.branch) throw new Error('a detached checkout has no branch');
-    const ref = `refs/heads/${this.branch}`;
+    const ref = this.tip ?? `refs/heads/${this.branch}`;
     // Without rename detection, so that a file moved away is listed under its old path too.
     const touched = await git(this.projectDir, ['log', '--format=', '--name-only', '--no-renames', '-z', `${await this.since(ref)}..${ref}`]);
     const files = [...new Set(touched.split(/[\0\n]/).filter(Boolean))];
@@ -372,7 +376,7 @@ export class Checkout {
    */
   async changes(): Promise<ChangedFile[]> {
     if (!this.branch) throw new Error('a detached checkout has no branch');
-    const ref = `refs/heads/${this.branch}`;
+    const ref = this.tip ?? `refs/heads/${this.branch}`;
     // Without rename detection, so that a file moved away is listed under its old path too.
     const stat = await git(this.projectDir, ['diff', '--numstat', '--no-renames', '-z', `${await this.since(ref)}...${ref}`]);
     const changed = new Map<string, ChangedFile>();
@@ -387,7 +391,7 @@ export class Checkout {
   /** The branch's own changes as a diff, cut at `max` characters; for a critic to read. */
   async diff(max = 60_000): Promise<string> {
     if (!this.branch) throw new Error('a detached checkout has no branch');
-    const ref = `refs/heads/${this.branch}`;
+    const ref = this.tip ?? `refs/heads/${this.branch}`;
     const diff = await git(this.projectDir, ['diff', '--no-color', '--no-ext-diff', `${await this.since(ref)}...${ref}`]);
     return diff.length > max ? `${diff.slice(0, max)}\n(cut)` : diff;
   }
@@ -458,7 +462,8 @@ export class Checkout {
 
   async push(): Promise<void> {
     if (!this.branch) throw new Error('a detached checkout has no branch to push');
-    await git(this.projectDir, ['push', '--no-verify', '-q', '-u', 'origin', this.branch]);
+    const source = this.tip === undefined ? this.branch : `${this.tip}:refs/heads/${this.branch}`;
+    await git(this.projectDir, ['push', '--no-verify', '-q', '-u', 'origin', source]);
   }
 
   /** Removes the worktree. The branch and its commits stay. */

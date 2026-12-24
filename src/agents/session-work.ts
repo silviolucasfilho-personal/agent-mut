@@ -248,8 +248,8 @@ async function checkHandIn(context: Context, ref: string, claim: string, text: s
 
 /**
  * Takes the work of the holder of a claim and has `judge` judge it. A refused hand-in changes nothing. On `changes` the
- * claim is kept and the step record moves on to what was judged; otherwise the claim is released. A lapsed claim that
- * nobody else followed is claimed again, and keeps its id.
+ * claim is kept and the step record moves on to what was judged; on `stays` it is kept too; on a move or "human needed"
+ * it is released. A lapsed claim that nobody else followed is claimed again, and keeps its id.
  */
 export async function handInWork(context: Context, ref: string, claim: string, text: string | undefined, judge: Judge): Promise<Judgement> {
   const { bus } = connected(context);
@@ -277,8 +277,9 @@ export async function handInWork(context: Context, ref: string, claim: string, t
     timer.unref?.();
     const judgement = await judge(submission, keep);
     // What was judged stands, also when GitHub cannot record it.
-    if (judgement.kind === 'changes') {
-      const judged = submission.handIn === 'spec' ? { judged: specHash(submission.text) } : { head: submission.head, judged: submission.head };
+    if (judgement.kind === 'changes' || judgement.kind === 'stays') {
+      // Work that only could not move on is not marked as judged: the same work may be handed in once there is room.
+      const judged = judgement.kind === 'stays' ? {} : submission.handIn === 'spec' ? { judged: specHash(submission.text) } : { head: submission.head, judged: submission.head };
       const written = judgement.written === undefined ? {} : { specHash: specHash(judgement.written) };
       const rounds = judgement.rounds === undefined ? {} : { rounds: judgement.rounds };
       await bus.judgeStep(issue, submission.column.id, { ...judged, ...written, ...rounds }).catch(problem('could not update the step record'));

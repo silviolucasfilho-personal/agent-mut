@@ -34,6 +34,7 @@ function briefText(brief: Brief): string {
 
 /** What a hand-in led to, as text. Findings may quote others, so they are between tags like the spec of a brief. */
 function handInText({ kind, message }: Judgement): string {
+  if (kind === 'stays') return `${message} You keep the claim: hand in again later, or release it with agent_mut_give_up.`;
   if (kind !== 'changes') return `${message} Your claim is released.`;
   const token = randomBytes(8).toString('hex');
   return [

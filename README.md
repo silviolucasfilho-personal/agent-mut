@@ -268,8 +268,9 @@ an agent of agent-mut. It needs GitHub, and the specs must be shared.
   with the whole rewritten spec as `text`; for one that commits, without it, after committing everything in the
   checkout. `tokensIn`, `tokensOut` and `cost` are optional. The summary is posted on the issue. agent-mut then runs the
   checks and the column's critics, publishes the branch as for its own agent, and moves the card or marks it "human
-  needed"; the claim is released. When a check or a critic asks for changes, you get the findings, keep the claim and
-  hand in again, up to the column's round limit (`criticRounds`). A hand-in is refused, with the reason, when another
+  needed"; the claim is released. When the card stays where it is, for example because the next column is full, you keep
+  the claim. When a check or a critic asks for changes, you get the findings, keep the claim and
+  hand in again, up to the column's round limit (`criticRounds`). Only the commit that was checked is pushed. A hand-in is refused, with the reason, when another
   holds the spec, the text changed on GitHub since your take, the checkout has uncommitted changes, there is no new
   commit, or the same text was judged already. The Steps tab shows the step with your harness and machine, without token
   or cost figures you did not report; it counts nothing against the spec's budget, while the critics do.

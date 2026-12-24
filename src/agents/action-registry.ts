@@ -317,7 +317,7 @@ export const TOOL_DEFS: Record<string, ActionDef> = {
     ['spec'],
   ),
   hand_in: define(
-    'Hands in the work of a taken spec: the whole rewritten spec in `text`, or without it the commits on the spec\'s branch. Runs the checks and critics, opens the pull request and moves the card or marks it "human needed"; when changes are asked for, you keep the claim and hand in again.',
+    'Hands in the work of a taken spec: the whole rewritten spec in `text`, or without it the commits on the spec\'s branch. Runs the checks and critics, opens the pull request and moves the card or marks it "human needed"; when changes are asked for, you keep the claim and hand in again. You also keep it when the card stays where it is.',
     {
       spec: text('The spec, "#N".'),
       claim: text('The claim id that agent_mut_take returned.'),

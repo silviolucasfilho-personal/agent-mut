@@ -4,7 +4,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Component } from '../a2ui/protocol.ts';
 import { harnessById, harnessSetting } from '../agents/harness.ts';
@@ -526,6 +526,8 @@ export class Store extends EventEmitter {
   private flowValue: Flow;
   private meta: Meta;
   private readonly specMap = new Map<string, Spec>();
+  /** The mark of each spec file as this store last read or wrote it (see `refresh`). */
+  private readonly specFiles = new Map<string, string>();
   private readonly agentMap = new Map<string, AgentDef>();
   private readonly runMap = new Map<string, RunRecord>();
   private remoteRunsValue: RemoteRuns = { runs: [] };
@@ -609,6 +611,7 @@ export class Store extends EventEmitter {
       const { meta, body } = decodeDoc(readFileSync(join(this.dir, 'specs', file), 'utf8'));
       const id = file.slice(0, -3);
       if (!SAFE_ID.test(id)) continue;
+      this.specFiles.set(id, this.fileMark(id));
       this.specMap.set(id, {
         id,
         title: typeof meta.title === 'string' ? meta.title : id,
@@ -747,7 +750,7 @@ export class Store extends EventEmitter {
     this.writeFlow();
     this.writeMeta();
     const columns = new Set(this.flowValue.columns.map((c) => c.id));
-    for (const spec of this.specMap.values()) {
+    for (const spec of this.allSpecs()) {
       if (!columns.has(spec.column)) this.saveSpec({ ...spec, column: fallbackColumn(this.flowValue), dirty: true });
     }
     this.emit('change', 'flow');
@@ -778,22 +781,42 @@ export class Store extends EventEmitter {
 
   // Specs
 
+  /** Changes with every write of the spec's file (each replaces the file); empty when there is none. */
+  private fileMark(id: string): string {
+    const found = statSync(join(this.dir, 'specs', `${id}.md`), { throwIfNoEntry: false });
+    return found ? `${found.ino} ${found.mtimeMs} ${found.size}` : '';
+  }
+
+  /**
+   * Reads a spec again when another process wrote its file, such as a hand-in while the web app runs, so that a later
+   * save here does not undo what it wrote.
+   */
+  private refresh(id: string): void {
+    const mark = this.fileMark(id);
+    if (!this.specMap.has(id) || mark === '' || mark === this.specFiles.get(id)) return;
+    this.specFiles.set(id, mark);
+    const read = new Store(this.projectDir, { readOnly: true }).specMap.get(id);
+    if (read) this.specMap.set(id, read);
+  }
+
   /** The specs on the board: archived specs are left out. */
   specs(): Spec[] {
-    return [...this.specMap.values()].filter((spec) => !spec.archived);
+    return this.allSpecs().filter((spec) => !spec.archived);
   }
 
   /** The archived specs. */
   archivedSpecs(): Spec[] {
-    return [...this.specMap.values()].filter((spec) => spec.archived);
+    return this.allSpecs().filter((spec) => spec.archived);
   }
 
   /** Every spec, archived or not: what sync has to look at. */
   allSpecs(): Spec[] {
+    for (const id of this.specMap.keys()) this.refresh(id);
     return [...this.specMap.values()];
   }
 
   getSpec(id: string): Spec | undefined {
+    this.refresh(id);
     return this.specMap.get(id);
   }
 
@@ -808,7 +831,7 @@ export class Store extends EventEmitter {
   specByRef(ref: string): Spec | undefined {
     const text = ref.trim();
     const issue = /^#?(\d+)$/.exec(text)?.[1];
-    return issue === undefined ? this.specMap.get(text) : this.specByIssue(Number(issue));
+    return issue === undefined ? this.getSpec(text) : this.specByIssue(Number(issue));
   }
 
   createSpec(input: { title: string; body?: string; column?: string; issue?: number }): Spec {
@@ -838,6 +861,7 @@ export class Store extends EventEmitter {
     this.specMap.set(spec.id, spec);
     const { id: _id, body, ...meta } = spec;
     writeAtomic(join(this.dir, 'specs', `${spec.id}.md`), encodeDoc(meta, body));
+    this.specFiles.set(spec.id, this.fileMark(spec.id));
     this.emit('change', 'specs');
   }
 
@@ -857,7 +881,7 @@ export class Store extends EventEmitter {
    * so that two steps of the same spec never get the same number. 0 when the spec does not exist.
    */
   countTrace(id: string): number {
-    const spec = this.specMap.get(id);
+    const spec = this.getSpec(id);
     if (!spec) return 0;
     const n = (spec.traceCount ?? 0) + 1;
     this.saveSpec({ ...spec, traceCount: n });
@@ -866,7 +890,7 @@ export class Store extends EventEmitter {
 
   /** Archives a spec: its issue is closed as "not planned" on the next sync. */
   archiveSpec(id: string): Spec {
-    const spec = this.specMap.get(id);
+    const spec = this.getSpec(id);
     if (!spec) throw new Error('That spec no longer exists.');
     const next: Spec = { ...spec, archived: true, humanNeeded: undefined, humanQuestions: undefined, dirty: true, updatedAt: new Date().toISOString() };
     this.saveSpec(next);
@@ -875,7 +899,7 @@ export class Store extends EventEmitter {
 
   /** Restores an archived spec to the first column, replacing whatever column it had; its issue is reopened on the next sync. */
   restoreSpec(id: string): Spec {
-    const spec = this.specMap.get(id);
+    const spec = this.getSpec(id);
     if (!spec) throw new Error('That spec no longer exists.');
     const next: Spec = { ...spec, archived: undefined, column: fallbackColumn(this.flowValue), dirty: true, updatedAt: new Date().toISOString() };
     this.saveSpec(next);
@@ -884,7 +908,7 @@ export class Store extends EventEmitter {
 
   /** Marks a spec as waiting for a person, with the reason and the questions; `undefined` clears the mark and the questions. */
   setHumanNeeded(id: string, reason: string | undefined, questions?: HumanQuestions): void {
-    const spec = this.specMap.get(id);
+    const spec = this.getSpec(id);
     const asked = reason === undefined ? undefined : questions;
     if (!spec || (spec.humanNeeded === reason && JSON.stringify(spec.humanQuestions) === JSON.stringify(asked))) return;
     this.saveSpec({ ...spec, humanNeeded: reason, humanQuestions: asked, dirty: true, updatedAt: new Date().toISOString() });

@@ -691,6 +691,99 @@ test('`keep` renews the claim and the record of a hand-in past their first time 
   assert.equal(await s.one.bus.handingIn(s.issue, s.claim), false);
 });
 
+for (const [sharing, share] of [
+  ['a share with nothing unshared does nothing', async (s: Awaited<ReturnType<typeof board>>) => (s.store.unshared() ? syncAll(s.store, s.github) : undefined)],
+  ['automatic sync is off', async () => undefined],
+] as const) {
+  test(`a person's edit made before take is no conflict after the hand-in when ${sharing}`, async () => {
+    const s = await board([{ title: 'Greet', column: 'plan' }]);
+    const issue = s.issues[0]!;
+    await s.github.editIssue(issue, { body: 'A person changed it.' });
+    const one = s.session('p-one');
+    const { claim } = await takeSpec(one, `#${issue}`);
+    const judge = pipelineJudge(one, claim, { summary: 'Did it.' }, () => share(s));
+    assert.equal((await handInWork(one, `#${issue}`, claim, 'New.', judge)).kind, 'moved');
+    await syncAll(s.store, s.github);
+    assert.equal(s.store.getSpec(s.ids[0]!)!.theirs, undefined);
+    assert.equal((await s.github.getIssue(issue)).body.startsWith('New.'), true);
+  });
+
+  test(`check results of committed work are written into the newest text when ${sharing}`, async () => {
+    const s = await gated('build');
+    await s.github.editIssue(s.issue, { body: 'A person changed it.' });
+    commit(s.path, 'one.txt');
+    s.answers.push(PASS);
+    const judge = pipelineJudge(s.one, s.claim, { summary: 'Did it.' }, () => share(s));
+    assert.equal((await handInWork(s.one, `#${s.issue}`, s.claim, undefined, judge)).kind, 'moved');
+    await syncAll(s.store, s.github);
+    assert.equal(s.spec().theirs, undefined);
+    assert.equal((await s.github.getIssue(s.issue)).body.startsWith('A person changed it.'), true);
+  });
+}
+
+test('a commit made while the checks run is not pushed', async () => {
+  const s = await gated('build');
+  const checked = commit(s.path, 'one.txt');
+  let late: string | undefined;
+  s.one.checks = {
+    execute: async () => {
+      late ??= commit(s.path, 'late.txt');
+      return { code: 0, stdout: '', stderr: '' };
+    },
+    developerDir: null,
+  };
+  s.answers.push(PASS);
+  assert.equal((await s.hand()).kind, 'moved');
+  const branch = branchName(s.spec());
+  assert.ok(late);
+  assert.equal(git(s.dir, 'ls-remote', 'origin', `refs/heads/${branch}`).split('\t')[0], checked);
+  assert.equal(git(s.dir, 'rev-parse', `refs/heads/${branch}`), late);
+});
+
+test('committed work: after `changes` of a critic the next hand-in uses the open pull request', async () => {
+  const s = await gated('build');
+  commit(s.path, 'one.txt');
+  s.answers.push(CHANGES, PASS);
+  assert.equal((await s.hand()).kind, 'changes');
+  assert.equal(s.github.pullRequests.length, 1);
+  const second = commit(s.path, 'two.txt');
+  assert.equal((await s.hand()).kind, 'moved');
+  assert.equal(s.github.pullRequests.length, 1);
+  assert.equal(git(s.dir, 'ls-remote', 'origin', `refs/heads/${branchName(s.spec())}`).split('\t')[0], second);
+});
+
+test('a hand-in whose card stays keeps the claim, and the same text can be handed in once there is room', async () => {
+  const s = await taken('plan');
+  const full = ['A', 'B', 'C'].map((title) => s.store.createSpec({ title, column: 'build' }).id);
+  const hand = () => handInWork(s.one, `#${s.issue}`, s.claim, 'New.', pipelineJudge(s.one, s.claim, { summary: 'Did it.' }, () => syncAll(s.store, s.github)));
+  const first = await hand();
+  assert.equal(first.kind, 'stays');
+  assert.match(first.message, /holds its limit/);
+  assert.equal((await s.one.bus.claimRecord(s.issue, s.claim))!.live, true);
+  for (const id of full) s.store.archiveSpec(id);
+  assert.equal((await hand()).kind, 'moved');
+});
+
+test('a running workspace does not undo the rewrite and the move of a hand-in when it next saves the spec', async () => {
+  const s = await taken('plan');
+  const id = s.ids[0]!;
+  const running = new Store(s.dir);
+  const other = new Store(s.dir);
+  const context = { ...s.one, store: other };
+  const judge = pipelineJudge(context, s.claim, { summary: 'Did it.' }, async () => undefined);
+  assert.equal((await handInWork(context, `#${s.issue}`, s.claim, 'New.', judge)).kind, 'moved');
+  running.saveSpec({ ...running.getSpec(id)!, dirty: true });
+  const saved = new Store(s.dir).getSpec(id)!;
+  assert.deepEqual([saved.body, saved.column], ['New.', 'build']);
+});
+
+test('the text that `share` returns is logged', async () => {
+  const s = await taken('plan');
+  const judge = pipelineJudge(s.one, s.claim, { summary: 'Did it.' }, async () => 'Not shared yet, GitHub could not be reached: down');
+  await s.hand(judge, 'New.');
+  assert.ok(s.store.activity().some((entry) => entry.message.includes('GitHub could not be reached: down')));
+});
+
 /** The MCP tools of a server whose peer is of `harness`, with a `call` that fails the test on a tool error. */
 function mcp(s: Awaited<ReturnType<typeof board>>, harness: string) {
   const tools = createTools({
