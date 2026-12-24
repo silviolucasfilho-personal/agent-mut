@@ -78,7 +78,7 @@ test('a view filters, sorts and limits the Steps list, and the total and the sum
 
 test('a view filters, sorts and limits the Agents list, the Flow columns and the Screens list', () => {
   const store = new Store(tempProject());
-  const named = agentData(store, new Map(), [dataChange({ sort: [{ field: 'name', direction: 'desc' }], limit: 1 }, 'agents_list')]) as Array<{ name: string }>;
+  const named = agentData(store, [dataChange({ sort: [{ field: 'name', direction: 'desc' }], limit: 1 }, 'agents_list')]) as Array<{ name: string }>;
   assert.equal(named.length, 1);
   assert.equal(named[0]!.name, store.agents().map((agent) => agent.name).sort().at(-1));
   const closing = store.flow.columns.filter((column) => column.closes).length;

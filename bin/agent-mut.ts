@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import { Store } from '../src/core/store.ts';
 import { describeReport, syncAll } from '../src/github/sync.ts';
+import { instructionsCopy } from '../src/agents/instructions.ts';
 import { stepRecorder } from '../src/agents/step-trace.ts';
 import { guarded, langfuseConfig, noopLangfuse, scrubSecrets } from '../src/langfuse.ts';
 import type { Langfuse } from '../src/langfuse.ts';
@@ -113,7 +114,7 @@ async function main(): Promise<number> {
   const share = async (target: Store): Promise<string | undefined> => {
     if (!github || values['no-auto-sync'] || !target.autoSync || !target.unshared()) return undefined;
     try {
-      return describeReport(await syncAll(target, github, { record: stepRecorder({ store: target, github, langfuse }) }));
+      return describeReport(await syncAll(target, github, { record: stepRecorder({ store: target, github, langfuse }), instructions: instructionsCopy(target, safeLangfuse()) }));
     } catch (error) {
       return `Not shared yet, GitHub could not be reached: ${error instanceof Error ? error.message : String(error)}`;
     }

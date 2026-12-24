@@ -6,6 +6,7 @@ import type { StepRecorder } from '../agents/step-trace.ts';
 import type { Store } from '../core/store.ts';
 import type { GitHub } from './gh.ts';
 import { describeReport, syncOnce } from './sync.ts';
+import type { InstructionsCopy } from './sync.ts';
 
 export interface AutoSyncOptions {
   /** Time between scheduled syncs. */
@@ -29,6 +30,8 @@ export interface AutoSyncHooks {
   problem(text: string): void;
   /** Records the `sync-spec` step of each spec a sync changed; left out, nothing is recorded. */
   record?: StepRecorder;
+  /** Copies changed agent instructions to Langfuse; left out when Langfuse is off. */
+  instructions?: InstructionsCopy;
   /** Moves a card that was moved on the GitHub Project, as a move by hand does. */
   move?: (specId: string, column: string) => void;
 }
@@ -147,7 +150,7 @@ export class AutoSync {
     let problem = '';
     try {
       // Asked per spec while the sync runs: the user may open the editor after it started.
-      const report = await syncOnce(this.store, this.github, { keep: (specId) => this.hooks.editing() === specId, record: this.hooks.record, move: this.hooks.move });
+      const report = await syncOnce(this.store, this.github, { keep: (specId) => this.hooks.editing() === specId, record: this.hooks.record, move: this.hooks.move, instructions: this.hooks.instructions });
       // A sync that moved nothing says nothing.
       if (report.pushed + report.pulled + report.comments > 0) this.store.log('sync', `Automatic ${describeReport({ ...report, notes: [] }).replace(/^S/, 's')}`);
       problem = [...report.notes, ...(report.project ? [report.project] : [])].join(' ');

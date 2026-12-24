@@ -292,9 +292,6 @@ export class Dashboard {
     this.surfaces.setData(APP_SURFACE, '/status', text);
   }
 
-  /** Where each agent's instructions came from at its last step: the Langfuse prompt version, or local when it is absent. */
-  private readonly promptVersions = new Map<string, number>();
-
   /** The page of a spec's Langfuse session; set once Langfuse is connected and the project id is known. */
   private traceLink: ((spec: Spec) => string | undefined) | undefined;
 
@@ -435,13 +432,6 @@ export class Dashboard {
     return result;
   }
 
-  /** Remembers the prompt version an agent's step ran on (undefined: local instructions) and shows it in the Agents tab. */
-  setPromptVersion(agent: string, version: number | undefined): void {
-    if (version === undefined) this.promptVersions.delete(agent);
-    else this.promptVersions.set(agent, version);
-    this.surfaces.setData(APP_SURFACE, '/agents', this.agentsModel());
-  }
-
   /**
    * Redraws the board from the store. A dragged card may already sit in another column on the
    * screen; after a refused move the store is unchanged, so this puts the card back.
@@ -561,7 +551,7 @@ export class Dashboard {
 
   /** The Agents tab, with the view of its list. */
   private agentsModel(): Json {
-    return agentData(this.store, this.promptVersions, this.viewChanges('agents'));
+    return agentData(this.store, this.viewChanges('agents'));
   }
 
   /** Recomputes `/steps`, keeping the count; the pickers are rebuilt only when their options changed. */
@@ -1115,7 +1105,8 @@ export class Dashboard {
       for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) this.surfaces.setData(id, '/settings', settingsData(this.store, this.apiKeySet));
     }
     // The filter is applied again, so a new line shows at once when it matches, and only then.
-    if (views || kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/log', this.logModel());
+    // The buttons of the Langfuse prompts that differ follow the agents.
+    if (views || kinds.has('log') || kinds.has('agents')) this.surfaces.setData(APP_SURFACE, '/log', this.logModel());
     // The numbers of the lines above the viewed lists follow the data they count.
     if (structure || kinds.has('specs') || kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
     if (kinds.has('runs') || kinds.has('specs')) this.surfaces.setData(APP_SURFACE, '/run', runData(this.store));

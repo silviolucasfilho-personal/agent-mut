@@ -35,6 +35,7 @@ import { showHealth } from '../agents/actions/doctor.ts';
 import { openLangfusePanel } from '../agents/actions/langfuse.ts';
 import { HISTORY_SECTION } from '../agents/views/panels.ts';
 import { pushPrompts, promptStatus } from '../agents/prompts.ts';
+import { instructionsCopy } from '../agents/instructions.ts';
 import { stepRecorder } from '../agents/step-trace.ts';
 import type { Langfuse } from '../langfuse.ts';
 import type { LangfuseReader } from '../langfuse-read.ts';
@@ -255,7 +256,7 @@ export async function sync(ctx: CommandContext): Promise<number> {
     process.stderr.write('No GitHub repository was found. Run inside a repository that `gh` can reach, or pass --repo.\n');
     return 1;
   }
-  const report = await syncAll(store, github, { record: stepRecorder({ store, github, langfuse }) });
+  const report = await syncAll(store, github, { record: stepRecorder({ store, github, langfuse }), instructions: instructionsCopy(store, ctx.safeLangfuse()) });
   process.stdout.write(`${describeReport(report)}\n`);
   return report.notes.length > 0 ? 1 : 0;
 }

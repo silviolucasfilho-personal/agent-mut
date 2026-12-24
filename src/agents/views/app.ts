@@ -374,7 +374,10 @@ export function activityTab(ui: Builder, ctx: AppContext): string {
   const filter = { text: bind('/activityFilter/text'), agent: bind('/activityFilter/agent') };
   const agents = [{ label: 'All', value: '' }, ...agentNames(ctx.store.activity()).map((name) => ({ label: name, value: name }))];
   const more = ui.add('Button', { child: ui.text(bind('label')), action: event('activity.more') }, 'activity_more');
+  const prompt = { name: bind('name'), description: bind('description'), instructions: bind('instructions'), tools: bind('tools') };
+  const copy = ui.add('Button', { child: ui.text(bind('label')), action: event('agent.save', prompt) }, 'activity_copy_prompt');
   return ui.column([
+    ui.row(each('/log/differs', copy), {}, 'activity_differs_row'),
     ui.add('ChoicePicker', { label: 'Agent', options: agents, value: filter.agent, variant: 'mutuallyExclusive', displayStyle: 'chips' }, 'activity_agent'),
     ui.row(
       [

@@ -80,6 +80,9 @@ export async function createRealLangfuse(config: LangfuseConfig, content: Conten
   sdk.start();
   const client = new LangfuseClient(credentials);
 
+  // Prompts written here: the cached version is older, so the next read goes to Langfuse.
+  const written = new Set<string>();
+
   return {
     enabled: true,
     host: hostOf(config.baseUrl),
@@ -91,7 +94,8 @@ export async function createRealLangfuse(config: LangfuseConfig, content: Conten
       // answered here; any other error is thrown, and the guard reports it and marks the prompt unreachable.
       let prompt: any;
       try {
-        prompt = await (client.prompt as any).get(name, { cacheTtlSeconds: 60, fetchTimeoutMs: 5000, maxRetries: 1 });
+        prompt = await (client.prompt as any).get(name, { cacheTtlSeconds: written.has(name) ? 0 : 60, fetchTimeoutMs: 5000, maxRetries: 1 });
+        written.delete(name);
       } catch (error) {
         if (/not found|404/i.test(messageOf(error))) return { text: fallback, version: 0, isFallback: true, type: 'text' };
         throw error;
@@ -108,6 +112,7 @@ export async function createRealLangfuse(config: LangfuseConfig, content: Conten
 
     async createPrompt(name, text): Promise<void> {
       await client.prompt.create({ name, type: 'text', prompt: text, labels: ['production'] });
+      written.add(name);
     },
 
     trace<T>(options: TraceOptions, fn: (recorder: TraceRecorder) => Promise<T>): Promise<T> {

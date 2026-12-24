@@ -109,7 +109,7 @@ test('with Langfuse on, opening the panel shows the rows of langfuse status and 
   const status = await promptStatus(s.store, langfuseOf(s.runtime.context));
   assert.deepEqual(s.panel().prompts, { state: '', rows: promptRows(status) });
   assert.deepEqual(s.panel().prompts.rows, [
-    { agent: 'planner', source: 'Langfuse agent-mut/planner v4' },
+    { agent: 'planner', source: 'local instructions (the Langfuse prompt agent-mut/planner v4 differs)' },
     { agent: 'spec-writer', source: 'local instructions' },
   ]);
   assert.equal(s.reader.queries.length, 0, 'no trace is read before Search');
@@ -134,7 +134,7 @@ test('Create missing prompts creates only the missing ones, leaves the others as
   assert.equal(s.panel().push, 'agent-mut/planner: exists (v4), left as it is\nagent-mut/spec-writer: created');
   assert.deepEqual(
     s.panel().prompts.rows.map((row) => row.source),
-    ['Langfuse agent-mut/planner v4', 'Langfuse agent-mut/spec-writer v1'],
+    ['local instructions (the Langfuse prompt agent-mut/planner v4 differs)', 'Langfuse agent-mut/spec-writer v1'],
   );
   assert.match(statusOf(s.surfaces), /^Created 1 missing prompt;/);
 });

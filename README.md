@@ -1336,8 +1336,8 @@ builder · call-model · request 7 · edit_file src/agents/chat.ts · 3 min
 
 ## Langfuse
 
-agent-mut can send every model call to [Langfuse](https://langfuse.com) as a trace and read
-the agents' instructions from Langfuse prompts. It is on when `LANGFUSE_PUBLIC_KEY`,
+agent-mut can send every model call to [Langfuse](https://langfuse.com) as a trace and keep a
+copy of the agents' instructions as Langfuse prompts. It is on when `LANGFUSE_PUBLIC_KEY`,
 `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` are all set in the environment of the agent-mut
 process and `AGENT_MUT_LANGFUSE` is not `off`. Otherwise nothing is imported, sent or fetched.
 The keys are read from the environment only; they are never stored or shown.
@@ -1346,7 +1346,7 @@ The header's *Langfuse* button, there whether Langfuse is on or off, opens the *
 off the panel holds only the sentence that says so. Otherwise it has three sections:
 
 - **Prompts:** the rows of `agent-mut langfuse status`, read when the panel opens: per agent, the prompt and version
-  in use, or "local instructions". *Create missing prompts* (admins only) does what `agent-mut langfuse push` does,
+  that is a copy of its instructions, or "local instructions" (with the version that differs, if one does). *Create missing prompts* (admins only) does what `agent-mut langfuse push` does,
   shows its text and reads the rows again; it never overwrites a prompt.
 - **Traces:** the filters Issue (a whole number), Step, Outcome ("All" or one of the outcomes below) and Run, and the
   box "Show cost" (off each time the panel opens). Nothing is read until *Search*, which lists the rows of `agent-mut
@@ -1431,19 +1431,20 @@ step keep their 5 seconds.
   `trace content: <mode>` while Langfuse is connected.
 - **One generation per request.** Spans of the Anthropic SDK itself (`anthropic.messages.create`) are
   not sent, so a request through the Anthropic API is counted once, in `call-model`.
-- **Prompts.** The instructions of agent `<name>` are the text prompt `agent-mut/<name>` with the
-  label `production`, fetched before each step (60 seconds cache, 5 seconds timeout) and cut to
-  20,000 characters. A missing prompt, a chat prompt or a failure means the local instructions
-  are used, and the step goes on. The lines agent-mut adds around the instructions, and the
-  agent's tools, harness and model, do not come from Langfuse. The local copy is refreshed
-  from the prompt without marking the agent as changed. Whoever may edit prompts in your
-  Langfuse project therefore controls what the agents do; an edit there is not copied to the
-  agent's issue and does not switch tools off.
-- **Saving.** Saving an agent with changed instructions (admin only) also creates a new version
-  of its prompt. `agent-mut langfuse push` creates the prompt of every agent that has none and
-  never overwrites one; `agent-mut langfuse status` shows, per agent, the prompt and version in
-  use, or that the local instructions are used. The Agents tab shows the same after an agent's
-  step, and the activity log says when a step ran on another version than the one before.
+- **Prompts.** The agent's issue is the truth for its instructions; Langfuse only receives a copy,
+  the text prompt `agent-mut/<name>` with the label `production`. An edit in Langfuse never changes
+  what an agent runs with. The prompt is read before each step and at each sync (60 seconds cache,
+  5 seconds timeout); when it differs, the activity log says so once for each such prompt, and the
+  Activity tab has a **Copy into `<name>`** button that saves its text (cut to 20,000 characters)
+  as the agent's instructions (admin only). A chat prompt is ignored.
+- **Copying.** Saving an agent with changed instructions (admin only), or a sync that finds them
+  changed since the last copy, creates a new version of the prompt; a missing prompt is created.
+  The hash of the copied instructions is kept in the settings block of the agent's issue, so every
+  workspace knows it. While there is no hash yet, an existing prompt is never overwritten. A failed
+  copy is made by a later sync. At a sync only an admin's workspace writes, and only for an issue
+  that an admin edited last. `agent-mut langfuse push` creates the prompt of every agent that has
+  none; `agent-mut langfuse status` shows, per agent, whether its prompt is a copy of the
+  instructions or differs.
 - A Langfuse failure never fails a step; it is reported once in the activity log.
 - Tests set `AGENT_MUT_LANGFUSE=off` when they start the CLI.
 
