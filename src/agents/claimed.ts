@@ -62,12 +62,13 @@ export async function withClaim(context: Context, specId: string, step: (context
     store.log(agent, `${message} ("${spec.title}")`);
     dashboard.status(`⚠ ${message}`);
   };
-  let files: string[];
+  let files: string[] = [];
+  /** Why the plan's files cannot be leased. The step then ends below, where a claim handed to it is released. */
+  let badFiles: string | undefined;
   try {
-    files = store.getAgent(agent)!.tools.includes('edit') ? planFiles(spec.body) : [];
+    if (store.getAgent(agent)!.tools.includes('edit')) files = planFiles(spec.body);
   } catch (error) {
-    problem(`did not start: ${errorMessage(error)}`);
-    return failed(errorMessage(error));
+    badFiles = errorMessage(error);
   }
   store.setRunning(specId, true);
   const stopHeartbeat = startHeartbeat(bus);
@@ -75,10 +76,14 @@ export async function withClaim(context: Context, specId: string, step: (context
     let assigned = false;
     try {
       assigned = (await bus.assignedOnly(issue)).length > 0;
-      if (!assigned && (await bus.claim(issue)).created) bus.setStepClaim(issue, true);
+      if (!assigned && badFiles === undefined && (await bus.claim(issue)).created) bus.setStepClaim(issue, true);
     } catch (error) {
       problem(`did not start: ${errorMessage(error)}`);
       return { ...failed(errorMessage(error)), ...(error instanceof HeldError ? { held: true } : {}) };
+    }
+    if (assigned && badFiles !== undefined) {
+      problem(`did not start: ${badFiles}`);
+      return failed(badFiles);
     }
     if (assigned) {
       // `step` marks the spec running itself, before anything it waits for.
@@ -102,6 +107,10 @@ export async function withClaim(context: Context, specId: string, step: (context
       if (lost) throw new Error(lost);
     };
     try {
+      if (badFiles !== undefined) {
+        problem(`did not start: ${badFiles}`);
+        return failed(badFiles);
+      }
       if (files.length > 0) {
         try {
           lease = await bus.lease(issue, files);

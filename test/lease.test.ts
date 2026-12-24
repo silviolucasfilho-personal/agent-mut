@@ -177,6 +177,27 @@ test('a build step leases the files of its plan and ends the lease with the step
   assert.match((await bad.step()).reason!, /"\/etc\/x" is not a path inside the repository/);
 });
 
+test('a hand move into Build whose plan names a path outside the repository leaves no claim open', async () => {
+  const w = await building('## Files\n- `/etc/x`');
+  w.store.saveSpec({ ...w.store.getSpec(w.id)!, column: 'plan' });
+  await w.act('spec.move', { card: w.id, column: 'build' });
+  await settle();
+  assert.deepEqual([w.store.getSpec(w.id)!.column, open(w.github, 'claim')], ['build', ['p-other']]);
+  assert.ok(w.store.activity().some((e) => /did not start: .*not a path inside the repository/.test(e.message)));
+});
+
+test('the lease of a peer that is gone stops blocking', async () => {
+  const { github, one, other } = await two();
+  await one.lease(1, ['src/**'], 30);
+  // More than 10 minutes without a refresh of `one`, well inside the lease's 30.
+  github.advance(11 * 60_000);
+  await other.refresh();
+  await other.claim(2);
+  assert.equal(await other.leasedBy(['src/a.ts']), undefined);
+  await other.lease(2, ['src/a.ts']);
+  assert.deepEqual(open(github, 'lease').includes('p-two'), true);
+});
+
 test('a run does not claim a spec whose files are leased, and a step refused later releases its claim', async () => {
   const w = await building();
   await w.other.lease(w.theirs, ['src/**']);
