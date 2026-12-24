@@ -241,7 +241,7 @@ export async function config(ctx: CommandContext): Promise<number> {
 }
 
 export async function sync(ctx: CommandContext): Promise<number> {
-  const { port, store, github, langfuse } = ctx;
+  const { port, store, github } = ctx;
   if (ctx.values['dry-run']) return await dryRunCommand(ctx, 'sync.run', {});
   if (await liveSnapshot(port, store.projectDir)) {
     const { report, error } = await postAction(port, APP_SURFACE, 'sync.run', {});
@@ -256,9 +256,37 @@ export async function sync(ctx: CommandContext): Promise<number> {
     process.stderr.write('No GitHub repository was found. Run inside a repository that `gh` can reach, or pass --repo.\n');
     return 1;
   }
-  const report = await syncAll(store, github, { record: stepRecorder({ store, github, langfuse }), instructions: instructionsCopy(store, ctx.safeLangfuse()) });
+  return await syncHere(ctx, github);
+}
+
+/** A sync in this process, with its report printed. */
+async function syncHere(ctx: CommandContext, github: GitHub, options: { restore?: boolean } = {}): Promise<number> {
+  const { store, langfuse } = ctx;
+  const report = await syncAll(store, github, { ...options, record: stepRecorder({ store, github, langfuse }), instructions: instructionsCopy(store, ctx.safeLangfuse()) });
   process.stdout.write(`${describeReport(report)}\n`);
   return report.notes.length > 0 ? 1 : 0;
+}
+
+/**
+ * `agent-mut rebuild`: recreates the workspace from GitHub, as the first sync of an empty project does. It adds to and
+ * updates `.agent-mut/` and clears nothing, so what is only there stays.
+ */
+export async function rebuild(ctx: CommandContext): Promise<number> {
+  const { values, positionals, port, store, github } = ctx;
+  if (values['dry-run'] || positionals.length > 1) {
+    process.stderr.write('Usage: agent-mut rebuild [--repo <owner/name>]\n');
+    return 2;
+  }
+  // A running workspace holds its state in memory and would not see the files written here.
+  if (await liveSnapshot(port, store.projectDir)) {
+    process.stderr.write('The workspace is running: stop it, then run `agent-mut rebuild`.\n');
+    return 1;
+  }
+  if (!github) {
+    process.stderr.write('No GitHub repository was found. Run inside a repository that `gh` can reach, or pass --repo.\n');
+    return 1;
+  }
+  return await syncHere(ctx, github, { restore: true });
 }
 
 /** `agent-mut project connect [number]`. A running workspace gets the link from the flow issue at its next sync. */

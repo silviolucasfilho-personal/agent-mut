@@ -60,6 +60,7 @@ panel ("Not checked yet." before any check).
 agent-mut [serve]            start the workspace
 agent-mut doctor [--json]    check that everything a run needs is in place, and say what to fix
 agent-mut sync               share and pull through GitHub issues
+agent-mut rebuild            recreate .agent-mut/ from GitHub (see "Rebuild from GitHub")
 agent-mut project connect [number]  show the board on a GitHub Project (see "The GitHub Project")
 agent-mut spec new <title>   create a spec (the body is read from stdin when piped)
 agent-mut status             print the board
@@ -1515,6 +1516,19 @@ machines can give two steps the same id: such a trace shows two root observation
 Any issue you label `spec` on GitHub appears on the board at the next sync. Moving
 it there is changing its `flow:` label. A local change that has not been shared yet
 wins over the remote copy; otherwise the remote copy wins. A spec's title and text are the exception, below.
+
+### Rebuild from GitHub
+
+`agent-mut rebuild`, and the first sync of an empty project, recreate the workspace from GitHub. Only the repository
+name is needed: that of the clone, `--repo <owner/name>`, or the one kept in `.agent-mut/meta.json`.
+
+- **Restored:** specs, the flow with its budget limits, agents with their tools and roles, saved screens and
+  customizations, the posted steps (so the Steps tab, Insights and budget usage count them) and the records of runs.
+  A restored run has its times, state, specs and totals, but no step messages or stop reason: those are never posted.
+  Agents are those of GitHub: a default agent that is not there is not added again.
+- **Kept:** `rebuild` clears nothing. The activity log, chats, records not posted yet and old history stay as they are.
+  Like a sync, it also shares local changes and posts waiting records.
+- It does not run while the workspace is running: stop it first.
 
 ### The GitHub Project
 

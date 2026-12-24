@@ -239,13 +239,64 @@ export async function closeDeadRuns(store: Store, github: GitHub, alive: () => b
   }
 }
 
-/** Keeps the open run issues for the views. Never throws: after a failure what was read before stays. */
-export async function refreshRuns(store: Store, github: GitHub): Promise<{ problem?: string }> {
+/**
+ * The record of an ended run, from the block of its issue. It has no `outbox`, so it is never posted again. The card ids
+ * in the block are those of the machine that ran it, so specs are found by their issue. The steps and the stop reason are
+ * not restored: their text was never posted.
+ */
+function recordOfBlock(block: RunBlock, store: Store): RunRecord | undefined {
+  const { record, issues } = block;
+  if (!/^[a-z0-9_-]+$/i.test(block.id) || !Array.isArray(record.specs) || record.limits === null || typeof record.limits !== 'object') return undefined;
+  const isSkip = (skip: unknown): boolean => {
+    if (skip === null || typeof skip !== 'object') return false;
+    const { waitsFor } = skip as { waitsFor?: unknown };
+    return waitsFor === undefined || (Array.isArray(waitsFor) && waitsFor.every((ref) => typeof ref === 'string'));
+  };
+  if (record.skipped !== undefined && !(Array.isArray(record.skipped) && record.skipped.every(isSkip))) return undefined;
+  const cardOf = (issue: number): string | undefined => store.specByIssue(issue)?.id;
+  // The block lists the card ids and the issues in the same order only when every spec of the run had an issue.
+  const cards = new Map(record.specs.length === issues.length ? record.specs.map((id, i) => [id, cardOf(issues[i]!)] as const) : []);
+  const skipped = record.skipped?.flatMap(({ waitsFor, ...skip }) => {
+    const spec = skip.issue === undefined ? cards.get(skip.spec) : (cardOf(skip.issue) ?? `#${skip.issue}`);
+    const waits = waitsFor?.flatMap((ref) => (ref.startsWith('#') ? ref : (cards.get(ref) ?? [])));
+    return spec === undefined ? [] : [{ ...skip, spec, ...(waits ? { waitsFor: waits } : {}) }];
+  });
+  // Closed by hand while it said "running": how it ended is not known.
+  const interrupted = block.state === 'interrupted' || block.state === 'running';
+  return {
+    id: block.id,
+    status: block.state === 'finished' ? 'finished' : 'stopped',
+    startedAt: block.startedAt,
+    ...(block.endedAt ? { endedAt: block.endedAt } : {}),
+    limits: record.limits,
+    specs: issues.flatMap((issue) => cardOf(issue) ?? []),
+    steps: [],
+    use: block.use,
+    ...(skipped ? { skipped } : {}),
+    host: block.host,
+    pid: block.pid,
+    ...(interrupted ? { interrupted: true as const, stopReason: 'the process of the run ended' } : {}),
+  };
+}
+
+/**
+ * Keeps the open run issues for the views. With `restore` (a rebuild, or a first sync), each closed one that has no file
+ * here becomes a run record; a local record is never replaced. Never throws: after a failure what was read before stays.
+ */
+export async function refreshRuns(store: Store, github: GitHub, options: { restore?: boolean } = {}): Promise<{ problem?: string }> {
   try {
-    const runs = (await runIssues(github))
+    const listed = await runIssues(github);
+    const runs = listed
       .filter(({ issue }) => issue.state === 'open')
       .map(({ issue, block }) => ({ id: block.id, host: block.host, startedAt: block.startedAt, issue: issue.number }));
     store.saveRemoteRuns({ repo: github.repo, runs });
+    if (!options.restore) return {};
+    // Of two issues with one id, the lowest number is used: once it is saved, the file is there.
+    for (const { issue, block } of listed) {
+      if (issue.state === 'open' || store.runIds().includes(block.id)) continue;
+      const run = recordOfBlock(block, store);
+      if (run) store.saveRun(run);
+    }
     return {};
   } catch (error) {
     return { problem: error instanceof Error ? error.message : String(error) };
