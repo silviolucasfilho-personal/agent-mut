@@ -11,7 +11,8 @@
 // its caller passes (nothing of Langfuse is imported here).
 
 import { createHash } from 'node:crypto';
-import { BUS_LABEL, TASK_LABEL } from '../bus/marker.ts';
+import { BUS_LABEL, TASK_LABEL, parseStepComment } from '../bus/marker.ts';
+import { flushOutbox } from './outbox.ts';
 import { compare, judge, mark, pushedAs, seenAs, stamp, textHash } from '../core/conflict.ts';
 import type { Mark, Text, Verdict } from '../core/conflict.ts';
 import { MARKED_ON_GITHUB, applyFields, emptyFields, localFields, mergeBlock, sameField, sameFields, withField, writtenBase } from './block-merge.ts';
@@ -710,7 +711,7 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
 }
 
 // agent-mut posts its agents' comments through the user's own account, so they are told apart by what they begin with.
-const AGENT_COMMENT = /^(?:<!-- agent-mut:bus [^\n]*\n)?\*\*[^*\n]+\*\* \(agent-mut agent\):|^\*\*agent-mut run /;
+const AGENT_COMMENT = /^(?:<!-- agent-mut:(?:bus|step) [^\n]*\n)?\*\*[^*\n]+\*\* \(agent-mut agent\):|^\*\*agent-mut run /;
 
 /** Whether a comment was written by an agent: a bot account, or a comment that agent-mut posted for an agent. */
 export function isAgentComment(comment: Pick<IssueComment, 'bot' | 'body'>): boolean {
@@ -722,7 +723,8 @@ async function syncComments(store: Store, github: GitHub, report: SyncReport, ch
   for (const spec of store.specs()) {
     if (spec.issue === undefined) continue;
     try {
-      const pulled = await github.listComments(spec.issue);
+      // A step comment is a record, not discussion: the History section and the Steps tab show the steps.
+      const pulled = (await github.listComments(spec.issue)).filter((c) => !parseStepComment(c.body));
       const before = store.comments(spec.id).map(commentKey);
       store.saveComments(
         spec.id,
@@ -1011,6 +1013,9 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     );
     await syncAgents(store, github, report);
     await syncSpecs(store, github, report, options.keep ?? (() => false), changes);
+    // After the specs: a step of a spec shared just now has its issue.
+    const outbox = await flushOutbox(store, github);
+    if (outbox.problem) report.notes.push(`Steps were not posted: ${outbox.problem}`);
     await syncBoard(store, github, report, options, changes);
     await syncComments(store, github, report, changes);
     await syncPullRequests(store, github, report);

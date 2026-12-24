@@ -1,7 +1,9 @@
 // The step ledger: `.agent-mut/steps.jsonl`, one JSON object per line, appended on this machine and never
 // shared. One `step` line per finished step of a column agent and one `call` line per model call outside a step.
 // Only names, ids, numbers, outcomes and reasons go in, never the text of a spec, a prompt or an answer.
+// A step line with `outbox` is also posted on the spec's issue (see `github/outbox.ts`); its line is never rewritten.
 
+import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { LlmMeta } from '../agents/llm.ts';
@@ -20,6 +22,10 @@ export interface LedgerTokens {
 /** One finished step of a column agent. `time` is its start and `ended` its end, ISO 8601 UTC. */
 export interface StepEntry {
   kind: 'step';
+  /** Unique id of the record; a line written before ids has none (see `recordIds`). */
+  id?: string;
+  /** The record is to be posted on GitHub. A line without it is old history, which is never posted on its own. */
+  outbox?: true;
   time: string;
   ended: string;
   seconds: number;
@@ -79,6 +85,38 @@ export const DEFAULT_LIMIT = 20;
 const MAX_REASON = 500;
 
 export const ledgerPath = (projectDir: string): string => join(projectDir, '.agent-mut', LEDGER_FILE);
+
+/** JSON with the keys of every object sorted, so that the same record reads the same however it was written. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  const object = value as Record<string, unknown>;
+  return `{${Object.keys(object)
+    .filter((key) => object[key] !== undefined)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${canonical(object[key])}`)
+    .join(',')}}`;
+}
+
+/**
+ * The id of a record, the same for every reader and writer: the one written with it, or for an old record one derived
+ * from its fields and `occurrence`, the number of identical records before it. Nothing of this machine goes into it.
+ */
+export function recordId(entry: LedgerEntry, occurrence = 0): string {
+  if (entry.kind === 'step' && entry.id !== undefined) return entry.id;
+  return `old-${createHash('sha256').update(canonical(entry)).digest('hex').slice(0, 24)}-${occurrence}`;
+}
+
+/** `recordId` of every entry of a ledger, in its order: identical old records get different ids. */
+export function recordIds(entries: LedgerEntry[]): string[] {
+  const seen = new Map<string, number>();
+  return entries.map((entry) => {
+    const first = recordId(entry);
+    const occurrence = seen.get(first) ?? 0;
+    seen.set(first, occurrence + 1);
+    return recordId(entry, occurrence);
+  });
+}
 
 /** A duration in milliseconds as seconds, rounded to one decimal. */
 export const roundSeconds = (ms: number): number => Math.round(Math.max(0, ms) / 100) / 10;

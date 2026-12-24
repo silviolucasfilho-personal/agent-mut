@@ -1127,8 +1127,15 @@ tab.
 
 Every step of a column agent and every model call outside a step is one line of
 `.agent-mut/steps.jsonl`, written when it ends, however it ends. The file is
-append-only, of this machine only, and never shared by sync. It works without
+append-only and of this machine. It works without
 Langfuse: tokens and cost are what the harness reports, collected either way.
+
+**Steps on GitHub.** Each finished step of a spec with an issue is also posted as a comment on that issue: one
+readable line (agent, column, outcome, duration, model calls, tokens, cost), with the whole ledger record hidden in
+it, the `reason` of an unsuccessful step included. A step that cannot be posted stays local and is posted by a later
+sync, once; a step of a spec that has no issue yet is posted once the spec is shared. The posted records are listed in
+`.agent-mut/steps-posted.jsonl`. Lines written before this, and `call` lines, are not posted. These comments are not
+shown in the spec panel, and the *Steps* tab, *Insights* and budgets still read this machine's ledger only.
 
 The ledger starts when a workspace first runs with it: it holds no step from before (the step ledger came on
 2026-12-18), and nothing is rebuilt from earlier runs. That older work is in the *Activity* tab (the newest 200

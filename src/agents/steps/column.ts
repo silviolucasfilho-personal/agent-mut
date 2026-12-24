@@ -1,6 +1,8 @@
 // The column step: hands a spec to the agent of its column, picks the kind of work from the agent's tools,
 // counts it against the budgets and records the outcome in the step's trace and in the step ledger.
 
+import { randomUUID } from 'node:crypto';
+import { flushOutbox } from '../../github/outbox.ts';
 import { BudgetStop, runLimitReached, specLimitReached } from '../../core/budget.ts';
 import { CRITIC_SCHEMA, CRITIC_SYSTEM, criticChangesLine, criticComment, criticFeedback, criticLimitLine, criticPassedLine, criticPrompt, describeFindings, outputLabel, parseCritique } from '../../core/critic.ts';
 import type { CriticRound, Critique } from '../../core/critic.ts';
@@ -45,9 +47,19 @@ function movesOn(outcome: AgentOutcome): boolean {
  */
 export async function runColumnAgentOutcome(context: Context, specId: string, run: AgentRun = {}): Promise<AgentOutcome> {
   // Without a bus there is nothing to claim, and the step starts at once.
-  if (!context.bus) return stepWithCritics(context, specId, run);
-  // The claim's signal stops the agent as a person's stop does, when its file lease cannot be kept.
-  return withClaim(context, specId, (claimed, signal) => stepWithCritics(claimed, specId, signal ? { ...run, signal: run.signal ? AbortSignal.any([run.signal, signal]) : signal } : run));
+  const outcome = !context.bus
+    ? await stepWithCritics(context, specId, run)
+    : // The claim's signal stops the agent as a person's stop does, when its file lease cannot be kept.
+      await withClaim(context, specId, (claimed, signal) => stepWithCritics(claimed, specId, signal ? { ...run, signal: run.signal ? AbortSignal.any([run.signal, signal]) : signal } : run));
+  await postSteps(context);
+  return outcome;
+}
+
+/** Posts the finished steps on their issues, after the claim has ended. A failure never fails the step: the next sync tries again. */
+async function postSteps(context: Context): Promise<void> {
+  if (!context.github) return;
+  const { problem } = await flushOutbox(context.store, context.github);
+  if (problem) context.store.log('ledger', `a step is not posted yet and is tried again at the next sync: ${problem}`);
 }
 
 /**
@@ -335,6 +347,8 @@ function ledgerStep(context: Context, step: LedgerStep): void {
   const reason = step.outcome === 'done' || step.outcome === 'approved' || step.outcome === 'merged' ? undefined : step.reason;
   context.store.appendStep({
     kind: 'step',
+    id: randomUUID(),
+    outbox: true,
     time: new Date(step.started).toISOString(),
     ended: new Date(step.ended).toISOString(),
     seconds: roundSeconds(step.ended - step.started),

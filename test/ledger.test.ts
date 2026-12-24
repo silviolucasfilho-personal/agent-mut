@@ -181,9 +181,11 @@ test('a step with Langfuse off writes one line with the sums of its model calls'
   const lines = w.store.steps();
   assert.equal(lines.length, 1);
   const line = lines[0] as StepEntry;
+  assert.match(line.id ?? '', /^[0-9a-f-]{36}$/);
+  assert.equal(line.outbox, true);
   assert.deepEqual(
-    { ...line, time: undefined, ended: undefined, seconds: undefined },
-    { kind: 'step', time: undefined, ended: undefined, seconds: undefined, spec: w.spec.id, title: 'Loop', column: 'plan', agent: 'planner', harness: 'claude', attempt: 1, outcome: 'done', modelCalls: 1, tokens: { input: 100, output: 20, cacheRead: 5 }, cost: 0.25 },
+    { ...line, id: undefined, outbox: undefined, time: undefined, ended: undefined, seconds: undefined },
+    { kind: 'step', id: undefined, outbox: undefined, time: undefined, ended: undefined, seconds: undefined, spec: w.spec.id, title: 'Loop', column: 'plan', agent: 'planner', harness: 'claude', attempt: 1, outcome: 'done', modelCalls: 1, tokens: { input: 100, output: 20, cacheRead: 5 }, cost: 0.25 },
   );
   assert.ok(Date.parse(line.time) >= before - 1 && Date.parse(line.ended) >= Date.parse(line.time));
   assert.equal(line.seconds, roundSeconds(Date.parse(line.ended) - Date.parse(line.time)));
