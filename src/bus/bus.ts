@@ -1,0 +1,364 @@
+// The coordination layer on GitHub: peers and messages. All shared data is comments with a marker (see `marker.ts`),
+// on the bus issue or, for a message about a spec, on that spec's issue. Expiry and order use GitHub's times; the local
+// clock only spaces out the requests. `.agent-mut/bus/` holds a cache of the comments and what was read.
+
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { join } from 'node:path';
+import { SPEC_LABEL } from '../core/flow.ts';
+import { AGENT_NAME } from '../core/store.ts';
+import { GitHubNotFoundError } from '../github/gh.ts';
+import type { GitHub, RepoComment } from '../github/gh.ts';
+import { BUS_LABEL, encodeComment, markersOf, parseComment, writerCheck } from './marker.ts';
+
+export const HEARTBEAT_MS = 2 * 60_000;
+export const GONE_MS = 10 * 60_000;
+export const POLL_MS = 10_000;
+export const MAX_WAIT_MS = 60_000;
+export const MAX_BODY = 8000;
+/** A poll asks again for this much before the newest comment seen, for comments that GitHub lists late. */
+const OVERLAP_MS = 30_000;
+const PEER_ID = /^p-[a-z0-9-]{1,38}$/;
+
+export interface Peer {
+  id: string;
+  harness: string;
+  host: string;
+  agent?: string;
+  /** Goes up when a peer returns after it was gone. */
+  epoch: number;
+  registeredAt: string;
+  lastSeen: string;
+  gone: boolean;
+}
+
+export interface Message {
+  id: string;
+  from: string;
+  fromAgent?: string;
+  /** A peer id, an agent name, `all` or `#N`. */
+  to: string;
+  topic?: string;
+  replyTo?: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface BusOptions {
+  github: GitHub;
+  /** The workspace directory, `.agent-mut/`. */
+  dir: string;
+  id: string;
+  harness: string;
+  agent?: string;
+  host?: string;
+  /** The specs this peer holds, whose messages it reads. */
+  held?: () => Promise<number[]>;
+  /** Whether the workspace has an agent of this name. */
+  isAgent?: (name: string) => boolean;
+  clock?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+interface Cache {
+  repo: string;
+  since?: string;
+  etag?: string;
+  /** Local time of the last successful poll. */
+  polledAt: number;
+  comments: Record<string, RepoComment>;
+}
+
+export const newPeerId = (): string => `p-${randomBytes(4).toString('hex')}`;
+
+function writeJson(path: string, value: unknown): void {
+  // A name of its own, as two processes of one workspace may write the same record.
+  const temporary = `${path}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(value)}\n`);
+  renameSync(temporary, path);
+}
+
+function readJson(path: string): unknown {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return undefined;
+  }
+}
+
+/** The peer id of the command line: `AGENT_MUT_PEER`, else the one saved in the workspace, made on first use. */
+export function cliPeerId(dir: string, env: Record<string, string | undefined>): string {
+  const given = env.AGENT_MUT_PEER?.trim();
+  if (given) {
+    if (!PEER_ID.test(given)) throw new Error('AGENT_MUT_PEER must be "p-" followed by lower-case letters, digits or "-".');
+    return given;
+  }
+  const path = join(dir, 'bus', 'cli-peer');
+  mkdirSync(join(dir, 'bus'), { recursive: true });
+  try {
+    writeFileSync(path, newPeerId(), { flag: 'wx' });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+  return readFileSync(path, 'utf8').trim();
+}
+
+export class Bus {
+  readonly id: string;
+  private readonly options: BusOptions;
+  private readonly agent: string | undefined;
+  private readonly clock: () => number;
+  private readonly isWriter: (login: string) => Promise<boolean>;
+  private issue: number | undefined;
+  private login: string | undefined;
+  private peerComments: { issue?: number; etag?: string; comments: RepoComment[] } = { comments: [] };
+  private self: { peer: Peer; at: number } | undefined;
+  private refreshing: Promise<unknown> = Promise.resolve();
+  /** Set when a refresh failed: the next inbox polls at once rather than answer from the cache. */
+  private failed = false;
+
+  constructor(options: BusOptions) {
+    this.options = options;
+    this.id = options.id;
+    this.agent = options.agent && AGENT_NAME.test(options.agent) && options.agent !== 'all' ? options.agent : undefined;
+    this.clock = options.clock ?? Date.now;
+    this.isWriter = writerCheck(options.github, this.clock);
+  }
+
+  /** The open bus issue with the lowest number, made when there is none. */
+  private async findIssue(): Promise<number> {
+    const { github } = this.options;
+    const open = async (): Promise<number[]> => (await github.listIssues(BUS_LABEL, 'open')).map((issue) => issue.number);
+    let numbers = await open();
+    if (numbers.length === 0) {
+      await github.ensureLabels([{ name: BUS_LABEL, color: '5319e7', description: 'Peers and messages of agent-mut' }]);
+      const body = 'agent-mut keeps its peers and messages in the comments of this issue. Leave it open; it is not a spec.';
+      const created = await github.createIssue({ title: 'agent-mut bus', body, labels: [BUS_LABEL] });
+      // Somebody else may have made one at the same moment.
+      numbers = [created.number, ...(await open())];
+    }
+    return (this.issue = Math.min(...numbers));
+  }
+
+  /** The peers as the bus issue has them now, read from GitHub. */
+  private async readPeers(): Promise<{ now: number; peers: Array<Peer & { commentId: number }> }> {
+    const issue = this.issue ?? (await this.findIssue());
+    const etag = this.peerComments.issue === issue ? this.peerComments.etag : undefined;
+    const read = await this.options.github.readComments({ issue, etag });
+    if (!read.notModified) this.peerComments = { issue, etag: read.etag, comments: read.comments };
+    const now = Date.parse(read.now);
+    const peers = new Map<string, Peer & { commentId: number }>();
+    for (const { comment, marker } of await markersOf(this.peerComments.comments, this.isWriter)) {
+      if (marker.type !== 'peer' || marker.ended) continue;
+      const known = peers.get(marker.id);
+      if (known && known.lastSeen >= comment.updatedAt) continue;
+      peers.set(marker.id, {
+        id: marker.id,
+        harness: String(marker.harness ?? 'unknown'),
+        host: String(marker.host ?? 'unknown'),
+        ...(typeof marker.agent === 'string' ? { agent: marker.agent } : {}),
+        epoch: Number(marker.epoch) || 1,
+        registeredAt: comment.createdAt,
+        lastSeen: comment.updatedAt,
+        gone: now - Date.parse(comment.updatedAt) > GONE_MS,
+        commentId: comment.id,
+      });
+    }
+    return { now, peers: [...peers.values()] };
+  }
+
+  /** Registers this peer, or shows that it is alive: one comment that is edited. Calls run one after the other. */
+  refresh(): Promise<Peer> {
+    const done = this.refreshing.then(() => this.beat());
+    this.refreshing = done.then(
+      () => (this.failed = false),
+      () => (this.failed = true),
+    );
+    return done;
+  }
+
+  private async beat(): Promise<Peer> {
+    const { github, harness, host = hostname() } = this.options;
+    const issue = await this.findIssue();
+    // Without write access the marker would not count, and every beat would add a comment.
+    this.login ??= await github.currentLogin();
+    if (!(await this.isWriter(this.login))) throw new Error(`The bus needs write access to ${github.repo}; ${this.login} does not have it.`);
+    const { now, peers } = await this.readPeers();
+    const mine = peers.find((peer) => peer.id === this.id);
+    const epoch = mine ? mine.epoch + (mine.gone ? 1 : 0) : 1;
+    const agent = this.agent ? { agent: this.agent } : {};
+    // `beat` makes every refresh a change, so that GitHub moves the comment's time.
+    const body = encodeComment(this.agent ?? this.id, `${harness} on ${host.replace(/\n/g, ' ')}`, { v: 1, type: 'peer', id: this.id, harness, host, ...agent, epoch, beat: now });
+    let comment;
+    if (mine) {
+      comment = await github.editComment(mine.commentId, body).catch((error: unknown) => {
+        if (error instanceof GitHubNotFoundError) return undefined;
+        throw error;
+      });
+    }
+    comment ??= await github.createComment(issue, body);
+    const peer: Peer = { id: this.id, harness, host, ...agent, epoch, registeredAt: mine?.registeredAt ?? comment.createdAt, lastSeen: comment.updatedAt, gone: false };
+    this.self = { peer, at: this.clock() };
+    return peer;
+  }
+
+  /** This peer, refreshed unless that was done less than a heartbeat ago. */
+  private async ensure(): Promise<Peer> {
+    return this.self && !this.failed && this.clock() - this.self.at < HEARTBEAT_MS ? this.self.peer : this.refresh();
+  }
+
+  async peers(): Promise<Peer[]> {
+    await this.ensure();
+    const { peers } = await this.readPeers();
+    return peers.map(({ commentId: _commentId, ...peer }) => peer).sort((a, b) => a.registeredAt.localeCompare(b.registeredAt));
+  }
+
+  /** Where a message to `to` goes: the target as written in the marker, and the issue of its comment. */
+  private async target(to: string): Promise<{ to: string; issue?: number }> {
+    if (to === 'all') return { to };
+    const spec = /^#([1-9]\d*)$/.exec(to);
+    if (spec) {
+      const issue = await this.options.github.getIssue(Number(spec[1]));
+      if (!issue.labels.includes(SPEC_LABEL)) throw new Error(`${to} is not a spec.`);
+      return { to, issue: issue.number };
+    }
+    if (to.startsWith('p-')) {
+      if ((await this.readPeers()).peers.some((peer) => peer.id === to)) return { to };
+      if (!this.options.isAgent?.(to)) throw new Error(`There is no peer "${to}"; agent_mut_peers lists them.`);
+    }
+    if (!AGENT_NAME.test(to)) throw new Error(`"${to}" is not a peer id, an agent name, "all" or a spec "#N".`);
+    return { to };
+  }
+
+  /** Sends one message: a single comment, so it is there whole or not at all. */
+  async send(input: { to: string; body: string; topic?: string; replyTo?: string }): Promise<{ id: string; to: string }> {
+    const text = input.body.replace(/\r\n/g, '\n');
+    if (!text.trim()) throw new Error('The message is empty.');
+    if (text.length > MAX_BODY) throw new Error(`The message has ${text.length} characters; at most ${MAX_BODY} are allowed.`);
+    await this.ensure();
+    const { to, issue } = await this.target(input.to.trim());
+    const id = `m-${randomBytes(6).toString('hex')}`;
+    const marker = {
+      v: 1 as const,
+      type: 'message',
+      id,
+      from: this.id,
+      ...(this.agent ? { agent: this.agent } : {}),
+      to,
+      ...(input.topic ? { topic: input.topic } : {}),
+      ...(input.replyTo ? { reply_to: input.replyTo } : {}),
+    };
+    await this.options.github.createComment(issue ?? this.issue!, encodeComment(this.agent ?? this.id, `message to ${to}`, marker, text));
+    return { id, to };
+  }
+
+  private path(name: string): string {
+    mkdirSync(join(this.options.dir, 'bus'), { recursive: true });
+    return join(this.options.dir, 'bus', name);
+  }
+
+  private loadCache(): Cache {
+    const saved = readJson(this.path('cache.json')) as Cache | undefined;
+    return saved?.repo === this.options.github.repo && saved.comments ? saved : { repo: this.options.github.repo, polledAt: 0, comments: {} };
+  }
+
+  /** One list call for the whole repository, merged into the cache by comment id. */
+  private async poll(): Promise<void> {
+    const { since, etag } = this.loadCache();
+    const read = await this.options.github.readComments({ since, etag });
+    // Read again: another process of this workspace may have written in between.
+    const cache = this.loadCache();
+    cache.polledAt = this.clock();
+    if (!read.notModified) {
+      let newest = '';
+      for (const comment of read.comments) {
+        if (parseComment(comment.body)) cache.comments[comment.id] = comment;
+        else delete cache.comments[comment.id];
+        if (comment.updatedAt > newest) newest = comment.updatedAt;
+      }
+      const next = newest ? new Date(Date.parse(newest) - OVERLAP_MS).toISOString() : '';
+      // The ETag belongs to the query it answered: a new `since` is a new query.
+      if (next > (since ?? '')) Object.assign(cache, { since: next, etag: undefined });
+      else Object.assign(cache, { since, etag: read.etag });
+    }
+    writeJson(this.path('cache.json'), cache);
+  }
+
+  /** The record of what was read for a message to `to`: per agent name for those that wait, else per peer. */
+  private readRecord(to: string): string {
+    const shared = to !== 'all' && to !== this.id && this.agent;
+    return `read-${shared ? `agent-${this.agent}` : `peer-${this.id}`}.json`;
+  }
+
+  private readIds(record: string): string[] {
+    const saved = readJson(this.path(record));
+    return Array.isArray(saved) ? (saved as string[]) : [];
+  }
+
+  private async unread(peer: Peer): Promise<Message[]> {
+    const held = new Set((await this.options.held?.()) ?? []);
+    const read = new Map<string, Set<string>>();
+    const found: Message[] = [];
+    const comments = Object.values(this.loadCache().comments).sort((a, b) => a.id - b.id);
+    for (const { comment, marker, text } of await markersOf(comments, this.isWriter)) {
+      const { type, id, from, to, topic, agent, reply_to: replyTo, ended } = marker;
+      if (type !== 'message' || ended || typeof from !== 'string' || typeof to !== 'string' || from === this.id) continue;
+      const spec = /^#(\d+)$/.exec(to);
+      const mine = spec ? held.has(Number(spec[1])) : to === 'all' || to === this.id || to === this.agent;
+      // A message counts only on the issue it belongs to.
+      if (!mine || comment.issue !== (spec ? Number(spec[1]) : this.issue)) continue;
+      if (to === 'all' && comment.createdAt < peer.registeredAt) continue;
+      const record = this.readRecord(to);
+      if (!read.has(record)) read.set(record, new Set(this.readIds(record)));
+      if (read.get(record)!.has(id)) continue;
+      found.push({
+        id,
+        from,
+        ...(typeof agent === 'string' ? { fromAgent: agent } : {}),
+        to,
+        ...(typeof topic === 'string' ? { topic } : {}),
+        ...(typeof replyTo === 'string' ? { replyTo } : {}),
+        body: text,
+        createdAt: comment.createdAt,
+      });
+    }
+    return found;
+  }
+
+  private markRead(messages: Message[]): void {
+    for (const record of new Set(messages.map((message) => this.readRecord(message.to)))) {
+      const ids = messages.filter((message) => this.readRecord(message.to) === record).map((message) => message.id);
+      writeJson(this.path(record), [...new Set([...this.readIds(record), ...ids])]);
+    }
+  }
+
+  /** The unread messages of this peer, which are then read. Waits up to `waitMs` for one. A failure marks nothing. */
+  async inbox(waitMs = 0): Promise<Message[]> {
+    const sleep = this.options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    const deadline = this.clock() + Math.min(Math.max(waitMs, 0), MAX_WAIT_MS);
+    for (;;) {
+      const peer = await this.ensure();
+      const age = this.clock() - this.loadCache().polledAt;
+      if (this.failed || age >= POLL_MS || age < 0) await this.poll();
+      const messages = await this.unread(peer);
+      if (messages.length > 0) {
+        this.markRead(messages);
+        return messages;
+      }
+      const left = deadline - this.clock();
+      if (left <= 0) return [];
+      await sleep(Math.min(left, Math.max(POLL_MS - (this.clock() - this.loadCache().polledAt), 1)));
+    }
+  }
+}
+
+/** Registers the peer now and refreshes it on a timer until the returned function is called. */
+export function startHeartbeat(bus: Bus, onError: (error: unknown) => void = () => {}): () => void {
+  const beat = (): void => void bus.refresh().catch(onError);
+  beat();
+  const timer = setInterval(beat, HEARTBEAT_MS);
+  // The timer alone keeps no process alive.
+  timer.unref?.();
+  return () => clearInterval(timer);
+}

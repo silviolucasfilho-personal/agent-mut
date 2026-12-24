@@ -44,6 +44,8 @@ export async function serveMcp(input: Readable, write: (line: string) => void, t
     switch (method) {
       case 'initialize':
         origin = mcpOrigin(isObject(params.clientInfo) ? params.clientInfo.name : undefined);
+        // The origin is `mcp:<harness>`, with the client's name cleaned.
+        tools.connected(origin.slice('mcp:'.length));
         return {
           protocolVersion: VERSIONS.includes(params.protocolVersion as string) ? params.protocolVersion : VERSIONS.at(-1),
           capabilities: { tools: {} },
@@ -97,4 +99,6 @@ export async function serveMcp(input: Readable, write: (line: string) => void, t
   }
   await Promise.all(pending);
   await tools.idle();
+  // Only now: a run that was still going kept the peer alive.
+  tools.close();
 }

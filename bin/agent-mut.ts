@@ -138,6 +138,8 @@ async function main(): Promise<number> {
       return await commands.act(ctx);
     case 'mcp':
       return await commands.mcp(ctx, share);
+    case 'bus':
+      return await commands.bus(ctx);
     case 'chat':
       return await chat(ctx);
     case 'run':

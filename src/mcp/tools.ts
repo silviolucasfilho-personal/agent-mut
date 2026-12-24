@@ -11,6 +11,9 @@ import { ACTIONS, TOOL_DEFS, actionNames, jsonSchemaOf, refusalMessage, validate
 import type { ActionDef, Problem } from '../agents/action-registry.ts';
 import { runController, runInProgress } from '../agents/builtin.ts';
 import { APP_SURFACE } from '../agents/dashboard.ts';
+import { startHeartbeat } from '../bus/bus.ts';
+import type { Bus } from '../bus/bus.ts';
+import { BUS_OPS, runBusOp } from '../bus/ops.ts';
 import type { Llm } from '../agents/llm.ts';
 import { closeNames } from '../cli/actions.ts';
 import { dryRun } from '../cli/change.ts';
@@ -55,7 +58,8 @@ export function toolList(actions: Record<string, ActionDef> = ACTIONS): Tool[] {
     if (!def) throw new Error(`no schema for the action ${action}`);
     return [tool, def];
   });
-  return [...Object.entries(TOOL_DEFS), ...direct].map(([tool, def]) => ({ name: `${PREFIX}${tool}`, description: def.description, inputSchema: def.input }));
+  const bus = Object.entries(BUS_OPS).map(([tool, op]): [string, ActionDef] => [tool, op.def]);
+  return [...Object.entries(TOOL_DEFS), ...direct, ...bus].map(([tool, def]) => ({ name: `${PREFIX}${tool}`, description: def.description, inputSchema: def.input }));
 }
 
 export interface ToolResult {
@@ -79,6 +83,8 @@ export interface ToolOptions {
   reader: LangfuseReader | undefined;
   /** Shares local changes when automatic sync is on, as `act` does without a workspace. */
   share: (store: Store) => Promise<string | undefined>;
+  /** The peer of this server on the bus, for the harness that connected; left out without GitHub. */
+  newBus?: (harness: string) => Bus;
 }
 
 export interface Tools {
@@ -88,6 +94,10 @@ export interface Tools {
   idle(): Promise<void>;
   /** Stops the run of this process, and any that a queued change starts afterwards; `idle` still waits for the queue. */
   stop(): void;
+  /** A harness connected: registers the server as a peer and keeps it alive until `close`. */
+  connected(harness: string): void;
+  /** Ends the heartbeat of the peer. */
+  close(): void;
 }
 
 export function createTools(options: ToolOptions): Tools {
@@ -284,14 +294,35 @@ export function createTools(options: ToolOptions): Tools {
     },
   };
 
+  /** One peer for the life of the server. */
+  let peer: Bus | undefined;
+  let endHeartbeat: (() => void) | undefined;
+  const busOf = (harness: string): Bus | undefined => (peer ??= options.newBus?.(harness));
+
   const schemas = new Map(toolList().map((tool) => [tool.name, tool.inputSchema]));
   return {
+    connected(harness) {
+      const bus = busOf(harness);
+      // Without GitHub now, the next beat or tool call registers; stderr is not part of the protocol.
+      if (bus) endHeartbeat ??= startHeartbeat(bus, (error) => process.stderr.write(`agent-mut could not refresh its peer: ${messageOf(error)}\n`));
+    },
+    close() {
+      endHeartbeat?.();
+      endHeartbeat = undefined;
+    },
     call(name, args, origin) {
       const schema = schemas.get(name);
       if (!schema) return undefined;
       const problems = validate(schema, args);
       if (problems.length > 0) return Promise.resolve(refused(refusalMessage(name, problems)));
       const tool = name.slice(PREFIX.length);
+      // Not queued: an inbox that waits must not hold up the changes.
+      if (Object.hasOwn(BUS_OPS, tool)) {
+        return runBusOp(busOf('unknown'), tool, args).then(
+          ({ text, data }) => result(text, data),
+          (error: unknown) => refused(messageOf(error)),
+        );
+      }
       const work = async (): Promise<ToolResult> => (Object.hasOwn(reads, tool) ? await reads[tool]!(args) : await change(tool, args, origin));
       // A change is queued here, before anything waits, so that changes run in the order received.
       const done = Object.hasOwn(reads, tool) ? work() : enqueue(work);
