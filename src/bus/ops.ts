@@ -61,7 +61,7 @@ export const BUS_OPS: Record<string, BusOp> = {
     def: { description: 'Releases your claim of a spec "#N".', input: input({ spec: str('The spec, "#N".') }, ['spec']), example: { spec: '#12' } },
     async run(bus, args) {
       const issue = await bus.specIssue(args.spec as string);
-      const released = await bus.release(issue);
+      const released = await bus.release(issue, 'gave_up');
       return { text: released ? `Released #${issue}.` : `You hold no claim of #${issue}.`, data: { spec: `#${issue}`, released } };
     },
   },

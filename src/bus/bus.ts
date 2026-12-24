@@ -10,6 +10,8 @@ import { SPEC_LABEL } from '../core/flow.ts';
 import { AGENT_NAME } from '../core/store.ts';
 import { GitHubNotFoundError } from '../github/gh.ts';
 import type { GitHub, IssueComment, RepoComment } from '../github/gh.ts';
+import { clearBaseline, judgeBaseline, readBaseline, startBaseline } from './baseline.ts';
+import type { RecordContext, StepBaseline } from './baseline.ts';
 import { BUS_LABEL, TASK_LABEL, encodeComment, markersOf, parseComment, writerCheck } from './marker.ts';
 import type { Marker } from './marker.ts';
 import { globsOverlap, repoPath } from './paths.ts';
@@ -23,7 +25,7 @@ export const MAX_WAIT_MS = 60_000;
 export const MAX_BODY = 8000;
 /** The longest topic and `reply_to` of a message. */
 export const MAX_SHORT = 200;
-/** The time limit of a file lease, in minutes: by default and at most. */
+/** The time limit of a file lease, in minutes: by default and at most. A session's claim of a spec has the default. */
 export const LEASE_MINUTES = 30;
 export const MAX_LEASE_MINUTES = 4 * 60;
 /** A poll asks again for this much before the newest comment seen, for comments that GitHub lists late. */
@@ -89,6 +91,28 @@ export class LeaseError extends HeldError {}
 /** A lease that lapsed or lost its claim: it is not renewed. */
 export class LeaseLostError extends Error {}
 
+/** How a claim ended: its work was handed in, it was given up, or it never took effect. */
+export type Released = 'handed_in' | 'gave_up' | 'lost';
+
+/** Who works on a spec that is taken with a claim of its own time limit. */
+export interface Worker {
+  harness: string;
+  peer: string;
+  host: string;
+}
+
+/** The newest record of a chain of claims. */
+export interface ClaimRecord extends Worker {
+  /** The id of the first claim of the chain: the one that its holder keeps. */
+  id: string;
+  issue: number;
+  /** When its time limit ends, in GitHub's time. */
+  until: number;
+  /** Not released and within its time. */
+  live: boolean;
+  released?: Released;
+}
+
 /** An end of a claim or lease that is not done yet, saved in `.agent-mut/bus/` until it is. */
 interface End {
   repo: string;
@@ -117,7 +141,7 @@ export interface Task extends SplitTask {
 function stateOf(markers: Claim[], key: string, peers: Peer[], ending: Set<number>): { state: TaskState; marker?: Marker } {
   const own = markers
     .filter(({ comment, marker }) => marker.task === key && !marker.ended && !ending.has(comment.id))
-    .sort((a, b) => a.comment.createdAt.localeCompare(b.comment.createdAt) || a.comment.id - b.comment.id);
+    .sort((a, b) => a.comment.id - b.comment.id);
   const final = own.find(({ marker }) => marker.type === 'message' && (marker.state === 'done' || marker.state === 'failed'));
   if (final) return { state: final.marker.state as TaskState, marker: final.marker };
   const claim = own.find(({ marker }) => marker.type === 'task' && peers.some((peer) => peer.id === marker.peer && !peer.gone && peer.epoch === marker.epoch));
@@ -339,7 +363,8 @@ export class Bus {
 
   /**
    * The claims on a spec, read from GitHub: whether it has a claim marker at all, those not ended, and the holder, which
-   * is the earliest claim of a live peer in the epoch it was made (ties: the lower comment id).
+   * is the live claim with the lowest comment id. A claim with `minutes` is live within that time after its last write;
+   * any other is live while its peer is, in the epoch it was made: the heartbeat renews it.
    */
   private async claimsOn(issue: number) {
     const read = await this.options.github.readComments({ issue });
@@ -347,11 +372,14 @@ export class Bus {
     const claims = markers.filter(({ marker }) => marker.type === 'claim');
     const ending = new Set(this.pendingEnds().map((end) => end.comment));
     const open = claims.filter(({ comment, marker }) => !marker.ended && !ending.has(comment.id));
-    const peers = open.length > 0 ? (await this.readPeers()).peers : [];
+    const now = Date.parse(read.now);
+    const peers = open.some(({ marker }) => marker.minutes === undefined) ? (await this.readPeers()).peers : [];
     const live = open
-      .filter(({ marker }) => peers.some((peer) => peer.id === marker.peer && !peer.gone && peer.epoch === marker.epoch))
-      .sort((a, b) => a.comment.createdAt.localeCompare(b.comment.createdAt) || a.comment.id - b.comment.id);
-    return { marked: claims.length > 0, open, live, markers, ending, now: Date.parse(read.now) };
+      .filter((claim) =>
+        claim.marker.minutes === undefined ? peers.some((peer) => peer.id === claim.marker.peer && !peer.gone && peer.epoch === claim.marker.epoch) : now < expiry(claim),
+      )
+      .sort((a, b) => a.comment.id - b.comment.id);
+    return { marked: claims.length > 0, open, live, markers, ending, now };
   }
 
   /** The leases of a spec that count: those of the claim that holds it, not ended and within their time. */
@@ -370,8 +398,8 @@ export class Bus {
   }
 
   /** Ends one claim or lease. It is saved first, so that a failure is retried; the comment is edited, never deleted. */
-  private async end(issue: number, { comment, marker }: Claim): Promise<void> {
-    const end: End = { repo: this.options.github.repo, issue, comment: comment.id, author: comment.author, marker: { ...marker, ended: true } };
+  private async end(issue: number, { comment, marker }: Claim, released?: Released): Promise<void> {
+    const end: End = { repo: this.options.github.repo, issue, comment: comment.id, author: comment.author, marker: { ...marker, ended: true, ...(released ? { released } : {}) } };
     writeJson(this.path(`end-${comment.id}.json`), end);
     await this.finishEnd(end);
   }
@@ -425,6 +453,140 @@ export class Bus {
   }
 
   /**
+   * Appends a claim and reads all claims back: unless it is the live one with the lowest id, it is ended as `lost` and
+   * the winner is named in the refusal.
+   */
+  private async append(issue: number, marker: Marker): Promise<Claim> {
+    const mine: Claim = { comment: await this.options.github.createComment(issue, claimBody(issue, marker)), marker };
+    try {
+      const winner = (await this.claimsOn(issue)).live[0];
+      if (!winner) throw new Error(`The claim of #${issue} could not be read back; try again.`);
+      if (winner.comment.id !== mine.comment.id) throw this.heldBy(issue, winner);
+    } catch (error) {
+      await this.end(issue, mine, 'lost').catch(() => {});
+      throw error;
+    }
+    return mine;
+  }
+
+  /**
+   * Claims a spec with a claim that has a time limit of its own, for a session that works on it. It never uses a live
+   * claim again, also not one of this peer. `continues` is the id of an expired claim that this one succeeds.
+   */
+  async take(issue: number, continues?: string): Promise<ClaimRecord> {
+    const peer = await this.refresh();
+    const current = (await this.claimsOn(issue)).live[0];
+    if (current) throw this.heldBy(issue, current);
+    const others = await this.assignedOnly(issue);
+    if (others.length > 0) throw new HeldError(`#${issue} is assigned to ${others.join(', ')}.`);
+    const marker: Marker = {
+      v: 1,
+      type: 'claim',
+      id: `c-${randomBytes(6).toString('hex')}`,
+      peer: this.id,
+      ...(this.agent ? { agent: this.agent } : {}),
+      harness: peer.harness || 'unknown',
+      host: peer.host,
+      epoch: peer.epoch,
+      minutes: LEASE_MINUTES,
+      ...(continues ? { continues } : {}),
+    };
+    const mine = await this.append(issue, marker);
+    try {
+      await this.options.github.assign(issue, this.login!);
+    } catch (error) {
+      await this.end(issue, mine, 'lost').catch(() => {});
+      throw error;
+    }
+    return (await this.claimRecord(issue, continues ?? marker.id))!;
+  }
+
+  /**
+   * The record that claim `id` stands for now: of its chain, the one that holds the spec, else the newest. `lost`
+   * records are no part of a chain. An end that is not written yet counts already.
+   */
+  private async chain(issue: number, id: string): Promise<{ newest: Claim; now: number; live: boolean } | undefined> {
+    const { markers, live, now } = await this.claimsOn(issue);
+    const pending = new Map(this.pendingEnds().map((end) => [end.comment, end.marker]));
+    const records = markers
+      .map((claim) => ({ ...claim, marker: pending.get(claim.comment.id) ?? claim.marker }))
+      .filter(({ marker }) => marker.type === 'claim' && marker.released !== 'lost' && (marker.id === id || marker.continues === id))
+      .sort((a, b) => b.comment.id - a.comment.id);
+    const held = records.find(({ comment }) => comment.id === live[0]?.comment.id);
+    const newest = held ?? records[0];
+    return newest && { newest, now, live: held !== undefined };
+  }
+
+  /** What GitHub says of a claim that `take` returned; undefined for an id that is none. */
+  async claimRecord(issue: number, id: string): Promise<ClaimRecord | undefined> {
+    const found = await this.chain(issue, id);
+    if (!found || found.newest.marker.minutes === undefined) return undefined;
+    const { marker } = found.newest;
+    const released = marker.released as Released | undefined;
+    return {
+      id,
+      issue,
+      harness: String(marker.harness ?? 'unknown'),
+      peer: String(marker.peer),
+      host: String(marker.host ?? 'unknown'),
+      until: expiry(found.newest),
+      live: found.live,
+      ...(released ? { released } : {}),
+    };
+  }
+
+  /**
+   * Starts the time limit of a claim again by editing its record, which keeps its place. An expired or released one is
+   * not renewed: `take` appends a successor instead.
+   */
+  async renewClaim(issue: number, id: string): Promise<void> {
+    const lost = new LeaseLostError(`the claim of #${issue} was lost: it lapsed or was released`);
+    const found = await this.chain(issue, id);
+    if (!found?.live || found.newest.marker.minutes === undefined) throw lost;
+    const { newest, now } = found;
+    // `beat` makes every renewal a change, so that GitHub moves the comment's time.
+    const marker: Marker = { ...newest.marker, beat: now };
+    const comment = await this.options.github.editComment(newest.comment.id, claimBody(issue, marker));
+    // The edit arrived after the claim had lapsed: another worker may hold the spec by now. It is ended without a cause,
+    // as an expired claim.
+    if (Date.parse(comment.updatedAt) > expiry(newest)) {
+      await this.end(issue, { comment, marker }).catch(() => {});
+      throw lost;
+    }
+  }
+
+  /** Releases a claim that `take` returned; false when it was released already or is unknown. */
+  async releaseClaim(issue: number, id: string, released: Released): Promise<boolean> {
+    const found = await this.chain(issue, id);
+    if (!found || found.newest.marker.minutes === undefined || found.newest.marker.ended) return false;
+    await this.end(issue, found.newest, released);
+    return true;
+  }
+
+  private records(): RecordContext {
+    return { github: this.options.github, isWriter: this.isWriter, sender: this.agent ?? this.id };
+  }
+
+  /** The step record of a spec in a column; see `baseline.ts`. */
+  stepBaseline(issue: number, column: string): Promise<StepBaseline | undefined> {
+    return readBaseline(this.records(), issue, column);
+  }
+
+  /** Writes the step record for a taker that holds the spec. */
+  startStep(issue: number, column: string, taken: { head?: string; specHash: string }): Promise<StepBaseline> {
+    return startBaseline(this.records(), issue, column, taken);
+  }
+
+  /** Moves the step record on after a judged round. */
+  judgeStep(issue: number, column: string, judged: StepBaseline): Promise<void> {
+    return judgeBaseline(this.records(), issue, column, judged);
+  }
+
+  clearStep(issue: number, column: string): Promise<void> {
+    return clearBaseline(this.records(), issue, column);
+  }
+
+  /**
    * Claims a spec: writes the marker, reads back, and ends it again if an earlier live claim exists. The marker is the
    * claim; the issue is assigned after winning. `created` is false when this peer's live claim was used again.
    */
@@ -449,20 +611,12 @@ export class Bus {
         host: peer.host,
         epoch: peer.epoch,
       };
-      mine = { comment: await github.createComment(issue, claimBody(issue, marker)), marker };
-      try {
-        const winner = (await this.claimsOn(issue)).live[0];
-        if (!winner) throw new Error(`The claim of #${issue} could not be read back; try again.`);
-        if (winner.comment.id !== mine.comment.id) throw this.heldBy(issue, winner);
-      } catch (error) {
-        await this.end(issue, mine).catch(() => {});
-        throw error;
-      }
+      mine = await this.append(issue, marker);
     }
     try {
       await github.assign(issue, login);
     } catch (error) {
-      if (created) await this.end(issue, mine).catch(() => {});
+      if (created) await this.end(issue, mine, 'lost').catch(() => {});
       throw error;
     }
     this.claimed.set(issue, mine);
@@ -470,7 +624,7 @@ export class Bus {
   }
 
   /** Ends this peer's claim of a spec and removes the assignee; false when it had none. A failure is retried later. */
-  async release(issue: number): Promise<boolean> {
+  async release(issue: number, released: Released = 'handed_in'): Promise<boolean> {
     let claims = [this.claimed.get(issue)].filter((claim): claim is Claim => claim !== undefined);
     if (claims.length === 0) {
       await this.ensure();
@@ -479,7 +633,7 @@ export class Bus {
     // Forgotten at once: a claim with a pending end is never used again.
     this.claimed.delete(issue);
     this.stepClaims.delete(issue);
-    for (const claim of claims) await this.end(issue, claim);
+    for (const claim of claims) await this.end(issue, claim, released);
     return claims.length > 0;
   }
 
@@ -658,7 +812,7 @@ export class Bus {
         if (!winner)throw new Error(`The claim of task ${key} could not be read back; try again.`);
         if (winner.id !== marker.id) throw new HeldError(`Task ${key} is claimed by ${holderOf(winner)}.`);
       } catch (error) {
-        await this.end(issue, mine).catch(() => {});
+        await this.end(issue, mine, 'lost').catch(() => {});
         throw error;
       }
     } else {
