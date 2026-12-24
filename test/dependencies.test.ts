@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { defaultFlow } from '../src/core/flow.ts';
-import { dependencyEntries, dependencyGraph } from '../src/core/select.ts';
+import { dependencyCycles, dependencyEntries, dependencyGraph, effectiveDependencies, nextSpec, waitingFor } from '../src/core/select.ts';
 import { Store } from '../src/core/store.ts';
 import type { Spec } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
@@ -110,6 +110,51 @@ test('a dependency added after the target is shared is stored as #N, and the pan
   assert.equal(space.dashboard.unsavedDeps(b.id), true);
   await space.act('spec.depAdd', { id: b.id, dep: a.id });
   assert.equal(space.dashboard.unsavedDeps(b.id), false);
+});
+
+test('the effective dependencies are the stored list and the text, each spec once, never itself', () => {
+  const specs = [{ ...spec('s1', 'plan'), issue: 12 }, { ...spec('s2', 'plan'), issue: 13 }];
+  const mine = { ...spec('s3', 'plan', ['s1', '#99', '#20']), issue: 20, body: 'Depends on #12, #13, #20' };
+  assert.deepEqual(effectiveDependencies(mine, specs), [
+    { entry: 's1', source: 'both' },
+    { entry: '#99', source: 'list' },
+    { entry: '#13', source: 'text' },
+  ]);
+});
+
+test('a run waits for stored and text dependencies, also after a rebuild from GitHub', async () => {
+  const store = new Store(tempProject());
+  const github = new FakeGitHub();
+  const a = store.createSpec({ title: 'A' });
+  const b = store.createSpec({ title: 'B' });
+  store.saveSpec({ ...b, dependencies: [a.id] });
+  await syncAll(store, github);
+  await syncAll(store, github);
+  const first = store.getSpec(a.id)!.issue!;
+  const c = store.createSpec({ title: 'C', body: `Depends on #${first}` });
+  await syncAll(store, github);
+  const numbers = [b, c].map((one) => store.getSpec(one.id)!.issue!);
+
+  const copy = new Store(tempProject());
+  await syncAll(copy, github);
+  for (const workspaceStore of [store, copy]) {
+    const specs = workspaceStore.specs();
+    const target = workspaceStore.specByIssue(first)!;
+    for (const number of numbers) {
+      const waiting = workspaceStore.specByIssue(number)!;
+      assert.deepEqual(waitingFor(waiting, specs, flow), [target.id]);
+      assert.deepEqual(waitingFor(waiting, [{ ...target, column: 'done' }, waiting], flow), []);
+    }
+    assert.equal(nextSpec({ flow, specs })!.id, target.id);
+    assert.equal(nextSpec({ flow, specs, skip: new Set([target.id]) }), undefined);
+  }
+});
+
+test('stored dependencies that wait for each other are a cycle, and a #N that no spec has holds a spec back', () => {
+  const a = { ...spec('s1', 'plan', ['#13']), issue: 12 };
+  const b = { ...spec('s2', 'plan', ['s1']), issue: 13 };
+  assert.deepEqual(dependencyCycles([a, b]), [['s1', 's2']]);
+  assert.deepEqual(waitingFor(spec('s3', 'plan', ['#99']), [], flow), ['#99']);
 });
 
 test('dependencies persist, and specs saved without them still load', () => {
