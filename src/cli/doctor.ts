@@ -1,13 +1,13 @@
 // `agent-mut doctor`: checks, before a run, that this machine and this workspace can do what the flow asks, and says
 // what to do about each problem. Every check takes what it inspects as an argument (`DoctorDeps`), so that the tests
 // pass fakes and never start a program, reach the network or touch the disk. Nothing here writes: no file, no issue,
-// no setting.
+// no setting. What cannot be determined is `unknown`, with the reason, and the other checks still run.
 
 import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { PROVIDER_NAMES } from '../agents/assistant-setting.ts';
-import { ensureInstalled, harnessById, harnessList, onPath } from '../agents/harness.ts';
+import { HARNESSES, ensureInstalled, harnessById, harnessList, onPath } from '../agents/harness.ts';
 import type { ProgramLookup } from '../agents/harness.ts';
 import { LEDGER_FILE } from '../core/ledger.ts';
 import { Store } from '../core/store.ts';
@@ -15,13 +15,15 @@ import type { AgentDef, Tool } from '../core/store.ts';
 import { GhCli, lacksProjectScope, run } from '../github/gh.ts';
 import { projectProblem } from '../github/project.ts';
 import type { Role } from '../github/roles.ts';
+import { unsharedState } from '../github/unshared.ts';
+import type { KindState } from '../github/unshared.ts';
 import { hostOf, langfuseConfig, scrubSecrets } from '../langfuse.ts';
 import { formOf } from '../mcp/entry.ts';
 import type { Launch } from '../mcp/harnesses.ts';
 import { liveSnapshot } from './live.ts';
 import { mcpRegistrations } from './mcp-install.ts';
 
-export type Level = 'ok' | 'warn' | 'fail';
+export type Level = 'ok' | 'warn' | 'fail' | 'unknown';
 
 /** One line of the report. `todo` says what to do; it is set whenever the level is not `ok`. */
 export interface Check {
@@ -40,6 +42,8 @@ export interface DoctorGitHub {
   role(signal: AbortSignal): Promise<Role>;
   /** Reads the GitHub Project with this number; left out, the project is not checked. */
   project?(number: number): Promise<unknown>;
+  /** The scopes of the token, undefined when GitHub does not name them; left out, they are not reported. */
+  tokenScopes?(signal: AbortSignal): Promise<string[] | undefined>;
 }
 
 /** Reads `.agent-mut/`. `read` gives undefined for a file that does not exist; both throw when it cannot be read. */
@@ -70,6 +74,8 @@ export interface DoctorDeps {
   insideWorkspace?: boolean;
   /** The project and home directories whose harness files are read for the MCP registration; no such check without them. */
   mcp?: { cwd: string; home: string };
+  /** What of each kind of state is only on this machine; no rebuild check without it. */
+  unshared?: (repo: string) => KindState[];
 }
 
 const check = (name: string, level: Level, found: string, todo?: string): Check => ({ name, level, found, ...(todo !== undefined && level !== 'ok' ? { todo } : {}) });
@@ -144,7 +150,8 @@ export async function checkGitHub(deps: DoctorDeps): Promise<Check> {
 /** The GitHub Project that shows the board; everything else works without one, so a problem only warns. */
 export async function checkProject(deps: DoctorDeps): Promise<Check[]> {
   const { github } = deps;
-  if (!github?.project) return [];
+  if (!github) return [check('project', 'unknown', 'no GitHub repository is configured, or --no-github', 'Run in a clone that `gh` can reach, or pass --repo <owner/name>.')];
+  if (!github.project) return [];
   const number = deps.store.flow.project?.number;
   if (number === undefined) return [check('project', 'warn', 'no GitHub Project is connected', 'To see the board on GitHub, run `agent-mut project connect`.')];
   try {
@@ -152,8 +159,48 @@ export async function checkProject(deps: DoctorDeps): Promise<Check[]> {
     return [check('project', 'ok', `GitHub Project #${number} can be reached`)];
   } catch (error) {
     const todo = lacksProjectScope(error) ? 'Run `gh auth refresh -s project`.' : 'Check the number and your access, or run `agent-mut project connect <number>`.';
-    return [check('project', 'warn', `GitHub Project #${number}: ${projectProblem(error)}`, todo)];
+    return [check('project', 'unknown', `GitHub Project #${number}: ${projectProblem(error)}`, todo)];
   }
+}
+
+/** The scopes of the token, never the token. An empty list is a token without scopes; no list at all is unknown. */
+export async function checkToken(deps: DoctorDeps): Promise<Check[]> {
+  const { github } = deps;
+  const todo = 'Sign in with `gh auth login`; `gh auth status` shows what the token may do.';
+  if (!github) return [check('token', 'unknown', 'no GitHub repository is configured, or --no-github', todo)];
+  if (!github.tokenScopes) return [];
+  if (!deps.has('gh')) return [check('token', 'unknown', '`gh` is not installed', todo)];
+  const scopes = await withLimit(deps.timeoutMs ?? 5000, (signal) => github.tokenScopes!(signal));
+  if (!scopes) return [check('token', 'unknown', 'GitHub does not say the scopes of this token, as for fine-grained and app tokens', todo)];
+  if (scopes.length === 0) return [check('token', 'warn', 'the token has no scopes', 'Run `gh auth refresh -s repo,project`.')];
+  return [check('token', 'ok', `token scopes: ${scopes.join(', ')}`)];
+}
+
+/** Which of the supported harnesses this machine has, whether or not an agent uses them. */
+export function checkInstalled(deps: DoctorDeps): Check {
+  const named = HARNESSES.map((harness) => ({ name: harness.name, found: providerProblem(harness.id, deps) === undefined }));
+  const list = (found: boolean): string => named.filter((one) => one.found === found).map((one) => one.name).join(', ') || 'none';
+  return check('harnesses', 'ok', `installed: ${list(true)}; not found: ${list(false)}`);
+}
+
+/** Whether everything on this machine that GitHub should hold is there, so that `agent-mut rebuild` brings it back. */
+export function checkRebuild(deps: DoctorDeps): Check[] {
+  if (!deps.unshared) return [];
+  if (!deps.github) {
+    return [check('rebuild', 'warn', 'the workspace cannot be rebuilt: no GitHub repository is configured, or --no-github', 'Run in a clone that `gh` can reach, then `agent-mut sync`.')];
+  }
+  const kinds = deps.unshared(deps.github.repo);
+  const unshared = kinds.filter((kind) => kind.items.length > 0).map((kind) => `${kind.kind}: ${kind.items.join(', ')}`);
+  const unread = kinds.filter((kind) => kind.problem !== undefined).map((kind) => `${kind.kind} cannot be checked: ${kind.problem}`);
+  // A file that cannot be read may hold something that is not shared.
+  const state = checkState(deps);
+  if (state.level === 'fail') unread.push(state.found);
+  if (unshared.length > 0) {
+    const todo = 'Run `agent-mut sync`; old records need `agent-mut rebuild --push-history`, with the workspace stopped.';
+    return [check('rebuild', 'warn', `the workspace cannot be fully rebuilt; not shared yet: ${[...unshared, ...unread].join('; ')}`, todo)];
+  }
+  if (unread.length > 0) return [check('rebuild', 'unknown', `cannot tell whether the workspace can be fully rebuilt: ${unread.join('; ')}`, 'Repair or remove what cannot be read, then run doctor again.')];
+  return [check('rebuild', 'ok', 'the workspace can be fully rebuilt from GitHub: nothing is waiting to be shared')];
 }
 
 /** One check per harness that the agents of the columns use. */
@@ -337,19 +384,34 @@ export function checkMcp(deps: DoctorDeps): Check[] {
       ...(broken.length > 0 ? [`Run \`agent-mut mcp install --harness ${id}\` again (with --global for the entry of a user file that was installed that way).`] : []),
       ...(unreadable.length > 0 ? ['Fix the file: agent-mut cannot tell or change what it registers.'] : []),
     ];
-    return check(`mcp ${id}`, 'warn', [where, ...problems].join('; '), todo.join(' '));
+    // A file that cannot be read leaves open where the server is registered.
+    return check(`mcp ${id}`, broken.length > 0 ? 'warn' : 'unknown', [where, ...problems].join('; '), todo.join(' '));
   });
 }
 
 /** Environment variables whose values never reach the output. */
 const SECRET_NAME = /KEY|SECRET|TOKEN|PASSWORD/i;
 
+/** A GitHub token by its form: `gh` keeps its own, which no environment variable names. */
+const GITHUB_TOKEN = /\b(?:gh[pousr]_|github_pat_)\w{10,}/g;
+
+/** The checks of one item; when they fail, the item is unknown with the reason, and the others still run. */
+async function item(name: string, work: () => Check[] | Promise<Check[]>): Promise<Check[]> {
+  try {
+    return await work();
+  } catch (error) {
+    return [check(name, 'unknown', message(error), 'Fix what the reason names, then run doctor again.')];
+  }
+}
+
 /** Every check, in the order of the report. */
 export async function runDoctor(deps: DoctorDeps): Promise<Check[]> {
   const checks = [
     ...(await checkNodeAndGit(deps)),
     await checkGitHub(deps),
-    ...(await checkProject(deps)),
+    ...(await item('token', () => checkToken(deps))),
+    ...(await item('project', () => checkProject(deps))),
+    ...(await item('harnesses', () => [checkInstalled(deps)])),
     ...checkHarnesses(deps),
     checkAssistant(deps),
     checkColumns(deps),
@@ -358,13 +420,15 @@ export async function runDoctor(deps: DoctorDeps): Promise<Check[]> {
     await checkLangfuse(deps),
     await checkWorkspace(deps),
     checkState(deps),
-    ...checkMcp(deps),
+    ...(await item('mcp', () => checkMcp(deps))),
+    ...(await item('rebuild', () => checkRebuild(deps))),
   ];
   // The texts are built from names only; an error message that quotes a key is cleaned all the same.
   const secrets = Object.entries(deps.env)
     .filter(([name, value]) => SECRET_NAME.test(name) && value !== undefined && value.trim().length >= 8)
     .map(([, value]) => value!.trim());
-  return checks.map((c) => check(c.name, c.level, scrubSecrets(c.found, secrets), c.todo === undefined ? undefined : scrubSecrets(c.todo, secrets)));
+  const clean = (text: string): string => scrubSecrets(text, secrets).replace(GITHUB_TOKEN, '[hidden]');
+  return checks.map((c) => check(c.name, c.level, clean(c.found), c.todo === undefined ? undefined : clean(c.todo)));
 }
 
 /** One line per check; when the level is not ok, a second, indented line says what to do. */
@@ -390,6 +454,7 @@ export function ghDoctorClient(repo: string): DoctorGitHub {
   return {
     repo,
     project: (number) => new GhCli(repo).getProject(number),
+    tokenScopes: (signal) => new GhCli(repo).tokenScopes(signal),
     async role(signal) {
       // `gh api` takes no -R: the repository is part of the path.
       const result = await run('gh', ['api', `repos/${repo}`, '--jq', '.permissions'], { signal });
@@ -466,6 +531,7 @@ export async function doctor(options: { cwd: string; port: number; repo?: string
     fetch: (url, init) => fetch(url, init),
     workspace: { port: options.port, running: async () => (await liveSnapshot(options.port, options.cwd)) !== undefined },
     mcp: { cwd: options.cwd, home: homedir() },
+    unshared: (name) => unsharedState(store, name),
   };
   return print(await runDoctor(deps));
 }

@@ -34,19 +34,24 @@ Open <http://127.0.0.1:4747>.
 
 When something does not work, run `agent-mut doctor` first. It checks, without changing
 anything, what a run needs: Node 22.18 or newer and a git repository; `gh`, the repository and
-your role (a warning "working locally" without a repository or with `--no-github`); the GitHub Project (a warning
-when none is connected, or it cannot be reached or the token lacks the `project` scope); the program
+your role (a warning "working locally" without a repository or with `--no-github`); the token's scopes, never the token
+(unknown for fine-grained and app tokens, for which GitHub names none); the GitHub Project (a warning
+when none is connected, unknown when it cannot be reached or the token lacks the `project` scope); which supported
+harnesses are installed; the program
 or `ANTHROPIC_API_KEY` of each harness the agents of the columns use (the key's value is never
 printed); the provider of the Ask box and the chat; that every column names an agent that exists
 and that the flow can build, publish, review and merge; a sandbox program (`sandbox-exec` on
 macOS, `bwrap` on Linux) when checks are declared; Langfuse; the workspace (port, automatic
 sync, changes not shared); and that the files in `.agent-mut/` can be read, the step ledger
 `steps.jsonl` included; and where the MCP server is registered, per harness (see *MCP server*; not
-being registered is fine). It prints one line per check, `ok`, `warn` or `fail`, with an indented
+being registered is fine); and whether the workspace can be rebuilt from GitHub: it lists what is not shared yet
+(specs, the flow, agents, views, step and run records, and releases of claims and leases that failed), by these
+records of this machine. It prints one line per check, `ok`, `warn`, `fail` or `unknown` (it cannot be determined,
+and the line says why; the other checks still run), with an indented
 line that says what to do; `--json` prints the list as `[{ name, level, found, todo? }]`. The
 repository is `--repo`, else the one of a GitHub remote of the clone (read with `git`, without a
 network call), else the saved one. GitHub and Langfuse get one read each, of at most 5 seconds.
-It exits with 1 when a check fails, and with 0 when there are only warnings.
+It exits with 1 when a check fails, and with 0 when there are only warnings and unknowns.
 
 In the browser, the *Health* button in the header, next to *Settings*, runs the same checks inside the running
 workspace, with its own keys, programs and GitHub connection, and opens a panel: the line "9 ok · 2 warnings · 1 failed ·

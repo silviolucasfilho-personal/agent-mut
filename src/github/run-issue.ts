@@ -185,6 +185,14 @@ function oldRuns(store: Store): RunRecord[] {
 }
 
 /**
+ * The runs GitHub has not confirmed: the flagged ones, and the old ones. A record with a host and no steps that has no
+ * flag was restored from its issue, so it is there. Reads only.
+ */
+export function unpostedRuns(store: Store): { pending: RunRecord[]; old: RunRecord[] } {
+  return { pending: pendingRuns(store), old: oldRuns(store).filter((run) => run.host === undefined || run.steps.length > 0) };
+}
+
+/**
  * Opens, updates and closes the issues of the pending runs. `alive` says whether the lock is still held; a run is left as
  * soon as it is not. Returns why runs stay unposted. With `history`, the old records get a closed issue too, and
  * `history.runs` counts those made; an issue that is there already is closed and never rewritten.

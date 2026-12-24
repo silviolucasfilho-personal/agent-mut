@@ -420,6 +420,13 @@ export class FakeGitHub implements GitHub {
     if (this.rolesFail) throw new Error('gh api failed: HTTP 403');
   }
 
+  /** The scopes of the token; undefined as for a fine-grained token. */
+  scopes: string[] | undefined = ['repo', 'project'];
+
+  async tokenScopes(): Promise<string[] | undefined> {
+    return this.scopes;
+  }
+
   async currentLogin(): Promise<string> {
     this.checkRoles();
     return this.user;

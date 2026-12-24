@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { HELP } from '../src/cli/help.ts';
@@ -9,10 +9,13 @@ import {
   checkFlow,
   checkGitHub,
   checkHarnesses,
+  checkInstalled,
   checkLangfuse,
   checkNodeAndGit,
+  checkRebuild,
   checkSandbox,
   checkState,
+  checkToken,
   checkWorkspace,
   exitCode,
   formatJson,
@@ -25,8 +28,11 @@ import {
 import type { Check } from '../src/cli/doctor.ts';
 import { Store } from '../src/core/store.ts';
 import type { AgentDef } from '../src/core/store.ts';
+import { ViewStore, viewsDir } from '../src/core/views.ts';
+import { syncAll } from '../src/github/sync.ts';
+import { unsharedState } from '../src/github/unshared.ts';
 import { agent, fakeDeps, fakeState, fakeStore, flowWith, team } from './doctor-fakes.ts';
-import { tempProject } from './helpers.ts';
+import { FakeGitHub, tempProject } from './helpers.ts';
 
 const LANGFUSE = { LANGFUSE_PUBLIC_KEY: 'pk-lf-public-1234', LANGFUSE_SECRET_KEY: 'sk-lf-secret-5678', LANGFUSE_BASE_URL: 'https://cloud.langfuse.com' };
 
@@ -34,7 +40,7 @@ test('a healthy workspace gives only ok, in the order of the checks, and exit co
   const checks = await runDoctor(fakeDeps());
   assert.deepEqual(
     checks.map((c) => c.name),
-    ['node', 'git', 'github', 'harness claude', 'ask box and chat', 'columns', 'flow', 'checks', 'langfuse', 'workspace', 'state'],
+    ['node', 'git', 'github', 'token', 'harnesses', 'harness claude', 'ask box and chat', 'columns', 'flow', 'checks', 'langfuse', 'workspace', 'state', 'rebuild'],
   );
   assert.deepEqual(checks.filter((c) => c.level !== 'ok'), []);
   assert.equal(exitCode(checks), 0);
@@ -246,6 +252,95 @@ test('doctor changes nothing: no store method that saves is called, and the file
   const again = await runDoctor(fakeDeps({ store: existing, state: stateReader(existing.dir) }));
   assert.equal(again.find((c) => c.name === 'state')!.level, 'ok');
   assert.deepEqual(snapshot(), before);
+});
+
+test('token: the scopes; unknown when GitHub does not name them or there is no repository, never an empty list', async () => {
+  const of = async (tokenScopes: () => Promise<string[] | undefined>): Promise<Check> =>
+    (await checkToken(fakeDeps({ github: { repo: 'owner/project', role: async () => 'admin', tokenScopes } })))[0]!;
+  assert.deepEqual([(await of(async () => ['repo', 'project'])).found, (await of(async () => [])).level], ['token scopes: repo, project', 'warn']);
+  assert.equal((await of(async () => undefined)).level, 'unknown');
+  assert.equal((await checkToken(fakeDeps({ github: null })))[0]!.level, 'unknown');
+});
+
+test('harnesses: every supported one is named as installed or not found', () => {
+  const found = checkInstalled(fakeDeps({ has: (program) => program === 'codex' })).found;
+  assert.match(found, /^installed: Codex CLI; not found: Claude Code, Pi, Anthropic API, /);
+});
+
+test('one item that fails is unknown with its reason, the others are reported, and no GitHub token is printed', async () => {
+  const token = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
+  const checks = await runDoctor(
+    fakeDeps({
+      github: { repo: 'owner/project', role: async () => 'admin', tokenScopes: async () => Promise.reject(new Error(`bad credentials ${token}`)) },
+      unshared: () => {
+        throw new Error('disk broke');
+      },
+    }),
+  );
+  const of = (name: string): Check => checks.find((c) => c.name === name)!;
+  assert.deepEqual([of('token').level, of('token').found], ['unknown', 'bad credentials [hidden]']);
+  assert.deepEqual([of('rebuild').level, of('rebuild').found], ['unknown', 'disk broke']);
+  assert.equal(of('columns').level, 'ok');
+  assert.ok(!formatText(checks).includes(token) && !formatJson(checks).includes(token));
+  assert.equal(exitCode(checks), 0);
+});
+
+/** A workspace that has synced once with a fake GitHub, and the rebuild check of it as it is on disk. */
+async function synced() {
+  const github = new FakeGitHub();
+  const dir = tempProject();
+  const store = new Store(dir);
+  await syncAll(store, github);
+  const rebuild = (): Check => {
+    const read = new Store(dir, { readOnly: true });
+    return checkRebuild(fakeDeps({ unshared: (repo) => unsharedState(read, repo), state: stateReader(read.dir) }))[0]!;
+  };
+  return { github, store, dir, rebuild };
+}
+
+test('rebuild: a new and a synced workspace are clean; an edit, a view and a step of no issue are listed', async () => {
+  const fresh = new Store(tempProject(), { readOnly: true });
+  assert.deepEqual(unsharedState(fresh, 'owner/project').filter((kind) => kind.items.length > 0 || kind.problem), []);
+
+  const { store, rebuild } = await synced();
+  assert.equal(rebuild().level, 'ok');
+
+  store.createSpec({ title: 'Login' });
+  new ViewStore(viewsDir(store.dir)).putShared('custom/board', { screenId: 'board', changes: [{ op: 'hide', target: 'iteration_row' }] });
+  // `rebuild --push-history` posts neither of these three.
+  store.addUsage('s99', { modelRuns: 1 });
+  const result = rebuild();
+  assert.equal(result.level, 'warn');
+  assert.match(result.found, /cannot be fully rebuilt/);
+  assert.match(result.found, /specs: s1 "Login"/);
+  assert.match(result.found, /views: custom\/board/);
+  assert.match(result.found, /steps: 1 record with no issue to go on/);
+});
+
+test('rebuild: what cannot be read makes the answer unknown, never fully rebuildable', async () => {
+  const { dir, rebuild } = await synced();
+  mkdirSync(join(dir, '.agent-mut', 'bus'), { recursive: true });
+  writeFileSync(join(dir, '.agent-mut', 'bus', 'end-1.json'), '{broken');
+  const result = rebuild();
+  assert.equal(result.level, 'unknown');
+  assert.match(result.found, /claims cannot be checked/);
+});
+
+test('rebuild: the check writes nothing, here or on GitHub', async () => {
+  const { github, store, dir, rebuild } = await synced();
+  store.createSpec({ title: 'Login' });
+  const snapshot = (): string =>
+    JSON.stringify([
+      github.issues,
+      github.comments,
+      [...github.labels],
+      readdirSync(dir, { encoding: 'utf8', recursive: true })
+        .sort()
+        .map((path) => [path, statSync(join(dir, path)).isFile() ? readFileSync(join(dir, path), 'utf8') : '']),
+    ]);
+  const before = snapshot();
+  rebuild();
+  assert.equal(snapshot(), before);
 });
 
 test('the help lists doctor and its --json option', () => {

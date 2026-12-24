@@ -230,7 +230,7 @@ test('doctor says per harness where the server is registered; a missing one does
   const of = (id: string) => checks.find((c) => c.name === `mcp ${id}`)!;
   assert.equal(of('claude').found, `registered in ${join(at.cwd, '.mcp.json')} (project) and ${join(at.home, '.claude.json')} (user)`);
   assert.deepEqual([of('codex').level, of('codex').found], ['ok', 'not registered']);
-  assert.equal(of('opencode').level, 'warn');
+  assert.equal(of('opencode').level, 'unknown');
   assert.match(of('opencode').found, /cannot read .*opencode\.json/);
   assert.equal(exitCode(checks), 0);
 });

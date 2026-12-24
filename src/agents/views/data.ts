@@ -690,15 +690,19 @@ export interface HealthState {
 
 /** How many checks have each level. */
 export function levelCounts(checks: Check[]): Record<Level, number> {
-  const counts: Record<Level, number> = { ok: 0, warn: 0, fail: 0 };
+  const counts: Record<Level, number> = { ok: 0, warn: 0, fail: 0, unknown: 0 };
   for (const check of checks) counts[check.level]++;
   return counts;
 }
 
-/** The summary line of the Health panel, always with the three counts: "9 ok · 2 warnings · 1 failed · checked at 14:03:12" (local time). */
+/**
+ * The summary line of the Health panel, always with the three counts: "9 ok · 2 warnings · 1 failed · checked at
+ * 14:03:12" (local time), and the count of unknown checks when there is one.
+ */
 export function healthSummary(checks: Check[], at: number): string {
-  const { ok, warn, fail } = levelCounts(checks);
-  return `${ok} ok · ${warn} ${warn === 1 ? 'warning' : 'warnings'} · ${fail} failed · checked at ${new Date(at).toLocaleTimeString('en-GB')}`;
+  const { ok, warn, fail, unknown } = levelCounts(checks);
+  const rest = unknown > 0 ? ` · ${unknown} unknown` : '';
+  return `${ok} ok · ${warn} ${warn === 1 ? 'warning' : 'warnings'} · ${fail} failed${rest} · checked at ${new Date(at).toLocaleTimeString('en-GB')}`;
 }
 
 /**

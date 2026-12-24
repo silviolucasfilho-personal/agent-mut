@@ -258,6 +258,8 @@ export interface GitHub {
    * returned. The branch is kept: deleting it would close those pull requests.
    */
   mergePullRequest(pullRequest: Pick<PullRequest, 'number' | 'head' | 'base'>, headOid: string): Promise<number[]>;
+  /** The scopes of the token; undefined when GitHub does not name them (fine-grained and app tokens). */
+  tokenScopes(signal?: AbortSignal): Promise<string[] | undefined>;
   /** The login of the signed-in user. */
   currentLogin(): Promise<string>;
   /** A login's permission on the repository: `admin`, `maintain`, `write`, `triage` or `read`. */
@@ -777,6 +779,15 @@ export class GhCli implements GitHub {
     const result = await this.runner('gh', ['api', ...args], { timeoutMs: 60_000 });
     if (result.code !== 0) throw ghError('gh api', result.stderr, result.code);
     return result.stdout.trim();
+  }
+
+  async tokenScopes(signal?: AbortSignal): Promise<string[] | undefined> {
+    // Only a header of the answer is used; the token itself is never asked for.
+    const result = await this.runner('gh', ['api', '-i', 'user'], { signal, timeoutMs: 60_000 });
+    const response = parseResponse(result.stdout);
+    if (response.status !== 200) throw ghError('gh api', result.stderr || `HTTP ${response.status}`, result.code);
+    const scopes = response.headers.get('x-oauth-scopes');
+    return scopes?.split(',').map((scope) => scope.trim()).filter(Boolean);
   }
 
   async currentLogin(): Promise<string> {
