@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { HarnessError, checkAgentSave, classifyFailure, harnessList, readHarness } from '../src/agents/harness.ts';
-import type { FailureKind } from '../src/agents/harness.ts';
+import type { FailureKind, ProgramLookup } from '../src/agents/harness.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
 import { configOf } from '../src/cli/config.ts';
@@ -113,7 +113,7 @@ class Failing extends FakeLlm {
 }
 
 /** Runs an agent with the list claude, agy and the model m1 on a spec, and returns its ledger line. */
-async function step(llm: FakeLlm, lookup = anyProgram, single = false) {
+async function step(llm: FakeLlm, lookup: ProgramLookup = anyProgram, single = false) {
   const space = workspace({ llm, lookup });
   space.store.saveAgent({ name: 'writer', description: 'Writes.', instructions: 'Write.', tools: [], ...(single ? {} : { fallbacks: ['agy'] }), model: 'm1', dirty: true });
   space.store.setFlow({ ...space.store.flow, columns: space.store.flow.columns.map((c) => (c.id === 'build' ? { ...c, agent: 'writer' } : c)) }, { dirty: true });
