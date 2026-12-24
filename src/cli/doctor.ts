@@ -76,6 +76,16 @@ export interface DoctorDeps {
   mcp?: { cwd: string; home: string };
   /** What of each kind of state is only on this machine; no rebuild check without it. */
   unshared?: (repo: string) => KindState[];
+  /** Why the store could not be loaded; set together with a `store` that throws this on every read. */
+  storeProblem?: string;
+}
+
+/** The parts of the dependencies for a store that cannot be loaded: what needs it is unknown, with the reason. */
+export function unloadedStore(problem: string): Pick<DoctorDeps, 'store' | 'unshared' | 'storeProblem'> {
+  const fail = (): never => {
+    throw new Error(`.agent-mut/ cannot be read: ${problem}`);
+  };
+  return { store: new Proxy({} as DoctorStore, { get: fail }), unshared: fail, storeProblem: problem };
 }
 
 const check = (name: string, level: Level, found: string, todo?: string): Check => ({ name, level, found, ...(todo !== undefined && level !== 'ok' ? { todo } : {}) });
@@ -406,20 +416,24 @@ async function item(name: string, work: () => Check[] | Promise<Check[]>): Promi
 
 /** Every check, in the order of the report. */
 export async function runDoctor(deps: DoctorDeps): Promise<Check[]> {
+  const state = (): Check =>
+    deps.storeProblem === undefined
+      ? checkState(deps)
+      : check('state', 'fail', `.agent-mut/ cannot be read: ${deps.storeProblem}`, 'Check the permissions of the files in .agent-mut/, or restore them from a backup.');
   const checks = [
     ...(await checkNodeAndGit(deps)),
     await checkGitHub(deps),
     ...(await item('token', () => checkToken(deps))),
     ...(await item('project', () => checkProject(deps))),
     ...(await item('harnesses', () => [checkInstalled(deps)])),
-    ...checkHarnesses(deps),
-    checkAssistant(deps),
-    checkColumns(deps),
-    ...checkFlow(deps),
-    checkSandbox(deps),
+    ...(await item('harness', () => checkHarnesses(deps))),
+    ...(await item('ask box and chat', () => [checkAssistant(deps)])),
+    ...(await item('columns', () => [checkColumns(deps)])),
+    ...(await item('flow', () => checkFlow(deps))),
+    ...(await item('checks', () => [checkSandbox(deps)])),
     await checkLangfuse(deps),
-    await checkWorkspace(deps),
-    checkState(deps),
+    ...(await item('workspace', async () => [await checkWorkspace(deps)])),
+    state(),
     ...(await item('mcp', () => checkMcp(deps))),
     ...(await item('rebuild', () => checkRebuild(deps))),
   ];
@@ -504,34 +518,37 @@ export async function gitRepoAt(cwd: string): Promise<boolean> {
   }
 }
 
-/** The command: builds the real dependencies without creating anything, prints the report and returns the exit code. */
-export async function doctor(options: { cwd: string; port: number; repo?: string; noGithub: boolean; json: boolean }): Promise<number> {
-  const print = (checks: Check[]): number => {
-    process.stdout.write(options.json ? formatJson(checks) : formatText(checks));
-    return exitCode(checks);
-  };
-  let store: Store;
+/**
+ * The command: builds the real dependencies without creating anything, prints the report and returns the exit code.
+ * `overrides` replaces dependencies, for the tests.
+ */
+export async function doctor(options: { cwd: string; port: number; repo?: string; noGithub: boolean; json: boolean }, overrides: Partial<DoctorDeps> = {}): Promise<number> {
+  let store: Store | undefined;
+  let problem = '';
   try {
     store = new Store(options.cwd, { readOnly: true });
   } catch (error) {
-    return print([check('state', 'fail', `.agent-mut/ cannot be read: ${message(error)}`, 'Check the permissions of the files in .agent-mut/, or restore them from a backup.')]);
+    // A parse error quotes the text: it is left out.
+    problem = error instanceof SyntaxError ? 'a file in it is not valid JSON' : message(error);
   }
   // As the other commands find it, without saving it: --repo, else the repository of the clone, else the saved one.
   // The clone's is read from its git remotes, not with `gh repo view`: the reach of `repos/<repo>` stays the only GitHub read.
-  const repo = options.noGithub ? undefined : (options.repo ?? repoOfRemotes(await gitRemotes(options.cwd)) ?? store.repo);
+  const repo = options.noGithub ? undefined : (options.repo ?? repoOfRemotes(await gitRemotes(options.cwd)) ?? store?.repo);
   const deps: DoctorDeps = {
-    store,
+    ...(store ? { store, unshared: (name: string) => unsharedState(store, name) } : unloadedStore(problem)),
     has: onPath,
     env: process.env,
     github: repo ? ghDoctorClient(repo) : null,
-    state: stateReader(store.dir),
+    state: stateReader(join(options.cwd, '.agent-mut')),
     platform: process.platform,
     nodeVersion: process.versions.node,
     gitRepo: () => gitRepoAt(options.cwd),
     fetch: (url, init) => fetch(url, init),
     workspace: { port: options.port, running: async () => (await liveSnapshot(options.port, options.cwd)) !== undefined },
     mcp: { cwd: options.cwd, home: homedir() },
-    unshared: (name) => unsharedState(store, name),
+    ...overrides,
   };
-  return print(await runDoctor(deps));
+  const checks = await runDoctor(deps);
+  process.stdout.write(options.json ? formatJson(checks) : formatText(checks));
+  return exitCode(checks);
 }

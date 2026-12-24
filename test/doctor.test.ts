@@ -17,6 +17,7 @@ import {
   checkState,
   checkToken,
   checkWorkspace,
+  doctor,
   exitCode,
   formatJson,
   formatText,
@@ -27,9 +28,10 @@ import {
 } from '../src/cli/doctor.ts';
 import type { Check } from '../src/cli/doctor.ts';
 import { Store } from '../src/core/store.ts';
-import type { AgentDef } from '../src/core/store.ts';
+import type { AgentDef, RunRecord } from '../src/core/store.ts';
 import { ViewStore, viewsDir } from '../src/core/views.ts';
-import { syncAll } from '../src/github/sync.ts';
+import { AGENT_MARKER } from '../src/github/agent-issue.ts';
+import { jsonBlock, syncAll } from '../src/github/sync.ts';
 import { unsharedState } from '../src/github/unshared.ts';
 import { agent, fakeDeps, fakeState, fakeStore, flowWith, team } from './doctor-fakes.ts';
 import { FakeGitHub, tempProject } from './helpers.ts';
@@ -341,6 +343,133 @@ test('rebuild: the check writes nothing, here or on GitHub', async () => {
   const before = snapshot();
   rebuild();
   assert.equal(snapshot(), before);
+});
+
+/** What the rebuild check finds of one kind of state. */
+const only = (store: Store, kind: string): string[] => unsharedState(store, 'owner/project').find((one) => one.kind === kind)!.items;
+const writer: AgentDef = { name: 'writer', description: 'Writes.', instructions: 'Write.', tools: [], dirty: true };
+const LATER = 'posted only by `agent-mut rebuild --push-history`';
+
+test('rebuild: the flow is listed when edited, or changed and never shared', async () => {
+  const fresh = new Store(tempProject());
+  assert.deepEqual(only(fresh, 'flow'), []);
+  fresh.setFlow({ ...fresh.flow, name: 'Mine' }, { dirty: false });
+  assert.deepEqual(only(fresh, 'flow'), ['the flow']);
+
+  const { store } = await synced();
+  assert.deepEqual(only(store, 'flow'), []);
+  store.setFlow({ ...store.flow, name: 'Mine' }, { dirty: true });
+  assert.deepEqual(only(store, 'flow'), ['the flow']);
+});
+
+test('rebuild: agents never shared, edited, refused or pending deletion are listed; untouched seed agents are not', async () => {
+  const fresh = new Store(tempProject());
+  assert.deepEqual(only(fresh, 'agents'), []);
+  fresh.saveAgent({ ...writer, dirty: false });
+  assert.deepEqual(only(fresh, 'agents'), ['writer']);
+
+  const { github, store } = await synced();
+  store.saveAgent(writer);
+  store.saveAgent({ ...writer, name: 'refused' });
+  store.saveAgent({ ...writer, name: 'gone' });
+  await syncAll(store, github);
+  assert.deepEqual(only(store, 'agents'), []);
+  const gone = store.getAgent('gone')!.issue;
+  store.saveAgent({ ...store.getAgent('writer')!, dirty: true });
+  store.setRefusedAgent('refused', 'stamp');
+  store.deleteAgent('gone');
+  assert.deepEqual(only(store, 'agents').sort(), ['refused', `the deletion of the agent in #${gone}`, 'writer']);
+});
+
+test('rebuild: an agent issue that was refused and then corrected on GitHub is no longer listed after a sync', async () => {
+  const { github, store } = await synced();
+  store.saveAgent(writer);
+  await syncAll(store, github);
+  const { number, body } = github.issues.find((issue) => issue.title === 'agent: writer')!;
+  await github.editIssue(number, { body: `## Instructions\n\nWrite.\n\n${AGENT_MARKER}\n${jsonBlock({ id: 'writer', tools: ['shell'] })}` });
+  await syncAll(store, github);
+  assert.deepEqual(only(store, 'agents'), ['writer']);
+  // Back to what the agent says here: nothing is pulled or saved, and the refusal is over.
+  await github.editIssue(number, { body });
+  await syncAll(store, github);
+  assert.deepEqual(only(store, 'agents'), []);
+});
+
+test('rebuild: a spec whose block is damaged on GitHub is listed', async () => {
+  const { github, store } = await synced();
+  const { id } = store.createSpec({ title: 'Login' });
+  await syncAll(store, github);
+  const issue = store.getSpec(id)!.issue!;
+  await github.editIssue(issue, { body: 'text\n\n<!-- agent-mut:spec\n{"version":9}\n-->' });
+  await syncAll(store, github);
+  assert.deepEqual(only(store, 'specs'), [`#${issue} "Login" (damaged block: Keep mine replaces it)`]);
+});
+
+test('rebuild: pending and old runs are listed, a run restored from GitHub is not', async () => {
+  const { github, store } = await synced();
+  const at = new Date(Date.now() - 60_000).toISOString();
+  const run: RunRecord = { id: 'r1', status: 'finished', startedAt: at, endedAt: at, limits: { maxSpecs: 1, maxRounds: 1, maxParallelBuilds: 1 }, specs: [], steps: [], use: { agentRuns: 1, seconds: 5 } };
+  store.saveRun({ ...run, outbox: true, host: 'host', pid: 1 });
+  assert.deepEqual(only(store, 'runs'), ['r1']);
+  await syncAll(store, github);
+
+  const restored = new Store(tempProject());
+  await syncAll(restored, github);
+  assert.deepEqual([restored.runs().map((r) => r.id), only(restored, 'runs')], [['r1'], []]);
+
+  store.saveRun({ ...run, id: 'r2' });
+  assert.deepEqual(only(store, 'runs'), [`r2 (${LATER})`]);
+});
+
+test('rebuild: saved ends of claims, leases and task claims of this repository are listed', () => {
+  const store = new Store(tempProject());
+  mkdirSync(join(store.dir, 'bus'), { recursive: true });
+  const save = (n: number, type: string, repo = 'owner/project'): void => writeFileSync(join(store.dir, 'bus', `end-${n}.json`), JSON.stringify({ repo, issue: n, marker: { type } }));
+  save(1, 'claim');
+  save(2, 'lease');
+  save(3, 'task');
+  save(4, 'claim', 'other/project');
+  assert.deepEqual(
+    ['claims', 'leases', 'tasks'].map((kind) => only(store, kind)),
+    [['the end of a claim on #1'], ['the end of a lease on #2'], ['the end of a task claim on #3']],
+  );
+});
+
+test('rebuild: step records are listed, the old ones as posted only by --push-history', () => {
+  const store = new Store(tempProject());
+  const at = '2025-01-01T00:00:00.000Z';
+  const step = { kind: 'step', time: at, ended: at, seconds: 1, spec: 's1', issue: 1, title: 'Old', column: 'plan', agent: 'planner', harness: 'claude', attempt: 1, outcome: 'done', modelCalls: 1 } as const;
+  store.appendStep(step);
+  store.appendStep({ ...step, id: 'waiting', outbox: true });
+  assert.deepEqual(only(store, 'steps'), ['1 record posted at the next sync', `1 old record ${LATER}`]);
+});
+
+test('a store that cannot be loaded: what needs no store is still reported, the rest is unknown with the reason', async () => {
+  const dir = tempProject();
+  // A directory where an agent's file should be cannot be read.
+  mkdirSync(join(dir, '.agent-mut', 'agents', 'broken.md'), { recursive: true });
+  const { has, env, github, gitRepo, fetch, workspace } = fakeDeps({ github: { repo: 'owner/project', role: async () => 'admin', tokenScopes: async () => ['repo'], project: async () => ({}) } });
+  let output = '';
+  const write = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((...args: unknown[]) => {
+    const [chunk] = args;
+    if (typeof chunk === 'string' && chunk.startsWith('[\n')) return (output = chunk).length > 0;
+    return Reflect.apply(write, process.stdout, args) as boolean;
+  }) as typeof process.stdout.write;
+  let code: number;
+  try {
+    code = await doctor({ cwd: dir, port: 4747, noGithub: true, json: true }, { has, env, github, gitRepo, fetch, workspace, mcp: { cwd: dir, home: tempProject() } });
+  } finally {
+    process.stdout.write = write;
+  }
+  const checks = JSON.parse(output) as Check[];
+  const levels = (level: string): string[] => checks.filter((c) => c.level === level).map((c) => c.name);
+  assert.equal(code, 1);
+  assert.deepEqual(levels('fail'), ['state']);
+  assert.deepEqual(levels('unknown'), ['project', 'harness', 'ask box and chat', 'columns', 'flow', 'checks', 'workspace', 'rebuild']);
+  for (const name of ['github', 'token', 'harnesses']) assert.ok(levels('ok').includes(name), name);
+  assert.ok(checks.some((c) => c.name.startsWith('mcp ') && c.level === 'ok'));
+  assert.ok(checks.filter((c) => c.level === 'unknown').every((c) => /\.agent-mut\/ cannot be read: EISDIR/.test(c.found)));
 });
 
 test('the help lists doctor and its --json option', () => {

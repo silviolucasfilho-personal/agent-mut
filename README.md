@@ -45,8 +45,9 @@ macOS, `bwrap` on Linux) when checks are declared; Langfuse; the workspace (port
 sync, changes not shared); and that the files in `.agent-mut/` can be read, the step ledger
 `steps.jsonl` included; and where the MCP server is registered, per harness (see *MCP server*; not
 being registered is fine); and whether the workspace can be rebuilt from GitHub: it lists what is not shared yet
-(specs, the flow, agents, views, step and run records, and releases of claims and leases that failed), by these
-records of this machine. It prints one line per check, `ok`, `warn`, `fail` or `unknown` (it cannot be determined,
+(specs, one whose hidden block is damaged included, the flow, agents, views, step and run records, and releases of
+claims, leases and task claims that failed), by these records of this machine. When `.agent-mut/` cannot be loaded,
+the checks that do not need it still run and the others are unknown. It prints one line per check, `ok`, `warn`, `fail` or `unknown` (it cannot be determined,
 and the line says why; the other checks still run), with an indented
 line that says what to do; `--json` prints the list as `[{ name, level, found, todo? }]`. The
 repository is `--repo`, else the one of a GitHub remote of the clone (read with `git`, without a
