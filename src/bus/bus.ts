@@ -12,6 +12,8 @@ import { GitHubNotFoundError } from '../github/gh.ts';
 import type { GitHub, IssueComment, RepoComment } from '../github/gh.ts';
 import { clearBaseline, judgeBaseline, readBaseline, startBaseline } from './baseline.ts';
 import type { RecordContext, StepBaseline } from './baseline.ts';
+import { endHandIn, openHandIns, startHandIn } from './hand-in.ts';
+import type { HandInRecord } from './hand-in.ts';
 import { BUS_LABEL, TASK_LABEL, encodeComment, markersOf, parseComment, writerCheck } from './marker.ts';
 import type { Marker } from './marker.ts';
 import { globsOverlap, repoPath } from './paths.ts';
@@ -111,6 +113,8 @@ export interface ClaimRecord extends Worker {
   /** Not released and within its time. */
   live: boolean;
   released?: Released;
+  /** Set for a claim that lapsed: another peer claimed the spec after it, or it is claimed now. */
+  takenSince?: true;
 }
 
 /** An end of a claim or lease that is not done yet, saved in `.agent-mut/bus/` until it is. */
@@ -514,16 +518,20 @@ export class Bus {
    * The record that claim `id` stands for now: of its chain, the one that holds the spec, else the newest. `lost`
    * records are no part of a chain. An end that is not written yet counts already.
    */
-  private async chain(issue: number, id: string): Promise<{ newest: Claim; now: number; live: boolean } | undefined> {
+  private async chain(issue: number, id: string): Promise<{ newest: Claim; now: number; live: boolean; takenSince: boolean } | undefined> {
     const { markers, live, now } = await this.claimsOn(issue);
     const pending = new Map(this.pendingEnds().map((end) => [end.comment, end.marker]));
-    const records = markers
+    const claims = markers
       .map((claim) => ({ ...claim, marker: pending.get(claim.comment.id) ?? claim.marker }))
-      .filter(({ marker }) => marker.type === 'claim' && marker.released !== 'lost' && (marker.id === id || marker.continues === id))
+      .filter(({ marker }) => marker.type === 'claim' && marker.released !== 'lost')
       .sort((a, b) => b.comment.id - a.comment.id);
+    const records = claims.filter(({ marker }) => marker.id === id || marker.continues === id);
     const held = records.find(({ comment }) => comment.id === live[0]?.comment.id);
     const newest = held ?? records[0];
-    return newest && { newest, now, live: held !== undefined };
+    if (!newest) return undefined;
+    const takenSince =
+      !held && claims.some(({ comment, marker }) => comment.id > newest.comment.id && (marker.peer !== newest.marker.peer || comment.id === live[0]?.comment.id));
+    return { newest, now, live: held !== undefined, takenSince };
   }
 
   /** What GitHub says of a claim that `take` returned; undefined for an id that is none. */
@@ -541,6 +549,7 @@ export class Bus {
       until: expiry(found.newest),
       live: found.live,
       ...(released ? { released } : {}),
+      ...(found.takenSince ? { takenSince: true as const } : {}),
     };
   }
 
@@ -574,6 +583,20 @@ export class Bus {
 
   private records(): RecordContext {
     return { github: this.options.github, isWriter: this.isWriter, sender: this.agent ?? this.id };
+  }
+
+  /** Whether a hand-in of a claim is in progress; see `hand-in.ts`. */
+  async handingIn(issue: number, claim: string): Promise<boolean> {
+    return (await openHandIns(this.records(), issue, claim)).length > 0;
+  }
+
+  /** Starts a hand-in of a claim; undefined when another one is in progress. */
+  startHandIn(issue: number, claim: string): Promise<HandInRecord | undefined> {
+    return startHandIn(this.records(), issue, claim, LEASE_MINUTES);
+  }
+
+  endHandIn(record: HandInRecord): Promise<void> {
+    return endHandIn(this.records(), record);
   }
 
   /** The step record of a spec in a column; see `baseline.ts`. */
