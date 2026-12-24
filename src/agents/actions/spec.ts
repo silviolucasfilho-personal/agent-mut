@@ -104,6 +104,9 @@ async function resolveConflict(context: Context, input: Record<string, unknown>,
     if (choose === takeTheirs && ((typeof chosen === 'string' && chosen !== spec.column) || dashboard.unsavedDeps(id))) {
       throw new Error('Save or discard your edits first.');
     }
+    // "Keep mine" can bring in a field or a text that changed on the issue alone and reload the panel: a dependency
+    // picked and not saved would be reset, so it is saved or dropped first. Typed title and text survive the reload.
+    if (choose === keepMine && spec.theirs && dashboard.unsavedDeps(id)) throw new Error('Save or drop the dependency changes first.');
     dashboard.conflictNote(id, '');
     const title = await choose(store, github, id, (await signedInLogin(context)) ?? 'a person');
     dashboard.status(`${label}: resolved the conflict of "${title}".`);

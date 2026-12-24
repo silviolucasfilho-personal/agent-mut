@@ -871,7 +871,9 @@ export function keepMine(store: Store, github: GitHub, id: string, who: string):
       ...(mineText ? { seen: pushedAs(sent, stored ? textOfIssue(stored) : sent) } : {}),
       // An edit made while the text was on its way stays dirty; the next sync pushes it, and the label of a mark.
       dirty: latest.dirty || unsent || spec.theirs?.fields?.includes('humanNeeded') === true,
-      updatedAt: sameFields(local, fields) ? latest.updatedAt : new Date().toISOString(),
+      // What is stored changed (a field or the text came from the issue): an open panel reloads (`updatedAt`) and keeps
+      // a title or text typed since it loaded (`taken`).
+      ...(theirsOnly || !sameFields(local, fields) ? { updatedAt: new Date().toISOString(), taken: (latest.taken ?? 0) + 1 } : {}),
     });
     const wrote = mineText ? 'the local title and text were written' : theirsOnly ? 'the local fields were written; the text of the issue was taken' : 'a fresh hidden block was written';
     store.log('spec', `${who} chose "Keep mine" for "${latest.title}": ${wrote} to issue #${spec.issue}`);

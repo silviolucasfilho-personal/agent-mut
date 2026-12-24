@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { conflictData } from '../src/agents/views/data.ts';
 import { HUMAN_LABEL } from '../src/core/flow.ts';
+import { applyUpdate } from '../web/redraw.js';
 import { markOlderSave } from '../src/core/conflict.ts';
 import { Store } from '../src/core/store.ts';
 import type { Spec } from '../src/core/store.ts';
@@ -341,4 +342,56 @@ test('"Keep mine" on a conflict of fields only does not write the local text ove
   assert.deepEqual([t.spec().body, splitIssueBody(t.issue().body).text, t.fields().dependencies, t.spec().theirs], ['v2', 'v2', [7, 8], undefined]);
   await t.sync();
   assert.deepEqual([t.spec().body, splitIssueBody(t.issue().body).text, t.fields().dependencies], ['v2', 'v2', [7, 8]]);
+});
+
+/** A spec with a conflict of dependencies only, in a workspace, with its panel open. */
+async function openPanel() {
+  const github = new FakeGitHub();
+  const space = workspace({ github });
+  const { id } = space.store.createSpec({ title: 'Login', body: 'v1' });
+  await syncAll(space.store, github);
+  const spec = () => space.store.getSpec(id)!;
+  const number = spec().issue!;
+  const issue = () => github.issues.find((i) => i.number === number)!;
+  space.store.saveSpec({ ...spec(), dependencies: ['#7'], dirty: true, updatedAt: 'a' });
+  await syncAll(space.store, github);
+  space.store.saveSpec({ ...spec(), dependencies: ['#7', '#8'], dirty: true, updatedAt: 'b' });
+  await github.editIssue(number, { body: joinIssueBody('v1', { dependencies: [9] }, true) });
+  await syncAll(space.store, github);
+  assert.deepEqual(spec().theirs?.fields, ['dependencies']);
+  await space.act('spec.open', { id });
+  const editor = () => (space.surfaces.data('spec_editor') as any).spec;
+  // The text changes on the issue alone; the open panel keeps the spec, so it is not pulled.
+  await github.editIssue(number, { body: joinIssueBody('v2', { dependencies: [9] }, true) });
+  await syncAll(space.store, github, { keep: (kept) => kept === id });
+  assert.deepEqual([spec().body, editor().body], ['v1', 'v1']);
+  return { ...space, github, id, spec, issue, editor };
+}
+
+test('"Keep mine" with the panel open: an untouched editor shows the stored text, and typed text survives the reload', async () => {
+  const t = await openPanel();
+  const before = t.editor();
+  await t.act('spec.keepMine', { id: t.id, title: 'Login', body: 'v1', loaded: { title: 'Login', body: 'v1' } });
+  await settle();
+  const after = t.editor();
+  assert.deepEqual([t.spec().body, after.body, after.loaded.body, after.taken > (before.taken ?? 0)], ['v2', 'v2', 'v2', true]);
+  // As the renderer does: a panel that held typed text keeps it, with what it had loaded; an untouched one shows the new text.
+  const reload = (held: object) => {
+    const surface = { components: new Map(), data: { spec: held } };
+    applyUpdate(surface, { updateDataModel: { path: '/spec', value: after } });
+    return (surface.data as any).spec;
+  };
+  assert.deepEqual([reload({ ...before, body: 'typed' }).body, reload({ ...before, body: 'typed' }).loaded.body, reload(before).body], ['typed', 'v1', 'v2']);
+});
+
+test('"Keep mine" is refused while a dependency picked in the panel is not saved', async () => {
+  const t = await openPanel();
+  const other = t.store.createSpec({ title: 'Other', body: '' });
+  await t.act('spec.depAdd', { id: t.id, dep: other.id });
+  await t.act('spec.keepMine', { id: t.id, title: 'Login', body: 'v1', loaded: { title: 'Login', body: 'v1' } }).catch(() => undefined);
+  assert.match((t.surfaces.data('spec_editor') as any).conflictNote, /Save or drop the dependency changes first/);
+  assert.deepEqual([t.spec().theirs?.fields, t.spec().body], [['dependencies'], 'v1']);
+  await t.act('spec.depRemove', { id: t.id, dep: other.id });
+  await t.act('spec.keepMine', { id: t.id, title: 'Login', body: 'v1', loaded: { title: 'Login', body: 'v1' } });
+  assert.deepEqual([t.spec().theirs, t.spec().body], [undefined, 'v2']);
 });
