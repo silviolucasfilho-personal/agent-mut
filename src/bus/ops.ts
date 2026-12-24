@@ -4,7 +4,7 @@
 import type { JsonObject } from '../a2ui/protocol.ts';
 import { refusalMessage, validate } from '../agents/action-registry.ts';
 import type { ActionDef, Schema } from '../agents/action-registry.ts';
-import { MAX_BODY, MAX_WAIT_MS } from './bus.ts';
+import { LEASE_MINUTES, MAX_BODY, MAX_LEASE_MINUTES, MAX_WAIT_MS } from './bus.ts';
 import type { Bus } from './bus.ts';
 
 export interface BusOp {
@@ -63,6 +63,34 @@ export const BUS_OPS: Record<string, BusOp> = {
       const issue = await bus.specIssue(args.spec as string);
       const released = await bus.release(issue);
       return { text: released ? `Released #${issue}.` : `You hold no claim of #${issue}.`, data: { spec: `#${issue}`, released } };
+    },
+  },
+  lease: {
+    def: {
+      description: 'Leases files for a spec "#N" you claimed: others cannot lease overlapping paths until it ends.',
+      input: input(
+        {
+          spec: str('The spec, "#N".'),
+          paths: { type: 'array', items: str('A path or glob.'), description: 'Repository-relative paths or globs (`*`, `**`, `?`).' },
+          minutes: { type: 'integer', minimum: 1, maximum: MAX_LEASE_MINUTES, description: `The time limit; ${LEASE_MINUTES} by default, at most ${MAX_LEASE_MINUTES}.` },
+        },
+        ['spec', 'paths'],
+      ),
+      example: { spec: '#12', paths: ['src/auth/**'] },
+    },
+    async run(bus, args) {
+      const issue = await bus.specIssue(args.spec as string);
+      const { marker } = await bus.lease(issue, args.paths as string[], args.minutes as number | undefined);
+      const paths = marker.paths as string[];
+      return { text: `Leased ${paths.join(', ')} for #${issue} for ${marker.minutes} minutes.`, data: { spec: `#${issue}`, paths, minutes: marker.minutes } };
+    },
+  },
+  unlease: {
+    def: { description: 'Ends your leases of files for a spec "#N".', input: input({ spec: str('The spec, "#N".') }, ['spec']), example: { spec: '#12' } },
+    async run(bus, args) {
+      const issue = await bus.specIssue(args.spec as string);
+      const ended = await bus.unlease(issue);
+      return { text: ended ? `Ended your leases for #${issue}.` : `You hold no lease for #${issue}.`, data: { spec: `#${issue}`, ended } };
     },
   },
 };

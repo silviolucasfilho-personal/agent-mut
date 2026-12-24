@@ -1,5 +1,5 @@
-// The coordination layer on GitHub: peers, messages and claims of specs. All shared data is comments with a marker (see
-// `marker.ts`), on the bus issue or, for a claim or a message about a spec, on that spec's issue. Expiry and order use GitHub's times; the local
+// The coordination layer on GitHub: peers, messages, claims of specs and leases of files. All shared data is comments with a marker (see
+// `marker.ts`), on the bus issue or, for a claim, a lease or a message about a spec, on that spec's issue. Expiry and order use GitHub's times; the local
 // clock only spaces out the requests. `.agent-mut/bus/` holds a cache of the comments and what was read.
 
 import { randomBytes } from 'node:crypto';
@@ -12,6 +12,7 @@ import { GitHubNotFoundError } from '../github/gh.ts';
 import type { GitHub, IssueComment, RepoComment } from '../github/gh.ts';
 import { BUS_LABEL, encodeComment, markersOf, parseComment, writerCheck } from './marker.ts';
 import type { Marker } from './marker.ts';
+import { globsOverlap, repoPath } from './paths.ts';
 
 export const HEARTBEAT_MS = 2 * 60_000;
 export const GONE_MS = 10 * 60_000;
@@ -20,6 +21,9 @@ export const MAX_WAIT_MS = 60_000;
 export const MAX_BODY = 8000;
 /** The longest topic and `reply_to` of a message. */
 export const MAX_SHORT = 200;
+/** The time limit of a file lease, in minutes: by default and at most. */
+export const LEASE_MINUTES = 30;
+export const MAX_LEASE_MINUTES = 4 * 60;
 /** A poll asks again for this much before the newest comment seen, for comments that GitHub lists late. */
 const OVERLAP_MS = 30_000;
 const PEER_ID = /^p-[a-z0-9-]{1,38}$/;
@@ -72,7 +76,18 @@ interface Claim {
   marker: Marker;
 }
 
-/** An end of a claim that is not done yet, saved in `.agent-mut/bus/` until it is. */
+/** A lease of files, stored with the claim of its spec. */
+export interface Lease extends Claim {
+  issue: number;
+}
+
+/** Files that another peer has leased. */
+export class LeaseError extends HeldError {}
+
+/** A lease that lapsed or lost its claim: it is not renewed. */
+export class LeaseLostError extends Error {}
+
+/** An end of a claim or lease that is not done yet, saved in `.agent-mut/bus/` until it is. */
 interface End {
   repo: string;
   issue: number;
@@ -82,6 +97,24 @@ interface End {
 }
 
 const claimBody = (issue: number, marker: Marker): string => encodeComment(String(marker.agent ?? marker.peer), `${marker.ended ? 'ended the claim' : 'claim'} of #${issue}`, marker);
+const leaseBody = (issue: number, marker: Marker): string => encodeComment(String(marker.agent ?? marker.peer), `${marker.ended ? 'ended the lease' : 'lease'} of files for #${issue}`, marker);
+
+/** The session that wrote a claim or lease, for a refusal. */
+const holderOf = (marker: Marker): string => `${marker.agent ? `${marker.agent}, ` : ''}${marker.peer} (${marker.harness} on ${marker.host})`;
+
+/** When a lease ends: its time limit after GitHub's time of its last write. */
+const expiry = ({ comment, marker }: Claim): number => Date.parse(comment.updatedAt) + Math.min(Number(marker.minutes) || 0, MAX_LEASE_MINUTES) * 60_000;
+
+const earlier = (a: IssueComment, b: IssueComment): boolean => a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.id < b.id);
+
+/** The first of `paths` that overlaps a path of the lease. */
+function overlap(paths: string[], { marker }: Claim): { mine: string; theirs: string } | undefined {
+  for (const theirs of Array.isArray(marker.paths) ? marker.paths : []) {
+    const mine = paths.find((path) => globsOverlap(path, String(theirs)));
+    if (mine !== undefined) return { mine, theirs: String(theirs) };
+  }
+  return undefined;
+}
 
 interface Cache {
   repo: string;
@@ -278,19 +311,35 @@ export class Bus {
    * The claims on a spec, read from GitHub: whether it has a claim marker at all, those not ended, and the holder, which
    * is the earliest claim of a live peer in the epoch it was made (ties: the lower comment id).
    */
-  private async claimsOn(issue: number): Promise<{ marked: boolean; open: Claim[]; live: Claim[] }> {
+  private async claimsOn(issue: number) {
     const read = await this.options.github.readComments({ issue });
-    const claims = (await markersOf(read.comments, this.isWriter)).filter(({ marker }) => marker.type === 'claim');
+    const markers = await markersOf(read.comments, this.isWriter);
+    const claims = markers.filter(({ marker }) => marker.type === 'claim');
     const ending = new Set(this.pendingEnds().map((end) => end.comment));
     const open = claims.filter(({ comment, marker }) => !marker.ended && !ending.has(comment.id));
     const peers = open.length > 0 ? (await this.readPeers()).peers : [];
     const live = open
       .filter(({ marker }) => peers.some((peer) => peer.id === marker.peer && !peer.gone && peer.epoch === marker.epoch))
       .sort((a, b) => a.comment.createdAt.localeCompare(b.comment.createdAt) || a.comment.id - b.comment.id);
-    return { marked: claims.length > 0, open, live };
+    return { marked: claims.length > 0, open, live, markers, ending, now: Date.parse(read.now) };
   }
 
-  /** Ends one claim. It is saved first, so that a failure is retried; the comment is edited, never deleted. */
+  /** The leases of a spec that count: those of the claim that holds it, not ended and within their time. */
+  private liveLeases({ live, markers, ending, now }: Awaited<ReturnType<Bus['claimsOn']>>): Claim[] {
+    const claim = live[0];
+    if (!claim) return [];
+    return markers.filter(
+      (lease) =>
+        lease.marker.type === 'lease' &&
+        !lease.marker.ended &&
+        !ending.has(lease.comment.id) &&
+        lease.marker.claim === claim.marker.id &&
+        lease.marker.peer === claim.marker.peer &&
+        now < expiry(lease),
+    );
+  }
+
+  /** Ends one claim or lease. It is saved first, so that a failure is retried; the comment is edited, never deleted. */
   private async end(issue: number, { comment, marker }: Claim): Promise<void> {
     const end: End = { repo: this.options.github.repo, issue, comment: comment.id, author: comment.author, marker: { ...marker, ended: true } };
     writeJson(this.path(`end-${comment.id}.json`), end);
@@ -299,12 +348,15 @@ export class Bus {
 
   private async finishEnd(end: End): Promise<void> {
     const { github } = this.options;
-    await github.editComment(end.comment, claimBody(end.issue, end.marker)).catch((error: unknown) => {
+    const lease = end.marker.type === 'lease';
+    await github.editComment(end.comment, (lease ? leaseBody : claimBody)(end.issue, end.marker)).catch((error: unknown) => {
       if (!(error instanceof GitHubNotFoundError)) throw error;
     });
-    // The assignee stays while another claim of the same login is live.
-    const { live } = await this.claimsOn(end.issue);
-    if (!live.some(({ comment }) => comment.author === end.author)) await github.unassign(end.issue, end.author);
+    if (!lease) {
+      // The assignee stays while another claim of the same login is live.
+      const { live } = await this.claimsOn(end.issue);
+      if (!live.some(({ comment }) => comment.author === end.author)) await github.unassign(end.issue, end.author);
+    }
     rmSync(this.path(`end-${end.comment}.json`), { force: true });
   }
 
@@ -334,7 +386,7 @@ export class Bus {
   }
 
   private heldBy(issue: number, { marker }: Claim): HeldError {
-    return new HeldError(`#${issue} is held by ${marker.agent ? `${marker.agent}, ` : ''}${marker.peer} (${marker.harness} on ${marker.host}).`);
+    return new HeldError(`#${issue} is held by ${holderOf(marker)}.`);
   }
 
   /**
@@ -410,6 +462,102 @@ export class Bus {
     return this.stepClaims.has(issue);
   }
 
+  /**
+   * Why `paths` cannot be leased: the live lease of another peer that overlaps one of them; with `before`, only one
+   * written before that comment. The repository's comments are listed, and the issue of every lease that would block is
+   * read again, so that a lease that was ended or deleted does not block.
+   */
+  async leasedBy(paths: string[], before?: IssueComment): Promise<LeaseError | undefined> {
+    const now = await this.poll();
+    const markers = await markersOf(Object.values(this.loadCache().comments), this.isWriter);
+    const over = new Set(markers.filter(({ marker }) => marker.type === 'claim' && marker.ended).map(({ marker }) => marker.id));
+    const blocks = (lease: Claim): boolean => lease.marker.peer !== this.id && (!before || earlier(lease.comment, before)) && overlap(paths, lease) !== undefined;
+    const suspects = markers.filter(
+      (lease) => lease.marker.type === 'lease' && !lease.marker.ended && !over.has(String(lease.marker.claim)) && now < expiry(lease) && blocks(lease),
+    );
+    for (const issue of new Set(suspects.map(({ comment }) => comment.issue))) {
+      const read = await this.claimsOn(issue);
+      const found = this.liveLeases(read).find(blocks);
+      if (found) {
+        const { mine, theirs } = overlap(paths, found)!;
+        const left = Math.ceil((expiry(found) - read.now) / 60_000);
+        return new LeaseError(`\`${mine}\` is leased by ${holderOf(found.marker)} for #${issue} as \`${theirs}\`, ${left} minute${left === 1 ? '' : 's'} left.`);
+      }
+      // A deleted comment is not reported by a list: it is dropped from the cache.
+      const present = new Set(read.markers.map(({ comment }) => comment.id));
+      const cache = this.loadCache();
+      for (const { comment } of suspects) if (comment.issue === issue && !present.has(comment.id)) delete cache.comments[comment.id];
+      writeJson(this.path('cache.json'), cache);
+    }
+    return undefined;
+  }
+
+  /**
+   * Leases paths or globs of the repository for a spec this peer holds: refused when they overlap the live lease of
+   * another peer. It is written and read back; of two written at the same moment the earlier one wins.
+   */
+  async lease(issue: number, paths: string[], minutes = LEASE_MINUTES): Promise<Lease> {
+    const entries = [...new Set(paths.map(repoPath))];
+    if (entries.length === 0) throw new Error('Name at least one path to lease.');
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_LEASE_MINUTES) throw new Error(`A lease lasts 1 to ${MAX_LEASE_MINUTES} minutes.`);
+    await this.refresh();
+    const claim = (await this.claimsOn(issue)).live[0];
+    if (!claim) throw new Error(`You hold no claim of #${issue}; claim it before you lease files for it.`);
+    if (claim.marker.peer !== this.id) throw this.heldBy(issue, claim);
+    const held = await this.leasedBy(entries);
+    if (held) throw held;
+    const { peer, agent, harness, host } = claim.marker;
+    const marker: Marker = { v: 1, type: 'lease', id: `l-${randomBytes(6).toString('hex')}`, claim: claim.marker.id, peer, ...(agent ? { agent } : {}), harness, host, paths: entries, minutes };
+    const lease: Lease = { issue, comment: await this.options.github.createComment(issue, leaseBody(issue, marker)), marker };
+    try {
+      const first = await this.leasedBy(entries, lease.comment);
+      if (first) throw first;
+    } catch (error) {
+      await this.end(issue, lease).catch(() => {});
+      throw error;
+    }
+    return lease;
+  }
+
+  /** Whether the lease still counts, read from GitHub. */
+  async holdsLease(lease: Lease): Promise<boolean> {
+    const read = await this.claimsOn(lease.issue);
+    return read.live[0]?.marker.peer === this.id && this.liveLeases(read).some(({ comment }) => comment.id === lease.comment.id);
+  }
+
+  /** Starts the time limit of a lease again by editing its comment. A lapsed lease, or one whose claim ended, is not renewed. */
+  async renewLease(lease: Lease): Promise<void> {
+    const lost = new LeaseLostError(`the lease of files for #${lease.issue} was lost: it lapsed or its claim ended`);
+    const read = await this.claimsOn(lease.issue);
+    const current = this.liveLeases(read).find(({ comment }) => comment.id === lease.comment.id);
+    if (!current || current.marker.peer !== this.id) throw lost;
+    // `beat` makes every renewal a change, so that GitHub moves the comment's time.
+    const marker: Marker = { ...current.marker, beat: read.now };
+    const comment = await this.options.github.editComment(current.comment.id, leaseBody(lease.issue, marker)).catch((error: unknown) => {
+      if (error instanceof GitHubNotFoundError) throw lost;
+      throw error;
+    });
+    // The edit arrived after the lease had lapsed: another peer may have the files by now.
+    if (Date.parse(comment.updatedAt) > expiry(current)) {
+      await this.end(lease.issue, { comment, marker }).catch(() => {});
+      throw lost;
+    }
+    Object.assign(lease, { comment, marker });
+  }
+
+  /** Ends one lease; a failure is retried later. */
+  async endLease(lease: Lease): Promise<void> {
+    await this.end(lease.issue, lease);
+  }
+
+  /** Ends this peer's leases for a spec; false when it had none. A failure is retried later. */
+  async unlease(issue: number): Promise<boolean> {
+    await this.ensure();
+    const own = (await this.claimsOn(issue)).markers.filter(({ marker }) => marker.type === 'lease' && !marker.ended && marker.peer === this.id);
+    for (const lease of own) await this.end(issue, lease);
+    return own.length > 0;
+  }
+
   async peers(): Promise<Peer[]> {
     await this.ensure();
     const { peers } = await this.readPeers();
@@ -468,8 +616,8 @@ export class Bus {
     return saved?.repo === this.options.github.repo && saved.comments ? saved : { repo: this.options.github.repo, polledAt: 0, comments: {} };
   }
 
-  /** One list call for the whole repository, merged into the cache by comment id. */
-  private async poll(): Promise<void> {
+  /** One list call for the whole repository, merged into the cache by comment id. Returns GitHub's time of the answer. */
+  private async poll(): Promise<number> {
     const { since, etag } = this.loadCache();
     const read = await this.options.github.readComments({ since, etag });
     // Read again: another process of this workspace may have written in between.
@@ -488,6 +636,7 @@ export class Bus {
       else Object.assign(cache, { since, etag: read.etag });
     }
     writeJson(this.path('cache.json'), cache);
+    return Date.parse(read.now);
   }
 
   /** The record of what was read for a message to `to`: per agent name for those that wait, else per peer. */

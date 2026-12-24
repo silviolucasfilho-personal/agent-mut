@@ -9,12 +9,12 @@ export const BUS_LABEL = 'agent-mut:bus';
 
 export interface Marker {
   v: 1;
-  /** `peer`, `message` or `claim`. */
+  /** `peer`, `message`, `claim` or `lease`. */
   type: string;
   id: string;
   /** A marker that was withdrawn or released: it is edited, never deleted. */
   ended?: true;
-  [field: string]: string | number | boolean | undefined;
+  [field: string]: string | number | boolean | string[] | undefined;
 }
 
 // The marker comes first: the text of a model follows the header of a step comment, so it can never be in that place.

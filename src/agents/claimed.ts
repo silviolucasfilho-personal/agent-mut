@@ -1,20 +1,57 @@
-// Claims around the work of this process: a step holds the claim of its spec while it runs, and a card that a person
-// moves by hand is claimed. Without a bus (no GitHub repository) both do nothing.
+// Claims around the work of this process: a step holds the claim of its spec while it runs (a build step also a lease of
+// the files its plan names), and a card that a person moves by hand is claimed. Without a bus (no GitHub repository) both do nothing.
 
-import { HeldError, startHeartbeat } from '../bus/bus.ts';
-import type { Bus } from '../bus/bus.ts';
+import { HeldError, LEASE_MINUTES, LeaseError, LeaseLostError, startHeartbeat } from '../bus/bus.ts';
+import type { Bus, Lease } from '../bus/bus.ts';
+import { planFiles } from '../bus/paths.ts';
 import type { AgentOutcome } from './run.ts';
 import { errorMessage } from './runtime.ts';
 import type { Context } from './runtime.ts';
 import { failed } from './steps/shared.ts';
+
+/** How often a build step looks at its lease, and after how many of these it renews it. */
+export const RENEW_TICK_MS = 60_000;
+const RENEW_AFTER = 10;
+
+/**
+ * Renews a lease every 10 minutes, and every minute after a failure. `lose` is called when it cannot be kept. The
+ * returned function stops it and waits for a renewal in progress, so that no edit follows the end of the lease.
+ */
+function keepLease(bus: Bus, lease: Lease, lose: (why: string) => void, problem: (message: string) => void): () => Promise<void> {
+  let ticks = 0;
+  let renewing: Promise<void> | undefined;
+  const timer = setInterval(() => {
+    // Counted since the last renewal that arrived: at its time limit the lease is gone, also when GitHub cannot say so.
+    if (++ticks >= LEASE_MINUTES) return lose(`the lease of files for #${lease.issue} lapsed, so nothing more is written`);
+    if (renewing || ticks < RENEW_AFTER) return;
+    renewing = bus
+      .renewLease(lease)
+      .then(
+        () => void (ticks = 0),
+        (error: unknown) => {
+          if (error instanceof LeaseLostError) lose(error.message);
+          else problem(`could not renew the lease of #${lease.issue}; it is tried again: ${errorMessage(error)}`);
+        },
+      )
+      .finally(() => (renewing = undefined));
+  }, RENEW_TICK_MS);
+  timer.unref?.();
+  return async () => {
+    clearInterval(timer);
+    await renewing;
+  };
+}
 
 /**
  * Runs a step of a column agent with the claim of its spec: claimed first, checked again before results are written
  * (`context.holding`), and released when the step ends, however it ends. A claim that a move by hand keeps is not
  * released, and a spec assigned to somebody without a claim marker runs unclaimed, as before claims. The spec counts
  * as running all the while, so that no second step starts on it and no command ends before the release.
+ *
+ * A build step (its agent changes files) also leases the files its plan names, renews the lease while it runs and ends
+ * it with the step. `signal` stops the agent when the lease cannot be kept.
  */
-export async function withClaim(context: Context, specId: string, step: (context: Context) => Promise<AgentOutcome>): Promise<AgentOutcome> {
+export async function withClaim(context: Context, specId: string, step: (context: Context, signal?: AbortSignal) => Promise<AgentOutcome>): Promise<AgentOutcome> {
   const { store, bus, dashboard } = context;
   const spec = store.getSpec(specId);
   const agent = store.flow.columns.find((c) => c.id === spec?.column)?.agent;
@@ -25,6 +62,13 @@ export async function withClaim(context: Context, specId: string, step: (context
     store.log(agent, `${message} ("${spec.title}")`);
     dashboard.status(`⚠ ${message}`);
   };
+  let files: string[];
+  try {
+    files = store.getAgent(agent)!.tools.includes('edit') ? planFiles(spec.body) : [];
+  } catch (error) {
+    problem(`did not start: ${errorMessage(error)}`);
+    return failed(errorMessage(error));
+  }
   store.setRunning(specId, true);
   const stopHeartbeat = startHeartbeat(bus);
   try {
@@ -41,19 +85,41 @@ export async function withClaim(context: Context, specId: string, step: (context
       store.setRunning(specId, false);
       return await step(context);
     }
-    let lost = false;
-    const holding = async (): Promise<void> => {
-      if (!lost && (await bus.holds(issue))) return;
-      lost = true;
-      throw new Error(`the claim of #${issue} was lost, so nothing more is written`);
+    /** Why nothing more is written for the spec, once the claim or the lease is lost. */
+    let lost: string | undefined;
+    const stop = new AbortController();
+    const lose = (why: string): void => {
+      lost ??= why;
+      stop.abort();
     };
-    // `step` marks the spec running itself, before anything it waits for.
-    store.setRunning(specId, false);
+    const claimLost = `the claim of #${issue} was lost, so nothing more is written`;
+    let lease: Lease | undefined;
+    let stopRenewing: (() => Promise<void>) | undefined;
+    const holding = async (): Promise<void> => {
+      if (!lost && !(lease ? await bus.holdsLease(lease) : await bus.holds(issue))) {
+        lost = lease && (await bus.holds(issue)) ? `the lease of files for #${issue} lapsed, so nothing more is written` : claimLost;
+      }
+      if (lost) throw new Error(lost);
+    };
     try {
-      const outcome = await step({ ...context, holding, lost: () => lost });
-      return lost ? { ...outcome, ok: false, held: true } : outcome;
+      if (files.length > 0) {
+        try {
+          lease = await bus.lease(issue, files);
+        } catch (error) {
+          problem(`did not start: ${errorMessage(error)}`);
+          return { ...failed(errorMessage(error)), ...(error instanceof HeldError ? { held: true } : {}), ...(error instanceof LeaseError ? { leased: true } : {}) };
+        }
+        stopRenewing = keepLease(bus, lease, lose, problem);
+      }
+      // `step` marks the spec running itself, before anything it waits for.
+      store.setRunning(specId, false);
+      const outcome = await step({ ...context, holding, lost: () => lost !== undefined }, stop.signal);
+      return lost ? { ...outcome, ok: false, held: true, reason: lost } : outcome;
     } finally {
       store.setRunning(specId, true);
+      await stopRenewing?.();
+      // A lost lease is over already, and after a lost claim nothing is written.
+      if (lease && !lost) await bus.endLease(lease).catch((error: unknown) => problem(`could not end the lease of #${issue}; it is tried again: ${errorMessage(error)}`));
       try {
         if (bus.isStepClaim(issue)) await bus.release(issue);
       } catch (error) {

@@ -21,9 +21,10 @@ Usage:
   agent-mut mcp serve [--project <dir>]  Run an MCP server over stdio, for a coding harness, on this directory or <dir>
   agent-mut mcp install|uninstall [--harness <id>] [--global] [--dry-run]  Register that server with the harnesses on the
                                  PATH, or remove it (from every harness); --global uses the user files
-  agent-mut bus peers|send|inbox|claim|release [json] [--json]  Talk to the other sessions on this repository, through GitHub:
-                                 list them, send '{"to": "all", "body": "..."}' (or from stdin), read '{"wait_ms": 30000}',
-                                 claim or release a spec '{"spec": "#12"}'
+  agent-mut bus peers|send|inbox|claim|release|lease|unlease [json] [--json]  Talk to the other sessions on this repository,
+                                 through GitHub: list them, send '{"to": "all", "body": "..."}' (or from stdin), read
+                                 '{"wait_ms": 30000}', claim or release a spec '{"spec": "#12"}', lease its files
+                                 '{"spec": "#12", "paths": ["src/**"]}'
   agent-mut config get [path]    Print the configuration as JSON: flow, rules, budgets, checks, guardrails, agents, settings, views.
                                  A secret is never printed, only whether it is set; with a path (budgets.spec) only that part
   agent-mut config set <path> <json>  Change one part (flow.columns, rules, budgets, checks, guardrails, agents.<name>,
