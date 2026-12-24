@@ -121,9 +121,11 @@ export async function splitTasks(context: SplitContext, issue: number, titles: s
   const markers = await markersOf((await github.readComments({ issue })).comments, isWriter);
   const made = await taskIssues(context);
   const lines = taskLines(body);
-  const commits = markers.filter(({ marker }) => marker.type === 'split' && marker.id === batch);
-  const hashes = [...commits.map(({ marker }) => marker.hash), ...[...made, ...lines].filter(([key]) => key.startsWith(prefix)).map(([, task]) => task.hash)];
-  if (hashes.some((other) => other !== hash)) throw new Error(`request_id "${requestId}" was used on #${issue} for another list of tasks; pass a new one.`);
+  const refuseOtherList = (hashes: unknown[]): void => {
+    if (hashes.some((other) => other !== hash)) throw new Error(`request_id "${requestId}" was used on #${issue} for another list of tasks; pass a new one.`);
+  };
+  const commitHashes = (from: Marked): unknown[] => from.filter(({ marker }) => marker.type === 'split' && marker.id === batch).map(({ marker }) => marker.hash);
+  refuseOtherList([...commitHashes(markers), ...[...made, ...lines].filter(([key]) => key.startsWith(prefix)).map(([, task]) => task.hash)]);
 
   const committed = committedSplits(markers).find((split) => split.batch === batch);
   const result = (numbers: Map<string, number | undefined>) => ({
@@ -154,7 +156,12 @@ export async function splitTasks(context: SplitContext, issue: number, titles: s
         numbers.set(key, (await github.createIssue({ title, body: text, labels: [TASK_LABEL] })).number);
       }
       // Another split at the same moment may have made some too: the lowest issue number counts.
-      for (const [key, task] of await taskIssues(context)) if (task.number < (numbers.get(key) ?? 0)) numbers.set(key, task.number);
+      // It may have had another list: its issue is not taken for one of these.
+      for (const [key, task] of await taskIssues(context)) {
+        if (!numbers.has(key)) continue;
+        refuseOtherList([task.hash]);
+        if (task.number < numbers.get(key)!) numbers.set(key, task.number);
+      }
     }
     for (const key of keys) if (!linked.has(numbers.get(key)!)) await github.addSubIssue(issue, numbers.get(key)!);
   } else if (keys.some((key) => !lines.has(key))) {
@@ -162,8 +169,12 @@ export async function splitTasks(context: SplitContext, issue: number, titles: s
     await github.editIssue(issue, { body: addLines(body, added) });
     // Somebody may have edited the text at the same moment.
     const written = taskLines((await github.getIssue(issue)).body);
+    refuseOtherList(keys.flatMap((key) => written.get(key)?.hash ?? []));
     if (keys.some((key) => !written.has(key))) throw new Error(`The text of #${issue} changed while the tasks were written; run the split again.`);
   }
+
+  // A split of another list may have committed meanwhile, and its lines been written over.
+  refuseOtherList(commitHashes(await markersOf((await github.readComments({ issue })).comments, isWriter)));
 
   const marker: Marker = {
     v: 1,

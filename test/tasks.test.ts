@@ -268,6 +268,94 @@ test('a lost claim of a task whose withdrawal fails does not count and is ended 
   assert.deepEqual(github.issues[0]!.assignees, ['alice']);
 });
 
+/** Two registered peers; `during` runs once, before the first `method` call of the first one is made. */
+async function atOnce(method: 'createIssue' | 'editIssue' | 'createComment', during: (github: FakeGitHub, two: Bus) => Promise<unknown>) {
+  const { github, lead } = await repository();
+  const two = peer(github, 'p-two');
+  await two.refresh();
+  const real = (github[method] as (...args: unknown[]) => Promise<unknown>).bind(github);
+  Object.assign(github, {
+    [method]: async (...args: unknown[]) => {
+      Object.assign(github, { [method]: real });
+      await during(github, two);
+      return real(...args);
+    },
+  });
+  return { github, lead };
+}
+
+/** A split of the list `['B']` with the request_id `x` that writes its tasks, and not the commit comment. */
+async function uncommitted(github: FakeGitHub, two: Bus): Promise<void> {
+  const create = github.createComment;
+  github.createComment = async () => Promise.reject(new GitHubUnreachableError('down'));
+  await assert.rejects(two.split(1, ['B'], 'x'), GitHubUnreachableError);
+  github.createComment = create;
+}
+
+const commits = (github: FakeGitHub) => github.remoteComments.filter((comment) => parseComment(comment.body)?.marker.type === 'split').length;
+
+test('a request_id that another list takes while the sub-issues are made is refused', async () => {
+  const { github, lead } = await atOnce('createIssue', uncommitted);
+  await assert.rejects(lead.split(1, ['A'], 'x'), /pass a new one/);
+  assert.equal(commits(github), 0);
+});
+
+test('a request_id that another list takes while the task list is written is refused', async () => {
+  // The other split read the text before this one wrote it, and writes over it before it is read back.
+  const { github, lead } = await repository();
+  github.noSubIssues = true;
+  const two = peer(github, 'p-two');
+  await two.refresh();
+  const edit = github.editIssue.bind(github);
+  github.editIssue = async (number, input) => {
+    github.editIssue = edit;
+    const before = github.issues[0]!.body;
+    const written = await edit(number, input);
+    github.issues[0]!.body = before;
+    await uncommitted(github, two);
+    return written;
+  };
+  await assert.rejects(lead.split(1, ['A'], 'x'), /pass a new one/);
+  assert.equal(commits(github), 0);
+
+  // The other split commits, and its lines are then written over.
+  const other = await atOnce('editIssue', async (fake, second) => second.split(1, ['B'], 'x'));
+  other.github.noSubIssues = true;
+  await assert.rejects(other.lead.split(1, ['A'], 'x'), /pass a new one/);
+  assert.equal(commits(other.github), 1);
+});
+
+test('the same list split twice at once shows each task once, with the lower issue number', async () => {
+  const lower = [['A', 3], ['B', 4]];
+  const shown = async (bus: Bus) => (await bus.tasks(1)).map((task) => [task.title, task.issue]);
+
+  // The other split makes its issues first: both report those.
+  let other: unknown;
+  const { lead } = await atOnce('createIssue', async (_github, two) => (other = await two.split(1, ['A', 'B'])));
+  assert.deepEqual(await lead.split(1, ['A', 'B']), other);
+  assert.deepEqual(await shown(lead), lower);
+
+  // GitHub lists the issues of the other late, so the two commit comments differ, in either order.
+  for (const method of ['createIssue', 'createComment'] as const) {
+    let list!: FakeGitHub['listLabelled'];
+    const late = await atOnce(method, async (github, two) => {
+      list = github.listLabelled;
+      // The lower numbers commit first: the first split does not see them afterwards.
+      if (method === 'createIssue') await two.split(1, ['A', 'B']);
+      github.listLabelled = async () => [];
+      // The higher numbers commit first: the second split does not see the lower ones.
+      if (method === 'createComment') {
+        await two.split(1, ['A', 'B']);
+        github.listLabelled = list;
+      }
+    });
+    await late.lead.split(1, ['A', 'B']);
+    late.github.listLabelled = list;
+    assert.deepEqual([commits(late.github), taskIssues(late.github).length], [2, 4], method);
+    assert.deepEqual(await shown(late.lead), lower, method);
+  }
+});
+
 test('the list of labelled issues leaves out pull requests and names the author', () => {
   const row = { number: 3, title: 'A', body: null, labels: [{ name: TASK_LABEL }], state: 'closed', user: { login: 'bob' } };
   const found = parseLabelled(JSON.stringify([[row], [{ ...row, number: 4, pull_request: {} }]]));
