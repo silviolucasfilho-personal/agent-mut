@@ -181,15 +181,15 @@ test('the spec open in the editor keeps its text; the remote change arrives afte
   await wait(100);
   assert.equal(store.getSpec(spec.id)!.body, 'local text');
 
-  // What is typed and saved meanwhile is still pushed.
+  state.editing = undefined;
+  await wait(100);
+  assert.equal(store.getSpec(spec.id)!.body, 'text from GitHub');
+
+  // What is typed and saved while the panel is open is pushed when the issue did not change.
+  state.editing = spec.id;
   store.saveSpec({ ...store.getSpec(spec.id)!, body: 'typed here', dirty: true, updatedAt: new Date().toISOString() });
   await wait(100);
   assert.equal(github.issues.find((i) => i.number === issue)!.body, 'typed here');
-
-  await github.editIssue(issue, { body: 'second remote text' });
-  state.editing = undefined;
-  await wait(100);
-  assert.equal(store.getSpec(spec.id)!.body, 'second remote text');
 });
 
 test('a spec opened in the editor while a sync is already running keeps its text', async (t) => {

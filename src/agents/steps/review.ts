@@ -306,7 +306,9 @@ export async function reviewPullRequest(context: Context, spec: Spec, column: Co
     // The merge cannot be undone, but the rules still decide the move: a refusal leaves the card and is logged.
     const check = checkMove(store.flow, latest, latest.column, closing.id);
     const mover = { actor: agentActor(agent.name), run: run.runId, metadata: { to_column: closing.id } };
-    if (!check.allowed) {
+    if (latest.theirs) {
+      store.log('spec', `merged, but "${latest.title}" was not moved to ${closing.title}: resolve the conflict first`);
+    } else if (!check.allowed) {
       void recordStep(context, latest, 'move-card', { ...mover, outcome: 'blocked', reason: check.message });
       store.log('spec', `merged, but "${latest.title}" was not moved to ${closing.title}: ${check.message}`);
     } else {

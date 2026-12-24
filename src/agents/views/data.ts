@@ -219,8 +219,8 @@ export function boardData(store: Store, mode: DoneMode = DEFAULT_DONE_MODE, now:
       pr: pullRequest ? `PR [#${pullRequest.number}](${pullRequest.url})` : '',
       // Who has claimed the spec; empty when nobody.
       claim: spec.assignees && spec.assignees.length > 0 ? `claimed by ${spec.assignees.join(', ')}` : '',
-      state: running ? 'agent working' : waiting ? `human needed · ${waitingText}` : spec.dirty ? 'not shared' : 'shared',
-      tone: running ? 'busy' : waiting || spec.dirty ? 'warn' : 'ok',
+      state: spec.theirs ? 'conflict' : running ? 'agent working' : waiting ? `human needed · ${waitingText}` : spec.dirty ? 'not shared' : 'shared',
+      tone: spec.theirs ? 'warn' : running ? 'busy' : waiting || spec.dirty ? 'warn' : 'ok',
       // What the agent is doing now, e.g. `builder · call-model · request 7 · edit_file src/x.ts · 3 min`; shown as plain text, empty when no agent works.
       progress: running ? specProgress(store, spec.id) : '',
     });
@@ -473,8 +473,17 @@ export function editorData(store: Store, spec: Spec, traceLink: ((spec: Spec) =>
     // The progress line of the board card, under the info line; plain text, because a path may hold Markdown characters.
     progress: running ? specProgress(store, spec.id) : '',
     traces: traceText(spec, traceLink),
+    // The text as loaded, which Save and "Take theirs" send back to tell typing apart from a change made elsewhere.
+    loaded: { title: spec.title, body: spec.body },
+    taken: spec.taken ?? 0,
+    conflict: conflictData(spec),
     ...commentData(store, spec.id),
   };
+}
+
+/** Mine and theirs of a spec in conflict, as a list of one; empty without a conflict. */
+export function conflictData(spec: Spec): Array<{ mineTitle: string; mine: string; theirsTitle: string; theirs: string }> {
+  return spec.theirs ? [{ mineTitle: spec.title, mine: spec.body, theirsTitle: spec.theirs.title, theirs: spec.theirs.body }] : [];
 }
 
 // The Dependencies section of the Spec panel

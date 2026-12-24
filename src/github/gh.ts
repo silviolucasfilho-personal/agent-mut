@@ -66,8 +66,12 @@ export interface PullRequestStatus {
 export interface GitHub {
   readonly repo: string;
   listIssues(label: string, state: 'open' | 'all'): Promise<Issue[]>;
-  createIssue(input: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string }>;
-  editIssue(number: number, input: { title?: string; body?: string; addLabels?: string[]; removeLabels?: string[] }): Promise<void>;
+  /** Creates an issue; the answer holds the title and body as GitHub stored them. */
+  createIssue(input: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string; title: string; body: string }>;
+  /** Edits an issue; with a title or body, returns both as GitHub stored them. */
+  editIssue(number: number, input: { title?: string; body?: string; addLabels?: string[]; removeLabels?: string[] }): Promise<{ title: string; body: string } | undefined>;
+  /** One issue as it is now. */
+  getIssue(number: number): Promise<Issue>;
   /** Closes or reopens an issue; `notPlanned` closes it as "not planned" instead of completed. */
   setState(number: number, state: 'open' | 'closed', options?: { notPlanned?: boolean }): Promise<void>;
   comment(number: number, body: string): Promise<void>;
@@ -174,6 +178,23 @@ export function parseIssues(out: string): Issue[] {
     url: row.url,
     assignees: (row.assignees ?? []).map((a) => a.login),
   }));
+}
+
+/** An issue as the REST API returns it. */
+export function parseRestIssue(out: string): Issue {
+  const row = JSON.parse(out) as Record<string, any>;
+  if (typeof row?.number !== 'number' || typeof row.title !== 'string') throw new Error('gh api did not return an issue');
+  return {
+    number: row.number,
+    title: row.title,
+    body: String(row.body ?? ''),
+    labels: (row.labels ?? []).map((label: { name: string }) => label.name),
+    state: row.state === 'closed' ? 'closed' : 'open',
+    stateReason: row.state_reason ? String(row.state_reason).toLowerCase() : undefined,
+    updatedAt: String(row.updated_at ?? ''),
+    url: String(row.html_url ?? ''),
+    assignees: (row.assignees ?? []).map((assignee: { login: string }) => assignee.login),
+  };
 }
 
 /** The state of `gh pr view --json state`: `OPEN`, `MERGED` or `CLOSED`. Anything else is an error. */
@@ -287,23 +308,30 @@ export class GhCli implements GitHub {
     await this.gh(['issue', 'edit', String(number), '--remove-assignee', login]);
   }
 
-  async createIssue(input: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string }> {
-    const args = ['issue', 'create', '--title', input.title, '--body-file', '-'];
-    for (const label of input.labels) args.push('--label', label);
-    const url = (await this.gh(args, input.body)).trim().split('\n').pop() ?? '';
-    const number = Number(/\/issues\/(\d+)$/.exec(url)?.[1]);
-    if (!Number.isInteger(number)) throw new Error(`Could not read the new issue number from: ${url}`);
-    return { number, url };
+  /** Sends JSON to the REST API and reads the issue it answers with: the text as stored, not as a later read has it. */
+  private async writeIssue(method: 'POST' | 'PATCH', path: string, input: unknown): Promise<Issue> {
+    const result = await run('gh', ['api', '-X', method, `repos/${this.repo}/${path}`, '--input', '-'], { input: JSON.stringify(input), timeoutMs: 60_000 });
+    if (result.code !== 0) throw new Error(`gh api failed: ${result.stderr.trim() || `exit ${result.code}`}`);
+    return parseRestIssue(result.stdout);
   }
 
-  async editIssue(number: number, input: { title?: string; body?: string; addLabels?: string[]; removeLabels?: string[] }): Promise<void> {
+  async createIssue(input: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string; title: string; body: string }> {
+    const { number, url, title, body } = await this.writeIssue('POST', 'issues', input);
+    return { number, url, title, body };
+  }
+
+  async editIssue(number: number, input: { title?: string; body?: string; addLabels?: string[]; removeLabels?: string[] }): Promise<{ title: string; body: string } | undefined> {
     const args = ['issue', 'edit', String(number)];
-    if (input.title !== undefined) args.push('--title', input.title);
-    if (input.body !== undefined) args.push('--body-file', '-');
     if (input.addLabels?.length) args.push('--add-label', input.addLabels.join(','));
     if (input.removeLabels?.length) args.push('--remove-label', input.removeLabels.join(','));
-    if (args.length === 3) return;
-    await this.gh(args, input.body);
+    if (args.length > 3) await this.gh(args);
+    if (input.title === undefined && input.body === undefined) return undefined;
+    const { title, body } = await this.writeIssue('PATCH', `issues/${number}`, { title: input.title, body: input.body });
+    return { title, body };
+  }
+
+  async getIssue(number: number): Promise<Issue> {
+    return parseRestIssue(await this.api([`repos/${this.repo}/issues/${number}`]));
   }
 
   async setState(number: number, state: 'open' | 'closed', options: { notPlanned?: boolean } = {}): Promise<void> {

@@ -634,3 +634,53 @@ test('the "human needed" label follows the mark on the issue, in both directions
   assert.equal(store.getSpec(spec.id)!.humanNeeded, undefined);
   assert.ok(!labels().includes('human needed'));
 });
+
+test('a run leaves a spec in conflict alone, says so, and still does the others', async () => {
+  const b = board();
+  const marked = b.add('Marked');
+  b.store.saveSpec({ ...b.store.getSpec(marked.id)!, theirs: { hash: 'h', title: 'Marked', body: 'theirs' } });
+  const free = b.add('Free');
+  const run = b.controller.start();
+  await b.controller.idle();
+
+  assert.deepEqual([b.column(marked.id), b.column(free.id)], ['backlog', 'done']);
+  assert.ok(!b.calls.some((call) => call.id === marked.id));
+  assert.match(JSON.stringify(b.store.getRun(run.id)), /conflict/);
+});
+
+test('a spec marked "conflict" while its agent works is not moved on, and the run says why', async () => {
+  let b: ReturnType<typeof board>;
+  let marked = false;
+  b = board({
+    script: (call) => {
+      if (!marked) b.store.saveSpec({ ...b.store.getSpec(call.id)!, theirs: { hash: 'h', title: 'One', body: 'theirs' } });
+      marked = true;
+      return undefined;
+    },
+  });
+  const spec = b.add('One');
+  const run = b.controller.start();
+  await b.controller.idle();
+
+  assert.equal(b.calls.length, 1);
+  assert.equal(b.column(spec.id), b.calls[0]!.column);
+  assert.match(JSON.stringify(b.store.getRun(run.id)), /resolve the conflict first/);
+});
+
+test('stopping does not move a spec in conflict back to its origin column', async () => {
+  const space = board();
+  let enter!: () => void;
+  const entered = new Promise<void>((resolve) => (enter = resolve));
+  const controller = new RunController(space.runtime.context, async (id, run) => {
+    if (space.store.getSpec(id)!.column !== 'build') return { ok: true, denied: [], commands: [] };
+    enter();
+    await new Promise((resolve) => run.signal!.addEventListener('abort', resolve));
+    return { ok: false, reason: 'stopped', denied: [], commands: [] };
+  });
+  const spec = space.add('Stopped');
+  controller.start();
+  await entered;
+  space.store.saveSpec({ ...space.store.getSpec(spec.id)!, theirs: { hash: 'h', title: 'Stopped', body: 'theirs' } });
+  assert.equal(await controller.stop(), true);
+  assert.equal(space.column(spec.id), 'build');
+});

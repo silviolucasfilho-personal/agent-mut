@@ -1,6 +1,7 @@
 // The rewrite step: a column agent with no tools, or with `read`, returns the whole updated spec,
 // and agent-mut saves it with the agent's comment for the team.
 
+import { markedSince } from '../../core/conflict.ts';
 import type { Column } from '../../core/flow.ts';
 import type { AgentDef, Spec } from '../../core/store.ts';
 import { logStep } from '../step-trace.ts';
@@ -60,13 +61,15 @@ export async function rewriteSpec(context: Context, spec: Spec, column: Column, 
   if (!body) throw new Error('the agent returned an empty spec');
   const latest = store.getSpec(spec.id);
   if (!latest) return failed('the spec no longer exists');
+  // A spec marked "conflict" meanwhile keeps its text, also when the conflict is resolved by now.
+  const discarded = markedSince(latest, spec);
+  const note = discarded ? 'its rewrite was not applied, because the spec was in conflict with its issue.' : comment || 'updated the spec.';
   store.saveSpec({
     ...latest,
-    body,
+    ...(discarded ? {} : { body, updatedAt: now() }),
     dirty: true,
-    updatedAt: now(),
-    pendingComments: [...latest.pendingComments, `**${agent.name}** (agent-mut agent): ${comment || 'updated the spec.'}`],
+    pendingComments: [...latest.pendingComments, `**${agent.name}** (agent-mut agent): ${note}`],
   });
-  logStep(context, agent.name, `updated "${latest.title}": ${comment}`, context.traceId);
-  return { ok: true, output: body, ...askOf(answer), denied, commands: [] };
+  logStep(context, agent.name, discarded ? `discarded its rewrite of "${latest.title}": the spec was in conflict` : `updated "${latest.title}": ${comment}`, context.traceId);
+  return { ok: true, output: body, ...askOf(answer), ...(discarded ? { discarded } : {}), denied, commands: [] };
 }

@@ -34,7 +34,7 @@ interface CriticJob {
 
 /** Whether the outcome of a step would move the card on: a step that failed, asks a person or was rejected does not. */
 function movesOn(outcome: AgentOutcome): boolean {
-  return outcome.ok && !outcome.ask && outcome.verdict !== 'reject' && !outcome.merged && !outcome.stale;
+  return outcome.ok && !outcome.ask && outcome.verdict !== 'reject' && !outcome.merged && !outcome.stale && !outcome.discarded;
 }
 
 /**
@@ -130,6 +130,7 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
   const agent = job ? job.critic : column?.agent ? store.getAgent(column.agent) : undefined;
   if (!spec || !column || !agent) return failed('there is no agent for the column of the spec');
   if (spec.humanNeeded !== undefined) return failed('the spec is marked "human needed"');
+  if (spec.theirs && !job) return failed('the spec is in conflict with its issue');
   if (store.running.has(specId)) return failed('an agent is already working on the spec');
 
   // The spec budget is checked before an attempt starts, and the attempt is counted at once.

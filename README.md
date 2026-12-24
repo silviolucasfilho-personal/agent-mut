@@ -1316,7 +1316,24 @@ machines can give two steps the same id: such a trace shows two root observation
 
 Any issue you label `spec` on GitHub appears on the board at the next sync. Moving
 it there is changing its `flow:` label. A local change that has not been shared yet
-wins over the remote copy; otherwise the remote copy wins.
+wins over the remote copy; otherwise the remote copy wins. A spec's title and text are the exception, below.
+
+### Conflicts
+
+A sync compares a spec's title and text, and its issue's, with what it saw at the last pull or push (line endings do
+not count). When only one side changed it is pulled or pushed; the same edit on both sides changes nothing. When both
+changed and differ, neither is written: the card shows **conflict**, *Activity* says so once, and the Spec panel shows
+*Mine* and *Theirs* with **Keep mine** (writes the local title and text to the issue) and **Take theirs** (replaces the
+local ones). From a shell: `agent-mut act spec.keepMine '{"id":"s3"}'` and `spec.takeTheirs`.
+
+- Both choices read the issue again. If it changed once more, nothing is written and you choose again.
+- While in conflict a run leaves the spec alone, the column's agent does not rewrite it, and agent-mut does not move
+  its card. Column, labels and comments still sync, also a column changed in the GitHub Project. You can still edit the
+  local text; the mark clears by itself when the two sides no longer conflict.
+- *Take theirs* is refused while the panel holds unsaved edits. Saving a panel that holds an older text than the stored
+  one keeps what you typed and marks the spec "conflict".
+- The first sync after an upgrade, or of a rebuilt `.agent-mut/`, has nothing to compare with and follows the rule
+  above once: a change that is not shared yet can then still overwrite an earlier edit of the issue.
 
 The comments on a spec's issue are pulled at each sync and shown read-only under the
 spec in the editor, oldest first, with an *agent* mark on comments written by agents

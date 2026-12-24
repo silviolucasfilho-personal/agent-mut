@@ -2,12 +2,15 @@
 //   spec   <-> an issue labelled `spec`; its column is the label `flow:<column id>`
 //   flow   <-> one issue labelled `agent-mut:flow` with the definition in a JSON block
 //   agent  <-> an issue labelled `agent-mut:agent` with the whole agent (see `agent-issue.ts`)
-// A local change that has not been shared yet (dirty) wins over the remote copy.
+// A local change that has not been shared yet (dirty) wins over the remote copy, except for a spec's title and body:
+// those are compared with what was last seen of each side, and an edit of both is a conflict (see `core/conflict.ts`).
 // An agent's tools, role and interface are shared too, and like the rest only an admin's edit of them is applied.
 // Each spec a sync pulled or pushed and changed, or failed to share, is one `sync-spec` trace, through the recorder
 // its caller passes (nothing of Langfuse is imported here).
 
 import { createHash } from 'node:crypto';
+import { judge, pushedAs, seenAs, stamp, textHash } from '../core/conflict.ts';
+import type { Stamp, Text, Verdict } from '../core/conflict.ts';
 import { FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
 import type { Flow } from '../core/flow.ts';
 import { DEFAULT_HARNESS, TOOL_HARNESSES, harnessById, toolUnavailable } from '../agents/harness.ts';
@@ -429,8 +432,15 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
   const archived = spec.archived === true;
   const state = column.closes || archived ? 'closed' : 'open';
   const labels = [SPEC_LABEL, label, ...(spec.humanNeeded === undefined ? [] : [HUMAN_LABEL])];
+  // The title and body go out only when they are a local change: with a "last seen", the comparison decides.
+  let text: Text | undefined = { title: spec.title, body: spec.body };
+  if (spec.issue !== undefined && spec.seen) {
+    remote ??= await github.getIssue(spec.issue);
+    if (judge(store, spec.id, textOfIssue(remote)) !== 'push') text = undefined;
+  }
   // What the issue is after the push, compared with what it was; each part is noted once GitHub has it.
-  const pushed: SyncedState = { title: spec.title, body: spec.body, column: column.id, state: issueState(state === 'closed', archived) };
+  const sent = text ?? remote;
+  const pushed: SyncedState = { title: sent?.title, body: sent?.body, column: column.id, state: issueState(state === 'closed', archived) };
   const note = (fields: readonly SyncField[]): void => changes.note(spec.id, fields);
   let issue = spec.issue;
   let url = spec.url;
@@ -440,7 +450,7 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
     issue = created.number;
     url = created.url;
     // Record the issue at once, so a failure below cannot lead to a second issue.
-    store.saveSpec({ ...spec, issue, url });
+    store.saveSpec({ ...store.getSpec(spec.id)!, issue, url, seen: pushedAs(spec, created) });
     note(changedFields({}, { ...pushed, labels: withoutColumn(labels) }));
     if (state === 'closed') await github.setState(issue, 'closed', { notPlanned: archived });
   } else {
@@ -451,7 +461,11 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
       ...pushed,
       labels: withoutColumn([...current, ...addLabels].filter((l) => !removeLabels.includes(l))),
     });
-    await github.editIssue(issue, { title: spec.title, body: spec.body, addLabels, removeLabels });
+    if (text || addLabels.length > 0 || removeLabels.length > 0) {
+      const stored = await github.editIssue(issue, { ...text, addLabels, removeLabels });
+      // Recorded at once: a failure below must not lose what GitHub now holds.
+      if (text) store.saveSpec({ ...store.getSpec(spec.id)!, seen: pushedAs(text, stored ?? text) });
+    }
     note(changed.filter((field) => field !== 'state'));
     if (archived && remote?.state === 'closed' && remote.stateReason !== 'not_planned') {
       // Closed as completed: reopen, then close again with the right reason.
@@ -486,10 +500,18 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
     url,
     dirty: !unchanged,
     remoteUpdatedAt: undefined,
+    seenRest: restOf(column.id, archived, spec.humanNeeded !== undefined),
     pendingComments: latest.pendingComments.slice(spec.pendingComments.length),
   });
   report.pushed++;
 }
+
+/** An issue's title and body as a spec holds them. */
+const textOfIssue = (issue: Issue): Text => ({ title: issue.title, body: normalizeText(issue.body) });
+
+/** The part of a spec that is not its text: the column, whether it is archived, and the human-needed mark. */
+const restOf = (column: string, archived: boolean, humanNeeded: boolean): string => JSON.stringify([column, archived, humanNeeded]);
+const restOfSpec = (spec: Spec): string => restOf(spec.column, spec.archived === true, spec.humanNeeded !== undefined);
 
 async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep: (specId: string) => boolean, changes: SpecChanges): Promise<void> {
   const flow = store.flow;
@@ -511,31 +533,48 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
       if (remote.state === 'closed' && !hasClosingColumn && !archived) continue;
       const created = store.createSpec({ title, body, column, issue: remote.number });
       const humanNeeded = remote.labels.includes(HUMAN_LABEL) ? MARKED_ON_GITHUB : undefined;
-      const saved: Spec = { ...created, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt, humanNeeded, archived, assignees: remote.assignees.length > 0 ? remote.assignees : undefined };
+      const saved: Spec = { ...created, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt, humanNeeded, archived, assignees: remote.assignees.length > 0 ? remote.assignees : undefined, seen: seenAs({ title, body }), seenRest: restOf(column, archived === true, humanNeeded !== undefined) };
       store.saveSpec(saved);
       changes.note(saved.id, changedFields({}, specState(saved, flow)));
       report.pulled++;
-    } else if (!local.dirty && local.remoteUpdatedAt !== remote.updatedAt && !keep(local.id)) {
-      // The label is the mark: added on GitHub it marks the spec, removed there it clears the mark.
-      const humanNeeded = remote.labels.includes(HUMAN_LABEL) ? (local.humanNeeded ?? MARKED_ON_GITHUB) : undefined;
-      const changed =
-        local.title !== title || local.body !== body || local.column !== column || local.humanNeeded !== humanNeeded || local.archived !== archived;
-      const next: Spec = {
-        ...local,
-        title,
-        body,
-        column,
-        archived,
-        humanNeeded,
-        humanQuestions: humanNeeded === undefined ? undefined : local.humanQuestions,
-        url: remote.url,
-        dirty: relabel,
-        remoteUpdatedAt: remote.updatedAt,
-        updatedAt: changed ? new Date().toISOString() : local.updatedAt,
-      };
-      store.saveSpec(next);
-      changes.note(local.id, changedFields(specState(local, flow), specState(next, flow)));
-      if (changed) report.pulled++;
+    } else {
+      // With a "last seen" the comparison says what happens to the title and body; without one, today's rule does.
+      const theirs = { title, body };
+      let verdict: Verdict | undefined;
+      if (local.seen) verdict = judge(store, local.id, theirs);
+      else if (textHash(local) === textHash(theirs)) store.saveSpec({ ...local, seen: seenAs(theirs) });
+      let current = store.getSpec(local.id)!;
+      if (verdict === 'push' && !current.dirty) store.saveSpec((current = { ...current, dirty: true }));
+      // Column, labels and state: pulled unless a local change of them waits to be shared. A spec that is dirty only
+      // for its text or comments has not changed them, so a move made on GitHub is still pulled.
+      const remoteRest = restOf(column, archived === true, remote.labels.includes(HUMAN_LABEL));
+      const movedThere = current.seenRest !== undefined && remoteRest !== current.seenRest && restOfSpec(current) === current.seenRest;
+      const pullRest = !keep(local.id) && (movedThere || (!current.dirty && current.remoteUpdatedAt !== remote.updatedAt));
+      // Without a "last seen" today's rule holds: unshared text is never pulled over, also when a move there is pulled.
+      const pullText = local.seen ? verdict === 'pull' && !keep(local.id) : pullRest && !current.dirty;
+      if (pullRest || pullText) {
+        // The label is the mark: added on GitHub it marks the spec, removed there it clears the mark.
+        const humanNeeded = remote.labels.includes(HUMAN_LABEL) ? (current.humanNeeded ?? MARKED_ON_GITHUB) : undefined;
+        const next: Spec = {
+          ...current,
+          ...(pullText ? { title, body, seen: seenAs(theirs) } : {}),
+          ...(pullRest
+            ? { column, archived, humanNeeded, humanQuestions: humanNeeded === undefined ? undefined : current.humanQuestions, url: remote.url, dirty: current.dirty || relabel, remoteUpdatedAt: remote.updatedAt, seenRest: remoteRest }
+            : {}),
+        };
+        const changed =
+          current.title !== next.title || current.body !== next.body || current.column !== next.column || current.humanNeeded !== next.humanNeeded || current.archived !== next.archived;
+        if (changed) next.updatedAt = new Date().toISOString();
+        store.saveSpec(next);
+        changes.note(local.id, changedFields(specState(current, flow), specState(next, flow)));
+        if (changed) report.pulled++;
+      } else if (!current.seen && !current.dirty) {
+        // Held back: what is here is what was seen, so the next sync pulls, or reports a conflict after an edit.
+        store.saveSpec({ ...current, seen: seenAs(current) });
+      }
+      // In step with the issue: this is what was seen of the column, the archived state and the mark.
+      const settled = store.getSpec(local.id)!;
+      if (settled.seenRest !== remoteRest && restOfSpec(settled) === remoteRest) store.saveSpec({ ...settled, seenRest: remoteRest });
     }
     // Who claimed the spec is read from GitHub even when the local text is kept.
     const current = store.specByIssue(remote.number);
@@ -550,6 +589,10 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
     } catch (error) {
       report.notes.push(`Spec "${spec.title}" was not shared: ${message(error)}`);
       changes.fail(spec.id, message(error));
+      // A first push that failed: the issue's text is what was seen, so the local text is pushed next time.
+      const latest = store.getSpec(spec.id);
+      const remote = latest?.issue === undefined ? undefined : remotes.get(latest.issue);
+      if (latest && remote && !latest.seen) store.saveSpec({ ...latest, seen: seenAs(textOfIssue(remote)) });
     }
   }
 }
@@ -633,13 +676,73 @@ export interface SyncOptions {
 
 const active = new WeakMap<Store, Promise<SyncReport>>();
 
+/** The last sync or conflict choice of each store that has not ended yet. */
+const turns = new WeakMap<Store, Promise<unknown>>();
+
+/** Runs `fn` after the syncs and conflict choices of the store that are under way, so that none reads an old issue. */
+function inTurn<T>(store: Store, fn: () => Promise<T>): Promise<T> {
+  const before = turns.get(store);
+  const next = before ? before.then(fn) : fn();
+  const settled: Promise<void> = next.then(
+    () => {},
+    () => {},
+  ).then(() => {
+    if (turns.get(store) === settled) turns.delete(store);
+  });
+  turns.set(store, settled);
+  return next;
+}
+
 /** Syncs unless a sync of this store is already running; then it waits for that one and returns its report. */
 export function syncOnce(store: Store, github: GitHub, options: SyncOptions = {}): Promise<SyncReport> {
   const current = active.get(store);
   if (current) return current;
-  const next = syncAll(store, github, options).finally(() => active.delete(store));
+  const next = inTurn(store, () => syncAll(store, github, options)).finally(() => active.delete(store));
   active.set(store, next);
   return next;
+}
+
+/** A spec that is marked "conflict"; anything else is refused. */
+function marked(store: Store, id: string): Spec & { issue: number; theirs: Stamp } {
+  const spec = store.getSpec(id);
+  if (!spec) throw new Error('That spec no longer exists.');
+  if (!spec.theirs || spec.issue === undefined) throw new Error(`"${spec.title}" has no conflict to resolve.`);
+  return spec as Spec & { issue: number; theirs: Stamp };
+}
+
+/** Reads the issue again. A choice made against an older "theirs" writes nothing: the newer one is recorded instead. */
+async function reread(store: Store, github: GitHub, id: string): Promise<{ spec: Spec & { issue: number }; theirs: Text }> {
+  const theirs = textOfIssue(await github.getIssue(marked(store, id).issue));
+  const spec = marked(store, id);
+  if (textHash(theirs) !== spec.theirs.hash) {
+    store.saveSpec({ ...spec, theirs: stamp(theirs) });
+    throw new Error(`The issue of "${spec.title}" changed again. Nothing was written: look at its new text and choose again.`);
+  }
+  return { spec, theirs };
+}
+
+/** "Keep mine": writes the local title and body to the issue and clears the mark. `who` chose it. */
+export function keepMine(store: Store, github: GitHub, id: string, who: string): Promise<string> {
+  return inTurn(store, async () => {
+    const { spec } = await reread(store, github, id);
+    const sent = { title: spec.title, body: spec.body };
+    const stored = await github.editIssue(spec.issue, sent);
+    const latest = store.getSpec(id)!;
+    // An edit made while the text was on its way stays dirty; the next sync pushes it.
+    store.saveSpec({ ...latest, theirs: undefined, seen: pushedAs(sent, stored ?? sent), dirty: latest.dirty || textHash(latest) !== textHash(sent) });
+    store.log('spec', `${who} chose "Keep mine" for "${latest.title}": the local title and text were written to issue #${spec.issue}`);
+    return latest.title;
+  });
+}
+
+/** "Take theirs": replaces the local title and body with the issue's and clears the mark. `who` chose it. */
+export function takeTheirs(store: Store, github: GitHub, id: string, who: string): Promise<string> {
+  return inTurn(store, async () => {
+    const { spec, theirs } = await reread(store, github, id);
+    store.saveSpec({ ...spec, ...theirs, theirs: undefined, seen: seenAs(theirs), taken: (spec.taken ?? 0) + 1, updatedAt: new Date().toISOString() });
+    store.log('spec', `${who} chose "Take theirs" for "${theirs.title}": the title and text of issue #${spec.issue} replaced the local ones`);
+    return theirs.title;
+  });
 }
 
 export async function syncAll(store: Store, github: GitHub, options: SyncOptions = {}): Promise<SyncReport> {
