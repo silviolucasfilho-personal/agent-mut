@@ -98,14 +98,15 @@ async function main(): Promise<number> {
   const github = await connect(store, values.repo, !values['no-github']);
 
   /** Shares local changes when automatic sync is on; returns what to tell the user. */
-  const shareNow = async (): Promise<string | undefined> => {
-    if (!github || values['no-auto-sync'] || !store.autoSync || !store.unshared()) return undefined;
+  const share = async (target: Store): Promise<string | undefined> => {
+    if (!github || values['no-auto-sync'] || !target.autoSync || !target.unshared()) return undefined;
     try {
-      return describeReport(await syncAll(store, github, { record: stepRecorder({ store, github, langfuse }) }));
+      return describeReport(await syncAll(target, github, { record: stepRecorder({ store: target, github, langfuse }) }));
     } catch (error) {
       return `Not shared yet, GitHub could not be reached: ${error instanceof Error ? error.message : String(error)}`;
     }
   };
+  const shareNow = (): Promise<string | undefined> => share(store);
 
   const ctx: CommandContext = { values, positionals, port, store, github, langfuse, langfuseReader, newLlm, safeLangfuse, closeLangfuse, shareNow };
   switch (command) {
@@ -123,6 +124,8 @@ async function main(): Promise<number> {
       return await commands.screens(ctx);
     case 'act':
       return await commands.act(ctx);
+    case 'mcp':
+      return await commands.mcp(ctx, share);
     case 'chat':
       return await chat(ctx);
     case 'run':

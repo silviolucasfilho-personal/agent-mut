@@ -63,6 +63,7 @@ agent-mut status             print the board
 agent-mut render             print the interface as Markdown
 agent-mut screens            list the saved screens (see "Saved screens")
 agent-mut act <action> [json]  send an action, as a button of the interface would
+agent-mut mcp serve          an MCP server over stdio (see "MCP server")
 agent-mut actions [name] [--json]  list every action; with a name, its input and an example (--json: a JSON Schema)
 agent-mut skill install [--harness <id>] [--global]  write the generated agent-mut skill (Claude Code: .claude/skills/agent-mut/SKILL.md); --global also writes under the home directory
 agent-mut config get [path] | set <path> <json>  read the configuration (no secret is printed) or change one part; see "Read and change the configuration"
@@ -174,6 +175,30 @@ The repository carries a Claude Code skill, `.claude/skills/agent-mut/SKILL.md`,
 that uses these commands: ask Claude Code to "show the board", "move 6 to Plan" or
 "what is blocked?", or type `/agent-mut`, and the interface is drawn in the
 conversation. Copy the folder into another project's `.claude/skills/` to use it there.
+
+## MCP server
+
+`agent-mut mcp serve` is an MCP server over stdio, for any coding harness that speaks MCP. Register it by hand in the
+harness's MCP configuration, as a server that runs `agent-mut` with the arguments `mcp serve` in the project's
+directory (with Claude Code: `claude mcp add agent-mut -- agent-mut mcp serve`).
+
+| Tools | What they do |
+| --- | --- |
+| `agent_mut_board`, `_spec`, `_flow`, `_agents`, `_steps`, `_activity`, `_config`, `_render` | Read. `_spec` takes a card id or issue number and gives the comments, history and pull requests too. |
+| `agent_mut_actions` | The actions of the registry; with `name`, one's input schema and example. |
+| `agent_mut_act` | Any action by name (`action`, `args`), with `dry_run`. |
+| `agent_mut_spec_new`, `_spec_save`, `_spec_move`, `_sync`, `_run_start`, `_run_stop` | `spec.create`, `spec.save`, `spec.move`, `sync.run`, `run.start`, `run.stop`, with their input. |
+
+Each result has text and `structuredContent`. A refused action or a wrong input is a tool error that names the field
+(`args.<field>` through `agent_mut_act`) and changes nothing. Changes go through the running workspace when there is
+one (on `--port`), so open browsers update, and through `.agent-mut/` when there is none; they run one at a time in the
+order received. Their Activity lines end with "from <harness> over MCP" (`"origin": "mcp:<harness>"`), the harness
+being the client name of `initialize`, or "unknown". Without a running workspace a run lives in the server process: it
+ends when the harness stops the server. If the web app is started while such a run is going, `agent_mut_run_stop` goes
+to the web app and answers that no run is going; stop the harness's server to end that run. `agent_mut_run_stop`
+answers once the run's agent has ended. Requests are answered one message at a time: a JSON-RPC batch (an array) is
+refused with `-32600`, also for a client that negotiated protocol `2025-03-26`, and answers may arrive in another
+order than the requests were sent.
 
 ## The flow
 

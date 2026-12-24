@@ -1,7 +1,7 @@
 // Filtering the activity log: the one matching function of the Activity tab and of `agent-mut activity`, so that
 // both show the same lines. The filter text is data: it is compared as plain text, never as a pattern.
 
-import type { LogEntry } from './store.ts';
+import type { LogEntry, Origin } from './store.ts';
 
 /** What the activity log is filtered on. An empty text matches every line; no agent matches every agent. */
 export interface ActivityFilter {
@@ -41,11 +41,27 @@ export function formatCount(shown: number, total: number): string {
   return `${NUMBER.format(shown)} of ${NUMBER.format(total)} line${total === 1 ? '' : 's'}`;
 }
 
-/** How a line says where its change came from; a change made in the web app has no origin and no label. */
-export const ORIGIN_LABELS = { cli: 'from the command line' } as const;
+/**
+ * The origin of a change made over MCP by the client that named itself `client` in `initialize`. The name is untrusted
+ * and ends up in a Markdown line, so only plain characters are kept; without a name it is "unknown".
+ */
+export function mcpOrigin(client: unknown): Origin {
+  const name = typeof client === 'string' ? client.replace(/[^\p{L}\p{N} ._/+-]/gu, '').trim().slice(0, 60) : '';
+  return `mcp:${name || 'unknown'}`;
+}
 
-/** ` · from the command line` for a line made by a command of the command line; empty otherwise. */
-export const originSuffix = (entry: LogEntry): string => (entry.origin ? ` · ${ORIGIN_LABELS[entry.origin]}` : '');
+/** A stored or received origin, or undefined when it is none. */
+export function originOf(value: unknown): Origin | undefined {
+  if (value === 'cli') return value;
+  return typeof value === 'string' && value.startsWith('mcp:') ? mcpOrigin(value.slice(4)) : undefined;
+}
+
+/**
+ * ` · from the command line` or ` · from <harness> over MCP`; empty for a change made in the web app, which has no
+ * origin and no label.
+ */
+export const originSuffix = (entry: LogEntry): string =>
+  !entry.origin ? '' : entry.origin === 'cli' ? ' · from the command line' : ` · from ${entry.origin.slice(4)} over MCP`;
 
 /** A line of `.agent-mut/activity.jsonl`: the entry, and the line as it is stored. */
 export type StoredActivity = LogEntry & { stored: string };
@@ -64,7 +80,8 @@ export function parseActivity(text: string): StoredActivity[] {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) continue;
     const { time, agent, message, traceId, origin } = value as Record<string, unknown>;
     if (typeof time !== 'string' || typeof agent !== 'string' || typeof message !== 'string') continue;
-    entries.push({ time, agent, message, ...(typeof traceId === 'string' && traceId ? { traceId } : {}), ...(origin === 'cli' ? { origin } : {}), stored: line });
+    const from = originOf(origin);
+    entries.push({ time, agent, message, ...(typeof traceId === 'string' && traceId ? { traceId } : {}), ...(from ? { origin: from } : {}), stored: line });
   }
   return entries;
 }

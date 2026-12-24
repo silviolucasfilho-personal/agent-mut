@@ -63,7 +63,10 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
   // Each step is traced once it is done, with the spec as it was at the start.
   if (moved) void recordStep(context, spec, 'move-card', { outcome: 'done', metadata: { to_column: column }, log: { agent: 'spec', message: `moved "${title}" to ${target.title}` } });
   const changed = [title !== spec.title && 'title', body !== spec.body && 'body', depsChanged && 'dependencies'].filter((field): field is string => typeof field === 'string');
-  if (changed.length > 0) void recordStep(context, spec, 'edit-spec', { outcome: 'done', metadata: { changed: changed.join(',') }, input: { title, text: body } });
+  // An edit in the web app writes no Activity line (a person saves often); one from the command line or over MCP
+  // does, so that what a harness changed can be seen there.
+  const editLog = store.origin ? { log: { agent: 'spec', message: `edited "${title}" (${changed.join(', ')})` } } : {};
+  if (changed.length > 0) void recordStep(context, spec, 'edit-spec', { outcome: 'done', metadata: { changed: changed.join(',') }, input: { title, text: body }, ...editLog });
   if (moved && target.agent) void runColumnAgent(context, id);
   return next;
 }

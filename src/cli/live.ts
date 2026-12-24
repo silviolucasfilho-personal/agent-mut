@@ -8,6 +8,7 @@ import { getPointer } from '../a2ui/protocol.ts';
 import type { Json, ServerMessage } from '../a2ui/protocol.ts';
 import { APP_SURFACE } from '../agents/dashboard.ts';
 import type { LedgerEntry } from '../core/ledger.ts';
+import type { Origin } from '../core/store.ts';
 
 /** The surfaces of the workspace running for this project on `port`, if there is one. */
 export async function liveSnapshot(port: number, projectDir: string): Promise<ServerMessage[] | undefined> {
@@ -37,11 +38,11 @@ export async function liveSteps(port: number, projectDir: string): Promise<Ledge
 }
 
 /** Posts an action to the workspace on `port` and waits for its report; `error` is set when the workspace refuses it. */
-export async function postAction(port: number, surfaceId: string, name: string, context: Json): Promise<{ report?: ActionReport; error?: string }> {
+export async function postAction(port: number, surfaceId: string, name: string, context: Json, origin: Origin = 'cli'): Promise<{ report?: ActionReport; error?: string }> {
   let response: Response;
   try {
-    // Every action sent from the command line says so: the workspace writes "from the command line" in the Activity log.
-    response = await fetch(`http://127.0.0.1:${port}/a2ui/message?wait=1&origin=cli`, {
+    // Every action sent this way says where from: the workspace writes it in the Activity log.
+    response = await fetch(`http://127.0.0.1:${port}/a2ui/message?wait=1&origin=${encodeURIComponent(origin)}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ version: '1.0', action: { name, surfaceId, context } }),
