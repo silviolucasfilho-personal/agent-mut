@@ -32,6 +32,27 @@ function usedBy(entry: StepEntry | UsageEntry): Used {
   return { modelRuns: count((entry as StepEntry).modelCalls), attempts: 0, seconds: Math.floor(count(entry.seconds)) };
 }
 
+/** What a session says its work used; every figure is optional. */
+export interface Reported {
+  tokensIn?: number;
+  tokensOut?: number;
+  cost?: number;
+}
+
+/**
+ * The figures of the record of a step by an external worker: agent-mut made no model call for it, so it counts nothing
+ * against the budgets, and a figure that was not reported is left out, not 0.
+ */
+export function externalUse({ tokensIn, tokensOut, cost }: Reported): Pick<StepEntry, 'modelCalls' | 'tokens' | 'cost' | 'used'> {
+  const tokens = { ...(tokensIn === undefined ? {} : { input: tokensIn }), ...(tokensOut === undefined ? {} : { output: tokensOut }) };
+  return {
+    modelCalls: 0,
+    ...(Object.keys(tokens).length > 0 ? { tokens } : {}),
+    ...(cost === undefined ? {} : { cost }),
+    used: { modelRuns: 0, attempts: 0, seconds: 0 },
+  };
+}
+
 /** The use of one spec: its records in the order they ended, with the carry-over at its time. */
 export function usageOf(records: Recorded[], specId: string, carry?: Carry): Usage {
   const mine = records.filter((e): e is StepEntry | UsageEntry => e.kind !== 'call' && e.spec === specId);

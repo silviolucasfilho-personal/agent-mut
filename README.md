@@ -238,7 +238,7 @@ changes and exits; a second signal of the same kind ends it at once.
 | `agent_mut_act` | Any action by name (`action`, `args`), with `dry_run`. |
 | `agent_mut_spec_new`, `_spec_save`, `_spec_move`, `_sync`, `_run_start`, `_run_stop` | `spec.create`, `spec.save`, `spec.move`, `sync.run`, `run.start`, `run.stop`, with their input. |
 | `agent_mut_peers`, `_send`, `_inbox`, `_claim`, `_release`, `_lease`, `_unlease`, `_task_split`, `_task_update`, `_tasks` | The other sessions on the repository, their messages, claims of specs, leases of files and tasks (see "Peers and messages"). |
-| `agent_mut_next_work`, `_take`, `_give_up` | Take a spec from the board and work on it in your own session (see "Work by a session"). |
+| `agent_mut_next_work`, `_take`, `_hand_in`, `_give_up` | Take a spec from the board, work on it in your own session and hand it in (see "Work by a session"). |
 
 Each result has text and `structuredContent`. A refused action or a wrong input is a tool error that names the field
 (`args.<field>` through `agent_mut_act`) and changes nothing. Changes go through the running workspace when there is
@@ -253,8 +253,8 @@ order than the requests were sent.
 
 ### Work by a session
 
-A session of any harness can take a spec from the board. It needs GitHub, and the specs must be shared. **There is no
-tool to hand the work in yet**: a session can take a spec, work on it and give it up.
+A session of any harness can take a spec from the board and hand the work back through the same checks and critics as
+an agent of agent-mut. It needs GitHub, and the specs must be shared.
 
 - `agent_mut_next_work` lists the specs you may take, filtered as a run filters them (claims, dependencies, WIP limits,
   leases of files and the spec's budget). Only columns whose agent rewrites the spec or commits are offered, not those
@@ -264,6 +264,15 @@ tool to hand the work in yet**: a session can take a spec, work on it and give i
   is on GitHub, the agent's instructions, the findings of the last critic or review that asked for changes, unread
   messages, what to hand in, and a checkout on the spec's branch under `.agent-mut/sessions/`. A spec that changed
   column or was marked on GitHub is refused until you sync.
+- `agent_mut_hand_in {"spec": "#12", "claim": "c-…", "summary": "…"}` hands the work in: for a column that rewrites,
+  with the whole rewritten spec as `text`; for one that commits, without it, after committing everything in the
+  checkout. `tokensIn`, `tokensOut` and `cost` are optional. The summary is posted on the issue. agent-mut then runs the
+  checks and the column's critics, publishes the branch as for its own agent, and moves the card or marks it "human
+  needed"; the claim is released. When a check or a critic asks for changes, you get the findings, keep the claim and
+  hand in again, up to the column's round limit (`criticRounds`). A hand-in is refused, with the reason, when another
+  holds the spec, the text changed on GitHub since your take, the checkout has uncommitted changes, there is no new
+  commit, or the same text was judged already. The Steps tab shows the step with your harness and machine, without token
+  or cost figures you did not report; it counts nothing against the spec's budget, while the critics do.
 - `agent_mut_give_up {"spec": "#12", "claim": "c-…", "reason": "…"}` releases the claim. The reason goes to the
   Activity log of your machine only. Only the server that took the spec can give it up: after a restart of the
   harness, the claim ends with its time limit.
@@ -1239,6 +1248,8 @@ earlier work is.
   `tokens` (`input`, `output`, `cacheRead`, `cacheWrite`), `cost` (USD, as
   reported), `traceId` and `branch`. A step the spec budget refused before it
   started is a `blocked` line with no tokens, `modelCalls: 0` and `seconds: 0`.
+  The line of a hand-in by a session also has `peer` and `host`; its `modelCalls` is 0, its `seconds` are those of the
+  hand-in, and `tokens` and `cost` are what the session reported.
 - A **call** line (the Ask box, the chat, an agent draft, an action on an agent's
   screen): `kind: "call"`, `time`, `seconds`, `name` (`assistant`, `chat`,
   `agent-draft`, `agent-action`), `harness`, `model`, `outcome` (`done` or

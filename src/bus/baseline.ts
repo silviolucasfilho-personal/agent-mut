@@ -14,6 +14,8 @@ export interface StepBaseline {
   specHash?: string;
   /** The hash of the last judged submission. */
   judged?: string;
+  /** How many judged rounds asked for changes: what the round limit of the column counts. */
+  rounds?: number;
 }
 
 export interface RecordContext {
@@ -37,10 +39,11 @@ async function records({ github, isWriter }: RecordContext, issue: number, colum
     .sort((a, b) => a.comment.id - b.comment.id);
 }
 
-const fieldsOf = ({ head, specHash: hash, judged }: Marker | StepBaseline): StepBaseline => ({
+const fieldsOf = ({ head, specHash: hash, judged, rounds }: Marker | StepBaseline): StepBaseline => ({
   ...(typeof head === 'string' ? { head } : {}),
   ...(typeof hash === 'string' ? { specHash: hash } : {}),
   ...(typeof judged === 'string' ? { judged } : {}),
+  ...(typeof rounds === 'number' ? { rounds } : {}),
 });
 
 const body = (sender: string, issue: number, marker: Marker): string => encodeComment(sender, `${marker.ended ? 'cleared the step record' : 'step record'} of #${issue}`, marker);

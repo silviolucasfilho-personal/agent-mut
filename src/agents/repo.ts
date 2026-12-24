@@ -251,6 +251,16 @@ export class Checkout {
     return { path, head, clean, added };
   }
 
+  /**
+   * The session checkout of a spec as a checkout that can be checked and pushed; its own changes are counted from
+   * `startPoint`. It is the session's: it is not closed or discarded here.
+   */
+  static async ofSession(projectDir: string, name: string, branch: string, startPoint: string): Promise<Checkout> {
+    const path = sessionPath(projectDir, name);
+    const { env } = await sessionEnv(projectDir, path);
+    return new Checkout(projectDir, path, branch, env.GIT_DIR!, startPoint);
+  }
+
   /** Fetches the branch and returns its ref, or undefined when GitHub has no such branch. Any other failure is thrown. */
   private static async remoteBranch(projectDir: string, branch: string): Promise<string | undefined> {
     const found = await run('git', ['ls-remote', '--exit-code', '--heads', 'origin', `refs/heads/${branch}`], { cwd: projectDir, timeoutMs: 120_000 });

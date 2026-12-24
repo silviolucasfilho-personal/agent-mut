@@ -4,11 +4,16 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Checkout, branchName } from '../src/agents/repo.ts';
+import { pipelineJudge } from '../src/agents/session-judge.ts';
+import type { Report } from '../src/agents/session-judge.ts';
 import { giveUp, handInWork, nextWork, takeSpec } from '../src/agents/session-work.ts';
 import type { Judge, Judgement, Submission } from '../src/agents/session-work.ts';
+import { stepsData } from '../src/agents/views/data.ts';
 import { specHash } from '../src/bus/baseline.ts';
 import { Bus } from '../src/bus/bus.ts';
 import { HUMAN_LABEL, columnLabel, effectiveBudgets } from '../src/core/flow.ts';
+import { DEFAULT_STEPS_FILTER, buildStepsView } from '../src/core/stepsView.ts';
+import { Store } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { noopLangfuse } from '../src/langfuse.ts';
 import { createTools } from '../src/mcp/tools.ts';
@@ -401,10 +406,10 @@ test('a checkout with uncommitted work that is behind is neither moved nor clean
 /** A judge that answers in turn and keeps what it was given. */
 function judgeOf(...answers: Array<Judgement['kind'] | Judge>) {
   const seen: Submission[] = [];
-  const judge: Judge = async (submission) => {
+  const judge: Judge = async (submission, keep) => {
     seen.push(submission);
     const answer = answers.shift() ?? assert.fail('the judge was not to be called');
-    return typeof answer === 'function' ? answer(submission) : { kind: answer, message: answer };
+    return typeof answer === 'function' ? answer(submission, keep) : { kind: answer, message: answer };
   };
   return { judge, seen };
 }
@@ -580,6 +585,160 @@ for (const [how, end] of [
     const two = s.session('p-two');
     const { claim } = await takeSpec(two, `#${s.issue}`);
     assert.equal((await s.hand(judgeOf('moved').judge, 'New.', claim, two)).kind, 'moved');
+  });
+}
+
+const PASS = { verdict: 'pass', findings: [], summary: 'Fine.' };
+const CHANGES = { verdict: 'changes', findings: [{ problem: 'No test.', where: 'app' }], summary: 'Add a test.' };
+
+/** A board where the column has the critic "checker", the flow a check, and the builder may run and publish. */
+async function gated(column: 'build' | 'plan', criticRounds = 2) {
+  const s = await board([{ title: 'Greet', column }]);
+  s.store.saveAgent({ name: 'builder', description: 'Builds.', instructions: 'Build it.', tools: ['read', 'edit', 'run', 'publish'], dirty: true });
+  s.store.saveAgent({ name: 'checker', description: 'Criticizes.', instructions: 'Judge it.', tools: [], role: 'critic', dirty: true });
+  const columns = s.store.flow.columns.map((c) => (c.id === column ? { ...c, critics: ['checker'], criticRounds } : c));
+  s.store.setFlow({ ...s.store.flow, columns, checks: { install: [], commands: [['npm', 'test']], timeoutSeconds: 60 } }, { dirty: true });
+  await syncAll(s.store, s.github);
+  /** The exit codes of the checks, in turn; 0 when none is left. */
+  const exits: number[] = [];
+  const checks = { execute: async () => ({ code: exits.shift() ?? 0, stdout: '', stderr: '' }), developerDir: null };
+  const one = { ...s.session('p-one'), checks };
+  const answers = (one.llm as FakeLlm).answers;
+  const issue = s.issues[0]!;
+  const brief = await takeSpec(one, `#${issue}`);
+  const hand = (text?: string, report: Partial<Report> = {}) =>
+    handInWork(one, `#${issue}`, brief.claim, text, pipelineJudge(one, brief.claim, { summary: 'Did it.', ...report }, () => syncAll(s.store, s.github)));
+  const external = () => s.store.steps().flatMap((e) => (e.kind === 'step' && e.peer ? [e] : []));
+  return { ...s, one, issue, claim: brief.claim, path: brief.checkout.path, hand, answers, exits, external, spec: () => s.store.getSpec(s.ids[0]!)! };
+}
+
+test('a rewritten spec: `changes` of a critic keeps the claim, the next hand-in passes and the card moves', async () => {
+  const s = await gated('plan');
+  s.answers.push(CHANGES, PASS);
+  const first = await s.hand('First.');
+  assert.equal(first.kind, 'changes');
+  assert.match(first.message, /Add a test\./);
+  assert.equal((await s.one.bus.claimRecord(s.issue, s.claim))!.live, true);
+  assert.equal((await s.github.getIssue(s.issue)).body.startsWith('First.'), true);
+  assert.deepEqual(await s.one.bus.stepBaseline(s.issue, 'plan'), {
+    head: (await s.one.bus.stepBaseline(s.issue, 'plan'))!.head,
+    specHash: specHash('First.'),
+    judged: specHash('First.'),
+    rounds: 1,
+  });
+
+  assert.equal((await s.hand('Second.', { tokensIn: 100, tokensOut: 20, cost: 0.5 })).kind, 'moved');
+  assert.equal(s.spec().column, 'build');
+  assert.equal((await s.one.bus.claimRecord(s.issue, s.claim))!.released, 'handed_in');
+
+  const [without, withCost] = s.external();
+  assert.deepEqual([without!.harness, without!.peer, without!.host, without!.outcome], ['codex', 'p-one', 'host', 'rejected']);
+  assert.ok(!('tokens' in without!) && !('cost' in without!));
+  assert.deepEqual([withCost!.tokens, withCost!.cost], [{ input: 100, output: 20 }, 0.5]);
+  // Only the two calls of the critic count against the budget, with and without a reported cost.
+  assert.equal(s.store.usage(s.ids[0]!).modelRuns, 2);
+
+  const view = buildStepsView(s.store.steps(), { ...DEFAULT_STEPS_FILTER, agent: 'writer' }, 50);
+  const blank = view.rows.find((row) => row.outcome === 'rejected')!;
+  assert.deepEqual([blank.agent, blank.tokensIn, blank.tokensOut, blank.cost], ['writer (codex on host)', '', '', '']);
+  const reported = view.rows.find((row) => row.outcome === 'done')!;
+  assert.ok(reported.tokensIn && reported.tokensOut && reported.cost);
+  const data = stepsData(view).rows as unknown as Array<{ tokens: string; cost: string; outcome: string }>;
+  assert.deepEqual(data.filter((row) => row.outcome === 'rejected').map((row) => [row.tokens, row.cost]), [['', '']]);
+});
+
+test('a hand-in that reaches the round limit of the column marks the spec "human needed" and releases the claim', async () => {
+  const s = await gated('plan', 1);
+  s.answers.push(CHANGES, CHANGES);
+  assert.equal((await s.hand('First.')).kind, 'changes');
+  const last = await s.hand('Second.');
+  assert.equal(last.kind, 'human');
+  assert.match(s.spec().humanNeeded!, /still asks for changes after 1 round/);
+  assert.ok((await s.github.getIssue(s.issue)).labels.includes(HUMAN_LABEL));
+  assert.equal((await s.one.bus.claimRecord(s.issue, s.claim))!.released, 'handed_in');
+  assert.equal(await s.one.bus.stepBaseline(s.issue, 'plan'), undefined);
+});
+
+test('committed work: a failed check answers like `changes`, then the pull request opens and the card moves', async () => {
+  const s = await gated('build');
+  commit(s.path, 'one.txt');
+  s.exits.push(1);
+  const first = await s.hand();
+  assert.equal(first.kind, 'changes');
+  assert.match(first.message, /`npm test` failed/);
+  assert.equal(s.github.pullRequests.length, 0);
+  assert.equal((await s.one.bus.stepBaseline(s.issue, 'build'))!.rounds, 1);
+
+  commit(s.path, 'two.txt');
+  s.answers.push(PASS);
+  assert.equal((await s.hand()).kind, 'moved');
+  assert.equal(s.github.pullRequests.length, 1);
+  assert.equal(s.spec().column, 'review');
+  // The checkout is the session's: it stays.
+  assert.ok(existsSync(join(s.path, 'two.txt')));
+});
+
+test('`keep` renews the claim and the record of a hand-in past their first time limit', async () => {
+  const s = await taken('plan');
+  await s.hand(async (_submission, keep) => {
+    s.github.advance(LAPSE - 11 * 60_000);
+    await keep();
+    s.github.advance(LAPSE - 11 * 60_000);
+    assert.equal((await s.one.bus.claimRecord(s.issue, s.claim))!.live, true);
+    assert.equal(await s.one.bus.handingIn(s.issue, s.claim), true);
+    return { kind: 'moved', message: 'moved' };
+  }, 'New.');
+  assert.equal(await s.one.bus.handingIn(s.issue, s.claim), false);
+});
+
+/** The MCP tools of a server whose peer is of `harness`, with a `call` that fails the test on a tool error. */
+function mcp(s: Awaited<ReturnType<typeof board>>, harness: string) {
+  const tools = createTools({
+    projectDir: s.dir,
+    port: 1,
+    github: s.github,
+    newLlm: () => new FakeLlm([PASS]),
+    apiKeySet: false,
+    langfuse: noopLangfuse,
+    reader: undefined,
+    share: async (store) => void (await syncAll(store, s.github)),
+    newBus: () => new Bus({ github: s.github, dir: join(s.dir, '.agent-mut'), id: 'p-mcp', harness, host: 'host', clock: () => s.github.now() }),
+    lookup: () => true,
+    checks: { execute: async () => ({ code: 0, stdout: '', stderr: '' }), developerDir: null },
+  });
+  return async (name: string, args: Record<string, string> = {}) => {
+    const answer = await tools.call(`agent_mut_${name}`, args, 'mcp:test')!;
+    assert.equal(answer.isError, undefined, answer.content[0]!.text);
+    return answer.structuredContent;
+  };
+}
+
+test('over MCP: next_work, take, a commit and hand_in run the checks and the critic, and the card moves on', async () => {
+  const s = await gated('build');
+  await giveUp(s.one, `#${s.issue}`, s.claim, 'for the server');
+  const call = mcp(s, 'codex');
+  const spec = `#${s.issue}`;
+  assert.equal(((await call('next_work')).specs as unknown[]).length, 1);
+  const brief = await call('take', { spec });
+  commit((brief.checkout as { path: string }).path, 'hello.txt');
+  const handed = await call('hand_in', { spec, claim: brief.claim as string, summary: 'Said hello.' });
+  assert.equal(handed.result, 'moved', handed.message as string);
+  const store = new Store(s.dir);
+  assert.equal(store.getSpec(s.ids[0]!)!.column, 'review');
+  assert.ok(store.steps().some((e) => e.kind === 'step' && e.agent === 'checker' && e.verdict === 'pass'));
+  assert.equal(s.github.pullRequests.length, 1);
+  assert.match(s.written(), /ran the project's checks/);
+});
+
+for (const harness of ['codex', 'opencode', 'grok', 'muse', 'cursor-agent']) {
+  test(`a session of ${harness} takes a step and hands it in`, async () => {
+    const s = await board([{ title: 'Plan me', column: 'plan' }]);
+    const call = mcp(s, harness);
+    const spec = `#${s.issues[0]}`;
+    const brief = await call('take', { spec });
+    assert.equal((await call('hand_in', { spec, claim: brief.claim as string, summary: 'Planned.', text: 'The plan.' })).result, 'moved');
+    const step = new Store(s.dir).steps().find((e) => e.kind === 'step' && e.peer === 'p-mcp');
+    assert.equal(step?.kind === 'step' && step.harness, harness);
   });
 }
 

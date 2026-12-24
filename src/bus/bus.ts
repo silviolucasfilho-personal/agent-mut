@@ -12,7 +12,7 @@ import { GitHubNotFoundError } from '../github/gh.ts';
 import type { GitHub, IssueComment, RepoComment } from '../github/gh.ts';
 import { clearBaseline, judgeBaseline, readBaseline, startBaseline } from './baseline.ts';
 import type { RecordContext, StepBaseline } from './baseline.ts';
-import { endHandIn, openHandIns, startHandIn } from './hand-in.ts';
+import { endHandIn, openHandIns, renewHandIn, startHandIn } from './hand-in.ts';
 import type { HandInRecord } from './hand-in.ts';
 import { BUS_LABEL, TASK_LABEL, encodeComment, markersOf, parseComment, writerCheck } from './marker.ts';
 import type { Marker } from './marker.ts';
@@ -593,6 +593,10 @@ export class Bus {
   /** Starts a hand-in of a claim; undefined when another one is in progress. */
   startHandIn(issue: number, claim: string): Promise<HandInRecord | undefined> {
     return startHandIn(this.records(), issue, claim, LEASE_MINUTES);
+  }
+
+  renewHandIn(record: HandInRecord): Promise<void> {
+    return renewHandIn(this.records(), record);
   }
 
   endHandIn(record: HandInRecord): Promise<void> {

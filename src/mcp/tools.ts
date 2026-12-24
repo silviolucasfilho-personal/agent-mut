@@ -15,6 +15,8 @@ import { startHeartbeat } from '../bus/bus.ts';
 import type { Bus } from '../bus/bus.ts';
 import { BUS_OPS, runBusOp } from '../bus/ops.ts';
 import type { Llm } from '../agents/llm.ts';
+import type { ChecksOptions } from '../agents/checks.ts';
+import type { ProgramLookup } from '../agents/harness.ts';
 import { closeNames } from '../cli/actions.ts';
 import { dryRun } from '../cli/change.ts';
 import { configOf, lookup } from '../cli/config.ts';
@@ -86,6 +88,9 @@ export interface ToolOptions {
   share: (store: Store) => Promise<string | undefined>;
   /** The peer of this server on the bus, for the harness that connected; left out without GitHub. */
   newBus?: (harness: string) => Bus;
+  /** How programs are found and how checks run; tests replace them. */
+  lookup?: ProgramLookup;
+  checks?: ChecksOptions;
 }
 
 export interface Tools {
@@ -112,7 +117,9 @@ export function createTools(options: ToolOptions): Tools {
   const build = (): { store: Store; app: App } => {
     const store = new Store(projectDir);
     // Changes made here, without a running workspace, claim as the server's own peer.
-    return { store, app: createApp({ store, llm: newLlm(), apiKeySet, github, langfuse, reader, bus: busOf('unknown') }) };
+    const app = createApp({ store, llm: newLlm(), apiKeySet, github, langfuse, reader, bus: busOf('unknown'), lookup: options.lookup });
+    if (options.checks) app.runtime.context.checks = options.checks;
+    return { store, app };
   };
   // Only a queued change calls this: a read never replaces the workspace a change is working in.
   const open = (): { store: Store; app: App } => (held && busy() ? held : (held = build()));
@@ -333,7 +340,7 @@ export function createTools(options: ToolOptions): Tools {
       // Queued like a change: they claim on GitHub and make a checkout.
       const session = async (): Promise<ToolResult> => {
         const { store, app } = open();
-        const { text, data } = await store.withOrigin(origin, () => SESSION_TOOLS[tool]!(app.runtime.context, args));
+        const { text, data } = await store.withOrigin(origin, () => SESSION_TOOLS[tool]!(app.runtime.context, args, () => share(store)));
         return result(text, data);
       };
       const work = async (): Promise<ToolResult> => {
