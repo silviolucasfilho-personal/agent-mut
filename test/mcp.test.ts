@@ -298,3 +298,43 @@ test('a run without the web app: run_start returns at once, a change during it i
   assert.ok(t.shared.length > sharedBefore);
   assert.ok(t.shared.at(-1)!.includes('Second'));
 });
+
+/** A model whose every answer waits for its own release, in the order the calls arrived. */
+class GatedLlm extends FakeLlm {
+  readonly releases: Array<() => void> = [];
+  override async json(request: Parameters<FakeLlm['json']>[0]): Promise<unknown> {
+    await new Promise<void>((resolve) => this.releases.push(resolve));
+    return super.json(request);
+  }
+}
+
+test('an agent started by a change during a run outlives the run: idle waits for it, and its change is shared', async () => {
+  const llm = new GatedLlm([{ body: 'first', comment: 'done' }, { body: 'second, rewritten', comment: 'done' }]);
+  const t = offline({ llm });
+  // Only Spec has an agent, so the run ends by itself once the first spec has passed it.
+  const setup = new Store(t.dir);
+  setup.setFlow({ ...setup.flow, columns: setup.flow.columns.map((column) => (column.id === 'spec' ? column : { ...column, agent: undefined })) }, { dirty: true });
+  await t.call('spec_new', { title: 'First', body: 'v1' });
+  await t.call('spec_new', { title: 'Second', body: 'v1' });
+  const second = t.spec('Second').id;
+  await t.call('run_start', { maxSpecs: 1 });
+  await until(() => llm.releases.length === 1);
+
+  // Moved by hand while the run goes: its agent is not part of the run.
+  const moved = await t.call('spec_move', { card: second, column: 'spec' });
+  assert.equal(moved.isError, undefined, moved.content[0]!.text);
+  await until(() => llm.releases.length === 2);
+
+  let idle = false;
+  const waiting = t.tools.idle().then(() => (idle = true));
+  llm.releases[0]!();
+  await until(() => new Store(t.dir, { readOnly: true }).runs()[0]?.status === 'finished');
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(idle, false, 'the agent started by the move is still working');
+
+  const sharedBefore = t.shared.length;
+  llm.releases[1]!();
+  await waiting;
+  assert.equal(t.spec('Second').body, 'second, rewritten');
+  assert.ok(t.shared.length > sharedBefore);
+});

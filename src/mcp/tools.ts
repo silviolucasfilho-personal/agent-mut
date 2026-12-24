@@ -98,6 +98,15 @@ export function createTools(options: ToolOptions): Tools {
   const open = (): { store: Store; app: App } => (held && busy() ? held : (held = build()));
   const load = (): Store => (held && busy() ? held.store : new Store(projectDir, { readOnly: true }));
 
+  /** Resolves when no run and no agent of the held workspace is working: an agent started by a change during a run outlives the run. */
+  const settled = async (): Promise<void> => {
+    while (held && busy()) {
+      const { context } = held.app.runtime;
+      if (runInProgress(context)) await runController(context).idle();
+      else await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  };
+
   let queue: Promise<unknown> = Promise.resolve();
   const enqueue = <T>(work: () => Promise<T>): Promise<T> => {
     const done = queue.then(work);
@@ -121,7 +130,9 @@ export function createTools(options: ToolOptions): Tools {
       const { context } = app.runtime;
       while (!runInProgress(context) && store.running.size > 0) await new Promise((resolve) => setTimeout(resolve, 200));
       report.running = store.running.size;
-      if (runInProgress(context)) void runController(context).idle().then(() => enqueue(() => share(store)));
+      // A run is going: the answer does not wait for it. What it and the agents started during it change is shared
+      // once all of them have ended; a failure to share must not end the server.
+      if (runInProgress(context)) void settled().then(() => enqueue(() => share(store))).catch(() => {});
       else if (action !== 'sync.run' && !report.status?.startsWith('⚠')) shared = await share(store);
     }
     if (report.status?.startsWith('⚠')) return refused(report.status.replace(/^⚠\s*/, ''));
@@ -269,10 +280,12 @@ export function createTools(options: ToolOptions): Tools {
       return done.catch((error: unknown) => refused(messageOf(error)));
     },
     async idle() {
-      await queue;
-      if (held && busy()) {
-        await runController(held.app.runtime.context).idle();
-        await queue;
+      // Until the queue is drained and nothing works: an agent that ends may queue a share, and a share may be the last thing.
+      for (;;) {
+        const seen = queue;
+        await seen;
+        await settled();
+        if (seen === queue && !busy()) return;
       }
     },
   };
