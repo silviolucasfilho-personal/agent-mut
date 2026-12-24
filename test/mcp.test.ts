@@ -67,7 +67,7 @@ test('over stdio: initialize, ping, tools/list, board, spec_new and a dry-run ac
   assert.equal(hello.protocolVersion, '2025-06-18');
   assert.equal(hello.serverInfo.name, 'agent-mut');
   assert.match(hello.instructions, /agent-mut is a spec-driven workspace/);
-  assert.match(hello.instructions, /dry_run[\s\S]*person says yes/);
+  assert.match(hello.instructions, /dry_run[\s\S]*user says yes/);
   assert.match(hello.instructions, /origin of a change is recorded/);
   server.raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
   assert.deepEqual((await server.request('ping')).result, {});
