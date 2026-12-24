@@ -2,6 +2,7 @@
 //   spec   <-> an issue labelled `spec`; its column is the label `flow:<column id>`
 //   flow   <-> one issue labelled `agent-mut:flow` with the definition in a JSON block
 //   agent  <-> an issue labelled `agent-mut:agent` with the whole agent (see `agent-issue.ts`)
+//   views  <-> one issue labelled `agent-mut:views` with the saved screens and customizations (see `views-issue.ts`)
 // A local change that has not been shared yet (dirty) wins over the remote copy, except for a spec's title and body:
 // those are compared with what was last seen of each side, and an edit of both is a conflict (see `core/conflict.ts`).
 // An agent's tools, role and interface are shared too, and like the rest only an admin's edit of them is applied.
@@ -15,6 +16,7 @@ import { BUS_LABEL, TASK_LABEL, parseStepComment } from '../bus/marker.ts';
 import { flushOutbox } from './outbox.ts';
 import { refreshSteps } from './step-cache.ts';
 import { RUN_LABEL, refreshRuns } from './run-issue.ts';
+import { VIEWS_LABEL, syncViews } from './views-issue.ts';
 import { compare, judge, mark, pushedAs, seenAs, stamp, textHash } from '../core/conflict.ts';
 import type { Mark, Text, Verdict } from '../core/conflict.ts';
 import { MARKED_ON_GITHUB, applyFields, emptyFields, localFields, mergeBlock, sameField, sameFields, withField, writtenBase } from './block-merge.ts';
@@ -230,23 +232,28 @@ const noted = new WeakMap<Store, Set<string>>();
 
 /** Whether an admin made the last edit of the flow issue. A refused edit gets one note in the activity log. */
 async function editedByAdmin(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent' = 'flow'): Promise<boolean> {
+  return (await editRefusal(store, github, issue, kind)) === undefined;
+}
+
+/** Why the last edit of an issue is not taken, noted once in the activity log; undefined when an admin made it. */
+async function editRefusal(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent' | 'views'): Promise<string | undefined> {
   let editor: string | undefined;
   let problem: string | undefined;
   try {
     editor = await github.lastEditor(issue.number);
-    if (editor !== undefined && roleOfPermission(await github.permissionOf(editor)) === 'admin') return true;
+    if (editor !== undefined && roleOfPermission(await github.permissionOf(editor)) === 'admin') return undefined;
   } catch (error) {
     problem = message(error);
   }
+  const why = problem ? `its editor could not be checked (${problem})` : `${editor ?? 'its editor'} is not an admin`;
   const key = `${issue.number}@${issue.updatedAt}`;
   const seen = noted.get(store) ?? new Set<string>();
   noted.set(store, seen);
   if (!seen.has(key)) {
     seen.add(key);
-    const why = problem ? `its editor could not be checked (${problem})` : `${editor ?? 'its editor'} is not an admin`;
     store.log(kind, `ignored an edit of the ${kind} issue #${issue.number}: ${why}`);
   }
-  return false;
+  return why;
 }
 
 /** The limits in effect: every limit, with the default where `limits` names none. */
@@ -668,8 +675,8 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
   const remotes = new Map<number, Issue>();
 
   for (const remote of await github.listIssues(SPEC_LABEL, 'all')) {
-    // The bus issue, a task of a spec and a run are never specs, also when somebody gives them the label.
-    if (remote.labels.includes(BUS_LABEL) || remote.labels.includes(TASK_LABEL) || remote.labels.includes(RUN_LABEL)) continue;
+    // The bus issue, a task of a spec, a run and the views are never specs, also when somebody gives them the label.
+    if ([BUS_LABEL, TASK_LABEL, RUN_LABEL, VIEWS_LABEL].some((label) => remote.labels.includes(label))) continue;
     remotes.set(remote.number, remote);
     const local = store.specByIssue(remote.number);
     const column = columnOfIssue(remote, flow);
@@ -1065,6 +1072,14 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
       store.flow.columns.map((column) => ({ name: columnLabel(column.id), color: 'c5def5', description: `agent-mut column: ${column.title}` })),
     );
     await syncAgents(store, github, report);
+    try {
+      const views = await syncViews(store, github, (issue) => editRefusal(store, github, issue, 'views'));
+      report.pulled += views.pulled;
+      report.pushed += views.pushed;
+      report.notes.push(...views.problems);
+    } catch (error) {
+      report.notes.push(`The views were not synced: ${message(error)}`);
+    }
     await syncSpecs(store, github, report, options.keep ?? (() => false), changes);
     // After the specs: a step of a spec shared just now has its issue.
     const outbox = await flushOutbox(store, github);
