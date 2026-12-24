@@ -448,7 +448,7 @@ not external: agent-mut starts it on the machine that hands the plan in.
 agent-mut config set agents.planner '{"instructions":"Add an implementation plan and a task list.","external":true,"harness":"claude"}'
 agent-mut config set agents.builder '{"description":"Implements a planned spec.","instructions":"Implement the plan and its tests.","tools":["read","edit","publish"],"external":true,"harness":"codex"}'
 agent-mut config set agents.plan-critic '{"description":"Criticizes a plan.","instructions":"Ask for changes when the plan misses a requirement.","role":"critic","tools":["read"]}'
-agent-mut config set flow.columns "$(agent-mut config get flow.columns | jq 'map(. + {wip: (.wipLimit // "")} + (if .id == "plan" then {critics: ["plan-critic"]} elif .id == "build" then {agent: "builder"} else {} end))')"
+agent-mut config set flow.columns "$(agent-mut config get flow.columns | jq 'map(. + (if .id == "plan" then {critics: ["plan-critic"]} elif .id == "build" then {agent: "builder"} else {} end))')"
 agent-mut sync
 ```
 
