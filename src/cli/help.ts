@@ -8,6 +8,7 @@ Usage:
   agent-mut doctor [--json]      Check that this machine and workspace can do what the flow asks, and say what to fix;
                                  exits with 1 when a check fails. Run it first when something does not work
   agent-mut sync                 Share and pull specs, the flow and the agents through GitHub issues
+  agent-mut project connect [number]  Show the board on a GitHub Project: link that one, or create one
   agent-mut spec new <title>     Create a spec in the first column (reads the body from stdin when piped)
   agent-mut status               Print the board
   agent-mut render               Print the interface as Markdown (from the running workspace when there is one)

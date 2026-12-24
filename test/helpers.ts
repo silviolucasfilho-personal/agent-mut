@@ -14,7 +14,7 @@ import type { ContentMode } from '../src/trace-content.ts';
 import { costOf } from '../src/langfuse-read.ts';
 import type { LangfuseReader, Observation, RootQuery } from '../src/langfuse-read.ts';
 import { closesIssue, parseTimeline } from '../src/github/gh.ts';
-import type { Assignments, GitHub, Issue, IssueComment, Label, PullRequest, PullRequestStatus } from '../src/github/gh.ts';
+import type { Assignments, GitHub, Issue, IssueComment, Label, Project, ProjectItem, PullRequest, PullRequestStatus, StatusOption } from '../src/github/gh.ts';
 
 export const tempProject = (): string => mkdtempSync(join(tmpdir(), 'agent-mut-test-'));
 
@@ -54,6 +54,92 @@ export class FakeGitHub implements GitHub {
   assignFails = false;
   /** Runs at the start of `assign`, before the assignment is made: lets a test have somebody else assign first. */
   onAssign: ((number: number, login: string) => Promise<void>) | undefined;
+
+  /** The GitHub Projects of the owner, by number. */
+  readonly projects = new Map<number, Project & { items: ProjectItem[]; linked: boolean }>();
+  private readonly ids = { next: 0 };
+  /** Makes every project call fail with this message. */
+  projectFails: string | undefined;
+  /** Makes the next write of a Status fail. */
+  statusFailsOnce = false;
+
+  private projectCheck(): void {
+    if (this.projectFails) throw new Error(this.projectFails);
+  }
+
+  private newId(): string {
+    return `id${++this.ids.next}`;
+  }
+
+  private projectById(id: string): Project & { items: ProjectItem[] } {
+    return [...this.projects.values()].find((p) => p.id === id)!;
+  }
+
+  /** A token with `read:project` only: reads work, every write fails. */
+  projectReadOnly = false;
+
+  private projectWrite(): void {
+    this.projectCheck();
+    if (this.projectReadOnly) throw new Error("gh api graphql failed: Your token has not been granted the required scopes. It requires one of the following scopes: ['project'] (INSUFFICIENT_SCOPES)");
+  }
+
+  async projectAccess(write = false): Promise<void> {
+    if (write) this.projectWrite();
+    else this.projectCheck();
+  }
+
+  async createProject(title: string): Promise<number> {
+    this.projectWrite();
+    const number = this.projects.size + 1;
+    const options = ['Todo', 'In Progress', 'Done'].map((name) => ({ id: this.newId(), name, color: 'GRAY', description: '' }));
+    this.projects.set(number, { id: this.newId(), title, status: { id: this.newId(), options }, items: [], linked: false });
+    return number;
+  }
+
+  async getProject(number: number): Promise<Project> {
+    this.projectCheck();
+    const project = this.projects.get(number);
+    if (!project) throw new Error(`owner has no project #${number}`);
+    return structuredClone({ id: project.id, title: project.title, status: project.status });
+  }
+
+  async linkProject(number: number): Promise<void> {
+    this.projectWrite();
+    this.projects.get(number)!.linked = true;
+  }
+
+  /** As GitHub: the whole list is replaced, and an item whose option is gone loses its value. */
+  async setStatusOptions(fieldId: string, options: StatusOption[]): Promise<Array<StatusOption & { id: string }>> {
+    this.projectWrite();
+    const project = [...this.projects.values()].find((p) => p.status.id === fieldId)!;
+    project.status.options = options.map((option) => ({ ...option, id: option.id ?? this.newId() }));
+    for (const item of project.items) if (!project.status.options.some((o) => o.id === item.optionId)) delete item.optionId;
+    return structuredClone(project.status.options);
+  }
+
+  async listProjectItems(projectId: string): Promise<ProjectItem[]> {
+    this.projectCheck();
+    return structuredClone(this.projectById(projectId).items);
+  }
+
+  async addProjectItem(projectId: string, issue: number): Promise<string> {
+    this.projectWrite();
+    const { items } = this.projectById(projectId);
+    let item = items.find((i) => i.issue === issue);
+    if (!item) items.push((item = { id: this.newId(), issue }));
+    return item.id;
+  }
+
+  async setItemStatus(projectId: string, itemId: string, _fieldId: string, optionId: string): Promise<void> {
+    this.projectWrite();
+    if (this.statusFailsOnce) {
+      this.statusFailsOnce = false;
+      throw new Error('gh api graphql failed: HTTP 502');
+    }
+    const item = this.projectById(projectId).items.find((i) => i.id === itemId)!;
+    item.optionId = optionId;
+    item.setBy = this.user;
+  }
 
   private get(number: number): Issue {
     const issue = this.issues.find((i) => i.number === number);

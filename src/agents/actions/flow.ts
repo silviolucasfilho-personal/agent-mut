@@ -50,7 +50,7 @@ function checkCritics(context: Context, raw: unknown[], columns: Column[]): void
 
 export function applyFlow(context: Context, columns: unknown[], note: string): void {
   const { store, dashboard } = context;
-  const flow = normalizeFlow({ name: store.flow.name, columns, budgets: store.flow.budgets, rules: store.flow.rules, guardrails: store.flow.guardrails, checks: store.flow.checks });
+  const flow = normalizeFlow({ name: store.flow.name, columns, budgets: store.flow.budgets, rules: store.flow.rules, guardrails: store.flow.guardrails, checks: store.flow.checks, project: store.flow.project });
   for (const column of flow.columns) {
     if (column.agent && !store.getAgent(column.agent)) throw new Error(`There is no agent named "${column.agent}".`);
   }

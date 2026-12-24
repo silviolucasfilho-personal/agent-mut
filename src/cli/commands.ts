@@ -21,7 +21,7 @@ import { insightsText } from '../agents/views/insights.ts';
 import type { Store } from '../core/store.ts';
 import { ViewStore, savedAtLabel, sourceLabel, viewsDir } from '../core/views.ts';
 import type { GitHub } from '../github/gh.ts';
-import { describeReport, syncAll } from '../github/sync.ts';
+import { connectProject, describeReport, syncAll } from '../github/sync.ts';
 import { createApp, runAndReport } from '../server.ts';
 import type { ActionReport, App } from '../server.ts';
 import { renderMarkdown, resolveRefs, surfacesOf } from '../a2ui/markdown.ts';
@@ -200,6 +200,28 @@ export async function sync(ctx: CommandContext): Promise<number> {
   const report = await syncAll(store, github, { record: stepRecorder({ store, github, langfuse }) });
   process.stdout.write(`${describeReport(report)}\n`);
   return report.notes.length > 0 ? 1 : 0;
+}
+
+/** `agent-mut project connect [number]`. A running workspace gets the link from the flow issue at its next sync. */
+export async function project(ctx: CommandContext): Promise<number> {
+  const { values, positionals, store, github } = ctx;
+  const given = positionals[2];
+  const number = given === undefined ? undefined : Number(given.replace(/^#/, ''));
+  if (positionals[1] !== 'connect' || values['dry-run'] || (number !== undefined && !(Number.isInteger(number) && number > 0))) {
+    process.stderr.write('Usage: agent-mut project connect [number]\n');
+    return 2;
+  }
+  if (!github) {
+    process.stderr.write('No GitHub repository was found. Run inside a repository that `gh` can reach, or pass --repo.\n');
+    return 1;
+  }
+  try {
+    process.stdout.write(`${await connectProject(store, github, number)}\n`);
+    return 0;
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
 }
 
 export async function specNew(ctx: CommandContext): Promise<number> {
