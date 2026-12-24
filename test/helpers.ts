@@ -15,7 +15,7 @@ import type { ContentMode } from '../src/trace-content.ts';
 import { costOf } from '../src/langfuse-read.ts';
 import type { LangfuseReader, Observation, RootQuery } from '../src/langfuse-read.ts';
 import { GitHubNotFoundError, GitHubRateLimitError, GitHubUnreachableError, closesIssue, parseTimeline } from '../src/github/gh.ts';
-import type { Assignments, CommentQuery, CommentRead, GitHub, Issue, IssueComment, Label, Project, ProjectItem, PullRequest, PullRequestStatus, StatusOption } from '../src/github/gh.ts';
+import type { Assignments, CommentQuery, CommentRead, GitHub, Issue, IssueComment, Label, Project, ProjectField, ProjectItem, PullRequest, PullRequestStatus, StatusOption } from '../src/github/gh.ts';
 
 export const tempProject = (): string => mkdtempSync(join(tmpdir(), 'agent-mut-test-'));
 
@@ -57,7 +57,7 @@ export class FakeGitHub implements GitHub {
   onAssign: ((number: number, login: string) => Promise<void>) | undefined;
 
   /** The GitHub Projects of the owner, by number. */
-  readonly projects = new Map<number, Project & { items: ProjectItem[]; linked: boolean }>();
+  readonly projects = new Map<number, Project & { items: ProjectItem[]; linked: boolean; fields: Array<ProjectField & { name: string }> }>();
   private readonly ids = { next: 0 };
   /** Makes every project call fail with this message. */
   projectFails: string | undefined;
@@ -72,7 +72,7 @@ export class FakeGitHub implements GitHub {
     return `id${++this.ids.next}`;
   }
 
-  private projectById(id: string): Project & { items: ProjectItem[] } {
+  private projectById(id: string): Project & { items: ProjectItem[]; fields: Array<ProjectField & { name: string }> } {
     return [...this.projects.values()].find((p) => p.id === id)!;
   }
 
@@ -93,7 +93,7 @@ export class FakeGitHub implements GitHub {
     this.projectWrite();
     const number = this.projects.size + 1;
     const options = ['Todo', 'In Progress', 'Done'].map((name) => ({ id: this.newId(), name, color: 'GRAY', description: '' }));
-    this.projects.set(number, { id: this.newId(), title, status: { id: this.newId(), options }, items: [], linked: false });
+    this.projects.set(number, { id: this.newId(), title, status: { id: this.newId(), options }, items: [], linked: false, fields: [] });
     return number;
   }
 
@@ -110,12 +110,31 @@ export class FakeGitHub implements GitHub {
   }
 
   /** As GitHub: the whole list is replaced, and an item whose option is gone loses its value. */
-  async setStatusOptions(fieldId: string, options: StatusOption[]): Promise<Array<StatusOption & { id: string }>> {
+  async setFieldOptions(fieldId: string, options: StatusOption[]): Promise<Array<StatusOption & { id: string }>> {
     this.projectWrite();
-    const project = [...this.projects.values()].find((p) => p.status.id === fieldId)!;
-    project.status.options = options.map((option) => ({ ...option, id: option.id ?? this.newId() }));
-    for (const item of project.items) if (!project.status.options.some((o) => o.id === item.optionId)) delete item.optionId;
-    return structuredClone(project.status.options);
+    const project = [...this.projects.values()].find((p) => p.status.id === fieldId || p.fields.some((f) => f.id === fieldId))!;
+    const status = project.status.id === fieldId;
+    const field = status ? project.status : project.fields.find((f) => f.id === fieldId)!;
+    const replaced = options.map((option) => ({ ...option, id: option.id ?? this.newId() }));
+    field.options = replaced;
+    const value = status ? 'optionId' : 'humanNeededOptionId';
+    for (const item of project.items) if (!replaced.some((o) => o.id === item[value])) delete item[value];
+    return structuredClone(replaced);
+  }
+
+  async getProjectField(projectId: string, name: string): Promise<ProjectField | undefined> {
+    this.projectCheck();
+    const found = this.projectById(projectId).fields.find((f) => f.name === name);
+    return found && structuredClone({ id: found.id, ...(found.options ? { options: found.options } : {}) });
+  }
+
+  async createSelectField(projectId: string, name: string, options: StatusOption[]): Promise<ProjectField> {
+    this.projectWrite();
+    const { fields } = this.projectById(projectId);
+    if (fields.some((f) => f.name === name)) throw new Error('gh api graphql failed: Name has already been taken');
+    const field = { id: this.newId(), name, options: options.map((option) => ({ ...option, id: this.newId() })) };
+    fields.push(field);
+    return structuredClone({ id: field.id, options: field.options });
   }
 
   async listProjectItems(projectId: string): Promise<ProjectItem[]> {
@@ -131,15 +150,26 @@ export class FakeGitHub implements GitHub {
     return item.id;
   }
 
-  async setItemStatus(projectId: string, itemId: string, _fieldId: string, optionId: string): Promise<void> {
+  async setItemOption(projectId: string, itemId: string, fieldId: string, optionId: string): Promise<void> {
     this.projectWrite();
+    const project = this.projectById(projectId);
+    const item = project.items.find((i) => i.id === itemId)!;
+    if (fieldId !== project.status.id) {
+      item.humanNeededOptionId = optionId;
+      return;
+    }
     if (this.statusFailsOnce) {
       this.statusFailsOnce = false;
       throw new Error('gh api graphql failed: HTTP 502');
     }
-    const item = this.projectById(projectId).items.find((i) => i.id === itemId)!;
     item.optionId = optionId;
     item.setBy = this.user;
+  }
+
+  /** Only "Human needed" is ever emptied. */
+  async clearItemValue(projectId: string, itemId: string, _fieldId: string): Promise<void> {
+    this.projectWrite();
+    delete this.projectById(projectId).items.find((i) => i.id === itemId)!.humanNeededOptionId;
   }
 
   private get(number: number): Issue {

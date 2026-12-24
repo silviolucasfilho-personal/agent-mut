@@ -26,7 +26,7 @@ import { AGENT_MARKER, parseAgentIssue, renderAgentIssue } from './agent-issue.t
 import type { StepRecorder } from '../agents/step-trace.ts';
 import type { GitHub, Issue, IssueComment } from './gh.ts';
 import { HUMAN_NEEDED_LABEL, unlabelHumanNeeded } from './labels.ts';
-import { alignOptions, projectProblem, syncProject } from './project.ts';
+import { alignOptions, ensureHumanNeeded, humanNeededProblem, projectProblem, syncHumanNeeded, syncProject } from './project.ts';
 import type { ProjectSyncOptions } from './project.ts';
 import { refreshStanding, requireAdmin, roleOfPermission } from './roles.ts';
 
@@ -786,11 +786,6 @@ async function syncBoard(store: Store, github: GitHub, report: SyncReport, optio
     report.project = `The GitHub Project #${number} was not synced: ${projectProblem(error)}.`;
     return;
   }
-  if (result.problems.length > 0) report.project = `The GitHub Project #${number} was not fully synced: ${result.problems.join('; ')}.`;
-  if (result.waiting.length > 0) {
-    const waits = `Moved on the GitHub Project and waiting: ${result.waiting.join(', ')}.`;
-    report.project = report.project ? `${report.project} ${waits}` : waits;
-  }
   report.pulled += result.moved.length;
   for (const id of result.moved) changes.note(id, ['column']);
   for (const id of result.changed) {
@@ -802,12 +797,19 @@ async function syncBoard(store: Store, github: GitHub, report: SyncReport, optio
       changes.fail(id, message(error));
     }
   }
+  // After the pushes above: a moved card may have lost its "human needed" label.
+  const problems = [...result.problems, ...(await syncHumanNeeded(github, result.projectId, result.items))];
+  if (problems.length > 0) report.project = `The GitHub Project #${number} was not fully synced: ${problems.join('; ')}.`;
+  if (result.waiting.length > 0) {
+    const waits = `Moved on the GitHub Project and waiting: ${result.waiting.join(', ')}.`;
+    report.project = report.project ? `${report.project} ${waits}` : waits;
+  }
 }
 
 /**
  * `agent-mut project connect [number]`: links the project with that number, or keeps the connected one, or creates one
- * named after the repository; brings its Status options in line with the columns; stores the link in the flow issue.
- * It writes the Status of no item: only sync does. Returns what to tell the user.
+ * named after the repository; brings its Status options in line with the columns; creates its "Human needed" field;
+ * stores the link in the flow issue. It writes the Status of no item: only sync does. Returns what to tell the user.
  */
 export function connectProject(store: Store, github: GitHub, number?: number): Promise<string> {
   return inTurn(store, async () => {
@@ -834,9 +836,16 @@ export function connectProject(store: Store, github: GitHub, number?: number): P
     const { extras } = await alignOptions(store, github, target, project, await github.listProjectItems(project.id));
     if (store.flow.project?.number !== target) store.setFlow({ ...store.flow, project: { number: target } }, { dirty: true });
     if (store.flowDirty) await syncFlow(store, github, report);
+    // A problem with the field does not undo the link: the next sync tries again.
+    let field = '';
+    try {
+      await ensureHumanNeeded(github, project.id);
+    } catch (error) {
+      field = ` Not set up, ${humanNeededProblem(error)}.`;
+    }
     const kept = extras.length > 0 ? ` Kept the Status options that items use and no column has (${extras.join(', ')}); the next sync moves those items.` : '';
     store.log('sync', `connected the GitHub Project #${target} "${project.title}"`);
-    return `Connected the GitHub Project #${target} "${project.title}".${kept} Run \`agent-mut sync\` to put the specs on it.`;
+    return `Connected the GitHub Project #${target} "${project.title}".${kept}${field} Run \`agent-mut sync\` to put the specs on it.`;
   });
 }
 
