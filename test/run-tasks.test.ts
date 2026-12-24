@@ -119,6 +119,50 @@ test('the budget of the linked spec and of the run keep a task from starting', a
   assert.ok(run.steps.some((step) => /budget reached, spec: model runs 1\/1/.test(step.message)));
 });
 
+test('two tasks of one spec in a parallel run do not pass its budget', async () => {
+  const s = await setup();
+  s.store.setFlow({ ...s.store.flow, budgets: readBudgets({ spec: { modelRuns: 1 } }) }, { dirty: true });
+  await delegate(s.asker, { request: 'First.', agent: 'helper', spec: `#${s.issue}` });
+  await delegate(s.asker, { request: 'Second.', agent: 'helper', spec: `#${s.issue}` });
+  s.controller.start({ maxParallelBuilds: 2 });
+  await s.controller.idle();
+  assert.equal(s.llm.workRequests.length, 1);
+  assert.deepEqual((await s.tasks()).map((t) => [t.done, t.holder]), [[true, undefined], [false, undefined]]);
+  assert.equal(s.store.usage(s.id).modelRuns, 1);
+});
+
+test('the time budget of the linked spec stops the agent of a task', { timeout: 30_000 }, async () => {
+  const s = await setup();
+  s.store.setFlow({ ...s.store.flow, budgets: readBudgets({ spec: { minutes: 1 } }) }, { dirty: true });
+  s.store.addUsage(s.id, { seconds: 59 });
+  const { task } = await delegate(s.asker, { request: 'Slow.', agent: 'helper', spec: `#${s.issue}` });
+  s.llm.work = (request) =>
+    new Promise((_resolve, reject) => {
+      const abort = (): void => reject(new Error('aborted'));
+      if (request.signal!.aborted) abort();
+      else request.signal!.addEventListener('abort', abort);
+    });
+  const run = await s.run();
+  assert.deepEqual((await s.tasks()).map((t) => [t.done, t.holder]), [[false, undefined]]);
+  assert.deepEqual(s.steps().map((entry) => [entry.delegated, entry.outcome]), [[task, 'budget-stopped']]);
+  assert.ok(run.steps.some((step) => /budget reached, spec: time 1\/1 minutes/.test(step.message)));
+  assert.equal(s.store.getSpec(s.id)!.humanNeeded, undefined);
+});
+
+test('a task that no harness of the list can run is recorded as a failed step', async () => {
+  const s = await setup();
+  s.store.saveAgent({ ...s.helper, fallbacks: ['agy'] });
+  s.runner.lookup = () => false;
+  const { task } = await delegate(s.asker, { request: 'Do.', agent: 'helper' });
+  const run = await s.run();
+  assert.equal(s.llm.workRequests.length, 0);
+  assert.deepEqual((await s.tasks()).map((t) => [t.done, t.holder]), [[false, undefined]]);
+  const [step] = s.steps();
+  assert.deepEqual([step!.delegated, step!.outcome, step!.harness, step!.used?.modelRuns], [task, 'failed', 'agy', 0]);
+  assert.ok(run.steps.some((entry) => /No harness of the list can run\. Claude Code.*Google Antigravity/.test(entry.message)));
+  assert.equal(run.use.agentRuns, 0);
+});
+
 test('a failed agent releases the task, which only a later run takes again', async () => {
   const s = await setup();
   const { task } = await delegate(s.asker, { request: 'Do.', agent: 'helper' });

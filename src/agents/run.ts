@@ -378,10 +378,7 @@ export class RunController {
     this.finish(runId, status, reason, started);
   }
 
-  /**
-   * Starts the next delegated task for an agent of this workspace, or leaves it when the budget of its spec is reached;
-   * false when there is none. The budget of the run is checked when the agent starts.
-   */
+  /** Starts the next delegated task for an agent of this workspace; false when there is none. */
   private async pickTask(runId: string, signal: AbortSignal, tried: Set<string>, inflight: Map<string, Promise<void>>): Promise<boolean> {
     const { store } = this.context;
     let task: Delegation | undefined;
@@ -389,15 +386,6 @@ export class RunController {
       task = (await openRunTasks(this.context)).find((candidate) => !tried.has(candidate.id));
       if (!task || signal.aborted) return false;
       tried.add(task.id);
-      const spec = task.spec === undefined ? undefined : store.specByIssue(task.spec);
-      if (spec) {
-        await readUsage(this.context, spec.id);
-        const reached = specLimitReached(store.usage(spec.id), effectiveBudgets(store.flow).spec, 'modelRun');
-        if (reached) {
-          this.step(runId, `left the delegated task ${task.id}: budget reached, ${reached}`, spec.id);
-          return true;
-        }
-      }
     } catch (error) {
       store.log('run', `${runId}: could not read the delegated tasks: ${short(errorMessage(error))}`);
       return false;
@@ -413,9 +401,13 @@ export class RunController {
     const specId = task.spec === undefined ? undefined : store.specByIssue(task.spec)?.id;
     const release = await this.takeTurn();
     try {
+      // The budget of the spec is checked in the turn: a task that ran before this one has recorded its model run.
+      if (specId) await readUsage(this.context, specId);
       this.enforce(runId);
       if (signal.aborted) return;
-      const starting = (): void => {
+      const spent = specId && specLimitReached(store.usage(specId), effectiveBudgets(store.flow).spec, 'modelRun');
+      if (spent) return this.step(runId, `left the delegated task ${task.id}: budget reached, ${spent}`, specId);
+      const starting =(): void => {
         const run = store.getRun(runId)!;
         const reached = runLimitReached(run.use, (Date.now() - Date.parse(run.startedAt)) / 1000, effectiveBudgets(store.flow).run);
         if (reached) {

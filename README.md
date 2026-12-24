@@ -298,9 +298,10 @@ A task for an agent is done by a run (`agent-mut run start`) of a workspace that
   linked spec's text, can read and search a checkout of the default branch (also without the `read` tool; Pi has no file
   tools) and cannot delegate. The result is cut to fit the message.
 - It counts against the run budget and, with a linked spec, that spec's budget; a task whose spec is at its limit is
-  left. It does not count as one of the run's specs, an attempt or a round.
-- When the agent fails, the claim is released and a later run can take the task again. A task for an agent that the
-  workspace does not have, or that is external, stays open.
+  left. When that spec's time runs out while the agent works, the agent is stopped; the spec is not marked "human
+  needed". It does not count as one of the run's specs, an attempt or a round.
+- When the agent fails, is stopped or no harness of its list can run, the claim is released and a later run can take the
+  task again. A task for an agent that the workspace does not have, or that is external, stays open.
 
 For a task for a harness:
 

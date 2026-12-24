@@ -4,6 +4,8 @@
 
 import { HeldError, LeaseLostError, MAX_BODY } from '../bus/bus.ts';
 import type { ClaimRecord, Delegation } from '../bus/bus.ts';
+import { BudgetStop, specLimitReached } from '../core/budget.ts';
+import { effectiveBudgets } from '../core/flow.ts';
 import { UsageSum, cutReason } from '../core/ledger.ts';
 import type { AgentDef, Store } from '../core/store.ts';
 import { splitIssueBody } from '../github/spec-block.ts';
@@ -90,9 +92,14 @@ export async function doTask(context: Context, found: Delegation, run: TaskRun):
   const usage = new UsageSum();
   const chain = new HarnessChain(harnessList(agent), context.lookup, (_next, why) => store.log(agent.name, why));
   let ran = false;
+  // A task that no harness can run is a failed step too, as for a column, though no model run is counted for it.
+  let unavailable = false;
   let task: Delegation | undefined;
-  const record = async (outcome: 'done' | 'failed', reason?: string): Promise<void> => {
-    if (!ran || !task) return;
+  /** The limit of the linked spec's time that ran out while the agent worked. */
+  let timeStop: string | undefined;
+  let clock: NodeJS.Timeout | undefined;
+  const record = async (outcome: 'done' | 'failed' | 'budget-stopped', reason?: string): Promise<void> => {
+    if (!task || (!ran && !unavailable)) return;
     await recordTask(context, issue, task, started, {
       agent: agent.name,
       harness: chain.current,
@@ -103,7 +110,7 @@ export async function doTask(context: Context, found: Delegation, run: TaskRun):
       outcome,
       ...(reason ? { reason: cutReason(reason) } : {}),
       ...usage.result(),
-      used: { modelRuns: 1, attempts: 0, seconds: Math.floor((Date.now() - started) / 1000) },
+      used: { modelRuns: ran ? 1 : 0, attempts: 0, seconds: Math.floor((Date.now() - started) / 1000) },
     });
   };
   try {
@@ -114,10 +121,24 @@ export async function doTask(context: Context, found: Delegation, run: TaskRun):
       return undefined;
     }
     const linked = task.spec === undefined ? undefined : await github.getIssue(task.spec);
-    chain.ready();
+    try {
+      chain.ready();
+    } catch (error) {
+      unavailable = true;
+      throw error;
+    }
     run.starting();
     ran = true;
     store.log(agent.name, `started on the delegated task ${id}`);
+    // The time of the linked spec ends the agent, as it ends a column step; the spec is not marked, as a task changes no card.
+    const spec = task.spec === undefined ? undefined : store.specByIssue(task.spec);
+    if (spec) {
+      clock = setInterval(() => {
+        const seconds = store.usage(spec.id).seconds + Math.floor((Date.now() - started) / 1000);
+        timeStop ??= specLimitReached({ modelRuns: 0, attempts: 0, seconds }, effectiveBudgets(store.flow).spec, 'modelRun');
+        if (timeStop) stop.abort();
+      }, 1000);
+    }
     const request: LlmRequest = {
       system: [
         `You are "${agent.name}", an agent in a spec-driven development flow. ${agent.description}`,
@@ -163,6 +184,8 @@ export async function doTask(context: Context, found: Delegation, run: TaskRun):
     } finally {
       await checkout.close();
     }
+    // An agent that answered in spite of the abort is stopped all the same.
+    if (timeStop) throw new BudgetStop('spec', timeStop);
     const result = isRecord(answer) && typeof answer.result === 'string' ? answer.result.replace(/\r\n/g, '\n').trim() : '';
     const summary = isRecord(answer) && typeof answer.summary === 'string' ? answer.summary.trim() : '';
     if (!result) throw new Error('the agent returned no result');
@@ -179,9 +202,12 @@ export async function doTask(context: Context, found: Delegation, run: TaskRun):
     clearInterval(timer);
     await renewing;
     await release('gave_up');
-    await record('failed', errorMessage(error)).catch(problem('could not record the step'));
-    throw error;
+    // The abort makes the agent fail with an error of its own: the limit is what is reported.
+    const failure = timeStop ? new BudgetStop('spec', timeStop) : error;
+    await record(timeStop ? 'budget-stopped' : 'failed', errorMessage(failure)).catch(problem('could not record the step'));
+    throw failure;
   } finally {
+    clearInterval(clock);
     clearInterval(timer);
     run.signal.removeEventListener('abort', forward);
   }
