@@ -9,6 +9,7 @@ import { catalogDocument } from './a2ui/catalog.ts';
 import type { ServerMessage, UserAction } from './a2ui/protocol.ts';
 import { Surfaces } from './a2ui/surfaces.ts';
 import { builtinAgents, changeSpec } from './agents/builtin.ts';
+import type { Bus } from './bus/bus.ts';
 import { describeAssistant, effectiveAssistant } from './agents/assistant-setting.ts';
 import { APP_SURFACE, Dashboard } from './agents/dashboard.ts';
 import type { ProgramLookup } from './agents/harness.ts';
@@ -102,6 +103,8 @@ export function createApp(options: {
   /** Reads the project id for the Spec panel's link to an issue's traces, the rows and trees of its Traces section, and the traces for the tools of an agent granted `traces`. */
   reader?: LangfuseReader;
   apiKeySet?: boolean;
+  /** The peer of this process, which claims the specs it moves and works on; left out without GitHub. */
+  bus?: Bus;
 }): App {
   const { store, llm, github } = options;
   const surfaces = new Surfaces();
@@ -117,6 +120,8 @@ export function createApp(options: {
   };
   const dashboard = new Dashboard(store, surfaces, info());
   dashboard.apiKeySet = apiKeySet;
+  const { bus } = options;
+  if (bus) dashboard.claimedHere = (issue) => bus.claimedHere(issue);
   const clients = new Set<ServerResponse>();
   const showAutoSync = (): void => {
     if (!autoSync) return;
@@ -141,7 +146,7 @@ export function createApp(options: {
     : undefined;
   const reader = options.reader;
   // The `traces` tools of an agent read through the same reader; without Langfuse they answer one fixed sentence.
-  const runtime = new Runtime({ store, surfaces, dashboard, llm, github, autoSync, lookup: options.lookup, langfuse, apiKeySet, reader: langfuse.enabled ? reader : undefined }, builtinAgents);
+  const runtime = new Runtime({ store, surfaces, dashboard, llm, github, autoSync, bus: options.bus, lookup: options.lookup, langfuse, apiKeySet, reader: langfuse.enabled ? reader : undefined }, builtinAgents);
   dashboard.start();
   // The link needs the project id, one request away: the panel shows it once it is known, and never waits for it.
   if (langfuse.enabled && reader) {

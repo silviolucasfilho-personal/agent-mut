@@ -283,11 +283,12 @@ test('the MCP server is a peer from initialize, stays live with no tool call, an
   assert.equal((await seen())!.lastSeen, last);
 });
 
-const ARGS: Record<string, Record<string, string>> = { peers: {}, send: { to: 'builder', body: 'hi' }, inbox: {} };
+const ARGS: Record<string, Record<string, string>> = { peers: {}, send: { to: 'builder', body: 'hi' }, inbox: {}, claim: { spec: '#1' }, release: { spec: '#1' } };
 
-/** A repository with one message waiting for the agent `builder`. */
+/** A repository with the spec #1 and one message waiting for the agent `builder`. */
 async function repository(): Promise<FakeGitHub> {
   const github = new FakeGitHub();
+  await github.createIssue({ title: 'Login', body: '', labels: ['spec'] });
   await peer(github, 'p-sender').bus.send({ to: 'builder', body: 'waiting' });
   return github;
 }

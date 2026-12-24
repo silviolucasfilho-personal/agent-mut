@@ -138,6 +138,7 @@ const LEFT_OUT: Record<string, string> = {
   'spec.edit': SHOWS,
   'spec.archive': 'only asks; spec.archiveConfirm changes',
   'spec.doneFilter': SHOWS,
+  'spec.release': 'ends a claim on GitHub and needs a bus; test/claim.test.ts',
   'spec.traces': READS,
   'spec.traceCosts': READS,
   'spec.tree': READS,

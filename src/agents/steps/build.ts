@@ -47,6 +47,8 @@ async function verifyChange(context: Context, spec: Spec, agent: AgentDef, check
     }
   };
   const result = await checked();
+  // The checks may have taken long: nothing of their outcome is written for a spec whose claim was lost.
+  await context.holding?.();
   if (result.status === 'none') {
     logStep(context, agent.name, `ran no checks on "${spec.title}": the flow declares none`, context.traceId);
     return {};
@@ -173,6 +175,8 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
           } else {
             // A stop is honoured until the push; from there the pull request is opened, so that nothing is left half published.
             if (run.signal?.aborted) throw new Error('stopped before publishing');
+            // The checks may have taken long: the claim is checked again before anything is published.
+            await context.holding?.();
             try {
               context.progress?.('publish-branch');
               await tracedPart(context.trace, 'publish-branch', onBranch, () => checkout.push());

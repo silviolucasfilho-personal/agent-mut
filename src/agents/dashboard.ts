@@ -150,6 +150,8 @@ export class Dashboard {
   private admin = false;
   /** Whether an API harness can be used: the entry point found its key. */
   apiKeySet = false;
+  /** Whether this process holds a claim of the issue: the Spec panel then has *Release claim*. Set with a bus. */
+  claimedHere: (issue: number) => boolean = () => false;
   /** The filter of the Activity tab and how many lines it shows; in memory only, for this workspace. */
   private activityView: ActivityView = DEFAULT_ACTIVITY_VIEW;
   /** The agents the Activity tab's picker offers now; a line from another agent rebuilds the components. */
@@ -308,7 +310,7 @@ export class Dashboard {
     this.refreshHistory();
     const spec = this.editing && this.surfaces.has(EDITOR_SURFACE) ? this.store.getSpec(this.editing.id) : undefined;
     if (!spec) return;
-    this.surfaces.updateComponents(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, spec.id, this.deps));
+    this.surfaces.updateComponents(EDITOR_SURFACE, this.editorOf(spec.id));
     this.surfaces.setData(EDITOR_SURFACE, '/spec/traces', traceText(spec, this.traceLink));
   }
 
@@ -608,7 +610,7 @@ export class Dashboard {
     this.readTraceRows = undefined;
     // Each spec starts with its saved dependencies and a collapsed picker.
     this.deps = { sel: [...(spec.dependencies ?? [])], picker: DEFAULT_DEP_PICKER };
-    this.surfaces.create(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, id, this.deps), { spec: editorData(this.store, spec, this.traceLink), traces, history, conflictNote: '' });
+    this.surfaces.create(EDITOR_SURFACE, this.editorOf(id), { spec: editorData(this.store, spec, this.traceLink), traces, history, conflictNote: '' });
     this.editing = { id, updatedAt: spec.updatedAt, running: this.store.running.has(id) };
     this.refreshChatPanel();
     // Opening the panel is one of the two moments the traces are read; the other is Refresh. The read never throws.
@@ -676,7 +678,18 @@ export class Dashboard {
     const id = this.editing!.id;
     this.surfaces.setData(EDITOR_SURFACE, path, value);
     this.surfaces.setData(EDITOR_SURFACE, '/spec/deps', dependencyView(this.store, id, this.deps.sel, this.deps.picker));
-    this.surfaces.updateComponents(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, id, this.deps));
+    this.surfaces.updateComponents(EDITOR_SURFACE, this.editorOf(id));
+  }
+
+  /** The components of the Spec panel of `id`, with the dependencies as selected now. */
+  private editorOf(id: string): Component[] {
+    const issue = this.store.getSpec(id)?.issue;
+    return editorComponents(this.store, this.traceReads, id, this.deps, issue !== undefined && this.claimedHere(issue));
+  }
+
+  /** Draws the open Spec panel again after a claim ended, which changes nothing in the store. */
+  claimChanged(): void {
+    this.refreshEditor(false);
   }
 
   /** Opens the chat panel beside the board; when it is open already, it stays the one panel and only its messages are refreshed. */
@@ -1139,7 +1152,7 @@ export class Dashboard {
       if (JSON.stringify(data?.spec?.deps) !== JSON.stringify(deps)) this.surfaces.setData(EDITOR_SURFACE, '/spec/deps', deps);
     }
     // Also on spec changes: the Dependencies section shows Blocks and "None." from the other specs.
-    this.surfaces.updateComponents(EDITOR_SURFACE, editorComponents(this.store, this.traceReads, spec.id, this.deps));
+    this.surfaces.updateComponents(EDITOR_SURFACE, this.editorOf(spec.id));
   }
 
   /**

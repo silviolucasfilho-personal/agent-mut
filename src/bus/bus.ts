@@ -1,16 +1,17 @@
-// The coordination layer on GitHub: peers and messages. All shared data is comments with a marker (see `marker.ts`),
-// on the bus issue or, for a message about a spec, on that spec's issue. Expiry and order use GitHub's times; the local
+// The coordination layer on GitHub: peers, messages and claims of specs. All shared data is comments with a marker (see
+// `marker.ts`), on the bus issue or, for a claim or a message about a spec, on that spec's issue. Expiry and order use GitHub's times; the local
 // clock only spaces out the requests. `.agent-mut/bus/` holds a cache of the comments and what was read.
 
 import { randomBytes } from 'node:crypto';
-import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { SPEC_LABEL } from '../core/flow.ts';
 import { AGENT_NAME } from '../core/store.ts';
 import { GitHubNotFoundError } from '../github/gh.ts';
-import type { GitHub, RepoComment } from '../github/gh.ts';
+import type { GitHub, IssueComment, RepoComment } from '../github/gh.ts';
 import { BUS_LABEL, encodeComment, markersOf, parseComment, writerCheck } from './marker.ts';
+import type { Marker } from './marker.ts';
 
 export const HEARTBEAT_MS = 2 * 60_000;
 export const GONE_MS = 10 * 60_000;
@@ -62,6 +63,25 @@ export interface BusOptions {
   clock?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
+
+/** A spec that another session holds, or that is assigned to somebody without a claim. */
+export class HeldError extends Error {}
+
+interface Claim {
+  comment: IssueComment;
+  marker: Marker;
+}
+
+/** An end of a claim that is not done yet, saved in `.agent-mut/bus/` until it is. */
+interface End {
+  repo: string;
+  issue: number;
+  comment: number;
+  author: string;
+  marker: Marker;
+}
+
+const claimBody = (issue: number, marker: Marker): string => encodeComment(String(marker.agent ?? marker.peer), `${marker.ended ? 'ended the claim' : 'claim'} of #${issue}`, marker);
 
 interface Cache {
   repo: string;
@@ -137,6 +157,10 @@ export class Bus {
   private refreshing: Promise<unknown> = Promise.resolve();
   /** Set when a refresh failed: the next call refreshes again, and the next inbox polls at once. */
   private failed = false;
+  /** The claims this process made or reused: a release then needs no read to know what to end. */
+  private readonly claimed = new Map<number, Claim>();
+  /** The claims that the end of a step releases: those a step made, or a move that started one. Any other stays. */
+  private readonly stepClaims = new Set<number>();
 
   constructor(options: BusOptions) {
     this.options = options;
@@ -220,12 +244,170 @@ export class Bus {
     comment ??= await github.createComment(issue, body);
     const peer: Peer = { id: this.id, harness, host, ...agent, epoch, registeredAt: mine?.registeredAt ?? comment.createdAt, lastSeen: comment.updatedAt, gone: false };
     this.self = { peer, at: this.clock() };
+    // A failed end stays saved; it does not fail the beat.
+    await this.retryEnds().catch(() => {});
     return peer;
   }
 
-  /** This peer, refreshed unless that was done less than a heartbeat ago. */
+  /** This peer, refreshed unless that was done less than a heartbeat ago. Ends that failed are tried again first. */
   private async ensure(): Promise<Peer> {
-    return this.self && !this.failed && this.clock() - this.self.at < HEARTBEAT_MS ? this.self.peer : this.refresh();
+    if (!this.self || this.failed || this.clock() - this.self.at >= HEARTBEAT_MS) return this.refresh();
+    await this.retryEnds().catch(() => {});
+    return this.self.peer;
+  }
+
+  private pendingEnds(): End[] {
+    const directory = join(this.options.dir, 'bus');
+    let names: string[];
+    try {
+      names = readdirSync(directory);
+    } catch {
+      return [];
+    }
+    return names
+      .filter((name) => /^end-\d+\.json$/.test(name))
+      .map((name) => readJson(join(directory, name)) as End | undefined)
+      .filter((end): end is End => end?.repo === this.options.github.repo);
+  }
+
+  private async retryEnds(): Promise<void> {
+    for (const end of this.pendingEnds()) await this.finishEnd(end);
+  }
+
+  /**
+   * The claims on a spec, read from GitHub: whether it has a claim marker at all, those not ended, and the holder, which
+   * is the earliest claim of a live peer in the epoch it was made (ties: the lower comment id).
+   */
+  private async claimsOn(issue: number): Promise<{ marked: boolean; open: Claim[]; live: Claim[] }> {
+    const read = await this.options.github.readComments({ issue });
+    const claims = (await markersOf(read.comments, this.isWriter)).filter(({ marker }) => marker.type === 'claim');
+    const ending = new Set(this.pendingEnds().map((end) => end.comment));
+    const open = claims.filter(({ comment, marker }) => !marker.ended && !ending.has(comment.id));
+    const peers = open.length > 0 ? (await this.readPeers()).peers : [];
+    const live = open
+      .filter(({ marker }) => peers.some((peer) => peer.id === marker.peer && !peer.gone && peer.epoch === marker.epoch))
+      .sort((a, b) => a.comment.createdAt.localeCompare(b.comment.createdAt) || a.comment.id - b.comment.id);
+    return { marked: claims.length > 0, open, live };
+  }
+
+  /** Ends one claim. It is saved first, so that a failure is retried; the comment is edited, never deleted. */
+  private async end(issue: number, { comment, marker }: Claim): Promise<void> {
+    const end: End = { repo: this.options.github.repo, issue, comment: comment.id, author: comment.author, marker: { ...marker, ended: true } };
+    writeJson(this.path(`end-${comment.id}.json`), end);
+    await this.finishEnd(end);
+  }
+
+  private async finishEnd(end: End): Promise<void> {
+    const { github } = this.options;
+    await github.editComment(end.comment, claimBody(end.issue, end.marker)).catch((error: unknown) => {
+      if (!(error instanceof GitHubNotFoundError)) throw error;
+    });
+    // The assignee stays while another claim of the same login is live.
+    const { live } = await this.claimsOn(end.issue);
+    if (!live.some(({ comment }) => comment.author === end.author)) await github.unassign(end.issue, end.author);
+    rmSync(this.path(`end-${end.comment}.json`), { force: true });
+  }
+
+  /** The issue of a spec named as `#N` or `N`. */
+  async specIssue(ref: string): Promise<number> {
+    const number = /^#?([1-9]\d*)$/.exec(ref.trim())?.[1];
+    const issue = number ? await this.options.github.getIssue(Number(number)) : undefined;
+    if (!issue?.labels.includes(SPEC_LABEL)) throw new Error(`${ref} is not a spec.`);
+    return issue.number;
+  }
+
+  /** Whether the spec has claim markers: they decide who holds it, and an assignee without a live claim does not. */
+  async marked(issue: number): Promise<boolean> {
+    return (await this.claimsOn(issue)).marked;
+  }
+
+  /** Who is assigned to a spec that has no claim marker, besides the signed-in user. */
+  async assignedOnly(issue: number): Promise<string[]> {
+    if (await this.marked(issue)) return [];
+    this.login ??= await this.options.github.currentLogin();
+    return (await this.options.github.getIssue(issue)).assignees.filter((login) => login !== this.login);
+  }
+
+  /** Whether this peer still holds the spec, read from GitHub. */
+  async holds(issue: number): Promise<boolean> {
+    return (await this.claimsOn(issue)).live[0]?.marker.peer === this.id;
+  }
+
+  private heldBy(issue: number, { marker }: Claim): HeldError {
+    return new HeldError(`#${issue} is held by ${marker.agent ? `${marker.agent}, ` : ''}${marker.peer} (${marker.harness} on ${marker.host}).`);
+  }
+
+  /**
+   * Claims a spec: writes the marker, reads back, and ends it again if an earlier live claim exists. The marker is the
+   * claim; the issue is assigned after winning. `created` is false when this peer's live claim was used again.
+   */
+  async claim(issue: number): Promise<{ created: boolean }> {
+    const peer = await this.refresh();
+    const { github } = this.options;
+    const login = this.login!;
+    let mine = (await this.claimsOn(issue)).live[0];
+    if (mine && mine.marker.peer !== this.id) throw this.heldBy(issue, mine);
+    const others = mine ? [] : await this.assignedOnly(issue);
+    if (others.length > 0) throw new HeldError(`#${issue} is assigned to ${others.join(', ')}.`);
+    const created = !mine;
+    if (!mine) {
+      const marker: Marker = {
+        v: 1,
+        type: 'claim',
+        id: `c-${randomBytes(6).toString('hex')}`,
+        peer: this.id,
+        ...(this.agent ? { agent: this.agent } : {}),
+        harness: peer.harness,
+        host: peer.host,
+        epoch: peer.epoch,
+      };
+      mine = { comment: await github.createComment(issue, claimBody(issue, marker)), marker };
+      try {
+        const winner = (await this.claimsOn(issue)).live[0];
+        if (!winner) throw new Error(`The claim of #${issue} could not be read back; try again.`);
+        if (winner.comment.id !== mine.comment.id) throw this.heldBy(issue, winner);
+      } catch (error) {
+        await this.end(issue, mine).catch(() => {});
+        throw error;
+      }
+    }
+    try {
+      await github.assign(issue, login);
+    } catch (error) {
+      if (created) await this.end(issue, mine).catch(() => {});
+      throw error;
+    }
+    this.claimed.set(issue, mine);
+    return { created };
+  }
+
+  /** Ends this peer's claim of a spec and removes the assignee; false when it had none. A failure is retried later. */
+  async release(issue: number): Promise<boolean> {
+    let claims = [this.claimed.get(issue)].filter((claim): claim is Claim => claim !== undefined);
+    if (claims.length === 0) {
+      await this.ensure();
+      claims = (await this.claimsOn(issue)).open.filter(({ marker }) => marker.peer === this.id);
+    }
+    // Forgotten at once: a claim with a pending end is never used again.
+    this.claimed.delete(issue);
+    this.stepClaims.delete(issue);
+    for (const claim of claims) await this.end(issue, claim);
+    return claims.length > 0;
+  }
+
+  /** Whether this process claimed the spec and did not release it; no read, so another may hold it by now. */
+  claimedHere(issue: number): boolean {
+    return this.claimed.has(issue);
+  }
+
+  /** Says whether the end of a step releases the claim of the spec (a step's claim) or not (a move by hand). */
+  setStepClaim(issue: number, step: boolean): void {
+    if (step) this.stepClaims.add(issue);
+    else this.stepClaims.delete(issue);
+  }
+
+  isStepClaim(issue: number): boolean {
+    return this.stepClaims.has(issue);
   }
 
   async peers(): Promise<Peer[]> {
@@ -320,11 +502,13 @@ export class Bus {
   }
 
   private async unread(peer: Peer): Promise<Message[]> {
-    const held = new Set((await this.options.held?.()) ?? []);
     const read = new Map<string, Set<string>>();
     const found: Message[] = [];
     const comments = Object.values(this.loadCache().comments).sort((a, b) => a.id - b.id);
-    for (const { comment, marker, text } of await markersOf(comments, this.isWriter)) {
+    const markers = await markersOf(comments, this.isWriter);
+    const claimed = (): number[] => markers.filter(({ marker: m }) => m.type === 'claim' && !m.ended && m.peer === this.id && m.epoch === peer.epoch).map(({ comment }) => comment.issue);
+    const held = new Set((await this.options.held?.()) ?? claimed());
+    for (const { comment, marker, text } of markers) {
       const { type, id, from, to, topic, agent, reply_to: replyTo, ended } = marker;
       if (type !== 'message' || ended || typeof from !== 'string' || typeof to !== 'string' || from === this.id) continue;
       const spec = /^#(\d+)$/.exec(to);

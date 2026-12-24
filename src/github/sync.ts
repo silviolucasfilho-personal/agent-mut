@@ -710,7 +710,7 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
 }
 
 // agent-mut posts its agents' comments through the user's own account, so they are told apart by what they begin with.
-const AGENT_COMMENT = /^\*\*[^*\n]+\*\* \(agent-mut agent\):|^\*\*agent-mut run /;
+const AGENT_COMMENT = /^(?:<!-- agent-mut:bus [^\n]*\n)?\*\*[^*\n]+\*\* \(agent-mut agent\):|^\*\*agent-mut run /;
 
 /** Whether a comment was written by an agent: a bot account, or a comment that agent-mut posted for an agent. */
 export function isAgentComment(comment: Pick<IssueComment, 'bot' | 'body'>): boolean {

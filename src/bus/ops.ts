@@ -49,6 +49,22 @@ export const BUS_OPS: Record<string, BusOp> = {
       return { text: text.join('\n\n') || 'No messages.', data: { messages } };
     },
   },
+  claim: {
+    def: { description: 'Claims a spec "#N" for your session: others are refused until you release it or are gone.', input: input({ spec: str('The spec, "#N".') }, ['spec']), example: { spec: '#12' } },
+    async run(bus, args) {
+      const issue = await bus.specIssue(args.spec as string);
+      await bus.claim(issue);
+      return { text: `You hold #${issue}.`, data: { spec: `#${issue}`, peer: bus.id } };
+    },
+  },
+  release: {
+    def: { description: 'Releases your claim of a spec "#N".', input: input({ spec: str('The spec, "#N".') }, ['spec']), example: { spec: '#12' } },
+    async run(bus, args) {
+      const issue = await bus.specIssue(args.spec as string);
+      const released = await bus.release(issue);
+      return { text: released ? `Released #${issue}.` : `You hold no claim of #${issue}.`, data: { spec: `#${issue}`, released } };
+    },
+  },
 };
 
 /** Checks the input and runs one operation; a refusal or a failure is thrown. */
