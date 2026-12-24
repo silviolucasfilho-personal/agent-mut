@@ -42,6 +42,8 @@ import type { OPTIONS } from './help.ts';
 import { anthropicApi } from './connect.ts';
 import { liveBoard, liveSnapshot, liveSteps, postAction, printBoard, stdinText, workingLines } from './live.ts';
 import { applyChange, dryRun } from './change.ts';
+import { serveMcp } from '../mcp/server.ts';
+import { createTools } from '../mcp/tools.ts';
 import { configOf, lookup, plan } from './config.ts';
 
 /** What `main` hands to every command: the parsed arguments and the shared set-up. */
@@ -107,6 +109,23 @@ export async function serve(ctx: CommandContext): Promise<number> {
     process.once(signal, () => void closeLangfuse().finally(() => process.exit(0)));
   }
   return await new Promise<number>(() => {});
+}
+
+/** `agent-mut mcp serve`: the MCP server over stdio, until the harness closes its input. */
+export async function mcp(ctx: CommandContext, share: (store: Store) => Promise<string | undefined>): Promise<number> {
+  const { values, positionals, port, store, github, langfuse, langfuseReader, newLlm } = ctx;
+  if (positionals[1] !== 'serve') {
+    process.stderr.write('Usage: agent-mut mcp serve\n');
+    return 2;
+  }
+  // stdout carries the protocol only: whatever else would be printed there goes to stderr.
+  const stdout = process.stdout.write.bind(process.stdout);
+  process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
+  const tools = createTools({ projectDir: store.projectDir, port, github, newLlm: () => newLlm(values.model), apiKeySet: anthropicApi !== undefined, langfuse, reader: langfuseReader, share });
+  await serveMcp(process.stdin, (line) => void stdout(line), tools);
+  // The last answers leave before the process ends.
+  await new Promise<void>((resolve) => stdout('', () => resolve()));
+  return 0;
 }
 
 /** `--dry-run` of a command that is an action: the checks, what would change, and no change. */

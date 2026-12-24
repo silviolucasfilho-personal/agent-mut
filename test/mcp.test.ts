@@ -1,0 +1,202 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import type { TestContext } from 'node:test';
+import { test } from 'node:test';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { ACTIONS, TOOL_DEFS } from '../src/agents/action-registry.ts';
+import { originSuffix, parseActivity } from '../src/core/activity.ts';
+import { Store } from '../src/core/store.ts';
+import { toolList } from '../src/mcp/tools.ts';
+import { createApp } from '../src/server.ts';
+import { anyProgram, FakeLlm, tempProject, until } from './helpers.ts';
+
+const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
+
+interface Reply {
+  id: number | null;
+  result?: any;
+  error?: { code: number; message: string };
+}
+
+/** `agent-mut mcp serve` in `dir`. Every line of its stdout must be a JSON-RPC message. */
+function serve(t: TestContext, dir: string, port = 1) {
+  const child = spawn('node', [bin, 'mcp', 'serve', '--port', String(port), '--no-github'], { cwd: dir, env: { ...process.env, AGENT_MUT_LANGFUSE: 'off' } });
+  t.after(() => void child.kill());
+  const replies: Reply[] = [];
+  const stray: string[] = [];
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    try {
+      const message = JSON.parse(line) as Reply & { jsonrpc: string };
+      assert.equal(message.jsonrpc, '2.0');
+      replies.push(message);
+    } catch {
+      stray.push(line);
+    }
+  });
+  let next = 0;
+  const raw = (line: string): void => void child.stdin.write(`${line}\n`);
+  const reply = async (id: number | null): Promise<Reply> => {
+    await until(() => replies.some((r) => r.id === id), { timeoutMs: 15_000 });
+    return replies.splice(replies.findIndex((r) => r.id === id), 1)[0]!;
+  };
+  const request = (method: string, params?: unknown): Promise<Reply> => {
+    const id = ++next;
+    raw(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+    return reply(id);
+  };
+  const call = async (name: string, args: unknown = {}): Promise<any> => {
+    const answer = await request('tools/call', { name, arguments: args });
+    assert.equal(answer.error, undefined, answer.error?.message);
+    return answer.result;
+  };
+  const initialize = (name?: string): Promise<Reply> => request('initialize', { protocolVersion: '2025-06-18', clientInfo: name ? { name } : {} });
+  return { child, replies, stray, raw, reply, request, call, initialize };
+}
+
+const titles = (dir: string): string[] => new Store(dir).specs().map((spec) => spec.title);
+
+test('over stdio: initialize, ping, tools/list, board, spec_new and a dry-run act that changes nothing', async (t) => {
+  const dir = tempProject();
+  const server = serve(t, dir);
+
+  const hello = (await server.initialize('harness-x')).result;
+  assert.equal(hello.protocolVersion, '2025-06-18');
+  assert.equal(hello.serverInfo.name, 'agent-mut');
+  assert.match(hello.instructions, /agent-mut is a spec-driven workspace/);
+  assert.match(hello.instructions, /dry_run[\s\S]*person says yes/);
+  assert.match(hello.instructions, /origin of every change is recorded/);
+  server.raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
+  assert.deepEqual((await server.request('ping')).result, {});
+
+  const listed = (await server.request('tools/list')).result.tools.map((tool: { name: string }) => tool.name);
+  const expected = ['board', 'spec', 'flow', 'agents', 'steps', 'activity', 'config', 'render', 'act', 'spec_new', 'spec_save', 'spec_move', 'sync', 'run_start', 'run_stop', 'actions'];
+  assert.deepEqual([...listed].sort(), expected.map((name) => `agent_mut_${name}`).sort());
+
+  const board = await server.call('agent_mut_board');
+  assert.ok(board.content[0].text.includes('Backlog'));
+  assert.equal(board.structuredContent.columns[0].id, 'backlog');
+
+  const created = await server.call('agent_mut_spec_new', { title: 'Login' });
+  assert.equal(created.isError, undefined, created.content[0].text);
+  assert.equal(created.structuredContent.route, 'the files');
+  assert.deepEqual(titles(dir), ['Login']);
+
+  const dry = await server.call('agent_mut_act', { action: 'spec.create', args: { title: 'Export' }, dry_run: true });
+  assert.equal(dry.structuredContent.dry_run, true);
+  assert.deepEqual(titles(dir), ['Login']);
+
+  const log = new Store(dir).activity().find((entry) => entry.message.includes('created "Login"'))!;
+  assert.equal(originSuffix(log), ' · from harness-x over MCP');
+  // Nothing but the replies asked for: no reply to the notification, no stray line.
+  assert.deepEqual([server.replies, server.stray], [[], []]);
+});
+
+test('bad input gets a JSON-RPC error and the next request is answered', async (t) => {
+  const server = serve(t, tempProject());
+  server.raw('{not json');
+  assert.equal((await server.reply(null)).error!.code, -32700);
+  assert.equal((await server.request('nope')).error!.code, -32601);
+  assert.equal((await server.request('tools/call', { name: 'agent_mut_nope' })).error!.code, -32602);
+  assert.deepEqual((await server.request('ping')).result, {});
+});
+
+test('every read tool answers with text and structuredContent', async (t) => {
+  const dir = tempProject();
+  new Store(dir).createSpec({ title: 'Login', body: 'Nobody can sign in.' });
+  const server = serve(t, dir);
+  await server.initialize();
+  const calls: Array<[string, unknown]> = [
+    ['board', {}],
+    ['spec', { spec: 's1' }],
+    ['flow', {}],
+    ['agents', {}],
+    ['steps', {}],
+    ['activity', {}],
+    ['config', { path: 'budgets' }],
+    ['render', { tab: 'Board' }],
+    ['actions', {}],
+    ['actions', { name: 'spec.move' }],
+  ];
+  for (const [name, args] of calls) {
+    const answer = await server.call(`agent_mut_${name}`, args);
+    assert.equal(answer.isError, undefined, `${name}: ${answer.content[0].text}`);
+    assert.equal(typeof answer.content[0].text, 'string', name);
+    assert.equal(typeof answer.structuredContent, 'object', name);
+  }
+  assert.match((await server.call('agent_mut_spec', { spec: 's1' })).content[0].text, /Nobody can sign in\./);
+});
+
+test('a wrong input or a refused action names the problem and changes nothing', async (t) => {
+  const dir = tempProject();
+  new Store(dir).createSpec({ title: 'Login' });
+  const server = serve(t, dir);
+  await server.initialize();
+  const error = async (name: string, args: unknown): Promise<string> => {
+    const answer = await server.call(name, args);
+    assert.equal(answer.isError, true, name);
+    return answer.content[0].text;
+  };
+  assert.match(await error('agent_mut_spec', {}), /field spec: missing/);
+  assert.match(await error('agent_mut_spec_new', { title: 7 }), /field title: got 7/);
+  assert.match(await error('agent_mut_act', { action: 'spec.mvoe' }), /field action: got "spec\.mvoe"/);
+  assert.match(await error('agent_mut_act', { action: 'spec.move', args: { card: 's1' } }), /field args\.column: missing/);
+  assert.match(await error('agent_mut_act', { action: 'spec.move', args: { card: 's1', column: 'nowhere' } }), /There is no column "nowhere"/);
+  assert.match(await error('agent_mut_run_stop', { id: 'r1' }), /field id: not a field/);
+  const spec = new Store(dir).specs()[0]!;
+  assert.deepEqual([spec.title, spec.column, titles(dir).length], ['Login', 'backlog', 1]);
+});
+
+test('changes sent back to back are all kept, in order, and a failed one does not block the next', async (t) => {
+  const dir = tempProject();
+  const server = serve(t, dir);
+  await server.initialize();
+  const answers = await Promise.all([
+    server.call('agent_mut_spec_new', { title: 'One' }),
+    server.call('agent_mut_spec_move', { card: 's9', column: 'build' }),
+    server.call('agent_mut_act', { action: 'spec.create', args: { title: 'Two' } }),
+  ]);
+  assert.deepEqual(answers.map((answer) => answer.isError === true), [false, true, false]);
+  assert.deepEqual(titles(dir), ['One', 'Two']);
+});
+
+test('the server ends when its input ends', async (t) => {
+  const server = serve(t, tempProject());
+  const ended = new Promise<number | null>((resolve) => server.child.on('exit', resolve));
+  server.child.stdin.end();
+  assert.equal(await ended, 0);
+});
+
+test('with the web app running a change goes through it, reaches a browser and names the MCP client', async (t) => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  const app = createApp({ store, llm: new FakeLlm(), github: undefined, lookup: anyProgram });
+  await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => void app.server.close());
+  const address = app.server.address();
+  assert.ok(address && typeof address === 'object');
+  const messages: string[] = [];
+  app.surfaces.on('message', (message) => messages.push(JSON.stringify(message)));
+
+  const server = serve(t, dir, address.port);
+  // A client that sends no name is still marked as MCP.
+  await server.initialize();
+  const created = await server.call('agent_mut_spec_new', { title: 'Through the app' });
+  assert.equal(created.structuredContent.route, 'the running workspace');
+  assert.deepEqual(store.specs().map((spec) => spec.title), ['Through the app']);
+  await until(() => messages.some((message) => message.includes('Through the app')));
+  assert.equal(store.activity().find((entry) => entry.message.includes('created'))!.origin, 'mcp:unknown');
+});
+
+test('an origin over MCP is read back from the log, with the name cleaned', () => {
+  const [entry] = parseActivity(JSON.stringify({ time: 't', agent: 'spec', message: 'm', origin: 'mcp:**bad**\nname' }));
+  assert.equal(originSuffix(entry!), ' · from badname over MCP');
+});
+
+test('tool schemas come from the registry, and an action without one fails', () => {
+  const schemas = new Map(toolList().map((tool) => [tool.name, tool.inputSchema]));
+  assert.equal(schemas.get('agent_mut_spec_move'), ACTIONS['spec.move']!.input);
+  assert.equal(schemas.get('agent_mut_act'), TOOL_DEFS.act!.input);
+  const { 'spec.move': _removed, ...without } = ACTIONS;
+  assert.throws(() => toolList(without), /no schema for the action spec\.move/);
+});

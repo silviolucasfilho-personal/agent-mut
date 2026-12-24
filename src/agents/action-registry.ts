@@ -279,6 +279,32 @@ export const ACTIONS: Record<string, ActionDef> = {
   'chat.screen': define('Opens the screen of an answer again.', { message: int('The index of the message.', 0) }, { message: 1 }, ['message']),
 };
 
+/**
+ * The tools of `agent-mut mcp serve` that are no action of their own, by the name they have after `agent_mut_`: the
+ * read tools, the describe tool and `act`. The other tools take the schema of their action above.
+ */
+export const TOOL_DEFS: Record<string, ActionDef> = {
+  board: define('Lists the columns of the board and their cards, with the card id of each.', {}, {}),
+  spec: define('Reads one spec: its text, comments, history and pull requests.', { spec: text('The id of the spec (s3) or its issue number (6).') }, { spec: 's1' }, ['spec']),
+  flow: define('Reads the columns, rules, budgets, checks and guardrails of the flow.', {}, {}),
+  agents: define('Reads the agents of the columns.', {}, {}),
+  steps: define(
+    'Reads the step ledger of this machine, newest first.',
+    { issue: int('Only this issue.', 1), card: str('Only this card id.'), agent: str('Only this agent.'), run: str('Only this run.'), outcome: str('Only this outcome.'), limit: int('At most this many; 20 by default.', 1) },
+    { agent: 'planner' },
+  ),
+  activity: define('Reads the activity log, newest first.', { agent: str('Only this agent.'), text: str('Only lines that hold this text.'), limit: int('At most this many; 60 by default.', 1) }, { limit: 10 }),
+  config: define('Reads the configuration, without any secret.', { path: str('Only this part, e.g. budgets.spec.') }, { path: 'budgets' }),
+  render: define('Draws the interface as Markdown.', { tab: str('Only this tab, e.g. Board.'), surface: str('Only this surface, e.g. app.') }, { tab: 'Board' }),
+  actions: define('Lists the actions that agent_mut_act takes; with a name, its input schema and an example.', { name: str('The name of an action.') }, { name: 'spec.move' }),
+  act: define(
+    'Runs any action by name, as a button of the interface would. A removal needs dry_run first, then the yes of the person.',
+    { action: text('The name of the action, as agent_mut_actions lists it.'), args: { type: 'object', description: 'The input of that action.' }, dry_run: bool('true: check it and say what would change, without changing anything.') },
+    { action: 'spec.move', args: { card: 's1', column: 'plan' }, dry_run: true },
+    ['action'],
+  ),
+};
+
 /** The names of the actions, sorted. */
 export const actionNames = (): string[] => Object.keys(ACTIONS).sort();
 
