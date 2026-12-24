@@ -1,5 +1,5 @@
-// The outbox of the step ledger and the runs: a step record flagged `outbox` is posted once as a comment on its spec's
-// issue, or on its run's issue when the spec has none; a flagged run record is posted as an issue (see `run-issue.ts`).
+// The outbox of the step ledger and the runs: a step or usage record flagged `outbox` is posted once as a comment on its
+// spec's issue, or on its run's issue when the spec has none; a flagged run record is posted as an issue (see `run-issue.ts`).
 // A step stays unposted until GitHub confirms it: the posted ids are appended to `.agent-mut/steps-posted.jsonl` (the
 // ledger's lines are never rewritten), and the issue is searched for the id before a post, so that a lost reply posts
 // nothing twice. A lock file keeps two processes of this machine from both checking and then both posting.
@@ -60,7 +60,7 @@ function pending(store: Store): Array<{ entry: Posted; target: number; issue?: n
     if (entry.kind === 'call' || !entry.outbox || entry.id === undefined || posted.has(entry.id)) return [];
     // A spec that was shared after the step ran has its issue by now.
     const issue = entry.issue ?? store.getSpec(entry.spec)?.issue;
-    const run = entry.kind === 'step' && entry.run !== undefined ? runs.get(entry.run)?.issue : undefined;
+    const run = entry.run !== undefined ? runs.get(entry.run)?.issue : undefined;
     const target = issue ?? run;
     return target === undefined ? [] : [{ entry: { ...entry, id: entry.id }, target, issue }];
   });

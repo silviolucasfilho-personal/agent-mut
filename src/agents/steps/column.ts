@@ -195,7 +195,7 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
     // In the ledger too: it never ran, so it took no time and made no model call.
     const at = Date.now();
     ledgerStep(context, { spec, column: column.id, agent, run, attempt: store.usage(specId).attempts, started: at, ended: at, outcome: 'blocked', reason: `budget reached, ${reached}` });
-    return stopSpec(context, spec, reached);
+    return stopSpec(context, spec, reached, run.runId);
   }
   const opened = Date.now();
   const first = { spec, column: column.id, agent, run, attempt: store.usage(specId).attempts + 1, started: opened, ended: opened, outcome: 'failed' as const };
@@ -253,14 +253,14 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
       else if (agent.tools.includes('edit')) outcome = await changeRepository(metered, spec, column, working, inner);
       else if (agent.tools.includes('review')) outcome = await reviewPullRequest(metered, spec, column, working, inner);
       else outcome = await rewriteSpec(metered, spec, column, working, inner);
-      if (timeStop) return stopSpec(context, spec, timeStop);
+      if (timeStop) return stopSpec(context, spec, timeStop, run.runId);
       // A clean run ends the streak of failed attempts.
       if (outcome.ok && outcome.denied.length === 0) store.addUsage(specId, {}, { attempts: 0 });
       return outcome;
     } catch (error) {
-      if (timeStop) return stopSpec(context, spec, timeStop);
+      if (timeStop) return stopSpec(context, spec, timeStop, run.runId);
       if (error instanceof BudgetStop) {
-        if (error.scope === 'spec') return stopSpec(context, spec, error.limit);
+        if (error.scope === 'spec') return stopSpec(context, spec, error.limit, run.runId);
         logStep(context, agent.name, `stopped on "${spec.title}": ${error.message}`, traceId);
         return { ...failed(error.message), budget: { scope: 'run', limit: error.limit } };
       }
@@ -499,11 +499,11 @@ function meteredLlm(
 }
 
 /** Stops the spec because a limit was reached: it waits for a person, and the log and the issue name the limit. */
-async function stopSpec(context: Context, spec: Spec, limit: string): Promise<AgentOutcome> {
+async function stopSpec(context: Context, spec: Spec, limit: string, runId?: string): Promise<AgentOutcome> {
   const { store } = context;
   const reason = `budget reached, ${limit}`;
   if (context.holding && (await claimLost(context))) return { ...failed(reason), budget: { scope: 'spec', limit } };
-  store.addUsage(spec.id, {}, { stoppedBy: limit });
+  store.addUsage(spec.id, {}, { stoppedBy: limit, run: runId });
   store.setHumanNeeded(spec.id, reason);
   const latest = store.getSpec(spec.id);
   if (latest) {

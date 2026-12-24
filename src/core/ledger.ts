@@ -83,6 +83,8 @@ export interface UsageEntry {
   seconds: number;
   spec: string;
   issue?: number;
+  /** The run during which it was written: with no spec issue, the record is posted on that run's issue. */
+  run?: string;
   agent: string;
   outcome: 'done';
   used: Used;

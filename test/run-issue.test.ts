@@ -6,6 +6,7 @@ import { writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { runColumnAgentOutcome } from '../src/agents/builtin.ts';
 import { RunController, describeRun } from '../src/agents/run.ts';
 import type { AgentOutcome } from '../src/agents/run.ts';
 import { parseStepComment } from '../src/bus/marker.ts';
@@ -15,7 +16,7 @@ import { GhCli, GitHubUnreachableError } from '../src/github/gh.ts';
 import { flushOutbox } from '../src/github/outbox.ts';
 import { BODY_LIMIT, RUN_LABEL, parseRunBody, refreshRuns } from '../src/github/run-issue.ts';
 import { refreshSteps } from '../src/github/step-cache.ts';
-import { syncAll } from '../src/github/sync.ts';
+import { connectProject, syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, until, workspace } from './helpers.ts';
 
 const AT = '2026-01-01T10:00:00.000Z';
@@ -165,6 +166,62 @@ test('the workspace that ran them posts the final state before cleaning up', asy
     Object.fromEntries(states(w.github).map(([id, ...rest]) => [id, rest.join(' ')])),
     { dead: 'closed interrupted', done: 'closed finished', [run.id]: 'closed finished' },
   );
+});
+
+test('a sync shows a run of another workspace as active, and then as ended', async () => {
+  const w = setup();
+  const other = workspace({ github: w.github });
+  w.store.saveRun(running());
+  await syncAll(w.store, w.github);
+  await syncAll(other.store, w.github);
+  assert.match(describeRun(undefined, other.store), /a run is active on /);
+
+  w.store.saveRun(record());
+  await syncAll(w.store, w.github);
+  await syncAll(other.store, w.github);
+  assert.doesNotMatch(describeRun(undefined, other.store), /a run is active/);
+});
+
+test('a sync adds no item to the Project for a run issue', async () => {
+  const w = setup();
+  await connectProject(w.store, w.github);
+  const spec = w.store.createSpec({ title: 'Login', column: 'build' });
+  w.store.saveRun(running());
+  await syncAll(w.store, w.github);
+  await syncAll(w.store, w.github);
+  assert.equal(runIssues(w.github).length, 1);
+  assert.deepEqual(w.github.projects.get(1)!.items.map((item) => item.issue), [w.store.getSpec(spec.id)!.issue]);
+});
+
+test('a usage record of a spec with no issue goes on the run issue and counts once elsewhere', async () => {
+  const w = setup();
+  const spec = w.store.createSpec({ title: 'Loop' });
+  w.store.saveRun(running());
+  w.store.addUsage(spec.id, { modelRuns: 2 }, { run: 'r1' });
+  await flushOutbox(w.store, w.github);
+  await flushOutbox(w.store, w.github);
+  const other = workspace({ github: w.github });
+  await refreshSteps(other.store, w.github);
+  await refreshSteps(other.store, w.github);
+  assert.equal(other.store.usage('run:r1').modelRuns, 2);
+  await refreshSteps(w.store, w.github);
+  assert.equal(w.store.usage(spec.id).modelRuns, 2);
+});
+
+test('a budget stop before a step of a run is recorded with the run and posted on its issue', async () => {
+  const w = setup();
+  const spec = w.store.createSpec({ title: 'Login', column: 'spec' });
+  // Outside a run: with no spec issue, this one stays here.
+  w.store.addUsage(spec.id, { attempts: 3 });
+  const controller = new RunController(w.runtime.context, (id, agentRun) => runColumnAgentOutcome(w.runtime.context, id, agentRun));
+  const run = controller.start();
+  await controller.idle();
+  await flushOutbox(w.store, w.github);
+  const usage = w.github.remoteComments.flatMap((comment) => parseStepComment(comment.body) ?? []).filter((posted) => posted.kind === 'usage');
+  assert.deepEqual(usage.map((posted) => [posted.run, posted.stopped]), [[run.id, 'spec: attempts 3/3']]);
+  const other = workspace({ github: w.github });
+  await refreshSteps(other.store, w.github);
+  assert.equal(other.store.usage(`run:${run.id}`).stoppedBy, 'spec: attempts 3/3');
 });
 
 test('a step of a spec with no issue goes on the run issue and counts once elsewhere', async () => {

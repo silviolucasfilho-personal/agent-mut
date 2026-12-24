@@ -18,8 +18,8 @@ function recordOf(marker: StepMarker): StepEntry | UsageEntry | undefined {
   if (!isEntry(record) || record.kind === 'call' || Number.isNaN(Date.parse(record.time))) return undefined;
   if (typeof record.issue === 'number') return record;
   // Without its issue a record would keep the card id of the machine that posted it, which may be another card here. A
-  // step of a run whose spec has no issue (posted on the run issue) is named after its run instead.
-  return record.kind === 'step' && record.issue === undefined && typeof record.run === 'string' ? { ...record, spec: `run:${record.run}` } : undefined;
+  // step or usage record of a run whose spec has no issue (posted on the run issue) is named after its run instead.
+  return record.issue === undefined && typeof record.run === 'string' ? { ...record, spec: `run:${record.run}` } : undefined;
 }
 
 /** Brings the cache up to date. Never throws: after a failure the cache stays as it was, and the next read tries again. */

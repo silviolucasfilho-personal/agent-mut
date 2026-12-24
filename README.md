@@ -1077,8 +1077,8 @@ are counted; cost in money is not.
   an agent works and after it stops.
 - **Spec use is counted for the whole repository**, from the records of the step ledger and the step comments of
   other workspaces, which are read before each check. When GitHub cannot be reached, what is cached and local counts.
-  Two machines that run at the same moment may overshoot a limit. Use of a spec with no issue counts on its machine
-  only. Chat and Ask box calls count against no spec. Clearing the mark of a stopped spec writes a record from which
+  Two machines that run at the same moment may overshoot a limit. Use of a spec with no issue is posted on the issue of
+  the run it happened in; outside a run it counts on its machine only. Chat and Ask box calls count against no spec. Clearing the mark of a stopped spec writes a record from which
   the count starts again, posted like a step. A step whose process died is recorded as `failed` (interrupted) at the
   next start. What `.agent-mut/usage.json` held before is carried over once, on that machine only
   (`.agent-mut/usage-carry.json`), until the count starts again. Run budgets count one run on its own machine.
@@ -1152,8 +1152,8 @@ Langfuse: tokens and cost are what the harness reports, collected either way.
 readable line (agent, column, outcome, duration, model calls, tokens, cost), with the ledger record hidden in
 it. The `reason` of an unsuccessful step is left out and stays on this machine: it can hold error output with local
 paths, and the record is readable by anyone who can read the issue. A step that cannot be posted stays local and is posted by a later
-sync, once; a step of a spec that has no issue yet is posted on the issue of its run, or without a run once the spec
-is shared. The posted records are listed in
+sync, once; a step or a record of budget use of a spec that has no issue yet is posted on the issue of its run, or
+without a run once the spec is shared. The posted records are listed in
 `.agent-mut/steps-posted.jsonl`. Lines written before this, and `call` lines, are not posted. These comments are not
 shown in the spec panel.
 

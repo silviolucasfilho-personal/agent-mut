@@ -893,9 +893,10 @@ export class Store extends EventEmitter {
 
   /**
    * Counts use (synchronously, so two agent runs never count the same slot): into the record of the spec's running step,
-   * or without one into a usage record of its own. `attempts: 0` in `set` marks a clean step.
+   * or without one into a usage record of its own. `attempts: 0` in `set` marks a clean step, and `run` names the run
+   * that a record of its own belongs to (a step's record has its run already).
    */
-  addUsage(specId: string, add: Partial<Pick<SpecUsage, 'modelRuns' | 'attempts' | 'seconds'>>, set: { attempts?: 0; stoppedBy?: string } = {}): SpecUsage {
+  addUsage(specId: string, add: Partial<Pick<SpecUsage, 'modelRuns' | 'attempts' | 'seconds'>>, set: { attempts?: 0; stoppedBy?: string; run?: string } = {}): SpecUsage {
     if (!SAFE_ID.test(specId)) throw new Error(`Invalid spec id: ${specId}`);
     const used = { modelRuns: add.modelRuns ?? 0, attempts: add.attempts ?? 0, seconds: add.seconds ?? 0 };
     const stopped = set.stoppedBy === undefined ? {} : { stopped: set.stoppedBy };
@@ -905,7 +906,7 @@ export class Store extends EventEmitter {
       if (set.attempts === 0) open.clean = true;
       this.saveOpen(Object.assign(open, stopped));
     } else if (used.modelRuns || used.attempts || used.seconds || set.stoppedBy !== undefined) {
-      this.appendUsage(specId, { used, ...stopped });
+      this.appendUsage(specId, { used, ...stopped, ...(set.run === undefined ? {} : { run: set.run }) });
     }
     this.emit('change', 'specs');
     return this.usage(specId);
@@ -919,7 +920,7 @@ export class Store extends EventEmitter {
     this.emit('change', 'specs');
   }
 
-  private appendUsage(specId: string, fields: Pick<UsageEntry, 'used' | 'stopped' | 'reset'>): void {
+  private appendUsage(specId: string, fields: Pick<UsageEntry, 'used' | 'stopped' | 'reset' | 'run'>): void {
     const at = new Date().toISOString();
     const issue = this.specMap.get(specId)?.issue;
     this.appendStep({ kind: 'usage', id: randomUUID(), outbox: true, time: at, ended: at, seconds: 0, spec: specId, ...(issue === undefined ? {} : { issue }), agent: 'budget', outcome: 'done', ...fields });
