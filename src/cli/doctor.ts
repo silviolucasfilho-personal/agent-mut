@@ -12,7 +12,8 @@ import type { ProgramLookup } from '../agents/harness.ts';
 import { LEDGER_FILE } from '../core/ledger.ts';
 import { Store } from '../core/store.ts';
 import type { AgentDef, Tool } from '../core/store.ts';
-import { run } from '../github/gh.ts';
+import { GhCli, lacksProjectScope, run } from '../github/gh.ts';
+import { projectProblem } from '../github/project.ts';
 import type { Role } from '../github/roles.ts';
 import { hostOf, langfuseConfig, scrubSecrets } from '../langfuse.ts';
 import { formOf } from '../mcp/entry.ts';
@@ -37,6 +38,8 @@ export type DoctorStore = Pick<Store, 'flow' | 'getAgent' | 'assistantSetting' |
 export interface DoctorGitHub {
   readonly repo: string;
   role(signal: AbortSignal): Promise<Role>;
+  /** Reads the GitHub Project with this number; left out, the project is not checked. */
+  project?(number: number): Promise<unknown>;
 }
 
 /** Reads `.agent-mut/`. `read` gives undefined for a file that does not exist; both throw when it cannot be read. */
@@ -135,6 +138,21 @@ export async function checkGitHub(deps: DoctorDeps): Promise<Check> {
     return check('github', 'ok', `${github.repo} can be reached; your role: ${role}`);
   } catch (error) {
     return check('github', 'fail', `${github.repo} cannot be reached: ${message(error)}`, todo);
+  }
+}
+
+/** The GitHub Project that shows the board; everything else works without one, so a problem only warns. */
+export async function checkProject(deps: DoctorDeps): Promise<Check[]> {
+  const { github } = deps;
+  if (!github?.project) return [];
+  const number = deps.store.flow.project?.number;
+  if (number === undefined) return [check('project', 'warn', 'no GitHub Project is connected', 'To see the board on GitHub, run `agent-mut project connect`.')];
+  try {
+    await withLimit(deps.timeoutMs ?? 5000, () => github.project!(number));
+    return [check('project', 'ok', `GitHub Project #${number} can be reached`)];
+  } catch (error) {
+    const todo = lacksProjectScope(error) ? 'Run `gh auth refresh -s project`.' : 'Check the number and your access, or run `agent-mut project connect <number>`.';
+    return [check('project', 'warn', `GitHub Project #${number}: ${projectProblem(error)}`, todo)];
   }
 }
 
@@ -329,6 +347,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<Check[]> {
   const checks = [
     ...(await checkNodeAndGit(deps)),
     await checkGitHub(deps),
+    ...(await checkProject(deps)),
     ...checkHarnesses(deps),
     checkAssistant(deps),
     checkColumns(deps),
@@ -368,6 +387,7 @@ export function stateReader(dir: string): StateReader {
 export function ghDoctorClient(repo: string): DoctorGitHub {
   return {
     repo,
+    project: (number) => new GhCli(repo).getProject(number),
     async role(signal) {
       // `gh api` takes no -R: the repository is part of the path.
       const result = await run('gh', ['api', `repos/${repo}`, '--jq', '.permissions'], { signal });

@@ -146,7 +146,7 @@ async function resolveConflict(context: Context, input: Record<string, unknown>,
 async function shareNow(context: Context, github: GitHub | undefined): Promise<string> {
   if (!github) return ' Sync to share it.';
   try {
-    const report = await syncOnce(context.store, github, { record: stepRecorder(context) });
+    const report = await syncOnce(context.store, github, { record: stepRecorder(context), move: (id, column) => void changeSpec(context, id, { column }) });
     context.autoSync?.succeeded();
     return report.notes.length > 0 ? ` ${report.notes.join(' ')}` : ' Shared with GitHub.';
   } catch (error) {

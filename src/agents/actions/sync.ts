@@ -4,6 +4,7 @@
 import { describeReport, syncOnce } from '../../github/sync.ts';
 import { stepRecorder } from '../step-trace.ts';
 import type { Agent } from '../runtime.ts';
+import { changeSpec } from './spec.ts';
 
 // ---------------------------------------------------------------------------
 // sync: shares everything through GitHub issues.
@@ -16,7 +17,9 @@ export const syncAgent: Agent = {
       const { store, dashboard, github, autoSync } = context;
       if (!github) throw new Error('No GitHub repository was found. Run agent-mut inside a repository that `gh` can reach.');
       dashboard.status(`Syncing with ${github.repo}…`);
-      const summary = describeReport(await syncOnce(store, github, { record: stepRecorder(context) }));
+      // A move on the GitHub Project is a move by hand: the column's agent starts.
+      const move = (id: string, column: string): void => void changeSpec(context, id, { column });
+      const summary = describeReport(await syncOnce(store, github, { record: stepRecorder(context), move }));
       store.log('sync', summary);
       dashboard.status(summary);
       autoSync?.succeeded();

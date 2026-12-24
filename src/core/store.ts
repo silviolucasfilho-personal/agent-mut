@@ -66,6 +66,8 @@ export interface Spec {
   seen?: Seen;
   /** The column, archived state and human-needed mark as of the last pull or push, so that a move on GitHub is told from a move here. */
   seenRest?: string;
+  /** The column the Status of the spec's project item stood for at the last sync, and which item of which project. */
+  seenStatus?: { project: number; item: string; column: string };
   /** The mark "conflict": the issue's title and body, which differ from the local ones; undefined when there is none. */
   theirs?: Mark;
   /** The fields of the issue's hidden block as of the last pull or push; undefined before the first. */
@@ -377,6 +379,8 @@ interface Meta {
   iteration?: OpenIteration;
   /** The id of the current chat conversation, if any. Conversations are local; never shared. */
   currentChat?: string;
+  /** The Status option id of each column, as last written to the project with this number: a renamed column keeps its option. */
+  projectOptions?: { project: number; ids: Record<string, string> };
 }
 
 export const AGENT_NAME = /^[a-z][a-z0-9-]{1,39}$/;
@@ -429,6 +433,12 @@ function readBlockBase(raw: unknown): BlockBase | undefined {
   const read = readBlockFields(fields);
   const names = Array.isArray(unknown) ? BLOCK_FIELDS.filter((field) => unknown.includes(field)) : [];
   return read && { fields: read, ...(names.length > 0 ? { unknown: names } : {}) };
+}
+
+function readSeenStatus(raw: unknown): Spec['seenStatus'] {
+  if (raw === null || typeof raw !== 'object') return undefined;
+  const { project, item, column } = raw as Record<string, unknown>;
+  return typeof project === 'number' && typeof item === 'string' && typeof column === 'string' ? { project, item, column } : undefined;
 }
 
 function readIteration(raw: unknown): OpenIteration | undefined {
@@ -540,6 +550,7 @@ export class Store extends EventEmitter {
       autoSync: savedMeta.autoSync !== false,
       assistant: readAssistant(savedMeta.assistant),
       iteration: readIteration(savedMeta.iteration),
+      projectOptions: typeof savedMeta.projectOptions?.project === 'number' && savedMeta.projectOptions.ids !== null && typeof savedMeta.projectOptions.ids === 'object' ? savedMeta.projectOptions : undefined,
       currentChat: typeof savedMeta.currentChat === 'string' && SAFE_ID.test(savedMeta.currentChat) ? savedMeta.currentChat : undefined,
     };
     if (this.meta.currentChat) this.chatLog = readChat(readJson(join(this.dir, 'chats', `${this.meta.currentChat}.json`)));
@@ -586,6 +597,7 @@ export class Store extends EventEmitter {
         completedAt: typeof meta.completedAt === 'string' ? meta.completedAt : undefined,
         seen: readSeen(meta.seen),
         seenRest: typeof meta.seenRest === 'string' ? meta.seenRest : undefined,
+        seenStatus: readSeenStatus(meta.seenStatus),
         theirs: readMark(meta.theirs),
         seenBlock: readBlockBase(meta.seenBlock),
         damaged: typeof meta.damaged === 'string' ? meta.damaged : undefined,
@@ -704,6 +716,18 @@ export class Store extends EventEmitter {
 
   setRepo(repo: string): void {
     this.meta.repo = repo;
+    this.writeMeta();
+  }
+
+  // GitHub Project
+
+  /** The Status option id of each column of this project, as last written; empty when none is known. */
+  projectOptions(project: number): Record<string, string> {
+    return this.meta.projectOptions?.project === project ? this.meta.projectOptions.ids : {};
+  }
+
+  setProjectOptions(project: number, ids: Record<string, string>): void {
+    this.meta.projectOptions = { project, ids };
     this.writeMeta();
   }
 

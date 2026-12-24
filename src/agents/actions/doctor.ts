@@ -35,7 +35,9 @@ export function workspaceDoctorDeps(context: Context): DoctorDeps {
     has: context.lookup ?? onPath,
     env: process.env,
     // The workspace's own connection: who is signed in, and that user's permission on the repository.
-    github: github ? { repo: github.repo, role: async () => roleOfPermission(await github.permissionOf(await github.currentLogin())) } : null,
+    github: github
+      ? { repo: github.repo, role: async () => roleOfPermission(await github.permissionOf(await github.currentLogin())), project: (number) => github.getProject(number) }
+      : null,
     state: stateReader(store.dir),
     platform: process.platform,
     nodeVersion: process.versions.node,
