@@ -1364,7 +1364,8 @@ A sync compares a spec's title and text, and its issue's, with what it saw at th
 not count). When only one side changed it is pulled or pushed; the same edit on both sides changes nothing. When both
 changed and differ, neither is written: the card shows **conflict**, *Activity* says so once, and the Spec panel shows
 *Mine* and *Theirs* with **Keep mine** (writes the local title and text to the issue) and **Take theirs** (replaces the
-local ones). Both apply to the fields of the hidden block in conflict too. From a shell: `agent-mut act spec.keepMine '{"id":"s3"}'` and `spec.takeTheirs`.
+local ones). Both apply to the fields of the hidden block in conflict too. When only fields are in conflict, a text
+that changed on one side alone is no part of the choice: it is kept, and pulled or pushed as usual. From a shell: `agent-mut act spec.keepMine '{"id":"s3"}'` and `spec.takeTheirs`.
 
 - Both choices read the issue again. If it changed once more, nothing is written and you choose again.
 - While in conflict a run leaves the spec alone, the column's agent does not rewrite it, and agent-mut does not move

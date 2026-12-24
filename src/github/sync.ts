@@ -850,26 +850,30 @@ export function keepMine(store: Store, github: GitHub, id: string, who: string):
     const { spec, remote, theirs, block } = await reread(store, github, id, true);
     const local = localFields(spec);
     const fields = block.state === 'valid' ? mergeBlock(spec.seenBlock, local, block.fields).merged : local;
-    // Without a conflict only the block is written, around the issue's own text.
-    const sent = spec.theirs ? { title: spec.title, body: spec.body } : theirs;
+    // A conflict of block fields only, with a text that changed on the issue alone: that text is no part of the choice.
+    const theirsOnly = spec.theirs?.fields !== undefined && spec.seen !== undefined && compare(spec.seen, spec, theirs) === 'pull';
+    // Without a text of mine to write, only the block is written, around the issue's own text.
+    const mineText = spec.theirs !== undefined && !theirsOnly;
+    const sent = mineText ? { title: spec.title, body: spec.body } : theirs;
     const body = joinIssueBody(sent.body, fields, block.state !== 'absent');
-    const stored = await github.editIssue(spec.issue, { ...(spec.theirs ? { title: sent.title } : {}), body });
+    const stored = await github.editIssue(spec.issue, { ...(mineText ? { title: sent.title } : {}), body });
     // What changed only on the issue's side comes here too.
     const held = reasonHeld(spec);
     const latest = applyFields(store.getSpec(id)!, local, fields, held ? spec.humanNeeded !== undefined : remote.labels.includes(HUMAN_LABEL));
-    const unsent = spec.theirs !== undefined && textHash(latest) !== textHash(sent);
+    const unsent = mineText && textHash(latest) !== textHash(sent);
     store.saveSpec({
       ...latest,
+      ...(theirsOnly ? { title: theirs.title, body: theirs.body, seen: seenAs(theirs) } : {}),
       theirs: undefined,
       damaged: undefined,
       replaceBlock: undefined,
       seenBlock: { fields },
-      ...(spec.theirs ? { seen: pushedAs(sent, stored ? textOfIssue(stored) : sent) } : {}),
+      ...(mineText ? { seen: pushedAs(sent, stored ? textOfIssue(stored) : sent) } : {}),
       // An edit made while the text was on its way stays dirty; the next sync pushes it, and the label of a mark.
       dirty: latest.dirty || unsent || spec.theirs?.fields?.includes('humanNeeded') === true,
       updatedAt: sameFields(local, fields) ? latest.updatedAt : new Date().toISOString(),
     });
-    const wrote = spec.theirs ? 'the local title and text were written' : 'a fresh hidden block was written';
+    const wrote = mineText ? 'the local title and text were written' : theirsOnly ? 'the local fields were written; the text of the issue was taken' : 'a fresh hidden block was written';
     store.log('spec', `${who} chose "Keep mine" for "${latest.title}": ${wrote} to issue #${spec.issue}`);
     return latest.title;
   });

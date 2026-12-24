@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { conflictData } from '../src/agents/views/data.ts';
 import { HUMAN_LABEL } from '../src/core/flow.ts';
+import { markOlderSave } from '../src/core/conflict.ts';
 import { Store } from '../src/core/store.ts';
 import type { Spec } from '../src/core/store.ts';
 import type { HumanQuestions } from '../src/core/questions.ts';
@@ -309,4 +310,35 @@ test('"Take theirs" on a conflict of fields only keeps a local text edit that th
   assert.deepEqual([t.spec().body, t.spec().theirs], ['my text', undefined]);
   await t.sync();
   assert.deepEqual([splitIssueBody(t.issue().body).text, t.fields().dependencies], ['my text', [9]]);
+});
+
+test('during a conflict of fields only, a save from an editor that held an older text does not go over the newer text of the issue', async () => {
+  for (const [choose, text] of [[takeTheirs, 'v2'], [keepMine, 'typed over v1']] as const) {
+    const t = await conflicted();
+    // Another machine edits the text; a manual sync pulls it while the panel still shows v1.
+    await t.remote(t.fields(), 'v2');
+    await t.sync();
+    assert.deepEqual([t.spec().body, t.spec().theirs?.fields], ['v2', ['dependencies']]);
+    t.store.saveSpec({ ...t.spec(), body: 'typed over v1', dirty: true, updatedAt: 'later' });
+    assert.equal(markOlderSave(t.store, t.id, { title: 'Login', body: 'v1' }), true);
+    // The typed text is not pushed unasked.
+    await t.sync();
+    assert.equal(splitIssueBody(t.issue().body).text, 'v2');
+    // "Take theirs" takes v2; only "Keep mine", chosen with v2 shown as theirs, writes the typed text.
+    await choose(t.store, t.github, t.id, 'alice');
+    await t.sync();
+    assert.deepEqual([t.spec().body, splitIssueBody(t.issue().body).text, t.spec().theirs], [text, text, undefined]);
+  }
+});
+
+test('"Keep mine" on a conflict of fields only does not write the local text over a text that changed on the issue alone', async () => {
+  const t = await conflicted();
+  await t.remote(t.fields(), 'v2');
+  // The panel is open, so automatic sync keeps the spec and the text is not pulled.
+  await syncAll(t.store, t.github, { keep: (id) => id === t.id });
+  assert.equal(t.spec().body, 'v1');
+  await keepMine(t.store, t.github, t.id, 'alice');
+  assert.deepEqual([t.spec().body, splitIssueBody(t.issue().body).text, t.fields().dependencies, t.spec().theirs], ['v2', 'v2', [7, 8], undefined]);
+  await t.sync();
+  assert.deepEqual([t.spec().body, splitIssueBody(t.issue().body).text, t.fields().dependencies], ['v2', 'v2', [7, 8]]);
 });

@@ -99,7 +99,13 @@ export function judge(store: Store, id: string, issue: Text): Verdict {
 export function markOlderSave(store: Store, id: string, loaded: Text): boolean {
   const spec = store.getSpec(id);
   if (!spec?.seen || spec.issue === undefined) return false;
-  if (spec.theirs) return true;
+  if (spec.theirs) {
+    // A mark for block fields only says nothing about the text: the typed text still counts as typed over what was
+    // loaded, so that neither choice writes it over a newer text of the issue unasked.
+    const fieldsOnly = spec.theirs.fields !== undefined && spec.theirs.hash === spec.seen.issue.hash;
+    if (fieldsOnly) store.saveSpec({ ...spec, seen: seenAs(loaded) });
+    return true;
+  }
   const theirs = spec.seen.issue;
   mark(store, { ...spec, seen: seenAs(loaded) }, theirs);
   return true;
