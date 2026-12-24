@@ -94,6 +94,17 @@ test('each finished step is one comment on the issue, and the ledger lines are n
   assert.equal(posts(w.github).length, 2);
 });
 
+test('the reason of a failed step is not posted: it can hold local paths', async () => {
+  const w = await planned();
+  w.store.appendStep(step({ id: 'id-9', outbox: true, spec: w.spec.id, issue: w.issue, outcome: 'failed', reason: 'ENOENT: /Users/someone/secret/project/file.ts' }));
+  await flushOutbox(w.store, w.github);
+  const [posted] = posts(w.github);
+  assert.ok(!posted!.body.includes('/Users/someone'));
+  assert.deepEqual([parseStepComment(posted!.body)!.outcome, 'reason' in parseStepComment(posted!.body)!], ['failed', false]);
+  // The local record keeps it.
+  assert.match(readFileSync(ledgerPath(w.store.projectDir), "utf8"), /\/Users\/someone/);
+});
+
 test('a step of a spec with no issue stays local', async () => {
   const w = await planned(false);
   await w.run();

@@ -132,7 +132,9 @@ export async function flushOutbox(store: Store, github: GitHub, options: { waitM
     for (const [issue, entries] of byIssue) {
       try {
         const there = new Set((await stepsOf((await github.readComments({ issue })).comments, trusted)).map((record) => record.id));
-        for (const { outbox: _outbox, ...entry } of entries) {
+        // The free text of a failure stays on this machine: it can hold error output with local paths, and anyone who
+        // can read the issue can read the hidden record.
+        for (const { outbox: _outbox, reason: _reason, ...entry } of entries) {
           if (there.has(entry.id)) {
             confirm(entry.id);
             continue;
