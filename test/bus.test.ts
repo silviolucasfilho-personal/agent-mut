@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Bus, GONE_MS, HEARTBEAT_MS, MAX_BODY, POLL_MS, cliPeerId, startHeartbeat } from '../src/bus/bus.ts';
@@ -11,6 +12,7 @@ import { GhCli, GitHubNotFoundError, GitHubRateLimitError, GitHubUnreachableErro
 import type { RunResult } from '../src/github/gh.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { noopLangfuse } from '../src/langfuse.ts';
+import { serveMcp } from '../src/mcp/server.ts';
 import { createTools } from '../src/mcp/tools.ts';
 import { FakeGitHub, FakeLlm, settle, tempProject } from './helpers.ts';
 
@@ -224,8 +226,94 @@ test('the inbox polls at most every 10 seconds and waits at most 60', async () =
   assert.deepEqual(await two.bus.inbox(3_600_000), []);
   assert.equal(two.time.now - start, 60_000);
   assert.equal(polls, 7);
+  // An empty answer always follows a read of GitHub: a call right after a poll waits for the next one.
+  const before = two.time.now;
   await two.bus.inbox();
-  assert.equal(polls, 7);
+  assert.deepEqual([polls, two.time.now - before], [8, POLL_MS]);
+});
+
+test('right after a poll, an unreachable GitHub still fails the inbox: no empty answer from the cache', async () => {
+  const github = new FakeGitHub();
+  const two = peer(github, 'p-two', { agent: 'builder' });
+  assert.deepEqual(await two.bus.inbox(), []);
+  await peer(github, 'p-one').bus.send({ to: 'builder', body: 'keep' });
+  github.unreachable = true;
+  // The clock is not moved: the peer and the cache are both fresh.
+  await assert.rejects(two.bus.inbox(), GitHubUnreachableError);
+  github.unreachable = false;
+  assert.deepEqual((await two.bus.inbox()).map((message) => message.body), ['keep']);
+});
+
+test('the MCP server is a peer from initialize, stays live with no tool call, and ends its heartbeat after idle', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const github = new FakeGitHub();
+  github.unreachable = true;
+  const dir = tempProject();
+  const tools = createTools({
+    projectDir: dir,
+    port: 1,
+    github,
+    newLlm: () => new FakeLlm(),
+    apiKeySet: false,
+    langfuse: noopLangfuse,
+    reader: undefined,
+    share: async () => undefined,
+    // As `agent-mut mcp serve` builds it, with AGENT_MUT_AGENT=builder.
+    newBus: (harness) => new Bus({ github, dir: join(dir, '.agent-mut'), id: 'p-server', harness, host: 'host', agent: 'builder' }),
+  });
+  const seen = async () => (await peer(github, 'p-other').bus.peers()).find((p) => p.id === 'p-server');
+  const beat = async (): Promise<void> => {
+    github.advance(HEARTBEAT_MS);
+    t.mock.timers.tick(HEARTBEAT_MS);
+    await settle();
+  };
+  const input = new PassThrough();
+  const idle = tools.idle.bind(tools);
+  let duringIdle: string | undefined;
+  tools.idle = async () => {
+    // Still beating while the server waits for what it started.
+    const was = (await seen())!.lastSeen;
+    await beat();
+    duringIdle = (await seen())!.lastSeen > was ? 'beating' : 'stopped';
+    return idle();
+  };
+  const served = serveMcp(input, () => {}, tools);
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', clientInfo: { name: 'Claude Code' } } })}\n`);
+  await settle();
+  // Unreachable at the start: no peer yet, and the next beat registers it.
+  github.unreachable = false;
+  assert.equal(await seen(), undefined);
+  for (let i = 0; i < 8; i++) await beat();
+  const found = (await seen())!;
+  assert.deepEqual([found.harness, found.agent, found.gone, found.epoch], ['Claude Code', 'builder', false, 1]);
+  input.end();
+  await served;
+  assert.equal(duringIdle, 'beating');
+  const last = (await seen())!.lastSeen;
+  await beat();
+  assert.equal((await seen())!.lastSeen, last);
+});
+
+test('gh writes, edits and deletes a comment and links a sub-issue by its database id', async () => {
+  const calls: Array<{ args: string[]; input?: string }> = [];
+  const answers: string[] = [];
+  const gh = new GhCli('owner/project', async (_command, args, options) => (calls.push({ args, input: options?.input }), { code: 0, stderr: '', stdout: answers.shift() ?? '' }));
+  const comment = JSON.stringify({ id: 5, user: { login: 'alice' }, body: 'hello', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:01Z' });
+  answers.push(comment, comment, '', '8\n9\n', '4242\n', '');
+  const made = await gh.createComment(7, 'hello');
+  assert.deepEqual([made.id, made.author, made.body, made.updatedAt], [5, 'alice', 'hello', '2026-01-01T00:00:01Z']);
+  assert.equal((await gh.editComment(5, 'again')).id, 5);
+  await gh.deleteComment(5);
+  assert.deepEqual(await gh.listSubIssues(7), [8, 9]);
+  await gh.addSubIssue(7, 9);
+  assert.deepEqual(calls, [
+    { args: ['api', '-X', 'POST', 'repos/owner/project/issues/7/comments', '--input', '-'], input: '{"body":"hello"}' },
+    { args: ['api', '-X', 'PATCH', 'repos/owner/project/issues/comments/5', '--input', '-'], input: '{"body":"again"}' },
+    { args: ['api', '-X', 'DELETE', 'repos/owner/project/issues/comments/5'], input: undefined },
+    { args: ['api', 'repos/owner/project/issues/7/sub_issues?per_page=100', '--paginate', '--jq', '.[].number'], input: undefined },
+    { args: ['api', 'repos/owner/project/issues/9', '--jq', '.id'], input: undefined },
+    { args: ['api', '-X', 'POST', 'repos/owner/project/issues/7/sub_issues', '--input', '-'], input: '{"sub_issue_id":4242}' },
+  ]);
 });
 
 const ARGS: Record<string, Record<string, string>> = { peers: {}, send: { to: 'builder', body: 'hi' }, inbox: {} };

@@ -115,7 +115,7 @@ export class Bus {
   private peerComments: { issue?: number; etag?: string; comments: RepoComment[] } = { comments: [] };
   private self: { peer: Peer; at: number } | undefined;
   private refreshing: Promise<unknown> = Promise.resolve();
-  /** Set when a refresh failed: the next inbox polls at once rather than answer from the cache. */
+  /** Set when a refresh failed: the next call refreshes again, and the next inbox polls at once. */
   private failed = false;
 
   constructor(options: BusOptions) {
@@ -337,14 +337,25 @@ export class Bus {
   async inbox(waitMs = 0): Promise<Message[]> {
     const sleep = this.options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
     const deadline = this.clock() + Math.min(Math.max(waitMs, 0), MAX_WAIT_MS);
+    // Whether this call read GitHub: "no messages" is never answered from the cache alone, which an unreachable
+    // GitHub would leave looking fresh.
+    let polled = false;
     for (;;) {
       const peer = await this.ensure();
       const age = this.clock() - this.loadCache().polledAt;
-      if (this.failed || age >= POLL_MS || age < 0) await this.poll();
+      if (this.failed || age >= POLL_MS || age < 0) {
+        await this.poll();
+        polled = true;
+      }
       const messages = await this.unread(peer);
       if (messages.length > 0) {
         this.markRead(messages);
         return messages;
+      }
+      if (!polled) {
+        // Too soon for another poll: wait for it rather than poll more often than every 10 seconds.
+        await sleep(Math.max(POLL_MS - age, 1));
+        continue;
       }
       const left = deadline - this.clock();
       if (left <= 0) return [];

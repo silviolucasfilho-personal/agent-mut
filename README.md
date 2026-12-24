@@ -222,8 +222,10 @@ safely, is left as it is, is named with the reason, and the command exits with 1
 project and user files the server is registered, and warns when an entry cannot be run (its program or script is
 missing, not executable or not on the PATH), naming `agent-mut mcp install`; it does not start the server.
 
-A read writes nothing: in a project without `.agent-mut/`, `agent_mut_render` without the web app answers that there
-is no workspace yet. On SIGINT or SIGTERM the server stops the run that lives in its process, finishes the queued
+A read of the workspace writes nothing: in a project without `.agent-mut/`, `agent_mut_render` without the web app
+answers that there is no workspace yet. The bus is the exception. With GitHub, a harness that connects makes the server
+a peer: this can create the bus label, the bus issue and the peer's comment on GitHub, and `agent_mut_inbox` keeps its
+cache and read state in `.agent-mut/bus/`. On SIGINT or SIGTERM the server stops the run that lives in its process, finishes the queued
 changes and exits; a second signal of the same kind ends it at once.
 
 | Tools | What they do |
