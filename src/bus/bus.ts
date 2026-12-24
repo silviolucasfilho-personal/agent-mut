@@ -17,6 +17,8 @@ export const GONE_MS = 10 * 60_000;
 export const POLL_MS = 10_000;
 export const MAX_WAIT_MS = 60_000;
 export const MAX_BODY = 8000;
+/** The longest topic and `reply_to` of a message. */
+export const MAX_SHORT = 200;
 /** A poll asks again for this much before the newest comment seen, for comments that GitHub lists late. */
 const OVERLAP_MS = 30_000;
 const PEER_ID = /^p-[a-z0-9-]{1,38}$/;
@@ -236,6 +238,9 @@ export class Bus {
     const text = input.body.replace(/\r\n/g, '\n');
     if (!text.trim()) throw new Error('The message is empty.');
     if (text.length > MAX_BODY) throw new Error(`The message has ${text.length} characters; at most ${MAX_BODY} are allowed.`);
+    for (const [name, value] of [['topic', input.topic], ['reply_to', input.replyTo]] as const) {
+      if ((value?.length ?? 0) > MAX_SHORT) throw new Error(`The ${name} has ${value!.length} characters; at most ${MAX_SHORT} are allowed.`);
+    }
     await this.ensure();
     const { to, issue } = await this.target(input.to.trim());
     const id = `m-${randomBytes(6).toString('hex')}`;

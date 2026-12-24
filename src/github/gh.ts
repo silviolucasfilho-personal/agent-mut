@@ -68,7 +68,7 @@ export function ghError(what: string, stderr: string, code: number): Error {
   const message = `${what} failed: ${stderr.trim() || `exit ${code}`}`;
   if (/rate limit|HTTP 429/i.test(stderr)) return new GitHubRateLimitError(`GitHub's rate limit is reached, try again later (${message})`);
   if (/HTTP 404/.test(stderr)) return new GitHubNotFoundError(message);
-  if (/error connecting|could not resolve|dial tcp|connection (refused|reset)|timeout|unreachable|HTTP 5\d\d/i.test(stderr)) {
+  if (/error connecting|could not resolve host|dial tcp|connection (refused|reset)|timeout|unreachable|HTTP 5\d\d/i.test(stderr)) {
     return new GitHubUnreachableError(`GitHub could not be reached (${message})`);
   }
   return new Error(message);
@@ -450,8 +450,8 @@ export class GhCli implements GitHub {
       const numbers = new Map(rows.map((row) => [row.id, Number(String(row.issue_url ?? '').split('/').pop())]));
       comments.push(...parseComments(rows).map((comment) => ({ ...comment, issue: query.issue ?? numbers.get(comment.id)! })));
       url = /<([^>]+)>;\s*rel="next"/.exec(response.headers.get('link') ?? '')?.[1];
-      // A change on a later page does not change the first page's ETag.
-      etag = page === 1 && !url ? response.headers.get('etag') : undefined;
+      // A change on a later page does not change the first page's ETag, and a full page may get a later page.
+      etag = page === 1 && !url && rows.length < 100 ? response.headers.get('etag') : undefined;
     }
     return { comments, notModified: false, etag, now };
   }

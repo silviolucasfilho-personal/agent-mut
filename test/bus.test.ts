@@ -75,6 +75,15 @@ test('gh reads comments conditionally across pages, and tells its errors apart',
   assert.ok(ghError('gh api', 'HTTP 403: API rate limit exceeded', 1) instanceof GitHubRateLimitError);
   assert.ok(ghError('gh api', 'error connecting to api.github.com', 1) instanceof GitHubUnreachableError);
   assert.ok(ghError('gh api', 'gh: Not Found (HTTP 404)', 1) instanceof GitHubNotFoundError);
+  assert.ok(ghError('gh api', 'dial tcp: lookup api.github.com: could not resolve host', 1) instanceof GitHubUnreachableError);
+  // Something that does not exist is not a GitHub that is down.
+  const missing = ghError('gh pr view', 'GraphQL: Could not resolve to a PullRequest with the number of 9. (repository.pullRequest)', 1);
+  assert.ok(!(missing instanceof GitHubUnreachableError));
+  // A full single page keeps no ETag: comment 101 lands on a second page and leaves the first unchanged.
+  const full = JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ id: i + 1, user: { login: 'alice' }, body: 'b' })));
+  answers.push({ code: 0, stderr: '', stdout: `${head}\r\n${full}` }, { code: 0, stderr: '', stdout: `${head}\r\n${row(1)}` });
+  assert.equal((await gh.readComments({ issue: 7 })).etag, undefined);
+  assert.equal((await gh.readComments({ issue: 7 })).etag, '"a"');
 });
 
 test('a marker round-trips; a broken one and one quoted inside a text are not markers', () => {
@@ -159,6 +168,8 @@ test('send reaches the four kinds of target and refuses a long body and an unkno
   assert.deepEqual([sent[0]!.marker.from, sent[0]!.marker.agent, sent[0]!.marker.topic, sent[0]!.marker.reply_to], ['p-one', 'planner', 't', 'm-0']);
   const before = github.counts.writes;
   await assert.rejects(one.bus.send({ to: 'all', body: 'x'.repeat(MAX_BODY + 1) }), /at most 8000/);
+  await assert.rejects(one.bus.send({ to: 'all', body: 'x', topic: 'x'.repeat(201) }), /topic has 201 characters; at most 200/);
+  await assert.rejects(one.bus.send({ to: 'all', body: 'x', replyTo: 'x'.repeat(201) }), /reply_to has 201 characters/);
   await assert.rejects(one.bus.send({ to: 'p-00000000', body: 'hi' }), /There is no peer/);
   assert.equal(github.counts.writes, before);
 });
