@@ -15,7 +15,7 @@ import { specProgress } from '../../core/progress.ts';
 import { CRITIC_COMMENT_MARK } from '../../core/critic.ts';
 import { DEFAULT_CHECK_TIMEOUT_SECONDS, effectiveBudgets } from '../../core/flow.ts';
 import { questionsToAnswer } from '../../core/questions.ts';
-import { dependencyGraph, pullRequestToShow } from '../../core/select.ts';
+import { dependencyGraph, dependencyTarget, pullRequestToShow } from '../../core/select.ts';
 import { specHistory, totalsLine } from '../../core/specHistory.ts';
 import type { HistoryRow, OutcomeTone } from '../../core/specHistory.ts';
 import { DEFAULT_STEPS_FILTER, buildStepsView } from '../../core/stepsView.ts';
@@ -119,7 +119,10 @@ export function specFieldsOf(store: Store): (spec: Spec) => Record<string, unkno
   const graph = dependencyGraph(store.specs(), store.flow);
   const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
   const dependents = new Map<string, number>();
-  for (const spec of [...store.specs(), ...store.archivedSpecs()]) for (const id of new Set(spec.dependencies ?? [])) dependents.set(id, (dependents.get(id) ?? 0) + 1);
+  const all = store.allSpecs();
+  for (const spec of all) {
+    for (const id of new Set((spec.dependencies ?? []).map((entry) => dependencyTarget(entry, all)?.id ?? entry))) dependents.set(id, (dependents.get(id) ?? 0) + 1);
+  }
   const costs = new Map<string, number>();
   for (const step of store.steps()) if (step.kind === 'step' && typeof step.cost === 'number') costs.set(step.spec, (costs.get(step.spec) ?? 0) + step.cost);
   const titles = new Map(store.flow.columns.map((column) => [column.id, column.title]));
@@ -529,23 +532,30 @@ function depRow(store: Store, spec: Spec): DepRow {
 
 /**
  * The Dependencies section of the spec `specId`, from the dependencies selected now (`depSel`, saved or not) and the
- * picker: the selected rows in their order (a deleted spec is `sN (missing)`); the specs on the board whose saved
+ * picker: the selected rows in their order, each with its entry as id (a deleted spec is `sN (missing)`, a `#N` that
+ * no spec here has is `#N (not a spec of this workspace)`); the specs on the board whose saved
  * dependencies hold `specId` (Blocks); and the candidates, in board order: the other specs on the board that are not
  * selected, without the last column unless `showDone`, matched by the trimmed filter (case ignored) against `#N`,
  * `sN` and the title, at most 20. The caption gives the number of matches and of candidates before the filter.
  */
 export function dependencyView(store: Store, specId: string, depSel: string[], picker: DepPicker): DependencyView {
-  const selected = depSel.map((id): DepRow => {
-    const spec = store.getSpec(id);
-    return spec ? depRow(store, spec) : { id, label: `${id} (missing)`, column: 'missing', tone: 'warn', open: [] };
+  const all = store.allSpecs();
+  const targetId = (entry: string): string => dependencyTarget(entry, all)?.id ?? entry;
+  const selected = depSel.map((entry): DepRow => {
+    const spec = dependencyTarget(entry, all);
+    // The row's id is the entry, which *Remove* sends back.
+    if (spec) return { ...depRow(store, spec), id: entry };
+    const why = entry.startsWith('#') ? 'not a spec of this workspace' : 'missing';
+    return { id: entry, label: `${entry} (${why})`, column: 'missing', tone: 'warn', open: [] };
   });
+  const chosen = new Set(depSel.map(targetId));
   const others = store
     .specs()
     .filter((spec) => spec.id !== specId)
     .sort(specOrder);
-  const blocks = others.filter((spec) => spec.dependencies?.includes(specId)).map((spec) => depRow(store, spec));
+  const blocks = others.filter((spec) => spec.dependencies?.some((entry) => targetId(entry) === specId)).map((spec) => depRow(store, spec));
   const last = store.flow.columns.at(-1)?.id;
-  const pool = others.filter((spec) => !depSel.includes(spec.id) && (picker.showDone || spec.column !== last));
+  const pool = others.filter((spec) => !chosen.has(spec.id) && (picker.showDone || spec.column !== last));
   const needle = picker.filter.trim().toLowerCase();
   const matching = pool.filter((spec) => [spec.id, spec.issue === undefined ? '' : `#${spec.issue}`, spec.title].some((text) => text.toLowerCase().includes(needle)));
   const narrow = matching.length > MAX_DEP_CANDIDATES ? ' (narrow with Filter)' : '';

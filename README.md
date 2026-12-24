@@ -247,8 +247,10 @@ order than the requests were sent.
    `filter` and `showDone`). The read-only *Dependencies* tab draws every spec, in every column,
    as a graph with its title and column: an arrow points from a spec to the spec it
    depends on, and selecting a spec opens it. Specs in a dependency cycle are
-   marked in red. A dependency on a deleted spec shows as "sN (missing)" (it cannot be
-   opened) and stays in the editor's list until you remove it.
+   marked in red. A dependency on a spec without an issue is stored as `sN`, and becomes
+   `#N` once that spec is shared. A dependency on a deleted spec shows as "sN (missing)",
+   or as "#N (not a spec of this workspace)" (neither can be opened), and stays in the
+   editor's list until you remove it.
 7. **Sync.** The workspace shares everything and pulls what others changed on its
    own; *Sync with GitHub* does it at once.
 
