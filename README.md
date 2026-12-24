@@ -269,7 +269,9 @@ tool to hand the work in yet**: a session can take a spec, work on it and give i
   harness, the claim ends with its time limit.
 - The checkout and its commits are kept, and the next take on this machine continues in it. A take first fetches the
   spec's branch and fast-forwards the local one when it is behind and nothing is uncommitted; a branch that has diverged
-  from GitHub's is refused until you merge or rebase it. When a step of agent-mut needs the branch, it removes the checkout if nothing is uncommitted; otherwise the step fails and names it.
+  from GitHub's is refused until you merge or rebase it. A directory there that is no longer a worktree of the project
+  is refused too: move it away. When a step of agent-mut needs the branch, it removes the checkout if nothing is
+  uncommitted; otherwise the step fails and names it.
 
 ## Peers and messages
 

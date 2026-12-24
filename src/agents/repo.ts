@@ -4,8 +4,8 @@
 // agent-mut, never by the model.
 
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
 import { run } from '../github/gh.ts';
 import type { ChangedFile } from '../guardrails/check.ts';
 
@@ -82,6 +82,28 @@ export async function branchLastCommit(projectDir: string, branch: string): Prom
 /** Where the checkout of a harness session is: apart from `worktrees/`, which a run clears of leftovers. */
 const sessionPath = (projectDir: string, name: string): string => join(projectDir, '.agent-mut', 'sessions', name);
 
+/**
+ * The environment that names the git dir of the worktree at `path`, found in the project repository's records: nothing
+ * in the directory is read, so what a session wrote there does not decide where git looks. Throws when `path` is not a
+ * registered worktree of the project (or is a link to another directory).
+ */
+async function sessionEnv(projectDir: string, path: string): Promise<{ env: Record<string, string> }> {
+  const records = join(resolve(projectDir, (await git(projectDir, ['rev-parse', '--git-common-dir'])).trim()), 'worktrees');
+  if (lstatSync(path).isDirectory()) {
+    for (const name of existsSync(records) ? readdirSync(records) : []) {
+      const gitDir = join(records, name);
+      try {
+        // The record names the `.git` file of its worktree.
+        const dotGit = resolve(gitDir, readFileSync(join(gitDir, 'gitdir'), 'utf8').trim());
+        if (realpathSync(dirname(dotGit)) === realpathSync(path)) return { env: { GIT_DIR: gitDir, GIT_WORK_TREE: path } };
+      } catch {
+        // A record of a worktree that is gone.
+      }
+    }
+  }
+  throw new Error(`${path} is not a worktree of this project. Move it away and take the spec again.`);
+}
+
 export class Checkout {
   readonly path: string;
   readonly branch: string | undefined;
@@ -150,9 +172,9 @@ export class Checkout {
   /**
    * The worktree of a harness session on the spec's branch, which stays until agent-mut needs the branch. One that is
    * there is used with its uncommitted work. A new branch starts at the remote's copy of it, else at `startPoint`; with
-   * `restart`, a branch without commits of its own that is not on the remote moves to `startPoint`. A branch that is
-   * behind the remote's copy is fast-forwarded, unless the checkout has uncommitted work; one that has diverged from it
-   * is refused. Returns the path and the head of the branch.
+   * `restart`, a branch without commits of its own that is not on the remote moves to `startPoint` when the checkout is
+   * made, not when it is there already. A branch that is behind the remote's copy is fast-forwarded, unless the checkout
+   * has uncommitted work; one that has diverged from it is refused. Returns the path and the head of the branch.
    */
   static async session(projectDir: string, name: string, branch: string, startPoint: string, restart: boolean): Promise<{ path: string; head: string }> {
     const path = sessionPath(projectDir, name);
@@ -160,7 +182,9 @@ export class Checkout {
     await serialized(async () => {
       await git(projectDir, ['worktree', 'prune']);
       let there = existsSync(path);
-      if (there && (await git(path, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => '')).trim() !== branch) {
+      // Git in the checkout is always told where its repository is: the session can edit the `.git` file there.
+      const own = there ? await sessionEnv(projectDir, path) : undefined;
+      if (there && (await git(path, ['symbolic-ref', '--short', '-q', 'HEAD'], own).catch(() => '')).trim() !== branch) {
         // Refused by git when it holds uncommitted work.
         await git(projectDir, ['worktree', 'remove', path]);
         there = false;
@@ -178,7 +202,8 @@ export class Checkout {
         }
       }
       if (there) {
-        if (behind && (await git(path, ['status', '--porcelain'])).trim() === '') await git(path, ['merge', '--ff-only', '-q', remote!]);
+        // Submodules are not looked into: git would run there with their own configuration.
+        if (behind && (await git(path, ['status', '--porcelain', '--ignore-submodules=all'], own)).trim() === '') await git(path, ['merge', '--ff-only', '-q', remote!], own);
         return;
       }
       const published = remote !== undefined || (await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`]));
@@ -188,7 +213,7 @@ export class Checkout {
       }
       await git(projectDir, ['worktree', 'add', path, branch]);
     });
-    return { path, head: (await git(path, ['rev-parse', 'HEAD'])).trim() };
+    return { path, head: (await git(path, ['rev-parse', 'HEAD'], await sessionEnv(projectDir, path))).trim() };
   }
 
   /** Fetches the branch and returns its ref, or undefined when GitHub has no such branch. Any other failure is thrown. */

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Checkout, branchName } from '../src/agents/repo.ts';
@@ -29,6 +29,19 @@ function project(): string {
   git(dir, 'remote', 'add', 'origin', origin);
   git(dir, 'push', '-q', '-u', 'origin', 'main');
   return dir;
+}
+
+/** A commit on the branch on GitHub that this machine has not fetched. Needs a local branch `elsewhere`. */
+function pushed(dir: string, branch: string, file: string): string {
+  git(dir, 'checkout', '-q', 'elsewhere');
+  writeFileSync(join(dir, file), 'x\n');
+  git(dir, 'add', file);
+  git(dir, 'commit', '-q', '-m', file);
+  git(dir, 'push', '-q', 'origin', `elsewhere:refs/heads/${branch}`);
+  git(dir, 'update-ref', '-d', `refs/remotes/origin/${branch}`);
+  const head = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'checkout', '-q', 'main');
+  return head;
 }
 
 /** Plan has an agent that rewrites, Build one that commits, Review one that only gives a verdict. */
@@ -281,28 +294,15 @@ test('take brings the local branch up to the one on GitHub, and refuses a diverg
   const branch = branchName(s.store.getSpec(s.ids[0]!)!);
   git(s.dir, 'branch', branch);
   git(s.dir, 'branch', 'elsewhere');
-  /** A commit on the branch on GitHub that this machine has not fetched. */
-  const pushed = (file: string): string => {
-    git(s.dir, 'checkout', '-q', 'elsewhere');
-    writeFileSync(join(s.dir, file), 'x\n');
-    git(s.dir, 'add', file);
-    git(s.dir, 'commit', '-q', '-m', file);
-    git(s.dir, 'push', '-q', 'origin', `elsewhere:refs/heads/${branch}`);
-    git(s.dir, 'update-ref', '-d', `refs/remotes/origin/${branch}`);
-    const head = git(s.dir, 'rev-parse', 'HEAD');
-    git(s.dir, 'checkout', '-q', 'main');
-    return head;
-  };
-
   // Without a checkout yet.
-  const newer = pushed('one.txt');
+  const newer = pushed(s.dir, branch, 'one.txt');
   const first = await takeSpec(one, `#${issue}`);
   assert.equal(git(first.checkout.path, 'rev-parse', 'HEAD'), newer);
   assert.equal((await one.bus.stepBaseline(issue, 'build'))!.head, newer);
   await giveUp(one, `#${issue}`, first.claim, 'next');
 
   // In the checkout that is there.
-  const newest = pushed('two.txt');
+  const newest = pushed(s.dir, branch, 'two.txt');
   const second = await takeSpec(one, `#${issue}`);
   assert.equal(git(second.checkout.path, 'rev-parse', 'HEAD'), newest);
   await giveUp(one, `#${issue}`, second.claim, 'next');
@@ -310,9 +310,62 @@ test('take brings the local branch up to the one on GitHub, and refuses a diverg
   writeFileSync(join(second.checkout.path, 'local.txt'), 'local\n');
   git(second.checkout.path, 'add', '-A');
   git(second.checkout.path, 'commit', '-q', '-m', 'local');
-  pushed('three.txt');
+  pushed(s.dir, branch, 'three.txt');
   await assert.rejects(takeSpec(one, `#${issue}`), /have diverged/);
   assert.equal((await nextWork(s.session('p-two'))).length, 1);
+});
+
+/** A spec taken and given up, so that its session checkout is there, with the branch `elsewhere` for `pushed`. */
+async function checkedOut() {
+  const s = await board([{ title: 'Greet', column: 'build' }]);
+  const issue = s.issues[0]!;
+  const one = s.session('p-one');
+  git(s.dir, 'branch', 'elsewhere');
+  const brief = await takeSpec(one, `#${issue}`);
+  await giveUp(one, `#${issue}`, brief.claim, 'next');
+  /** What the user's own checkout is at and holds. */
+  const main = () => [git(s.dir, 'symbolic-ref', 'HEAD'), git(s.dir, 'rev-parse', 'HEAD'), git(s.dir, 'status', '--porcelain')];
+  return { ...s, issue, one, ...brief.checkout, main };
+}
+
+test('take runs nothing from the configuration that a session put in its checkout', async () => {
+  const s = await checkedOut();
+  const newer = pushed(s.dir, s.branch, 'one.txt');
+  // The `.git` file is replaced by a repository of the session's own, on the same branch, with a command to run.
+  const elsewhere = tempProject();
+  const marker = join(elsewhere, 'ran');
+  const script = join(elsewhere, 'monitor.sh');
+  writeFileSync(script, `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+  rmSync(join(s.path, '.git'));
+  git(s.path, 'init', '-q');
+  git(s.path, 'symbolic-ref', 'HEAD', `refs/heads/${s.branch}`);
+  git(s.path, 'config', 'core.fsmonitor', script);
+  const before = s.main();
+
+  await takeSpec(s.one, `#${s.issue}`);
+  assert.ok(!existsSync(marker));
+  assert.deepEqual(s.main(), before);
+  // The project's repository was used: its branch is the one that moved.
+  assert.equal(git(s.dir, 'rev-parse', `refs/heads/${s.branch}`), newer);
+});
+
+test('take refuses a session checkout whose `.git` is gone and leaves the main checkout alone', async () => {
+  const s = await checkedOut();
+  pushed(s.dir, s.branch, 'one.txt');
+  rmSync(join(s.path, '.git'));
+  const before = s.main();
+  await assert.rejects(takeSpec(s.one, `#${s.issue}`), /is not a worktree of this project/);
+  assert.deepEqual(s.main(), before);
+});
+
+test('a checkout with uncommitted work that is behind is neither moved nor cleaned', async () => {
+  const s = await checkedOut();
+  const head = git(s.path, 'rev-parse', 'HEAD');
+  writeFileSync(join(s.path, 'draft.txt'), 'draft\n');
+  pushed(s.dir, s.branch, 'one.txt');
+  await takeSpec(s.one, `#${s.issue}`);
+  assert.equal(git(s.path, 'rev-parse', 'HEAD'), head);
+  assert.equal(readFileSync(join(s.path, 'draft.txt'), 'utf8'), 'draft\n');
 });
 
 test('the MCP tools next_work, take and give_up', async () => {
@@ -335,6 +388,9 @@ test('the MCP tools next_work, take and give_up', async () => {
   assert.equal(taken.isError, undefined, taken.content[0]!.text);
   assert.match(taken.content[0]!.text, /Write the plan\.[\s\S]*<spec-\w+>\nText\./);
   assert.equal((await call('take', { spec })).isError, true);
+  const moved = await call('spec_move', { card: s.ids[0]!, column: 'build' });
+  assert.equal(moved.isError, true);
+  assert.match(moved.content[0]!.text, /That claim is yours: call agent_mut_give_up/);
   const given = await call('give_up', { spec, claim: taken.structuredContent.claim as string, reason: 'later' });
   assert.equal(given.isError, undefined, given.content[0]!.text);
   assert.match((await call('next_work')).content[0]!.text, /Plan me/);

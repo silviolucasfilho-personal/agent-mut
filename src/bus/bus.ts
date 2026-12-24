@@ -454,8 +454,10 @@ export class Bus {
   }
 
   private heldBy(issue: number, { marker }: Claim): HeldError {
-    // Our own claim without a time limit does not end by itself while this process lives.
-    const release = marker.peer === this.id && marker.minutes === undefined ? ' That claim is yours: call agent_mut_release for it first.' : '';
+    // Our own claim without a time limit does not end by itself while this process lives. One with a time limit is a
+    // session's, which `give_up` ends.
+    const tool = marker.minutes === undefined ? 'call agent_mut_release for it first' : 'call agent_mut_give_up with the claim id from agent_mut_take to release it';
+    const release = marker.peer === this.id ? ` That claim is yours: ${tool}.` : '';
     return new HeldError(`#${issue} is held by ${holderOf(marker)}.${release}`);
   }
 
