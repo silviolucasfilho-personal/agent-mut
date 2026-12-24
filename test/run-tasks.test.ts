@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -90,6 +90,35 @@ test('a run does the tasks of its agent and sends each result to its asker', asy
   assert.deepEqual([run.use.agentRuns, run.use.modelRuns, run.specs], [2, 2, []]);
   assert.equal(s.store.getSpec(s.id)!.column, 'done');
   assert.equal(s.github.pullRequests.length, 0);
+});
+
+test('a session can delegate while a run of the same process does a task', async () => {
+  const s = await setup();
+  const { task } = await delegate(s.asker, { request: 'Do.', agent: 'helper' });
+  const more: string[] = [];
+  s.llm.work = async () => {
+    // The run claims with the bus of this session.
+    assert.deepEqual((await s.tasks())[0]!.holder, { peer: 'p-run', live: true });
+    more.push((await delegate(s.runner, { request: 'More.', harness: 'codex' })).task);
+    return ANSWER;
+  };
+  await s.run();
+  assert.deepEqual((await s.tasks()).map((t) => [t.id, t.done]), [[task, true], [more[0], false]]);
+});
+
+test('a harness without tools opens no checkout', async () => {
+  const s = await setup();
+  s.store.saveAgent({ ...s.helper, harness: 'pi' });
+  s.runner.lookup = () => true;
+  const { task } = await delegate(s.asker, { request: 'Do.', agent: 'helper' });
+  let checkout: boolean | undefined;
+  s.llm.json = async () => {
+    checkout = existsSync(join(s.store.projectDir, '.agent-mut', 'worktrees', `task-${task}`));
+    return ANSWER.answer;
+  };
+  await s.run();
+  assert.equal(checkout, false);
+  assert.equal((await s.tasks())[0]!.done, true);
 });
 
 test('a run leaves a task for a missing or external agent, and one that another worker holds', async () => {

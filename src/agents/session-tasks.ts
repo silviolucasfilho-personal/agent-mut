@@ -44,7 +44,9 @@ export async function delegate(context: Context, input: { request: string; spec?
     if (known.external) throw new Error(`The agent "${agent}" is external, so no run starts it: delegate to a harness instead.`);
   }
   const { tasks } = await bus.delegations();
-  if (tasks.some((task) => !task.done && task.holder?.peer === bus.id)) {
+  // A session can take only a task addressed to a harness: the claim on a task for an agent is a run's, which may be a
+  // run of this process, with the same peer.
+  if (tasks.some((task) => !task.done && task.toAgent === undefined && task.holder?.peer === bus.id)) {
     throw new Error('You hold a delegated task, and a delegated task cannot delegate again; hand it in or give it up first.');
   }
   const issue = spec === undefined ? undefined : await bus.specIssue(spec);

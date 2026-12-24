@@ -159,7 +159,8 @@ export async function doTask(context: Context, found: Delegation, run: TaskRun):
       schema: TASK_SCHEMA,
       signal: stop.signal,
     };
-    const checkout = await Checkout.open(store.projectDir, `task-${id}`, undefined, await startPoint(context, { fromDefault: true }));
+    // Opened for the first harness that has tools; a list may move from one without to one with them.
+    const opened: Checkout[] = [];
     let answer: unknown;
     try {
       let meta: LlmMeta = {};
@@ -174,7 +175,8 @@ export async function doTask(context: Context, found: Delegation, run: TaskRun):
           };
           // A harness without tools cannot look at the repository.
           if (!TOOL_HARNESSES.includes(chain.current)) return context.llm.json(sent);
-          const worked = await context.llm.work({ ...sent, cwd: checkout.path, tools: 'read' });
+          if (opened.length === 0) opened.push(await Checkout.open(store.projectDir, `task-${id}`, undefined, await startPoint(context, { fromDefault: true })));
+          const worked = await context.llm.work({ ...sent, cwd: opened[0]!.path, tools: 'read' });
           reportDenied(context, agent, worked.denied);
           return worked.answer;
         });
@@ -182,7 +184,7 @@ export async function doTask(context: Context, found: Delegation, run: TaskRun):
         usage.add(meta);
       }
     } finally {
-      await checkout.close();
+      await opened[0]?.close();
     }
     // An agent that answered in spite of the abort is stopped all the same.
     if (timeStop) throw new BudgetStop('spec', timeStop);

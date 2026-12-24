@@ -407,7 +407,7 @@ export class RunController {
       if (signal.aborted) return;
       const spent = specId && specLimitReached(store.usage(specId), effectiveBudgets(store.flow).spec, 'modelRun');
       if (spent) return this.step(runId, `left the delegated task ${task.id}: budget reached, ${spent}`, specId);
-      const starting =(): void => {
+      const starting = (): void => {
         const run = store.getRun(runId)!;
         const reached = runLimitReached(run.use, (Date.now() - Date.parse(run.startedAt)) / 1000, effectiveBudgets(store.flow).run);
         if (reached) {
