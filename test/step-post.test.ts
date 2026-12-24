@@ -112,6 +112,16 @@ test('a step of a spec with no issue stays local', async () => {
   assert.equal(w.github.remoteComments.length, 0);
 });
 
+test('a step run before its spec was shared is posted once, on the new issue, when the spec is shared', async () => {
+  const w = await planned(false);
+  await w.run();
+  await syncAll(w.store, w.github);
+  await syncAll(w.store, w.github);
+  const issue = w.store.getSpec(w.spec.id)!.issue!;
+  const [record] = w.store.steps().filter((entry) => entry.kind === 'step');
+  assert.deepEqual(posts(w.github).map((c) => [c.number, parseStepComment(c.body)!.id]), [[issue, record!.id]]);
+});
+
 for (const mode of ['failAfterWrites', 'loseReplyAt'] as const) {
   test(`a post that fails (${mode}) does not fail the step and appears exactly once after later syncs`, async () => {
     const w = await planned();

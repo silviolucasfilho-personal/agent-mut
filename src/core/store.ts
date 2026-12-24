@@ -1270,7 +1270,7 @@ export class Store extends EventEmitter {
     return this.logEntries;
   }
 
-  // Step ledger: `.agent-mut/steps.jsonl`, of this machine only; sync never reads it
+  // Step ledger: `.agent-mut/steps.jsonl`, of this machine; sync posts its flagged step records as comments and reads nothing back
 
   /** Every entry of the ledger, in the order it was appended. */
   steps(): LedgerEntry[] {
