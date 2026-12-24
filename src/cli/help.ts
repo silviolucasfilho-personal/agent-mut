@@ -8,7 +8,8 @@ Usage:
   agent-mut doctor [--json]      Check that this machine and workspace can do what the flow asks, and say what to fix;
                                  exits with 1 when a check fails. Run it first when something does not work
   agent-mut sync                 Share and pull specs, the flow and the agents through GitHub issues
-  agent-mut rebuild              Recreate .agent-mut/ from GitHub (the workspace must not be running); clears nothing
+  agent-mut rebuild [--push-history]  Recreate .agent-mut/ from GitHub (the workspace must not be running); clears
+                                 nothing. --push-history also posts the old step and run records of this machine
   agent-mut project connect [number]  Show the board on a GitHub Project: link that one, or create one
   agent-mut spec new <title>     Create a spec in the first column (reads the body from stdin when piped)
   agent-mut status               Print the board
@@ -100,6 +101,7 @@ export const OPTIONS = {
   'no-github': { type: 'boolean', default: false },
   'no-auto-sync': { type: 'boolean', default: false },
   'dry-run': { type: 'boolean', default: false },
+  'push-history': { type: 'boolean', default: false },
   'sync-interval': { type: 'string', default: '60' },
   model: { type: 'string' },
   'max-specs': { type: 'string' },

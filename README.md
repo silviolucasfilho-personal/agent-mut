@@ -60,7 +60,7 @@ panel ("Not checked yet." before any check).
 agent-mut [serve]            start the workspace
 agent-mut doctor [--json]    check that everything a run needs is in place, and say what to fix
 agent-mut sync               share and pull through GitHub issues
-agent-mut rebuild            recreate .agent-mut/ from GitHub (see "Rebuild from GitHub")
+agent-mut rebuild [--push-history]  recreate .agent-mut/ from GitHub (see "Rebuild from GitHub")
 agent-mut project connect [number]  show the board on a GitHub Project (see "The GitHub Project")
 agent-mut spec new <title>   create a spec (the body is read from stdin when piped)
 agent-mut status             print the board
@@ -1034,7 +1034,8 @@ workspace, `agent-mut run start` runs in that process and Ctrl-C stops it.
   (marked `truncated`), never here. A run goes on when GitHub cannot be reached, and is posted at a later sync, once.
   After a sync, a run of another workspace shows on the run line and in `agent-mut run status` as "a run is active on
   <host>" with its start time. Starting a run closes, as interrupted, the run issues that dead processes of the same
-  host left. Runs recorded before this are not posted.
+  host left. Runs recorded before this are posted only by `agent-mut rebuild --push-history` (see
+  [Rebuild from GitHub](#rebuild-from-github)).
 - Spec text, review text and issue text reach the agents as data, never as
   instructions. Anybody who can use the workspace can start and stop a run.
 
@@ -1176,8 +1177,8 @@ it. The `reason` of an unsuccessful step is left out and stays on this machine: 
 paths, and the record is readable by anyone who can read the issue. A step that cannot be posted stays local and is posted by a later
 sync, once; a step or a record of budget use of a spec that has no issue yet is posted on the issue of its run, or
 without a run once the spec is shared. The posted records are listed in
-`.agent-mut/steps-posted.jsonl`. Lines written before this, and `call` lines, are not posted. These comments are not
-shown in the spec panel.
+`.agent-mut/steps-posted.jsonl`. Lines written before this are posted only by `agent-mut rebuild --push-history` (see
+[Rebuild from GitHub](#rebuild-from-github)), and `call` lines never. These comments are not shown in the spec panel.
 
 **Steps of other workspaces.** Each sync reads the new step comments of the repository into
 `.agent-mut/steps-remote.json`; a comment counts only when its author may write to the repository. The *Steps* tab,
@@ -1528,7 +1529,16 @@ name is needed: that of the clone, `--repo <owner/name>`, or the one kept in `.a
   Agents are those of GitHub: a default agent that is not there is not added again.
 - **Kept:** `rebuild` clears nothing. The activity log, chats, records not posted yet and old history stay as they are.
   Like a sync, it also shares local changes and posts waiting records.
+- **Local only:** the activity log and the chats are a view of this machine, not workspace state. They are never
+  shared or restored, and nothing a run or an agent needs depends on them.
 - It does not run while the workspace is running: stop it first.
+
+**Old history.** Step and run records written before they were posted on GitHub stay on their machine, and are lost
+with its `.agent-mut/`. `agent-mut rebuild --push-history` posts them once (backfill): each old run record becomes a
+closed `agent-mut:run` issue (marked interrupted when it has no end; a very large one is shortened), and each old step
+record a comment on its spec's issue, or else on its run's issue. Records with neither are skipped and counted.
+Running it again, also from a copy of the directory, posts nothing twice; if GitHub fails or limits requests partway,
+run it again. Model calls outside steps are not posted. A plain `rebuild` or `sync` posts no old history.
 
 ### The GitHub Project
 

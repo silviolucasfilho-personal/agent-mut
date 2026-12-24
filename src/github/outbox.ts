@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { encodeStepComment, stepsOf, writerCheck } from '../bus/marker.ts';
+import { recordIds } from '../core/ledger.ts';
 import type { StepEntry, UsageEntry } from '../core/ledger.ts';
 import type { Store } from '../core/store.ts';
 import { GitHubRateLimitError, GitHubUnreachableError } from './gh.ts';
@@ -26,6 +27,8 @@ export interface FlushResult {
   posted: number;
   /** Why records stay unposted. */
   problem?: string;
+  /** With the `history` option: what of the old records was posted now, and how many have no issue to go on. */
+  history?: { runs: number; steps: number; skipped: number };
 }
 
 function postedIds(path: string): Set<string> {
@@ -49,22 +52,40 @@ function postedIds(path: string): Set<string> {
 
 type Posted = (StepEntry | UsageEntry) & { id: string; reason?: string };
 
-/**
- * The flagged records that are not posted and have an issue to go on: `target`. `issue` is the spec's, and is absent for
- * a record that goes on its run's issue.
- */
-function pending(store: Store): Array<{ entry: Posted; target: number; issue?: number }> {
+interface Unposted {
+  entry: Posted;
+  /** A record without the flag: old history. */
+  old: boolean;
+  /** The issue to post on; absent when there is none. */
+  target?: number;
+  /** The spec's issue, absent for a record that goes on its run's issue. */
+  issue?: number;
+}
+
+/** The flagged records that are not posted, and with `history` the old ones too. */
+function unposted(store: Store, history: boolean): Unposted[] {
   const posted = postedIds(join(store.dir, POSTED_FILE));
   const runs = postedRuns(store);
-  return store.localRecords().flatMap((entry) => {
-    if (entry.kind === 'call' || !entry.outbox || entry.id === undefined || posted.has(entry.id)) return [];
+  const records = store.localRecords();
+  const ids = history ? recordIds(records) : [];
+  const uncounted = store.uncounted();
+  return records.flatMap((entry, i) => {
+    if (entry.kind === 'call' || (!entry.outbox && !history)) return [];
+    const old = !entry.outbox;
+    const id = old ? ids[i] : entry.id;
+    if (id === undefined || posted.has(id)) return [];
     // A spec that was shared after the step ran has its issue by now.
     const issue = entry.issue ?? store.getSpec(entry.spec)?.issue;
     const run = entry.run !== undefined ? runs.get(entry.run)?.issue : undefined;
-    const target = issue ?? run;
-    return target === undefined ? [] : [{ entry: { ...entry, id: entry.id }, target, issue }];
+    // What the budgets here count no more must count nothing on the other workspaces either.
+    const used = old && uncounted.has(id) ? { used: { modelRuns: 0, attempts: 0, seconds: 0 } } : {};
+    return [{ entry: { ...entry, ...used, id }, old, target: issue ?? run, issue }];
   });
 }
+
+/** The records that are to be posted and have an issue to go on. */
+const pending = (store: Store, history = false): Array<Unposted & { target: number }> =>
+  unposted(store, history).filter((record): record is Unposted & { target: number } => record.target !== undefined);
 
 /** Whether the process that wrote the lock is gone, or the lock is too old to be at work. */
 function abandoned(path: string, owner: string): boolean {
@@ -121,13 +142,15 @@ function holds(path: string, token: string): boolean {
 /**
  * Posts every unposted run and record, under the lock. Never throws: what could not be posted stays for the next time.
  * With `closeDead` (at the start of a run), the run issues that dead processes of this host left are closed afterwards.
+ * With `history` (`rebuild --push-history`), the old records without the flag are posted too.
  */
-export async function flushOutbox(store: Store, github: GitHub, options: { waitMs?: number; closeDead?: boolean } = {}): Promise<FlushResult> {
-  const result: FlushResult = { posted: 0 };
+export async function flushOutbox(store: Store, github: GitHub, options: { waitMs?: number; closeDead?: boolean; history?: boolean } = {}): Promise<FlushResult> {
+  const history = options.history ? { runs: 0, steps: 0, skipped: 0 } : undefined;
+  const result: FlushResult = { posted: 0, ...(history ? { history } : {}) };
   const path = join(store.dir, LOCK_FILE);
   let token: string | undefined;
   try {
-    if (!options.closeDead && pending(store).length === 0 && pendingRuns(store).length === 0) return result;
+    if (!options.closeDead && !history && pending(store).length === 0 && pendingRuns(store).length === 0) return result;
     mkdirSync(store.dir, { recursive: true });
     token = await lock(path, options.waitMs ?? WAIT_MS);
     if (token === undefined) return { ...result, problem: 'another process is posting steps' };
@@ -137,14 +160,16 @@ export async function flushOutbox(store: Store, github: GitHub, options: { waitM
     const trusted = async (login: string): Promise<boolean> => login === (me ??= await github.currentLogin()) || (await isWriter(login));
     const held = token;
     // Runs first: a step of a spec with no issue goes on the issue of its run.
-    result.problem = await postRuns(store, github, () => holds(path, held));
+    result.problem = await postRuns(store, github, () => holds(path, held), history);
     if (options.closeDead) {
       const problem = await closeDeadRuns(store, github, () => holds(path, held));
       result.problem ??= problem;
     }
-    const byIssue = new Map<number, Array<{ entry: Posted; issue?: number }>>();
+    const byIssue = new Map<number, Unposted[]>();
     // Read again under the lock: the holder before us may have posted some.
-    for (const { entry, target, issue } of pending(store)) byIssue.set(target, [...(byIssue.get(target) ?? []), { entry, issue }]);
+    for (const record of pending(store, options.history)) byIssue.set(record.target, [...(byIssue.get(record.target) ?? []), record]);
+    // After the runs: a step of a spec with no issue can go on the issue its old run has now.
+    if (history) history.skipped = unposted(store, true).filter((record) => record.old && record.target === undefined).length;
     const confirm = (id: string): void => {
       appendFileSync(join(store.dir, POSTED_FILE), `${JSON.stringify({ id })}\n`);
       result.posted++;
@@ -152,7 +177,7 @@ export async function flushOutbox(store: Store, github: GitHub, options: { waitM
     for (const [target, entries] of byIssue) {
       try {
         const there = new Set((await stepsOf((await github.readComments({ issue: target })).comments, trusted)).map((record) => record.id));
-        for (const { entry: record, issue } of entries) {
+        for (const { entry: record, old, issue } of entries) {
           // The free text of a failure stays on this machine: it can hold error output with local paths, and anyone who
           // can read the issue can read the hidden record.
           const { outbox: _outbox, reason: _reason, ...entry } = record;
@@ -164,6 +189,7 @@ export async function flushOutbox(store: Store, github: GitHub, options: { waitM
           // On a run issue the record names no issue: the spec has none.
           await github.createComment(target, encodeStepComment({ v: 1, ...entry, ...(issue === undefined ? {} : { issue }) }));
           confirm(entry.id);
+          if (old && history) history.steps++;
         }
       } catch (error) {
         result.problem = error instanceof Error ? error.message : String(error);
