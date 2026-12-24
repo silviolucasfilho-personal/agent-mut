@@ -7,9 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { ACTIONS, TOOL_DEFS } from '../src/agents/action-registry.ts';
 import { originSuffix, parseActivity } from '../src/core/activity.ts';
 import { Store } from '../src/core/store.ts';
-import { toolList } from '../src/mcp/tools.ts';
+import { noopLangfuse } from '../src/langfuse.ts';
+import { createTools, toolList } from '../src/mcp/tools.ts';
 import { createApp } from '../src/server.ts';
-import { anyProgram, FakeLlm, tempProject, until } from './helpers.ts';
+import { anyProgram, FakeGitHub, FakeLlm, tempProject, until } from './helpers.ts';
 
 const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
 
@@ -199,4 +200,101 @@ test('tool schemas come from the registry, and an action without one fails', () 
   assert.equal(schemas.get('agent_mut_act'), TOOL_DEFS.act!.input);
   const { 'spec.move': _removed, ...without } = ACTIONS;
   assert.throws(() => toolList(without), /no schema for the action spec\.move/);
+});
+
+// The tools, called without a process and without a web app (port 1 has none).
+
+/** A model whose first answer waits for `release`, so that a run is still going when the test looks. */
+class HeldLlm extends FakeLlm {
+  release!: () => void;
+  private readonly gate = new Promise<void>((resolve) => (this.release = resolve));
+  override async json(request: Parameters<FakeLlm['json']>[0]): Promise<unknown> {
+    await this.gate;
+    return super.json(request);
+  }
+}
+
+function offline(options: { llm?: FakeLlm; github?: FakeGitHub } = {}) {
+  const dir = tempProject();
+  const shared: string[][] = [];
+  const tools = createTools({
+    projectDir: dir,
+    port: 1,
+    github: options.github,
+    newLlm: () => options.llm ?? new FakeLlm(),
+    apiKeySet: false,
+    langfuse: noopLangfuse,
+    reader: undefined,
+    share: async (store) => {
+      shared.push(store.specs().map((spec) => spec.title));
+      return undefined;
+    },
+  });
+  const call = (name: string, args: Record<string, unknown> = {}) => tools.call(`agent_mut_${name}`, args as never, 'mcp:test')!;
+  return { dir, tools, call, shared, spec: (title: string) => new Store(dir).specs().find((s) => s.title === title)! };
+}
+
+test('spec_save and spec_move change the files, and each successful change is shared; a refused one is not', async () => {
+  const t = offline();
+  await t.call('spec_new', { title: 'Login', body: 'v1' });
+  const id = t.spec('Login').id;
+  assert.equal(t.shared.length, 1);
+
+  const saved = await t.call('spec_save', { id, title: 'Sign in', body: 'v2' });
+  assert.equal(saved.isError, undefined, saved.content[0]!.text);
+  assert.deepEqual([t.spec('Sign in').body, t.shared.length], ['v2', 2]);
+
+  // No agent on Build in a fresh flow, so the move starts nothing.
+  const moved = await t.call('spec_move', { card: id, column: 'build' });
+  assert.equal(moved.isError, undefined, moved.content[0]!.text);
+  assert.deepEqual([t.spec('Sign in').column, t.shared.length], ['build', 3]);
+
+  const refused = await t.call('spec_move', { card: id, column: 'nowhere' });
+  assert.equal(refused.isError, true);
+  assert.deepEqual([t.spec('Sign in').column, t.shared.length], ['build', 3]);
+});
+
+test('sync sends the specs to GitHub', async () => {
+  const github = new FakeGitHub();
+  const t = offline({ github });
+  await t.call('spec_new', { title: 'Login', body: 'v1' });
+  const synced = await t.call('sync');
+  assert.equal(synced.isError, undefined, synced.content[0]!.text);
+  assert.ok(github.issues.some((issue) => issue.title === 'Login'));
+  assert.equal(typeof t.spec('Login').issue, 'number');
+});
+
+test('a run without the web app: run_start returns at once, a change during it is kept, run_stop reaches it, and idle waits', async () => {
+  const llm = new HeldLlm([{ body: 'rewritten', comment: 'done' }]);
+  const t = offline({ llm });
+  await t.call('spec_new', { title: 'Login', body: 'v1' });
+  const sharedBefore = t.shared.length;
+
+  const started = await t.call('run_start');
+  assert.equal(started.isError, undefined, started.content[0]!.text);
+  await until(() => new Store(t.dir).specs().some((spec) => spec.title === 'Login' && spec.column === 'spec'));
+
+  // The run is still going: its agent waits for the model. A change now uses the same workspace.
+  const during = await t.call('spec_new', { title: 'Second', body: '' });
+  assert.equal(during.isError, undefined, during.content[0]!.text);
+  let idle = false;
+  void t.tools.idle().then(() => (idle = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(idle, false);
+
+  // run_stop answers once the agent has ended; this fake model ends when it is released, a real one when it is aborted.
+  const stopping = t.call('run_stop');
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  llm.release();
+  const stopped = await stopping;
+  assert.equal(stopped.isError, undefined, stopped.content[0]!.text);
+  await t.tools.idle();
+  assert.equal(idle, true);
+
+  const after = new Store(t.dir);
+  assert.deepEqual(after.specs().map((spec) => spec.title).sort(), ['Login', 'Second']);
+  assert.equal(after.runs()[0]?.status, 'stopped');
+  // Shared again once the run has ended.
+  assert.ok(t.shared.length > sharedBefore);
+  assert.ok(t.shared.at(-1)!.includes('Second'));
 });

@@ -194,7 +194,11 @@ Each result has text and `structuredContent`. A refused action or a wrong input 
 one (on `--port`), so open browsers update, and through `.agent-mut/` when there is none; they run one at a time in the
 order received. Their Activity lines end with "from <harness> over MCP" (`"origin": "mcp:<harness>"`), the harness
 being the client name of `initialize`, or "unknown". Without a running workspace a run lives in the server process: it
-ends when the harness stops the server.
+ends when the harness stops the server. If the web app is started while such a run is going, `agent_mut_run_stop` goes
+to the web app and answers that no run is going; stop the harness's server to end that run. `agent_mut_run_stop`
+answers once the run's agent has ended. Requests are answered one message at a time: a JSON-RPC batch (an array) is
+refused with `-32600`, also for a client that negotiated protocol `2025-03-26`, and answers may arrive in another
+order than the requests were sent.
 
 ## The flow
 
