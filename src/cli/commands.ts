@@ -7,6 +7,8 @@ import { basename, join } from 'node:path';
 import type { parseArgs } from 'node:util';
 import { inputRefusal } from '../agents/action-registry.ts';
 import { runController, runInProgress } from '../agents/builtin.ts';
+import { Bus, cliPeerId, newPeerId } from '../bus/bus.ts';
+import { BUS_OPS, runBusOp } from '../bus/ops.ts';
 import type { ClaudeCli } from '../agents/llm.ts';
 import { describeRun } from '../agents/run.ts';
 import { renderReport, runReportData } from '../agents/run-report.ts';
@@ -122,7 +124,8 @@ export async function mcp(ctx: CommandContext, share: (store: Store) => Promise<
   // stdout carries the protocol only: whatever else would be printed there goes to stderr.
   const stdout = process.stdout.write.bind(process.stdout);
   process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
-  const tools = createTools({ projectDir: store.projectDir, port, github, newLlm: () => newLlm(values.model), apiKeySet: anthropicApi !== undefined, langfuse, reader: langfuseReader, share });
+  const newBus = github && ((harness: string) => busFor(store, github, { id: newPeerId(), harness, agent: process.env.AGENT_MUT_AGENT }));
+  const tools = createTools({ projectDir: store.projectDir, port, github, newLlm: () => newLlm(values.model), apiKeySet: anthropicApi !== undefined, langfuse, reader: langfuseReader, share, newBus });
   // A signal stops the run of this process as Ctrl-C stops `run start`; the queued changes are finished either way.
   const stop = new AbortController();
   onStopSignal(['SIGINT', 'SIGTERM'], () => {
@@ -133,6 +136,44 @@ export async function mcp(ctx: CommandContext, share: (store: Store) => Promise<
   // The last answers leave before the process ends.
   await new Promise<void>((resolve) => stdout('', () => resolve()));
   return 0;
+}
+
+const busFor = (store: Store, github: GitHub, peer: { id: string; harness: string; agent?: string }): Bus =>
+  new Bus({ github, dir: store.dir, isAgent: (name) => store.getAgent(name) !== undefined, ...peer });
+
+/** `agent-mut bus peers|send|inbox [json]`: the operations of the MCP tools, as the peer saved in the workspace. */
+export async function bus(
+  ctx: Pick<CommandContext, 'values' | 'positionals' | 'store' | 'github'>,
+  env: Record<string, string | undefined> = process.env,
+  out: (text: string) => void = (text) => void process.stdout.write(text),
+  err: (text: string) => void = (text) => void process.stderr.write(text),
+): Promise<number> {
+  const { values, positionals, store, github } = ctx;
+  const name = positionals[1] ?? '';
+  if (!Object.hasOwn(BUS_OPS, name)) {
+    err(`Usage: agent-mut bus ${Object.keys(BUS_OPS).join('|')} [json] [--json]\n`);
+    return 2;
+  }
+  let args: unknown;
+  try {
+    args = JSON.parse(positionals[2] ?? ((name === 'send' ? await stdinText() : '') || '{}'));
+  } catch {
+    err('The input is not valid JSON.\n');
+    return 2;
+  }
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+    err('The input must be a JSON object.\n');
+    return 2;
+  }
+  try {
+    const peer = github && busFor(store, github, { id: cliPeerId(store.dir, env), harness: 'cli', agent: env.AGENT_MUT_AGENT });
+    const { text, data } = await runBusOp(peer, name, args as JsonObject);
+    out(`${values.json ? JSON.stringify(data, null, 2) : text}\n`);
+    return 0;
+  } catch (error) {
+    err(`${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
 }
 
 /** `--dry-run` of a command that is an action: the checks, what would change, and no change. */

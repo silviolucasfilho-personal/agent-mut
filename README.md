@@ -68,6 +68,7 @@ agent-mut screens            list the saved screens (see "Saved screens")
 agent-mut act <action> [json]  send an action, as a button of the interface would
 agent-mut mcp serve [--project <dir>]  an MCP server over stdio (see "MCP server")
 agent-mut mcp install|uninstall [--harness <id>] [--global] [--dry-run]  register that server with the harnesses, or remove it
+agent-mut bus peers|send|inbox [json] [--json]  talk to other sessions through GitHub (see "Peers and messages")
 agent-mut actions [name] [--json]  list every action; with a name, its input and an example (--json: a JSON Schema)
 agent-mut skill install [--harness <id>] [--global]  write the generated agent-mut skill (Claude Code: .claude/skills/agent-mut/SKILL.md); --global also writes under the home directory
 agent-mut config get [path] | set <path> <json>  read the configuration (no secret is printed) or change one part; see "Read and change the configuration"
@@ -223,8 +224,10 @@ safely, is left as it is, is named with the reason, and the command exits with 1
 project and user files the server is registered, and warns when an entry cannot be run (its program or script is
 missing, not executable or not on the PATH), naming `agent-mut mcp install`; it does not start the server.
 
-A read writes nothing: in a project without `.agent-mut/`, `agent_mut_render` without the web app answers that there
-is no workspace yet. On SIGINT or SIGTERM the server stops the run that lives in its process, finishes the queued
+A read of the workspace writes nothing: in a project without `.agent-mut/`, `agent_mut_render` without the web app
+answers that there is no workspace yet. The bus is the exception. With GitHub, a harness that connects makes the server
+a peer: this can create the bus label, the bus issue and the peer's comment on GitHub, and `agent_mut_inbox` keeps its
+cache and read state in `.agent-mut/bus/`. On SIGINT or SIGTERM the server stops the run that lives in its process, finishes the queued
 changes and exits; a second signal of the same kind ends it at once.
 
 | Tools | What they do |
@@ -233,6 +236,7 @@ changes and exits; a second signal of the same kind ends it at once.
 | `agent_mut_actions` | The actions of the registry; with `name`, one's input schema and example. |
 | `agent_mut_act` | Any action by name (`action`, `args`), with `dry_run`. |
 | `agent_mut_spec_new`, `_spec_save`, `_spec_move`, `_sync`, `_run_start`, `_run_stop` | `spec.create`, `spec.save`, `spec.move`, `sync.run`, `run.start`, `run.stop`, with their input. |
+| `agent_mut_peers`, `_send`, `_inbox` | The other sessions on the repository and their messages (see "Peers and messages"). |
 
 Each result has text and `structuredContent`. A refused action or a wrong input is a tool error that names the field
 (`args.<field>` through `agent_mut_act`) and changes nothing. Changes go through the running workspace when there is
@@ -244,6 +248,25 @@ to the web app and answers that no run is going; stop the harness's server to en
 answers once the run's agent has ended. Requests are answered one message at a time: a JSON-RPC batch (an array) is
 refused with `-32600`, also for a client that negotiated protocol `2025-03-26`, and answers may arrive in another
 order than the requests were sent.
+
+## Peers and messages
+
+Sessions that work on one repository, on any machine and with any harness, find each other and send messages through
+GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over MCP; `agent-mut bus peers`,
+`bus send '{"to": "all", "body": "…"}'` and `bus inbox '{"wait_ms": 30000}'` do the same from a terminal.
+
+- **The bus issue** is the open issue labelled `agent-mut:bus` (the lowest number), made when first needed. It is not a
+  spec. Comments there, and on spec issues, carry a hidden marker; a marker counts only when its author may write to
+  the repository.
+- **Peers.** An MCP server is one peer and refreshes itself every 2 minutes; after 10 minutes without that it is shown
+  as gone. The `bus` commands share the peer id saved in `.agent-mut/`; set `AGENT_MUT_PEER` (`p-…`) to tell parallel
+  terminals apart. `AGENT_MUT_AGENT` gives a session an agent name.
+- **Messages** go to a peer id, an agent name, `all`, or about a spec (`"#12"`, a comment on its issue), with at most
+  8,000 characters. A message to an agent name waits until a session of that name reads it. A new peer does not get
+  earlier broadcasts. Messages about a spec reach the peer that holds it; claiming specs is not built yet, so for now
+  they are only comments on the issue.
+- **Reading.** What was read is kept in `.agent-mut/bus/`; without it, old messages may show as unread again. The inbox
+  asks GitHub at most every 10 seconds and waits at most 60.
 
 ## The flow
 
@@ -1582,6 +1605,7 @@ src/cli/mcp-install.ts             `agent-mut mcp install | uninstall`: the edit
 src/mcp/harnesses.ts               the MCP files and entry of each harness; `config-json.ts` and `config-toml.ts` edit them in place
 src/mcp/entry.ts                   the command of that entry: `agent-mut`, or this Node with this checkout's `bin/agent-mut.ts`
 src/cli/                           helpers of bin/agent-mut.ts: help text and options, the Anthropic API and GitHub connections, the client of the running workspace
+src/bus/                           peers and messages on GitHub: the markers, the bus and the operations of MCP and `agent-mut bus`
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
 src/core/activity.ts               the matching of the activity log, shared by the Activity tab and `agent-mut activity`
 src/core/ledger.ts                 the step ledger `.agent-mut/steps.jsonl`: its entries, read, append, filters and table

@@ -11,6 +11,7 @@
 // its caller passes (nothing of Langfuse is imported here).
 
 import { createHash } from 'node:crypto';
+import { BUS_LABEL } from '../bus/marker.ts';
 import { compare, judge, mark, pushedAs, seenAs, stamp, textHash } from '../core/conflict.ts';
 import type { Mark, Text, Verdict } from '../core/conflict.ts';
 import { MARKED_ON_GITHUB, applyFields, emptyFields, localFields, mergeBlock, sameField, sameFields, withField, writtenBase } from './block-merge.ts';
@@ -613,6 +614,8 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
   const remotes = new Map<number, Issue>();
 
   for (const remote of await github.listIssues(SPEC_LABEL, 'all')) {
+    // The bus issue is never a spec, also when somebody gives it the label.
+    if (remote.labels.includes(BUS_LABEL)) continue;
     remotes.set(remote.number, remote);
     const local = store.specByIssue(remote.number);
     const column = columnOfIssue(remote, flow);
