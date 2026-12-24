@@ -236,6 +236,11 @@ async function checkHandIn(context: Context, ref: string, claim: string, text: s
       throw new Error(`The text of #${issue} changed on GitHub since your take; give it up, take it again and rewrite the new text.`);
     }
     if (specHash(text) === known.judged) throw new Error(`This text of #${issue} was judged already; change it before you hand it in again.`);
+    // The brief holds GitHub's text, so the session never saw an edit that is only here: the rewrite must not replace it.
+    const edited = spec.dirty && (!spec.seen || specHash(spec.body) !== specHash(spec.seen.local.body));
+    if (edited && ![known.specHash, known.judged, known.written].includes(specHash(spec.body))) {
+      throw new Error(`#${issue} has a local edit of its text that is not shared yet; give it up, sync (agent_mut_sync) and take it again.`);
+    }
     return { issue, record, submission: { spec, column, agent, worker, handIn, text } };
   }
   if (text !== undefined) throw new Error(`#${issue} takes committed work: commit it on the branch and hand in without a spec text.`);

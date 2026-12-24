@@ -473,6 +473,50 @@ function readSeenStatus(raw: unknown): Spec['seenStatus'] {
   return typeof project === 'number' && typeof item === 'string' && typeof column === 'string' ? { project, item, column } : undefined;
 }
 
+/** A spec as its file holds it; a missing or unusable field gets its default. */
+function parseSpec(id: string, text: string, flow: Flow): Spec {
+  const { meta, body } = decodeDoc(text);
+  return {
+    id,
+    title: typeof meta.title === 'string' ? meta.title : id,
+    body,
+    column: typeof meta.column === 'string' ? meta.column : fallbackColumn(flow),
+    issue: typeof meta.issue === 'number' ? meta.issue : undefined,
+    url: typeof meta.url === 'string' ? meta.url : undefined,
+    dirty: meta.dirty === true,
+    updatedAt: typeof meta.updatedAt === 'string' ? meta.updatedAt : new Date().toISOString(),
+    remoteUpdatedAt: typeof meta.remoteUpdatedAt === 'string' ? meta.remoteUpdatedAt : undefined,
+    pendingComments: Array.isArray(meta.pendingComments) ? meta.pendingComments.filter((c) => typeof c === 'string') : [],
+    humanNeeded: typeof meta.humanNeeded === 'string' ? meta.humanNeeded : undefined,
+    humanQuestions: typeof meta.humanNeeded === 'string' ? readStoredQuestions(meta.humanQuestions) : undefined,
+    pullRequests: Array.isArray(meta.pullRequests)
+      ? (meta.pullRequests as Array<Record<string, unknown>>)
+          .filter((p) => typeof p?.number === 'number' && typeof p.url === 'string')
+          .map((p) => ({ number: p.number as number, url: p.url as string, open: p.open === true }))
+      : undefined,
+    assignees:
+      Array.isArray(meta.assignees) && meta.assignees.some((a) => typeof a === 'string')
+        ? meta.assignees.filter((a): a is string => typeof a === 'string')
+        : undefined,
+    archived: meta.archived === true ? true : undefined,
+    dependencies:
+      Array.isArray(meta.dependencies) && meta.dependencies.some((d) => typeof d === 'string')
+        ? meta.dependencies.filter((d): d is string => typeof d === 'string')
+        : undefined,
+    traceCount: typeof meta.traceCount === 'number' && Number.isInteger(meta.traceCount) && meta.traceCount > 0 ? meta.traceCount : undefined,
+    completedAt: typeof meta.completedAt === 'string' ? meta.completedAt : undefined,
+    seen: readSeen(meta.seen),
+    seenRest: typeof meta.seenRest === 'string' ? meta.seenRest : undefined,
+    seenStatus: readSeenStatus(meta.seenStatus),
+    theirs: readMark(meta.theirs),
+    seenBlock: readBlockBase(meta.seenBlock),
+    damaged: typeof meta.damaged === 'string' ? meta.damaged : undefined,
+    replaceBlock: meta.replaceBlock === true ? true : undefined,
+    conflicts: typeof meta.conflicts === 'number' ? meta.conflicts : undefined,
+    taken: typeof meta.taken === 'number' ? meta.taken : undefined,
+  };
+}
+
 function readIteration(raw: unknown): OpenIteration | undefined {
   if (raw === null || typeof raw !== 'object') return undefined;
   const r = raw as Record<string, unknown>;
@@ -607,50 +651,8 @@ export class Store extends EventEmitter {
     }
 
     for (const file of list('specs')) {
-      if (!file.endsWith('.md')) continue;
-      const { meta, body } = decodeDoc(readFileSync(join(this.dir, 'specs', file), 'utf8'));
       const id = file.slice(0, -3);
-      if (!SAFE_ID.test(id)) continue;
-      this.specFiles.set(id, this.fileMark(id));
-      this.specMap.set(id, {
-        id,
-        title: typeof meta.title === 'string' ? meta.title : id,
-        body,
-        column: typeof meta.column === 'string' ? meta.column : fallbackColumn(this.flowValue),
-        issue: typeof meta.issue === 'number' ? meta.issue : undefined,
-        url: typeof meta.url === 'string' ? meta.url : undefined,
-        dirty: meta.dirty === true,
-        updatedAt: typeof meta.updatedAt === 'string' ? meta.updatedAt : new Date().toISOString(),
-        remoteUpdatedAt: typeof meta.remoteUpdatedAt === 'string' ? meta.remoteUpdatedAt : undefined,
-        pendingComments: Array.isArray(meta.pendingComments) ? meta.pendingComments.filter((c) => typeof c === 'string') : [],
-        humanNeeded: typeof meta.humanNeeded === 'string' ? meta.humanNeeded : undefined,
-        humanQuestions: typeof meta.humanNeeded === 'string' ? readStoredQuestions(meta.humanQuestions) : undefined,
-        pullRequests: Array.isArray(meta.pullRequests)
-          ? (meta.pullRequests as Array<Record<string, unknown>>)
-              .filter((p) => typeof p?.number === 'number' && typeof p.url === 'string')
-              .map((p) => ({ number: p.number as number, url: p.url as string, open: p.open === true }))
-          : undefined,
-        assignees:
-          Array.isArray(meta.assignees) && meta.assignees.some((a) => typeof a === 'string')
-            ? meta.assignees.filter((a): a is string => typeof a === 'string')
-            : undefined,
-        archived: meta.archived === true ? true : undefined,
-        dependencies:
-          Array.isArray(meta.dependencies) && meta.dependencies.some((d) => typeof d === 'string')
-            ? meta.dependencies.filter((d): d is string => typeof d === 'string')
-            : undefined,
-        traceCount: typeof meta.traceCount === 'number' && Number.isInteger(meta.traceCount) && meta.traceCount > 0 ? meta.traceCount : undefined,
-        completedAt: typeof meta.completedAt === 'string' ? meta.completedAt : undefined,
-        seen: readSeen(meta.seen),
-        seenRest: typeof meta.seenRest === 'string' ? meta.seenRest : undefined,
-        seenStatus: readSeenStatus(meta.seenStatus),
-        theirs: readMark(meta.theirs),
-        seenBlock: readBlockBase(meta.seenBlock),
-        damaged: typeof meta.damaged === 'string' ? meta.damaged : undefined,
-        replaceBlock: meta.replaceBlock === true ? true : undefined,
-        conflicts: typeof meta.conflicts === 'number' ? meta.conflicts : undefined,
-        taken: typeof meta.taken === 'number' ? meta.taken : undefined,
-      });
+      if (file.endsWith('.md') && SAFE_ID.test(id)) this.readSpec(id);
     }
     if (!options.readOnly) this.shareDependencies();
 
@@ -794,9 +796,13 @@ export class Store extends EventEmitter {
   private refresh(id: string): void {
     const mark = this.fileMark(id);
     if (!this.specMap.has(id) || mark === '' || mark === this.specFiles.get(id)) return;
-    this.specFiles.set(id, mark);
-    const read = new Store(this.projectDir, { readOnly: true }).specMap.get(id);
-    if (read) this.specMap.set(id, read);
+    this.readSpec(id);
+  }
+
+  /** Reads the file of one spec into the store. */
+  private readSpec(id: string): void {
+    this.specFiles.set(id, this.fileMark(id));
+    this.specMap.set(id, parseSpec(id, readFileSync(join(this.dir, 'specs', `${id}.md`), 'utf8'), this.flowValue));
   }
 
   /** The specs on the board: archived specs are left out. */

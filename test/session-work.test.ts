@@ -624,6 +624,7 @@ test('a rewritten spec: `changes` of a critic keeps the claim, the next hand-in 
     head: (await s.one.bus.stepBaseline(s.issue, 'plan'))!.head,
     specHash: specHash('First.'),
     judged: specHash('First.'),
+    written: specHash('First.'),
     rounds: 1,
   });
 
@@ -762,6 +763,30 @@ test('a hand-in whose card stays keeps the claim, and the same text can be hande
   assert.equal((await s.one.bus.claimRecord(s.issue, s.claim))!.live, true);
   for (const id of full) s.store.archiveSpec(id);
   assert.equal((await hand()).kind, 'moved');
+});
+
+for (const sync of ['on', 'off']) {
+  test(`a hand-in does not overwrite a local edit that is not shared, with automatic sync ${sync}`, async () => {
+    const s = await taken('plan');
+    const id = s.ids[0]!;
+    s.store.saveSpec({ ...s.store.getSpec(id)!, body: 'Edited here.', dirty: true });
+    const share = async () => (sync === 'on' ? syncAll(s.store, s.github) : undefined);
+    const judge = pipelineJudge(s.one, s.claim, { summary: 'Did it.' }, share);
+    const writes = s.github.counts.writes;
+    await assert.rejects(handInWork(s.one, `#${s.issue}`, s.claim, 'New.', judge), /local edit of its text that is not shared yet/);
+    assert.equal(s.github.counts.writes, writes);
+    assert.equal(s.store.getSpec(id)!.body, 'Edited here.');
+  });
+}
+
+test('with automatic sync off, a second round passes over the rewrite of the first that is only here', async () => {
+  const s = await gated('plan');
+  s.answers.push(CHANGES, PASS);
+  const hand = (text: string) => handInWork(s.one, `#${s.issue}`, s.claim, text, pipelineJudge(s.one, s.claim, { summary: 'Did it.' }, async () => undefined));
+  assert.equal((await hand('\nFirst.\n')).kind, 'changes');
+  assert.equal((await s.github.getIssue(s.issue)).body.startsWith('First.'), false);
+  assert.equal((await hand('Second.')).kind, 'moved');
+  assert.equal(s.spec().body, 'Second.');
 });
 
 test('a running workspace does not undo the rewrite and the move of a hand-in when it next saves the spec', async () => {

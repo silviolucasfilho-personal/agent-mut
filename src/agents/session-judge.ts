@@ -34,10 +34,12 @@ export interface Report extends Reported {
 
 const comment = (agent: AgentDef, text: string): string => `**${agent.name}** (agent-mut agent): ${text}`;
 
+/** The text that is saved as the spec: a marked comment at the end would be taken for the hidden block of the issue. */
+const rewritten = (text: string): string => dropTrailingBlock(text.trim());
+
 /** Saves the rewritten spec with the session's summary, as the rewrite step of an agent does. */
 function applyRewrite(context: Context, spec: Spec, agent: AgentDef, text: string, summary: string): AgentOutcome {
-  // A marked comment at the end would be taken for the hidden block of the issue.
-  const body = dropTrailingBlock(text.trim());
+  const body = rewritten(text);
   if (!body) throw new Error('The rewritten spec is empty.');
   context.store.saveSpec({ ...spec, body, dirty: true, updatedAt: now(), pendingComments: [...spec.pendingComments, comment(agent, summary)] });
   logStep(context, agent.name, `updated "${spec.title}": ${summary}`, undefined);
@@ -133,6 +135,11 @@ export function pipelineJudge(context: Context, claim: string, report: Report, s
     let judgement: Judgement;
     try {
       await keep();
+      if (submission.handIn === 'spec') {
+        // Noted before it is saved: until it is shared, a later hand-in must not take it for a person's edit.
+        const written = specHash(rewritten(submission.text));
+        await bus.judgeStep(issue, column.id, { written }).catch(problem('could not update the step record'));
+      }
       const made =
         submission.handIn === 'spec'
           ? applyRewrite(judged, spec, agent, submission.text, report.summary)

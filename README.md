@@ -271,7 +271,8 @@ an agent of agent-mut. It needs GitHub, and the specs must be shared.
   needed"; the claim is released. When the card stays where it is, for example because the next column is full, you keep
   the claim. When a check or a critic asks for changes, you get the findings, keep the claim and
   hand in again, up to the column's round limit (`criticRounds`). Only the commit that was checked is pushed. A hand-in is refused, with the reason, when another
-  holds the spec, the text changed on GitHub since your take, the checkout has uncommitted changes, there is no new
+  holds the spec, the text changed on GitHub since your take, this machine has an edit of the text that is not shared
+  yet (sync, then take it again), the checkout has uncommitted changes, there is no new
   commit, or the same text was judged already. The Steps tab shows the step with your harness and machine, without token
   or cost figures you did not report; it counts nothing against the spec's budget, while the critics do.
 - `agent_mut_give_up {"spec": "#12", "claim": "c-…", "reason": "…"}` releases the claim. The reason goes to the
