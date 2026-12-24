@@ -22,6 +22,7 @@ import { DEFAULT_STEPS_FILTER, buildStepsView } from '../../core/stepsView.ts';
 import type { StepsFilter, StepsView } from '../../core/stepsView.ts';
 import { sourceLabel } from '../../core/views.ts';
 import type { ScreenEntry } from '../../core/views.ts';
+import { FIELD_NAMES } from '../../github/block-merge.ts';
 import { describeSource } from '../../langfuse.ts';
 import { DEFAULT_TRACE_LIMIT, costNote } from '../../langfuse-commands.ts';
 import type { IssueTraceRow, NotePlace, PanelLink, TraceList, TreeNode } from '../../langfuse-commands.ts';
@@ -480,13 +481,22 @@ export function editorData(store: Store, spec: Spec, traceLink: ((spec: Spec) =>
     loaded: { title: spec.title, body: spec.body },
     taken: spec.taken ?? 0,
     conflict: conflictData(spec),
+    damaged: damagedData(spec),
     ...commentData(store, spec.id),
   };
 }
 
 /** Mine and theirs of a spec in conflict, as a list of one; empty without a conflict. */
-export function conflictData(spec: Spec): Array<{ mineTitle: string; mine: string; theirsTitle: string; theirs: string }> {
-  return spec.theirs ? [{ mineTitle: spec.title, mine: spec.body, theirsTitle: spec.theirs.title, theirs: spec.theirs.body }] : [];
+export function conflictData(spec: Spec): Array<{ fields: string; mineTitle: string; mine: string; theirsTitle: string; theirs: string }> {
+  const { theirs } = spec;
+  if (!theirs) return [];
+  const differ = [spec.title !== theirs.title && 'Title', spec.body.replace(/\r\n/g, '\n') !== theirs.body && 'Text', ...(theirs.fields ?? []).map((field) => FIELD_NAMES[field])];
+  return [{ fields: `Differs: ${differ.filter(Boolean).join(', ')}`, mineTitle: spec.title, mine: spec.body, theirsTitle: theirs.title, theirs: theirs.body }];
+}
+
+/** The mark "damaged block", as a list of one; empty without it. */
+export function damagedData(spec: Spec): Array<{ text: string }> {
+  return spec.damaged ? [{ text: 'The hidden block of the issue is damaged or of an unknown version. The local fields are kept; Keep mine replaces the block.' }] : [];
 }
 
 // The Dependencies section of the Spec panel

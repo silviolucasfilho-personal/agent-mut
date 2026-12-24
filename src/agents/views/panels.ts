@@ -393,6 +393,7 @@ export function answerComponents(store: Store, spec: Spec): Component[] {
         ui.add('TextField', { label: 'Other (an answer that is not in the list)', value: bind(`${path}/other`), variant: 'shortText' }, `answer_${question.id}_other`),
       );
     }
+    if (question.answer) inputs.push(plain(`Answered: ${question.answer}`, 'caption'));
     return ui.add('Card', { child: ui.column(inputs) }, `answer_${question.id}`);
   });
 
@@ -501,6 +502,7 @@ function conflictCard(ui: Builder): string {
       child: ui.column(
         [
           ui.text('Conflict: this spec and its issue were both changed', 'h4', 'conflict_heading'),
+          ui.add('Text', { text: bind('fields'), plain: true }, 'conflict_fields'),
           ui.text('Mine', 'h5', 'conflict_mine_heading'),
           ui.add('Text', { text: bind('mineTitle'), plain: true }, 'conflict_mine_title'),
           ui.add('Text', { text: bind('mine') }, 'conflict_mine'),
@@ -520,6 +522,12 @@ function conflictCard(ui: Builder): string {
     },
     'conflict_card',
   );
+}
+
+/** A damaged block: what it means, and "Keep mine", which replaces it. */
+function damagedCard(ui: Builder): string {
+  const keep = ui.button('Keep mine', event('spec.keepMine', { id: bind('/spec/id') }), undefined, 'damaged_keep');
+  return ui.add('Card', { child: ui.column([ui.add('Text', { text: bind('text'), plain: true }, 'damaged_text'), keep], {}, 'damaged_body') }, 'damaged_card');
 }
 
 export function editorComponents(store: Store, traceReads: TraceReads | undefined, specId: string, deps?: EditorDeps): Component[] {
@@ -553,6 +561,7 @@ export function editorComponents(store: Store, traceReads: TraceReads | undefine
       ui.text(bind('/spec/info'), 'caption'),
       // Mine and theirs with the two choices, while the spec is in conflict; the note says why a choice was refused.
       ui.column(each('/spec/conflict', conflictCard(ui)), {}, 'conflict_section'),
+      ui.column(each('/spec/damaged', damagedCard(ui)), {}, 'damaged_section'),
       ui.add('Text', { text: bind('/conflictNote'), plain: true }, 'conflict_note'),
       // What the agent is doing now, as on the board card; plain text, empty (and hidden) when no agent works.
       ui.add('Text', { text: bind('/spec/progress'), plain: true, variant: 'caption' }, 'spec_progress'),

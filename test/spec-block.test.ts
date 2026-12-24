@@ -63,6 +63,11 @@ test('no block is added for empty fields, and an existing one is written with em
   assert.deepEqual(splitIssueBody(body), { text: 'Text.', block: { state: 'valid', fields: {} } });
 });
 
+test('null means "not set" for every field', () => {
+  const body = 'Text.\n\n<!-- agent-mut:spec\n{"version":1,"humanNeeded":null,"questions":null,"dependencies":null,"completedAt":null}\n-->';
+  assert.deepEqual(splitIssueBody(body), { text: 'Text.', block: { state: 'valid', fields: {} } });
+});
+
 test('an unclosed fence in the text is closed before the block, and the text comes back as it was', () => {
   for (const [text, closer] of [['```js\ncode', '```'], ['~~~~\ncode\n```\n', '~~~~']] as const) {
     const body = joinIssueBody(text, some, false);

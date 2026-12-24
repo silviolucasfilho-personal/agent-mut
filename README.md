@@ -1334,9 +1334,9 @@ machines can give two steps the same id: such a trace shows two root observation
 
 | In agent-mut | On GitHub |
 | --- | --- |
-| A spec | An issue labelled `spec`; the issue body is the spec |
+| A spec | An issue labelled `spec`; the issue body is the spec, followed by a hidden block |
 | The spec's column | The label `flow:<column id>`; the closing column closes the issue |
-| A spec waiting for a person | The label `human needed`; the reason is in a comment |
+| A spec waiting for a person | The label `human needed`; the reason and the questions are in the hidden block |
 | An agent's comment | An issue comment |
 | The flow | One issue labelled `agent-mut:flow`, with the definition in a JSON block |
 | An agent | An issue labelled `agent-mut:agent`: description and instructions as Markdown, the settings in a JSON block |
@@ -1345,13 +1345,27 @@ Any issue you label `spec` on GitHub appears on the board at the next sync. Movi
 it there is changing its `flow:` label. A local change that has not been shared yet
 wins over the remote copy; otherwise the remote copy wins. A spec's title and text are the exception, below.
 
+### The hidden block
+
+The body of a spec's issue ends with an HTML comment, `<!-- agent-mut:spec … -->`, that GitHub does not show. It holds
+the "human needed" reason, the questions with their answers, the dependencies as issue numbers and the completion time,
+so that another machine, or a rebuilt `.agent-mut/`, gets them. agent-mut's editor and agents see the text without it.
+No block is added while all of these are empty. A dependency on a spec that is not shared yet stays on this machine
+until that spec has an issue.
+
+- Each field is compared on its own. One changed on both sides is a conflict (below); the Spec panel names it.
+- A block that cannot be read (damaged, or of a newer version) is left as it is: the text still syncs, the local fields
+  stay, *Activity* says so and the Spec panel offers **Keep mine**. Keep mine, or saving one of these fields here,
+  writes a fresh block.
+
 ### Conflicts
 
 A sync compares a spec's title and text, and its issue's, with what it saw at the last pull or push (line endings do
 not count). When only one side changed it is pulled or pushed; the same edit on both sides changes nothing. When both
 changed and differ, neither is written: the card shows **conflict**, *Activity* says so once, and the Spec panel shows
 *Mine* and *Theirs* with **Keep mine** (writes the local title and text to the issue) and **Take theirs** (replaces the
-local ones). From a shell: `agent-mut act spec.keepMine '{"id":"s3"}'` and `spec.takeTheirs`.
+local ones). Both apply to the fields of the hidden block in conflict too. When only fields are in conflict, a text
+that changed on one side alone is no part of the choice: it is kept, and pulled or pushed as usual. From a shell: `agent-mut act spec.keepMine '{"id":"s3"}'` and `spec.takeTheirs`.
 
 - Both choices read the issue again. If it changed once more, nothing is written and you choose again.
 - While in conflict a run leaves the spec alone, the column's agent does not rewrite it, and agent-mut does not move

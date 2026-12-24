@@ -10,6 +10,8 @@ import type { HumanQuestion } from '../../core/questions.ts';
 import { dependencyEntries, dependencyTarget } from '../../core/select.ts';
 import type { Spec } from '../../core/store.ts';
 import type { GitHub } from '../../github/gh.ts';
+import { replacesDamaged } from '../../github/block-merge.ts';
+import { dropTrailingBlock } from '../../github/spec-block.ts';
 import { keepMine, syncOnce, takeTheirs } from '../../github/sync.ts';
 import { ANSWER_SURFACE, ARCHIVE_SURFACE } from '../dashboard.ts';
 import { recordStep, signedInLogin, stepRecorder } from '../step-trace.ts';
@@ -24,7 +26,7 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
   const spec = store.getSpec(id);
   if (!spec) throw new Error('That spec no longer exists.');
   const title = patch.title ?? spec.title;
-  const body = patch.body ?? spec.body;
+  const body = patch.body === undefined ? spec.body : dropTrailingBlock(patch.body);
   const column = patch.column ?? spec.column;
   if (!title) throw new Error('A spec needs a title.');
   const target = store.flow.columns.find((c) => c.id === column);
@@ -57,7 +59,7 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
   // Moving the card is one of the ways a person clears the "human needed" mark.
   // While in conflict the text is not shared, so an edit of it does not make the local column win over GitHub's.
   const next: Spec = { ...spec, title, body, column, dependencies: dependencies.length > 0 ? dependencies : undefined, dirty: spec.theirs ? spec.dirty : true, updatedAt: now(),...(moved ? { humanNeeded: undefined, humanQuestions: undefined } : {}) };
-  store.saveSpec(next);
+  store.saveSpec({ ...next, ...replacesDamaged(spec, next) });
   // Each step is traced once it is done, with the spec as it was at the start.
   if (moved) void recordStep(context, spec, 'move-card', { outcome: 'done', metadata: { to_column: column }, log: { agent: 'spec', message: `moved "${title}" to ${target.title}` } });
   const changed = [title !== spec.title && 'title', body !== spec.body && 'body', depsChanged && 'dependencies'].filter((field): field is string => typeof field === 'string');
@@ -70,7 +72,8 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
 }
 
 /** Creates a spec in the first column: the `create-spec` step is recorded and the activity log gets its line. Opens nothing. */
-export function createSpec(context: Context, title: string, body: string | undefined): Spec {
+export function createSpec(context: Context, title: string, text: string | undefined): Spec {
+  const body = text === undefined ? undefined : dropTrailingBlock(text);
   const spec = context.store.createSpec({ title, body });
   void recordStep(context, spec, 'create-spec', { outcome: 'done', input: { title, text: body }, log: { agent: 'spec', message: `created "${title}"` } });
   return spec;
@@ -88,7 +91,8 @@ async function resolveConflict(context: Context, input: Record<string, unknown>,
   try {
     const spec = store.getSpec(id);
     if (!spec) throw new Error('That spec no longer exists.');
-    if (!spec.theirs) throw new Error(`"${spec.title}" has no conflict to resolve.`);
+    // A damaged block alone can only be replaced ("Keep mine").
+    if (!spec.theirs && !(choose === keepMine && spec.damaged)) throw new Error(`"${spec.title}" has no conflict to resolve.`);
     if (!github) throw new Error('No GitHub repository was found, so the issue cannot be read.');
     // "Take theirs" must not lose typing: the panel sends what it holds and what it loaded.
     const loaded = loadedText(input.loaded);
@@ -100,6 +104,9 @@ async function resolveConflict(context: Context, input: Record<string, unknown>,
     if (choose === takeTheirs && ((typeof chosen === 'string' && chosen !== spec.column) || dashboard.unsavedDeps(id))) {
       throw new Error('Save or discard your edits first.');
     }
+    // "Keep mine" can bring in a field or a text that changed on the issue alone and reload the panel: a dependency
+    // picked and not saved would be reset, so it is saved or dropped first. Typed title and text survive the reload.
+    if (choose === keepMine && spec.theirs && dashboard.unsavedDeps(id)) throw new Error('Save or drop the dependency changes first.');
     dashboard.conflictNote(id, '');
     const title = await choose(store, github, id, (await signedInLogin(context)) ?? 'a person');
     dashboard.status(`${label}: resolved the conflict of "${title}".`);
@@ -167,7 +174,7 @@ export const specAgent: Agent = {
       if (spec.humanNeeded === undefined) throw new Error(`"${spec.title}" is not marked "human needed".`);
       const given = isRecord(input.answers) ? input.answers : {};
       const questions = questionsToAnswer(spec.humanQuestions);
-      const answers = questions.map((question) => answerTo(question, given[question.id]));
+      const answers = questions.map((question) => answerTo(question, given[question.id]) || (question.answer ?? ''));
       if (answers.every((answer) => !answer)) throw new Error('Answer at least one question, or clear the mark without answering.');
       const day = now().slice(0, 10);
       const quote = (text: string): string => text.split('\n').map((line) => (line ? `> ${line}` : '>')).join('\n');
@@ -175,7 +182,7 @@ export const specAgent: Agent = {
         `## Answers (${day})`,
         ...questions.map((question, index) => `${quote(`Q${index + 1}: ${question.text}`)}\n>\n${quote(`A: ${answers[index] || 'not answered'}`)}`),
       ].join('\n\n');
-      store.saveSpec({
+      const answered: Spec = {
         ...spec,
         body: `${spec.body.trimEnd()}\n\n${section}\n`.trimStart(),
         pendingComments: [...spec.pendingComments, section],
@@ -183,7 +190,8 @@ export const specAgent: Agent = {
         humanQuestions: undefined,
         dirty: true,
         updatedAt: now(),
-      });
+      };
+      store.saveSpec({ ...answered, ...replacesDamaged(spec, answered) });
       if (store.usage(spec.id).stoppedBy) store.resetUsage(spec.id);
       void recordStep(context, spec, 'answer-questions', {
         outcome: 'done',
@@ -282,6 +290,8 @@ export const specAgent: Agent = {
       if (!spec) throw new Error('That spec no longer exists.');
       if (spec.humanNeeded === undefined) return dashboard.status(`"${spec.title}" is not marked "human needed".`);
       store.setHumanNeeded(spec.id, undefined);
+      const cleared = store.getSpec(spec.id)!;
+      store.saveSpec({ ...cleared, ...replacesDamaged(spec, cleared) });
       // A person resuming a spec that a limit stopped starts its count again.
       if (store.usage(spec.id).stoppedBy) store.resetUsage(spec.id);
       void recordStep(context, spec, 'clear-human-needed', { outcome: 'done', log: { agent: 'spec', message: `cleared the "human needed" mark of "${spec.title}"` } });

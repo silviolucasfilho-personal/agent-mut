@@ -159,20 +159,27 @@ function parseBlock(raw: string): { fields: BlockFields; fence?: string } | unde
     return undefined;
   }
   if (value === null || typeof value !== 'object') return undefined;
-  const { version, humanNeeded, questions, dependencies, completedAt, fence } = value as Record<string, unknown>;
+  const { version, fence } = value as Record<string, unknown>;
   if (version !== BLOCK_VERSION) return undefined;
+  const fields = readBlockFields(value);
+  return fields && { fields, ...(typeof fence === 'string' ? { fence } : {}) };
+}
+
+/** Block fields from untrusted input, where `null` means "not set"; undefined when a field is not what it should be. */
+export function readBlockFields(value: unknown): BlockFields | undefined {
+  if (value === null || typeof value !== 'object') return undefined;
+  const { humanNeeded, questions, dependencies, completedAt } = value as Record<string, unknown>;
   const optionalText = (field: unknown): boolean => field === undefined || field === null || typeof field === 'string';
   if (!optionalText(humanNeeded) || !optionalText(completedAt)) return undefined;
   const asked = readStoredQuestions(questions);
   if (questions !== undefined && questions !== null && !asked) return undefined;
-  if (dependencies !== undefined && !(Array.isArray(dependencies) && dependencies.every((n) => Number.isInteger(n) && n > 0))) return undefined;
-  const fields: BlockFields = {
+  if (dependencies !== undefined && dependencies !== null && !(Array.isArray(dependencies) && dependencies.every((n) => Number.isInteger(n) && n > 0))) return undefined;
+  return {
     ...(typeof humanNeeded === 'string' ? { humanNeeded } : {}),
     ...(asked ? { questions: asked } : {}),
     ...(Array.isArray(dependencies) && dependencies.length > 0 ? { dependencies: dependencies as number[] } : {}),
     ...(typeof completedAt === 'string' ? { completedAt } : {}),
   };
-  return { fields, ...(typeof fence === 'string' ? { fence } : {}) };
 }
 
 /** Splits an issue body into the spec text, with LF line ends, and its block. */

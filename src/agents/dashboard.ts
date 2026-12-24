@@ -19,7 +19,7 @@ import type { CustomScreen, CustomizeSession } from './views/custom.ts';
 import { applyChanges, screenOf, validateChanges } from '../core/customize.ts';
 import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyView } from '../core/dataview.ts';
 import type { Change } from '../core/customize.ts';
-import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, traceView, screenFields, agentData, archivedData, boardData, commentData, conflictData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines, viewTraceRows } from './views/data.ts';
+import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, traceView, screenFields, agentData, archivedData, boardData, commentData, conflictData, damagedData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines, viewTraceRows } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
 import type { ActivityView } from './views/data.ts';
@@ -1125,6 +1125,8 @@ export class Dashboard {
       // A conflict is marked, refreshed and cleared without a change of the local text.
       const conflict = conflictData(spec);
       if (JSON.stringify(data?.spec?.conflict) !== JSON.stringify(conflict)) this.surfaces.setData(EDITOR_SURFACE, '/spec/conflict', conflict);
+      const damaged = damagedData(spec);
+      if (JSON.stringify(data?.spec?.damaged) !== JSON.stringify(damaged)) this.surfaces.setData(EDITOR_SURFACE, '/spec/damaged', damaged);
       const traces = traceText(spec, this.traceLink);
       if (data?.spec?.traces !== traces) this.surfaces.setData(EDITOR_SURFACE, '/spec/traces', traces);
       const comments = commentData(this.store, spec.id);
