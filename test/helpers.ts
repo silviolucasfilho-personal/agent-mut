@@ -75,12 +75,21 @@ export class FakeGitHub implements GitHub {
     return [...this.projects.values()].find((p) => p.id === id)!;
   }
 
-  async projectAccess(): Promise<void> {
+  /** A token with `read:project` only: reads work, every write fails. */
+  projectReadOnly = false;
+
+  private projectWrite(): void {
     this.projectCheck();
+    if (this.projectReadOnly) throw new Error("gh api graphql failed: Your token has not been granted the required scopes. It requires one of the following scopes: ['project'] (INSUFFICIENT_SCOPES)");
+  }
+
+  async projectAccess(write = false): Promise<void> {
+    if (write) this.projectWrite();
+    else this.projectCheck();
   }
 
   async createProject(title: string): Promise<number> {
-    this.projectCheck();
+    this.projectWrite();
     const number = this.projects.size + 1;
     const options = ['Todo', 'In Progress', 'Done'].map((name) => ({ id: this.newId(), name, color: 'GRAY', description: '' }));
     this.projects.set(number, { id: this.newId(), title, status: { id: this.newId(), options }, items: [], linked: false });
@@ -95,13 +104,13 @@ export class FakeGitHub implements GitHub {
   }
 
   async linkProject(number: number): Promise<void> {
-    this.projectCheck();
+    this.projectWrite();
     this.projects.get(number)!.linked = true;
   }
 
   /** As GitHub: the whole list is replaced, and an item whose option is gone loses its value. */
   async setStatusOptions(fieldId: string, options: StatusOption[]): Promise<Array<StatusOption & { id: string }>> {
-    this.projectCheck();
+    this.projectWrite();
     const project = [...this.projects.values()].find((p) => p.status.id === fieldId)!;
     project.status.options = options.map((option) => ({ ...option, id: option.id ?? this.newId() }));
     for (const item of project.items) if (!project.status.options.some((o) => o.id === item.optionId)) delete item.optionId;
@@ -114,7 +123,7 @@ export class FakeGitHub implements GitHub {
   }
 
   async addProjectItem(projectId: string, issue: number): Promise<string> {
-    this.projectCheck();
+    this.projectWrite();
     const { items } = this.projectById(projectId);
     let item = items.find((i) => i.issue === issue);
     if (!item) items.push((item = { id: this.newId(), issue }));
@@ -122,7 +131,7 @@ export class FakeGitHub implements GitHub {
   }
 
   async setItemStatus(projectId: string, itemId: string, _fieldId: string, optionId: string): Promise<void> {
-    this.projectCheck();
+    this.projectWrite();
     if (this.statusFailsOnce) {
       this.statusFailsOnce = false;
       throw new Error('gh api graphql failed: HTTP 502');

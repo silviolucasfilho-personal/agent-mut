@@ -1405,7 +1405,8 @@ agent-mut project connect             # create a project named after the reposit
 agent-mut project connect 7           # link the existing project #7 (again with another number: relink)
 ```
 
-`connect` is for admins. It links the project to the repository, makes the options of its *Status* field the columns of
+`connect` is for admins, with a token that can write projects (`project`, not only `read:project`); without it
+nothing is changed. It links the project to the repository, makes the options of its *Status* field the columns of
 the flow, and stores the number in the flow issue, so every machine that syncs uses the same project. An option keeps
 its id, so no item loses its value; options that no column matches and that items use stay until the next sync.
 `connect` never writes the Status of an item. Each sync then:
@@ -1416,7 +1417,9 @@ its id, so no item loses its value; options that no column matches and that item
   spec this machine has not seen on the project before;
 - moves the card of an item that moved on the project, as a drag on the board does: the flow's rules and column limits
   apply, and the column's agent starts. A move they forbid is undone, with a comment on the issue and a line in the
-  Activity log. (`agent-mut sync` without a running workspace moves the card but starts no agent.)
+  Activity log. A sync that cannot start the agent (`agent-mut sync`, or a change made from a shell or over MCP, with
+  no workspace running) leaves a move into a column with an agent for the running workspace or `agent-mut act
+  sync.run`, and says which moves wait; a move into a column without an agent is applied by any sync.
 
 The `flow:` labels are written with or without a project. Without one, or when it cannot be reached or the token lacks
 the scope, sync works as before and says why; `agent-mut doctor` says what is missing. The Iteration field and fields

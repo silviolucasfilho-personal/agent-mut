@@ -33,6 +33,9 @@ function drag(github: FakeGitHub, issue: number | undefined, name: string): void
   item.setBy = 'bob';
 }
 
+/** As the running workspace moves a card, without starting an agent. */
+const moveCard = (store: Store) => (id: string, column: string): void => store.saveSpec({ ...store.getSpec(id)!, column, dirty: true });
+
 const setColumns = (store: Store, change: (columns: Column[]) => Column[]): void =>
   store.setFlow({ ...store.flow, columns: change(store.flow.columns) }, { dirty: true });
 const setRules = (store: Store, rules: Flow['rules']): void => store.setFlow({ ...store.flow, rules }, { dirty: true });
@@ -101,7 +104,7 @@ test('a move on the project moves the card and its label; after both moved, the 
   // A rerun of connect between the move and the sync erases nothing.
   drag(github, issue, 'Review');
   await connectProject(store, github);
-  await syncAll(store, github);
+  await syncAll(store, github, { move: moveCard(store) });
   assert.equal(store.getSpec(id)!.column, 'review');
   assert.ok(github.issues.find((i) => i.number === issue)!.labels.includes('flow:review'));
   assert.ok(store.activity().some((e) => e.message.includes('bob moved "Login" to Review')));
@@ -196,4 +199,93 @@ test('gh answers: every page of items, the issue of this repository only, and th
   assert.deepEqual(parseProjectItem({ id: 'i', content, fieldValueByName: null }, 'owner/other'), { id: 'i' });
   for (const text of [SCOPE, 'missing required scopes [read:project]', 'x (INSUFFICIENT_SCOPES)']) assert.ok(lacksProjectScope(new Error(text)), text);
   assert.ok(!lacksProjectScope(new Error('owner has no project #3')));
+});
+
+test('a sync that cannot start the agent leaves a move on the project for one that can, and does not use it up', async () => {
+  const { github, store, id } = await connected();
+  const issue = issueOf(store, id);
+  // Plan has an agent (the planner).
+  drag(github, issue, 'Plan');
+  // As `agent-mut sync` with no workspace running, twice.
+  for (let i = 0; i < 2; i++) {
+    const report = await syncAll(store, github);
+    assert.match(report.project!, /waiting for the running workspace.*"Login" to Plan/);
+    assert.deepEqual([store.getSpec(id)!.column, statusOf(github, issue), store.getSpec(id)!.seenStatus?.column], ['build', 'Plan', 'build']);
+  }
+  const moves: string[] = [];
+  const move = (spec: string, column: string): void => (moves.push(column), moveCard(store)(spec, column));
+  await syncAll(store, github, { move });
+  await syncAll(store, github, { move });
+  assert.deepEqual([moves, store.getSpec(id)!.column, statusOf(github, issue)], [['plan'], 'plan', 'Plan']);
+
+  // A column without an agent needs none: the card moves in any sync.
+  drag(github, issue, 'Review');
+  await syncAll(store, github);
+  assert.equal(store.getSpec(id)!.column, 'review');
+});
+
+test('a token that can only read projects makes connect change nothing', async () => {
+  const github = new FakeGitHub();
+  github.projectReadOnly = true;
+  const store = new Store(tempProject());
+  store.setFlow({ ...store.flow, wipLimit: undefined } as Flow, { dirty: true });
+  await assert.rejects(connectProject(store, github), /Nothing was changed: the token lacks the project scope/);
+  assert.deepEqual([github.issues.length, github.projects.size, store.flow.project, store.flowDirty], [0, 0, undefined, true]);
+});
+
+test('connecting another project moves no card, starts no agent and writes no comment', async () => {
+  const github = new FakeGitHub();
+  const llm = new FakeLlm();
+  const { store, act } = workspace({ github, llm });
+  await connectProject(store, github);
+  const spec = store.createSpec({ title: 'Login', column: 'build' });
+  await act('sync.run');
+  // Another project, where the same issue sits under another Status.
+  const other = await github.createProject('other');
+  const there = board(github, other);
+  there.items.push({ id: 'elsewhere', issue: issueOf(store, spec.id), optionId: there.status.options[0]!.id, setBy: 'bob' });
+  await connectProject(store, github, other);
+  await act('sync.run');
+  await settle();
+  assert.deepEqual([store.getSpec(spec.id)!.column, statusOf(github, issueOf(store, spec.id), other), llm.requests.length, github.comments.length], ['build', 'Build', 0, 0]);
+});
+
+test('a second workspace that syncs after a move was applied keeps the new column and starts no agent', async () => {
+  const github = new FakeGitHub();
+  const first = workspace({ github, llm: new FakeLlm([{ body: 'spec', comment: 'done' }]) });
+  await connectProject(first.store, github);
+  const spec = first.store.createSpec({ title: 'Login' });
+  await first.act('sync.run');
+  const llm = new FakeLlm();
+  const second = workspace({ github, llm });
+  await second.act('sync.run');
+  const issue = issueOf(first.store, spec.id);
+  drag(github, issue, 'Spec');
+  await first.act('sync.run');
+  await settle();
+  await second.act('sync.run');
+  await settle();
+  assert.deepEqual([second.store.specByIssue(issue)!.column, statusOf(github, issue), llm.requests.length], ['spec', 'Spec', 0]);
+});
+
+test('a move on the project into a column that holds its limit is put back with one comment', async () => {
+  const { github, store, id } = await connected();
+  const issue = issueOf(store, id);
+  setColumns(store, (columns) => columns.map((c) => (c.id === 'review' ? { ...c, wipLimit: 1 } : c)));
+  store.createSpec({ title: 'Other', column: 'review' });
+  await syncAll(store, github);
+  drag(github, issue, 'Review');
+  await syncAll(store, github, { move: moveCard(store) });
+  await syncAll(store, github, { move: moveCard(store) });
+  assert.deepEqual([store.getSpec(id)!.column, statusOf(github, issue), github.comments.length], ['build', 'Build', 1]);
+  assert.match(github.comments[0]!.body, /already holds its limit of 1 specs/);
+});
+
+test('a project that cannot be reached does not make the sync fail', async () => {
+  const { github, store, id } = await connected();
+  github.projectFails = 'gh api graphql failed: HTTP 502';
+  store.saveSpec({ ...store.getSpec(id)!, body: 'edited', dirty: true, updatedAt: 'later' });
+  const report = await syncAll(store, github);
+  assert.match(report.project!, /was not synced: it cannot be reached: .*HTTP 502/);
+  assert.deepEqual([report.notes, github.issues.find((i) => i.number === issueOf(store, id))!.body.startsWith('edited'), store.getSpec(id)!.dirty], [[], true, false]);
 });

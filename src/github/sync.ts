@@ -784,6 +784,10 @@ async function syncBoard(store: Store, github: GitHub, report: SyncReport, optio
     return;
   }
   if (result.problems.length > 0) report.project = `The GitHub Project #${number} was not fully synced: ${result.problems.join('; ')}.`;
+  if (result.waiting.length > 0) {
+    const waits = `Moved on the GitHub Project and waiting for the running workspace (or \`agent-mut act sync.run\`), which starts the column's agent: ${result.waiting.join(', ')}.`;
+    report.project = report.project ? `${report.project} ${waits}` : waits;
+  }
   report.pulled += result.moved.length;
   for (const id of result.moved) changes.note(id, ['column']);
   for (const id of result.changed) {
@@ -806,9 +810,9 @@ export function connectProject(store: Store, github: GitHub, number?: number): P
   return inTurn(store, async () => {
     await refreshStanding(github);
     await requireAdmin(github, 'connect a GitHub Project');
-    // Before anything is written: a token without the scope changes nothing.
+    // Before anything is written: a token without the scope to write projects changes nothing.
     try {
-      await github.projectAccess();
+      await github.projectAccess(true);
     } catch (error) {
       throw new Error(`Nothing was changed: ${projectProblem(error)}.`);
     }

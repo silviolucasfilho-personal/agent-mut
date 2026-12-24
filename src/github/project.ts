@@ -67,11 +67,13 @@ export interface ProjectSyncResult {
   changed: string[];
   /** The specs whose card was moved by the project. */
   moved: string[];
+  /** Moves on the project that wait for a sync that can start the column's agent (one of a running workspace). */
+  waiting: string[];
   problems: string[];
 }
 
 export async function syncProject(store: Store, github: GitHub, number: number, options: ProjectSyncOptions = {}): Promise<ProjectSyncResult> {
-  const result: ProjectSyncResult = { changed: [], moved: [], problems: [] };
+  const result: ProjectSyncResult = { changed: [], moved: [], waiting: [], problems: [] };
   const project = await github.getProject(number);
   const items = await github.listProjectItems(project.id);
   const { ids, extras } = await alignOptions(store, github, number, project, items);
@@ -122,6 +124,12 @@ export async function syncProject(store: Store, github: GitHub, number: number, 
         see(card, { pendingComments: [...store.getSpec(id)!.pendingComments, `**sync** (agent-mut agent): ${undone}`], dirty: true });
         store.log('sync', `${who} moved "${name}" to ${title(there)} in the GitHub Project; it was put back in ${title(card)}: ${refusal}`);
       } else {
+        // A sync that cannot start the column's agent leaves the move for one that can: neither the card nor what was
+        // seen changes, so the move is not used up.
+        if (!options.move && store.flow.columns.find((c) => c.id === there)!.agent) {
+          result.waiting.push(`"${name}" to ${title(there)}`);
+          return;
+        }
         store.log('sync', `${who} moved "${name}" to ${title(there)} in the GitHub Project`);
         // A spec in conflict refuses a move by hand, but its column is still shared.
         if (options.move && !spec.theirs) options.move(id, there);

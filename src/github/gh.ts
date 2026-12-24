@@ -94,6 +94,12 @@ export function lacksProjectScope(error: unknown): boolean {
   return /INSUFFICIENT_SCOPES|\b(?:read:)?project['"\]]*\s+scope|scopes?\b[^\n]*['"[](?:read:)?project['"\]]/i.test(text);
 }
 
+/** The scopes of a classic token, from the headers of an answer; undefined when the answer names none (a fine-grained token). */
+export function scopesOf(answer: string): string[] | undefined {
+  const line = /^x-oauth-scopes:(.*)$/im.exec(answer)?.[1];
+  return line === undefined ? undefined : line.split(',').map((scope) => scope.trim()).filter(Boolean);
+}
+
 /** The nodes of every page of a GraphQL connection. */
 export async function allPages<T>(page: (cursor: string | null) => Promise<{ nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } }>): Promise<T[]> {
   const nodes: T[] = [];
@@ -121,8 +127,8 @@ export function parseProjectItem(node: Record<string, any>, repo: string): Proje
 
 export interface GitHub {
   readonly repo: string;
-  /** Fails when the token cannot see projects at all. */
-  projectAccess(): Promise<void>;
+  /** Fails when the token cannot see projects at all; with `write`, also when it can only read them (`read:project`). */
+  projectAccess(write?: boolean): Promise<void>;
   /** Creates a project of the repository's owner and returns its number. */
   createProject(title: string): Promise<number>;
   /** The project with this number of the repository's owner. */
@@ -379,8 +385,13 @@ export class GhCli implements GitHub {
     return JSON.parse(result.stdout).data;
   }
 
-  async projectAccess(): Promise<void> {
+  async projectAccess(write = false): Promise<void> {
     await this.graphql('query{viewer{projectsV2(first:1){totalCount}}}');
+    if (!write) return;
+    // A classic token lists its scopes in a header; `read:project` passes the query above and fails the first write.
+    const result = await run('gh', ['api', '-i', 'user'], { timeoutMs: 60_000 });
+    const scopes = scopesOf(result.stdout);
+    if (result.code === 0 && scopes && !scopes.includes('project')) throw new Error('the token can read projects but not write them (INSUFFICIENT_SCOPES)');
   }
 
   async createProject(title: string): Promise<number> {
