@@ -54,6 +54,15 @@ function define(description: string, properties: Record<string, Schema>, example
 
 const specId = text('The id of the spec, e.g. s3.');
 const column = { id: text('The id of the column.'), title: text('The title of the column.') };
+/** The title and body an editor loaded; the Spec panel sends it, the command line leaves it out. */
+const loaded: Schema = { type: 'object', description: 'What the editor loaded; leave it out from the command line.', properties: { title: str('The title.'), body: str('The text.') } };
+const choice = {
+  id: specId,
+  title: str('The title in the editor.'),
+  body: str('The text in the editor.'),
+  loaded,
+  column: { anyOf: [str('The column chosen in the editor.'), list(str('A column id.'), 'The column chosen in the editor, as a one-item list.')], description: 'The column chosen in the editor; "Take theirs" is refused when it is not the saved one.' },
+};
 const columnRow: Schema = {
   type: 'object',
   description: 'One column, as `render --data /flow/columns` shows it.',
@@ -91,11 +100,13 @@ export const ACTIONS: Record<string, ActionDef> = {
   'spec.edit': define('Opens the plain editor of a spec.', { id: specId }, { id: 's1' }, ['id']),
   'spec.save': define(
     'Saves the title, text, column and dependencies of a spec.',
-    { id: specId, title: str('The title.'), body: str('The text of the spec.'), column: picked(str('The id of the column.'), 'The column to move it to.'), dependencies: list(str('The id of a spec.'), 'The specs it depends on.') },
+    { id: specId, title: str('The title.'), body: str('The text of the spec.'), column: picked(str('The id of the column.'), 'The column to move it to.'), dependencies: list(str('The id of a spec.'), 'The specs it depends on.'), loaded },
     { id: 's1', title: 'Login', body: 'Nobody can sign in.' },
     ['id'],
     true,
   ),
+  'spec.keepMine': define('Resolves a conflict by writing the local title and text to the issue.', choice, { id: 's1' }, ['id']),
+  'spec.takeTheirs': define('Resolves a conflict by replacing the local title and text with the issue\'s.', choice, { id: 's1' }, ['id']),
   'spec.move': define('Moves a spec to a column, as a drop on the board does; the flow rules apply.', { card: specId, column: text('The id of the column.') }, { card: 's1', column: 'build' }, ['card', 'column']),
   'spec.run': define("Starts the agent of the spec's column on it.", { id: specId }, { id: 's1' }, ['id']),
   'spec.archive': define('Asks to archive a spec; nothing changes until spec.archiveConfirm.', { id: specId }, { id: 's1' }, ['id']),

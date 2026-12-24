@@ -632,3 +632,18 @@ test('a critic of Review reads the review; its changes make the reviewer run aga
     ],
   );
 });
+
+test('a pull request merged while its spec is in conflict leaves the card in Review and says why', async () => {
+  const t = reviewing(['review', 'merge']);
+  // The mark arrives while the review runs: a sync on this machine saw the issue change.
+  const merge = t.github.mergePullRequest.bind(t.github);
+  t.github.mergePullRequest = async (pullRequest, headOid) => {
+    t.store.saveSpec({ ...t.spec(), theirs: { hash: 'h', title: 'Add a greeting', body: 'theirs' } });
+    return merge(pullRequest, headOid);
+  };
+  await t.run();
+
+  assert.equal(t.github.merged.length, 1);
+  assert.equal(t.spec().column, 'review');
+  assert.ok(t.store.activity().some((entry) => /merged, but .* was not moved to Done: resolve the conflict first/.test(entry.message)));
+});

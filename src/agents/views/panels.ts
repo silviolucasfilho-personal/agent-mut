@@ -492,6 +492,36 @@ function dependencySection(ui: Builder, view: DependencyView, picker: DepPicker)
   return section;
 }
 
+/** A conflict: both titles and both texts, and the buttons "Keep mine" and "Take theirs". */
+function conflictCard(ui: Builder): string {
+  const input = { id: bind('/spec/id'), title: bind('/spec/title'), body: bind('/spec/body'), loaded: bind('/spec/loaded'), column: bind('/spec/columnSel') };
+  return ui.add(
+    'Card',
+    {
+      child: ui.column(
+        [
+          ui.text('Conflict: this spec and its issue were both changed', 'h4', 'conflict_heading'),
+          ui.text('Mine', 'h5', 'conflict_mine_heading'),
+          ui.add('Text', { text: bind('mineTitle'), plain: true }, 'conflict_mine_title'),
+          ui.add('Text', { text: bind('mine') }, 'conflict_mine'),
+          ui.add('Divider', {}, 'conflict_divider'),
+          ui.text('Theirs (the issue)', 'h5', 'conflict_theirs_heading'),
+          ui.add('Text', { text: bind('theirsTitle'), plain: true }, 'conflict_theirs_title'),
+          ui.add('Text', { text: bind('theirs') }, 'conflict_theirs'),
+          ui.row(
+            [ui.button('Keep mine', event('spec.keepMine', input), undefined, 'conflict_keep'), ui.button('Take theirs', event('spec.takeTheirs', input), undefined, 'conflict_take')],
+            {},
+            'conflict_buttons',
+          ),
+        ],
+        {},
+        'conflict_body',
+      ),
+    },
+    'conflict_card',
+  );
+}
+
 export function editorComponents(store: Store, traceReads: TraceReads | undefined, specId: string, deps?: EditorDeps): Component[] {
   const ui = new Builder('editor');
   const flow = store.flow;
@@ -506,6 +536,7 @@ export function editorComponents(store: Store, traceReads: TraceReads | undefine
         body: bind('/spec/body'),
         column: bind('/spec/columnSel'),
         dependencies: bind('/spec/depSel'),
+        loaded: bind('/spec/loaded'),
       }),
       'primary',
       'spec_save',
@@ -520,6 +551,9 @@ export function editorComponents(store: Store, traceReads: TraceReads | undefine
     [
       ui.text('Spec', 'h3'),
       ui.text(bind('/spec/info'), 'caption'),
+      // Mine and theirs with the two choices, while the spec is in conflict; the note says why a choice was refused.
+      ui.column(each('/spec/conflict', conflictCard(ui)), {}, 'conflict_section'),
+      ui.add('Text', { text: bind('/conflictNote'), plain: true }, 'conflict_note'),
       // What the agent is doing now, as on the board card; plain text, empty (and hidden) when no agent works.
       ui.add('Text', { text: bind('/spec/progress'), plain: true, variant: 'caption' }, 'spec_progress'),
       // Always there, so that a spec that gains its issue while the panel is open shows the link at once: the text is

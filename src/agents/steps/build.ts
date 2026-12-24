@@ -2,6 +2,7 @@
 // runs the project's checks for an agent with `run`, and publishes the branch only when it is allowed.
 
 import { specLimitReached } from '../../core/budget.ts';
+import { markedSince } from '../../core/conflict.ts';
 import { effectiveBudgets } from '../../core/flow.ts';
 import type { Column } from '../../core/flow.ts';
 import { checkGuardrails, effectiveGuardrails } from '../../guardrails/check.ts';
@@ -57,11 +58,13 @@ async function verifyChange(context: Context, spec: Spec, agent: AgentDef, check
   }
   const section = describeCheckResults(result);
   if (latest) {
+    // A spec marked "conflict" meanwhile keeps its text; the results still reach the comment.
+    const discarded = markedSince(latest, spec);
+    if (discarded) logStep(context, agent.name, `did not write the check results into "${spec.title}": the spec was in conflict`, context.traceId);
     store.saveSpec({
       ...latest,
-      body: withCheckResults(latest.body, section),
+      ...(discarded ? {} : { body: withCheckResults(latest.body, section), updatedAt: now() }),
       dirty: true,
-      updatedAt: now(),
       pendingComments: [...latest.pendingComments, `**${agent.name}** (agent-mut agent): ran the project's checks.\n\n${section}`],
     });
   }
