@@ -16,6 +16,7 @@ Usage:
   agent-mut act <action> [json]  Send an action, as a button of the interface would (context from the argument or stdin)
   agent-mut actions [<name>] [--json]  List every action with a one-line description; with a name, its input (--json: as a JSON Schema)
                                  and an example. A wrong input to "act" is refused with exit 1, naming the field and what was expected
+  agent-mut mcp serve            Run an MCP server over stdio, for a coding harness to register
   agent-mut config get [path]    Print the configuration as JSON: flow, rules, budgets, checks, guardrails, agents, settings, views.
                                  A secret is never printed, only whether it is set; with a path (budgets.spec) only that part
   agent-mut config set <path> <json>  Change one part (flow.columns, rules, budgets, checks, guardrails, agents.<name>,

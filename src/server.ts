@@ -22,6 +22,7 @@ import type { LangfuseReader } from './langfuse-read.ts';
 import { stepRecorder, traceRepo } from './agents/step-trace.ts';
 import { traceSession } from './trace-step.ts';
 import { DEFAULT_CONTENT_MODE, describeContentMode } from './trace-content.ts';
+import { originOf } from './core/activity.ts';
 import type { Store } from './core/store.ts';
 import { AutoSync } from './github/autosync.ts';
 import type { AutoSyncOptions } from './github/autosync.ts';
@@ -241,8 +242,9 @@ export function createApp(options: {
           if (!runtime.has(action.name) && (surfaceId === undefined || surfaces.ownerOf(surfaceId) === undefined)) {
             return send(response, 404, JSON.stringify({ error: `unknown action: ${action.name.slice(0, 80)}` }));
           }
-          // `?origin=cli`: the command line sent it; the lines it writes to the Activity log say so.
-          const from = url.searchParams.get('origin') === 'cli' ? 'cli' : undefined;
+          // `?origin=cli` or `?origin=mcp:<harness>`: the command line or a harness sent it; the lines it writes to the
+          // Activity log say so.
+          const from = originOf(url.searchParams.get('origin'));
           const actionName: string = action.name;
           return send(response, 200, JSON.stringify(await store.withOrigin(from, () => runAndReport(runtime, { name: actionName, context: context as never, surfaceId, sourceComponentId }))));
         }

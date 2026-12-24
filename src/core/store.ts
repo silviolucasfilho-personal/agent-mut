@@ -1,6 +1,7 @@
 // Local state, kept under `.agent-mut/` in the project. Nothing here is shared
 // through git: the sync agent shares it through GitHub issues.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -182,9 +183,12 @@ export interface LogEntry {
   message: string;
   /** The Langfuse trace id of the step the line is about; the message ends with it too. */
   traceId?: string;
-  /** Where the change came from, when not the web app: `cli` is a command of the command line. */
-  origin?: 'cli';
+  /** Where the change came from, when not the web app. */
+  origin?: Origin;
 }
+
+/** `cli` is a command of the command line; `mcp:<harness>` a harness that came over MCP. */
+export type Origin = 'cli' | `mcp:${string}`;
 
 export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings' | 'runs' | 'assistant' | 'chat' | 'steps';
 
@@ -485,8 +489,8 @@ export class Store extends EventEmitter {
   private ledger: LedgerEntry[] = [];
   /** Set once an append failed: the activity log gets one note, not one per step. */
   private ledgerFailed = false;
-  /** The origin of the action being run for the command line (see `withOrigin`); in memory only. */
-  private originValue: 'cli' | undefined;
+  /** The origin of the action being run for the command line or MCP (see `withOrigin`); in memory only. */
+  private readonly origins = new AsyncLocalStorage<{ origin: Origin | undefined; open: boolean }>();
 
   /**
    * `readOnly` (for `agent-mut doctor`) creates no directory and writes no file while loading: a new workspace is
@@ -1177,19 +1181,27 @@ export class Store extends EventEmitter {
 
   // Activity log
 
-  /** Runs `fn`; every line the log gets meanwhile carries `origin`. Used for one action of the command line at a time. */
-  async withOrigin<T>(origin: 'cli' | undefined, fn: () => Promise<T>): Promise<T> {
-    const before = this.originValue;
-    this.originValue = origin;
+  /** Runs `fn`; every line the log gets meanwhile carries `origin`. Used for one action of the command line or MCP at a time. */
+  async withOrigin<T>(origin: Origin | undefined, fn: () => Promise<T>): Promise<T> {
+    // Kept for the chain of this call only, so that two requests that overlap never see each other's origin. It ends
+    // with the action: an agent that the action started and that works on afterwards writes its lines without one.
+    const scope = { origin, open: true };
     try {
-      return await fn();
+      return await this.origins.run(scope, fn);
     } finally {
-      this.originValue = before;
+      scope.open = false;
     }
   }
 
-  log(agent: string, message: string, traceId?: string): void {
-    const entry: LogEntry = { time: new Date().toISOString(), agent, message, ...(traceId ? { traceId } : {}), ...(this.originValue ? { origin: this.originValue } : {}) };
+  /** The origin of the action being run now, for a line that is written after the action has returned. */
+  get origin(): Origin | undefined {
+    const scope = this.origins.getStore();
+    return scope?.open ? scope.origin : undefined;
+  }
+
+  /** `origin` is given by a caller that writes its line later than the action it belongs to; otherwise the current one is used. */
+  log(agent: string, message: string, traceId?: string, origin: Origin | undefined = this.origin): void {
+    const entry: LogEntry = { time: new Date().toISOString(), agent, message, ...(traceId ? { traceId } : {}), ...(origin ? { origin } : {}) };
     this.logEntries.push(entry);
     if (this.logEntries.length > MAX_LOG) this.logEntries = this.logEntries.slice(-MAX_LOG);
     writeAtomic(join(this.dir, 'activity.jsonl'), this.logEntries.map((e) => JSON.stringify(e)).join('\n') + '\n');

@@ -44,9 +44,9 @@ export const traceRepo = (context: Pick<Context, 'store' | 'github'>): string =>
  * Writes an activity log line of a step: with ` · trace <id>` at its end and the id kept on the entry when the step
  * is traced, as it is otherwise. A column agent's lines pass `context.traceId`, the id of its step in progress.
  */
-export function logStep(context: Pick<Context, 'store'>, agent: string, message: string, traceId: string | undefined): void {
-  if (traceId) context.store.log(agent, `${message} · trace ${traceId}`, traceId);
-  else context.store.log(agent, message);
+export function logStep(context: Pick<Context, 'store'>, agent: string, message: string, traceId: string | undefined, origin = context.store.origin): void {
+  if (traceId) context.store.log(agent, `${message} · trace ${traceId}`, traceId, origin);
+  else context.store.log(agent, message, undefined, origin);
 }
 
 export interface StepRecord {
@@ -71,6 +71,8 @@ export interface StepRecord {
   log?: { agent: string; message: string };
 }
 
+const originNow = (context: Pick<Context, 'store'>) => context.store.origin;
+
 /**
  * Records one step of `spec` (as it was when the step started) as a trace of its own: a `span` root named `name`,
  * with the outcome, its level and the reason as the status message. The spec's counter `n` is counted at once,
@@ -78,10 +80,17 @@ export interface StepRecord {
  * nothing was traced. Never throws.
  */
 export function recordStep(context: TraceContext, spec: Spec, name: CardStep | AdminStep | AgentName, step: StepRecord): Promise<string | undefined> {
+  // The line may be written after the action has returned (the login is asked first): its origin is the one of now.
+  let origin: ReturnType<typeof originNow>;
+  try {
+    origin = originNow(context);
+  } catch {
+    origin = undefined;
+  }
   const write = (traceId?: string): void => {
     if (!step.log) return;
     try {
-      logStep(context, step.log.agent, step.log.message, traceId);
+      logStep(context, step.log.agent, step.log.message, traceId, origin);
     } catch {
       // The log line is not the step: a failure to write it does not fail the step.
     }
