@@ -540,10 +540,14 @@ async function copyAgentInstructions(store: Store, github: GitHub, report: SyncR
       const hash = await copy(agent.name, mayWrite);
       if (hash === undefined) continue;
       // Remembered here first: after a failed write to the issue, its older hash must not cause another copy.
-      store.saveAgent({ ...store.getAgent(agent.name)!, langfuseHash: hash });
+      // The copy went over the network: the agent may have been deleted meanwhile, and is not written back.
+      const now = store.getAgent(agent.name);
+      if (!now) continue;
+      store.saveAgent({ ...now, langfuseHash: hash });
       if (!shared || shared.langfuseHash === hash || !(await mayWrite())) continue;
       await github.editIssue(issue.number, { body: withCopiedHash(issue.body, hash) });
-      store.saveAgent({ ...store.getAgent(agent.name)!, langfuseShared: hash });
+      const after = store.getAgent(agent.name);
+      if (after) store.saveAgent({ ...after, langfuseShared: hash });
     } catch (error) {
       report.notes.push(`The instructions of ${agent.name} were not recorded as copied to Langfuse: ${message(error)}`);
     }

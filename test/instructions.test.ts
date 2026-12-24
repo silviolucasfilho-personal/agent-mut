@@ -206,3 +206,18 @@ test('a member writes neither Langfuse nor the agent issue', async () => {
   assert.deepEqual(fake.created, []);
   assert.equal(recorded(github, 'planner'), undefined);
 });
+
+test('an agent deleted while its instructions are copied is not written back', async () => {
+  const fake = new RecordingLangfuse();
+  const github = new FakeGitHub();
+  const store = new Store(tempProject());
+  store.saveAgent({ name: 'helper', description: 'Helps.', instructions: 'Help.', tools: [], dirty: true });
+  const create = fake.createPrompt.bind(fake);
+  fake.createPrompt = async (name, text) => {
+    await create(name, text);
+    if (name === 'agent-mut/helper') store.deleteAgent('helper');
+  };
+  await sync(store, github, fake);
+  assert.equal(store.getAgent('helper'), undefined);
+  assert.ok(store.agents().every((agent) => typeof agent.name === 'string' && agent.name !== 'undefined'));
+});

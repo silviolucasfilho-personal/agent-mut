@@ -170,7 +170,8 @@ export const agentBuilder: Agent = {
           notePrompt(context.store, name, await checkPrompt(langfuse, saved));
         } else {
           const hash = await copyInstructions(context.store, langfuse, name, async () => true);
-          if (hash) context.store.saveAgent({ ...context.store.getAgent(name)!, langfuseHash: hash });
+          const now = context.store.getAgent(name);
+          if (hash && now) context.store.saveAgent({ ...now, langfuseHash: hash });
         }
       }
       context.dashboard.setAppData('/agentDraft', { name: '', description: '', instructions: '', tools: [], critic: false, harness: [DEFAULT_HARNESS], model: '' });
