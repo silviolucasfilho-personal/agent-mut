@@ -113,6 +113,26 @@ test('sync through the workspace prints its summary and exits 1 on a problem', a
   assert.ok(result.stdout.startsWith('⚠'), result.stdout);
 });
 
+test('rebuild refuses a running workspace, extra arguments and a missing repository', async (t) => {
+  const dir = tempProject();
+  const { app, port } = await start(dir);
+  t.after(() => app.server.close());
+
+  const running = await cli(dir, port, ['rebuild']);
+  assert.equal(running.code, 1);
+  assert.match(running.stderr, /The workspace is running: stop it/);
+
+  for (const args of [['rebuild', '--dry-run'], ['rebuild', 'now']]) {
+    const usage = await cli(dir, 1, args);
+    assert.equal(usage.code, 2);
+    assert.match(usage.stderr, /^Usage: agent-mut rebuild/m);
+  }
+
+  const local = await cli(dir, 1, ['rebuild']);
+  assert.equal(local.code, 1);
+  assert.match(local.stderr, /No GitHub repository was found/);
+});
+
 test('without a workspace spec new writes the file, and a workspace started later shows it', async (t) => {
   const dir = tempProject();
   const result = await cli(dir, 1, ['spec', 'new', 'Offline']);

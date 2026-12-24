@@ -331,7 +331,7 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
   }
 }
 
-/** `recreate`: the first sync of a workspace with a GitHub that agent-mut already shares through. */
+/** `recreate`: the first sync of a workspace with a GitHub that agent-mut already shares through, or a retry of it. */
 async function syncAgents(store: Store, github: GitHub, report: SyncReport, recreate: boolean): Promise<void> {
   for (const issue of store.takeIssuesToClose()) {
     try {
@@ -1137,7 +1137,9 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     ]);
     const standing = await refreshStanding(github);
     if (standing.problem) report.notes.push(standing.problem);
-    const recreate = first && (await github.listIssues(FLOW_ISSUE_LABEL, 'open')).length > 0;
+    // Remembered before anything is pulled: after a sync that fails partway the workspace no longer looks new.
+    const recreate = store.recreating || (first && (await github.listIssues(FLOW_ISSUE_LABEL, 'open')).length > 0);
+    store.setRecreating(recreate);
     await syncFlow(store, github, report);
     await github.ensureLabels(
       store.flow.columns.map((column) => ({ name: columnLabel(column.id), color: 'c5def5', description: `agent-mut column: ${column.title}` })),
@@ -1158,11 +1160,13 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     if (outbox.problem) report.notes.push(`Steps or runs were not posted: ${outbox.problem}`);
     const steps = await refreshSteps(store, github);
     if (steps.problem) report.notes.push(`Steps of other workspaces were not read: ${steps.problem}`);
-    const runs = await refreshRuns(store, github, { restore: options.restore === true || first });
+    const runs = await refreshRuns(store, github, { restore: options.restore === true || first || recreate });
     if (runs.problem) report.notes.push(`Runs of other workspaces were not read: ${runs.problem}`);
     await syncBoard(store, github, report, options, changes);
     await syncComments(store, github, report, changes);
     await syncPullRequests(store, github, report);
+    // Runs that could not be read are still to be restored.
+    if (!runs.problem) store.setRecreating(false);
     return report;
   } finally {
     // One trace per spec the sync changed, also when it stopped half way. Recording never waits for the network.

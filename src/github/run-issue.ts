@@ -246,7 +246,13 @@ export async function closeDeadRuns(store: Store, github: GitHub, alive: () => b
  */
 function recordOfBlock(block: RunBlock, store: Store): RunRecord | undefined {
   const { record, issues } = block;
-  if (!/^[a-z0-9_-]+$/i.test(block.id) || !Array.isArray(record.specs) || typeof record.limits !== 'object') return undefined;
+  if (!/^[a-z0-9_-]+$/i.test(block.id) || !Array.isArray(record.specs) || record.limits === null || typeof record.limits !== 'object') return undefined;
+  const isSkip = (skip: unknown): boolean => {
+    if (skip === null || typeof skip !== 'object') return false;
+    const { waitsFor } = skip as { waitsFor?: unknown };
+    return waitsFor === undefined || (Array.isArray(waitsFor) && waitsFor.every((ref) => typeof ref === 'string'));
+  };
+  if (record.skipped !== undefined && !(Array.isArray(record.skipped) && record.skipped.every(isSkip))) return undefined;
   const cardOf = (issue: number): string | undefined => store.specByIssue(issue)?.id;
   // The block lists the card ids and the issues in the same order only when every spec of the run had an issue.
   const cards = new Map(record.specs.length === issues.length ? record.specs.map((id, i) => [id, cardOf(issues[i]!)] as const) : []);

@@ -406,6 +406,8 @@ interface Meta {
   projectOptions?: { project: number; ids: Record<string, string> };
   /** The budget limits as last synced with the flow issue; a change on either side is told from it. */
   budgetBase?: Limits;
+  /** Set while the workspace is being recreated from GitHub, until a sync gets through. */
+  recreating?: true;
 }
 
 export const AGENT_NAME = /^[a-z][a-z0-9-]{1,39}$/;
@@ -587,6 +589,7 @@ export class Store extends EventEmitter {
       projectOptions: typeof savedMeta.projectOptions?.project === 'number' && savedMeta.projectOptions.ids !== null && typeof savedMeta.projectOptions.ids === 'object' ? savedMeta.projectOptions : undefined,
       currentChat: typeof savedMeta.currentChat === 'string' && SAFE_ID.test(savedMeta.currentChat) ? savedMeta.currentChat : undefined,
       budgetBase: savedMeta.budgetBase !== null && typeof savedMeta.budgetBase === 'object' ? savedMeta.budgetBase : undefined,
+      recreating: savedMeta.recreating === true ? true : undefined,
     };
     if (this.meta.currentChat) this.chatLog = readChat(readJson(join(this.dir, 'chats', `${this.meta.currentChat}.json`)));
 
@@ -1147,6 +1150,17 @@ export class Store extends EventEmitter {
   /** Whether nothing here is linked to GitHub yet: the next sync is the workspace's first one. */
   neverSynced(): boolean {
     return this.meta.flowIssue === undefined && this.allSpecs().every((spec) => spec.issue === undefined) && this.agents().every((agent) => agent.issue === undefined);
+  }
+
+  /** Whether a sync that recreates this workspace from GitHub has begun and none has got through since. */
+  get recreating(): boolean {
+    return this.meta.recreating === true;
+  }
+
+  setRecreating(on: boolean): void {
+    if (this.recreating === on) return;
+    this.meta.recreating = on ? true : undefined;
+    this.writeMeta();
   }
 
   /**

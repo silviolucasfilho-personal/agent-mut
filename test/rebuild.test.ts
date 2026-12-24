@@ -2,13 +2,19 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { rebuild } from '../src/cli/commands.ts';
+import type { CommandContext } from '../src/cli/commands.ts';
 import { effectiveBudgets } from '../src/core/flow.ts';
 import { insights } from '../src/core/insights.ts';
 import { effectiveDependencies } from '../src/core/select.ts';
 import type { HumanQuestions } from '../src/core/questions.ts';
 import { Store } from '../src/core/store.ts';
 import { ViewStore, viewsDir } from '../src/core/views.ts';
+import { GitHubUnreachableError } from '../src/github/gh.ts';
+import { RUN_LABEL, refreshRuns, renderRunBody } from '../src/github/run-issue.ts';
+import type { RunBlock } from '../src/github/run-issue.ts';
 import { syncAll } from '../src/github/sync.ts';
+import { noopLangfuse } from '../src/langfuse.ts';
 import { FakeGitHub, tempProject } from './helpers.ts';
 
 const questions: HumanQuestions = {
@@ -104,6 +110,58 @@ test('a default agent deleted before is not shared again by an empty project', a
   await syncAll(empty, github);
   assert.deepEqual(empty.agents().map((agent) => agent.name), ['checker', 'planner']);
   assert.equal(github.issues.filter((issue) => issue.title === 'agent: spec-writer' && issue.state === 'open').length, 0);
+});
+
+test('a first sync that failed partway still recreates the workspace at the next one', async () => {
+  const { store, github } = await whole();
+  store.deleteAgent('spec-writer');
+  await syncAll(store, github);
+  const written = (): number => github.issues.filter((issue) => issue.title === 'agent: spec-writer').length;
+  const before = written();
+
+  const empty = new Store(tempProject());
+  const ensureLabels = github.ensureLabels.bind(github);
+  let calls = 0;
+  // The second call makes the column labels, after the flow is pulled.
+  github.ensureLabels = async (labels) => {
+    if (++calls === 2) throw new GitHubUnreachableError('down');
+    await ensureLabels(labels);
+  };
+  await assert.rejects(syncAll(empty, github), /down/);
+  assert.notEqual(empty.flowIssue, undefined);
+  assert.deepEqual(empty.runs(), []);
+
+  const retry = new Store(empty.projectDir);
+  await syncAll(retry, github);
+  assert.equal(written(), before);
+  assert.deepEqual(retry.agents().map((agent) => agent.name), ['checker', 'planner']);
+  assert.deepEqual(retry.runs().map((run) => run.id), ['r1']);
+  assert.equal(new Store(retry.projectDir).recreating, false);
+});
+
+test('the rebuild command restores the ended runs of a workspace that has synced before', async () => {
+  const { store, github } = await whole();
+  rmSync(join(store.dir, 'runs', 'r1.json'));
+  const reloaded = new Store(store.projectDir);
+  const ctx = { values: {}, positionals: ['rebuild'], port: 1, store: reloaded, github, langfuse: noopLangfuse, safeLangfuse: () => noopLangfuse } as unknown as CommandContext;
+  assert.equal(await rebuild(ctx), 0);
+  assert.equal(reloaded.getRun('r1')?.status, 'finished');
+});
+
+test('a run block with malformed lists skips only that run', async () => {
+  const github = new FakeGitHub();
+  const block = (id: string, record: object): RunBlock => ({
+    v: 1, id, host: 'host', pid: 1, startedAt: '2026-01-01T00:00:00.000Z', state: 'finished', use: { agentRuns: 1, seconds: 1 }, issues: [],
+    record: { limits: { maxSpecs: 1, maxRounds: 1, maxParallelBuilds: 1 }, specs: [], steps: [], ...record } as RunBlock['record'],
+  });
+  const broken = [{ limits: null }, { skipped: {} }, { skipped: [null] }, { skipped: [{ spec: 's1', waitsFor: 'x' }] }, { skipped: [{ spec: 's1', waitsFor: [1] }] }];
+  for (const [i, record] of [...broken, {}].entries()) {
+    const { number } = await github.createIssue({ title: 'run', body: renderRunBody(block(`r${i}`, record)), labels: [RUN_LABEL] });
+    await github.setState(number, 'closed');
+  }
+  const store = new Store(tempProject());
+  assert.deepEqual(await refreshRuns(store, github, { restore: true }), {});
+  assert.deepEqual(store.runIds(), [`r${broken.length}`]);
 });
 
 test('a rebuild keeps what is only on this machine', async () => {
