@@ -150,7 +150,10 @@ interface Cache {
   comments: Record<string, RepoComment>;
 }
 
-export const newPeerId = (): string => `p-${randomBytes(4).toString('hex')}`;
+/** Whether a session may go by this agent name. */
+export const isAgentName = (name: string): boolean => AGENT_NAME.test(name) && name !== 'all';
+
+export const newPeerId =(): string => `p-${randomBytes(4).toString('hex')}`;
 
 function writeJson(path: string, value: unknown): void {
   // A name of its own, as two processes of one workspace may write the same record.
@@ -219,11 +222,13 @@ export class Bus {
   private readonly claimed = new Map<number, Claim>();
   /** The claims that the end of a step releases: those a step made, or a move that started one. Any other stays. */
   private readonly stepClaims = new Set<number>();
+  /** Aborted when this process is about to end: a waiting inbox then answers at once. */
+  private readonly closing = new AbortController();
 
   constructor(options: BusOptions) {
     this.options = options;
     this.id = options.id;
-    this.agent = options.agent && AGENT_NAME.test(options.agent) && options.agent !== 'all' ? options.agent : undefined;
+    this.agent = options.agent && isAgentName(options.agent) ? options.agent : undefined;
     this.clock = options.clock ?? Date.now;
     this.isWriter = writerCheck(options.github, this.clock);
   }
@@ -753,23 +758,30 @@ export class Bus {
     return Array.isArray(saved) ? (saved as string[]) : [];
   }
 
-  private async unread(peer: Peer): Promise<Message[]> {
+  private cachedMarkers() {
+    return markersOf(Object.values(this.loadCache().comments).sort((a, b) => a.id - b.id), this.isWriter);
+  }
+
+  /**
+   * The messages among `markers` that are unread. `recordOf` names the read record of a message for the reader, or
+   * nothing when the message is not for it.
+   */
+  private collect(
+    markers: Awaited<ReturnType<Bus['cachedMarkers']>>,
+    busIssue: number | undefined,
+    recordOf: (to: string, spec: number | undefined, from: string, createdAt: string) => string | undefined,
+  ): Message[] {
     const read = new Map<string, Set<string>>();
     const found: Message[] = [];
-    const comments = Object.values(this.loadCache().comments).sort((a, b) => a.id - b.id);
-    const markers = await markersOf(comments, this.isWriter);
-    const claimed = (): number[] => markers.filter(({ marker: m }) => m.type === 'claim' && !m.ended && m.peer === this.id && m.epoch === peer.epoch).map(({ comment }) => comment.issue);
-    const held = new Set((await this.options.held?.()) ?? claimed());
     for (const { comment, marker, text } of markers) {
       const { type, id, from, to, topic, agent, reply_to: replyTo, ended } = marker;
-      if (type !== 'message' || ended || typeof from !== 'string' || typeof to !== 'string' || from === this.id) continue;
+      if (type !== 'message' || ended || typeof from !== 'string' || typeof to !== 'string') continue;
       const spec = /^#(\d+)$/.exec(to);
-      const mine = spec ? held.has(Number(spec[1])) : to === 'all' || to === this.id || to === this.agent;
       // A message counts only on the issue it belongs to; that of a finished task, on the issue of its spec.
-      const about = typeof marker.task === 'string' ? Number(TASK_KEY.exec(marker.task)?.[1]) : spec ? Number(spec[1]) : this.issue;
-      if (!mine || comment.issue !== about) continue;
-      if (to === 'all' && comment.createdAt < peer.registeredAt) continue;
-      const record = this.readRecord(to);
+      const about = typeof marker.task === 'string' ? Number(TASK_KEY.exec(marker.task)?.[1]) : spec ? Number(spec[1]) : busIssue;
+      if (comment.issue !== about) continue;
+      const record = recordOf(to, spec ? Number(spec[1]) : undefined, from, comment.createdAt);
+      if (record === undefined) continue;
       if (!read.has(record)) read.set(record, new Set(this.readIds(record)));
       if (read.get(record)!.has(id)) continue;
       found.push({
@@ -786,16 +798,72 @@ export class Bus {
     return found;
   }
 
+  /** The unread messages of this peer. */
+  private async unread(peer: Peer): Promise<Message[]> {
+    const markers = await this.cachedMarkers();
+    const claimed = (): number[] => markers.filter(({ marker: m }) => m.type === 'claim' && !m.ended && m.peer === this.id && m.epoch === peer.epoch).map(({ comment }) => comment.issue);
+    const held = new Set((await this.options.held?.()) ?? claimed());
+    return this.collect(markers, this.issue, (to, spec, from, createdAt) => {
+      const mine = spec !== undefined ? held.has(spec) : to === 'all' || to === this.id || to === this.agent;
+      if (!mine || from === this.id || (to === 'all' && createdAt < peer.registeredAt)) return undefined;
+      return this.readRecord(to);
+    });
+  }
+
+  private addRead(record: string, ids: string[]): void {
+    writeJson(this.path(record), [...new Set([...this.readIds(record), ...ids])]);
+  }
+
   private markRead(messages: Message[]): void {
     for (const record of new Set(messages.map((message) => this.readRecord(message.to)))) {
-      const ids = messages.filter((message) => this.readRecord(message.to) === record).map((message) => message.id);
-      writeJson(this.path(record), [...new Set([...this.readIds(record), ...ids])]);
+      this.addRead(record, messages.filter((message) => this.readRecord(message.to) === record).map((message) => message.id));
     }
+  }
+
+  /**
+   * The unread messages for the agent of a column: those to its name and those about its spec, whoever sent them (the
+   * agent is not the sender's session). Nothing is marked: `markRead` does that, once the step succeeded. They are read
+   * per agent name, as a session of that name reads them.
+   */
+  async agentMail(agent: string, issue: number): Promise<{ messages: Message[]; markRead(): void }> {
+    // Looked up, never made: without a bus issue there is no message to an agent name.
+    const busIssue = this.issue ?? Math.min(...(await this.options.github.listIssues(BUS_LABEL, 'open')).map((found) => found.number));
+    await this.poll();
+    const record = `read-agent-${agent}.json`;
+    const messages = this.collect(await this.cachedMarkers(), busIssue, (to) => (to === `#${issue}` || (to === agent && to !== 'all') ? record : undefined));
+    return {
+      messages,
+      markRead: () => {
+        if (messages.length > 0) this.addRead(record, messages.map((message) => message.id));
+      },
+    };
+  }
+
+  /** Ends the waits of the inbox, those in progress and later ones. */
+  stopWaiting(): void {
+    this.closing.abort();
+  }
+
+  /** Sleeps `ms`, or until `stopWaiting`. */
+  private pause(ms: number): Promise<void> {
+    const { signal } = this.closing;
+    const { sleep } = this.options;
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) return resolve();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = (): void => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', done);
+        resolve();
+      };
+      signal.addEventListener('abort', done);
+      if (sleep) sleep(ms).then(done, reject);
+      else timer = setTimeout(done, ms);
+    });
   }
 
   /** The unread messages of this peer, which are then read. Waits up to `waitMs` for one. A failure marks nothing. */
   async inbox(waitMs = 0): Promise<Message[]> {
-    const sleep = this.options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
     const deadline = this.clock() + Math.min(Math.max(waitMs, 0), MAX_WAIT_MS);
     // Whether this call read GitHub: "no messages" is never answered from the cache alone, which an unreachable
     // GitHub would leave looking fresh.
@@ -808,21 +876,29 @@ export class Bus {
         await this.poll();
         polled = true;
       }
-      const messages = await this.unread(peer);
+      const found = await this.unread(peer);
+      // Another call of this process may have read some while this one waited. No `await` until they are marked.
+      const messages = found.filter((message) => !this.readIds(this.readRecord(message.to)).includes(message.id));
       if (messages.length > 0) {
         this.markRead(messages);
         return messages;
       }
       if (!polled) {
         // Too soon for another poll: wait for it rather than poll more often than every 10 seconds.
-        await sleep(Math.max(POLL_MS - age, 1));
+        await this.pause(Math.max(POLL_MS - age, 1));
+        // The process is ending: it reads GitHub now rather than answer from the cache.
+        if (this.closing.signal.aborted) {
+          await this.poll();
+          polled = true;
+          continue;
+        }
         // Another process of this workspace read GitHub meanwhile: that read counts, so the wait has an end.
         polled = this.loadCache().polledAt > started;
         continue;
       }
       const left = deadline - this.clock();
-      if (left <= 0) return [];
-      await sleep(Math.min(left, Math.max(POLL_MS - (this.clock() - this.loadCache().polledAt), 1)));
+      if (left <= 0 || this.closing.signal.aborted) return [];
+      await this.pause(Math.min(left, Math.max(POLL_MS - (this.clock() - this.loadCache().polledAt), 1)));
     }
   }
 }

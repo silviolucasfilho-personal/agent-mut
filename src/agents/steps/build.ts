@@ -112,7 +112,7 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
           'Answer with JSON: `comment` is a few sentences for the team about what you changed and what a reviewer should check.',
           'If a person must decide something before the work can go on, put the questions in `questions` (each with its `kind` and, for a choice, its `options`); otherwise leave it out.',
         ].join('\n'),
-        prompt: specPrompt(context, spec, column, feedback),
+        prompt: specPrompt(context, spec, column, feedback) + ((await context.mail?.()) ?? ''),
         schema: CHANGE_SCHEMA,
         cwd: checkout.path,
         tools: 'edit',

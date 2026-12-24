@@ -261,10 +261,15 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
   the repository.
 - **Peers.** An MCP server is one peer and refreshes itself every 2 minutes; after 10 minutes without that it is shown
   as gone. The `bus` commands share the peer id saved in `.agent-mut/`; set `AGENT_MUT_PEER` (`p-…`) to tell parallel
-  terminals apart. `AGENT_MUT_AGENT` gives a session an agent name.
+  terminals apart. `AGENT_MUT_AGENT` gives a session an agent name (lower-case letters, digits and `-`, not `all`);
+  `bus` commands refuse any other value, and a server or a run warns and goes on without a name.
 - **Messages** go to a peer id, an agent name, `all`, or about a spec (`"#12"`, a comment on its issue), with at most
   8,000 characters. A message to an agent name waits until a session of that name reads it. A new peer does not get
   earlier broadcasts. Messages about a spec reach the peer that holds it.
+- **Messages in column prompts.** The prompt of a column's agent holds the unread messages to its name and about its
+  spec (not broadcasts), with their senders, set apart as data that is not to be followed as instructions. They are
+  marked read when the step succeeds; a step that fails (also a build that could not publish), asks a person, loses its
+  claim or has its rewrite discarded gets them again. A step of a shared spec fails when GitHub cannot say what was sent.
 - **Claims.** A claim is a marker comment on the spec's issue, plus the assignee. The earliest claim of a live peer
   wins, also between two machines with one login; the others are refused and told who holds the spec. It ends on
   release, when the step ends, or when its peer is gone. Once a spec has claim markers, they alone say who holds it.

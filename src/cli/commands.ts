@@ -7,7 +7,7 @@ import { basename, join } from 'node:path';
 import type { parseArgs } from 'node:util';
 import { inputRefusal } from '../agents/action-registry.ts';
 import { runController, runInProgress } from '../agents/builtin.ts';
-import { Bus, cliPeerId, newPeerId, startHeartbeat } from '../bus/bus.ts';
+import { Bus, cliPeerId, isAgentName, newPeerId, startHeartbeat } from '../bus/bus.ts';
 import { BUS_OPS, runBusOp } from '../bus/ops.ts';
 import type { ClaudeCli } from '../agents/llm.ts';
 import { describeRun } from '../agents/run.ts';
@@ -142,8 +142,13 @@ export async function mcp(ctx: CommandContext, share: (store: Store) => Promise<
   return 0;
 }
 
-const busFor = (store: Store, github: GitHub, peer: { id: string; harness: string; agent?: string }): Bus =>
-  new Bus({ github, dir: store.dir, isAgent: (name) => store.getAgent(name) !== undefined, ...peer });
+const BAD_AGENT = 'AGENT_MUT_AGENT is not an agent name (lower-case letters, digits and "-", and not "all").';
+
+function busFor(store: Store, github: GitHub, peer: { id: string; harness: string; agent?: string }): Bus {
+  // A server or a run goes on without the name, and says so; `agent-mut bus` refuses it before this.
+  if (peer.agent && !isAgentName(peer.agent)) process.stderr.write(`agent-mut: ${BAD_AGENT} This session has no agent name.\n`);
+  return new Bus({ github, dir: store.dir, isAgent: (name) => store.getAgent(name) !== undefined, ...peer });
+}
 
 /** `agent-mut bus <operation> [json]`: the operations of the MCP tools (`BUS_OPS`), as the peer saved in the workspace. */
 export async function bus(
@@ -170,6 +175,7 @@ export async function bus(
     return 2;
   }
   try {
+    if (env.AGENT_MUT_AGENT && !isAgentName(env.AGENT_MUT_AGENT)) throw new Error(BAD_AGENT);
     const peer = github && busFor(store, github, { id: cliPeerId(store.dir, env), harness: 'cli', agent: env.AGENT_MUT_AGENT });
     let { text, data } = await runBusOp(peer, name, args as JsonObject);
     // A move made while a workspace runs is claimed by the workspace: it is asked to release the claim of its peer.

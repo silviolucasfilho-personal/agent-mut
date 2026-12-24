@@ -39,7 +39,7 @@ export async function rewriteSpec(context: Context, spec: Spec, column: Column, 
       '`comment` is one or two sentences for the team about what you changed.',
       'If a person must decide something before the work can go on, put the questions in `questions` (each with its `kind` and, for a choice, its `options`); otherwise leave it out.',
     ].join('\n'),
-    prompt: specPrompt(context, spec, column, run.feedback),
+    prompt: specPrompt(context, spec, column, run.feedback) + ((await context.mail?.()) ?? ''),
     schema: REWRITE_SCHEMA,
     signal: run.signal,
   };
