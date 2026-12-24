@@ -117,6 +117,23 @@ export interface ClaimRecord extends Worker {
   takenSince?: true;
 }
 
+/** A piece of work asked of an agent or of a session of a harness: a comment on the bus issue. */
+export interface Delegation {
+  id: string;
+  /** The asker: its peer, and its agent name. The result is a message to it. */
+  from: string;
+  fromAgent?: string;
+  toAgent?: string;
+  toHarness?: string;
+  /** The issue of the linked spec. */
+  spec?: number;
+  text: string;
+  /** Its result was sent. */
+  done: boolean;
+  /** Who claimed it and did not release it; `live` while the time limit runs, else the task may be taken again. */
+  holder?: { peer: string; live: boolean };
+}
+
 /** An end of a claim or lease that is not done yet, saved in `.agent-mut/bus/` until it is. */
 interface End {
   repo: string;
@@ -126,7 +143,10 @@ interface End {
   marker: Marker;
 }
 
-const claimBody = (issue: number, marker: Marker): string => encodeComment(String(marker.agent ?? marker.peer), `${marker.ended ? 'ended the claim' : 'claim'} of #${issue}`, marker);
+/** What a claim holds: a spec, or a delegated task (whose claims are on the bus issue). */
+const claimed = (issue: number, delegated: Marker['delegated']): string => (delegated ? `task ${delegated}` : `#${issue}`);
+const claimBody = (issue: number, marker: Marker): string =>
+  encodeComment(String(marker.agent ?? marker.peer), `${marker.ended ? 'ended the claim' : 'claim'} of ${claimed(issue, marker.delegated)}`, marker);
 const leaseBody = (issue: number, marker: Marker): string => encodeComment(String(marker.agent ?? marker.peer), `${marker.ended ? 'ended the lease' : 'lease'} of files for #${issue}`, marker);
 
 const taskBody = (_issue: number, marker: Marker): string => encodeComment(String(marker.agent ?? marker.peer), `${marker.ended ? 'ended the claim' : 'claim'} of task ${marker.task}`, marker);
@@ -261,6 +281,11 @@ export class Bus {
     this.isWriter = writerCheck(options.github, this.clock);
   }
 
+  /** The harness of this peer, as it registers. */
+  get harness(): string {
+    return this.options.harness;
+  }
+
   /** The open bus issue with the lowest number, made when there is none. */
   private async findIssue(): Promise<number> {
     const { github } = this.options;
@@ -370,10 +395,10 @@ export class Bus {
    * is the live claim with the lowest comment id. A claim with `minutes` is live within that time after its last write;
    * any other is live while its peer is, in the epoch it was made: the heartbeat renews it.
    */
-  private async claimsOn(issue: number) {
+  private async claimsOn(issue: number, delegated?: Marker['delegated']) {
     const read = await this.options.github.readComments({ issue });
     const markers = await markersOf(read.comments, this.isWriter);
-    const claims = markers.filter(({ marker }) => marker.type === 'claim');
+    const claims = markers.filter(({ marker }) => marker.type === 'claim' && marker.delegated === delegated);
     const ending = new Set(this.pendingEnds().map((end) => end.comment));
     const open = claims.filter(({ comment, marker }) => !marker.ended && !ending.has(comment.id));
     const now = Date.parse(read.now);
@@ -413,7 +438,8 @@ export class Bus {
     await github.editComment(end.comment, BODIES[end.marker.type]!(end.issue, end.marker)).catch((error: unknown) => {
       if (!(error instanceof GitHubNotFoundError)) throw error;
     });
-    if (end.marker.type === 'claim') {
+    // A delegated task has no assignee.
+    if (end.marker.type === 'claim' && !end.marker.delegated) {
       // The assignee stays while another claim of the same login is live.
       const { live } = await this.claimsOn(end.issue);
       if (!live.some(({ comment }) => comment.author === end.author)) await github.unassign(end.issue, end.author);
@@ -462,7 +488,8 @@ export class Bus {
     // session's, which `give_up` ends.
     const tool = marker.minutes === undefined ? 'call agent_mut_release for it first' : 'call agent_mut_give_up with the claim id from agent_mut_take to release it';
     const release = marker.peer === this.id ? ` That claim is yours: ${tool}.` : '';
-    return new HeldError(`#${issue} is held by ${holderOf(marker)}.${release}`);
+    const what = marker.delegated ? `Task ${marker.delegated}` : `#${issue}`;
+    return new HeldError(`${what} is held by ${holderOf(marker)}.${release}`);
   }
 
   /**
@@ -472,7 +499,7 @@ export class Bus {
   private async append(issue: number, marker: Marker): Promise<Claim> {
     const mine: Claim = { comment: await this.options.github.createComment(issue, claimBody(issue, marker)), marker };
     try {
-      const winner = (await this.claimsOn(issue)).live[0];
+      const winner = (await this.claimsOn(issue, marker.delegated)).live[0];
       if (!winner) throw new Error(`The claim of #${issue} could not be read back; try again.`);
       if (winner.comment.id !== mine.comment.id) throw this.heldBy(issue, winner);
     } catch (error) {
@@ -485,12 +512,13 @@ export class Bus {
   /**
    * Claims a spec with a claim that has a time limit of its own, for a session that works on it. It never uses a live
    * claim again, also not one of this peer. `continues` is the id of an expired claim that this one succeeds.
+   * With `delegated`, the claim is of that task and `issue` is the bus issue.
    */
-  async take(issue: number, continues?: string): Promise<ClaimRecord> {
+  async take(issue: number, continues?: string, delegated?: string): Promise<ClaimRecord> {
     const peer = await this.refresh();
-    const current = (await this.claimsOn(issue)).live[0];
+    const current = (await this.claimsOn(issue, delegated)).live[0];
     if (current) throw this.heldBy(issue, current);
-    const others = await this.assignedOnly(issue);
+    const others = delegated ? [] : await this.assignedOnly(issue);
     if (others.length > 0) throw new HeldError(`#${issue} is assigned to ${others.join(', ')}.`);
     const marker: Marker = {
       v: 1,
@@ -503,27 +531,28 @@ export class Bus {
       epoch: peer.epoch,
       minutes: LEASE_MINUTES,
       ...(continues ? { continues } : {}),
+      ...(delegated ? { delegated } : {}),
     };
     const mine = await this.append(issue, marker);
     try {
-      await this.options.github.assign(issue, this.login!);
+      if (!delegated) await this.options.github.assign(issue, this.login!);
     } catch (error) {
       await this.end(issue, mine, 'lost').catch(() => {});
       throw error;
     }
-    return (await this.claimRecord(issue, continues ?? marker.id))!;
+    return (await this.claimRecord(issue, continues ?? marker.id, delegated))!;
   }
 
   /**
    * The record that claim `id` stands for now: of its chain, the one that holds the spec, else the newest. `lost`
    * records are no part of a chain. An end that is not written yet counts already.
    */
-  private async chain(issue: number, id: string): Promise<{ newest: Claim; now: number; live: boolean; takenSince: boolean } | undefined> {
-    const { markers, live, now } = await this.claimsOn(issue);
+  private async chain(issue: number, id: string, delegated?: string): Promise<{ newest: Claim; now: number; live: boolean; takenSince: boolean } | undefined> {
+    const { markers, live, now } = await this.claimsOn(issue, delegated);
     const pending = new Map(this.pendingEnds().map((end) => [end.comment, end.marker]));
     const claims = markers
       .map((claim) => ({ ...claim, marker: pending.get(claim.comment.id) ?? claim.marker }))
-      .filter(({ marker }) => marker.type === 'claim' && marker.released !== 'lost')
+      .filter(({ marker }) => marker.type === 'claim' && marker.delegated === delegated && marker.released !== 'lost')
       .sort((a, b) => b.comment.id - a.comment.id);
     const records = claims.filter(({ marker }) => marker.id === id || marker.continues === id);
     const held = records.find(({ comment }) => comment.id === live[0]?.comment.id);
@@ -535,8 +564,8 @@ export class Bus {
   }
 
   /** What GitHub says of a claim that `take` returned; undefined for an id that is none. */
-  async claimRecord(issue: number, id: string): Promise<ClaimRecord | undefined> {
-    const found = await this.chain(issue, id);
+  async claimRecord(issue: number, id: string, delegated?: string): Promise<ClaimRecord | undefined> {
+    const found = await this.chain(issue, id, delegated);
     if (!found || found.newest.marker.minutes === undefined) return undefined;
     const { marker } = found.newest;
     const released = marker.released as Released | undefined;
@@ -557,9 +586,9 @@ export class Bus {
    * Starts the time limit of a claim again by editing its record, which keeps its place. An expired or released one is
    * not renewed: `take` appends a successor instead.
    */
-  async renewClaim(issue: number, id: string): Promise<void> {
-    const lost = new LeaseLostError(`the claim of #${issue} was lost: it lapsed or was released`);
-    const found = await this.chain(issue, id);
+  async renewClaim(issue: number, id: string, delegated?: string): Promise<void> {
+    const lost = new LeaseLostError(`the claim of ${claimed(issue, delegated)} was lost: it lapsed or was released`);
+    const found = await this.chain(issue, id, delegated);
     if (!found?.live || found.newest.marker.minutes === undefined) throw lost;
     const { newest, now } = found;
     // `beat` makes every renewal a change, so that GitHub moves the comment's time.
@@ -574,8 +603,8 @@ export class Bus {
   }
 
   /** Releases a claim that `take` returned; false when it was released already or is unknown. */
-  async releaseClaim(issue: number, id: string, released: Released): Promise<boolean> {
-    const found = await this.chain(issue, id);
+  async releaseClaim(issue: number, id: string, released: Released, delegated?: string): Promise<boolean> {
+    const found = await this.chain(issue, id, delegated);
     if (!found || found.newest.marker.minutes === undefined || found.newest.marker.ended) return false;
     await this.end(issue, found.newest, released);
     return true;
@@ -583,6 +612,69 @@ export class Bus {
 
   private records(): RecordContext {
     return { github: this.options.github, isWriter: this.isWriter, sender: this.agent ?? this.id };
+  }
+
+  /** The delegated tasks, the oldest first, with the bus issue that holds them and their claims. */
+  async delegations(): Promise<{ issue: number; tasks: Delegation[] }> {
+    await this.ensure();
+    const issue = this.issue ?? (await this.findIssue());
+    const read = await this.options.github.readComments({ issue });
+    const markers = (await markersOf(read.comments, this.isWriter)).sort((a, b) => a.comment.id - b.comment.id);
+    const ending = new Set(this.pendingEnds().map((end) => end.comment));
+    const now = Date.parse(read.now);
+    const text = (value: Marker[string]): string | undefined => (typeof value === 'string' ? value : undefined);
+    const tasks = markers
+      .filter(({ marker }) => marker.type === 'delegation' && !marker.ended)
+      .map(({ marker, text: request }): Delegation => {
+        const claims = markers.filter(({ marker: m }) => m.type === 'claim' && m.delegated === marker.id && m.released !== 'lost');
+        const open = claims.filter(({ comment, marker: m }) => !m.ended && !ending.has(comment.id));
+        const live = open.find((claim) => now < expiry(claim));
+        // A lapsed claim that was not released and that nobody followed still has its holder.
+        const holder = live ?? open.find((claim) => claim === claims.at(-1));
+        const [fromAgent, toAgent, toHarness] = [text(marker.agent), text(marker.toAgent), text(marker.toHarness)];
+        return {
+          id: marker.id,
+          from: String(marker.from),
+          ...(fromAgent ? { fromAgent } : {}),
+          ...(toAgent ? { toAgent } : {}),
+          ...(toHarness ? { toHarness } : {}),
+          ...(typeof marker.spec === 'number' ? { spec: marker.spec } : {}),
+          text: request,
+          done: markers.some(({ marker: m }) => m.type === 'message' && m.delegated === marker.id),
+          ...(holder ? { holder: { peer: String(holder.marker.peer), live: holder === live } } : {}),
+        };
+      });
+    return { issue, tasks };
+  }
+
+  /** Writes a delegated task: one comment on the bus issue. */
+  async delegate(task: { text: string; spec?: number; toAgent?: string; toHarness?: string }): Promise<{ id: string }> {
+    const text = task.text.replace(/\r\n/g, '\n');
+    if (!text.trim()) throw new Error('The request is empty.');
+    if (text.length > MAX_BODY) throw new Error(`The request has ${text.length} characters; at most ${MAX_BODY} are allowed.`);
+    await this.ensure();
+    const id = `d-${randomBytes(6).toString('hex')}`;
+    const { spec, toAgent, toHarness } = task;
+    const marker: Marker = {
+      v: 1,
+      type: 'delegation',
+      id,
+      from: this.id,
+      ...(this.agent ? { agent: this.agent } : {}),
+      ...(toAgent ? { toAgent } : {}),
+      ...(toHarness ? { toHarness } : {}),
+      ...(spec === undefined ? {} : { spec }),
+    };
+    await this.options.github.createComment(this.issue!, encodeComment(this.agent ?? this.id, `delegated task ${id} to ${toAgent ?? toHarness}`, marker, text));
+    return { id };
+  }
+
+  /** Finishes a delegated task: the message to the asker is also what says that it is done, so both are one write. */
+  async finishDelegation(issue: number, task: Delegation, text: string): Promise<{ to: string }> {
+    const to = task.fromAgent ?? task.from;
+    const marker: Marker = { v: 1, type: 'message', id: `m-${randomBytes(6).toString('hex')}`, from: this.id, ...(this.agent ? { agent: this.agent } : {}), to, topic: 'delegated', delegated: task.id };
+    await this.options.github.createComment(issue, encodeComment(this.agent ?? this.id, `message to ${to}`, marker, text));
+    return { to };
   }
 
   /** Whether a hand-in of a claim is in progress; see `hand-in.ts`. */
@@ -997,7 +1089,7 @@ export class Bus {
   /** The unread messages of this peer. */
   private async unread(peer: Peer): Promise<Message[]> {
     const markers = await this.cachedMarkers();
-    const claimed = (): number[] => markers.filter(({ marker: m }) => m.type === 'claim' && !m.ended && m.peer === this.id && m.epoch === peer.epoch).map(({ comment }) => comment.issue);
+    const claimed = (): number[] => markers.filter(({ marker: m }) => m.type === 'claim' && !m.delegated && !m.ended && m.peer === this.id && m.epoch === peer.epoch).map(({ comment }) => comment.issue);
     const held = new Set((await this.options.held?.()) ?? claimed());
     return this.collect(markers, this.issue, (to, spec, from, createdAt) => {
       const mine = spec !== undefined ? held.has(spec) : to === 'all' || to === this.id || to === this.agent;

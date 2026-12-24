@@ -60,7 +60,7 @@ function sessionStep(store: Store, spec: Spec): { column: Column; agent: AgentDe
   return { column, agent, handIn: agent.tools.includes('edit') ? 'commits' : 'spec' };
 }
 
-function connected(context: Context): { bus: Bus; github: GitHub } {
+export function connected(context: Context): { bus: Bus; github: GitHub } {
   const { bus, github } = context;
   if (!bus || !github) throw new Error(NO_BUS);
   return { bus, github };
@@ -201,7 +201,7 @@ export interface Judgement {
 /** `keep` renews the claim and the record of the hand-in; a judge calls it before each long part of its work. */
 export type Judge = (submission: Submission, keep: () => Promise<void>) => Promise<Judgement>;
 
-const IN_PROGRESS = 'A hand-in with this claim is in progress; wait for its answer.';
+export const IN_PROGRESS ='A hand-in with this claim is in progress; wait for its answer.';
 
 /** How often a hand-in that is being judged renews its claim and its record. */
 const RENEW_MS = 10 * 60_000;
