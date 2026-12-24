@@ -338,3 +338,16 @@ test('a failure after connect created the project does not make a rerun create a
   await connectProject(store, github);
   assert.deepEqual([github.projects.size, store.flow.project, board(github).linked], [1, { number: 1 }, true]);
 });
+
+test('a spec open in an editor still gets its Status: a card moved here, and an item added again', async () => {
+  const { github, store, id } = await connected();
+  const issue = issueOf(store, id);
+  const keep = (spec: string): boolean => spec === id;
+  store.saveSpec({ ...store.getSpec(id)!, column: 'review', dirty: true });
+  await syncAll(store, github, { keep });
+  assert.equal(statusOf(github, issue), 'Review');
+  // The item is removed from the project and added again.
+  board(github).items.length = 0;
+  await syncAll(store, github, { keep });
+  assert.deepEqual([statusOf(github, issue), store.getSpec(id)!.column], ['Review', 'review']);
+});

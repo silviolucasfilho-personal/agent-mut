@@ -95,7 +95,6 @@ export async function syncProject(store: Store, github: GitHub, number: number, 
   for (const { id, issue, title: name } of specs) {
     await attempt(`"${name}" (#${issue})`, async () => {
       const item: ProjectItem = byIssue.get(issue!) ?? { id: await github.addProjectItem(project.id, issue!), issue };
-      if (options.keep?.(id)) return;
       const spec = store.getSpec(id)!;
       const card = spec.column;
       const seen = spec.seenStatus;
@@ -112,6 +111,8 @@ export async function syncProject(store: Store, github: GitHub, number: number, 
         if (there !== card) await setStatus(item.id, card);
         return see(card);
       }
+      // A spec open in an editor: what the project did to the card waits for a later sync. Its Status is still set above.
+      if (options.keep?.(id)) return;
       const who = item.setBy ?? 'someone on GitHub';
       const check = checkMove(store.flow, spec, card, there);
       const limit = store.flow.columns.find((c) => c.id === there)!.wipLimit;
