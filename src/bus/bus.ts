@@ -3,7 +3,7 @@
 // clock only spaces out the requests. `.agent-mut/bus/` holds a cache of the comments and what was read.
 
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { SPEC_LABEL } from '../core/flow.ts';
@@ -98,12 +98,30 @@ export function cliPeerId(dir: string, env: Record<string, string | undefined>):
   }
   const path = join(dir, 'bus', 'cli-peer');
   mkdirSync(join(dir, 'bus'), { recursive: true });
+  const saved = (): string | undefined => {
+    try {
+      const id = readFileSync(path, 'utf8').trim();
+      return PEER_ID.test(id) ? id : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const first = saved();
+  if (first) return first;
+  // Written whole to a file of its own, then put in place: no reader sees it empty. A link fails when another command
+  // was first, and its id is used; a file that holds no peer id (a crash of an older version) is replaced.
+  const temporary = `${path}.${process.pid}.${randomBytes(4).toString('hex')}`;
+  writeFileSync(temporary, newPeerId());
   try {
-    writeFileSync(path, newPeerId(), { flag: 'wx' });
+    linkSync(temporary, path);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    if (!saved()) renameSync(temporary, path);
   }
-  return readFileSync(path, 'utf8').trim();
+  rmSync(temporary, { force: true });
+  const id = saved();
+  if (!id) throw new Error(`${path} does not hold a peer id; delete it and try again.`);
+  return id;
 }
 
 export class Bus {
@@ -345,6 +363,7 @@ export class Bus {
     // Whether this call read GitHub: "no messages" is never answered from the cache alone, which an unreachable
     // GitHub would leave looking fresh.
     let polled = false;
+    const started = this.clock();
     for (;;) {
       const peer = await this.ensure();
       const age = this.clock() - this.loadCache().polledAt;
@@ -360,6 +379,8 @@ export class Bus {
       if (!polled) {
         // Too soon for another poll: wait for it rather than poll more often than every 10 seconds.
         await sleep(Math.max(POLL_MS - age, 1));
+        // Another process of this workspace read GitHub meanwhile: that read counts, so the wait has an end.
+        polled = this.loadCache().polledAt > started;
         continue;
       }
       const left = deadline - this.clock();

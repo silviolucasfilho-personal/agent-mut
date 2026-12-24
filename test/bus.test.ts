@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Bus, GONE_MS, HEARTBEAT_MS, MAX_BODY, POLL_MS, cliPeerId, startHeartbeat } from '../src/bus/bus.ts';
@@ -154,6 +155,40 @@ test('the command line keeps its peer id in the workspace, unless AGENT_MUT_PEER
   assert.equal(cliPeerId(dir, {}), id);
   assert.equal(cliPeerId(dir, { AGENT_MUT_PEER: 'p-second' }), 'p-second');
   assert.throws(() => cliPeerId(dir, { AGENT_MUT_PEER: 'Second' }), /AGENT_MUT_PEER/);
+  // A file left empty, or with something that is no peer id, is replaced, and nothing else stays in the folder.
+  for (const left of ['', 'not a peer']) {
+    writeFileSync(join(dir, 'bus', 'cli-peer'), left);
+    const next = cliPeerId(dir, {});
+    assert.match(next, /^p-[0-9a-f]{8}$/);
+    assert.equal(cliPeerId(dir, {}), next);
+  }
+  assert.deepEqual(readdirSync(join(dir, 'bus')), ['cli-peer']);
+});
+
+test('an inbox that waits for the next poll ends when another process of the workspace polled meanwhile', async () => {
+  const github = new FakeGitHub();
+  const two = peer(github, 'p-two', { agent: 'builder' });
+  assert.deepEqual(await two.bus.inbox(), []);
+  let polls = 0;
+  const read = github.readComments.bind(github);
+  github.readComments = (query) => (query.issue === undefined && polls++, read(query));
+  // As a sibling does: every wait of this peer ends with a cache that was just polled.
+  const cache = join(two.dir, 'bus', 'cache.json');
+  const sibling = new Bus({
+    github,
+    dir: two.dir,
+    id: 'p-two',
+    harness: 'test',
+    host: 'host',
+    agent: 'builder',
+    clock: () => two.time.now,
+    sleep: async (ms) => {
+      two.time.now += ms;
+      writeFileSync(cache, JSON.stringify({ ...JSON.parse(readFileSync(cache, 'utf8')), polledAt: two.time.now }));
+    },
+  });
+  assert.deepEqual(await sibling.inbox(), []);
+  assert.equal(polls, 0);
 });
 
 test('send reaches the four kinds of target and refuses a long body and an unknown peer', async () => {
