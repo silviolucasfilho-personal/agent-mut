@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -183,4 +183,34 @@ test('two processes that find the same interrupted step close it once', () => {
     return text;
   };
   assert.deepEqual(takeInterrupted(join(dir, '.agent-mut'), new Set(), read), []);
+});
+
+test('a leftover temporary copy of an open step does not close it twice', () => {
+  const dir = tempProject();
+  new Store(dir);
+  const step = { ...old({ id: 'dead-3', outbox: true, modelCalls: 2 }), used: { modelRuns: 2, attempts: 1, seconds: 7 } };
+  mkdirSync(join(dir, '.agent-mut', 'open'), { recursive: true });
+  const text = JSON.stringify({ pid: spawnSync(process.execPath, ['-e', '']).pid!, host: hostname(), step });
+  for (const name of ['dead-3.json', 'dead-3.json.tmp']) writeFileSync(join(dir, '.agent-mut', 'open', name), text);
+  const store = new Store(dir);
+  assert.equal(store.steps().length, 1);
+  assert.deepEqual(store.usage('s1'), { modelRuns: 2, attempts: 1, seconds: 7 });
+});
+
+test('a running step keeps its record in open/ with what it has counted, and removes it at the end', async () => {
+  const github = new FakeGitHub();
+  const llm = new FakeLlm([{ body: 'One.', comment: 'c' }]);
+  const w = workspace({ github, llm });
+  const spec = w.store.createSpec({ title: 'Loop', body: 'v1', column: 'plan' });
+  const open = join(w.store.dir, 'open');
+  const seen: Array<{ pid: number; step: { spec: string; used: { modelRuns: number; attempts: number } } }> = [];
+  const answer = llm.json.bind(llm);
+  llm.json = async (request) => {
+    for (const file of readdirSync(open)) seen.push(JSON.parse(readFileSync(join(open, file), 'utf8')));
+    return answer(request);
+  };
+  await runColumnAgentOutcome(w.runtime.context, spec.id);
+  assert.deepEqual(seen.map((file) => [file.pid, file.step.spec, file.step.used.modelRuns, file.step.used.attempts]), [[process.pid, spec.id, 1, 1]]);
+  assert.deepEqual(readdirSync(open), []);
+  assert.equal(w.store.usage(spec.id).modelRuns, 1);
 });

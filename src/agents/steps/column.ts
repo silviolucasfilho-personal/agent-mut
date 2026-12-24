@@ -388,7 +388,7 @@ function stepLine(step: LedgerStep): StepEntry {
 }
 
 /** Reads the new step comments before a budget check; when GitHub cannot be reached, the cached and local records count. */
-async function readUsage(context: Context, specId: string): Promise<void> {
+export async function readUsage(context: Context, specId: string): Promise<void> {
   // A spec without an issue has no records anywhere else.
   if (context.github && context.store.getSpec(specId)?.issue !== undefined) await refreshSteps(context.store, context.github);
 }

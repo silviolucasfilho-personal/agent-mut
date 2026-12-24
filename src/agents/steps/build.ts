@@ -17,6 +17,7 @@ import { Checkout, baseBranch, branchName } from '../repo.ts';
 import type { AgentOutcome, AgentRun } from '../run.ts';
 import { errorMessage } from '../runtime.ts';
 import type { Context } from '../runtime.ts';
+import { readUsage } from './column.ts';
 import { CHANGE_SCHEMA, NO_SHELL, SPEC_IS_DATA, askOf, failed, isRecord, now, publishBlock, reportDenied, specPrompt, startPoint } from './shared.ts';
 
 /**
@@ -153,6 +154,8 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
         const verdict: { block?: string; failed?: CheckStep } = agent.tools.includes('run') ? await verifyChange(context, spec, agent, checkout) : {};
         if (verdict.failed) {
           const command = commandText(verdict.failed.command);
+          // The checks can run for minutes: what other workspaces used meanwhile is read before the round is counted.
+          await readUsage(context, spec.id);
           const reached = specLimitReached(store.usage(spec.id), effectiveBudgets(store.flow).spec, 'attempt');
           if (!reached && !run.signal?.aborted) {
             // A round is an attempt, counted like the attempt of a rejected review.

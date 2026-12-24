@@ -272,22 +272,26 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
   let theirs = named ? inEffect(named) : (base ?? inEffect({}));
   const own = JSON.stringify(mine) !== JSON.stringify(inEffect({}));
   const neverStored = base === undefined && Object.keys(named ?? {}).length === 0;
+  // What the merge has to say goes to Activity only once its result is applied.
+  const notes: string[] = [];
+  const say = (): void => notes.splice(0).forEach((note) => store.log('flow', note));
   const merge = (): Limits => {
     if (base === undefined) {
       if (neverStored) return mine;
       if (own && JSON.stringify(mine) !== JSON.stringify(theirs)) {
-        store.log('flow', `the budget limits of this workspace (${JSON.stringify(mine)}) were replaced by those on GitHub (${JSON.stringify(theirs)})`);
+        notes.push(`the budget limits of this workspace (${JSON.stringify(mine)}) were replaced by those on GitHub (${JSON.stringify(theirs)})`);
       }
       return theirs;
     }
     const { merged, conflicts } = mergeLimits(base, mine, theirs);
-    for (const name of conflicts) store.log('flow', `the budget limit ${name} was changed here and on GitHub: GitHub's value (${theirs[name] ?? 'removed'}) wins over ${mine[name] ?? 'removed'}`);
+    for (const name of conflicts) notes.push(`the budget limit ${name} was changed here and on GitHub: GitHub's value (${theirs[name] ?? 'removed'}) wins over ${mine[name] ?? 'removed'}`);
     return merged;
   };
   if (store.flowDirty) {
     // A change of the limits on GitHub counts only when an admin made it.
     if (base !== undefined && JSON.stringify(theirs) !== JSON.stringify(base) && !(await editedByAdmin(store, github, remote))) theirs = base;
     const flow = normalizeFlow({ ...store.flow, budgets: budgetsInput(merge()) });
+    say();
     await github.editIssue(remote.number, { body: flowIssueBody(flow) });
     store.setFlow(flow, { dirty: false, issue: remote.number });
     store.setBudgetBase(inEffect(limitsOf(flow.budgets)));
@@ -305,6 +309,7 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
       store.setFlow(next, { dirty: false, issue: remote.number });
       report.pulled++;
     }
+    say();
     // The first push of limits that only this workspace has; an edit of anybody but an admin would be refused.
     if (neverStored && own) {
       if ((await roleOfLogin(github, await github.currentLogin())) !== 'admin') return;

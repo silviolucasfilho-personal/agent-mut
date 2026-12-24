@@ -1,7 +1,7 @@
 // Spec budget usage, counted from the records of every workspace. Also what a machine carries over from `usage.json`,
 // and the record of a step that is still running.
 
-import { readFileSync, readdirSync, rmSync, unlinkSync } from 'node:fs';
+import { readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { Recorded, StepEntry, UsageEntry, Used } from './ledger.ts';
@@ -114,7 +114,8 @@ export function takeInterrupted(dir: string, known: Set<string>, read = (path: s
   } catch {
     return [];
   }
-  return files.flatMap((file) => {
+  // Only the records themselves: a process that died while writing one leaves a `.tmp` copy beside it.
+  return files.filter((file) => file.endsWith('.json')).flatMap((file) => {
     try {
       const { pid, host, step } = JSON.parse(read(join(open, file))) as { pid: number; host: string; step: OpenStep };
       if (host !== hostname() || !Number.isInteger(pid) || alive(pid)) return [];
