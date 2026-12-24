@@ -24,6 +24,8 @@ export interface SharedAgent {
   tools: Tool[];
   role?: 'critic';
   interface?: Component[];
+  /** The hash of the instructions last copied to Langfuse. */
+  langfuseHash?: string;
 }
 
 export type ParsedAgentIssue =
@@ -41,6 +43,7 @@ export function renderAgentIssue(agent: AgentDef): string {
     ...(tools.length > 0 ? { tools } : {}),
     ...(agent.role ? { role: agent.role } : {}),
     ...(agent.interface && agent.interface.length > 0 ? { interface: agent.interface } : {}),
+    ...(agent.langfuseHash ? { langfuse: agent.langfuseHash } : {}),
   };
   return [
     `This issue shares the agent-mut agent **${agent.name}**: ${agent.description}`,
@@ -65,7 +68,7 @@ class Refused extends Error {}
 const unsaid = (value: unknown): boolean => value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
 
 function readSettings(raw: Record<string, unknown>): Omit<SharedAgent, 'name' | 'description' | 'instructions'> {
-  const { id, harness, model, tools, role, interface: screen } = raw;
+  const { id, harness, model, tools, role, interface: screen, langfuse } = raw;
   if (id !== undefined && (typeof id !== 'string' || !AGENT_NAME.test(id))) throw new Refused(`the id ${JSON.stringify(id)} is not an agent name`);
   if (!unsaid(harness)) {
     const known = typeof harness === 'string' ? harnessById(harness) : undefined;
@@ -98,7 +101,17 @@ function readSettings(raw: Record<string, unknown>): Omit<SharedAgent, 'name' | 
     tools: granted,
     role: role === 'critic' ? 'critic' : undefined,
     interface: components,
+    // Not a setting: a value that is no hash says nothing.
+    ...(typeof langfuse === 'string' && /^[0-9a-f]{16}$/.test(langfuse) ? { langfuseHash: langfuse } : {}),
   };
+}
+
+/** The body of a valid agent issue with the hash of the copied instructions in its block, and nothing else changed. */
+export function withCopiedHash(body: string, hash: string): string {
+  const text = body.replace(/\r\n/g, '\n').trimEnd();
+  const block = BLOCK.exec(text)!;
+  const settings = { ...(JSON.parse(block[1]!) as object), langfuse: hash };
+  return `${text.slice(0, block.index)}${block[0].slice(0, block[0].indexOf('```json'))}\`\`\`json\n${JSON.stringify(settings, null, 2)}\n\`\`\``;
 }
 
 export function parseAgentIssue(body: string): ParsedAgentIssue {

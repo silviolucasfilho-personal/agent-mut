@@ -11,10 +11,10 @@ import type { CriticRound, Critique } from '../../core/critic.ts';
 import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets } from '../../core/flow.ts';
 import type { Column } from '../../core/flow.ts';
 import { UsageSum, cutReason, roundSeconds } from '../../core/ledger.ts';
-import type { AgentDef, Spec, Store } from '../../core/store.ts';
+import type { AgentDef, Spec } from '../../core/store.ts';
 import type { Llm, LlmMeta, LlmRequest } from '../llm.ts';
-import { describeSource, resolveInstructions } from '../../langfuse.ts';
-import type { ResolvedInstructions, TraceRecorder } from '../../langfuse.ts';
+import type { TraceRecorder } from '../../langfuse.ts';
+import { checkPrompt, notePrompt } from '../instructions.ts';
 import { agentActor, outcomeLevel, seedTraceId, stepMetadata, stepTrace } from '../../trace-step.ts';
 import type { Outcome, StepPhase } from '../../trace-step.ts';
 import { logStep, recordStep, signedInLogin, traceRepo } from '../step-trace.ts';
@@ -210,15 +210,16 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
   const began = new Date(started).toISOString();
   store.log(agent.name, `started on "${spec.title}"`);
   const langfuse = langfuseOf(context);
-  // The instructions come from Langfuse when it has a prompt for the agent; the code's own lines are added after this.
-  let resolved: ResolvedInstructions = { text: agent.instructions, source: 'local' };
+  // The agent's own instructions are used, whatever Langfuse says. A prompt that is a copy of them is linked to the
+  // generations; one that differs is reported.
+  let prompt: unknown;
   try {
-    resolved = await resolveInstructions(langfuse, agent.name, agent.instructions, { text: agent.langfuseInstructions, version: agent.langfuseVersion });
+    const state = await checkPrompt(langfuse, agent);
+    if (state.kind === 'same') prompt = state.handle;
+    notePrompt(store, agent.name, state);
   } catch (error) {
     store.log(agent.name, `could not read its Langfuse prompt: ${errorMessage(error)}`);
   }
-  noteInstructions(context, agent, resolved);
-  const working: AgentDef = { ...agent, instructions: resolved.text };
   // The attempt has its own signal, so that the time budget can end it as well as a person's stop.
   const stop = new AbortController();
   const forward = (): void => stop.abort();
@@ -242,17 +243,17 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
   const usage = new UsageSum();
   const attempt = async (recorder: TraceRecorder, traceId: string | undefined): Promise<AgentOutcome> => {
     // The lines the agent writes in the activity log during its step end with the step's trace id.
-    const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent, usage, { recorder, prompt: resolved.handle }, progress), trace: recorder, traceId, progress };
+    const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent, usage, { recorder, prompt }, progress), trace: recorder, traceId, progress };
     try {
       // Once per run; nothing deeper checks again.
       ensureInstalled(agent.harness ?? DEFAULT_HARNESS, context.lookup);
       // Read before the step does anything: when GitHub cannot say what was sent, the step fails here.
       if (!job) await context.mail?.();
       let outcome: AgentOutcome;
-      if (job) outcome = await judge(metered, spec, column, job, inner, working);
-      else if (agent.tools.includes('edit')) outcome = await changeRepository(metered, spec, column, working, inner);
-      else if (agent.tools.includes('review')) outcome = await reviewPullRequest(metered, spec, column, working, inner);
-      else outcome = await rewriteSpec(metered, spec, column, working, inner);
+      if (job) outcome = await judge(metered, spec, column, job, inner, agent);
+      else if (agent.tools.includes('edit')) outcome = await changeRepository(metered, spec, column, agent, inner);
+      else if (agent.tools.includes('review')) outcome = await reviewPullRequest(metered, spec, column, agent, inner);
+      else outcome = await rewriteSpec(metered, spec, column, agent, inner);
       if (timeStop) return stopSpec(context, spec, timeStop, run.runId);
       // A clean run ends the streak of failed attempts.
       if (outcome.ok && outcome.denied.length === 0) store.addUsage(specId, {}, { attempts: 0 });
@@ -403,30 +404,6 @@ function describeOutcome(outcome: AgentOutcome): { outcome: Outcome; reason?: st
   if (outcome.verdict === 'reject') return { outcome: 'rejected' };
   if (outcome.ask) return { outcome: 'human-needed' };
   return { outcome: 'done' };
-}
-
-const promptVersions = new WeakMap<Store, Map<string, number | undefined>>();
-
-/**
- * Tells the Agents tab where the instructions come from, refreshes the local copy from a Langfuse prompt
- * (without marking the agent as changed) and says in the activity log when the prompt version changed since the last step.
- */
-function noteInstructions(context: Context, agent: AgentDef, resolved: ResolvedInstructions): void {
-  const { store, dashboard } = context;
-  const seen = promptVersions.get(store) ?? new Map<string, number | undefined>();
-  promptVersions.set(store, seen);
-  const before = seen.has(agent.name) ? seen.get(agent.name) : 'unknown';
-  seen.set(agent.name, resolved.version);
-  // The kept copy has fields of its own: `instructions` and `dirty` stay as they are, so sync never sees a change.
-  if (!resolved.unreachable) {
-    const text = resolved.source === 'langfuse' ? resolved.text : undefined;
-    const version = resolved.source === 'langfuse' ? resolved.version : undefined;
-    if (agent.langfuseInstructions !== text || agent.langfuseVersion !== version) store.saveAgent({ ...agent, langfuseInstructions: text, langfuseVersion: version });
-  }
-  dashboard.setPromptVersion(agent.name, resolved.version);
-  if (before !== 'unknown' && before !== resolved.version) {
-    store.log(agent.name, `now runs on ${describeSource(agent.name, resolved.version)} (before: ${describeSource(agent.name, before)})`);
-  }
 }
 
 /** The model, checked against the budgets and counted before every call. Check and count are one step, so two agents never pass a limit together. */

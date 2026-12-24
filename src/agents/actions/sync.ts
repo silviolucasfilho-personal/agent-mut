@@ -2,7 +2,9 @@
 // and turns automatic sync on or off for this machine.
 
 import { describeReport, syncOnce } from '../../github/sync.ts';
+import { instructionsCopy } from '../instructions.ts';
 import { stepRecorder } from '../step-trace.ts';
+import { langfuseOf } from '../runtime.ts';
 import type { Agent } from '../runtime.ts';
 import { changeSpec } from './spec.ts';
 
@@ -19,7 +21,7 @@ export const syncAgent: Agent = {
       dashboard.status(`Syncing with ${github.repo}…`);
       // A move on the GitHub Project is a move by hand: the column's agent starts.
       const move = (id: string, column: string): void => void changeSpec(context, id, { column });
-      const summary = describeReport(await syncOnce(store, github, { record: stepRecorder(context), move }));
+      const summary = describeReport(await syncOnce(store, github, { record: stepRecorder(context), move, instructions: instructionsCopy(store, langfuseOf(context)) }));
       store.log('sync', summary);
       dashboard.status(summary);
       autoSync?.succeeded();

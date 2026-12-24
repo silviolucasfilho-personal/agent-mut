@@ -201,9 +201,12 @@ export interface AgentDef {
   model?: string;
   /** The agent's own screen: A2UI components, kept only when they passed the catalog validator. */
   interface?: Component[];
-  /** The text and version of the agent's Langfuse prompt, as last read on this machine. Never in `instructions`, never shared or compared by sync. */
-  langfuseInstructions?: string;
-  langfuseVersion?: number;
+  /** The hash of the instructions last copied to Langfuse; shared in the agent's issue, not a setting of the agent. */
+  langfuseHash?: string;
+  /** `langfuseHash` as this machine last saw it in the issue: tells a newer local hash from a newer one of the issue. */
+  langfuseShared?: string;
+  /** A Langfuse prompt that differs from `instructions`, as last read on this machine: offered to be copied, never used. */
+  langfusePrompt?: { version: number; hash: string; text: string };
   issue?: number;
   dirty: boolean;
 }
@@ -669,8 +672,9 @@ export class Store extends EventEmitter {
         model: typeof meta.model === 'string' && meta.model.trim() ? meta.model.trim() : undefined,
         // Not trusted: it is validated again before it is ever shown.
         interface: Array.isArray(meta.interface) ? (meta.interface as Component[]) : undefined,
-        langfuseInstructions: typeof meta.langfuseInstructions === 'string' ? meta.langfuseInstructions : undefined,
-        langfuseVersion: typeof meta.langfuseVersion === 'number' ? meta.langfuseVersion : undefined,
+        ...(typeof meta.langfuseHash === 'string' ? { langfuseHash: meta.langfuseHash } : {}),
+        ...(typeof meta.langfuseShared === 'string' ? { langfuseShared: meta.langfuseShared } : {}),
+        ...(meta.langfusePrompt ? { langfusePrompt: meta.langfusePrompt as AgentDef['langfusePrompt'] } : {}),
         issue: typeof meta.issue === 'number' ? meta.issue : undefined,
         dirty: meta.dirty === true,
       });

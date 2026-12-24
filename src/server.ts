@@ -15,6 +15,7 @@ import { APP_SURFACE, Dashboard } from './agents/dashboard.ts';
 import type { ProgramLookup } from './agents/harness.ts';
 import type { Llm } from './agents/llm.ts';
 import { Runtime, langfuseOf } from './agents/runtime.ts';
+import { instructionsCopy } from './agents/instructions.ts';
 import { noopLangfuse } from './langfuse.ts';
 import type { Langfuse } from './langfuse.ts';
 import { panelReads } from './langfuse-commands.ts';
@@ -138,6 +139,7 @@ export function createApp(options: {
           problem: (text) => dashboard.status(`⚠ ${text}`),
           // The no-op when Langfuse is off: the sync then behaves as before.
           record: stepRecorder({ store, github, langfuse }),
+          instructions: instructionsCopy(store, langfuseOf({ store, langfuse })),
           // `runtime` is made below; a sync runs only after the server has started.
           move: (id, column) => void changeSpec(runtime.context, id, { column }),
         },

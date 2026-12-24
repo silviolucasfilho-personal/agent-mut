@@ -6,7 +6,7 @@ import { AGENT_NAME, normalizeTools } from '../../core/store.ts';
 import type { Tool } from '../../core/store.ts';
 import { assistantRequest } from '../assistant-setting.ts';
 import { agentSurfaceId } from '../dashboard.ts';
-import { promptName } from '../../langfuse.ts';
+import { checkPrompt, copyInstructions, instructionsHash, notePrompt } from '../instructions.ts';
 import { requireAdminStep } from '../step-trace.ts';
 import { DEFAULT_HARNESS, checkAgentSave } from '../harness.ts';
 import { errorMessage, langfuseOf, textOf, tracedGeneration } from '../runtime.ts';
@@ -85,7 +85,13 @@ export function saveAgent(context: Context, input: unknown, tools: Tool[] = []):
   // An input without an interface keeps the one the agent has.
   const declared = isRecord(input) && 'interface' in input ? input.interface : existing?.interface;
   const screen = buildInterface(context, agent.name, declared);
-  context.store.saveAgent({ ...agent, tools, ...(role ? { role } : {}), harness, model, interface: screen, issue: existing?.issue, dirty: true });
+  // What is known of the copy in Langfuse stays with the agent.
+  const copy = {
+    ...(existing?.langfuseHash ? { langfuseHash: existing.langfuseHash } : {}),
+    ...(existing?.langfuseShared ? { langfuseShared: existing.langfuseShared } : {}),
+    ...(existing?.langfusePrompt ? { langfusePrompt: existing.langfusePrompt } : {}),
+  };
+  context.store.saveAgent({ ...agent, ...copy, tools, ...(role ? { role } : {}), harness, model, interface: screen, issue: existing?.issue, dirty: true });
   const granted = tools.length > 0 ? ` with the tools ${tools.join(', ')}` : '';
   context.store.log('agent', `${existing ? 'updated' : 'built'} the agent "${agent.name}"${granted}${screen ? ' and its screen' : ''}`);
   return agent.name;
@@ -153,11 +159,20 @@ export const agentBuilder: Agent = {
       const toolsOnly = existing !== undefined && sameRole && existing.description === wanted.description && existing.instructions === wanted.instructions && sameInterface && sameHarness && sameModel;
       if (!toolsOnly) await requireAdminStep(context, 'save-agent', AGENTS_RULE);
       const name = saveAgent(context, input, normalizeTools(input.tools));
-      // Changed instructions are also a new version of the agent's Langfuse prompt, which the next step reads.
-      const langfuse = langfuseOf(context);
-      if (langfuse.enabled && existing?.instructions !== wanted.instructions) {
-        await langfuse.createPrompt(promptName(name), wanted.instructions);
-        context.store.log('langfuse', `saved the instructions of "${name}" as a new version of the prompt ${promptName(name)}`);
+      // Changed instructions are also copied to Langfuse; a failed copy is made by a later sync.
+      if (existing?.instructions !== wanted.instructions) {
+        const langfuse = langfuseOf(context);
+        // The text of the offered prompt ("Copy into", cut as an input is) came from Langfuse: nothing is written
+        // there, also when the prompt changed since it was read or is longer than instructions can be.
+        if (wanted.instructions === existing?.langfusePrompt?.text.trim().slice(0, 20_000)) {
+          const saved = { ...context.store.getAgent(name)!, langfuseHash: instructionsHash(wanted.instructions) };
+          context.store.saveAgent(saved);
+          notePrompt(context.store, name, await checkPrompt(langfuse, saved));
+        } else {
+          const hash = await copyInstructions(context.store, langfuse, name, async () => true);
+          const now = context.store.getAgent(name);
+          if (hash && now) context.store.saveAgent({ ...now, langfuseHash: hash });
+        }
       }
       context.dashboard.setAppData('/agentDraft', { name: '', description: '', instructions: '', tools: [], critic: false, harness: [DEFAULT_HARNESS], model: '' });
       context.dashboard.status(`Saved the agent "${name}". Assign it to a column in the Flow tab.`);

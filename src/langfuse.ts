@@ -120,7 +120,8 @@ export interface Langfuse {
   /** What traces may carry; `full` when left out. */
   readonly content?: ContentMode;
   getPrompt(name: string, fallback: string): Promise<PromptResult>;
-  createPrompt(name: string, text: string): Promise<void>;
+  /** `false` when the prompt was not saved and the failure was reported. */
+  createPrompt(name: string, text: string): Promise<void | boolean>;
   /** Runs `fn` inside one trace. The recorder's calls never wait for the network. */
   trace<T>(options: TraceOptions, fn: (recorder: TraceRecorder) => Promise<T>): Promise<T>;
   /** Sends what is still waiting. */
@@ -285,9 +286,7 @@ export function guarded(client: Langfuse, report: (message: string) => void, tim
     secrets,
     content: mode,
     getPrompt: async (name, fallback) => within(client.getPrompt(name, fallback), { text: fallback, version: 0, isFallback: true, type: 'text' as const, unreachable: true }),
-    createPrompt: async (name, text) => {
-      await within(client.createPrompt(name, text), undefined);
-    },
+    createPrompt: async (name, text) => within(client.createPrompt(name, text).then((saved) => saved !== false), false),
     trace: async (options, fn) => {
       const state: { done?: { ok: true; value: unknown } | { ok: false; error: unknown } } = {};
       const wrapped = async (recorder: TraceRecorder) => {
@@ -329,36 +328,5 @@ export function guarded(client: Langfuse, report: (message: string) => void, tim
   };
 }
 
-export interface ResolvedInstructions {
-  text: string;
-  source: 'langfuse' | 'local';
-  version?: number;
-  handle?: unknown;
-  /** Set when Langfuse could not be reached. */
-  unreachable?: boolean;
-}
-
-/**
- * The instructions of an agent for the next step: the Langfuse text prompt `agent-mut/<name>` when
- * it exists (cut to 20,000 characters), otherwise the local text. A chat prompt is ignored.
- * When Langfuse cannot be reached, the `kept` text of the last read is used when there is one.
- */
-export async function resolveInstructions(
-  client: Langfuse,
-  agent: string,
-  local: string,
-  kept?: { text?: string; version?: number },
-): Promise<ResolvedInstructions> {
-  if (!client.enabled) return { text: local, source: 'local' };
-  const prompt = await client.getPrompt(promptName(agent), local);
-  if (prompt.unreachable) {
-    if (kept?.text && kept.version !== undefined) return { text: kept.text.slice(0, MAX_INSTRUCTIONS), source: 'langfuse', version: kept.version, unreachable: true };
-    return { text: local, source: 'local', unreachable: true };
-  }
-  if (prompt.isFallback || prompt.type !== 'text' || typeof prompt.text !== 'string' || !prompt.text.trim()) return { text: local, source: 'local' };
-  return { text: prompt.text.slice(0, MAX_INSTRUCTIONS), source: 'langfuse', version: prompt.version, handle: prompt.handle };
-}
-
-/** What the Agents tab and `langfuse status` say about where instructions come from. */
-export const describeSource = (agent: string, version: number | undefined): string =>
-  version === undefined ? 'local' : `Langfuse ${promptName(agent)} v${version}`;
+/** How the Agents tab and `langfuse status` name a prompt that differs from the instructions in use. */
+export const describeDifference = (agent: string, version: number): string => `the Langfuse prompt ${promptName(agent)} v${version} differs`;

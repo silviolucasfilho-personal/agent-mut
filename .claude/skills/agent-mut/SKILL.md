@@ -117,11 +117,13 @@ become cards. Do not start one for reading, rendering or answering questions.
 ## Langfuse
 
 When the three `LANGFUSE_` keys are in the environment, every agent step is traced to
-Langfuse and each agent's instructions come from the Langfuse prompt `agent-mut/<agent>`.
+Langfuse and each agent's instructions are copied to the Langfuse prompt `agent-mut/<agent>`. Agents always run on
+the instructions of their agent (shared in its issue): an edit of the prompt in Langfuse changes nothing until it is
+copied into the agent, which Activity offers.
 
 | The user wants | Command |
 | --- | --- |
-| See where each agent's instructions come from | `agent-mut langfuse status` |
+| See whether each prompt matches its agent's instructions | `agent-mut langfuse status` |
 | Create the Langfuse prompt of every agent that has none | `agent-mut langfuse push` |
 
 `langfuse push` writes to the user's Langfuse project: run it only on request. Never

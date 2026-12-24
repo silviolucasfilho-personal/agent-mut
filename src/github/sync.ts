@@ -27,7 +27,7 @@ import type { Flow } from '../core/flow.ts';
 import { DEFAULT_HARNESS, TOOL_HARNESSES, harnessById, toolUnavailable } from '../agents/harness.ts';
 import { AGENT_NAME, normalizeTools } from '../core/store.ts';
 import type { AgentDef, Spec, SpecComment, Store, Tool } from '../core/store.ts';
-import { AGENT_MARKER, parseAgentIssue, renderAgentIssue } from './agent-issue.ts';
+import { AGENT_MARKER, parseAgentIssue, renderAgentIssue, withCopiedHash } from './agent-issue.ts';
 import type { StepRecorder } from '../agents/step-trace.ts';
 import type { GitHub, Issue, IssueComment } from './gh.ts';
 import { HUMAN_NEEDED_LABEL, unlabelHumanNeeded } from './labels.ts';
@@ -390,7 +390,17 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
       if (remoteByName.has(name)) continue;
       remoteByName.set(name, issue);
     }
-    const local = name === undefined ? undefined : store.getAgent(name);
+    let local = name === undefined ? undefined : store.getAgent(name);
+    // The hash of the copy in Langfuse is a record, not a setting. The issue's is taken when it changed since it was
+    // last seen here and an admin edited the issue last; a dirty agent keeps a copy that the issue does not have yet.
+    const copied = problem === undefined && parsed.kind === 'valid' ? parsed.agent.langfuseHash : undefined;
+    if (local && copied !== undefined && local.langfuseShared !== copied) {
+      const unshared = local.langfuseHash !== undefined && local.langfuseHash !== local.langfuseShared;
+      if (local.langfuseHash === copied || (await editedByAdmin(store, github, issue, 'agent'))) {
+        local = { ...local, langfuseHash: local.dirty && unshared ? local.langfuseHash : copied, langfuseShared: copied };
+        store.saveAgent(local);
+      }
+    }
 
     let next: AgentDef | undefined;
     let dropped: string | undefined;
@@ -431,8 +441,8 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
         harness,
         model,
         interface: shared ? shared.interface : local?.interface,
-        langfuseInstructions: local?.langfuseInstructions,
-        langfuseVersion: local?.langfuseVersion,
+        ...(local ? { langfuseHash: local.langfuseHash, langfuseShared: local.langfuseShared } : { langfuseHash: copied, langfuseShared: copied }),
+        ...(local?.langfusePrompt ? { langfusePrompt: local.langfusePrompt } : {}),
         issue: issue.number,
         dirty: false,
       };
@@ -487,11 +497,59 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
       } else {
         await github.editIssue(existing, { title: `agent: ${agent.name}`, body });
       }
-      store.saveAgent({ ...agent, issue, dirty: false });
+      store.saveAgent({ ...agent, issue, dirty: false, langfuseShared: agent.langfuseHash });
       store.setRefusedAgent(agent.name, undefined);
       report.pushed++;
     } catch (error) {
       report.notes.push(`Agent ${agent.name} was not shared: ${message(error)}`);
+    }
+  }
+}
+
+/**
+ * Copies changed instructions to Langfuse and keeps the hash of the copy in the agent's issue. Only an admin's
+ * workspace writes, and only for an issue that says what the agent says here and that an admin edited last: writing the
+ * hash makes this user its last editor, which must not make somebody else's edit count.
+ */
+async function copyAgentInstructions(store: Store, github: GitHub, report: SyncReport, copy: InstructionsCopy): Promise<void> {
+  let listed: Issue[];
+  try {
+    listed = await github.listIssues(AGENT_ISSUE_LABEL, 'open');
+  } catch (error) {
+    report.notes.push(`Instructions were not copied to Langfuse: ${message(error)}`);
+    return;
+  }
+  for (const agent of store.agents()) {
+    const issue = listed.find((i) => i.number === agent.issue);
+    if (!issue) continue;
+    const parsed = parseAgentIssue(issue.body);
+    const same = (text: unknown): boolean => typeof text === 'string' && normalizeText(text).trim() === normalizeText(agent.instructions).trim();
+    const shared = !agent.dirty && parsed.kind === 'valid' && same(parsed.agent.instructions) ? parsed.agent : undefined;
+    // An old-format issue has no block to keep a hash in, so it only gets a missing prompt: without a shared hash, a
+    // differing prompt may be a manual edit.
+    const old = !agent.dirty && parsed.kind === 'old' && same((extractJsonBlock(issue.body) as { instructions?: unknown } | undefined)?.instructions);
+    let allowed: Promise<boolean> | undefined;
+    const mayWrite = async (missing = false): Promise<boolean> =>
+      (shared !== undefined || (old && missing)) &&
+      (allowed ??= (async () => {
+        if ((await roleOfLogin(github, await github.currentLogin())) !== 'admin') return false;
+        const editor = await github.lastEditor(issue.number);
+        return editor !== undefined && roleOfPermission(await github.permissionOf(editor)) === 'admin';
+      })());
+    try {
+      const hash = await copy(agent.name, mayWrite);
+      if (hash === undefined) continue;
+      // Remembered here first: after a failed write to the issue, its older hash must not cause another copy.
+      // The copy went over the network: the agent may have been deleted meanwhile, and is not written back.
+      const now = store.getAgent(agent.name);
+      if (!now) continue;
+      store.saveAgent({ ...now, langfuseHash: hash });
+      if (!shared || shared.langfuseHash === hash || !(await mayWrite())) continue;
+      await github.editIssue(issue.number, { body: withCopiedHash(issue.body, hash) });
+      const after = store.getAgent(agent.name);
+      if (after) store.saveAgent({ ...after, langfuseShared: hash });
+    } catch (error) {
+      report.notes.push(`The instructions of ${agent.name} were not recorded as copied to Langfuse: ${message(error)}`);
     }
   }
 }
@@ -911,7 +969,12 @@ export function connectProject(store: Store, github: GitHub, number?: number): P
   });
 }
 
+/** `copyInstructions` of `agents/instructions.ts`, bound to a store and its Langfuse client. */
+export type InstructionsCopy = (agent: string, mayWrite: (missing: boolean) => Promise<boolean>) => Promise<string | undefined>;
+
 export interface SyncOptions {
+  /** Copies an agent's changed instructions to Langfuse; left out when Langfuse is off. */
+  instructions?: InstructionsCopy;
   /** Moves a card that was moved on the GitHub Project, as a move by hand does; left out, the column's agent is not started. */
   move?: ProjectSyncOptions['move'];
   /**
@@ -1072,6 +1135,7 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
       store.flow.columns.map((column) => ({ name: columnLabel(column.id), color: 'c5def5', description: `agent-mut column: ${column.title}` })),
     );
     await syncAgents(store, github, report);
+    if (options.instructions) await copyAgentInstructions(store, github, report, options.instructions);
     try {
       const views = await syncViews(store, github, (issue) => editRefusal(store, github, issue, 'views'));
       report.pulled += views.pulled;

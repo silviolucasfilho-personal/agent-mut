@@ -41,7 +41,7 @@ Usage:
   agent-mut steps [--issue N | --card sN] [--agent NAME] [--run ID] [--outcome X] [-n LIMIT] [--json]
                                  List the steps of this machine and those read from GitHub, newest first (20 by default); works without Langfuse
   agent-mut insights [--days N] [--json]  Print how the agents are doing over the last N days (7 by default), from the ledger
-  agent-mut langfuse push | status  Create the Langfuse prompt of every agent that has none; show where each agent's instructions come from
+  agent-mut langfuse push | status  Create the Langfuse prompt of every agent that has none; show whether each prompt matches its agent's instructions
   agent-mut langfuse traces [--issue N | --card sN] [--step NAME] [--run ID] [--outcome X] [--actor X] [-n LIMIT] [--cost]
                                  List the traces, newest first (20 by default); --cost also reads their costs
   agent-mut langfuse show --trace ID | --issue N --step NAME [--last]  Print the observation tree of one trace
@@ -83,8 +83,9 @@ Options:
   -h, --help         Show this help
 
 Langfuse is on when LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_BASE_URL are set and
-AGENT_MUT_LANGFUSE is not "off": every model call is traced and agents read their instructions from
-the Langfuse prompt agent-mut/<name>. The keys are read from the environment only.
+AGENT_MUT_LANGFUSE is not "off": every model call is traced, and the instructions of each agent are
+copied to the Langfuse prompt agent-mut/<name>. Agents always run on the instructions of their issue: an edit
+of the prompt changes nothing until it is copied into the agent. The keys are read from the environment only.
 AGENT_MUT_TRACE_CONTENT=metadata sends no spec text, prompt, answer or output, only names, times,
 models, usage, cost, ids and outcomes (default: full).
 

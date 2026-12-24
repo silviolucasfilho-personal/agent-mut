@@ -23,7 +23,7 @@ import type { StepsFilter, StepsView } from '../../core/stepsView.ts';
 import { sourceLabel } from '../../core/views.ts';
 import type { ScreenEntry } from '../../core/views.ts';
 import { FIELD_NAMES } from '../../github/block-merge.ts';
-import { describeSource } from '../../langfuse.ts';
+import { describeDifference } from '../../langfuse.ts';
 import { DEFAULT_TRACE_LIMIT, costNote } from '../../langfuse-commands.ts';
 import type { IssueTraceRow, NotePlace, PanelLink, TraceList, TreeNode } from '../../langfuse-commands.ts';
 import { effectiveAssistant } from '../assistant-setting.ts';
@@ -412,7 +412,7 @@ export function flowData(store: Store, changes: Array<{ op: string }> = []): Jso
 }
 
 /** The Agents tab; with a `data` change on `agents_list` (`changes`), the agents its view keeps, in its order. */
-export function agentData(store: Store, promptVersions: ReadonlyMap<string, number>, changes: Array<{ op: string }> = []): Json {
+export function agentData(store: Store, changes: Array<{ op: string }> = []): Json {
   return viewList(store.agents(), changes, 'agents_list', 'agent', agentFields).map((agent) => ({
     name: agent.name,
     description: agent.description || 'No description.',
@@ -421,7 +421,7 @@ export function agentData(store: Store, promptVersions: ReadonlyMap<string, numb
     toolsTone: agent.tools.includes('publish') || agent.tools.includes('merge') ? 'warn' : agent.tools.length > 0 ? 'busy' : '',
     state: agent.dirty || agent.issue === undefined ? 'not shared' : `shared in #${agent.issue}`,
     tone: agent.dirty || agent.issue === undefined ? 'warn' : 'ok',
-    instructions: `Instructions: ${describeSource(agent.name, promptVersions.get(agent.name))}`,
+    instructions: `Instructions: local${agent.langfusePrompt ? ` · ${describeDifference(agent.name, agent.langfusePrompt.version)}` : ''}`,
   }));
 }
 
@@ -455,6 +455,12 @@ export function logData(store: Store, view: ActivityView = DEFAULT_ACTIVITY_VIEW
     }),
     count: formatCount(shown.length, matching.length),
     showMore: shown.length < matching.length ? [{ label: 'Show more' }] : [],
+    // One button per agent whose Langfuse prompt differs: it saves the agent, as the form would, with the prompt's text.
+    differs: store.agents().flatMap((agent) =>
+      agent.langfusePrompt
+        ? [{ label: `Copy into ${agent.name}`, name: agent.name, description: agent.description, instructions: agent.langfusePrompt.text, tools: [...agent.tools] }]
+        : [],
+    ),
   };
 }
 
