@@ -101,6 +101,12 @@ test('harness: a missing one only warns while every agent that lists it has anot
   assert.deepEqual(levels([writer, agent('solo')]), [['harness claude', 'fail'], ['harness agy', 'ok']]);
 });
 
+test('harness: the missing harness of an external agent is not reported', () => {
+  const store = fakeStore({ agents: [agent('writer'), { ...agent('outside', [], 'codex'), external: true }] });
+  const checks = checkHarnesses(fakeDeps({ store, has: (program) => program === 'claude' }));
+  assert.deepEqual(checks.map((c) => [c.name, c.level]), [['harness claude', 'ok']]);
+});
+
 test('ask box and chat: a missing provider only warns', () => {
   assert.equal(checkAssistant(fakeDeps()).level, 'ok');
   assert.equal(checkAssistant(fakeDeps({ has: () => false })).level, 'warn');

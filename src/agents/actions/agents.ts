@@ -55,6 +55,12 @@ function roleOf(input: unknown, current: 'critic' | undefined): 'critic' | undef
   return current;
 }
 
+/** Whether an input asks for an external agent; without `external`, `current`. */
+function externalOf(input: unknown, current: true | undefined): true | undefined {
+  if (!isRecord(input) || !('external' in input)) return current;
+  return input.external === true ? true : undefined;
+}
+
 /** The titles of the columns that name the agent as a critic. */
 function columnsOfCritic(context: Context, name: string): string[] {
   return context.store.flow.columns.filter((c) => c.critics?.includes(name)).map((c) => `"${c.title}"`);
@@ -70,10 +76,13 @@ export function saveAgent(context: Context, input: unknown, tools: Tool[] = []):
   const { harness, fallbacks }: HarnessChoice = asked === undefined || asked === null ? { harness: existing?.harness, fallbacks: existing?.fallbacks } : harnessChoice(readHarness(asked));
   const asking = isRecord(input) && typeof input.model === 'string' ? input.model.trim() : undefined;
   const model = asking === undefined ? existing?.model : asking || undefined;
-  // Refused before anything else happens, and checked once per save.
-  checkAgentSave({ harness, fallbacks, tools }, context.lookup);
   // An input without a role keeps the one the agent has. A critic only reads.
   const role = roleOf(input, existing?.role);
+  const external = externalOf(input, existing?.external);
+  if (external && role === 'critic') throw new Error('A critic cannot be external: agent-mut starts the critics itself.');
+  if (external && tools.includes('review')) throw new Error('An agent that reviews only gives a verdict, so it cannot be external: a session hands in a spec or commits.');
+  // Refused before anything else happens, and checked once per save.
+  checkAgentSave({ harness, fallbacks, tools, external }, context.lookup);
   if (role === 'critic') {
     const writing = tools.filter((tool) => tool !== 'read');
     if (writing.length > 0) throw new Error(`A critic only reads, so it cannot have the tools ${writing.join(', ')}. Remove them or save the agent without the critic role.`);
@@ -91,7 +100,7 @@ export function saveAgent(context: Context, input: unknown, tools: Tool[] = []):
     ...(existing?.langfuseShared ? { langfuseShared: existing.langfuseShared } : {}),
     ...(existing?.langfusePrompt ? { langfusePrompt: existing.langfusePrompt } : {}),
   };
-  context.store.saveAgent({ ...agent, ...copy, tools, ...(role ? { role } : {}), harness, ...(fallbacks ? { fallbacks } : {}), model, interface: screen, issue: existing?.issue, dirty: true });
+  context.store.saveAgent({ ...agent, ...copy, tools, ...(role ? { role } : {}), ...(external ? { external } : {}), harness, ...(fallbacks ? { fallbacks } : {}), model, interface: screen, issue: existing?.issue, dirty: true });
   const granted = tools.length > 0 ? ` with the tools ${tools.join(', ')}` : '';
   context.store.log('agent', `${existing ? 'updated' : 'built'} the agent "${agent.name}"${granted}${screen ? ' and its screen' : ''}`);
   return agent.name;
@@ -155,7 +164,8 @@ export const agentBuilder: Agent = {
       const sameHarness = input.harness === undefined || input.harness === null || JSON.stringify(readHarness(input.harness)) === JSON.stringify(harnessList(existing ?? {}));
       const sameModel = typeof input.model !== 'string' || (input.model.trim() || undefined) === existing?.model;
       const sameRole = roleOf(input, existing?.role) === existing?.role;
-      const toolsOnly = existing !== undefined && sameRole && existing.description === wanted.description && existing.instructions === wanted.instructions && sameInterface && sameHarness && sameModel;
+      const sameExternal = externalOf(input, existing?.external) === existing?.external;
+      const toolsOnly = existing !== undefined && sameRole && sameExternal && existing.description === wanted.description && existing.instructions === wanted.instructions && sameInterface && sameHarness && sameModel;
       if (!toolsOnly) await requireAdminStep(context, 'save-agent', AGENTS_RULE);
       const name = saveAgent(context, input, normalizeTools(input.tools));
       // Changed instructions are also copied to Langfuse; a failed copy is made by a later sync.

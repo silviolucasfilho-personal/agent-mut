@@ -195,6 +195,11 @@ export interface AgentDef {
   tools: Tool[];
   /** `critic` marks an agent that criticizes the output of a step; it may only read. Absent for every other agent. */
   role?: 'critic';
+  /**
+   * agent-mut never starts the agent: a harness session takes its column's steps. It may name any harness, and is
+   * neither a critic nor a reviewer. Absent for every other agent.
+   */
+  external?: true;
   /** The coding harness the agent runs on: an id of `agents/harness.ts`. Undefined means Claude Code. */
   harness?: string;
   /** The harnesses tried after `harness`, in order, when it is not available. Absent for an agent with one harness. */
@@ -675,14 +680,18 @@ export class Store extends EventEmitter {
       const { meta, body } = decodeDoc(readFileSync(join(this.dir, 'agents', file), 'utf8'));
       const name = file.slice(0, -3);
       if (!AGENT_NAME.test(name)) continue;
+      // A critic or a reviewer is never external. An external agent may name a harness that agent-mut does not start.
+      const external = meta.external === true && meta.role !== 'critic' && !normalizeTools(meta.tools).includes('review');
+      const usable = (id: unknown): id is string => usableHarness(id) || (external && typeof id === 'string' && harnessById(id) !== undefined);
       this.agentMap.set(name, {
         name,
         description: typeof meta.description === 'string' ? meta.description : '',
         instructions: body,
         tools: normalizeTools(meta.tools),
         ...(meta.role === 'critic' ? { role: 'critic' as const } : {}),
-        harness: usableHarness(meta.harness) ? meta.harness : undefined,
-        ...(Array.isArray(meta.fallbacks) && meta.fallbacks.some(usableHarness) ? { fallbacks: meta.fallbacks.filter(usableHarness) } : {}),
+        ...(external ? { external: true as const } : {}),
+        harness: usable(meta.harness) ? meta.harness : undefined,
+        ...(Array.isArray(meta.fallbacks) && meta.fallbacks.some(usable) ? { fallbacks: meta.fallbacks.filter(usable) } : {}),
         model: typeof meta.model === 'string' && meta.model.trim() ? meta.model.trim() : undefined,
         // Not trusted: it is validated again before it is ever shown.
         interface: Array.isArray(meta.interface) ? (meta.interface as Component[]) : undefined,
@@ -1138,6 +1147,13 @@ export class Store extends EventEmitter {
 
   agents(): AgentDef[] {
     return [...this.agentMap.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** The external agent of a column, whose cards wait for a harness session; undefined for every other column. */
+  externalAgent(columnId: string): AgentDef | undefined {
+    const column = this.flow.columns.find((c) => c.id === columnId);
+    const agent = column?.agent && !column.closes ? this.getAgent(column.agent) : undefined;
+    return agent?.external ? agent : undefined;
   }
 
   getAgent(name: string): AgentDef | undefined {

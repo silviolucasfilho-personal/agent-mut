@@ -182,6 +182,7 @@ export const ACTIONS: Record<string, ActionDef> = {
       model: str('The model; "" for the default.'),
       role: str('"critic" for a critic, which only reads; anything else for none.'),
       critic: bool('The form\'s toggle for the critic role.'),
+      external: bool('agent-mut never starts the agent: a harness session takes its steps (agent_mut_take), and any harness may be named. Not for a critic or a reviewer.'),
       interface: { type: 'array', description: 'A screen of the agent, as A2UI components.' },
     },
     { name: 'a11y-checker', description: 'Checks the accessibility of a spec.', instructions: 'Read the spec and list the accessibility risks.', role: 'critic' },

@@ -150,7 +150,7 @@ Generated from `agent-mut actions`. A field marked * is required.
 | `agent.delete` | Deletes an agent; the columns that use it lose it. | `name*`: a non-empty string |
 | `agent.draft` | Asks the model to draft an agent into the form (a model call). | `description*`: a non-empty string; `name`: a string |
 | `agent.edit` | Loads an agent into the form of the Agents tab. | `name*`: a non-empty string |
-| `agent.save` | Saves an agent (creates or updates it); a field that is left out keeps its value. | `name*`: a non-empty string; `description`: a string; `instructions*`: a non-empty string; `tools`: a list, each item one of "read", "edit", "run", "publish", "review", "merge", "traces"; `harness`: a string or a list, each item a string; `model`: a string; `role`: a string; `critic`: true or false; `interface`: a list |
+| `agent.save` | Saves an agent (creates or updates it); a field that is left out keeps its value. | `name*`: a non-empty string; `description`: a string; `instructions*`: a non-empty string; `tools`: a list, each item one of "read", "edit", "run", "publish", "review", "merge", "traces"; `harness`: a string or a list, each item a string; `model`: a string; `role`: a string; `critic`: true or false; `external`: true or false; `interface`: a list |
 | `assistant.prompt` | Asks the assistant to change the workspace from a request in words (a model call). | `prompt*`: a non-empty string |
 | `budget.save` | Changes the budgets of model runs, time and attempts; a figure that is left out keeps its value. | `spec`: an object; `run`: an object |
 | `chat.accept` | Adds a proposal of the chat to the workspace (a spec, or a change). | `message*`: a whole number, 0 or more; `proposal*`: a whole number, 0 or more |

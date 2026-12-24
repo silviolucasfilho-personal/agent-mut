@@ -177,6 +177,37 @@ test('a move by hand claims the spec and keeps the claim; a move of a held spec 
   assert.equal(w.column(), 'build');
 });
 
+/** Gives the column Plan an external agent. */
+function externalPlan(w: Awaited<ReturnType<typeof claiming>>): void {
+  w.store.saveAgent({ name: 'outside', description: 'Works outside.', instructions: 'Do it.', tools: [], external: true, dirty: true });
+  w.store.setFlow({ ...w.store.flow, columns: w.store.flow.columns.map((c) => (c.id === 'plan' ? { ...c, agent: 'outside' } : c)) }, { dirty: true });
+}
+
+test('a move by hand into an external column releases its claim, starts no model and takes none for the Run action', async () => {
+  const w = await claiming();
+  externalPlan(w);
+  await w.act('spec.move', { card: w.id, column: 'plan' });
+  await w.idle();
+  await until(() => open(w.github).length === 0);
+  assert.deepEqual([w.column(), assignees(w.github, w.issue)], ['plan', []]);
+  const written = claims(w.github).length;
+  await w.act('spec.run', { id: w.id });
+  assert.match(w.status(), /waiting for a worker/);
+  assert.equal(claims(w.github).length, written);
+  assert.deepEqual([w.llm.requests.length, w.llm.workRequests.length], [0, 0]);
+  await w.other.claim(w.issue);
+  assert.deepEqual(open(w.github), ['p-other']);
+});
+
+test('a move by hand into an external column keeps a claim that was held before', async () => {
+  const w = await claiming();
+  externalPlan(w);
+  await w.bus.claim(w.issue);
+  await w.act('spec.move', { card: w.id, column: 'plan' });
+  await w.idle();
+  assert.deepEqual([w.column(), open(w.github)], ['plan', ['p-web']]);
+});
+
 test('a refused or unreachable move leaves the card and no claim', async () => {
   const w = await claiming();
   w.store.setFlow({ ...w.store.flow, rules: { allowedMoves: { backlog: ['spec'] }, requiredConditions: {} } }, { dirty: true });

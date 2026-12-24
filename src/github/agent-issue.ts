@@ -25,6 +25,7 @@ export interface SharedAgent {
   model?: string;
   tools: Tool[];
   role?: 'critic';
+  external?: true;
   interface?: Component[];
   /** The hash of the instructions last copied to Langfuse. */
   langfuseHash?: string;
@@ -44,6 +45,7 @@ export function renderAgentIssue(agent: AgentDef): string {
     ...(agent.model ? { model: agent.model } : {}),
     ...(tools.length > 0 ? { tools } : {}),
     ...(agent.role ? { role: agent.role } : {}),
+    ...(agent.external ? { external: true } : {}),
     ...(agent.interface && agent.interface.length > 0 ? { interface: agent.interface } : {}),
     ...(agent.langfuseHash ? { langfuse: agent.langfuseHash } : {}),
   };
@@ -70,14 +72,15 @@ class Refused extends Error {}
 const unsaid = (value: unknown): boolean => value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
 
 function readSettings(raw: Record<string, unknown>): Omit<SharedAgent, 'name' | 'description' | 'instructions'> {
-  const { id, harness, model, tools, role, interface: screen, langfuse } = raw;
+  const { id, harness, model, tools, role, external, interface: screen, langfuse } = raw;
+  if (!unsaid(external) && typeof external !== 'boolean') throw new Refused(`external ${JSON.stringify(external)} is not true or false`);
   if (id !== undefined && (typeof id !== 'string' || !AGENT_NAME.test(id))) throw new Refused(`the id ${JSON.stringify(id)} is not an agent name`);
   // An id or a non-empty list of ids, each of them known and offered.
   const entries: unknown[] = unsaid(harness) ? [] : Array.isArray(harness) && harness.length > 0 ? harness : [harness];
   for (const entry of entries) {
     const known = typeof entry === 'string' ? harnessById(entry) : undefined;
     if (!known) throw new Refused(`unknown harness ${JSON.stringify(entry)}`);
-    if (known.unavailable) throw new Refused(`${known.name} is ${known.unavailable}`);
+    if (known.unavailable && external !== true) throw new Refused(`${known.name} is ${known.unavailable}`);
   }
   const [first, ...rest] = [...new Set(entries as string[])];
   if (!unsaid(model) && typeof model !== 'string') throw new Refused(`the model ${JSON.stringify(model)} is not a text`);
@@ -90,6 +93,8 @@ function readSettings(raw: Record<string, unknown>): Omit<SharedAgent, 'name' | 
 
   if (!unsaid(role) && role !== 'critic') throw new Refused(`unknown role ${JSON.stringify(role)}`);
   if (role === 'critic' && granted.some((tool) => tool !== 'read')) throw new Refused('a critic may only have the read tool');
+  if (external === true && role === 'critic') throw new Refused('a critic cannot be external');
+  if (external === true && granted.includes('review')) throw new Refused('an agent that only gives a verdict cannot be external');
 
   let components: Component[] | undefined;
   if (!unsaid(screen) && !(Array.isArray(screen) && screen.length === 0)) {
@@ -106,6 +111,7 @@ function readSettings(raw: Record<string, unknown>): Omit<SharedAgent, 'name' | 
     model: unsaid(model) ? undefined : (model as string).trim(),
     tools: granted,
     role: role === 'critic' ? 'critic' : undefined,
+    ...(external === true ? { external: true as const } : {}),
     interface: components,
     // Not a setting: a value that is no hash says nothing.
     ...(typeof langfuse === 'string' && /^[0-9a-f]{16}$/.test(langfuse) ? { langfuseHash: langfuse } : {}),

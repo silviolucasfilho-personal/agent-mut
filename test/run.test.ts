@@ -256,6 +256,20 @@ test('a run takes three independent specs from Backlog to Done without a person 
   assert.equal(new Store(b.store.projectDir).getRun(run.id)?.status, 'finished');
 });
 
+test('a run that moves a card into an external column stops there', async () => {
+  const b = board();
+  b.store.saveAgent({ ...b.store.getAgent('builder')!, external: true });
+  const spec = b.add('One');
+  const run = b.controller.start();
+  await b.controller.idle();
+
+  assert.equal(b.column(spec.id), 'build');
+  assert.deepEqual(b.calls.map((c) => c.column), ['spec', 'plan']);
+  const record = b.store.getRun(run.id)!;
+  assert.equal(record.use.agentRuns, 2);
+  assert.ok(record.steps.some((s) => s.message === 'is waiting for a worker in Build'));
+});
+
 test('a spec that depends on an unmerged spec is not started, and starts after the merge', async () => {
   const b = board();
   const dependent = b.add('Dependent', { issue: 2, body: '## Depends on\n- #1' });

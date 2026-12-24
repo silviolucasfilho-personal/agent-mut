@@ -72,10 +72,15 @@ async function mergeBaseIntoBranch(
 ): Promise<{ stop?: string }> {
   const { store, llm } = context;
   const index = store.flow.columns.findIndex((c) => c.id === column.id);
+  // The nearest building agent, external or not, decides whether the merge may be pushed.
   let builder: AgentDef | undefined;
-  for (let i = index - 1; i >= 0 && !builder; i--) {
+  // agent-mut starts this one to resolve a conflict, so an external agent will not do.
+  let resolver: AgentDef | undefined;
+  for (let i = index - 1; i >= 0 && !resolver; i--) {
     const candidate = store.flow.columns[i]!.agent ? store.getAgent(store.flow.columns[i]!.agent!) : undefined;
-    if (candidate?.tools.includes('edit')) builder = candidate;
+    if (!candidate?.tools.includes('edit')) continue;
+    builder ??= candidate;
+    if (!candidate.external) resolver = candidate;
   }
   const start = await Checkout.fetchBranch(store.projectDir, pullRequest.head);
   const checkout = await Checkout.open(store.projectDir, spec.id, pullRequest.head, start);
@@ -90,7 +95,7 @@ async function mergeBaseIntoBranch(
     const message = `Merge branch '${base}' into ${pullRequest.head}\n`;
     let how = 'cleanly';
     if (merge.result === 'conflicted') {
-      if (!builder) {
+      if (!resolver) {
         await checkout.abortMerge();
         merging = false;
         const why = `Merging \`${base}\` into the branch conflicted in ${merge.files.join(', ')}, and no agent in the flow can resolve it. The merge was abandoned.`;
@@ -99,9 +104,9 @@ async function mergeBaseIntoBranch(
       }
       const result = await llm.work({
         system: [
-          `You are "${builder.name}", an agent in a spec-driven development flow. ${builder.description}`,
+          `You are "${resolver.name}", an agent in a spec-driven development flow. ${resolver.description}`,
           '',
-          builder.instructions,
+          resolver.instructions,
           '',
           'The current directory is a checkout of the project on a branch of its own, in the middle of a merge of the base branch that has conflicts.',
           `Resolve every conflict in the listed files: edit the files and remove all conflict markers. ${NO_SHELL}`,
@@ -121,7 +126,7 @@ async function mergeBaseIntoBranch(
         tools: 'edit',
         signal: run.signal,
       });
-      reportDenied(context, builder, result.denied);
+      reportDenied(context, resolver, result.denied);
       const left = checkout.conflictMarkerFiles(merge.files);
       if (left.length > 0) {
         await checkout.abortMerge();
@@ -130,7 +135,7 @@ async function mergeBaseIntoBranch(
         report(why);
         return { stop: why };
       }
-      how = `with conflicts in ${merge.files.join(', ')}, resolved by ${builder.name}`;
+      how = `with conflicts in ${merge.files.join(', ')}, resolved by ${resolver.name}`;
     }
     await checkout.commitMerge(message);
     merging = false;

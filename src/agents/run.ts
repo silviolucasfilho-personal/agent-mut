@@ -312,7 +312,15 @@ export class RunController {
         skipped.add(`${id}:conflict`);
         this.step(runId, 'is in conflict with its issue; left alone', id);
       }
-      const selection: Selection = { flow: store.flow, specs, skip: new Set([...handled, ...store.running, ...inflight.keys(), ...inConflict]),...(await this.claimsSeen(specs)) };
+      // A card of an external agent is not the run's to work on; it is neither claimed nor counted.
+      const waiting = specs.filter((spec) => store.externalAgent(spec.column)).map((spec) => spec.id);
+      for (const id of waiting) {
+        const spec = specs.find((one) => one.id === id)!;
+        if (handled.has(id) || skipped.has(`${id}:worker`) || spec.humanNeeded !== undefined || spec.theirs) continue;
+        skipped.add(`${id}:worker`);
+        this.step(runId, 'is waiting for a worker; left alone', id);
+      }
+      const selection: Selection = { flow: store.flow, specs, skip: new Set([...handled, ...store.running, ...inflight.keys(), ...inConflict, ...waiting]),...(await this.claimsSeen(specs)) };
       const next = nextSpec(selection);
       this.noteSkips(runId, selection, skipped);
       if (!next) {
@@ -359,7 +367,7 @@ export class RunController {
       const left = store.specs().filter((spec) => !store.flow.columns.find((c) => c.id === spec.column)?.closes).length;
       const cycles = dependencyCycles(store.specs().filter((spec) => !store.flow.columns.find((c) => c.id === spec.column)?.closes));
       const cycle = cycles.length > 0 ? `; specs that wait for each other are never started: ${cycles.map((ids) => ids.join(' → ')).join(', ')}` : '';
-      reason = left === 0 ? 'the board is done' : `no spec is left that a run may start: ${left} not done (waiting for a person, a dependency or room in a column)${cycle}`;
+      reason = left === 0 ? 'the board is done' : `no spec is left that a run may start: ${left} not done (waiting for a person, a worker, a dependency or room in a column)${cycle}`;
     }
     this.finish(runId, status, reason, started);
   }
@@ -382,6 +390,8 @@ export class RunController {
       if (expected !== undefined && spec.column !== expected) return this.step(runId, `was moved to ${column.title} by a person; left there`, specId);
       if (column.closes) return this.step(runId, `is in ${column.title}: done`, specId);
       if (spec.theirs) return this.step(runId, 'is in conflict with its issue; left alone', specId);
+      // The run moved the card here: the claim is released when the work on the spec ends.
+      if (store.externalAgent(column.id)) return this.step(runId, `is waiting for a worker in ${column.title}`, specId);
 
       let outcome: AgentOutcome | undefined;
       if (column.agent && store.getAgent(column.agent)) {

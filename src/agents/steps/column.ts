@@ -48,6 +48,13 @@ export function movesOn(outcome: AgentOutcome): boolean {
  * When the outcome would move the card on, the critics of the column run first (see `criticize`).
  */
 export async function runColumnAgentOutcome(context: Context, specId: string, run: AgentRun = {}): Promise<AgentOutcome> {
+  // agent-mut starts no external agent: nothing is claimed, and the card waits for a session.
+  const spec = context.store.getSpec(specId);
+  const external = spec && context.store.externalAgent(spec.column);
+  if (spec && external) {
+    context.store.log(external.name, `"${spec.title}" is waiting for a worker`);
+    return { ...failed(`${external.name} is external: the spec is waiting for a worker`), held: true };
+  }
   // Without a bus there is nothing to claim, and the step starts at once.
   const outcome = !context.bus
     ? await stepWithCritics(context, specId, run)
@@ -142,6 +149,9 @@ export async function criticRound(context: Context, setup: CriticSetup, run: Age
   const { spec, column, producer } = setup;
   const limit = column.criticRounds ?? DEFAULT_CRITIC_ROUNDS;
   const held = async (reason: string, step?: AgentOutcome): Promise<CriticVerdict> => ({ kind: 'held', outcome: await hold(context, spec.id, reason, step) });
+  // A sync can make a listed critic external, which saving an agent refuses: no critic of the round is started.
+  const outside = (column.critics ?? []).find((name) => store.getAgent(name)?.external);
+  if (outside) return await held(`configuration error: the critic "${outside}" is external, and agent-mut starts the critics itself`);
   for (const name of column.critics ?? []) {
     const critic = store.getAgent(name);
     if (!critic) return await held(`the critic "${name}" does not exist`);
