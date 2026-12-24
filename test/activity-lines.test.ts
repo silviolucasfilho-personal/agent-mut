@@ -193,7 +193,8 @@ for (const [name, setUp] of Object.entries(CASES)) {
     await runController(w.app.runtime.context).idle();
     await until(() => w.store.running.size === 0);
     const lines = w.store.activity().slice(before);
-    assert.deepEqual(lines.filter((line) => line.message.startsWith('failed')), []);
+    // An agent that run.stop interrupted says so: that is the stop, not a failure of the action.
+    assert.deepEqual(lines.filter((line) => line.message.startsWith('failed') && !(name === 'run.stop' && line.message.endsWith(': stopped'))), []);
     assert.ok(lines.some((line) => line.origin === 'cli'), `${name}: ${JSON.stringify(lines)}`);
   });
 }
