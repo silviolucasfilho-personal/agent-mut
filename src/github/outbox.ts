@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { encodeStepComment, stepsOf, writerCheck } from '../bus/marker.ts';
-import type { StepEntry } from '../core/ledger.ts';
+import type { StepEntry, UsageEntry } from '../core/ledger.ts';
 import type { Store } from '../core/store.ts';
 import { GitHubRateLimitError, GitHubUnreachableError } from './gh.ts';
 import type { GitHub } from './gh.ts';
@@ -45,11 +45,13 @@ function postedIds(path: string): Set<string> {
   return ids;
 }
 
+type Posted = (StepEntry | UsageEntry) & { id: string; reason?: string };
+
 /** The flagged records that are not posted and have an issue, with that issue. */
-function pending(store: Store): Array<{ entry: StepEntry & { id: string }; issue: number }> {
+function pending(store: Store): Array<{ entry: Posted; issue: number }> {
   const posted = postedIds(join(store.dir, POSTED_FILE));
-  return store.localSteps().flatMap((entry) => {
-    if (entry.kind !== 'step' || !entry.outbox || entry.id === undefined || posted.has(entry.id)) return [];
+  return store.localRecords().flatMap((entry) => {
+    if (entry.kind === 'call' || !entry.outbox || entry.id === undefined || posted.has(entry.id)) return [];
     // A spec that was shared after the step ran has its issue by now.
     const issue = entry.issue ?? store.getSpec(entry.spec)?.issue;
     return issue === undefined ? [] : [{ entry: { ...entry, id: entry.id }, issue }];
@@ -122,7 +124,7 @@ export async function flushOutbox(store: Store, github: GitHub, options: { waitM
     // A comment of the signed-in user counts for the check also without write access: it is our own post.
     let me: string | undefined;
     const trusted = async (login: string): Promise<boolean> => login === (me ??= await github.currentLogin()) || (await isWriter(login));
-    const byIssue = new Map<number, Array<StepEntry & { id: string }>>();
+    const byIssue = new Map<number, Posted[]>();
     // Read again under the lock: the holder before us may have posted some.
     for (const { entry, issue } of pending(store)) byIssue.set(issue, [...(byIssue.get(issue) ?? []), entry]);
     const confirm = (id: string): void => {

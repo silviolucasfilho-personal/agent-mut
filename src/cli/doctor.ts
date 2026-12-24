@@ -261,7 +261,7 @@ export async function checkWorkspace(deps: DoctorDeps): Promise<Check> {
 }
 
 /** The state files at the top of `.agent-mut/`, the step ledger included. */
-const STATE_FILES = ['meta.json', 'flow.json', 'usage.json', 'activity.jsonl', LEDGER_FILE];
+const STATE_FILES = ['meta.json', 'flow.json', 'usage.json', 'usage-carry.json', 'activity.jsonl', LEDGER_FILE];
 const STATE_DIRS = ['specs', 'agents', 'runs', 'comments', 'chats'];
 
 export function checkState(deps: DoctorDeps): Check {

@@ -2,6 +2,7 @@
 // through git: the sync agent shares it through GitHub issues.
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,7 +17,10 @@ import { defaultFlow, fallbackColumn, normalizeFlow } from './flow.ts';
 import type { Flow } from './flow.ts';
 import { parseActivity } from './activity.ts';
 import { LEDGER_FILE, REMOTE_FILE, appendLedgerLine, mergeSteps, readLedgerFile, recordIds } from './ledger.ts';
-import type { LedgerEntry, RemoteSteps, StepEntry } from './ledger.ts';
+import type { LedgerEntry, Recorded, RemoteSteps, UsageEntry } from './ledger.ts';
+import { CARRY_FILE, OPEN_DIR, carryFrom, openFile, takeInterrupted, usageOf } from './usage.ts';
+import type { Carry, OpenStep } from './usage.ts';
+import type { Limits } from './budget.ts';
 import { readStoredQuestions } from './questions.ts';
 import type { HumanQuestions } from './questions.ts';
 import { dependencyEntries } from './select.ts';
@@ -381,6 +385,8 @@ interface Meta {
   currentChat?: string;
   /** The Status option id of each column, as last written to the project with this number: a renamed column keeps its option. */
   projectOptions?: { project: number; ids: Record<string, string> };
+  /** The budget limits as last synced with the flow issue; a change on either side is told from it. */
+  budgetBase?: Limits;
 }
 
 export const AGENT_NAME = /^[a-z][a-z0-9-]{1,39}$/;
@@ -498,7 +504,10 @@ export class Store extends EventEmitter {
   private readonly runMap = new Map<string, RunRecord>();
   private readonly commentMap = new Map<string, SpecComment[]>();
   private logEntries: LogEntry[] = [];
-  private readonly usageMap = new Map<string, SpecUsage>();
+  /** What `usage.json` held before the records counted the usage. */
+  private carry: Carry | undefined;
+  /** The record of each running step, by spec. */
+  private readonly openSteps = new Map<string, OpenStep>();
   /** Ids of specs that an agent is working on right now (not persisted). */
   readonly running = new Set<string>();
   /** What the agent of each running spec is doing now. In memory only: never written to a file, never shared. */
@@ -515,7 +524,7 @@ export class Store extends EventEmitter {
   /** The messages sent while the chat was answering; they are sent one by one when the answer ends. */
   private chatQueueValue: string[] = [];
   /** The step ledger, all of it, in the order it was appended. */
-  private ledger: LedgerEntry[] = [];
+  private ledger: Recorded[] = [];
   /** `recordIds` of the ledger, computed when first needed after a change of it. */
   private ledgerIds: string[] | undefined;
   /** The step records read from GitHub, of every workspace. */
@@ -557,6 +566,7 @@ export class Store extends EventEmitter {
       iteration: readIteration(savedMeta.iteration),
       projectOptions: typeof savedMeta.projectOptions?.project === 'number' && savedMeta.projectOptions.ids !== null && typeof savedMeta.projectOptions.ids === 'object' ? savedMeta.projectOptions : undefined,
       currentChat: typeof savedMeta.currentChat === 'string' && SAFE_ID.test(savedMeta.currentChat) ? savedMeta.currentChat : undefined,
+      budgetBase: savedMeta.budgetBase !== null && typeof savedMeta.budgetBase === 'object' ? savedMeta.budgetBase : undefined,
     };
     if (this.meta.currentChat) this.chatLog = readChat(readJson(join(this.dir, 'chats', `${this.meta.currentChat}.json`)));
 
@@ -626,20 +636,6 @@ export class Store extends EventEmitter {
       if (run && typeof run.id === 'string' && SAFE_ID.test(run.id) && Array.isArray(run.steps) && Array.isArray(run.specs)) this.runMap.set(run.id, run);
     }
 
-    const savedUsage = readJson(join(this.dir, 'usage.json'));
-    if (savedUsage !== null && typeof savedUsage === 'object') {
-      const count = (value: unknown): number => (typeof value === 'number' && value >= 0 ? value : 0);
-      for (const [id, raw] of Object.entries(savedUsage as Record<string, Record<string, unknown>>)) {
-        if (!SAFE_ID.test(id) || raw === null || typeof raw !== 'object') continue;
-        this.usageMap.set(id, {
-          modelRuns: count(raw.modelRuns),
-          attempts: count(raw.attempts),
-          seconds: count(raw.seconds),
-          stoppedBy: typeof raw.stoppedBy === 'string' ? raw.stoppedBy : undefined,
-        });
-      }
-    }
-
     for (const file of list('agents')) {
       if (!file.endsWith('.md')) continue;
       const { meta, body } = decodeDoc(readFileSync(join(this.dir, 'agents', file), 'utf8'));
@@ -675,6 +671,17 @@ export class Store extends EventEmitter {
     this.ledger = ledger.entries;
     const remote = readJson(join(this.dir, REMOTE_FILE)) as RemoteSteps | undefined;
     if (remote?.records !== null && typeof remote?.records === 'object') this.remote = remote;
+    // Before the first new record is counted, what only `usage.json` holds is carried over, once.
+    this.carry = readJson(join(this.dir, CARRY_FILE)) as Carry | undefined;
+    const savedUsage = this.carry ? undefined : readJson(join(this.dir, 'usage.json'));
+    if (savedUsage !== undefined) {
+      this.carry = carryFrom(savedUsage, this.ledger, recordIds(this.ledger), new Date().toISOString());
+      if (!options.readOnly) writeAtomic(join(this.dir, CARRY_FILE), JSON.stringify(this.carry) + '\n');
+    }
+    if (!options.readOnly) {
+      const known = new Set(recordIds(this.ledger));
+      for (const step of takeInterrupted(this.dir, known)) this.appendStep(step);
+    }
     // `log` writes activity.jsonl: a read-only store does not note the skipped lines.
     if (ledger.skipped > 0 && !options.readOnly) this.log('ledger', `skipped ${ledger.skipped} line${ledger.skipped === 1 ? '' : 's'} of ${LEDGER_FILE} that ${ledger.skipped === 1 ? 'is' : 'are'} not a valid entry`);
 
@@ -852,34 +859,91 @@ export class Store extends EventEmitter {
     this.saveSpec({ ...spec, humanNeeded: reason, humanQuestions: asked, dirty: true, updatedAt: new Date().toISOString() });
   }
 
-  // Usage: what the agents of a spec have used, kept on this machine
+  // Usage: what the agents of a spec have used, counted from the records of every workspace
 
   usage(specId: string): SpecUsage {
-    return this.usageMap.get(specId) ?? { modelRuns: 0, attempts: 0, seconds: 0 };
+    const skip = new Set(this.carry?.skip);
+    let records = this.records();
+    if (skip.size > 0) {
+      // The merged list starts with the local ledger, in its order.
+      const ids = (this.ledgerIds ??= recordIds(this.ledger));
+      records = records.filter((_, i) => i >= ids.length || !skip.has(ids[i]!));
+    }
+    const open = this.openSteps.get(specId);
+    return usageOf(open ? [...records, open] : records, specId, this.carry);
   }
 
-  /** Adds to the counters (synchronously, so two agent runs never count the same slot). `set` replaces fields. */
-  addUsage(specId: string, add: Partial<Pick<SpecUsage, 'modelRuns' | 'attempts' | 'seconds'>>, set: Partial<SpecUsage> = {}): SpecUsage {
+  /**
+   * Counts use (synchronously, so two agent runs never count the same slot): into the record of the spec's running step,
+   * or without one into a usage record of its own. `attempts: 0` in `set` marks a clean step.
+   */
+  addUsage(specId: string, add: Partial<Pick<SpecUsage, 'modelRuns' | 'attempts' | 'seconds'>>, set: { attempts?: 0; stoppedBy?: string } = {}): SpecUsage {
     if (!SAFE_ID.test(specId)) throw new Error(`Invalid spec id: ${specId}`);
-    const current = this.usage(specId);
-    const next: SpecUsage = {
-      ...current,
-      modelRuns: current.modelRuns + (add.modelRuns ?? 0),
-      attempts: current.attempts + (add.attempts ?? 0),
-      seconds: current.seconds + (add.seconds ?? 0),
-      ...set,
-    };
-    this.usageMap.set(specId, next);
-    this.writeUsage();
+    const used = { modelRuns: add.modelRuns ?? 0, attempts: add.attempts ?? 0, seconds: add.seconds ?? 0 };
+    const stopped = set.stoppedBy === undefined ? {} : { stopped: set.stoppedBy };
+    const open = this.openSteps.get(specId);
+    if (open) {
+      open.used = { modelRuns: open.used.modelRuns + used.modelRuns, attempts: open.used.attempts + used.attempts, seconds: open.used.seconds + used.seconds };
+      if (set.attempts === 0) open.clean = true;
+      this.saveOpen(Object.assign(open, stopped));
+    } else if (used.modelRuns || used.attempts || used.seconds || set.stoppedBy !== undefined) {
+      this.appendUsage(specId, { used, ...stopped });
+    }
     this.emit('change', 'specs');
-    return next;
+    return this.usage(specId);
   }
 
-  /** Starts counting again, e.g. when a person resumes a spec that a limit stopped. */
+  /** Starts counting again, e.g. when a person resumes a spec that a limit stopped: a record says from when. */
   resetUsage(specId: string): void {
-    if (!this.usageMap.delete(specId)) return;
-    this.writeUsage();
+    const { modelRuns, attempts, seconds, stoppedBy } = this.usage(specId);
+    if (!modelRuns && !attempts && !seconds && stoppedBy === undefined) return;
+    this.appendUsage(specId, { used: { modelRuns: 0, attempts: 0, seconds: 0 }, reset: true });
     this.emit('change', 'specs');
+  }
+
+  private appendUsage(specId: string, fields: Pick<UsageEntry, 'used' | 'stopped' | 'reset'>): void {
+    const at = new Date().toISOString();
+    const issue = this.specMap.get(specId)?.issue;
+    this.appendStep({ kind: 'usage', id: randomUUID(), outbox: true, time: at, ended: at, seconds: 0, spec: specId, ...(issue === undefined ? {} : { issue }), agent: 'budget', outcome: 'done', ...fields });
+  }
+
+  /** Starts the record of a step, which counts from now on; `closeStep` gives it back for the step's ledger line. */
+  openStep(step: OpenStep): void {
+    this.openSteps.set(step.spec, step);
+    this.saveOpen(step);
+  }
+
+  /** Keeps what the model calls of the running step have reported so far. */
+  noteStep(specId: string, sums: Pick<OpenStep, 'modelCalls' | 'tokens' | 'cost'>): void {
+    const open = this.openSteps.get(specId);
+    if (open) this.saveOpen(Object.assign(open, sums));
+  }
+
+  closeStep(specId: string): OpenStep | undefined {
+    const open = this.openSteps.get(specId);
+    this.openSteps.delete(specId);
+    return open;
+  }
+
+  private saveOpen(step: OpenStep): void {
+    step.ended = new Date().toISOString();
+    try {
+      mkdirSync(join(this.dir, OPEN_DIR), { recursive: true });
+      writeAtomic(join(this.dir, OPEN_DIR, `${step.id}.json`), openFile(step));
+    } catch {
+      // Only a process that dies mid-step needs the file: the step goes on.
+    }
+  }
+
+  // Budget limits as last synced
+
+  get budgetBase(): Limits | undefined {
+    return this.meta.budgetBase;
+  }
+
+  setBudgetBase(limits: Limits): void {
+    this.meta.budgetBase = limits;
+    this.writeMeta();
   }
 
   // Comments of the spec's issue (pulled from GitHub; there is no way to write them from the interface)
@@ -1284,7 +1348,12 @@ export class Store extends EventEmitter {
    * each record once. What the views count.
    */
   steps(): LedgerEntry[] {
-    const remote: StepEntry[] = Object.values(this.remote.records);
+    return this.records().filter((entry): entry is LedgerEntry => entry.kind !== 'usage');
+  }
+
+  /** `steps()` with the usage records. */
+  private records(): Recorded[] {
+    const remote = Object.values(this.remote.records);
     if (remote.length === 0) return [...this.ledger];
     this.ledgerIds ??= recordIds(this.ledger);
     const cards = new Map(this.allSpecs().flatMap((spec) => (spec.issue === undefined ? [] : [[spec.issue, spec.id] as const])));
@@ -1293,6 +1362,11 @@ export class Store extends EventEmitter {
 
   /** The entries of this machine's ledger alone, in the order they were appended: what the outbox posts from. */
   localSteps(): LedgerEntry[] {
+    return this.ledger.filter((entry): entry is LedgerEntry => entry.kind !== 'usage');
+  }
+
+  /** The whole local ledger, usage records included. */
+  localRecords(): Recorded[] {
     return [...this.ledger];
   }
 
@@ -1309,7 +1383,9 @@ export class Store extends EventEmitter {
   }
 
   /** Records an entry. Never throws: a failed write is noted once in the activity log, and the work goes on. */
-  appendStep(entry: LedgerEntry): void {
+  appendStep(entry: Recorded): void {
+    // The line replaces the file of the running step.
+    if (entry.kind === 'step' && entry.id !== undefined && SAFE_ID.test(entry.id)) rmSync(join(this.dir, OPEN_DIR, `${entry.id}.json`), { force: true });
     this.ledger.push(entry);
     this.ledgerIds = undefined;
     try {
@@ -1329,10 +1405,6 @@ export class Store extends EventEmitter {
 
   private writeFlow(): void {
     writeAtomic(join(this.dir, 'flow.json'), JSON.stringify(this.flowValue, null, 2) + '\n');
-  }
-
-  private writeUsage(): void {
-    writeAtomic(join(this.dir, 'usage.json'), JSON.stringify(Object.fromEntries(this.usageMap), null, 2) + '\n');
   }
 
   private writeMeta(): void {

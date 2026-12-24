@@ -3,6 +3,8 @@
 
 import { randomUUID } from 'node:crypto';
 import { flushOutbox } from '../../github/outbox.ts';
+import { refreshSteps } from '../../github/step-cache.ts';
+import type { StepEntry } from '../../core/ledger.ts';
 import { BudgetStop, runLimitReached, specLimitReached } from '../../core/budget.ts';
 import { CRITIC_SCHEMA, CRITIC_SYSTEM, criticChangesLine, criticComment, criticFeedback, criticLimitLine, criticPassedLine, criticPrompt, describeFindings, outputLabel, parseCritique } from '../../core/critic.ts';
 import type { CriticRound, Critique } from '../../core/critic.ts';
@@ -174,6 +176,8 @@ async function judge(context: Context, spec: Spec, column: Column, job: CriticJo
 /** One step: the agent of the spec's column, or with a `job` a critic of that column. */
 async function runAgentStep(context: Context, specId: string, run: AgentRun = {}, job?: CriticJob): Promise<AgentOutcome> {
   const { store } = context;
+  // Before the checks below, which run without a pause up to the count: what other workspaces used is read first.
+  await readUsage(context, specId);
   const spec = store.getSpec(specId);
   const column = store.flow.columns.find((c) => c.id === spec?.column);
   const agent = job ? job.critic : column?.agent ? store.getAgent(column.agent) : undefined;
@@ -193,6 +197,9 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
     ledgerStep(context, { spec, column: column.id, agent, run, attempt: store.usage(specId).attempts, started: at, ended: at, outcome: 'blocked', reason: `budget reached, ${reached}` });
     return stopSpec(context, spec, reached);
   }
+  const opened = Date.now();
+  const first = { spec, column: column.id, agent, run, attempt: store.usage(specId).attempts + 1, started: opened, ended: opened, outcome: 'failed' as const };
+  store.openStep({ ...stepLine(first), id: randomUUID(), used: { modelRuns: 0, attempts: 0, seconds: 0 } });
   const attemptNumber = store.addUsage(specId, { attempts: 1 }).attempts;
 
   store.setRunning(specId, true);
@@ -341,13 +348,23 @@ interface LedgerStep {
   critique?: Critique;
 }
 
-/** Writes the step's line in the ledger; the store never throws on a failed write. */
+/** Writes the step's line in the ledger, with what its record counted; the store never throws on a failed write. */
 function ledgerStep(context: Context, step: LedgerStep): void {
+  const open = context.store.closeStep(step.spec.id);
+  context.store.appendStep({
+    ...stepLine(step),
+    id: open?.id ?? randomUUID(),
+    used: open?.used ?? { modelRuns: 0, attempts: 0, seconds: 0 },
+    ...(open?.clean ? { clean: true as const } : {}),
+    ...(open?.stopped ? { stopped: open.stopped } : {}),
+  });
+}
+
+function stepLine(step: LedgerStep): StepEntry {
   const { spec, agent } = step;
   const reason = step.outcome === 'done' || step.outcome === 'approved' || step.outcome === 'merged' ? undefined : step.reason;
-  context.store.appendStep({
+  return {
     kind: 'step',
-    id: randomUUID(),
     outbox: true,
     time: new Date(step.started).toISOString(),
     ended: new Date(step.ended).toISOString(),
@@ -367,7 +384,13 @@ function ledgerStep(context: Context, step: LedgerStep): void {
     ...(step.traceId ? { traceId: step.traceId } : {}),
     ...(agent.tools.includes('edit') ? { branch: branchName(spec) } : {}),
     ...(step.critique ? { role: 'critic' as const, verdict: step.critique.verdict, findings: step.critique.findings.length } : {}),
-  });
+  };
+}
+
+/** Reads the new step comments before a budget check; when GitHub cannot be reached, the cached and local records count. */
+async function readUsage(context: Context, specId: string): Promise<void> {
+  // A spec without an issue has no records anywhere else.
+  if (context.github && context.store.getSpec(specId)?.issue !== undefined) await refreshSteps(context.store, context.github);
 }
 
 /** The outcome of a step for its trace, in the one vocabulary; `reason` is set for a step that failed or that a budget stopped. */
@@ -448,9 +471,11 @@ function meteredLlm(
       throw error;
     } finally {
       usage.add(meta);
+      store.noteStep(specId, usage.result());
     }
   };
   const count = async <T>(call: () => Promise<T>): Promise<T> => {
+    await readUsage(context, specId);
     const budgets = effectiveBudgets(store.flow);
     const record = runId ? store.getRun(runId) : undefined;
     if (record) {
