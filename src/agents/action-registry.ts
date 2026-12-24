@@ -56,7 +56,13 @@ const specId = text('The id of the spec, e.g. s3.');
 const column = { id: text('The id of the column.'), title: text('The title of the column.') };
 /** The title and body an editor loaded; the Spec panel sends it, the command line leaves it out. */
 const loaded: Schema = { type: 'object', description: 'What the editor loaded; leave it out from the command line.', properties: { title: str('The title.'), body: str('The text.') } };
-const choice = { id: specId, title: str('The title in the editor.'), body: str('The text in the editor.'), loaded };
+const choice = {
+  id: specId,
+  title: str('The title in the editor.'),
+  body: str('The text in the editor.'),
+  loaded,
+  column: { anyOf: [str('The column chosen in the editor.'), list(str('A column id.'), 'The column chosen in the editor, as a one-item list.')], description: 'The column chosen in the editor; "Take theirs" is refused when it is not the saved one.' },
+};
 const columnRow: Schema = {
   type: 'object',
   description: 'One column, as `render --data /flow/columns` shows it.',

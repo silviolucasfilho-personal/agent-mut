@@ -619,6 +619,13 @@ export class Dashboard {
     if (this.editingSpec === id) this.surfaces.setData(EDITOR_SURFACE, '/conflictNote', text);
   }
 
+  /** Whether the open panel of `id` holds a dependency selection that Save has not stored. */
+  unsavedDeps(id: string): boolean {
+    if (this.editingSpec !== id) return false;
+    const saved = this.store.getSpec(id)?.dependencies ?? [];
+    return JSON.stringify([...this.deps.sel].sort()) !== JSON.stringify([...saved].sort());
+  }
+
   // The Dependencies section of the Spec panel. Nothing is saved until Save, which sends `/spec/depSel`; an action for
   // a spec that is not open changes nothing. Only the dependency paths are sent, so what is typed in Title, Column and
   // Spec (Markdown) stays.

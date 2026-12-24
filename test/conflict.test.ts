@@ -252,3 +252,123 @@ test('a failed push leaves "last seen" as it was, and the next sync pushes', asy
   await syncAll(t.store, t.github);
   assert.deepEqual([t.issue().body, t.spec().theirs], ['mine', undefined]);
 });
+
+test('a pull held back by an open editor is a conflict once the text is edited here, with or without a "last seen"', async () => {
+  for (const withSeen of [true, false]) {
+    const t = await shared();
+    if (!withSeen) t.store.saveSpec({ ...t.spec(), seen: undefined });
+    await t.github.editIssue(t.number, { body: 'theirs' });
+    await syncAll(t.store, t.github, { keep: () => true });
+    assert.deepEqual([t.spec().body, t.spec().theirs], ['v1', undefined]);
+
+    t.edit({ body: 'mine' });
+    await syncAll(t.store, t.github);
+    assert.deepEqual([t.spec().body, t.issue().body, t.spec().theirs?.body], ['mine', 'theirs', 'theirs'], `with a last seen: ${withSeen}`);
+  }
+});
+
+test('without a "last seen", a first push that failed is pushed next, and is a conflict when the issue changed in between', async () => {
+  for (const remoteEdit of [false, true]) {
+    const t = await shared();
+    t.store.saveSpec({ ...t.spec(), seen: undefined });
+    t.edit({ body: 'mine' });
+    const editIssue = t.github.editIssue.bind(t.github);
+    t.github.editIssue = async () => {
+      throw new Error('HTTP 502');
+    };
+    await syncAll(t.store, t.github);
+    t.github.editIssue = editIssue;
+    assert.deepEqual([t.issue().body, t.spec().dirty], ['v1', true]);
+
+    if (remoteEdit) await t.github.editIssue(t.number, { body: 'theirs' });
+    await syncAll(t.store, t.github);
+    assert.deepEqual([t.issue().body, t.spec().theirs?.body], remoteEdit ? ['theirs', 'theirs'] : ['mine', undefined]);
+  }
+});
+
+test('an edit made while a push or "Keep mine" is in flight stays unshared and is pushed next', async () => {
+  const during = async (t: Awaited<ReturnType<typeof shared>>, action: () => Promise<unknown>) => {
+    const editIssue = t.github.editIssue.bind(t.github);
+    let once = true;
+    t.github.editIssue = async (number, patch) => {
+      const stored = await editIssue(number, patch);
+      if (once && patch.body !== undefined) t.edit({ body: 'typed meanwhile' });
+      once = false;
+      return stored;
+    };
+    await action();
+    t.github.editIssue = editIssue;
+  };
+
+  const pushed = await shared();
+  pushed.edit({ body: 'mine' });
+  await during(pushed, () => syncAll(pushed.store, pushed.github));
+  assert.deepEqual([pushed.issue().body, pushed.spec().body, pushed.spec().dirty], ['mine', 'typed meanwhile', true]);
+  await syncAll(pushed.store, pushed.github);
+  assert.deepEqual([pushed.issue().body, pushed.spec().theirs], ['typed meanwhile', undefined]);
+
+  const kept = await conflicted();
+  await during(kept, () => keepMine(kept.store, kept.github, kept.id, 'alice'));
+  assert.deepEqual([kept.issue().body, kept.spec().body, kept.spec().dirty, kept.spec().theirs], ['mine', 'typed meanwhile', true, undefined]);
+  await syncAll(kept.store, kept.github);
+  assert.deepEqual([kept.issue().body, kept.spec().theirs], ['typed meanwhile', undefined]);
+});
+
+test('a failed re-read keeps the mark and writes nothing, for both choices', async () => {
+  for (const choose of [keepMine, takeTheirs]) {
+    const t = await conflicted();
+    const at = t.issue().updatedAt;
+    t.github.getIssue = async () => {
+      throw new Error('HTTP 502');
+    };
+    await assert.rejects(choose(t.store, t.github, t.id, 'alice'), /502/);
+    assert.deepEqual([t.spec().body, t.issue().body, t.spec().theirs?.body, t.issue().updatedAt], ['mine', 'theirs', 'theirs', at]);
+  }
+});
+
+test('the same edit on both sides writes neither side and marks nothing', async () => {
+  const t = await shared();
+  t.edit({ title: 'Sign in', body: 'v2' });
+  await t.github.editIssue(t.number, { title: 'Sign in', body: 'v2' });
+  const at = t.issue().updatedAt;
+  await syncAll(t.store, t.github);
+  assert.deepEqual([t.spec().body, t.spec().theirs, t.issue().updatedAt, t.lines('is in conflict')], ['v2', undefined, at, 0]);
+  assert.equal(t.spec().seen?.issue.body, 'v2');
+});
+
+test('a spec imported from an issue and then edited on both sides is a conflict', async () => {
+  const github = new FakeGitHub();
+  const origin = new Store(tempProject());
+  origin.createSpec({ title: 'Login', body: 'v1' });
+  await syncAll(origin, github);
+
+  const store = new Store(tempProject());
+  await syncAll(store, github);
+  const spec = () => store.specs()[0]!;
+  const issue = github.issues.find((i) => i.number === spec().issue)!;
+  store.saveSpec({ ...spec(), body: 'mine', dirty: true, updatedAt: 'later' });
+  await github.editIssue(issue.number, { body: 'theirs' });
+  await syncAll(store, github);
+  assert.deepEqual([spec().body, issue.body, spec().theirs?.body], ['mine', 'theirs', 'theirs']);
+});
+
+test('a move of a spec in conflict is refused with the reason, and "Take theirs" is refused over an unsaved column or dependency', async () => {
+  const t = await panel();
+  await t.act('spec.open', { id: t.id });
+  await t.act('spec.move', { card: t.id, column: 'plan' }).catch(() => undefined);
+  assert.equal(t.store.getSpec(t.id)!.column, 'backlog');
+  assert.match(JSON.stringify(t.surfaces.data('app')), /Resolve the conflict first \(Keep mine or Take theirs\)/);
+
+  await t.act('spec.takeTheirs', { id: t.id, title: 'Mine', body: 'v1', loaded: { title: 'Mine', body: 'v1' }, column: ['plan'] }).catch(() => undefined);
+  assert.equal(t.store.getSpec(t.id)!.title, 'Mine');
+  assert.match((t.surfaces.data('spec_editor') as any).conflictNote, /Save or discard/);
+
+  const other = t.store.createSpec({ title: 'Other', body: '' });
+  await t.act('spec.depAdd', { id: t.id, dep: other.id });
+  await t.act('spec.takeTheirs', { id: t.id, title: 'Mine', body: 'v1', loaded: { title: 'Mine', body: 'v1' }, column: ['backlog'] }).catch(() => undefined);
+  assert.equal(t.store.getSpec(t.id)!.title, 'Mine');
+
+  await t.act('spec.depRemove', { id: t.id, dep: other.id });
+  await t.act('spec.takeTheirs', { id: t.id, title: 'Mine', body: 'v1', loaded: { title: 'Mine', body: 'v1' }, column: ['backlog'] });
+  assert.equal(t.store.getSpec(t.id)!.title, 'Theirs');
+});

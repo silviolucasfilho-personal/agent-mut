@@ -494,7 +494,7 @@ function dependencySection(ui: Builder, view: DependencyView, picker: DepPicker)
 
 /** A conflict: both titles and both texts, and the buttons "Keep mine" and "Take theirs". */
 function conflictCard(ui: Builder): string {
-  const input = { id: bind('/spec/id'), title: bind('/spec/title'), body: bind('/spec/body'), loaded: bind('/spec/loaded') };
+  const input = { id: bind('/spec/id'), title: bind('/spec/title'), body: bind('/spec/body'), loaded: bind('/spec/loaded'), column: bind('/spec/columnSel') };
   return ui.add(
     'Card',
     {

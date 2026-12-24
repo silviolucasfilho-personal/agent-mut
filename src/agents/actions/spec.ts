@@ -86,6 +86,11 @@ async function resolveConflict(context: Context, input: Record<string, unknown>,
     if (choose === takeTheirs && loaded && textHash({ title: String(input.title ?? ''), body: String(input.body ?? '') }) !== textHash(loaded)) {
       throw new Error('Save or discard your edits first.');
     }
+    // The same for a column or a dependency chosen in the panel and not saved: the reload would reset it.
+    const chosen = Array.isArray(input.column) ? input.column[0] : input.column;
+    if (choose === takeTheirs && ((typeof chosen === 'string' && chosen !== spec.column) || dashboard.unsavedDeps(id))) {
+      throw new Error('Save or discard your edits first.');
+    }
     dashboard.conflictNote(id, '');
     const title = await choose(store, github, id, (await signedInLogin(context)) ?? 'a person');
     dashboard.status(`${label}: resolved the conflict of "${title}".`);
