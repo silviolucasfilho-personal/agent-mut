@@ -79,6 +79,9 @@ export async function branchLastCommit(projectDir: string, branch: string): Prom
   }
 }
 
+/** Where the checkout of a harness session is: apart from `worktrees/`, which a run clears of leftovers. */
+const sessionPath = (projectDir: string, name: string): string => join(projectDir, '.agent-mut', 'sessions', name);
+
 export class Checkout {
   readonly path: string;
   readonly branch: string | undefined;
@@ -118,6 +121,9 @@ export class Checkout {
     let restarted = false;
     const created = await serialized(async () => {
       if (existsSync(path)) await git(projectDir, ['worktree', 'remove', '--force', path]);
+      // A session's checkout of the spec holds the branch. Without `--force` git removes only one with nothing uncommitted.
+      const session = sessionPath(projectDir, name);
+      if (branch !== undefined && existsSync(session)) await git(projectDir, ['worktree', 'remove', session]).catch(() => {});
       await git(projectDir, ['worktree', 'prune']);
       if (branch === undefined) await git(projectDir, ['worktree', 'add', '--detach', path, startPoint]);
       else if (await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])) {
@@ -139,6 +145,36 @@ export class Checkout {
     const checkout = new Checkout(projectDir, path, branch, gitDir, startPoint, created);
     checkout.restarted = restarted;
     return checkout;
+  }
+
+  /**
+   * The worktree of a harness session on the spec's branch, which stays until agent-mut needs the branch. One that is
+   * there is used as it is, with its uncommitted work. A new branch starts at the remote's copy of it, else at
+   * `startPoint`; with `restart`, a branch without commits of its own that is not on the remote moves to `startPoint`.
+   * Returns the path and the head of the branch.
+   */
+  static async session(projectDir: string, name: string, branch: string, startPoint: string, restart: boolean): Promise<{ path: string; head: string }> {
+    const path = sessionPath(projectDir, name);
+    await serialized(async () => {
+      await git(projectDir, ['worktree', 'prune']);
+      if (existsSync(path)) {
+        const current = await git(path, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => '');
+        if (current.trim() === branch) return;
+        // Refused by git when it holds uncommitted work.
+        await git(projectDir, ['worktree', 'remove', path]);
+      }
+      if (!(await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]))) {
+        const remote = await Checkout.fetchBranch(projectDir, branch).catch(() => undefined);
+        await git(projectDir, ['worktree', 'add', '-b', branch, path, remote ?? startPoint]);
+        return;
+      }
+      const published = await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`]);
+      if (restart && !published && (await git(projectDir, ['rev-list', '--count', `${startPoint}..refs/heads/${branch}`])).trim() === '0') {
+        await git(projectDir, ['branch', '-f', branch, startPoint]);
+      }
+      await git(projectDir, ['worktree', 'add', path, branch]);
+    });
+    return { path, head: (await git(path, ['rev-parse', 'HEAD'])).trim() };
   }
 
   /** Fetches the branch as it is on GitHub and returns the ref to start from. */

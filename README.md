@@ -238,6 +238,7 @@ changes and exits; a second signal of the same kind ends it at once.
 | `agent_mut_act` | Any action by name (`action`, `args`), with `dry_run`. |
 | `agent_mut_spec_new`, `_spec_save`, `_spec_move`, `_sync`, `_run_start`, `_run_stop` | `spec.create`, `spec.save`, `spec.move`, `sync.run`, `run.start`, `run.stop`, with their input. |
 | `agent_mut_peers`, `_send`, `_inbox`, `_claim`, `_release`, `_lease`, `_unlease`, `_task_split`, `_task_update`, `_tasks` | The other sessions on the repository, their messages, claims of specs, leases of files and tasks (see "Peers and messages"). |
+| `agent_mut_next_work`, `_take`, `_give_up` | Take a spec from the board and work on it in your own session (see "Work by a session"). |
 
 Each result has text and `structuredContent`. A refused action or a wrong input is a tool error that names the field
 (`args.<field>` through `agent_mut_act`) and changes nothing. Changes go through the running workspace when there is
@@ -249,6 +250,24 @@ to the web app and answers that no run is going; stop the harness's server to en
 answers once the run's agent has ended. Requests are answered one message at a time: a JSON-RPC batch (an array) is
 refused with `-32600`, also for a client that negotiated protocol `2025-03-26`, and answers may arrive in another
 order than the requests were sent.
+
+### Work by a session
+
+A session of any harness can take a spec from the board. It needs GitHub, and the specs must be shared. **There is no
+tool to hand the work in yet**: a session can take a spec, work on it and give it up.
+
+- `agent_mut_next_work` lists the specs you may take, filtered as a run filters them (claims, dependencies, WIP limits,
+  leases of files and the spec's budget). Only columns whose agent rewrites the spec or commits are offered, not those
+  whose agent reviews or criticizes.
+- `agent_mut_take {"spec": "#12"}` claims the spec for 30 minutes and answers with the claim id, the spec's text as it
+  is on GitHub, the agent's instructions, the findings of the last critic or review that asked for changes, unread
+  messages, what to hand in, and a checkout on the spec's branch under `.agent-mut/sessions/`. A spec that changed
+  column or was marked on GitHub is refused until you sync.
+- `agent_mut_give_up {"spec": "#12", "claim": "c-…", "reason": "…"}` releases the claim. The reason goes to the
+  Activity log of your machine only. Only the server that took the spec can give it up: after a restart of the
+  harness, the claim ends with its time limit.
+- The checkout and its commits are kept, and the next take on this machine continues in it. When a step of agent-mut
+  needs the branch, it removes the checkout if nothing is uncommitted; otherwise the step fails and names it.
 
 ## Peers and messages
 
@@ -273,7 +292,8 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
   claim or has its rewrite discarded gets them again. A step of a shared spec fails when GitHub cannot say what was sent.
 - **Claims.** A claim is a marker comment on the spec's issue, plus the assignee. The live claim with the lowest
   comment id wins, also between two machines with one login; the others are refused and told who holds the spec. It ends
-  on release, when the step ends, or when its peer is gone. Once a spec has claim markers, they alone say who holds it.
+  on release, when the step ends, or when its peer is gone. The claim of `agent_mut_take` ends at its time limit
+  instead, and also keeps a step or a run of the same server off the spec. Once a spec has claim markers, they alone say who holds it.
   A step of a column agent (a run, or a card moved or started by hand) claims the spec, checks the claim again before
   it writes results, and releases it. A step or a run releases only what it claimed: a card moved by hand into a column
   without an agent keeps its claim, also when a step was at work on it. A spec assigned to somebody without any claim

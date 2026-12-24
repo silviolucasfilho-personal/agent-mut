@@ -30,6 +30,7 @@ import type { Langfuse } from '../langfuse.ts';
 import type { LangfuseReader } from '../langfuse-read.ts';
 import { createApp, runAndReport } from '../server.ts';
 import type { ActionReport, App } from '../server.ts';
+import { SESSION_TOOLS } from './session.ts';
 
 const PREFIX = 'agent_mut_';
 
@@ -329,7 +330,16 @@ export function createTools(options: ToolOptions): Tools {
           (error: unknown) => refused(messageOf(error)),
         );
       }
-      const work = async (): Promise<ToolResult> => (Object.hasOwn(reads, tool) ? await reads[tool]!(args) : await change(tool, args, origin));
+      // Queued like a change: they claim on GitHub and make a checkout.
+      const session = async (): Promise<ToolResult> => {
+        const { store, app } = open();
+        const { text, data } = await store.withOrigin(origin, () => SESSION_TOOLS[tool]!(app.runtime.context, args));
+        return result(text, data);
+      };
+      const work = async (): Promise<ToolResult> => {
+        if (Object.hasOwn(SESSION_TOOLS, tool)) return await session();
+        return Object.hasOwn(reads, tool) ? await reads[tool]!(args) : await change(tool, args, origin);
+      };
       // A change is queued here, before anything waits, so that changes run in the order received.
       const done = Object.hasOwn(reads, tool) ? work() : enqueue(work);
       return done.catch((error: unknown) => refused(messageOf(error)));

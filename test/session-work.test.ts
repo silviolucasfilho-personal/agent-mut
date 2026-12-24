@@ -1,0 +1,197 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { Checkout } from '../src/agents/repo.ts';
+import { giveUp, nextWork, takeSpec } from '../src/agents/session-work.ts';
+import { specHash } from '../src/bus/baseline.ts';
+import { Bus } from '../src/bus/bus.ts';
+import { effectiveBudgets } from '../src/core/flow.ts';
+import { syncAll } from '../src/github/sync.ts';
+import { noopLangfuse } from '../src/langfuse.ts';
+import { createTools } from '../src/mcp/tools.ts';
+import { FakeGitHub, FakeLlm, tempProject, workspace } from './helpers.ts';
+
+const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+/** A project with one commit on `main`, pushed to a bare repository that stands in for GitHub. */
+function project(): string {
+  const origin = tempProject();
+  git(origin, 'init', '-q', '--bare', '-b', 'main');
+  const dir = tempProject();
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'user.email', 'dev@example.com');
+  git(dir, 'config', 'user.name', 'Dev');
+  writeFileSync(join(dir, '.gitignore'), '.agent-mut/\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'first');
+  git(dir, 'remote', 'add', 'origin', origin);
+  git(dir, 'push', '-q', '-u', 'origin', 'main');
+  return dir;
+}
+
+/** Plan has an agent that rewrites, Build one that commits, Review one that only gives a verdict. */
+async function board(specs: Array<{ title: string; column: string; body?: string }>) {
+  const dir = project();
+  const github = new FakeGitHub();
+  const { store, runtime } = workspace({ dir, github });
+  store.saveAgent({ name: 'writer', description: 'Writes.', instructions: 'Write the plan.', tools: [], dirty: true });
+  store.saveAgent({ name: 'builder', description: 'Builds.', instructions: 'Build it.', tools: ['read', 'edit'], dirty: true });
+  store.saveAgent({ name: 'reviewer', description: 'Reviews.', instructions: 'Review it.', tools: ['read', 'review'], dirty: true });
+  const agents: Record<string, string> = { plan: 'writer', build: 'builder', review: 'reviewer' };
+  store.setFlow({ ...store.flow, columns: store.flow.columns.map(({ agent: _agent, ...c }) => (agents[c.id] ? { ...c, agent: agents[c.id] } : c)) }, { dirty: true });
+  const ids = specs.map(({ title, column, body }) => store.createSpec({ title, column, body: body ?? 'Text.' }).id);
+  await syncAll(store, github);
+  const issues = ids.map((id) => store.getSpec(id)!.issue!);
+  const session = (id: string) => ({ ...runtime.context, bus: new Bus({ github, dir: tempProject(), id, harness: 'codex', host: 'host', clock: () => github.now() }) });
+  /** Everything that was written to GitHub, as one text. */
+  const written = () => JSON.stringify([github.issues, github.remoteComments, github.comments, github.pullRequests]);
+  return { dir, github, store, ids, issues, session, written };
+}
+
+test('next_work lists the free specs of columns that rewrite or commit, the furthest first', async () => {
+  const s = await board([
+    { title: 'Idea', column: 'backlog' },
+    { title: 'Planning', column: 'plan' },
+    { title: 'Building', column: 'build' },
+    { title: 'Reviewing', column: 'review' },
+  ]);
+  s.store.createSpec({ title: 'Not shared', column: 'plan' });
+  const one = s.session('p-one');
+  const offers = await nextWork(one);
+  assert.deepEqual(
+    offers.map((o) => [o.title, o.agent, o.handIn]),
+    [['Building', 'builder', 'commits'], ['Planning', 'writer', 'spec']],
+  );
+  assert.match(offers[0]!.why, /nobody holds it/);
+  await assert.rejects(takeSpec(one, `#${s.issues[3]}`), /no agent that rewrites the spec or commits/);
+});
+
+test('a spec blocked by a dependency, a budget or a full column is neither listed nor taken', async () => {
+  const s = await board([
+    { title: 'Waits', column: 'plan', body: 'Depends on #999' },
+    { title: 'Spent', column: 'plan' },
+  ]);
+  s.store.addUsage(s.ids[1]!, { attempts: effectiveBudgets(s.store.flow).spec.attempts });
+  const one = s.session('p-one');
+  const before = s.written();
+  assert.deepEqual(await nextWork(one), []);
+  await assert.rejects(takeSpec(one, `#${s.issues[0]}`), /waits for a dependency/);
+  await assert.rejects(takeSpec(one, `#${s.issues[1]}`), /budget is reached/);
+  assert.equal(s.written(), before);
+
+  const full = await board([{ title: 'Planned', column: 'plan' }, ...['A', 'B', 'C'].map((title) => ({ title, column: 'build' }))]);
+  assert.ok(!(await nextWork(full.session('p-one'))).some((o) => o.title === 'Planned'));
+  await assert.rejects(takeSpec(full.session('p-one'), `#${full.issues[0]}`), /next column is full/);
+});
+
+test('take returns the whole brief, with a checkout on the branch and the step record', async () => {
+  const s = await board([{ title: 'Greet', column: 'build' }]);
+  const issue = s.issues[0]!;
+  await s.github.createComment(issue, '**checker** (agent-mut critic): round 1 of 3, asked for changes in Build. No test.\n\n1. Add one (app)');
+  await s.session('p-sender').bus.send({ to: 'builder', body: 'mind the tests' });
+  const brief = await takeSpec(s.session('p-one'), `#${issue}`);
+  assert.match(brief.claim, /^c-/);
+  assert.deepEqual(brief.spec, { id: s.ids[0], issue, title: 'Greet', text: 'Text.' });
+  assert.equal(brief.column, 'Build');
+  assert.deepEqual(brief.agent, { name: 'builder', description: 'Builds.', instructions: 'Build it.' });
+  assert.match(brief.findings!, /No test\./);
+  assert.deepEqual(brief.messages.map((m) => m.body), ['mind the tests']);
+  assert.equal(brief.handIn, 'commits');
+  assert.equal(git(brief.checkout.path, 'symbolic-ref', '--short', 'HEAD'), brief.checkout.branch);
+  assert.deepEqual(await s.session('p-one').bus.stepBaseline(issue, 'build'), { head: git(brief.checkout.path, 'rev-parse', 'HEAD'), specHash: specHash('Text.') });
+});
+
+test('a second session is refused and writes no hash, also when it loses the race', async () => {
+  const s = await board([{ title: 'Plan me', column: 'plan' }]);
+  const issue = s.issues[0]!;
+  const one = s.session('p-one');
+  const two = s.session('p-two');
+  const create = s.github.createComment.bind(s.github);
+  // The first takes the spec between the second's checks and its claim; then a person edits the text.
+  s.github.createComment = async (number, body) => {
+    if (!body.includes('"type":"claim"')) return create(number, body);
+    s.github.createComment = create;
+    await takeSpec(one, `#${issue}`);
+    await s.github.editIssue(issue, { body: 'Changed.' });
+    return create(number, body);
+  };
+  await assert.rejects(takeSpec(two, `#${issue}`), /held by p-one/);
+  assert.equal((await one.bus.stepBaseline(issue, 'plan'))!.specHash, specHash('Text.'));
+
+  const writes = s.github.counts.writes;
+  assert.deepEqual(await nextWork(two), []);
+  await assert.rejects(takeSpec(two, `#${issue}`), /held by p-one/);
+  assert.equal(s.github.counts.writes, writes);
+  // The same process does not run the spec while its session holds it.
+  await assert.rejects(one.bus.claim(issue), /held by p-one/);
+});
+
+test('give_up frees the spec, keeps the work, and its reason reaches no GitHub write', async () => {
+  const s = await board([{ title: 'Greet', column: 'build' }]);
+  const issue = s.issues[0]!;
+  const one = s.session('p-one');
+  const two = s.session('p-two');
+  const first = await takeSpec(one, `#${issue}`);
+  const head = git(first.checkout.path, 'rev-parse', 'HEAD');
+  writeFileSync(join(first.checkout.path, 'hello.txt'), 'hello\n');
+  git(first.checkout.path, 'add', '-A');
+  git(first.checkout.path, 'commit', '-q', '-m', 'hello');
+
+  await assert.rejects(giveUp(two, `#${issue}`, first.claim, 'mine now'), /not a claim of yours/);
+  await assert.rejects(giveUp(one, `#${issue}`, 'c-none', 'x'), /not a claim of yours/);
+  await giveUp(one, `#${issue}`, first.claim, 'SECRET-REASON');
+  await assert.rejects(giveUp(one, `#${issue}`, first.claim, 'again'), /released already \(gave_up\)/);
+  assert.ok(existsSync(join(first.checkout.path, 'hello.txt')));
+
+  await s.github.editIssue(issue, { body: 'A person changed it.' });
+  const second = await takeSpec(two, `#${issue}`);
+  assert.equal(second.spec.text, 'A person changed it.');
+  assert.equal(second.checkout.path, first.checkout.path);
+  // The head of the first take is inherited, the hash is this taker's.
+  assert.deepEqual(await two.bus.stepBaseline(issue, 'build'), { head, specHash: specHash('A person changed it.') });
+  await syncAll(s.store, s.github);
+  assert.ok(!s.written().includes('SECRET-REASON'));
+  assert.ok(s.store.activity().some((entry) => entry.message.includes('SECRET-REASON')));
+});
+
+test('a step of agent-mut takes over a clean session checkout and leaves one with uncommitted work', async () => {
+  const s = await board([{ title: 'Greet', column: 'build' }]);
+  const brief = await takeSpec(s.session('p-one'), `#${s.issues[0]}`);
+  const { path, branch } = brief.checkout;
+  writeFileSync(join(path, 'draft.txt'), 'draft\n');
+  await assert.rejects(Checkout.open(s.dir, s.ids[0]!, branch), /git (branch|worktree) failed/);
+  assert.ok(existsSync(join(path, 'draft.txt')));
+  git(path, 'add', '-A');
+  git(path, 'commit', '-q', '-m', 'draft');
+  const checkout = await Checkout.open(s.dir, s.ids[0]!, branch);
+  assert.ok(existsSync(join(checkout.path, 'draft.txt')));
+  assert.ok(!existsSync(path));
+  await checkout.close();
+});
+
+test('the MCP tools next_work, take and give_up', async () => {
+  const s = await board([{ title: 'Plan me', column: 'plan' }]);
+  const tools = createTools({
+    projectDir: s.dir,
+    port: 1,
+    github: s.github,
+    newLlm: () => new FakeLlm(),
+    apiKeySet: false,
+    langfuse: noopLangfuse,
+    reader: undefined,
+    share: async () => undefined,
+    newBus: (harness) => new Bus({ github: s.github, dir: join(s.dir, '.agent-mut'), id: 'p-mcp', harness, host: 'host', clock: () => s.github.now() }),
+  });
+  const call = (name: string, args: Record<string, string> = {}) => tools.call(`agent_mut_${name}`, args, 'mcp:test')!;
+  const spec = `#${s.issues[0]}`;
+  assert.match((await call('next_work')).content[0]!.text, /Plan me \(Plan, writer; hand in spec\)/);
+  const taken = await call('take', { spec });
+  assert.equal(taken.isError, undefined, taken.content[0]!.text);
+  assert.match(taken.content[0]!.text, /Write the plan\.[\s\S]*<spec-\w+>\nText\./);
+  assert.equal((await call('take', { spec })).isError, true);
+  const given = await call('give_up', { spec, claim: taken.structuredContent.claim as string, reason: 'later' });
+  assert.equal(given.isError, undefined, given.content[0]!.text);
+  assert.match((await call('next_work')).content[0]!.text, /Plan me/);
+});
