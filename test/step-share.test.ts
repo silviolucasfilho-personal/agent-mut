@@ -1,6 +1,8 @@
 // Shared steps: the step comments read into the cache, and the one reader of local and remote records.
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { runColumnAgentOutcome } from '../src/agents/builtin.ts';
 import { encodeStepComment } from '../src/bus/marker.ts';
@@ -100,4 +102,16 @@ test('an unreachable GitHub leaves the cached records', async () => {
   w.github.unreachable = true;
   assert.match((await refreshSteps(store, w.github)).problem ?? '', /could not be reached/);
   assert.equal(store.steps().length, 1);
+});
+
+test('the steps and insights commands, with no workspace running, list and count the steps read from GitHub', () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  store.saveRemoteSteps({ repo: 'owner/project', records: { 5: step({ id: 'r-far', issue: 7, agent: 'far-agent', time: new Date().toISOString(), ended: new Date().toISOString() }) } });
+  const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
+  const run = (...args: string[]): string => execFileSync('node', [bin, ...args, '--port', '1', '--no-github'], { cwd: dir, env: { ...process.env, AGENT_MUT_LANGFUSE: 'off' }, encoding: 'utf8' });
+  const listed = JSON.parse(run('steps', '--json')) as StepEntry[];
+  assert.deepEqual(listed.map((entry) => [entry.agent, entry.issue]), [['far-agent', 7]]);
+  const counted = JSON.parse(run('insights', '--json')) as { totals: { steps: number } };
+  assert.equal(counted.totals.steps, 1);
 });
