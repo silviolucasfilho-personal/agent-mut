@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { Bus } from '../src/bus/bus.ts';
 import { rebuild } from '../src/cli/commands.ts';
 import type { CommandContext } from '../src/cli/commands.ts';
 import { effectiveBudgets } from '../src/core/flow.ts';
@@ -13,7 +14,7 @@ import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { GitHubUnreachableError } from '../src/github/gh.ts';
 import { RUN_LABEL, refreshRuns, renderRunBody } from '../src/github/run-issue.ts';
 import type { RunBlock } from '../src/github/run-issue.ts';
-import { syncAll } from '../src/github/sync.ts';
+import { connectProject, syncAll } from '../src/github/sync.ts';
 import { noopLangfuse } from '../src/langfuse.ts';
 import { FakeGitHub, tempProject } from './helpers.ts';
 
@@ -100,6 +101,36 @@ test('a rebuild with only the repository name, and a first sync in an empty proj
   await syncAll(empty, github);
   assert.deepEqual(everything(empty), before);
   assert.deepEqual(github.issues.map((issue) => [issue.number, issue.body, issue.state]), written);
+});
+
+test('a workspace with an empty .agent-mut/ reads peers, messages, claims, leases, tasks and project fields from GitHub', async () => {
+  const github = new FakeGitHub();
+  const store = new Store(tempProject());
+  await connectProject(store, github);
+  const card = store.createSpec({ title: 'Login', column: 'build' }).id;
+  await syncAll(store, github);
+  const issue = store.getSpec(card)!.issue!;
+  const session = (id: string, agent?: string) => new Bus({ github, dir: join(tempProject(), '.agent-mut'), id, agent, harness: 'test', host: 'host', clock: () => github.now() });
+  const writer = session('p-writer');
+  await writer.claim(issue);
+  await writer.lease(issue, ['src/**']);
+  await writer.split(issue, ['Add the form']);
+  await writer.delegate({ text: 'Look it up.', spec: issue, toHarness: 'codex' });
+  await writer.send({ to: 'builder', body: 'hello' });
+
+  const reader = session('p-reader', 'builder');
+  assert.deepEqual((await reader.peers()).map((peer) => peer.id).sort(), ['p-reader', 'p-writer']);
+  assert.deepEqual((await reader.inbox()).map((message) => message.body), ['hello']);
+  assert.match((await reader.heldClaim(issue))!.message, /held by p-writer/);
+  assert.match((await reader.leasedBy(['src/a.ts']))!.message, /leased by p-writer/);
+  assert.deepEqual((await reader.tasks(issue)).map((task) => [task.title, task.state]), [['Add the form', 'open']]);
+  assert.deepEqual((await reader.delegations()).tasks.map((task) => [task.text, task.toHarness, task.spec]), [['Look it up.', 'codex', issue]]);
+
+  const empty = new Store(tempProject());
+  await syncAll(empty, github);
+  assert.deepEqual(empty.flow.project, { number: 1 });
+  assert.deepEqual(empty.projectOptions(1), store.projectOptions(1));
+  assert.deepEqual(empty.specByIssue(issue)?.seenStatus, store.getSpec(card)!.seenStatus);
 });
 
 test('a default agent deleted before is not shared again by an empty project', async () => {
