@@ -40,7 +40,8 @@ printed); the provider of the Ask box and the chat; that every column names an a
 and that the flow can build, publish, review and merge; a sandbox program (`sandbox-exec` on
 macOS, `bwrap` on Linux) when checks are declared; Langfuse; the workspace (port, automatic
 sync, changes not shared); and that the files in `.agent-mut/` can be read, the step ledger
-`steps.jsonl` included. It prints one line per check, `ok`, `warn` or `fail`, with an indented
+`steps.jsonl` included; and where the MCP server is registered, per harness (see *MCP server*; not
+being registered is fine). It prints one line per check, `ok`, `warn` or `fail`, with an indented
 line that says what to do; `--json` prints the list as `[{ name, level, found, todo? }]`. The
 repository is `--repo`, else the one of a GitHub remote of the clone (read with `git`, without a
 network call), else the saved one. GitHub and Langfuse get one read each, of at most 5 seconds.
@@ -63,7 +64,8 @@ agent-mut status             print the board
 agent-mut render             print the interface as Markdown
 agent-mut screens            list the saved screens (see "Saved screens")
 agent-mut act <action> [json]  send an action, as a button of the interface would
-agent-mut mcp serve          an MCP server over stdio (see "MCP server")
+agent-mut mcp serve [--project <dir>]  an MCP server over stdio (see "MCP server")
+agent-mut mcp install|uninstall [--harness <id>] [--global] [--dry-run]  register that server with the harnesses, or remove it
 agent-mut actions [name] [--json]  list every action; with a name, its input and an example (--json: a JSON Schema)
 agent-mut skill install [--harness <id>] [--global]  write the generated agent-mut skill (Claude Code: .claude/skills/agent-mut/SKILL.md); --global also writes under the home directory
 agent-mut config get [path] | set <path> <json>  read the configuration (no secret is printed) or change one part; see "Read and change the configuration"
@@ -178,9 +180,29 @@ conversation. Copy the folder into another project's `.claude/skills/` to use it
 
 ## MCP server
 
-`agent-mut mcp serve` is an MCP server over stdio, for any coding harness that speaks MCP. Register it by hand in the
-harness's MCP configuration, as a server that runs `agent-mut` with the arguments `mcp serve` in the project's
-directory (with Claude Code: `claude mcp add agent-mut -- agent-mut mcp serve`).
+`agent-mut mcp serve` is an MCP server over stdio, for any coding harness that speaks MCP. It serves the current
+directory, or the one of `--project <dir>`. `agent-mut mcp install` registers it under the name `agent-mut`, with each
+harness found on the PATH, or with the one of `--harness <id>`; `agent-mut` itself must be on the harness's PATH.
+
+| Harness (id) | Default | With `--global` |
+| --- | --- | --- |
+| Claude Code (`claude`) | `.mcp.json` in the project | `~/.claude.json` |
+| Codex CLI (`codex`) | `~/.codex/config.toml` | the same file |
+| Google Antigravity (`agy`) | `~/.gemini/config/mcp_config.json` | the same file |
+| Cursor (`cursor-agent`) | `.cursor/mcp.json` in the project | `~/.cursor/mcp.json` |
+| OpenCode (`opencode`) | `opencode.json` in the project | `~/.config/opencode/opencode.json` |
+
+Other harnesses have no known MCP configuration, and nothing is written for them. For Codex and Antigravity without
+`--global` the entry names the current project (`mcp serve --project <dir>`); their user file holds one `agent-mut`
+entry, so installing from another project replaces it. No entry holds a secret.
+
+Only agent-mut's entry changes: other servers, settings and comments stay byte for byte, apart from the separators of
+the entry. A second `install` replaces the entry (in Codex's file, sub-tables such as
+`[mcp_servers.agent-mut.env]` stay). A file that is not valid JSON (comments included), or TOML that cannot be edited
+safely, is left as it is, is named with the reason, and the command exits with 1 after the other harnesses.
+`agent-mut mcp uninstall` removes the entry, from every known harness without `--harness`, and keeps the file.
+`--dry-run` on both prints the file and the entry and writes nothing. `agent-mut doctor` says per harness in which
+project and user files the server is registered.
 
 | Tools | What they do |
 | --- | --- |
@@ -1481,6 +1503,8 @@ src/langfuse-links.ts              the Langfuse pages of a trace, a session and 
 src/langfuse-commands.ts           `agent-mut langfuse traces | show | web`, and the reads of the Spec panel's Traces section
 src/cli/commands.ts                the commands, one function each: a new command goes here and is wired into the `switch` in bin/agent-mut.ts
 src/cli/doctor.ts                  `agent-mut doctor`: the read-only checks of the workspace, run before the shared set-up
+src/cli/mcp-install.ts             `agent-mut mcp install | uninstall`: the edits of the harnesses' files, and where the server is registered
+src/mcp/harnesses.ts               the MCP files and entry of each harness; `config-json.ts` and `config-toml.ts` edit them in place
 src/cli/                           helpers of bin/agent-mut.ts: help text and options, the Anthropic API and GitHub connections, the client of the running workspace
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
 src/core/activity.ts               the matching of the activity log, shared by the Activity tab and `agent-mut activity`
