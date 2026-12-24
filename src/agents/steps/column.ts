@@ -246,9 +246,9 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
     // A step that is cut off is recorded with the harness that was running. Only the first one gets the agent's model.
     store.noteStep(specId, { harness: next, model: undefined });
   });
-  const attempt =async (recorder: TraceRecorder, traceId: string | undefined): Promise<AgentOutcome> => {
+  const attempt = async(recorder: TraceRecorder, traceId: string | undefined): Promise<AgentOutcome> => {
     // The lines the agent writes in the activity log during its step end with the step's trace id.
-    const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent, chain, usage,{ recorder, prompt }, progress), trace: recorder, traceId, progress };
+    const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent, chain, usage, { recorder, prompt }, progress), trace: recorder, traceId, progress };
     try {
       // Once per run; nothing deeper checks again.
       chain.ready();
@@ -333,7 +333,7 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
     // However the step ended (done, failed or stopped), the board shows no stale line.
     store.clearProgress(specId);
     store.setRunning(specId, false);
-    ledgerStep(context, { spec, column: column.id, agent, run, attempt: attemptNumber, started, ended: Date.now(), ...describeOutcome(result), ran: chain, usage,traceId: stepTraceId, critique: result.critique });
+    ledgerStep(context, { spec, column: column.id, agent, run, attempt: attemptNumber, started, ended: Date.now(), ...describeOutcome(result), ran: chain, usage, traceId: stepTraceId, critique: result.critique });
   }
 }
 

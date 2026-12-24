@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { HarnessError, checkAgentSave, classifyFailure, harnessList, readHarness } from '../src/agents/harness.ts';
+import { HarnessChain, HarnessError, checkAgentSave, classifyFailure, harnessList, readHarness } from '../src/agents/harness.ts';
 import type { FailureKind, ProgramLookup } from '../src/agents/harness.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
@@ -88,6 +88,13 @@ test('failures of each harness are classified from what the harness itself repor
     ['agy', printed('', 'Error: not logged in'), 'not-signed-in'],
     ['agy', printed(JSON.stringify({ status: 'ERROR', response: 'quota exceeded' })), 'out-of-credit'],
     ['agy', printed(JSON.stringify({ status: 'ERROR', response: 'boom' })), 'other'],
+    ['agy', printed(JSON.stringify({ status: 'ERROR', response: 'You are not logged in.' })), 'not-signed-in'],
+    // A project's own "not installed", and an answer that only mentions an error, are ordinary failures.
+    ['agy', printed(JSON.stringify({ status: 'ERROR', response: 'The dependency left-pad is not installed.' })), 'other'],
+    ['agy', printed(JSON.stringify({ status: 'ERROR', response: 'boom' }), 'sh: eslint: command not found'), 'other'],
+    ['agy', printed(JSON.stringify({ status: 'ERROR', response: 'I now handle the quota exceeded case.' })), 'other'],
+    ['agy', printed(JSON.stringify({ status: 'ERROR', response: `Quota exceeded is handled now. ${'More. '.repeat(40)}` })), 'other'],
+    [undefined, claude('left-pad is not installed'), 'other'],
   ];
   for (const [harness, spawn, kind] of cases) {
     await assert.rejects(new ClaudeCli('sonnet', spawn).json({ ...request, harness }), (error) => error instanceof HarnessError && error.kind === kind, `${harness ?? 'claude'} ${kind}`);
@@ -156,6 +163,19 @@ test('when no harness of the list can run, the step fails and names each one', a
   const { line } = await step(llm);
   assert.equal(line.outcome, 'failed');
   assert.match(line.reason!, /No harness of the list can run\. Claude Code: not logged in; Google Antigravity: quota exceeded/);
+});
+
+test('long errors are shortened, so that the reason of a step keeps every harness name', async () => {
+  const chain = new HarnessChain(['claude', 'pi', 'anthropic-api', 'agy'], anyProgram);
+  const fails = async (): Promise<never> => {
+    throw new HarnessError(`The language model failed: ${'not logged in '.repeat(30)}`, 'not-signed-in');
+  };
+  await assert.rejects(chain.call(fails), (error: Error) => {
+    // What `describeOutcome` keeps: 300 characters, after "<agent> failed: " with a name of up to 40.
+    assert.ok(error.message.length <= 300 - 49, String(error.message.length));
+    for (const name of ['Claude Code', 'Pi', 'Anthropic API', 'Google Antigravity']) assert.ok(error.message.includes(`${name}: not logged in`), name);
+    return true;
+  });
 });
 
 test('a single harness fails as before', async () => {

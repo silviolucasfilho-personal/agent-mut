@@ -143,8 +143,8 @@ export function checkAgentSave(agent: HarnessChoice & { tools: Tool[] }, lookup:
 /** Why a harness could not run: the first three say it is not available, so the next one of a list is tried. */
 export type FailureKind = 'not-installed' | 'not-signed-in' | 'out-of-credit' | 'other';
 
+// No text means "not installed": a project's dependency can say that too. A missing program is told by ENOENT and `ensureInstalled`.
 const FAILURES: Array<[FailureKind, RegExp]> = [
-  ['not-installed', /is not installed|command not found/i],
   ['not-signed-in', /not (logged|signed) in|please (run \/login|log ?in|sign ?in)|invalid api key|no api key|authentication[_ ](error|failed)|401 unauthorized|API Error: 401|ANTHROPIC_API_KEY is not set|did not accept the key/i],
   ['out-of-credit', /credit balance is too low|out of credits?|insufficient[_ ](quota|credits?|balance)|usage limit reached|(reached|hit) your (usage )?limit|quota (exceeded|exhausted)|exceeded your current quota|billing_error|payment required/i],
 ];
@@ -152,6 +152,19 @@ const FAILURES: Array<[FailureKind, RegExp]> = [
 /** The kind of an error text of a harness. Only for what a harness says about itself, never for what a model wrote. */
 export function classifyFailure(said: string): FailureKind {
   return FAILURES.find(([, pattern]) => pattern.test(said))?.[0] ?? 'other';
+}
+
+/** The longest answer that is still read as an error. */
+const SHORT_ERROR = 200;
+/** What may come before a known error at the start of an answer. */
+const ERROR_LEAD = /^(?:(?:api )?error:\s*|you(?: are|'ve| have)?\s+)/i;
+
+/** The kind of a text that may be the model's answer: only a short one that starts with a known error counts. */
+export function classifyAnswer(said: string): FailureKind {
+  const text = said.trim();
+  if (text.length > SHORT_ERROR) return 'other';
+  const starts = [text, text.replace(ERROR_LEAD, '')];
+  return FAILURES.find(([, pattern]) => starts.some((start) => pattern.exec(start)?.index === 0))?.[0] ?? 'other';
 }
 
 /** An error of a harness that knows its kind. */
@@ -165,6 +178,10 @@ export class HarnessError extends Error {
 }
 
 const nameOf = (id: string): string => harnessById(id)?.name ?? id;
+
+/** The room for all the errors of "No harness of the list can run", so that every name stays within the reason of a step. */
+const ERRORS_ROOM = 160;
+const PREAMBLE = /^The language model (?:failed|is not available|gave no readable answer): /;
 
 /** The names of the harnesses of an agent, for display. */
 export function harnessNames(agent: HarnessChoice): string {
@@ -180,7 +197,7 @@ export class HarnessChain {
   private readonly lookup: ProgramLookup;
   private readonly moved: (next: string, why: string) => void;
   private at = 0;
-  private readonly failures: string[] = [];
+  private readonly failures: Array<[name: string, said: string]> = [];
 
   constructor(ids: string[], lookup: ProgramLookup = onPath, moved: (next: string, why: string) => void = () => {}) {
     this.ids = ids;
@@ -225,8 +242,12 @@ export class HarnessChain {
 
   private next(error: Error): void {
     if (this.ids.length === 1) throw error;
-    this.failures.push(`${nameOf(this.current)}: ${error.message}`);
-    if (this.at === this.ids.length - 1) throw new Error(`No harness of the list can run. ${this.failures.join('; ')}`);
+    this.failures.push([nameOf(this.current), error.message.replace(PREAMBLE, '')]);
+    if (this.at === this.ids.length - 1) {
+      const room = Math.floor(ERRORS_ROOM / this.ids.length);
+      const each = this.failures.map(([name, said]) => `${name}: ${said.length > room ? `${said.slice(0, room - 1)}…` : said}`);
+      throw new Error(`No harness of the list can run. ${each.join('; ')}`);
+    }
     const why = `${nameOf(this.current)} is not available (${error.message}); trying ${nameOf(this.ids[this.at + 1]!)}`;
     this.at++;
     this.moved(this.current, why);

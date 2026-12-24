@@ -8,6 +8,7 @@ import { AnthropicApi, MAX_REQUESTS, OPEN_OBJECT_TEXT, STEP_TIMEOUT_MS, apiSchem
 import type { ApiClient } from '../src/agents/anthropic-api.ts';
 import { createFileTools } from '../src/agents/api-tools.ts';
 import { generatedComponents } from '../src/agents/dashboard.ts';
+import { HarnessError } from '../src/agents/harness.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import type { LlmMeta } from '../src/agents/llm.ts';
 import { workspace } from './helpers.ts';
@@ -118,6 +119,17 @@ test('an API error fails the step with its sentence, and the key is nowhere in i
   const run = (error: Error) => new AnthropicApi(fakeClient([error]).client, Anthropic).json({ system: 'S', prompt: 'P', schema });
   for (const Class of [Anthropic.AuthenticationError, Anthropic.RateLimitError, Anthropic.BadRequestError, Anthropic.APIConnectionError, Anthropic.APIError]) {
     await assert.rejects(run(apiError(Class)), (error: Error) => error.message.startsWith('The Anthropic API') && !error.message.includes(SECRET));
+  }
+});
+
+test('a missing credit and a refused key are told apart, so that the next harness of a list is tried', async () => {
+  const noCredit = 'The Anthropic API refused the request: the credit balance is too low.';
+  const paid = apiError(Anthropic.APIError, { status: 402 });
+  const said = apiError(Anthropic.BadRequestError, { status: 400, message: 'Your credit balance is too low to access the API.' });
+  for (const error of [paid, said]) assert.equal(describeError(error, Anthropic), noCredit);
+  for (const [error, kind] of [[paid, 'out-of-credit'], [said, 'out-of-credit'], [apiError(Anthropic.AuthenticationError), 'not-signed-in']] as const) {
+    const api = new AnthropicApi(fakeClient([error]).client, Anthropic);
+    await assert.rejects(api.json({ system: 'S', prompt: 'P', schema }), (thrown) => thrown instanceof HarnessError && thrown.kind === kind, kind);
   }
 });
 

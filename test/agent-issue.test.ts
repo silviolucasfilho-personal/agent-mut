@@ -273,6 +273,8 @@ test('a pull of an old-format issue keeps the local tools, role and interface', 
 for (const [what, settings, reason] of [
   ['tools on a harness without tools', { id: 'writer', harness: 'pi', tools: ['read'] }, /the tool "read" is not possible on/],
   ['traces outside the Anthropic API', { id: 'writer', harness: 'claude', tools: ['read', 'traces'] }, /the tool "traces" is not possible on/],
+  ['tools a later harness of the list cannot have', { id: 'writer', harness: ['claude', 'pi'], tools: ['read'] }, /the tool "read" is not possible on Pi/],
+  ['traces a later harness of the list cannot have', { id: 'writer', harness: ['anthropic-api', 'claude'], tools: ['read', 'traces'] }, /the tool "traces" is not possible on Claude Code/],
 ] as const) {
   test(`a block that grants ${what} is refused: nothing changes here, nothing is created elsewhere`, async () => {
     const { github, store, issue, agent } = await shared();
@@ -335,6 +337,35 @@ test('a duplicate issue refused for a tool its harness cannot have never hides t
   await syncAll(other, github);
   assert.equal(other.getAgent('writer')!.issue, issue.number);
   assert.equal(other.getAgent('writer')!.instructions, 'New words.');
+});
+
+test('an old-format issue that names a list of harnesses is pulled, and migrated with the list', async () => {
+  const { github, store, issue, agent } = await old({ tools: ['read'] }, { harness: ['claude', 'agy'] });
+  await syncAll(store, github);
+  assert.deepEqual([agent().harness, agent().fallbacks, agent().tools], [undefined, ['agy'], ['read']]);
+  assert.deepEqual([valid(issue.body).harness, valid(issue.body).fallbacks], ['claude', ['agy']]);
+});
+
+test('a list with an unknown or refused entry keeps the local list', async () => {
+  for (const [entry, reason] of [['nope', /unknown harness/], ['codex', /Codex CLI, which is not available/]] as const) {
+    const { github, store, agent } = await old({ harness: 'agy', fallbacks: ['pi'] }, { harness: ['claude', entry], instructions: 'Edited on GitHub.' });
+    const report = await syncAll(store, github);
+    assert.deepEqual([agent().instructions, agent().harness, agent().fallbacks], ['Edited on GitHub.', 'agy', ['pi']]);
+    assert.match(`${report.notes.join('\n')}\n${log(store)}`, reason);
+  }
+});
+
+test('a later entry of an old-format list drops the tools it cannot have', async () => {
+  const cases = [
+    [{ tools: ['read'] }, ['claude', 'pi'], [], /runs on Pi, which has no tools, so its tools were dropped/],
+    [{ harness: 'anthropic-api', tools: ['read', 'traces'] }, ['anthropic-api', 'claude'], ['read'], /runs on Claude Code, which cannot have "traces", so it was dropped/],
+  ] as const;
+  for (const [local, harness, kept, note] of cases) {
+    const { github, store, agent } = await old({ ...local, tools: [...local.tools] }, { harness });
+    const report = await syncAll(store, github);
+    assert.deepEqual(agent().tools, kept);
+    assert.match(report.notes.join('\n'), note);
+  }
 });
 
 test('an old-format issue that names a harness agent-mut refuses is not rewritten', async () => {

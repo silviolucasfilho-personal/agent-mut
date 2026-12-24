@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run } from '../github/gh.ts';
 import { DEFAULT_API_MODEL } from './anthropic-api.ts';
-import { API_KEY_MISSING, HarnessError, classifyFailure, harnessById } from './harness.ts';
+import { API_KEY_MISSING, HarnessError, classifyAnswer, classifyFailure, harnessById } from './harness.ts';
 import type { TraceTools } from './trace-tools.ts';
 
 export interface LlmRequest {
@@ -95,7 +95,7 @@ export function metaOf(output: CliOutput): LlmMeta {
   return { ...(model ? { model } : {}), ...(Object.keys(known).length > 0 ? { usage: known } : {}), ...(cost !== undefined ? { cost } : {}) };
 }
 
-type Spawn = (command: string, args: string[], options: { input?: string; cwd?: string; timeoutMs?: number; signal?: AbortSignal }) =>Promise<{ code: number; stdout: string; stderr: string }>;
+type Spawn = (command: string, args: string[], options: { input?: string; cwd?: string; timeoutMs?: number; signal?: AbortSignal }) => Promise<{ code: number; stdout: string; stderr: string }>;
 
 /** The arguments of Pi: exactly these, plus `--model` when the agent names one. */
 export function piArgs(prompt: string, model?: string): string[] {
@@ -226,7 +226,10 @@ export function parseAgyOutput(stdout: string, stderr = ''): AgyOutput {
   const output = parsed as AgyOutput;
   if (output.status !== undefined && output.status !== 'SUCCESS') {
     const detail = typeof output.response === 'string' ? ` ${output.response.slice(0, 300)}` : '';
-    throw new HarnessError(`The language model failed: status ${String(output.status).slice(0, 100)}${detail}`, classifyFailure(`${detail} ${stderr.slice(0, 300)}`));
+    // `response` is the model's answer, so it is read more strictly than what the harness writes to stderr.
+    const answered = classifyAnswer(typeof output.response === 'string' ? output.response : '');
+    const kind = answered === 'other' ? classifyFailure(stderr.slice(0, 300)) : answered;
+    throw new HarnessError(`The language model failed: status ${String(output.status).slice(0, 100)}${detail}`, kind);
   }
   let answer = output.structured_output;
   if ((answer === undefined || answer === null) && typeof output.response === 'string') answer = jsonInText(output.response);

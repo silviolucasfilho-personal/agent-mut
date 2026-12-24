@@ -417,10 +417,10 @@ const SAFE_ID = /^[a-z0-9_-]+$/i;
 /** The activity log holds the newest this many lines, in memory and in `.agent-mut/activity.jsonl`. */
 export const MAX_LOG = 200;
 
-// Documents are stored as Markdown with a header of `key: <JSON value>` lines.
 /** A harness id of a stored agent that can still be chosen. */
 const usableHarness = (id: unknown): id is string => typeof id === 'string' && harnessById(id) !== undefined && !harnessById(id)!.unavailable;
 
+// Documents are stored as Markdown with a header of `key: <JSON value>` lines.
 export function encodeDoc(meta: Record<string, unknown>, body: string): string {
   const lines = Object.entries(meta)
     .filter(([, value]) => value !== undefined)
