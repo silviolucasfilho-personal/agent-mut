@@ -5,8 +5,8 @@
 
 import { hostname } from 'node:os';
 import { HeldError } from '../bus/bus.ts';
-import type { Bus } from '../bus/bus.ts';
-import { runLimitReached } from '../core/budget.ts';
+import type { Bus, Delegation } from '../bus/bus.ts';
+import { runLimitReached, specLimitReached } from '../core/budget.ts';
 import { effectiveBudgets } from '../core/flow.ts';
 import type { Critique } from '../core/critic.ts';
 import type { HumanQuestion } from '../core/questions.ts';
@@ -24,6 +24,8 @@ import { branchLastCommit, branchName, pruneStaleWorktrees } from './repo.ts';
 import type { Context } from './runtime.ts';
 import { errorMessage, langfuseOf } from './runtime.ts';
 import { runReportData } from './run-report.ts';
+import { doTask, openRunTasks } from './run-tasks.ts';
+import { readUsage } from './steps/column.ts';
 import { recordStep, signedInLogin } from './step-trace.ts';
 
 export const DEFAULT_LIMITS: RunLimits = { maxSpecs: 10, maxRounds: 3, maxParallelBuilds: 1 };
@@ -286,6 +288,8 @@ export class RunController {
     const handled = new Set<string>();
     // The skips already recorded in the run's trace, as `<spec id>:<reason>`.
     const skipped = new Set<string>();
+    // The delegated tasks this run picked up or left: none is tried twice.
+    const tried = new Set<string>();
     let reason = '';
     let status: RunRecord['status'] = 'finished';
     // The specs being worked on right now, at most `maxParallelBuilds` of them. Each has a worktree of its own.
@@ -304,6 +308,8 @@ export class RunController {
         await Promise.race(inflight.values());
         continue;
       }
+      // Tasks delegated to an agent come first: they move no card.
+      if (this.context.bus && (await this.pickTask(runId, signal, tried, inflight))) continue;
       const specs = store.specs();
       const inConflict = specs.filter((spec) => spec.theirs).map((spec) => spec.id);
       // Said once in the run for each such spec, so the report shows why it was left alone.
@@ -370,6 +376,62 @@ export class RunController {
       reason = left === 0 ? 'the board is done' : `no spec is left that a run may start: ${left} not done (waiting for a person, a worker, a dependency or room in a column)${cycle}`;
     }
     this.finish(runId, status, reason, started);
+  }
+
+  /**
+   * Starts the next delegated task for an agent of this workspace, or leaves it when the budget of its spec is reached;
+   * false when there is none. The budget of the run is checked when the agent starts.
+   */
+  private async pickTask(runId: string, signal: AbortSignal, tried: Set<string>, inflight: Map<string, Promise<void>>): Promise<boolean> {
+    const { store } = this.context;
+    let task: Delegation | undefined;
+    try {
+      task = (await openRunTasks(this.context)).find((candidate) => !tried.has(candidate.id));
+      if (!task || signal.aborted) return false;
+      tried.add(task.id);
+      const spec = task.spec === undefined ? undefined : store.specByIssue(task.spec);
+      if (spec) {
+        await readUsage(this.context, spec.id);
+        const reached = specLimitReached(store.usage(spec.id), effectiveBudgets(store.flow).spec, 'modelRun');
+        if (reached) {
+          this.step(runId, `left the delegated task ${task.id}: budget reached, ${reached}`, spec.id);
+          return true;
+        }
+      }
+    } catch (error) {
+      store.log('run', `${runId}: could not read the delegated tasks: ${short(errorMessage(error))}`);
+      return false;
+    }
+    const key = `task:${task.id}`;
+    inflight.set(key, this.task(runId, task, signal).finally(() => void inflight.delete(key)));
+    return true;
+  }
+
+  /** Has the agent of a delegated task answer it, in the turn of the agents that do not build. */
+  private async task(runId: string, task: Delegation, signal: AbortSignal): Promise<void> {
+    const { store } = this.context;
+    const specId = task.spec === undefined ? undefined : store.specByIssue(task.spec)?.id;
+    const release = await this.takeTurn();
+    try {
+      this.enforce(runId);
+      if (signal.aborted) return;
+      const starting = (): void => {
+        const run = store.getRun(runId)!;
+        const reached = runLimitReached(run.use, (Date.now() - Date.parse(run.startedAt)) / 1000, effectiveBudgets(store.flow).run);
+        if (reached) {
+          this.stopForBudget(runId, reached);
+          throw new Error(`budget reached, ${reached}`);
+        }
+        store.saveRun({ ...run, use: { ...run.use, agentRuns: run.use.agentRuns + 1, modelRuns: (run.use.modelRuns ?? 0) + 1 } });
+        this.step(runId, `${task.toAgent} works on the delegated task ${task.id}`, specId);
+      };
+      const sent = await doTask(this.context, task, { signal, runId, starting });
+      this.step(runId, sent ? `sent the result of the delegated task ${task.id} to ${sent.to}` : `left the delegated task ${task.id}: another worker has it or it is done`, specId);
+    } catch (error) {
+      this.step(runId, `the delegated task ${task.id} failed and can be taken again: ${short(errorMessage(error))}`, specId);
+    } finally {
+      release();
+    }
   }
 
   /** Takes one spec through the columns until it is done, parked or waiting. */

@@ -618,6 +618,16 @@ export class Bus {
   async delegations(): Promise<{ issue: number; tasks: Delegation[] }> {
     await this.ensure();
     const issue = this.issue ?? (await this.findIssue());
+    return { issue, tasks: await this.tasksOn(issue) };
+  }
+
+  /** The delegated tasks as `delegations` reads them, but nothing is written: without a bus issue there are none. */
+  async delegationsSeen(): Promise<Delegation[]> {
+    const issue = this.issue ?? (await this.options.github.listIssues(BUS_LABEL, 'open')).map((found) => found.number).sort((a, b) => a - b)[0];
+    return issue === undefined ? [] : this.tasksOn(issue);
+  }
+
+  private async tasksOn(issue: number): Promise<Delegation[]> {
     const read = await this.options.github.readComments({ issue });
     const markers = (await markersOf(read.comments, this.isWriter)).sort((a, b) => a.comment.id - b.comment.id);
     const ending = new Set(this.pendingEnds().map((end) => end.comment));
@@ -644,7 +654,7 @@ export class Bus {
           ...(holder ? { holder: { peer: String(holder.marker.peer), live: holder === live } } : {}),
         };
       });
-    return { issue, tasks };
+    return tasks;
   }
 
   /** Writes a delegated task: one comment on the bus issue. */
@@ -1068,7 +1078,8 @@ export class Bus {
       // A message counts only on the issue it belongs to; that of a finished task, on the issue of its spec.
       const about = typeof marker.task === 'string' ? Number(TASK_KEY.exec(marker.task)?.[1]) : spec ? Number(spec[1]) : busIssue;
       if (comment.issue !== about) continue;
-      const record = recordOf(to, spec ? Number(spec[1]) : undefined, from, comment.createdAt);
+      // The result of a delegated task reaches its asker also when its own process did the task, as a run that it started.
+      const record = recordOf(to, spec ? Number(spec[1]) : undefined, typeof marker.delegated === 'string' ? '' : from, comment.createdAt);
       if (record === undefined) continue;
       if (!read.has(record)) read.set(record, new Set(this.readIds(record)));
       if (read.get(record)!.has(id)) continue;
