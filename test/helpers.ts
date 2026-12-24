@@ -199,7 +199,11 @@ export class FakeGitHub implements GitHub {
   }
 
   async deleteComment(id: number): Promise<void> {
-    this.write(() => this.remoteComments.splice(this.remoteComments.findIndex((c) => c.id === id), 1));
+    this.write(() => {
+      const at = this.remoteComments.findIndex((c) => c.id === id);
+      if (at < 0) throw new GitHubNotFoundError('gh api failed: HTTP 404');
+      this.remoteComments.splice(at, 1);
+    });
   }
 
   async readComments(query: CommentQuery): Promise<CommentRead> {

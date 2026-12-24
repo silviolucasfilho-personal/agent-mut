@@ -16,6 +16,12 @@ test('the fake answers 304 for unchanged comments, loses replies and fails after
   github.failAfterWrites = github.counts.writes;
   await assert.rejects(github.createComment(number, 'three'), GitHubUnreachableError);
   assert.equal(github.remoteComments.length, 2);
+  github.failAfterWrites = Infinity;
+  // Deleting a comment twice is "not found", and takes no other comment with it.
+  const gone = await github.createComment(number, 'gone');
+  await github.deleteComment(gone.id);
+  await assert.rejects(github.deleteComment(gone.id), GitHubNotFoundError);
+  assert.deepEqual(github.remoteComments.map((c) => c.body), ['one', 'two']);
   github.noSubIssues = true;
   await assert.rejects(github.listSubIssues(number), GitHubNotFoundError);
 });
