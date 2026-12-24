@@ -127,6 +127,8 @@ async function main(): Promise<number> {
       return await commands.serve(ctx);
     case 'sync':
       return await commands.sync(ctx);
+    case 'rebuild':
+      return await commands.rebuild(ctx);
     case 'project':
       return await commands.project(ctx);
     case 'spec':

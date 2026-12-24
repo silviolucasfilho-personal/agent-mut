@@ -331,7 +331,8 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
   }
 }
 
-async function syncAgents(store: Store, github: GitHub, report: SyncReport): Promise<void> {
+/** `recreate`: the first sync of a workspace with a GitHub that agent-mut already shares through. */
+async function syncAgents(store: Store, github: GitHub, report: SyncReport, recreate: boolean): Promise<void> {
   for (const issue of store.takeIssuesToClose()) {
     try {
       await github.setState(issue, 'closed');
@@ -477,6 +478,8 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport): Pro
     const rejectedHarness = parsed.kind === 'old' && typeof named === 'string' && named !== DEFAULT_HARNESS && (!harnessById(named) || harnessById(named)!.unavailable !== undefined);
     if (parsed.kind === 'old' && !rejectedHarness && (kept.tools.length > 0 || kept.role !== undefined || (kept.interface?.length ?? 0) > 0)) migrate.add(kept.name);
   }
+
+  if (recreate && listed.length > 0) store.dropSeedAgents((name) => remoteByName.has(name) || refused.has(name));
 
   for (const agent of store.agents()) {
     if (!agent.dirty && agent.issue !== undefined && !migrate.has(agent.name)) continue;
@@ -988,6 +991,8 @@ export interface SyncOptions {
    * caller from its workspace (`stepRecorder` of `step-trace.ts`); left out, nothing is recorded.
    */
   record?: StepRecorder;
+  /** `agent-mut rebuild`: also restores the records of ended runs, as the first sync of a workspace does. */
+  restore?: boolean;
 }
 
 const active = new WeakMap<Store, Promise<SyncReport>>();
@@ -1120,6 +1125,8 @@ export function takeTheirs(store: Store, github: GitHub, id: string, who: string
 export async function syncAll(store: Store, github: GitHub, options: SyncOptions = {}): Promise<SyncReport> {
   const report: SyncReport = { pulled: 0, pushed: 0, comments: 0, notes: [] };
   const changes = new SpecChanges();
+  // Asked before anything is pulled.
+  const first = store.neverSynced();
   try {
     await github.ensureLabels([
       { name: SPEC_LABEL, color: '1d76db', description: 'A spec managed with agent-mut' },
@@ -1130,11 +1137,12 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     ]);
     const standing = await refreshStanding(github);
     if (standing.problem) report.notes.push(standing.problem);
+    const recreate = first && (await github.listIssues(FLOW_ISSUE_LABEL, 'open')).length > 0;
     await syncFlow(store, github, report);
     await github.ensureLabels(
       store.flow.columns.map((column) => ({ name: columnLabel(column.id), color: 'c5def5', description: `agent-mut column: ${column.title}` })),
     );
-    await syncAgents(store, github, report);
+    await syncAgents(store, github, report, recreate);
     if (options.instructions) await copyAgentInstructions(store, github, report, options.instructions);
     try {
       const views = await syncViews(store, github, (issue) => editRefusal(store, github, issue, 'views'));
@@ -1150,7 +1158,7 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     if (outbox.problem) report.notes.push(`Steps or runs were not posted: ${outbox.problem}`);
     const steps = await refreshSteps(store, github);
     if (steps.problem) report.notes.push(`Steps of other workspaces were not read: ${steps.problem}`);
-    const runs = await refreshRuns(store, github);
+    const runs = await refreshRuns(store, github, { restore: options.restore === true || first });
     if (runs.problem) report.notes.push(`Runs of other workspaces were not read: ${runs.problem}`);
     await syncBoard(store, github, report, options, changes);
     await syncComments(store, github, report, changes);

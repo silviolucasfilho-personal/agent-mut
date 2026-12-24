@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { effectiveBudgets } from '../src/core/flow.ts';
+import { insights } from '../src/core/insights.ts';
 import { effectiveDependencies } from '../src/core/select.ts';
 import type { HumanQuestions } from '../src/core/questions.ts';
 import { Store } from '../src/core/store.ts';
+import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, tempProject } from './helpers.ts';
 
@@ -35,6 +40,91 @@ const snapshot = (store: Store) =>
       completedAt: spec.completedAt,
     }))
     .sort((a, b) => a.issue - b.issue);
+
+/** A shared workspace with a spec, an agent with a tool and a role, a view, a budget limit, a step, usage and a run. */
+async function whole() {
+  const store = new Store(tempProject());
+  const github = new FakeGitHub();
+  const spec = store.createSpec({ title: 'Login', body: 'text', column: 'plan' });
+  store.saveAgent({ name: 'checker', description: 'Checks', instructions: 'Check.', tools: ['read'], role: 'critic', dirty: true });
+  new ViewStore(viewsDir(store.dir)).save({ name: 'Table', source: 'chat', components: [{ id: 'root', component: 'Text', text: '1' }] });
+  const budgets = effectiveBudgets(store.flow);
+  store.setFlow({ ...store.flow, budgets: { ...budgets, spec: { ...budgets.spec, modelRuns: 7 } } }, { dirty: true });
+  await syncAll(store, github);
+
+  const issue = store.getSpec(spec.id)!.issue!;
+  const at = new Date(Date.now() - 60_000).toISOString();
+  store.saveRun({
+    id: 'r1', status: 'finished', startedAt: at, endedAt: at, limits: { maxSpecs: 1, maxRounds: 1, maxParallelBuilds: 1 }, specs: [spec.id], steps: [], use: { agentRuns: 1, seconds: 5 }, outbox: true, host: 'host', pid: 1,
+  });
+  store.appendStep({
+    kind: 'step', id: 'step-1', outbox: true, time: at, ended: at, seconds: 5, spec: spec.id, issue, title: 'Login', column: 'plan', agent: 'planner', harness: 'claude', run: 'r1', attempt: 1, outcome: 'done', modelCalls: 2, used: { modelRuns: 2, attempts: 1, seconds: 5 },
+  });
+  store.addUsage(spec.id, { modelRuns: 1 });
+  await syncAll(store, github);
+  return { store, github };
+}
+
+/** Everything a rebuild restores, by issue number: card ids are of one machine. */
+const everything = (store: Store) => ({
+  specs: snapshot(store),
+  flow: store.flow,
+  agents: store.agents().map(({ name, description, instructions, tools, role }) => ({ name, description, instructions, tools, role })),
+  views: new ViewStore(viewsDir(store.dir)).shared().views,
+  steps: store.steps().map((step) => (step.kind === 'step' ? { id: step.id, issue: step.issue, outcome: step.outcome, seconds: step.seconds, modelCalls: step.modelCalls } : step)),
+  insights: (({ totals, perAgent }) => ({ totals, perAgent }))(insights(store.steps(), { now: Date.parse('2100-01-01') })),
+  usage: store.allSpecs().map((spec) => [spec.issue, store.usage(spec.id)]),
+  runs: store.runs().map(({ id, status, startedAt, endedAt, use, specs }) => ({ id, status, startedAt, endedAt, use, specs: specs.map((card) => store.getSpec(card)?.issue) })),
+});
+
+test('a rebuild with only the repository name, and a first sync in an empty project, give the whole workspace again', async () => {
+  const { store, github } = await whole();
+  const before = everything(store);
+  assert.equal(store.usage(store.allSpecs()[0]!.id).modelRuns, 3);
+  const written = github.issues.map((issue) => [issue.number, issue.body, issue.state]);
+
+  rmSync(store.dir, { recursive: true });
+  mkdirSync(store.dir);
+  writeFileSync(join(store.dir, 'meta.json'), JSON.stringify({ repo: github.repo }));
+  const rebuilt = new Store(store.projectDir);
+  await syncAll(rebuilt, github, { restore: true });
+  assert.deepEqual(everything(rebuilt), before);
+
+  const empty = new Store(tempProject());
+  await syncAll(empty, github);
+  assert.deepEqual(everything(empty), before);
+  assert.deepEqual(github.issues.map((issue) => [issue.number, issue.body, issue.state]), written);
+});
+
+test('a default agent deleted before is not shared again by an empty project', async () => {
+  const { store, github } = await whole();
+  store.deleteAgent('spec-writer');
+  await syncAll(store, github);
+  const empty = new Store(tempProject());
+  await syncAll(empty, github);
+  assert.deepEqual(empty.agents().map((agent) => agent.name), ['checker', 'planner']);
+  assert.equal(github.issues.filter((issue) => issue.title === 'agent: spec-writer' && issue.state === 'open').length, 0);
+});
+
+test('a rebuild keeps what is only on this machine', async () => {
+  const { store, github } = await whole();
+  const spec = store.allSpecs()[0]!;
+  const file = (name: string): string => join(store.dir, name);
+  store.addChatMessage({ role: 'user', text: 'Hello', time: '2026-01-01T00:00:00.000Z' });
+  // Old history, a record that cannot be posted yet, a carry-over and a full local run record.
+  const old = { kind: 'step', time: '2025-01-01T00:00:00.000Z', ended: '2025-01-01T00:00:00.000Z', seconds: 1, spec: spec.id, title: 'Old', column: 'plan', agent: 'planner', harness: 'claude', attempt: 1, outcome: 'done', modelCalls: 1 } as const;
+  store.appendStep(old);
+  store.appendStep({ ...old, id: 'waiting', outbox: true, spec: 's99' });
+  writeFileSync(file('usage-carry.json'), JSON.stringify({ at: '2026-01-01T00:00:00.000Z', skip: [], specs: {} }));
+  store.saveRun({ ...store.getRun('r1')!, stopReason: 'only here' });
+  store.log('sync', 'a line of this machine');
+
+  const kept = ['steps.jsonl', 'usage-carry.json', 'runs/r1.json', `chats/${store.currentChat}.json`];
+  const before = kept.map((name) => readFileSync(file(name), 'utf8'));
+  await syncAll(new Store(store.projectDir), github, { restore: true });
+  assert.deepEqual(kept.map((name) => readFileSync(file(name), 'utf8')), before);
+  assert.ok(readFileSync(file('activity.jsonl'), 'utf8').includes('a line of this machine'));
+});
 
 test('a workspace rebuilt from GitHub has the same specs, columns, marks, questions and dependencies', async () => {
   const store = new Store(tempProject());

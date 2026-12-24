@@ -1144,6 +1144,24 @@ export class Store extends EventEmitter {
 
   // Sync
 
+  /** Whether nothing here is linked to GitHub yet: the next sync is the workspace's first one. */
+  neverSynced(): boolean {
+    return this.meta.flowIssue === undefined && this.allSpecs().every((spec) => spec.issue === undefined) && this.agents().every((agent) => agent.issue === undefined);
+  }
+
+  /**
+   * Removes the default agents of a new workspace that were never shared or changed, except those `keep` names: a
+   * workspace recreated from GitHub has the agents of GitHub, and does not share a default one that is not there.
+   */
+  dropSeedAgents(keep: (name: string) => boolean): void {
+    for (const seed of SEED_AGENTS) {
+      const agent = this.agentMap.get(seed.name);
+      if (!agent || agent.issue !== undefined || agent.dirty || keep(seed.name)) continue;
+      const untouched = agent.description === seed.description && agent.instructions === seed.instructions && agent.tools.length === 0;
+      if (untouched && !agent.role && !agent.harness && !agent.model && !agent.interface) this.deleteAgent(seed.name);
+    }
+  }
+
   get autoSync(): boolean {
     return this.meta.autoSync;
   }
