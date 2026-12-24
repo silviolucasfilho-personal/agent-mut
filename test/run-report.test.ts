@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { RUN_REPORT_SURFACE } from '../src/agents/dashboard.ts';
 import { RunController } from '../src/agents/run.ts';
-import { reportText, runReport, runReportData } from '../src/agents/run-report.ts';
+import { renderReport, reportText, runReportData } from '../src/agents/run-report.ts';
 import { defaultFlow } from '../src/core/flow.ts';
 import type { LedgerEntry, StepEntry } from '../src/core/ledger.ts';
 import { Store } from '../src/core/store.ts';
@@ -103,7 +103,7 @@ test('the report puts each spec of a run in its section with the figures of its 
     budget: { modelRuns: 12, maxModelRuns: 200, hours: 1, maxHours: 8 },
   });
 
-  const markdown = runReport(run, entries, specs, flow);
+  const markdown = renderReport(runReportData(run, entries, specs, flow));
   const at = ['# Run r1', '## Merged', '## Waiting for a person', '## In progress', '## Not started', '## Totals'].map((heading) => markdown.indexOf(heading));
   assert.deepEqual([...at].sort((a, b) => a - b), at);
   assert.ok(!at.includes(-1), markdown);
@@ -124,7 +124,7 @@ test('a run without ledger entries still has a report, and an empty section show
   const old: RunRecord = { ...run, id: 'r-old', specs: ['s1'], steps: [{ time: run.startedAt, spec: 's1', message: 'picked' }], skipped: undefined, use: { agentRuns: 4, seconds: 120 } };
   const data = runReportData(old, [], specs, flow);
   assert.deepEqual(data.merged, [{ spec: 's1', issue: 1, title: 'Login' }]);
-  const markdown = runReport(old, [], specs, flow);
+  const markdown = renderReport(data);
   assert.match(markdown, /- #1 Login · pull request not recorded · rounds not recorded · time not recorded · tokens not recorded · cost not reported/);
   for (const section of ['Waiting for a person', 'In progress', 'Not started']) assert.ok(markdown.includes(`## ${section}\n\nNone.`), section);
   assert.match(markdown, /- Steps: 4\n- Successful: not recorded\n- Model calls: not recorded\n- Tokens: not recorded\n- Cost: not reported/);

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { mock, test } from 'node:test';
 import { lookupsOf, readChatLookup, readLookup, renderLookupsBlock } from '../src/agents/chat-lookups.ts';
 import type { LookupResult } from '../src/agents/chat-lookups.ts';
-import { runReport } from '../src/agents/run-report.ts';
+import { renderReport, runReportData } from '../src/agents/run-report.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
 import { Store } from '../src/core/store.ts';
 import type { RunRecord } from '../src/core/store.ts';
@@ -227,7 +227,7 @@ test('run-report: last is the report of the newest run, a run id the report of t
   store.saveRun(runRecord('r1', '2026-01-01T00:00:00Z'));
   const last = found(store, 'run-report', 'last');
   assert.equal(last.label, 'run-report last');
-  assert.equal(last.value, runReport(store.getRun('r2')!, store.steps(), store.allSpecs(), store.flow));
+  assert.equal(last.value, renderReport(runReportData(store.getRun('r2')!, store.steps(), store.allSpecs(), store.flow)));
   assert.match(last.value, /^# Run r2\n/);
   assert.match(found(store, 'run-report', 'r1').value, /reason of r1/);
   assert.deepEqual(readLookup(store, { kind: 'run-report', id: 'r9' }), { found: false, label: 'run-report r9', text: 'not found' });

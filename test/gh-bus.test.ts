@@ -66,22 +66,20 @@ test('gh reads comments conditionally across pages, and tells its errors apart',
   assert.equal((await gh.readComments({ issue: 7 })).etag, '"a"');
 });
 
-test('gh writes, edits and deletes a comment and links a sub-issue by its database id', async () => {
+test('gh writes and edits a comment and links a sub-issue by its database id', async () => {
   const calls: Array<{ args: string[]; input?: string }> = [];
   const answers: string[] = [];
   const gh = new GhCli('owner/project', async (_command, args, options) => (calls.push({ args, input: options?.input }), { code: 0, stderr: '', stdout: answers.shift() ?? '' }));
   const comment = JSON.stringify({ id: 5, user: { login: 'alice' }, body: 'hello', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:01Z' });
-  answers.push(comment, comment, '', '8\n9\n', '4242\n', '');
+  answers.push(comment, comment, '8\n9\n', '4242\n', '');
   const made = await gh.createComment(7, 'hello');
   assert.deepEqual([made.id, made.author, made.body, made.updatedAt], [5, 'alice', 'hello', '2026-01-01T00:00:01Z']);
   assert.equal((await gh.editComment(5, 'again')).id, 5);
-  await gh.deleteComment(5);
   assert.deepEqual(await gh.listSubIssues(7), [8, 9]);
   await gh.addSubIssue(7, 9);
   assert.deepEqual(calls, [
     { args: ['api', '-X', 'POST', 'repos/owner/project/issues/7/comments', '--input', '-'], input: '{"body":"hello"}' },
     { args: ['api', '-X', 'PATCH', 'repos/owner/project/issues/comments/5', '--input', '-'], input: '{"body":"again"}' },
-    { args: ['api', '-X', 'DELETE', 'repos/owner/project/issues/comments/5'], input: undefined },
     { args: ['api', 'repos/owner/project/issues/7/sub_issues?per_page=100', '--paginate', '--jq', '.[].number'], input: undefined },
     { args: ['api', 'repos/owner/project/issues/9', '--jq', '.id'], input: undefined },
     { args: ['api', '-X', 'POST', 'repos/owner/project/issues/7/sub_issues', '--input', '-'], input: '{"sub_issue_id":4242}' },

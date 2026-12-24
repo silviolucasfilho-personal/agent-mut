@@ -2,8 +2,6 @@
 // Server -> renderer: createSurface, updateComponents, updateDataModel, deleteSurface.
 // Renderer -> server: action, error.
 
-export const A2UI_VERSION = '1.0';
-
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type JsonObject = { [key: string]: Json };
 

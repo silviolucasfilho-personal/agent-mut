@@ -223,9 +223,6 @@ const TRACE_READERS = new Map<string, TraceReader>([
   ],
 ]);
 
-/** The kinds the chat can read, for the system prompt. */
-export const LOOKUP_KINDS = [...READERS.keys(), ...TRACE_READERS.keys()];
-
 /** The lookups of an answer: the first `MAX_LOOKUPS`, the others dropped without notice. Anything that is not a lookup counts as an unknown one. */
 export function lookupsOf(answer: unknown): Lookup[] {
   const asked = answer !== null && typeof answer === 'object' ? (answer as { lookups?: unknown }).lookups : undefined;

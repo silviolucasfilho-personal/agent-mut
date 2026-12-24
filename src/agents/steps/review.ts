@@ -27,7 +27,7 @@ const REVIEW_SCHEMA = {
 };
 
 /** Puts the label "human needed" on a rejected pull request, creating the label when the repository has none. */
-export async function labelHumanNeeded(github: GitHub, pullRequest: number): Promise<void> {
+async function labelHumanNeeded(github: GitHub, pullRequest: number): Promise<void> {
   try {
     await github.createLabel(HUMAN_NEEDED_LABEL);
   } catch (error) {
