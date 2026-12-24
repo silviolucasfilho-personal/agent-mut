@@ -8,7 +8,8 @@ import { checkMove } from '../../core/flow.ts';
 import { questionsToAnswer } from '../../core/questions.ts';
 import type { HumanQuestion } from '../../core/questions.ts';
 import { dependencyEntries, dependencyTarget } from '../../core/select.ts';
-import type { Spec } from '../../core/store.ts';
+import type { Spec, Store } from '../../core/store.ts';
+import type { JsonObject } from '../../a2ui/protocol.ts';
 import type { GitHub } from '../../github/gh.ts';
 import { replacesDamaged } from '../../github/block-merge.ts';
 import { dropTrailingBlock } from '../../github/spec-block.ts';
@@ -19,6 +20,28 @@ import { errorMessage, textOf } from '../runtime.ts';
 import type { Agent, Context } from '../runtime.ts';
 import { isRecord, now } from '../steps/shared.ts';
 import { runColumnAgent } from '../steps/column.ts';
+
+/**
+ * The card id of the spec that an action names (`#12`, `12` or `s3`). A number that no spec has is refused; any other
+ * text is passed on as it is, for the action to refuse.
+ */
+function specIdOf(store: Store, input: JsonObject, key = 'id'): string {
+  const ref = textOf(input, key, 60);
+  const spec = store.specByRef(ref);
+  if (spec) return spec.id;
+  const issue = /^#?(\d+)$/.exec(ref)?.[1];
+  if (issue !== undefined) throw new Error(`There is no spec for issue #${issue} in this workspace. Sync to pull it, or use the card id (s3).`);
+  return ref;
+}
+
+/**
+ * A named dependency as `changeSpec` and the picker take it: the card id of its spec, or `#N` for a number that no spec
+ * here has, which a stored list may hold.
+ */
+function dependencyRef(store: Store, ref: string): string {
+  const named = ref.trim();
+  return store.specByRef(named)?.id ?? (/^\d+$/.test(named) ? `#${named}` : named);
+}
 
 /** Changes a spec and applies the rules of the flow: column limits and column agents. */
 export function changeSpec(context: Context, id: string, patch: { title?: string; body?: string; column?: string; dependencies?: string[] }): Spec {
@@ -87,7 +110,7 @@ function loadedText(value: unknown): Text | undefined {
 /** "Keep mine" or "Take theirs", from the panel or the command line. The panel also shows why one was refused. */
 async function resolveConflict(context: Context, input: Record<string, unknown>, choose: typeof keepMine, label: string): Promise<void> {
   const { store, dashboard, github } = context;
-  const id = typeof input.id === 'string' ? input.id.trim() : '';
+  const id = specIdOf(store, input as JsonObject);
   try {
     const spec = store.getSpec(id);
     if (!spec) throw new Error('That spec no longer exists.');
@@ -156,20 +179,20 @@ export const specAgent: Agent = {
       if (input.open !== false) dashboard.openSpec(spec.id);
       dashboard.status(`Created "${title}". Write the spec, then sync to share it as an issue.`);
     },
-    open: (input, { dashboard }) => dashboard.openSpec(textOf(input, 'id', 60)),
+    open: (input, { store, dashboard }) => dashboard.openSpec(specIdOf(store, input)),
     // The plain editor, also for a spec that waits for a person ("Open the full spec" in the answer form).
-    edit: (input, { dashboard }) => dashboard.openEditor(textOf(input, 'id', 60)),
+    edit: (input, { store, dashboard }) => dashboard.openEditor(specIdOf(store, input)),
     // The Traces section of the Spec panel: Refresh reads the issue's steps again; "Show the tree" opens one step's tree.
-    traces: (input, { dashboard }) => dashboard.readTraces(textOf(input, 'id', 60)),
+    traces: (input, { store, dashboard }) => dashboard.readTraces(specIdOf(store, input)),
     // *Show costs*: the same rows with their costs, within the budget of the cost reads.
-    traceCosts: (input, { dashboard }) => dashboard.readTraces(textOf(input, 'id', 60), true),
+    traceCosts: (input, { store, dashboard }) => dashboard.readTraces(specIdOf(store, input), true),
     tree: (input, { dashboard }) => dashboard.showTraceTree(textOf(input, 'trace', 100)),
     // A node selected in that tree: its detail is shown beside the tree.
     treeSelect: (input, { dashboard }) => dashboard.selectTraceNode(textOf(input, 'id', 200)),
     // A person answers the questions of a marked spec: the answers go to the spec and its issue, and the mark is cleared.
     answer: (input, context) => {
       const { store, dashboard } = context;
-      const spec = store.getSpec(textOf(input, 'id', 60));
+      const spec = store.getSpec(specIdOf(store, input));
       if (!spec) throw new Error('That spec no longer exists.');
       if (spec.humanNeeded === undefined) throw new Error(`"${spec.title}" is not marked "human needed".`);
       const given = isRecord(input.answers) ? input.answers : {};
@@ -203,7 +226,7 @@ export const specAgent: Agent = {
       dashboard.status(`Recorded ${answers.filter(Boolean).length} of ${answers.length} answers for "${spec.title}". The column's agent looks at it again on the next run.`);
     },
     move: (input, context) => {
-      const id = textOf(input, 'card', 60);
+      const id = specIdOf(context.store, input, 'card');
       const column = textOf(input, 'column', 60);
       const spec = context.store.getSpec(id);
       // A drop inside a column whose view sorts it would reorder cards that the view orders: refused. Another column is not.
@@ -223,7 +246,7 @@ export const specAgent: Agent = {
       const selected = Array.isArray(input.column) ? input.column[0] : input.column;
       let body = typeof input.body === 'string' ? input.body.slice(0, 60_000) : undefined;
       let title: string | undefined = textOf(input, 'title', 200);
-      const id = textOf(input, 'id', 60);
+      const id = specIdOf(context.store, input);
       const before = context.store.getSpec(id);
       const loaded = loadedText(input.loaded);
       // An editor that holds an older text: untouched, it keeps the stored text; typed in, the typed text is saved and marked.
@@ -238,7 +261,7 @@ export const specAgent: Agent = {
         body,
         column: typeof selected === 'string' ? selected : undefined,
         // Absent from the action: the stored dependencies stay as they are.
-        dependencies: Array.isArray(input.dependencies) ? input.dependencies.filter((d): d is string => typeof d === 'string') : undefined,
+        dependencies: Array.isArray(input.dependencies) ? input.dependencies.filter((d): d is string => typeof d === 'string').map((d) => dependencyRef(context.store, d)) : undefined,
       });
       if (older && loaded && markOlderSave(context.store, id, loaded)) {
         const why = 'This spec changed elsewhere while you were editing; choose Keep mine or Take theirs.';
@@ -250,12 +273,12 @@ export const specAgent: Agent = {
     keepMine: (input, context) => resolveConflict(context, input, keepMine, 'Keep mine'),
     takeTheirs: (input, context) => resolveConflict(context, input, takeTheirs, 'Take theirs'),
     // The Dependencies section of the Spec panel: these change `/spec/depSel` and the picker only; Save persists them.
-    depToggle: (input, { dashboard }) => dashboard.toggleDepPicker(textOf(input, 'id', 60)),
-    depFilter: (input, { dashboard }) => dashboard.applyDepFilter(textOf(input, 'id', 60), textOf(input, 'filter', 200), input.showDone === true),
-    depAdd: (input, { dashboard }) => dashboard.addDep(textOf(input, 'id', 60), textOf(input, 'dep', 60)),
-    depRemove: (input, { dashboard }) => dashboard.removeDep(textOf(input, 'id', 60), textOf(input, 'dep', 60)),
+    depToggle: (input, { store, dashboard }) => dashboard.toggleDepPicker(specIdOf(store, input)),
+    depFilter: (input, { store, dashboard }) => dashboard.applyDepFilter(specIdOf(store, input), textOf(input, 'filter', 200), input.showDone === true),
+    depAdd: (input, { store, dashboard }) => dashboard.addDep(specIdOf(store, input), dependencyRef(store, textOf(input, 'dep', 60))),
+    depRemove: (input, { store, dashboard }) => dashboard.removeDep(specIdOf(store, input), dependencyRef(store, textOf(input, 'dep', 60))),
     run: async (input, context) => {
-      const spec = context.store.getSpec(textOf(input, 'id', 60));
+      const spec = context.store.getSpec(specIdOf(context.store, input));
       const column = context.store.flow.columns.find((c) => c.id === spec?.column);
       if (!spec || !column) throw new Error('That spec no longer exists.');
       if (!column.agent) throw new Error(`The column "${column.title}" has no agent. Assign one in the Flow tab.`);
@@ -266,17 +289,17 @@ export const specAgent: Agent = {
       void runColumnAgent(context, spec.id);
     },
     // Asks first: nothing changes until `archiveConfirm`.
-    archive: (input, { dashboard }) => dashboard.confirmArchive(textOf(input, 'id', 60)),
+    archive: (input, { store, dashboard }) => dashboard.confirmArchive(specIdOf(store, input)),
     archiveConfirm: async (input, context) => {
       const { store, dashboard, github } = context;
-      const spec = store.archiveSpec(textOf(input, 'id', 60));
+      const spec = store.archiveSpec(specIdOf(store, input));
       dashboard.closeSurface(ARCHIVE_SURFACE);
       void recordStep(context, spec, 'archive-spec', { outcome: 'done', log: { agent: 'spec', message: `archived "${spec.title}"` } });
       dashboard.status(`Archived "${spec.title}".${await shareNow(context, github)}`);
     },
     restore: async (input, context) => {
       const { store, dashboard, github } = context;
-      const spec = store.getSpec(textOf(input, 'id', 60));
+      const spec = store.getSpec(specIdOf(store, input));
       if (!spec?.archived) throw new Error('That spec is not archived.');
       const restored = store.restoreSpec(spec.id);
       const first = store.flow.columns.find((c) => c.id === restored.column);
@@ -286,7 +309,7 @@ export const specAgent: Agent = {
     // A person clears the "human needed" mark, for example after answering the question.
     clear: (input, context) => {
       const { store, dashboard } = context;
-      const spec = store.getSpec(textOf(input, 'id', 60));
+      const spec = store.getSpec(specIdOf(store, input));
       if (!spec) throw new Error('That spec no longer exists.');
       if (spec.humanNeeded === undefined) return dashboard.status(`"${spec.title}" is not marked "human needed".`);
       store.setHumanNeeded(spec.id, undefined);

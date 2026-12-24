@@ -59,12 +59,6 @@ export const specState = (store: Store, spec: Spec): string =>
 /** The text cut at `max` characters. */
 const cut = (text: string, max: number): string => text.slice(0, max);
 
-/** The spec an id names: a card id `s12`, or an issue number with or without `#`. Archived specs count too. */
-function specOf(store: Store, id: string): Spec | undefined {
-  const text = id.replace(/^#/, '');
-  return /^\d+$/.test(text) ? store.specByIssue(Number(text)) : store.getSpec(text);
-}
-
 /** The issue number an id names, `92` or `#92`; undefined for anything else. */
 const issueOf = (id: string): number | undefined => {
   const issue = /^#?\d+$/.test(id) ? Number(id.replace(/^#/, '')) : 0;
@@ -77,7 +71,7 @@ const READERS = new Map<string, Reader>([
   [
     'spec',
     (store, id) => {
-      const spec = specOf(store, id);
+      const spec = store.specByRef(id);
       if (!spec) return undefined;
       const flow = store.flow;
       const byId = new Map(store.allSpecs().map((other) => [other.id, other]));
@@ -101,7 +95,7 @@ const READERS = new Map<string, Reader>([
   [
     'comments',
     (store, id) => {
-      const spec = specOf(store, id);
+      const spec = store.specByRef(id);
       if (!spec) return undefined;
       const all = store.comments(spec.id);
       const comments = all.slice(-COMMENT_COUNT).map((comment) => ({

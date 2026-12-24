@@ -31,7 +31,7 @@ Run the commands from the project root. Use `agent-mut` when it is on the PATH, 
 | --- | --- |
 | The whole interface | `agent-mut render` |
 | One tab | `agent-mut render --tab board` (or `flow`, `agents`, `activity`) |
-| One spec | `agent-mut render --spec 6` (issue number) or `--spec s3` (card id) |
+| One spec | `agent-mut render --spec 6` (issue number) or `--spec s3` (card id, only on the machine that made it) |
 | A panel an agent generated | `agent-mut render --surface <id>`; the ids appear as **Panel `gen_…`** in the full render |
 
 With no arguments after `/agent-mut`, show the board.

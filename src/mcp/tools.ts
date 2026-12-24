@@ -204,9 +204,9 @@ export function createTools(options: ToolOptions): Tools {
     },
     spec: (input) => {
       const store = load();
-      const key = (input.spec as string).trim().replace(/^#/, '');
-      const spec = /^\d+$/.test(key) ? store.specByIssue(Number(key)) : store.getSpec(key);
-      if (!spec) return refused(refusalMessage(`${PREFIX}spec`, [{ path: 'spec', problem: `there is no spec ${JSON.stringify(key)}`, expected: 'a card id (s3) or an issue number (6)' }]));
+      const key = (input.spec as string).trim();
+      const spec = store.specByRef(key);
+      if (!spec) return refused(refusalMessage(`${PREFIX}spec`, [{ path: 'spec', problem: `there is no spec ${JSON.stringify(key)}`, expected: 'an issue number (6 or #6) or a card id (s3)' }]));
       const comments = store.comments(spec.id);
       const history = specHistory(store.steps(), spec.id);
       const pullRequests = spec.pullRequests ?? [];

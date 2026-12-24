@@ -13,7 +13,8 @@ Usage:
   agent-mut render               Print the interface as Markdown (from the running workspace when there is one)
   agent-mut screens              List the saved screens: name, when it was saved, and where it came from
   agent-mut render --screen <name>  Print a saved screen with the current data, without the model
-  agent-mut act <action> [json]  Send an action, as a button of the interface would (context from the argument or stdin)
+  agent-mut act <action> [json]  Send an action, as a button of the interface would (context from the argument or stdin).
+                                 A spec is named by its issue number ("12" or "#12"), or by its id on this machine (s3)
   agent-mut actions [<name>] [--json]  List every action with a one-line description; with a name, its input (--json: as a JSON Schema)
                                  and an example. A wrong input to "act" is refused with exit 1, naming the field and what was expected
   agent-mut mcp serve [--project <dir>]  Run an MCP server over stdio, for a coding harness, on this directory or <dir>
@@ -56,7 +57,8 @@ Options:
   --model <name>     Claude Code model for the agents (default: sonnet, or $AGENT_MUT_MODEL);
                      an agent that names its own model, or runs on Pi, uses that
   --tab <title>      render: only this tab (Board, Flow, Agents, Activity, Insights, Screens)
-  --spec <id|issue>  render: only this spec, opened in the editor (the answer form when it waits for a person)
+  --spec <issue|id>  render: only this spec, opened in the editor (the answer form when it waits for a person);
+                     the issue number as 12 (or '#12', quoted for the shell), or the id on this machine (s3)
   --screen <name>    render: only this saved screen (name as in agent-mut screens, case ignored)
   --surface <id>     render: only this surface; act: the surface whose data {"@path": …} refers to (default app)
   --actions          render: show the action behind every button, card and column
