@@ -17,7 +17,8 @@ import { flushOutbox } from './outbox.ts';
 import { refreshSteps } from './step-cache.ts';
 import { RUN_LABEL, refreshRuns } from './run-issue.ts';
 import { VIEWS_LABEL, syncViews } from './views-issue.ts';
-import { compare, judge, mark, pushedAs, seenAs, stamp, textHash } from '../core/conflict.ts';
+import { compare, judge, mark, pulledOver, pushedAs, sameAsStamp, seenAs, stamp, textHash } from '../core/conflict.ts';
+import { encodeJson, keepLocal, stripLocalPaths } from '../core/local-paths.ts';
 import type { Mark, Text, Verdict } from '../core/conflict.ts';
 import { MARKED_ON_GITHUB, applyFields, emptyFields, localFields, mergeBlock, sameField, sameFields, withField, writtenBase } from './block-merge.ts';
 import { joinDamagedBody, joinIssueBody, splitIssueBody } from './spec-block.ts';
@@ -51,7 +52,7 @@ export interface SyncReport {
 }
 
 export function jsonBlock(value: unknown): string {
-  return '```json\n' + JSON.stringify(value, null, 2) + '\n```';
+  return '```json\n' + encodeJson(value, 2) + '\n```';
 }
 
 export function extractJsonBlock(body: string): unknown {
@@ -77,11 +78,14 @@ export type SyncedState = Partial<{ title: string; body: string; labels: readonl
 /** The status message of a failed `sync-spec` under the content mode `metadata`, where the real reason may name the spec. */
 export const SYNC_FAILED = 'The sync failed on this spec; the reason is in the activity log.';
 
-/** A field in a form where a difference of form is no change: line endings and trailing space, the order of labels and comments. */
+/**
+ * A field in a form where a difference of form is no change: line endings and trailing space, the order of labels and
+ * comments, and local paths, which GitHub holds replaced.
+ */
 function comparable(state: SyncedState, field: SyncField): string {
   const value = state[field];
   if (value === undefined) return field === 'labels' || field === 'comments' ? '[]' : '';
-  if (typeof value === 'string') return field === 'body' ? normalizeText(value).trimEnd() : value.trim();
+  if (typeof value === 'string') return stripLocalPaths(field === 'body' ? normalizeText(value).trimEnd() : value.trim());
   return JSON.stringify([...new Set(value)].sort());
 }
 
@@ -208,11 +212,17 @@ function sharedHarness(store: Store, report: SyncReport, name: string, shared: u
 }
 
 /** What a pull compares of an agent. Settings it does not have count as none, however they are written. */
-function comparableAgent(agent: AgentDef): string {
+function agentValues(agent: AgentDef): unknown[] {
   const screen = agent.interface && agent.interface.length > 0 ? agent.interface : undefined;
   // `external` only when set: the text of every other agent stays as versions that were refused before have it stored.
-  return JSON.stringify([agent.description, agent.instructions, agent.issue, harnessSetting(agent), agent.model, normalizeTools(agent.tools), agent.role, screen, ...(agent.external ? [true] : [])]);
+  return [agent.description, agent.instructions, agent.issue, harnessSetting(agent), agent.model, normalizeTools(agent.tools), agent.role, screen, ...(agent.external ? [true] : [])];
 }
+
+const comparableAgent = (agent: AgentDef): string => encodeJson(agentValues(agent));
+
+/** Whether `stored` is this version of the issue with the agent as it is; one stored before holds the unreplaced text. */
+const refusedAs = (stored: string | undefined, version: string, agent: AgentDef): boolean =>
+  stored === `${version}|${comparableAgent(agent)}` || stored === `${version}|${JSON.stringify(agentValues(agent))}`;
 
 /** Writes a line of the agent builder to the activity log once for each `key`. */
 function logOnce(store: Store, key: string, text: string): void {
@@ -317,9 +327,9 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
     // A shared flow that names no limits, merged to nothing but the defaults, still names none.
     const defaults = raw?.budgets === undefined && JSON.stringify(merged) === JSON.stringify(inEffect({}));
     const next = defaults ? remoteFlow : normalizeFlow({ ...remoteFlow, budgets: budgetsInput(merged) });
-    if (JSON.stringify(next) !== JSON.stringify(store.flow)) {
+    if (encodeJson(next) !== encodeJson(store.flow)) {
       if (!(await editedByAdmin(store, github, remote))) return;
-      store.setFlow(next, { dirty: false, issue: remote.number });
+      store.setFlow(keepLocal(store.flow, next), { dirty: false, issue: remote.number });
       report.pulled++;
     }
     say();
@@ -449,15 +459,15 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
       const role = shared ? shared.role : local?.role;
       next = {
         name,
-        description: shared ? shared.description : typeof definition.description === 'string' ? definition.description : '',
-        instructions: shared ? shared.instructions : normalizeText(definition.instructions as string),
+        description: keepLocal(local?.description, shared ? shared.description : typeof definition.description === 'string' ? definition.description : ''),
+        instructions: keepLocal(local?.instructions, shared ? shared.instructions : normalizeText(definition.instructions as string)),
         tools,
         ...(role ? { role } : {}),
         ...(external ? { external } : {}),
         harness,
         ...(fallbacks ? { fallbacks } : {}),
         model,
-        interface: shared ? shared.interface : local?.interface,
+        interface: shared ? keepLocal(local?.interface, shared.interface) : local?.interface,
         ...(local ? { langfuseHash: local.langfuseHash, langfuseShared: local.langfuseShared } : { langfuseHash: copied, langfuseShared: copied }),
         ...(local?.langfusePrompt ? { langfusePrompt: local.langfusePrompt } : {}),
         issue: issue.number,
@@ -504,7 +514,7 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
     if (!agent.dirty && refused.has(agent.name)) continue;
     const version = held.get(agent.name);
     // Not edited since its issue was refused: the refused version stays on GitHub.
-    if (version !== undefined && store.refusedAgent(agent.name) === `${version}|${comparableAgent(agent)}`) continue;
+    if (version !== undefined && refusedAs(store.refusedAgent(agent.name), version, agent)) continue;
     const body = renderAgentIssue(agent);
     if (body.split(AGENT_MARKER).length > 2) {
       logOnce(store, `marker:${agent.name}`, `did not share the agent "${agent.name}": its text contains the marker ${AGENT_MARKER}, which only the settings block may have`);
@@ -544,7 +554,7 @@ async function copyAgentInstructions(store: Store, github: GitHub, report: SyncR
     const issue = listed.find((i) => i.number === agent.issue);
     if (!issue) continue;
     const parsed = parseAgentIssue(issue.body);
-    const same = (text: unknown): boolean => typeof text === 'string' && normalizeText(text).trim() === normalizeText(agent.instructions).trim();
+    const same = (text: unknown): boolean => typeof text === 'string' && stripLocalPaths(normalizeText(text).trim()) === stripLocalPaths(normalizeText(agent.instructions).trim());
     const shared = !agent.dirty && parsed.kind === 'valid' && same(parsed.agent.instructions) ? parsed.agent : undefined;
     // An old-format issue has no block to keep a hash in, so it only gets a missing prompt: without a shared hash, a
     // differing prompt may be a manual edit.
@@ -799,7 +809,7 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
         const humanNeeded = held ? current.humanNeeded : remote.labels.includes(HUMAN_LABEL) ? (current.humanNeeded ?? MARKED_ON_GITHUB) : undefined;
         const next: Spec = {
           ...current,
-          ...(pullText ? { title, body, seen: seenAs(theirs) } : {}),
+          ...(pullText ? pulledOver(current, theirs) : {}),
           ...(pullRest
             ? { column, archived, humanNeeded, humanQuestions: humanNeeded === undefined ? undefined : current.humanQuestions, url: remote.url, dirty: current.dirty || relabel, remoteUpdatedAt: remote.updatedAt, seenRest: remoteRest }
             : {}),
@@ -1067,7 +1077,7 @@ async function reread(store: Store, github: GitHub, id: string, damagedToo = fal
   // A field that came into conflict since the mark was shown: the person has not seen it, so nothing is chosen for it.
   const unseen = block.state === 'valid' ? mergeBlock(spec.seenBlock, localFields(spec), block.fields).conflicts.filter((field) => !fields?.includes(field)) : [];
   const moved = (block.state === 'valid' && fields?.some((field) => !sameField(field, block.fields, seen)) === true) || unseen.length > 0;
-  if (textHash(theirs) !== spec.theirs.hash || moved) {
+  if (!sameAsStamp(theirs, spec.theirs) || moved) {
     const listed = [...(fields ?? []), ...unseen];
     store.saveSpec({ ...spec, theirs: { ...stamp(theirs), ...(listed.length > 0 ? { fields: listed, block: block.state === 'valid' ? block.fields : seen } : {}) } });
     throw again(moved ? 'fields' : 'text');
@@ -1097,7 +1107,7 @@ export function keepMine(store: Store, github: GitHub, id: string, who: string):
     const unsent = mineText && textHash(latest) !== textHash(sent);
     store.saveSpec({
       ...latest,
-      ...(theirsOnly ? { title: theirs.title, body: theirs.body, seen: seenAs(theirs) } : {}),
+      ...(theirsOnly ? pulledOver(latest, theirs) : {}),
       theirs: undefined,
       damaged: undefined,
       replaceBlock: undefined,
@@ -1124,7 +1134,7 @@ export function takeTheirs(store: Store, github: GitHub, id: string, who: string
     const { spec, remote, theirs, block } = await reread(store, github, id);
     // A conflict of block fields only: a local text edit that the issue did not change is no part of it, and stays to be pushed.
     const mineOnly = spec.theirs?.fields !== undefined && spec.seen !== undefined && compare(spec.seen, spec, theirs) === 'push';
-    let next: Spec = { ...spec, ...(mineOnly ? { dirty: true } : { ...theirs, seen: seenAs(theirs) }), theirs: undefined, taken: (spec.taken ?? 0) + 1, updatedAt: new Date().toISOString() };
+    let next: Spec = { ...spec, ...(mineOnly ? { dirty: true } : pulledOver(spec, theirs)), theirs: undefined, taken: (spec.taken ?? 0) + 1, updatedAt: new Date().toISOString() };
     if (block.state === 'valid') {
       const local = localFields(spec);
       const { merged, conflicts } = mergeBlock(spec.seenBlock, local, block.fields);

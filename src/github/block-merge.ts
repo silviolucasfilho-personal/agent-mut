@@ -1,6 +1,7 @@
 // The fields of a spec that the hidden block of its issue carries, and their comparison: one field at a time, each with
 // what was last seen on the issue. Pure functions: nothing here reads or writes a file or GitHub.
 
+import { encodeJson, stripLocalPaths } from '../core/local-paths.ts';
 import type { HumanQuestions } from '../core/questions.ts';
 import type { Spec } from '../core/store.ts';
 import type { BlockFields } from './spec-block.ts';
@@ -45,10 +46,11 @@ export function localFields(spec: Pick<Spec, 'humanNeeded' | 'humanQuestions' | 
 /** Questions in a form where the order of the keys is no difference. */
 const asked = (value: HumanQuestions): unknown => [value.askedBy, value.askedAt, value.questions.map((q) => [q.text, q.kind, q.options ?? [], q.answer ?? ''])];
 
+/** A field as it is compared: with local paths replaced, since the issue's block holds it so. */
 function key(field: BlockField, fields: BlockFields): string {
   if (field === 'dependencies') return JSON.stringify(numbers(fields.dependencies ?? []));
-  if (field === 'questions') return fields.questions ? JSON.stringify(asked(fields.questions)) : '';
-  return fields[field] ?? '';
+  if (field === 'questions') return fields.questions ? encodeJson(asked(fields.questions)) : '';
+  return stripLocalPaths(fields[field] ?? '');
 }
 
 export const sameField = (field: BlockField, a: BlockFields, b: BlockFields): boolean => key(field, a) === key(field, b);

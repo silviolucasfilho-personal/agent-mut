@@ -134,10 +134,36 @@ Also posted:
 
 With Langfuse on, traces go to Langfuse, not to GitHub (see the README).
 
+## Local paths in what is posted
+
+Every title, body and comment that agent-mut writes to GitHub, also in a hidden block or a marker, has the local paths
+of this machine replaced. There is one function (`src/core/local-paths.ts`), applied where `gh` is called
+(`src/github/pathless.ts`, the only way to get the client) and by the encoders of the hidden payloads.
+
+| A path | Becomes |
+| --- | --- |
+| inside the project | relative to its root: `src/a.ts:12` |
+| inside a worktree or session checkout of agent-mut, also a removed one | relative to that checkout's root |
+| under the home directory, outside the project | `~/…` |
+| under the temporary directory (the system's, and `/tmp`) | `<tmp>/…` |
+| a root on its own | `.`, `~` or `<tmp>` |
+
+`file://` URLs of these paths are treated alike. Roots are compared as written and resolved through symbolic links, the
+longest first, by whole path segments (`…/agent-mut-old` is not inside `…/agent-mut`).
+
+**Not replaced:** relative paths, URLs of other schemes, paths under none of these roots (`/usr/bin/node`), paths of
+other machines, the host name (it tells machines apart), and secrets, which have their own handling. A path glued to
+the text before it (other than a flag such as `-I`, an escaped line break or a terminal colour code) is not recognized.
+Outside a code block, GitHub's Markdown does not show `<tmp>`.
+
+What is on this machine keeps the full text. A sync compares local text in its replaced form with what GitHub holds, so
+a difference that is only the replacement posts nothing and overwrites nothing. A pull decides this field by field (a
+title, a body, an agent's description or instructions, each string of the flow or of a view): what somebody edited on
+GitHub is pulled, with the replaced paths it holds, and the other fields keep their full text. Comments posted before
+are not rewritten; `agent-mut local-paths` lists those that hold a local path of this machine.
+
 ## Limits
 
-- **Comments can contain local paths of the machine that ran the step** (an error message, the output of a failed
-  check). The repository's visibility decides who reads them.
 - **GitHub rate limits.** agent-mut does not pace itself against them. A call that hits one fails; unshared specs,
   comments and step records stay for a later sync. A sync reads the comments and pull requests of every shared spec, so
   it costs more as the board grows.

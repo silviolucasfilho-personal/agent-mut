@@ -10,6 +10,7 @@ import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { LlmMeta } from '../agents/llm.ts';
 import type { Outcome } from '../trace-step.ts';
+import { cutText } from './local-paths.ts';
 
 export const LEDGER_FILE = 'steps.jsonl';
 
@@ -184,8 +185,8 @@ export function recordIds(entries: Recorded[]): string[] {
 /** A duration in milliseconds as seconds, rounded to one decimal. */
 export const roundSeconds = (ms: number): number => Math.round(Math.max(0, ms) / 100) / 10;
 
-/** A reason cut at 500 characters. */
-export const cutReason = (reason: string): string => reason.slice(0, MAX_REASON);
+/** A reason cut at 500 characters, or before a local path the cut falls inside: it is posted in the step's record. */
+export const cutReason = (reason: string): string => cutText(reason, MAX_REASON);
 
 /**
  * The ledger of this machine (`local`, with the `ids` of `recordIds`) and the records read from GitHub, each id once:

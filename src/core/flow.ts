@@ -3,6 +3,7 @@
 
 import { readGuardrails } from '../guardrails/check.ts';
 import type { Guardrails } from '../guardrails/check.ts';
+import { cutText } from './local-paths.ts';
 
 export interface Column {
   id: string;
@@ -327,7 +328,7 @@ export function normalizeFlow(input: unknown): Flow {
     return column;
   });
 
-  const name = typeof source?.name === 'string' && source.name.trim() ? source.name.trim().slice(0, 80) : 'Flow';
+  const name = typeof source?.name === 'string' && source.name.trim() ? cutText(source.name.trim(), 80) : 'Flow';
   // A budget that is not valid is ignored, so the defaults apply rather than no limit at all.
   let budgets: Budgets | undefined;
   if (source?.budgets !== undefined) {

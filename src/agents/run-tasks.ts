@@ -7,6 +7,7 @@ import type { ClaimRecord, Delegation } from '../bus/bus.ts';
 import { BudgetStop, specLimitReached } from '../core/budget.ts';
 import { effectiveBudgets } from '../core/flow.ts';
 import { UsageSum, cutReason } from '../core/ledger.ts';
+import { cutText } from '../core/local-paths.ts';
 import type { AgentDef, Store } from '../core/store.ts';
 import { splitIssueBody } from '../github/spec-block.ts';
 import { DEFAULT_HARNESS, HarnessChain, TOOL_HARNESSES, harnessList } from './harness.ts';
@@ -198,7 +199,7 @@ export async function doTask(context: Context, found: Delegation, run: TaskRun):
     await renewing;
     // Throws when the claim was lost: then another worker may hold the task, and nothing is sent.
     await bus.renewClaim(issue, claim.id, id);
-    const sent = await bus.finishDelegation(issue, task, message.length > MAX_BODY ? `${message.slice(0, MAX_BODY - 1)}…` : message);
+    const sent = await bus.finishDelegation(issue, task, message.length > MAX_BODY ? `${cutText(message, MAX_BODY - 1)}…` : message);
     await release('handed_in');
     await record('done').catch(problem('could not record the step'));
     return sent;

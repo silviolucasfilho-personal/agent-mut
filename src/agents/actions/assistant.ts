@@ -3,6 +3,7 @@
 
 import { validateComponents } from '../../a2ui/catalog.ts';
 import type { Component } from '../../a2ui/protocol.ts';
+import { cutText } from '../../core/local-paths.ts';
 import { assistantRequest } from '../assistant-setting.ts';
 import { recordStep, requireAdminStep } from '../step-trace.ts';
 import { errorMessage, textOf, tracedGeneration } from '../runtime.ts';
@@ -126,20 +127,21 @@ export function applyOperation(context: Context, operation: Record<string, unkno
       return `set the flow to ${store.flow.columns.map((c) => c.title).join(' → ')}`;
     }
     case 'createSpec': {
-      const title = text('title')?.trim().slice(0, 200);
+      const title = cutText(text('title')?.trim() ?? '', 200);
       if (!title) throw new Error('createSpec needs a title');
       // Through the API every field is present, so an empty column means none.
       const column = text('column') || undefined;
       if (column && !store.flow.columns.some((c) => c.id === column)) throw new Error(`there is no column "${column}"`);
-      const body = text('body')?.slice(0, 60_000);
+      const long = text('body');
+      const body = long === undefined ? undefined : cutText(long, 60_000);
       const spec = store.createSpec({ title, body, column });
       void recordStep(context, spec, 'create-spec', { outcome: 'done', input: { title, text: body } });
       return `created the spec "${title}"`;
     }
     case 'updateSpec': {
       const spec = changeSpec(context, text('id') ?? '', {
-        title: text('title')?.trim().slice(0, 200) || undefined,
-        body: text('body')?.slice(0, 60_000) || undefined,
+        title: cutText(text('title')?.trim() ?? '', 200) || undefined,
+        body: cutText(text('body') ?? '', 60_000) || undefined,
         column: text('column') || undefined,
       });
       return `updated the spec "${spec.title}"`;

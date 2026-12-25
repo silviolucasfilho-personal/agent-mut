@@ -11,6 +11,7 @@ Usage:
   agent-mut rebuild [--push-history]  Recreate .agent-mut/ from GitHub (the workspace must not be running); clears
                                  nothing. --push-history also posts the old step and run records of this machine
   agent-mut project connect [number]  Show the board on a GitHub Project: link that one, or create one
+  agent-mut local-paths          List the comments and reviews on GitHub that hold a local path of this machine; changes nothing
   agent-mut spec new <title>     Create a spec in the first column (reads the body from stdin when piped)
   agent-mut status               Print the board
   agent-mut render               Print the interface as Markdown (from the running workspace when there is one)

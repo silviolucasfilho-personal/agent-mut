@@ -2,7 +2,7 @@
 // filtered by the same rules as a run (`boardEligibility`) and holds a spec with a claim of its own time limit. The MCP
 // tools only parse the arguments and format the answers.
 
-import { specHash } from '../bus/baseline.ts';
+import { hasSpecHash, specHash } from '../bus/baseline.ts';
 import type { Bus, ClaimRecord, Message, Worker } from '../bus/bus.ts';
 import { writerCheck } from '../bus/marker.ts';
 import { NO_BUS } from '../bus/ops.ts';
@@ -232,13 +232,13 @@ async function checkHandIn(context: Context, ref: string, claim: string, text: s
   const worker: Worker = { harness: record.harness, peer: record.peer, host: record.host };
   if (handIn === 'spec') {
     if (!text?.trim()) throw new Error(`Hand in the whole rewritten spec of #${issue}.`);
-    if (specHash(splitIssueBody(remote.body).text) !== known.specHash) {
+    if (!hasSpecHash(splitIssueBody(remote.body).text, known.specHash)) {
       throw new Error(`The text of #${issue} changed on GitHub since your take; give it up, take it again and rewrite the new text.`);
     }
-    if (specHash(text) === known.judged) throw new Error(`This text of #${issue} was judged already; change it before you hand it in again.`);
+    if (hasSpecHash(text, known.judged)) throw new Error(`This text of #${issue} was judged already; change it before you hand it in again.`);
     // The brief holds GitHub's text, so the session never saw an edit that is only here: the rewrite must not replace it.
     const edited = spec.dirty && (!spec.seen || specHash(spec.body) !== specHash(spec.seen.local.body));
-    if (edited && ![known.specHash, known.judged, known.written].includes(specHash(spec.body))) {
+    if (edited && ![known.specHash, known.judged, known.written].some((hash) => hasSpecHash(spec.body, hash))) {
       throw new Error(`#${issue} has a local edit of its text that is not shared yet; give it up, sync (agent_mut_sync) and take it again.`);
     }
     return { issue, record, submission: { spec, column, agent, worker, handIn, text } };

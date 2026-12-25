@@ -7,6 +7,7 @@ import { BLOCK_FIELDS } from '../github/block-merge.ts';
 import type { BlockField } from '../github/block-merge.ts';
 import { readBlockFields } from '../github/spec-block.ts';
 import type { BlockFields } from '../github/spec-block.ts';
+import { stripLocalPaths } from './local-paths.ts';
 import type { Spec, Store } from './store.ts';
 
 export interface Text {
@@ -39,7 +40,17 @@ export type Verdict = 'none' | 'pull' | 'push' | 'record' | 'conflict';
 /** The difference between CRLF and LF is not an edit anyone made. */
 const lf = (text: string): string => text.replace(/\r\n/g, '\n');
 
-export const textHash = ({ title, body }: Text): string => createHash('sha256').update(JSON.stringify([lf(title), lf(body)])).digest('hex');
+/** The hash of a text as it is written: for two texts of this machine, where a changed path is an edit. */
+export const rawTextHash = ({ title, body }: Text): string => createHash('sha256').update(JSON.stringify([lf(title), lf(body)])).digest('hex');
+
+/** The hash of a text as GitHub gets it: what is compared with an issue, whose text holds no local path. */
+export const textHash = ({ title, body }: Text): string => rawTextHash({ title: stripLocalPaths(lf(title)), body: stripLocalPaths(lf(body)) });
+
+/**
+ * Whether a text is the one of a stored version. A hash stored before local paths were replaced is of the unreplaced
+ * text; and an issue that held full paths then may hold the replaced ones now.
+ */
+export const sameAsStamp = (text: Text, seen: Stamp): boolean => textHash(text) === seen.hash || rawTextHash(text) === seen.hash || textHash(text) === textHash(seen);
 
 export const stamp = ({ title, body }: Text): Stamp => ({ hash: textHash({ title, body }), title, body: lf(body) });
 
@@ -49,12 +60,22 @@ export const seenAs = (text: Text): Seen => ({ local: stamp(text), issue: stamp(
 /** After a push: the text that was sent, and the text GitHub stored. */
 export const pushedAs = (sent: Text, stored: Text): Seen => ({ local: stamp(sent), issue: stamp(stored) });
 
+/**
+ * The issue's title and body as a pull takes them over `local`, and what is then seen: a field that differs only by the
+ * replaced paths stays as it is here.
+ */
+export function pulledOver(local: Text, issue: Text): Text & { seen: Seen } {
+  const field = (mine: string, theirs: string): string => (stripLocalPaths(lf(mine)) === stripLocalPaths(lf(theirs)) ? mine : theirs);
+  const text = { title: field(local.title, issue.title), body: field(local.body, issue.body) };
+  return { ...text, seen: pushedAs(text, issue) };
+}
+
 /** What a sync does with the title and body, taken together as one version. */
 export function compare(seen: Seen, local: Text, issue: Text): Verdict {
   const mine = textHash(local);
   const theirs = textHash(issue);
-  const localChanged = mine !== seen.local.hash;
-  const issueChanged = theirs !== seen.issue.hash;
+  const localChanged = !sameAsStamp(local, seen.local);
+  const issueChanged = !sameAsStamp(issue, seen.issue);
   if (mine === theirs) return localChanged || issueChanged ? 'record' : 'none';
   if (localChanged && issueChanged) return 'conflict';
   if (localChanged) return 'push';
@@ -88,6 +109,11 @@ export function judge(store: Store, id: string, issue: Text): Verdict {
   if (verdict === 'conflict') mark(store, spec, { ...stamp(issue), ...block });
   else if (verdict === 'record') store.saveSpec({ ...spec, theirs, seen: { local: stamp(spec), issue: stamp(issue) } });
   else if (spec.theirs && !(theirs && sameMark(spec.theirs, theirs))) store.saveSpec({ ...spec, theirs });
+  // Unchanged, with a hash from before local paths were replaced: only the copy here is brought up to date.
+  else if (verdict === 'none' && (spec.seen!.local.hash !== textHash(spec) || spec.seen!.issue.hash !== textHash(issue))) {
+    const current = { local: stamp(spec), issue: stamp(issue) };
+    if (current.local.hash !== spec.seen!.local.hash || current.issue.hash !== spec.seen!.issue.hash) store.saveSpec({ ...spec, seen: current });
+  }
   return verdict;
 }
 

@@ -3,6 +3,7 @@
 // issue, so every workspace knows it), and a `production` prompt that says something else is only reported.
 
 import { createHash } from 'node:crypto';
+import { cutText } from '../core/local-paths.ts';
 import type { AgentDef, Store } from '../core/store.ts';
 import type { InstructionsCopy } from '../github/sync.ts';
 import { MAX_INSTRUCTIONS, promptName } from '../langfuse.ts';
@@ -43,7 +44,7 @@ export function notePrompt(store: Store, name: string, state: PromptState): void
   }
   const hash = instructionsHash(state.text);
   if (agent.langfusePrompt?.hash === hash) return;
-  store.saveAgent({ ...agent, langfusePrompt: { version: state.version, hash, text: state.text.slice(0, MAX_INSTRUCTIONS) } });
+  store.saveAgent({ ...agent, langfusePrompt: { version: state.version, hash, text: cutText(state.text, MAX_INSTRUCTIONS) } });
   store.log(
     'langfuse',
     `the Langfuse prompt ${promptName(name)} (v${state.version}) differs from the instructions of "${name}", which stay in use; to take the prompt, use "Copy into ${name}" in the Activity tab`,

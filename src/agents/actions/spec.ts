@@ -1,7 +1,8 @@
 // The built-in agent that owns the specs: it creates, edits, moves, archives and restores them,
 // records a person's answers, and applies the rules of the flow when a spec changes.
 
-import { conflictRefusal, markOlderSave, textHash } from '../../core/conflict.ts';
+import { conflictRefusal, markOlderSave, rawTextHash } from '../../core/conflict.ts';
+import { cutText } from '../../core/local-paths.ts';
 import type { Text } from '../../core/conflict.ts';
 import { DONE_MODES } from '../../core/doneFilter.ts';
 import { checkMove } from '../../core/flow.ts';
@@ -120,7 +121,7 @@ async function resolveConflict(context: Context, input: Record<string, unknown>,
     if (!github) throw new Error('No GitHub repository was found, so the issue cannot be read.');
     // "Take theirs" must not lose typing: the panel sends what it holds and what it loaded.
     const loaded = loadedText(input.loaded);
-    if (choose === takeTheirs && loaded && textHash({ title: String(input.title ?? ''), body: String(input.body ?? '') }) !== textHash(loaded)) {
+    if (choose === takeTheirs && loaded && rawTextHash({ title: String(input.title ?? ''), body: String(input.body ?? '') }) !== rawTextHash(loaded)) {
       throw new Error('Save or discard your edits first.');
     }
     // The same for a column or a dependency chosen in the panel and not saved: the reload would reset it.
@@ -158,7 +159,7 @@ async function shareNow(context: Context, github: GitHub | undefined): Promise<s
 /** What a person answered to one question, as text; empty when nothing was answered. Only the options that were offered count. */
 function answerTo(question: HumanQuestion, given: unknown): string {
   const entry: Record<string, unknown> = isRecord(given) ? given : { text: given };
-  const words = (value: unknown, max: number): string => (typeof value === 'string' ? value.trim().slice(0, max) : '');
+  const words = (value: unknown, max: number): string => (typeof value === 'string' ? cutText(value.trim(), max) : '');
   if (question.kind === 'text') return words(entry.text, 2000);
   const picked = (Array.isArray(entry.pick) ? entry.pick : [entry.pick]).filter((p): p is string => typeof p === 'string' && (question.options ?? []).includes(p));
   const chosen = question.kind === 'one' ? picked.slice(0, 1) : [...new Set(picked)];
@@ -173,7 +174,7 @@ export const specAgent: Agent = {
       const { dashboard } = context;
       const title = textOf(input, 'title', 200);
       if (!title) throw new Error('Type a title for the new spec.');
-      const body = typeof input.body === 'string' ? input.body.slice(0, 60_000) : undefined;
+      const body = typeof input.body === 'string' ? cutText(input.body, 60_000) : undefined;
       const spec = createSpec(context, title, body);
       dashboard.setAppData('/draft/title', '');
       // The command line asks not to open the editor in somebody's browser.
@@ -245,17 +246,17 @@ export const specAgent: Agent = {
     },
     save: async (input, context) => {
       const selected = Array.isArray(input.column) ? input.column[0] : input.column;
-      let body = typeof input.body === 'string' ? input.body.slice(0, 60_000) : undefined;
+      let body = typeof input.body === 'string' ? cutText(input.body, 60_000) : undefined;
       let title: string | undefined = textOf(input, 'title', 200);
       const id = specIdOf(context.store, input);
       const before = context.store.getSpec(id);
       const loaded = loadedText(input.loaded);
       // An editor that holds an older text: untouched, it keeps the stored text; typed in, the typed text is saved and marked.
       let older = false;
-      if (before && loaded && textHash(loaded) !== textHash(before)) {
+      if (before && loaded && rawTextHash(loaded) !== rawTextHash(before)) {
         const typed = { title: title || before.title, body: body ?? before.body };
-        if (textHash(typed) === textHash(loaded)) title = body = undefined;
-        else older = textHash(typed) !== textHash(before);
+        if (rawTextHash(typed) === rawTextHash(loaded)) title = body = undefined;
+        else older = rawTextHash(typed) !== rawTextHash(before);
       }
       const column = typeof selected === 'string' ? selected : undefined;
       const spec = await byHand(context, id, column, () =>
