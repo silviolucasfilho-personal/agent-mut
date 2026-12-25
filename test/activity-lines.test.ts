@@ -163,6 +163,8 @@ const LEFT_OUT: Record<string, string> = {
   'steps.more': SHOWS,
   'steps.focus': SHOWS,
   'insights.period': SHOWS,
+  'files.list': READS,
+  'files.open': READS,
   'screens.open': SHOWS,
   'screens.keep': SHOWS,
   'screens.customize': SHOWS,

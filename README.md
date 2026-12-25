@@ -114,7 +114,8 @@ conversation of a coding agent:
 
 ```sh
 agent-mut render                  # everything: header, status, the tabs, open panels
-agent-mut render --tab board      # one tab: board, flow, agents, activity, insights or screens
+agent-mut render --tab board      # one tab: board, flow, agents, activity, insights, screens or files
+agent-mut render --file docs/protocol.md   # one Markdown file of the project (see "Files")
 agent-mut render --screen "Specs table"   # one saved screen, with the current data (see "Saved screens")
 agent-mut render --spec 6         # one spec, by issue number (or '#6') or by card id (s3), with its history as a table
 agent-mut render --actions        # also what every button, card and column sends
@@ -1372,6 +1373,26 @@ agent-mut act steps.clear
 agent-mut render --tab steps          # no filters, the first 50 rows, as a table
 ```
 
+### Files
+
+The *Files* tab, the last one, shows the project's Markdown files (names ending in `.md` or `.markdown`, any letter
+case), read-only. It lists their paths, sorted; pressing one shows it formatted, and *Back to the files* returns. The
+list and the file are read when they are opened.
+
+A file is listed and opened only when it is a regular file whose real location (symlinks followed) is inside the
+project, Git does not ignore it (files under `.agent-mut/agents/` are shown even when ignored), and it is not in `.git`
+or `node_modules`. This is checked on every request. A file over 1 MB, or one that cannot be read, shows a message.
+
+Rendered: headings, paragraphs, bulleted, numbered and task lists (nested too), pipe tables, block quotes, fenced code
+blocks, bold, italic, inline code, links and images; front matter is shown as a code block. Other syntax stays as
+text, and HTML is never run. Only `http`, `https` and `mailto` links can be clicked (they open in a new tab), and only
+`https` images are loaded; others show their alt text.
+
+```sh
+agent-mut render --tab files          # the list
+agent-mut render --file README.md     # one file
+```
+
 ### Insights
 
 The *Insights* tab, after *Activity*, shows how the agents are doing, from the step ledger alone (no Langfuse
@@ -1883,6 +1904,8 @@ src/agents/views/insights.ts       the Insights tab: period picker, sections, ch
 src/core/progress.ts               what a working agent is doing now: the progress of a running spec and its line
 src/a2ui/                          protocol types, the catalog and its validator, surface state
 src/a2ui/markdown.ts               the Markdown renderer behind `agent-mut render`
+src/core/files.ts                  the Markdown files of the Files tab: which may be read, the list and one file
+web/markdown-view.js               the renderer of a Markdown file, to HTML and to safe Markdown
 src/core/                          the flow model and the local store
 src/github/                        `gh` wrapper, the issue sync and its automatic schedule
 ```
@@ -1895,7 +1918,7 @@ another open tab takes over. A browser without `BroadcastChannel` or Web Locks o
 
 The catalog (`GET /a2ui/catalog.json`) is a subset of the A2UI basic catalog —
 Text, Image, Row, Column, List, Card, Tabs, Divider, Button, TextField, CheckBox,
-ChoicePicker — plus `Badge`, `Mermaid`, `Tree`, `KanbanColumn` and `KanbanCard`.
+ChoicePicker — plus `Badge`, `Mermaid`, `Tree`, `MarkdownDocument`, `KanbanColumn` and `KanbanCard`.
 
 `List` takes an optional `stickToEnd: true`: the browser keeps such a list scrolled to its end when its items
 change, unless the user had scrolled away from the end (more than a few pixels). The chat panel uses it;

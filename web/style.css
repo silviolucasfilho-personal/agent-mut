@@ -412,6 +412,66 @@ a {
   border-radius: var(--radius);
 }
 
+/* A Markdown file in the Files tab; nothing here applies outside it. */
+.md-document {
+  max-width: 900px;
+  overflow-wrap: anywhere;
+}
+
+.md-document pre {
+  overflow: auto;
+  padding: 10px 12px;
+  background: var(--sunken);
+  border-radius: var(--radius);
+  overflow-wrap: normal;
+}
+
+.md-document code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88em;
+}
+
+.md-document :not(pre) > code {
+  background: var(--sunken);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.md-document .md-literal {
+  white-space: pre-wrap;
+}
+
+.md-document blockquote {
+  margin: 1em 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--border);
+  color: var(--muted);
+}
+
+.md-document .md-task {
+  list-style: none;
+}
+
+.md-document .md-table {
+  overflow-x: auto;
+}
+
+.md-document table {
+  border-collapse: collapse;
+}
+
+.md-document :is(th, td) {
+  border: 1px solid var(--border);
+  padding: 4px 10px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: normal;
+}
+
+.md-document img {
+  max-width: 100%;
+}
+
 /* Controls */
 
 .button,

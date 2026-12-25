@@ -79,6 +79,7 @@ export function appComponents(ctx: AppContext): Component[] {
   const insights = insightsTab(ui);
   const steps = stepsTab(ui, ctx);
   const screens = screensTab(ui);
+  const files = filesTab(ui);
 
   const tabs = ui.add(
     'Tabs',
@@ -93,6 +94,7 @@ export function appComponents(ctx: AppContext): Component[] {
         { title: 'Steps', child: steps },
         { title: 'Insights', child: insights },
         { title: 'Screens', child: screens },
+        { title: 'Files', child: files },
       ],
     },
     'main_tabs',
@@ -530,6 +532,36 @@ export function screensTab(ui: Builder): string {
     ],
     {},
     'screens_tab',
+  );
+}
+
+/**
+ * The Files tab, from `/files`: the Markdown files of the project (`rows`), or the one that is open (`open` with Back,
+ * and `document` with its text, or `error`). All ids are fixed, so that the generated ids of the rest stay as they were.
+ */
+export function filesTab(ui: Builder): string {
+  const label = ui.add('Text', { text: bind('path'), plain: true }, 'files_row_label');
+  const row = ui.add('Button', { child: label, action: event('files.open', { path: bind('path') }), variant: 'borderless' }, 'files_row');
+  const header = ui.row(
+    [
+      ui.button('Back to the files', event('files.list'), 'borderless', 'files_back'),
+      ui.add('Text', { text: bind('path'), plain: true, variant: 'caption' }, 'files_path'),
+    ],
+    { align: 'center' },
+    'files_header',
+  );
+  const content = ui.add('MarkdownDocument', { source: bind('content') }, 'files_document');
+  return ui.column(
+    [
+      ui.column(each('/files/open', header), {}, 'files_open'),
+      ui.add('Text', { text: bind('/files/error'), plain: true }, 'files_error'),
+      ui.add('Text', { text: bind('/files/empty'), plain: true }, 'files_empty'),
+      ui.column(each('/files/document', content), {}, 'files_content'),
+      // A Column, not a List: no rows take no room.
+      ui.column(each('/files/rows', row), { align: 'start' }, 'files_rows'),
+    ],
+    {},
+    'files_tab',
   );
 }
 

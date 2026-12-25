@@ -3,6 +3,7 @@
 // terminal, or a coding agent's conversation). It only reads; actions are sent with
 // `agent-mut act`.
 
+import { documentMarkdown } from '../../web/markdown-view.js';
 import { getPointer } from './protocol.ts';
 import type { Component, Json, JsonObject, ServerMessage } from './protocol.ts';
 
@@ -246,6 +247,10 @@ class Renderer {
           `### ${oneLine(this.text(component.title, scope))}${count ? ` (${count})` : ''}${drop ? ` — move a card here${drop}` : ''}`,
           cards.length > 0 ? cards.join('\n') : '_empty_',
         ];
+      }
+      case 'MarkdownDocument': {
+        const markdown = documentMarkdown(this.text(component.source, scope));
+        return markdown ? [markdown] : [];
       }
       case 'Divider':
         return ['---'];

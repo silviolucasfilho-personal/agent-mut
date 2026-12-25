@@ -2,6 +2,7 @@
 // It keeps no application logic: everything on screen comes from the agents as
 // createSurface / updateComponents / updateDataModel / deleteSurface messages.
 
+import { documentHtml } from './markdown-view.js';
 import { buildMermaidNode, createMermaidEngine, mermaidTheme } from './mermaid.js';
 import { closeTopmostOnEscape, placeSurface } from './modal.js';
 import {
@@ -285,6 +286,16 @@ const renderers = {
     // A drawn diagram is kept by its source and theme, and put back as it is when neither changed.
     if (result.state !== 'ready') return buildMermaidNode(document, result, { source, label });
     return keep(surface.ui, `mermaid|${keyOf(component, scope)}`, `${theme}|${label}|${source}`, () => buildMermaidNode(document, result, { source, label }));
+  },
+
+  MarkdownDocument(component, scope, surface) {
+    const source = textOf(resolve(component.source, scope, surface));
+    // Parsed again only when the text changed. markdown-view.js escapes all of it.
+    return keep(surface.ui, `document|${keyOf(component, scope)}`, source, () => {
+      const node = el('div', { class: 'md-document' });
+      node.innerHTML = documentHtml(source);
+      return node;
+    });
   },
 
   Text(component, scope, surface) {

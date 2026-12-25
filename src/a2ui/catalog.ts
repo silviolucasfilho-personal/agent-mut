@@ -29,6 +29,12 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
     enums: { variant: ['body', 'caption', 'h1', 'h2', 'h3', 'h4', 'h5'] },
   },
   Image: { description: 'An image.', required: ['url'], optional: ['description', 'fit', 'variant'] },
+  MarkdownDocument: {
+    description:
+      'A whole Markdown document: headings, lists, task lists, tables, quotes, code blocks, links (http, https, mailto) and https images. source is the Markdown text; HTML in it is shown as text.',
+    required: ['source'],
+    optional: [],
+  },
   Row: {
     description: 'Lays children out horizontally.',
     required: ['children'],
