@@ -8,7 +8,7 @@
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { encodeJson } from '../core/local-paths.ts';
+import { encodeJson, keepLocal } from '../core/local-paths.ts';
 import type { Store } from '../core/store.ts';
 import { VIEW_KEY, ViewStore, viewsDir } from '../core/views.ts';
 import type { GitHub, Issue } from './gh.ts';
@@ -184,6 +184,8 @@ export async function syncViews(store: Store, github: GitHub, refusal: (issue: I
       const copy = local.keepConflict(key, JSON.parse(here!) as unknown);
       store.log('views', `${viewLabel(key, here!)} was changed here and on GitHub: GitHub's version replaced the local one, which is kept in ${copy}`);
     }
+    // What GitHub changed is taken; what it holds only replaced stays as it is here.
+    if (value !== here && value !== undefined && here !== undefined) value = canonical(keepLocal(JSON.parse(here), JSON.parse(value)));
     if (value !== here) {
       local.putShared(key, value === undefined ? undefined : (JSON.parse(value) as unknown));
       report.pulled++;

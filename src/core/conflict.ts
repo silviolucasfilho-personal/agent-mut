@@ -60,6 +60,16 @@ export const seenAs = (text: Text): Seen => ({ local: stamp(text), issue: stamp(
 /** After a push: the text that was sent, and the text GitHub stored. */
 export const pushedAs = (sent: Text, stored: Text): Seen => ({ local: stamp(sent), issue: stamp(stored) });
 
+/**
+ * The issue's title and body as a pull takes them over `local`, and what is then seen: a field that differs only by the
+ * replaced paths stays as it is here.
+ */
+export function pulledOver(local: Text, issue: Text): Text & { seen: Seen } {
+  const field = (mine: string, theirs: string): string => (stripLocalPaths(lf(mine)) === stripLocalPaths(lf(theirs)) ? mine : theirs);
+  const text = { title: field(local.title, issue.title), body: field(local.body, issue.body) };
+  return { ...text, seen: pushedAs(text, issue) };
+}
+
 /** What a sync does with the title and body, taken together as one version. */
 export function compare(seen: Seen, local: Text, issue: Text): Verdict {
   const mine = textHash(local);

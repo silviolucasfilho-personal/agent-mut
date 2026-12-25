@@ -5,6 +5,7 @@
 
 import { accessSync, constants } from 'node:fs';
 import { delimiter, join } from 'node:path';
+import { cutText } from '../core/local-paths.ts';
 import type { Tool } from '../core/store.ts';
 
 export interface Harness {
@@ -249,7 +250,7 @@ export class HarnessChain {
     this.failures.push([nameOf(this.current), error.message.replace(PREAMBLE, '')]);
     if (this.at === this.ids.length - 1) {
       const room = Math.floor(ERRORS_ROOM / this.ids.length);
-      const each = this.failures.map(([name, said]) => `${name}: ${said.length > room ? `${said.slice(0, room - 1)}…` : said}`);
+      const each = this.failures.map(([name, said]) => `${name}: ${said.length > room ? `${cutText(said, room - 1)}…` : said}`);
       throw new Error(`No harness of the list can run. ${each.join('; ')}`);
     }
     const why = `${nameOf(this.current)} is not available (${error.message}); trying ${nameOf(this.ids[this.at + 1]!)}`;

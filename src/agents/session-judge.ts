@@ -7,7 +7,7 @@ import { roundSeconds } from '../core/ledger.ts';
 import { externalUse } from '../core/usage.ts';
 import type { Reported } from '../core/usage.ts';
 import type { AgentDef, Spec, Store } from '../core/store.ts';
-import { judge as judgeText, pushedAs, seenAs, textHash } from '../core/conflict.ts';
+import { judge as judgeText, pulledOver } from '../core/conflict.ts';
 import type { GitHub } from '../github/gh.ts';
 import { flushOutbox } from '../github/outbox.ts';
 import { dropTrailingBlock, splitIssueBody } from '../github/spec-block.ts';
@@ -78,9 +78,9 @@ async function pullText(store: Store, github: GitHub, id: string, issue: number)
   const spec = store.getSpec(id);
   if (!spec || (spec.seen ? judgeText(store, id, theirs) !== 'pull' : spec.dirty)) return;
   const latest = store.getSpec(id)!;
-  // The issue holds the local text with its paths replaced: the local text stays.
-  if (textHash(latest) === textHash(theirs)) return void store.saveSpec({ ...latest, seen: pushedAs(latest, theirs) });
-  store.saveSpec({ ...latest, ...theirs, seen: seenAs(theirs), updatedAt: now() });
+  const next = pulledOver(latest, theirs);
+  const changed = next.title !== latest.title || next.body !== latest.body;
+  store.saveSpec({ ...latest, ...next, ...(changed ? { updatedAt: now() } : {}) });
 }
 
 /** What the session is told, and the outcome of its step in the ledger. */

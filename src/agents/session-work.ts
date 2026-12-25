@@ -235,7 +235,7 @@ async function checkHandIn(context: Context, ref: string, claim: string, text: s
     if (!hasSpecHash(splitIssueBody(remote.body).text, known.specHash)) {
       throw new Error(`The text of #${issue} changed on GitHub since your take; give it up, take it again and rewrite the new text.`);
     }
-    if (hasSpecHash(text, known.judged))throw new Error(`This text of #${issue} was judged already; change it before you hand it in again.`);
+    if (hasSpecHash(text, known.judged)) throw new Error(`This text of #${issue} was judged already; change it before you hand it in again.`);
     // The brief holds GitHub's text, so the session never saw an edit that is only here: the rewrite must not replace it.
     const edited = spec.dirty && (!spec.seen || specHash(spec.body) !== specHash(spec.seen.local.body));
     if (edited && ![known.specHash, known.judged, known.written].some((hash) => hasSpecHash(spec.body, hash))) {

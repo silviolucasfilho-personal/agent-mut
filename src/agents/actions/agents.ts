@@ -42,7 +42,7 @@ function agentFromInput(input: unknown): { name: string; description: string; in
   const item = isRecord(input) ? input : {};
   const name = typeof item.name === 'string' ? item.name.trim().toLowerCase().replace(/[\s_]+/g, '-') : '';
   const description = typeof item.description === 'string' ? cutText(item.description.trim(), 300) : '';
-  const instructions = typeof item.instructions === 'string' ? item.instructions.trim().slice(0, 20_000) : '';
+  const instructions = typeof item.instructions === 'string' ? cutText(item.instructions.trim(), 20_000) : '';
   if (!AGENT_NAME.test(name)) throw new Error('An agent name is 2 to 40 lowercase letters, digits or hyphens, starting with a letter.');
   if (!instructions) throw new Error('An agent needs instructions.');
   return { name, description, instructions };
@@ -174,7 +174,7 @@ export const agentBuilder: Agent = {
         const langfuse = langfuseOf(context);
         // The text of the offered prompt ("Copy into", cut as an input is) came from Langfuse: nothing is written
         // there, also when the prompt changed since it was read or is longer than instructions can be.
-        if (wanted.instructions === existing?.langfusePrompt?.text.trim().slice(0, 20_000)) {
+        if (wanted.instructions === cutText(existing?.langfusePrompt?.text.trim() ?? '', 20_000)) {
           const saved = { ...context.store.getAgent(name)!, langfuseHash: instructionsHash(wanted.instructions) };
           context.store.saveAgent(saved);
           notePrompt(context.store, name, await checkPrompt(langfuse, saved));

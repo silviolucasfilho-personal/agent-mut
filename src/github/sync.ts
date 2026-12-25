@@ -17,8 +17,8 @@ import { flushOutbox } from './outbox.ts';
 import { refreshSteps } from './step-cache.ts';
 import { RUN_LABEL, refreshRuns } from './run-issue.ts';
 import { VIEWS_LABEL, syncViews } from './views-issue.ts';
-import { compare, judge, mark, pushedAs, sameAsStamp, seenAs, stamp, textHash } from '../core/conflict.ts';
-import { encodeJson, stripLocalPaths } from '../core/local-paths.ts';
+import { compare, judge, mark, pulledOver, pushedAs, sameAsStamp, seenAs, stamp, textHash } from '../core/conflict.ts';
+import { encodeJson, keepLocal, stripLocalPaths } from '../core/local-paths.ts';
 import type { Mark, Text, Verdict } from '../core/conflict.ts';
 import { MARKED_ON_GITHUB, applyFields, emptyFields, localFields, mergeBlock, sameField, sameFields, withField, writtenBase } from './block-merge.ts';
 import { joinDamagedBody, joinIssueBody, splitIssueBody } from './spec-block.ts';
@@ -329,7 +329,7 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
     const next = defaults ? remoteFlow : normalizeFlow({ ...remoteFlow, budgets: budgetsInput(merged) });
     if (encodeJson(next) !== encodeJson(store.flow)) {
       if (!(await editedByAdmin(store, github, remote))) return;
-      store.setFlow(next, { dirty: false, issue: remote.number });
+      store.setFlow(keepLocal(store.flow, next), { dirty: false, issue: remote.number });
       report.pulled++;
     }
     say();
@@ -459,15 +459,15 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
       const role = shared ? shared.role : local?.role;
       next = {
         name,
-        description: shared ? shared.description : typeof definition.description === 'string' ? definition.description : '',
-        instructions: shared ? shared.instructions : normalizeText(definition.instructions as string),
+        description: keepLocal(local?.description, shared ? shared.description : typeof definition.description === 'string' ? definition.description : ''),
+        instructions: keepLocal(local?.instructions, shared ? shared.instructions : normalizeText(definition.instructions as string)),
         tools,
         ...(role ? { role } : {}),
         ...(external ? { external } : {}),
         harness,
         ...(fallbacks ? { fallbacks } : {}),
         model,
-        interface: shared ? shared.interface : local?.interface,
+        interface: shared ? keepLocal(local?.interface, shared.interface) : local?.interface,
         ...(local ? { langfuseHash: local.langfuseHash, langfuseShared: local.langfuseShared } : { langfuseHash: copied, langfuseShared: copied }),
         ...(local?.langfusePrompt ? { langfusePrompt: local.langfusePrompt } : {}),
         issue: issue.number,
@@ -791,8 +791,6 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
       let pulled = false;
       // With a "last seen" the comparison says what happens to the title and body; without one, today's rule does.
       const theirs = { title, body };
-      // An issue that holds the local text with its paths replaced never replaces it.
-      const samePosted = textHash(local) === textHash(theirs);
       let verdict: Verdict | undefined;
       if (local.seen) verdict = judge(store, local.id, theirs);
       else if (textHash(local) === textHash(theirs)) store.saveSpec({ ...local, seen: seenAs(theirs) });
@@ -811,7 +809,7 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
         const humanNeeded = held ? current.humanNeeded : remote.labels.includes(HUMAN_LABEL) ? (current.humanNeeded ?? MARKED_ON_GITHUB) : undefined;
         const next: Spec = {
           ...current,
-          ...(pullText ? (samePosted ? { seen: pushedAs(current, theirs) } : { title, body, seen: seenAs(theirs) }) : {}),
+          ...(pullText ? pulledOver(current, theirs) : {}),
           ...(pullRest
             ? { column, archived, humanNeeded, humanQuestions: humanNeeded === undefined ? undefined : current.humanQuestions, url: remote.url, dirty: current.dirty || relabel, remoteUpdatedAt: remote.updatedAt, seenRest: remoteRest }
             : {}),
@@ -1109,7 +1107,7 @@ export function keepMine(store: Store, github: GitHub, id: string, who: string):
     const unsent = mineText && textHash(latest) !== textHash(sent);
     store.saveSpec({
       ...latest,
-      ...(theirsOnly ? { title: theirs.title, body: theirs.body, seen: seenAs(theirs) } : {}),
+      ...(theirsOnly ? pulledOver(latest, theirs) : {}),
       theirs: undefined,
       damaged: undefined,
       replaceBlock: undefined,
@@ -1136,7 +1134,7 @@ export function takeTheirs(store: Store, github: GitHub, id: string, who: string
     const { spec, remote, theirs, block } = await reread(store, github, id);
     // A conflict of block fields only: a local text edit that the issue did not change is no part of it, and stays to be pushed.
     const mineOnly = spec.theirs?.fields !== undefined && spec.seen !== undefined && compare(spec.seen, spec, theirs) === 'push';
-    let next: Spec = { ...spec, ...(mineOnly ? { dirty: true } : { ...theirs, seen: seenAs(theirs) }), theirs: undefined, taken: (spec.taken ?? 0) + 1, updatedAt: new Date().toISOString() };
+    let next: Spec = { ...spec, ...(mineOnly ? { dirty: true } : pulledOver(spec, theirs)), theirs: undefined, taken: (spec.taken ?? 0) + 1, updatedAt: new Date().toISOString() };
     if (block.state === 'valid') {
       const local = localFields(spec);
       const { merged, conflicts } = mergeBlock(spec.seenBlock, local, block.fields);

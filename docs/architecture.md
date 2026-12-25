@@ -157,9 +157,10 @@ the text before it (other than a flag such as `-I`, an escaped line break or a t
 Outside a code block, GitHub's Markdown does not show `<tmp>`.
 
 What is on this machine keeps the full text. A sync compares local text in its replaced form with what GitHub holds, so
-a difference that is only the replacement posts nothing and overwrites nothing. When somebody edits such a text on
-GitHub, it is pulled as any edit is, with the replaced paths. Comments posted before are not rewritten;
-`agent-mut local-paths` lists those that hold a local path of this machine.
+a difference that is only the replacement posts nothing and overwrites nothing. A pull decides this field by field (a
+title, a body, an agent's description or instructions, each string of the flow or of a view): what somebody edited on
+GitHub is pulled, with the replaced paths it holds, and the other fields keep their full text. Comments posted before
+are not rewritten; `agent-mut local-paths` lists those that hold a local path of this machine.
 
 ## Limits
 

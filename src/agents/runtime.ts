@@ -8,6 +8,7 @@ import type { Bus } from '../bus/bus.ts';
 import type { DoctorDeps } from '../cli/doctor.ts';
 import type { Git } from '../core/iteration.ts';
 import { UsageSum, roundSeconds } from '../core/ledger.ts';
+import { cutText } from '../core/local-paths.ts';
 import type { Store } from '../core/store.ts';
 import type { AutoSync } from '../github/autosync.ts';
 import type { GitHub } from '../github/gh.ts';
@@ -162,7 +163,7 @@ function tracedCall<T>(
 /** A trimmed string from untrusted action context; anything else is ''. */
 export function textOf(input: JsonObject, key: string, max = 20_000): string {
   const value = input[key];
-  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+  return typeof value === 'string' ? cutText(value.trim(), max) : '';
 }
 
 export class Runtime {

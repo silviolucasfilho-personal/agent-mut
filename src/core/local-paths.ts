@@ -142,6 +142,28 @@ export function stripValues<T>(value: T): T {
  */
 export const encodeJson = (value: unknown, indent?: number): string => JSON.stringify(stripValues(value), null, indent);
 
+const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * `theirs`, read from GitHub, with `mine` wherever the two differ only by the replaced paths: field by field, so that
+ * an edit of one there never rewrites the full paths of another here. Entries of a list are matched by what they say,
+ * then by `id`, then by place.
+ */
+export function keepLocal<T>(mine: unknown, theirs: T): T {
+  if (mine === undefined || theirs === undefined) return theirs;
+  if (encodeJson(mine) === encodeJson(theirs)) return mine as T;
+  if (Array.isArray(theirs)) {
+    if (!Array.isArray(mine)) return theirs;
+    return theirs.map((item: unknown, i) => {
+      const id = isObject(item) ? item.id : undefined;
+      const same = mine.find((entry) => encodeJson(entry) === encodeJson(item)) ?? (id === undefined ? mine[i] : mine.find((entry) => isObject(entry) && entry.id === id));
+      return keepLocal(same, item);
+    }) as T;
+  }
+  if (!isObject(mine) || !isObject(theirs)) return theirs;
+  return Object.fromEntries(Object.entries(theirs).map(([key, item]) => [key, keepLocal(mine[key], item)])) as T;
+}
+
 /**
  * The first `max` characters of a text that may be posted. A cut that falls inside a root moves before it, so that no
  * half of a root, which would not be replaced, gets through.

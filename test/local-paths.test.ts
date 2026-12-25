@@ -1,11 +1,15 @@
 // Local paths are stripped from what goes to GitHub, and nowhere else.
 
 import assert from 'node:assert/strict';
-import { mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { runColumnAgentOutcome } from '../src/agents/builtin.ts';
 import { tail } from '../src/agents/checks.ts';
+import { HarnessChain, HarnessError } from '../src/agents/harness.ts';
+import { followStep } from '../src/agents/pipeline.ts';
 import { delegate, handInTask, takeTask } from '../src/agents/session-tasks.ts';
 import { Bus } from '../src/bus/bus.ts';
 import { encodeComment, encodeStepComment, parseComment } from '../src/bus/marker.ts';
@@ -16,8 +20,8 @@ import { createGitHub } from '../src/github/gh.ts';
 import type { GitHub, RunResult } from '../src/github/gh.ts';
 import { withoutLocalPaths } from '../src/github/pathless.ts';
 import { joinIssueBody, splitIssueBody } from '../src/github/spec-block.ts';
-import { syncAll } from '../src/github/sync.ts';
-import { FakeGitHub, tempProject, workspace } from './helpers.ts';
+import { extractJsonBlock, syncAll } from '../src/github/sync.ts';
+import { FakeGitHub, FakeLlm, tempProject, workspace } from './helpers.ts';
 
 const HOME = '/Users/x';
 const PROJECT = '/Users/x/workspace/agent-mut';
@@ -136,17 +140,16 @@ test('no write to GitHub holds a local path', async () => {
   const { fake, github, sent } = guarded();
   const { store, runtime } = workspace({ dir, github });
   store.saveAgent({ name: 'helper', description: 'Helps.', instructions: `Read ${dir}/docs.`, tools: [], dirty: true });
-  // A failed step and a "human needed" stop: the comment, the reason and the questions in the hidden block.
-  const spec = store.createSpec({ title: `Login in ${dir}`, column: 'plan', body: `## Check results\n\nfailed:\n${PATHS}` });
+  // A "human needed" stop: the reason and the questions in the hidden block.
+  const spec = store.createSpec({ title: `Login in ${dir}`, column: 'plan', body: PATHS });
   store.saveSpec({
     ...store.getSpec(spec.id)!,
     humanNeeded: `the step failed:\n${PATHS}`,
     humanQuestions: { askedBy: 'planner', askedAt: '2026-01-01T00:00:00.000Z', questions: [{ id: 'q1', text: `Keep ${dir}/a?`, kind: 'text' }] },
-    pendingComments: [`**planner** (agent-mut agent): the step failed: ${PATHS}`, `**critic** (agent-mut agent): see ${PATHS}`],
   });
   await syncAll(store, github);
   const issue = store.getSpec(spec.id)!.issue!;
-  // A failed step's record, a pull request, its review and a bus message.
+  // A step's record, a pull request, its review and a bus message.
   await github.createComment(issue, encodeStepComment({ v: 1, id: 'r-1', agent: 'planner', title: PATHS }));
   await github.createPullRequest({ head: 'b', base: 'main', title: `Fix ${dir}/a`, body: PATHS });
   await github.commentPullRequest(1, PATHS);
@@ -164,7 +167,115 @@ test('no write to GitHub holds a local path', async () => {
   assert.ok(sent.some((call) => call.args.includes('src/a.ts:3')));
   // The local record keeps the full path.
   assert.equal(store.getSpec(spec.id)!.humanNeeded, `the step failed:\n${PATHS}`);
-  assert.equal(store.getSpec(spec.id)!.body, `## Check results\n\nfailed:\n${PATHS}`);
+  assert.equal(store.getSpec(spec.id)!.body, PATHS);
+});
+
+const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+test('a failed step, a failed check and a critic comment reach GitHub without local paths', async () => {
+  const repo = tempProject();
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.email', 'dev@example.com');
+  git(repo, 'config', 'user.name', 'Dev');
+  writeFileSync(join(repo, '.gitignore'), '.agent-mut/\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'first');
+  useProjectPaths(repo);
+  const paths = `Error in ${repo}/src/a.ts:3\n\tat ${homedir()}/.cache/x`;
+  const { github, sent } = guarded();
+  const llm = new FakeLlm([{ body: 'Plan.', comment: 'Planned.' }, { verdict: 'pass', findings: [], summary: paths }]);
+  const execute = async (): Promise<RunResult> => ({ code: 1, stdout: paths, stderr: '' });
+  const { store, runtime } = workspace({ dir: repo, github, llm, checks: { execute, developerDir: null } });
+  store.saveAgent({ name: 'writer', description: 'Writes.', instructions: 'Write.', tools: [], dirty: true });
+  store.saveAgent({ name: 'judge', description: 'Judges.', instructions: 'Judge.', tools: ['read'], role: 'critic', dirty: true });
+  store.saveAgent({ name: 'builder', description: 'Builds.', instructions: 'Build.', tools: ['read', 'edit', 'run'], dirty: true });
+  const columns = store.flow.columns.map((c) => (c.id === 'plan' ? { ...c, agent: 'writer', critics: ['judge'] } : c.id === 'build' ? { ...c, agent: 'builder', critics: [] } : c));
+  store.setFlow({ ...store.flow, columns, checks: { install: [], commands: [['npm', 'test']], timeoutSeconds: 5 } }, { dirty: true });
+  const [judged, failing, built] = (['plan', 'plan', 'build'] as const).map((column, i) => store.createSpec({ title: `Spec ${i}`, body: 'Text.', column }).id) as [string, string, string];
+  await syncAll(store, github);
+
+  // The critic's comment.
+  await runColumnAgentOutcome(runtime.context, judged);
+  // A step that fails, and the "human needed" stop that follows it.
+  llm.json = async () => {
+    throw new Error(paths);
+  };
+  const outcome = await runColumnAgentOutcome(runtime.context, failing);
+  const column = store.flow.columns.find((c) => c.id === 'plan')!;
+  await followStep(runtime.context, failing, { flow: store.flow, column, outcome, rounds: 0, maxRounds: 3, actor: 'writer', critics: {} });
+  // A check that fails on the builder's change until the attempts run out.
+  llm.worker = (request) => {
+    writeFileSync(join(request.cwd, 'new.txt'), 'new\n');
+    return { answer: { comment: 'Done.' }, denied: [] };
+  };
+  await runColumnAgentOutcome(runtime.context, built);
+  await syncAll(store, github);
+
+  const all = sent.map((call) => call.args).join('\n');
+  for (const call of sent) clean(call.args);
+  assert.match(all, /\(agent-mut critic\)/);
+  assert.match(all, /writer failed: Error in src\/a\.ts:3/);
+  assert.match(all, /The end of its output/);
+  // The local records keep the full paths, the one of the failed step too.
+  assert.ok(store.steps().some((step) => step.kind === 'step' && step.spec === failing &&step.reason?.includes(`${repo}/src/a.ts:3`)));
+  assert.ok(store.getSpec(failing)!.humanNeeded!.includes(`${repo}/src/a.ts:3`));
+  assert.ok(store.getSpec(built)!.body.includes(`${repo}/src/a.ts:3`));
+});
+
+test('an edit of one field on GitHub leaves the full paths of the others', async () => {
+  const { fake, github } = guarded();
+  const store = new Store(tempProject());
+  const project = store.projectDir;
+  useProjectPaths(project);
+  const spec = store.createSpec({ title: 'Login', body: `See ${project}/src/a.ts.` });
+  store.saveAgent({ name: 'helper', description: 'Helps.', instructions: `Read ${project}/docs.`, tools: [], dirty: true });
+  store.setFlow({ ...store.flow, checks: { install: [], commands: [[`${project}/bin/check`]], timeoutSeconds: 5 } }, { dirty: true });
+  await syncAll(store, github);
+  await fake.editIssue(store.getSpec(spec.id)!.issue!, { title: 'Sign in' });
+  const agent = await fake.getIssue(store.getAgent('helper')!.issue!);
+  await fake.editIssue(agent.number, { body: agent.body.replaceAll('Helps.', 'Helps more.') });
+  const [shared] = await fake.listIssues('agent-mut:flow', 'open');
+  const flow = extractJsonBlock(shared!.body) as { columns: Array<{ title: string }> };
+  flow.columns[0]!.title = 'Ideas';
+  await fake.editIssue(shared!.number, { body: '```json\n' + JSON.stringify(flow) + '\n```' });
+  await syncAll(store, github);
+
+  assert.deepEqual([store.getSpec(spec.id)!.title, store.getSpec(spec.id)!.body], ['Sign in', `See ${project}/src/a.ts.`]);
+  assert.deepEqual([store.getAgent('helper')!.description, store.getAgent('helper')!.instructions], ['Helps more.', `Read ${project}/docs.`]);
+  assert.equal(store.flow.columns[0]!.title, 'Ideas');
+  assert.deepEqual(store.flow.checks!.commands, [[`${project}/bin/check`]]);
+});
+
+test('a cut of the errors of unavailable harnesses leaves no half of a root', async () => {
+  const chain = new HarnessChain(['claude-code', 'pi'], () => true);
+  const failing = async (): Promise<never> => {
+    throw new HarnessError(`${'x'.repeat(70)} ${dir}/a`, 'out-of-credit');
+  };
+  // Nothing of the path is left: the cut fell inside it, so the whole of it went.
+  await assert.rejects(chain.call(failing), (error: Error) => error.message.includes('x'.repeat(70)) && !error.message.includes('/'));
+});
+
+test('the real client lists the comments of issues and of pull requests with their reviews, reading only', async () => {
+  const calls: string[][] = [];
+  const gh = createGitHub('owner/project', dir, async (_command, args): Promise<RunResult> => {
+    calls.push(args);
+    const path = args[1]!.replace('repos/owner/project/', '').split('?')[0]!;
+    const rows: Record<string, unknown[]> = {
+      'issues/comments': [{ html_url: 'u1', body: 'one' }],
+      'pulls/comments': [{ html_url: 'u2', body: 'two' }],
+      pulls: [{ number: 7 }],
+      'pulls/7/reviews': [{ html_url: 'u3', body: null }],
+    };
+    // `--slurp` gives one list per page.
+    return { code: 0, stdout: JSON.stringify([rows[path] ?? []]), stderr: '' };
+  });
+  assert.deepEqual(await gh.listPostedComments(), [
+    { url: 'u1', body: 'one' },
+    { url: 'u2', body: 'two' },
+    { url: 'u3', body: '' },
+  ]);
+  assert.equal(calls.length, 4);
+  for (const args of calls) assert.deepEqual([args[0], ...args.slice(2)], ['api', '--paginate', '--slurp']);
 });
 
 test('a sync after such a post posts nothing, changes nothing and marks no spec as changed', async () => {

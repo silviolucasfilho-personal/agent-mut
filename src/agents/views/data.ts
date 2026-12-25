@@ -502,7 +502,7 @@ export function conflictData(spec: Spec): Array<{ fields: string; mineTitle: str
   const { theirs } = spec;
   if (!theirs) return [];
   const differs = (mine: string, other: string): boolean => stripLocalPaths(mine.replace(/\r\n/g, '\n')) !== stripLocalPaths(other);
-  const differ = [differs(spec.title, theirs.title) && 'Title', differs(spec.body, theirs.body) && 'Text',...(theirs.fields ?? []).map((field) => FIELD_NAMES[field])];
+  const differ = [differs(spec.title, theirs.title) && 'Title', differs(spec.body, theirs.body) && 'Text', ...(theirs.fields ?? []).map((field) => FIELD_NAMES[field])];
   return [{ fields: `Differs: ${differ.filter(Boolean).join(', ')}`, mineTitle: spec.title, mine: spec.body, theirsTitle: theirs.title, theirs: theirs.body }];
 }
 
