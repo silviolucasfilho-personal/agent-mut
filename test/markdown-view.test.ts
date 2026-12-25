@@ -76,3 +76,12 @@ test('large and unusual files are parsed quickly and without a stack overflow', 
     assert.ok(Date.now() - started < 10_000, `${input.slice(0, 20)} took too long`);
   }
 });
+
+test('many short rows under a wide table header are not all filled up to its width', () => {
+  const input = `${'|a'.repeat(100)}|\n${'|-'.repeat(100)}|\n${'|\n'.repeat(500_000)}`;
+  const started = Date.now();
+  for (const out of [documentHtml(input), documentMarkdown(input)]) assert.ok(out.length < 6_000_000, `${out.length} characters`);
+  assert.ok(Date.now() - started < 10_000, 'took too long');
+  // The bound is per document, so the next one is filled again.
+  assert.match(documentHtml('| a | b |\n|---|---|\n| 1 |'), /<tr><td>1<\/td><td><\/td><\/tr>/);
+});

@@ -384,6 +384,10 @@ export async function render(ctx: CommandContext): Promise<number> {
   let history: string | undefined;
   // `--file` shows one Markdown file in the Files tab, so it is that tab.
   let tab = values.tab;
+  if (values.file !== undefined && (values.spec !== undefined || values.screen !== undefined || (tab !== undefined && tab.trim().toLowerCase() !== 'files'))) {
+    process.stderr.write('--file shows a file in the Files tab: it cannot be combined with --spec, --screen or another --tab.\n');
+    return 2;
+  }
   if (values.spec !== undefined) {
     // A spec is read from the files (the running workspace saves every change), so
     // that looking at one does not open a panel in somebody's browser.

@@ -7,8 +7,10 @@ const MAX_NEST = 20;
 const MAX_LABEL_NEST = 4;
 /** The longest `(...)` of a link that may hold a title. */
 const MAX_TITLED = 2000;
-/** The most cells a short table row is filled up to. */
-const MAX_FILLED = 100;
+/** The most empty cells added to the short rows of all tables of a document together. */
+const MAX_FILLED = 10_000;
+/** What is left of them for the document being parsed. */
+let fill = MAX_FILLED;
 
 const LINK = /^(https?:\/\/|mailto:)/i;
 const IMAGE = /^https:\/\//i;
@@ -147,13 +149,18 @@ function parseBlocks(lines, depth) {
     } else if (tableAt(lines, i)) {
       const rows = [cellsOf(line)];
       for (i += 2; i < lines.length && !blank(lines[i]) && lines[i].includes('|'); i++) rows.push(cellsOf(lines[i]));
-      // Every cell is kept: a long row widens the header, and a short one is filled up to the first row's width. That is
-      // bounded, so that one very wide row cannot multiply the cells of all the others.
-      const columns = Math.min(rows[0].length, MAX_FILLED);
+      // Every cell is kept: a long row widens the header, and a short one is filled up to the first row's width. The
+      // filling is bounded for the whole document, so that many short rows under a wide one cannot multiply the cells.
+      const columns = rows[0].length;
       const width = rows.reduce((most, row) => Math.max(most, row.length), 0);
       const inline = (row, length) => Array.from({ length: Math.max(length, row.length) }, (_, n) => parseInline(row[n] ?? ''));
+      const filled = (row) => {
+        const added = Math.min(Math.max(columns - row.length, 0), fill);
+        fill -= added;
+        return inline(row, row.length + added);
+      };
       const [header, ...body] = rows;
-      blocks.push({ type: 'table', header: inline(header, width), rows: body.map((row) => inline(row, columns)) });
+      blocks.push({ type: 'table', header: inline(header, width), rows: body.map(filled) });
     } else {
       const text = [line];
       for (i++; i < lines.length && !blank(lines[i]) && !interrupts(lines, i); i++) text.push(lines[i]);
@@ -170,6 +177,7 @@ function parseBlocks(lines, depth) {
 
 /** The blocks of a document; front matter at its very start is a code block. */
 export function parseDocument(source) {
+  fill = MAX_FILLED;
   const lines = String(source).split(/\r\n?|\n/);
   if (lines[0]?.trimEnd() === '---') {
     const end = lines.findIndex((line, n) => n > 0 && line.trimEnd() === '---');

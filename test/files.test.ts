@@ -141,4 +141,9 @@ test('render prints the list and a file, and refuses the same paths', async () =
     assert.equal(refused.stderr.trim(), FILE_REFUSED);
     assert.equal(refused.stdout, '');
   }
+  for (const other of [['--tab', 'board'], ['--spec', 's1'], ['--screen', 'x']]) {
+    const mixed = await cli(dir, ['render', '--file', 'docs/a.md', ...other]);
+    assert.equal(mixed.code, 2, other.join(' '));
+    assert.equal(mixed.stdout, '');
+  }
 });

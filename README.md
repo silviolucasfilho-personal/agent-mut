@@ -1393,6 +1393,8 @@ agent-mut render --tab files          # the list
 agent-mut render --file README.md     # one file
 ```
 
+`--file` cannot be combined with `--spec`, `--screen` or a `--tab` other than `files`.
+
 ### Insights
 
 The *Insights* tab, after *Activity*, shows how the agents are doing, from the step ledger alone (no Langfuse
