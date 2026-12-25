@@ -209,6 +209,11 @@ function inlineMarkdown(text) {
 
 const FLEX = { start: 'flex-start', center: 'center', end: 'flex-end', stretch: 'stretch', spaceBetween: 'space-between', spaceAround: 'space-around', spaceEvenly: 'space-evenly' };
 const keyOf = (component, scope) => `${component.id}|${scope}`;
+/** `disabledFor`: a control is off while the list bound in `value` holds one of `values`. */
+const isLocked = (component, scope, surface) => {
+  const lock = component.disabledFor;
+  return lock !== undefined && lock !== null && [].concat(resolve(lock.value, scope, surface) ?? []).some((item) => (lock.values ?? []).includes(String(item)));
+};
 
 // --- Components -------------------------------------------------------------
 
@@ -388,6 +393,8 @@ const renderers = {
       class: 'input',
       placeholder: textOf(resolve(component.placeholder, scope, surface)),
       dataset: { key: keyOf(component, scope) },
+      disabled: isLocked(component, scope, surface),
+      inputMode: component.variant === 'digits' ? 'numeric' : undefined,
       oninput: (event) => writeBinding(component, scope, surface, event.target.value),
     };
     let input;
@@ -423,7 +430,7 @@ const renderers = {
         }
       });
     }
-    const field = el('label', { class: `field${component.variant === 'number' ? ' field-narrow' : ''}` });
+    const field = el('label', { class: `field${component.variant === 'number' || component.variant === 'digits' ? ' field-narrow' : ''}` });
     field.append(el('span', { class: 'field-label' }, textOf(resolve(component.label, scope, surface))), input);
     return field;
   },
@@ -444,9 +451,7 @@ const renderers = {
     const selected = Array.isArray(current) ? current.map(String) : [];
     const multiple = component.variant === 'multipleSelection';
     const key = keyOf(component, scope);
-    // `disabledFor`: the whole picker is off while the list bound in `value` holds one of `values`.
-    const lock = component.disabledFor;
-    const locked = lock !== undefined && lock !== null && [].concat(resolve(lock.value, scope, surface) ?? []).some((item) => (lock.values ?? []).includes(String(item)));
+    const locked = isLocked(component, scope, surface);
     const toggle = (value) => {
       if (locked) return;
       const next = multiple ? (selected.includes(value) ? selected.filter((v) => v !== value) : [...selected, value]) : [value];

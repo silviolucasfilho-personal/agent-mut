@@ -162,7 +162,10 @@ class Renderer {
         const value = this.text(component.value, scope);
         const empty = oneLine(this.text(component.placeholder, scope)) || 'empty';
         const shown = !value ? `_${empty}_` : component.variant === 'obscured' ? '•••' : oneLine(value);
-        return `**${oneLine(this.text(component.label, scope))}:** ${shown}`;
+        const lock = isObject(component.disabledFor) ? component.disabledFor : undefined;
+        const held = lock ? [this.value(lock.value, scope)].flat() : [];
+        const off = Array.isArray(lock?.values) && lock.values.some((value) => held.includes(value));
+        return `**${oneLine(this.text(component.label, scope))}:** ${shown}${off ? ' (disabled)' : ''}`;
       }
       case 'CheckBox':
         return `${this.value(component.value, scope) === true ? '[x]' : '[ ]'} ${oneLine(this.text(component.label, scope))}`;

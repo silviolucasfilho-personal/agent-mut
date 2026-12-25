@@ -7,6 +7,7 @@ import type { Component } from '../../a2ui/protocol.ts';
 import type { Store } from '../../core/store.ts';
 import { agentNames } from '../../core/activity.ts';
 import { DONE_MODES } from '../../core/doneFilter.ts';
+import { DEFAULT_CRITIC_ROUNDS } from '../../core/flow.ts';
 import { stepsOptions } from '../../core/stepsView.ts';
 import type { StepsOptions } from '../../core/stepsView.ts';
 import { insightsTab } from './insights.ts';
@@ -190,7 +191,7 @@ export function iterationRow(ui: Builder, ctx: AppContext): string {
 
 export function flowTab(ui: Builder, ctx: AppContext): string {
   // Flow: the columns are edited in the data model and sent back whole.
-  const all = { columns: bind('/flow/columns') };
+  const all = { columns: bind('/flow/columns'), fromTab: true };
   const agentOptions = [{ label: 'No agent', value: 'none' }, ...ctx.store.agents().map((a) => ({ label: a.name, value: a.name }))];
   const criticOptions = ctx.store.agents().filter((a) => a.role === 'critic').map((a) => ({ label: a.name, value: a.name }));
   const flowRow = ui.add(
@@ -204,6 +205,11 @@ export function flowTab(ui: Builder, ctx: AppContext): string {
             'ChoicePicker',
             { label: 'Critics (need an agent)', options: criticOptions, value: bind('criticSel'), variant: 'multipleSelection', displayStyle: 'chips', weight: 3, disabledFor: { value: bind('agentSel'), values: ['none'] } },
             'flow_column_critics',
+          ),
+          ui.add(
+            'TextField',
+            { label: 'Critic rounds', placeholder: String(DEFAULT_CRITIC_ROUNDS), value: bind('criticRoundsText'), variant: 'digits', disabledFor: { value: bind('agentSel'), values: ['none'] } },
+            'flow_column_rounds',
           ),
           ui.add('TextField', { label: 'Limit', placeholder: 'none', value: bind('wip'), variant: 'number' }, 'flow_column_limit'),
           ui.add('CheckBox', { label: 'Closes the issue', value: bind('closes') }, 'flow_column_closes'),
