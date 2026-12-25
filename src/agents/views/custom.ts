@@ -148,8 +148,11 @@ function withViewLines(components: Component[], changes: Change[], root: string,
   let result = components;
   for (const change of activeViews(changes)) {
     const target = dataTarget(change.target);
-    if (!target || target.noLine || change.prop !== target.prop || change.target.startsWith(BOARD_COLUMN_PREFIX) || !inside.has(change.target)) continue;
-    const parent = result.find((component) => inside.has(component.id) && Array.isArray(component.children) && component.children.includes(change.target));
+    if (!target || change.prop !== target.prop || change.target.startsWith(BOARD_COLUMN_PREFIX) || !inside.has(change.target)) continue;
+    const holds = (id: string): Component | undefined => result.find((component) => inside.has(component.id) && Array.isArray(component.children) && component.children.includes(id));
+    // The line of the trace tree goes above the two panes, not between them.
+    const anchor = change.target === 'trace_nodes' && holds('trace_tree_split') ? 'trace_tree_split' : change.target;
+    const parent = holds(anchor);
     if (!parent) continue;
     const id = `sys_${keyOf({ id: change.target })}_view`;
     const all = showAll.has(change.target);
@@ -172,9 +175,10 @@ function withViewLines(components: Component[], changes: Change[], root: string,
     const list = result.find((component) => component.id === change.target)!;
     const ownEmpty = list.component === 'List' || list.component === 'DependencyGraph';
     const empty = bind(`/viewLines/${change.target}_empty`);
-    const above = ownEmpty ? [id] : [id, ui.add('Text', { text: empty, plain: true }, `${id}_empty`)];
+    // A caption with no text takes no room, so there is no gap while the view shows something.
+    const above = ownEmpty ? [id] : [id, ui.add('Text', { text: empty, variant: 'caption', plain: true }, `${id}_empty`)];
     result = result.map((component) => {
-      if (component === parent) return { ...component, children: (component.children as Json[]).flatMap((one) => (one === change.target ? [...above, one] : [one])) };
+      if (component === parent) return { ...component, children: (component.children as Json[]).flatMap((one) => (one === anchor ? [...above, one] : [one])) };
       return component === list && ownEmpty ? { ...component, emptyText: empty } : component;
     });
   }
@@ -242,7 +246,8 @@ export function customizeScreen(
     }
   }
   if (shownChanges.length > 0) {
-    if (screen.kind === 'tab') result = withViewLines(result, shownChanges, screen.root, showAll);
+    // A saved screen has no lines: its views are those it was saved with.
+    if (screen.kind !== 'saved') result = withViewLines(result, shownChanges, screen.root, showAll);
     // A list that shows all keeps its full data: it is not bound to the viewed data.
     result = bindViews(result, shownChanges.filter((change) => change.op !== 'data' || !showAll.has(change.target)), screen.root);
   }

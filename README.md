@@ -700,7 +700,7 @@ generated screen). Because the changes sit on top of the built-in tab, a new col
   directly before the previous shown one and ↓ directly after the next shown one (off on the first and last shown
   column); while the view sorts the columns both are off, and the tab says so. More lists take a view: the flow rules
   (`flow_rules_list`: `id`, `title`, `restrict`, `targetCount`, `criteria`; *Save rules* keeps the rules of the columns
-  a view hides) and, with no line above them, the Insights sections
+  a view hides), the Insights sections
   (`insights_sections`: `title`, `text`, `lineCount`, `linkCount`), the Traces of a spec
   (`traces_list`: `time`, `step`, `outcome`, `duration`, `cost`, `traceId`) and its History (`history_rows`: `time`,
   `agent`, `column`, `outcome`, `duration`, `reason`, `traceId`), the last two in the Spec editor's customization. The
@@ -709,8 +709,9 @@ generated screen). Because the changes sit on top of the built-in tab, a new col
   target, an unknown field or operator is refused with a reason and nothing is previewed. A stored view whose field no
   longer exists is skipped for that part and counted in
   the mark.
-- **The line and Show all.** Above the Dependencies graph and the Archived, Activity, Steps, Agents, Flow, flow rules and
-  Screens lists, a view that hides every item says so in place of the list, and every view shows a
+- **The line and Show all.** Above the Dependencies graph, the Archived, Activity, Steps, Agents, Flow, flow rules,
+  Screens and Insights lists, the Traces and History of a spec and the trace tree, a view that hides every item says so
+  in place of the list, and every view shows a
   line in words, for example "Showing 4 of 31: dependency count is more than 0, sorted by title" (on the graph, N counts
   the specs the filter matches, not the neighbors `withNeighbors` adds). *Show all* shows the full data for now: it is
   kept in memory only, stores nothing, and the line then says "Showing all 31 (not applied: …)" with *Back to the

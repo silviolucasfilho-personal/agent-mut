@@ -21,7 +21,10 @@ import type { CustomScreen, CustomizeReply, CustomizeSession } from './views/cus
 import { applyChanges, screenOf, validateChanges } from '../core/customize.ts';
 import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyView } from '../core/dataview.ts';
 import type { Change } from '../core/customize.ts';
-import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, traceView, screenFields, agentData, archivedData, boardData, commentData, conflictData, damagedData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines, viewTraceRows } from './views/data.ts';
+import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, traceView, screenFields, agentData, archivedData, boardData, commentData, conflictData, damagedData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines, viewTraceRows, historyRowFields, rowCount, traceRowFields, treeCount } from './views/data.ts';
+import type { ViewCount } from './views/data.ts';
+import type { DataView } from '../core/dataview.ts';
+import { specHistory } from '../core/specHistory.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
 import type { ActivityView } from './views/data.ts';
@@ -30,7 +33,8 @@ import type { EditorDeps } from './views/panels.ts';
 import { ACTIVITY_PAGE, agentNames } from '../core/activity.ts';
 import { MAX_LOG } from '../core/store.ts';
 import { insights } from '../core/insights.ts';
-import { DEFAULT_PERIOD, insightsData, periodSince } from './views/insights.ts';
+import { DEFAULT_PERIOD, insightsData, insightsRows, periodSince } from './views/insights.ts';
+import type { Insights } from '../core/insights.ts';
 import { DEFAULT_DONE_MODE } from '../core/doneFilter.ts';
 import type { DoneMode } from '../core/doneFilter.ts';
 import type { Period } from './views/insights.ts';
@@ -224,7 +228,7 @@ export class Dashboard {
     const base = mode === 'update' ? mergeById(this.baseOf.get(surfaceId) ?? [], components) : components;
     this.baseOf.set(surfaceId, base);
     // The stored components keep their views (`base`); the surface lists the rows of each view (`/views`).
-    return bindViews(customizeScreen(base, this.views, screen, this.resetAsked, this.customizing, undefined, this.customizeReplies));
+    return bindViews(customizeScreen(base, this.views, screen, this.resetAsked, this.customizing, this.showingAll, this.customizeReplies));
   }
 
   /** The rows of the components with a view in a generated surface: those of the saved screen as customized, or the model's. */
@@ -356,7 +360,12 @@ export class Dashboard {
     const count = ++this.traceReadCount;
     // The rows stay while their costs are read.
     if (cost) this.surfaces.setData(EDITOR_SURFACE, '/traces/state', READING_LANGFUSE);
-    else this.surfaces.setData(EDITOR_SURFACE, '/traces', { state: READING_LANGFUSE, rows: [] });
+    else {
+      this.surfaces.setData(EDITOR_SURFACE, '/traces', { state: READING_LANGFUSE, rows: [] });
+      // The list is empty now: no count of the rows of an earlier read.
+      this.readTraceRows = undefined;
+      this.refreshPanelLines('spec-editor', EDITOR_SURFACE);
+    }
     const read = await this.traceReads.rows(spec.issue, cost);
     if (count !== this.traceReadCount || this.editingSpec !== id) return;
     if (!read.ok) return this.surfaces.setData(EDITOR_SURFACE, '/traces', { state: read.message, rows: [] });
@@ -366,6 +375,7 @@ export class Dashboard {
     // The rows as read are kept, so that a new view of the list (a preview, a save, a reset) needs no new read.
     this.readTraceRows = { id, rows: shownRows };
     this.surfaces.setData(EDITOR_SURFACE, '/traces', { ...data, rows: viewTraceRows(this.readTraceRows.rows, this.viewChanges('spec-editor')), showCosts: rows.length > 0 ? [{ id }] : [] });
+    this.refreshPanelLines('spec-editor', EDITOR_SURFACE);
   }
 
   /**
@@ -389,6 +399,7 @@ export class Dashboard {
     this.surfaces.setData(TRACE_TREE_SURFACE, '/tree/text', '');
     // A `data` change on the tree adds `view`, the nodes it keeps and their parents; `nodes` stay whole for the selection.
     this.surfaces.setData(TRACE_TREE_SURFACE, '/trace', { nodes, expanded, selected: root.id, detail: root.detail, ...traceView(nodes, this.viewChanges('trace-tree')) });
+    this.refreshPanelLines('trace-tree', TRACE_TREE_SURFACE);
   }
 
   /** Selects a node of the open trace tree (the `Tree`'s action) and shows its detail beside the tree. */
@@ -622,13 +633,17 @@ export class Dashboard {
   setInsightsPeriod(period: Period): void {
     this.insightsPeriod = period;
     this.surfaces.setData(APP_SURFACE, '/insights', this.insightsView());
+    this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
   }
 
   /** The figures of the Insights tab, computed now from every ledger entry; titles come from the specs. */
   private insightsView(): JsonObject {
+    return insightsData(this.insightsResult(), (issue) => this.store.specByIssue(issue)?.title, this.insightsPeriod, this.viewChanges('insights'));
+  }
+
+  private insightsResult(): Insights {
     const now = this.clock();
-    const result = insights(this.store.steps(), { since: periodSince(this.insightsPeriod, now), now });
-    return insightsData(result, (issue) => this.store.specByIssue(issue)?.title, this.insightsPeriod, this.viewChanges('insights'));
+    return insights(this.store.steps(), { since: periodSince(this.insightsPeriod, now), now });
   }
 
   // Spec editor
@@ -658,6 +673,7 @@ export class Dashboard {
     this.deps = { sel: [...(spec.dependencies ?? [])], picker: DEFAULT_DEP_PICKER };
     this.surfaces.create(EDITOR_SURFACE, this.editorOf(id), { spec: editorData(this.store, spec, this.traceLink), traces, history, conflictNote: '' });
     this.editing = { id, updatedAt: spec.updatedAt, running: this.store.running.has(id) };
+    this.refreshPanelLines('spec-editor', EDITOR_SURFACE);
     this.refreshChatPanel();
     // Opening the panel is one of the two moments the traces are read; the other is Refresh. The read never throws.
     if (reads) void this.readTraces(id).catch(() => {});
@@ -1235,7 +1251,10 @@ export class Dashboard {
    */
   private refreshHistory(): void {
     const id = this.editingSpec;
-    if (id) this.surfaces.setData(EDITOR_SURFACE, '/history', historyData(this.store, id, this.traceUrl, this.viewChanges('spec-editor')));
+    if (id) {
+      this.surfaces.setData(EDITOR_SURFACE, '/history', historyData(this.store, id, this.traceUrl, this.viewChanges('spec-editor')));
+      this.refreshPanelLines('spec-editor', EDITOR_SURFACE);
+    }
     if (this.answering && this.surfaces.has(ANSWER_SURFACE)) this.surfaces.setData(ANSWER_SURFACE, '/history', historyData(this.store, this.answering, this.traceUrl));
   }
 
@@ -1419,6 +1438,7 @@ export class Dashboard {
     const changes = this.viewChanges('spec-editor');
     this.surfaces.setData(EDITOR_SURFACE, '/history/rows', (historyData(this.store, id, this.traceUrl, changes) as { rows: Json }).rows);
     if (this.readTraceRows?.id === id) this.surfaces.setData(EDITOR_SURFACE, '/traces/rows', viewTraceRows(this.readTraceRows.rows, changes));
+    this.refreshPanelLines('spec-editor', EDITOR_SURFACE);
   }
 
   /** The viewed trace tree, at `/trace/view`, after its view changed (a preview, a save or a reset); the full nodes are as they were. */
@@ -1426,13 +1446,38 @@ export class Dashboard {
     const nodes = (this.surfaces.data(TRACE_TREE_SURFACE) as { trace?: { nodes?: TreeNode[] } } | undefined)?.trace?.nodes;
     if (!nodes || nodes.length === 0) return;
     this.surfaces.setData(TRACE_TREE_SURFACE, '/trace/view', traceView(nodes, this.viewChanges('trace-tree')).view ?? { nodes });
+    this.refreshPanelLines('trace-tree', TRACE_TREE_SURFACE);
   }
 
   /** The line above each viewed list, at `/viewLines`: "Showing N of M: ..." (or all, with Show all). */
   private viewLinesModel(): JsonObject {
     const lines: JsonObject = {};
-    for (const screen of new Set(Object.values(VIEW_LINE_SCREENS))) Object.assign(lines, viewLines(this.store, this.lineChanges(screen), this.showingAll, this.activityView, this.stepsFilter, () => this.views.list()));
+    // The lines of a panel are in the panel's own data (`refreshPanelLines`).
+    const panels = new Set(CUSTOM_MODALS.map((modal) => modal.id));
+    for (const screen of new Set(Object.values(VIEW_LINE_SCREENS))) if (!panels.has(screen)) Object.assign(lines, this.linesOf(screen));
     return lines;
+  }
+
+  private linesOf(screen: string): JsonObject {
+    return viewLines(this.store, this.lineChanges(screen), this.showingAll, this.activityView, this.stepsFilter, () => this.views.list(), (target, view) => this.heldCount(target, view));
+  }
+
+  /** The count of a list that is not in the store: the Insights sections and the lists of the panels. */
+  private heldCount(target: string, view: DataView): ViewCount | undefined {
+    if (target === 'insights_sections') return rowCount(insightsRows(this.insightsResult(), (issue) => this.store.specByIssue(issue)?.title), view, 'insightsSection');
+    const id = this.editingSpec;
+    if (target === 'history_rows') return id ? rowCount(specHistory(this.store.steps(), id).rows.map(historyRowFields), view, 'historyRow') : undefined;
+    if (target === 'traces_list') return id && this.readTraceRows?.id === id ? rowCount(this.readTraceRows.rows.map(traceRowFields), view, 'issueTrace') : undefined;
+    if (target === 'trace_nodes') {
+      const nodes = (this.surfaces.data(TRACE_TREE_SURFACE) as { trace?: { nodes?: TreeNode[] } } | undefined)?.trace?.nodes;
+      return nodes && nodes.length > 0 ? treeCount(nodes, view) : undefined;
+    }
+    return undefined;
+  }
+
+  /** Sets `/viewLines` of an open panel that has a view, so that its lines follow what its lists hold. */
+  private refreshPanelLines(screen: string, surface: string): void {
+    if (this.surfaces.has(surface) && activeViews(this.lineChanges(screen)).length > 0) this.surfaces.setData(surface, '/viewLines', this.linesOf(screen));
   }
 
   /** A new preview, a save or a reset changes the views of a tab: its lists show their views again. */

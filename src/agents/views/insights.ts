@@ -115,7 +115,11 @@ export const insightsSectionFields = (s: InsightsSection): Record<string, unknow
   linkCount: s.links.length,
 });
 
-/** The same figures as text, for `agent-mut insights`: each heading, then its rows indented. */
+/** The fields of every section of the tab, before any view; none for an empty period. */
+export const insightsRows = (result: Insights, title: (issue: number) => string | undefined): Array<Record<string, unknown>> =>
+  result.empty ? [] : insightsSections(result, title).map(insightsSectionFields);
+
+/** The same figures as text, for `agent-mut insights`:each heading, then its rows indented. */
 export function insightsText(result: Insights, title: (issue: number) => string | undefined): string {
   if (result.empty) return INSIGHTS_EMPTY;
   return insightsSections(result, title)

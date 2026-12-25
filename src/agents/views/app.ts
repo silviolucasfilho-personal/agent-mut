@@ -10,6 +10,7 @@ import { DONE_MODES } from '../../core/doneFilter.ts';
 import { DEFAULT_CRITIC_ROUNDS } from '../../core/flow.ts';
 import { stepsOptions } from '../../core/stepsView.ts';
 import type { StepsOptions } from '../../core/stepsView.ts';
+import { GRAPH_EMPTY } from './data.ts';
 import { insightsTab } from './insights.ts';
 import { API_KEY_MISSING, HARNESSES, TOOL_HARNESSES, TRACES_API_ONLY, toolUnavailable } from '../harness.ts';
 
@@ -610,7 +611,7 @@ export function dependenciesTab(ui: Builder, _ctx: AppContext): string {
       nodes: bind('/graph/nodes'),
       edges: bind('/graph/edges'),
       action: event('spec.open'),
-      emptyText: 'There are no specs yet.',
+      emptyText: GRAPH_EMPTY,
     }, 'dependencies_graph'),
   ], {}, 'dependencies_tab');
 }

@@ -118,6 +118,22 @@ test('↑ and ↓ move a column past the nearest shown one and keep the others i
   assert.deepEqual(ids(plain.store.flow.columns), ['a', 'b', 'c', 'd']);
 });
 
+// No rule is about the order itself: a move is saved like any flow, so what refuses a flow refuses the move.
+test('↑ and ↓ under a view are refused, and change nothing, when a flow rule forbids the flow', async () => {
+  const columns: Column[] = FOUR.map((column) => (column.id === 'b' ? { ...column, agent: 'planner', critics: ['judge'] } : column));
+  const space = await flowSpace(columns, [dataChange(titled('A', 'D'), 'flow_list')]);
+  // The critic of B is no longer marked as one.
+  space.store.saveAgent({ name: 'judge', description: 'Criticizes.', instructions: 'Judge it.', tools: ['read'], dirty: true });
+  await settle();
+  for (const [button, column] of [['flow_column_up', 'd'], ['flow_column_down', 'a']] as const) {
+    space.dashboard.status('');
+    await press(space, button, column);
+    assert.match((appOf(space.surfaces).dataModel as unknown as { status: string }).status, /is not a critic/);
+    assert.deepEqual(space.store.flow.columns, space.before);
+    assert.deepEqual(space.places(), space.placedBefore);
+  }
+});
+
 test('movedColumns has nothing to do without a shown column that way', () => {
   const shown = new Set<unknown>(['b', 'c']);
   assert.equal(movedColumns(FOUR, 'b', -1, shown), undefined);

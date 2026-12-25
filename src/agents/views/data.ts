@@ -278,6 +278,9 @@ export function graphData(store: Store, changes: Array<{ op: string }> = []): Js
   return { nodes: graph.nodes, edges: graph.edges, view: { nodes, edges } };
 }
 
+/** What the Dependencies graph says without a spec. */
+export const GRAPH_EMPTY = 'There are no specs yet.';
+
 /** The screen of each list that shows the line "Showing N of M" (the Board's columns have their count instead). */
 export const VIEW_LINE_SCREENS: Record<string, string> = {
   dependencies_graph: 'dependencies',
@@ -288,13 +291,37 @@ export const VIEW_LINE_SCREENS: Record<string, string> = {
   flow_list: 'flow',
   flow_rules_list: 'flow',
   screens_rows: 'screens',
+  insights_sections: 'insights',
+  traces_list: 'spec-editor',
+  history_rows: 'spec-editor',
+  trace_nodes: 'trace-tree',
 };
+
+export interface ViewCount {
+  shown: number;
+  total: number;
+}
+
+/** The count of a list whose items the caller holds, by their published fields. */
+export const rowCount = (rows: Array<Record<string, unknown>>, view: DataView, kind: keyof typeof FIELDS): ViewCount => ({
+  shown: applyView(rows, view, FIELDS[kind]).items.length,
+  total: rows.length,
+});
+
+/** The count of the trace tree: the observations the view draws, the parents of the kept ones included. */
+export function treeCount(nodes: TreeNode[], view: DataView): ViewCount {
+  const size = (list: TreeNode[]): number => list.reduce((sum, node) => sum + 1 + size(node.children), 0);
+  return { shown: size(applyTreeView(nodes, view, FIELDS.traceNode, traceNodeFields).nodes), total: size(nodes) };
+}
+
+/** Counts a list that is not in the store (`insights_sections` and the lists of the panels); undefined when it has none now. */
+export type HeldCount = (target: string, view: DataView) => ViewCount | undefined;
 
 /**
  * How many items the view of `target` keeps (`shown`) of what the list holds before it (`total`). For the graph these
- * are the specs the view matches, not the neighbors it adds. Undefined for a list that has no line.
+ * are the specs the view matches, not the neighbors it adds. Undefined for a list that cannot be counted.
  */
-function viewCount(store: Store, view: DataView, target: string, activity: ActivityView, steps: StepsFilter, screens: () => ScreenEntry[]): { shown: number; total: number } | undefined {
+function viewCount(store: Store, view: DataView, target: string, activity: ActivityView, steps: StepsFilter, screens: () => ScreenEntry[], held: HeldCount): ViewCount | undefined {
   if (target === 'flow_rules_list') {
     const rules = flowRuleRows(store);
     return { shown: applyView(rules.map(flowRuleFields), view, FIELDS.flowRule).items.length, total: rules.length };
@@ -326,13 +353,15 @@ function viewCount(store: Store, view: DataView, target: string, activity: Activ
     const found = filterActivity(store.activity(), activity);
     return { shown: applyView(found.map((entry) => activityFields(entry)), view, FIELDS.activity).items.length, total: found.length };
   }
-  return undefined;
+  return held(target, view);
 }
 
 /**
  * The line above each list that a `data` change (`changes`) views, by target: "Showing 4 of 31: <the view in words>",
  * or, for a list in `showAll`, "Showing all 31 (not applied: <the view in words>)". A view that hides every item also
- * has `<target>_empty`, the message shown in place of the blank list. `screens` reads the saved screens. No model is called.
+ * has `<target>_empty`, the message shown in place of the blank list; a list that is empty by itself has its own
+ * message there (the graph's, or one a customization sets), since its `emptyText` is bound to it. `screens` reads the
+ * saved screens, `held` counts the lists that are not in the store. No model is called.
  */
 export function viewLines(
   store: Store,
@@ -341,15 +370,26 @@ export function viewLines(
   activity: ActivityView = DEFAULT_ACTIVITY_VIEW,
   steps: StepsFilter = DEFAULT_STEPS_FILTER,
   screens: () => ScreenEntry[] = () => [],
+  held: HeldCount = () => undefined,
 ): JsonObject {
   const lines: JsonObject = {};
   for (const change of activeViews(changes)) {
-    const count = viewCount(store, change.view, change.target, activity, steps, screens);
-    if (!count) continue;
+    // The list's own message: the last `set` of its `emptyText`, else the one it is built with.
+    let own: unknown = change.target === 'dependencies_graph' ? GRAPH_EMPTY : undefined;
+    for (const other of changes as Array<{ op: string; target?: string; props?: Record<string, unknown> }>) {
+      if (other.op === 'set' && other.target === change.target && other.props?.emptyText !== undefined) own = other.props.emptyText;
+    }
+    const count = viewCount(store, change.view, change.target, activity, steps, screens, held);
+    // Without a count (the rows are being read) only the list's own message is left.
+    if (!count) {
+      if (own !== undefined) lines[`${change.target}_empty`] = String(own);
+      continue;
+    }
     const words = describeView(change.view);
     const all = showAll.has(change.target);
     lines[change.target] = all ? `Showing all ${count.total} (not applied: ${words})` : `Showing ${count.shown} of ${count.total}: ${words}`;
     if (!all && count.shown === 0 && count.total > 0) lines[`${change.target}_empty`] = `The view hides all ${count.total} items. Show all lists them.`;
+    else if ((all ? count.total : count.shown) === 0 && own !== undefined) lines[`${change.target}_empty`] = String(own);
   }
   return lines;
 }
