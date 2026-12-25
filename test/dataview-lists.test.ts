@@ -83,9 +83,10 @@ test('a view filters, sorts and limits the Agents list, the Flow columns and the
   assert.equal(named[0]!.name, store.agents().map((agent) => agent.name).sort().at(-1));
   const closing = store.flow.columns.filter((column) => column.closes).length;
   assert.ok(closing > 0 && closing < store.flow.columns.length);
-  const columns = flowData(store, [dataChange({ filter: { field: 'closes', op: 'eq', value: true } }, 'flow_list')]).columns as unknown[];
-  assert.equal(columns.length, closing);
-  assert.equal((flowData(store).columns as unknown[]).length, store.flow.columns.length);
+  const viewed = flowData(store, [dataChange({ filter: { field: 'closes', op: 'eq', value: true } }, 'flow_list')]) as { columns: unknown[]; order: number[] };
+  assert.equal(viewed.order.length, closing);
+  // The list the buttons send back is always the whole flow.
+  assert.equal(viewed.columns.length, store.flow.columns.length);
 
   const saved = (name: string, source: 'ask' | 'chat', savedAt: string): ScreenEntry => ({ id: name, name, source, savedAt, components: [] });
   const screens = [saved('b', 'ask', '2026-01-02T00:00:00.000Z'), saved('a', 'chat', '2026-01-03T00:00:00.000Z'), saved('c', 'ask', '2026-01-01T00:00:00.000Z')];

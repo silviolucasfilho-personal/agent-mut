@@ -85,6 +85,8 @@ const columnRow: Schema = {
 const columns = list(columnRow, 'Every column of the flow, in order (read them with `render --data /flow/columns`). A column\'s `criticRounds` is the most rounds of its critics: default 2; the Flow tab accepts 0 to 5.');
 /** Sent by the Flow tab's buttons; leave it out from the command line. */
 const fromTab: Schema = { ...bool('Set by the Flow tab: the rounds are then those of `criticRoundsText`, 0 to 5, and `criticRounds` is ignored.'), internal: true };
+/** Sent by the Flow tab's ↑ and ↓; leave it out from the command line. */
+const shownColumns: Schema = { ...list(str('A column id.'), 'The columns the Flow tab shows: a move passes the others.'), internal: true };
 const exampleColumns = [
   { id: 'backlog', title: 'Backlog', agentSel: ['none'], wip: '', closes: false },
   { id: 'done', title: 'Done', agentSel: ['none'], wip: '', closes: true },
@@ -134,8 +136,8 @@ export const ACTIONS: Record<string, ActionDef> = {
   'flow.save': define('Saves the columns of the flow: titles, agents, limits, closing and critics.', { columns, fromTab }, { columns: exampleColumns }, ['columns']),
   'flow.add': define('Adds a column at the end of the flow.', { title: text('The title of the new column.'), columns, fromTab }, { title: 'QA', columns: exampleColumns }, ['title', 'columns']),
   'flow.remove': define('Removes a column from the flow.', { id: column.id, columns, fromTab }, { id: 'done', columns: exampleColumns }, ['id', 'columns']),
-  'flow.up': define('Moves a column one place up.', { id: column.id, columns, fromTab }, { id: 'done', columns: exampleColumns }, ['id', 'columns']),
-  'flow.down': define('Moves a column one place down.', { id: column.id, columns, fromTab }, { id: 'backlog', columns: exampleColumns }, ['id', 'columns']),
+  'flow.up': define('Moves a column one place up.', { id: column.id, columns, fromTab, shown: shownColumns }, { id: 'done', columns: exampleColumns }, ['id', 'columns']),
+  'flow.down': define('Moves a column one place down.', { id: column.id, columns, fromTab, shown: shownColumns }, { id: 'backlog', columns: exampleColumns }, ['id', 'columns']),
   'budget.save': define(
     'Changes the budgets of model runs, time and attempts; a figure that is left out keeps its value.',
     {

@@ -54,7 +54,7 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
       'A scrolling list of children. With stickToEnd: true the list stays scrolled to its end when its items change, ' +
       'unless the user had scrolled away from the end (a chat, a log).',
     required: ['children'],
-    optional: ['direction', 'align', 'stickToEnd'],
+    optional: ['direction', 'align', 'stickToEnd', 'emptyText'],
     childListProps: ['children'],
     enums: { direction: ['vertical', 'horizontal'], align: ALIGN },
   },
@@ -62,9 +62,9 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
   Tabs: { description: 'Tabbed panels: tabs is [{title, child}].', required: ['tabs'], optional: [] },
   Divider: { description: 'A separator line.', required: [], optional: ['axis'], enums: { axis: ['horizontal', 'vertical'] } },
   Button: {
-    description: 'A button. action is {event: {name, context}}; child is the id of a Text label.',
+    description: 'A button. action is {event: {name, context}}; child is the id of a Text label. disabledFor: as on TextField.',
     required: ['child', 'action'],
-    optional: ['variant'],
+    optional: ['variant', 'disabledFor'],
     childProps: ['child'],
     enums: { variant: ['default', 'primary', 'borderless'] },
   },

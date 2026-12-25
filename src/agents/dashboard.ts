@@ -1077,6 +1077,8 @@ export class Dashboard {
 
   private refreshScreens(): void {
     this.surfaces.setData(APP_SURFACE, '/screens', this.screensData());
+    // The numbers of the line above a viewed list of screens.
+    this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
     // The chat's suggestions and saved-screen buttons follow the saved screens.
     this.refreshChatPanel();
   }
@@ -1429,7 +1431,7 @@ export class Dashboard {
   /** The line above each viewed list, at `/viewLines`: "Showing N of M: ..." (or all, with Show all). */
   private viewLinesModel(): JsonObject {
     const lines: JsonObject = {};
-    for (const screen of new Set(Object.values(VIEW_LINE_SCREENS))) Object.assign(lines, viewLines(this.store, this.lineChanges(screen), this.showingAll, this.activityView, this.stepsFilter));
+    for (const screen of new Set(Object.values(VIEW_LINE_SCREENS))) Object.assign(lines, viewLines(this.store, this.lineChanges(screen), this.showingAll, this.activityView, this.stepsFilter, () => this.views.list()));
     return lines;
   }
 

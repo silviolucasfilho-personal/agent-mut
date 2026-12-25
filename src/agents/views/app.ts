@@ -192,8 +192,20 @@ export function iterationRow(ui: Builder, ctx: AppContext): string {
 }
 
 export function flowTab(ui: Builder, ctx: AppContext): string {
-  // Flow: the columns are edited in the data model and sent back whole.
+  // Flow: the columns are edited in the data model and sent back whole, also those that a view does not draw.
   const all = { columns: bind('/flow/columns'), fromTab: true };
+  // ↑ and ↓ move past the nearest shown column; they are off where there is none, and under a sort.
+  const move = (label: string, name: 'up' | 'down'): string =>
+    ui.add(
+      'Button',
+      {
+        child: ui.text(label, undefined, `flow_column_${name}_label`),
+        action: event(`flow.${name}`, { id: bind('id'), shown: bind('/flow/shown'), ...all }),
+        variant: 'borderless',
+        disabledFor: { value: bind(`${name}Off`), values: ['off'] },
+      },
+      `flow_column_${name}`,
+    );
   const agentOptions = [{ label: 'No agent', value: 'none' }, ...ctx.store.agents().map((a) => ({ label: a.name, value: a.name }))];
   const criticOptions = ctx.store.agents().filter((a) => a.role === 'critic').map((a) => ({ label: a.name, value: a.name }));
   const flowRow = ui.add(
@@ -215,8 +227,8 @@ export function flowTab(ui: Builder, ctx: AppContext): string {
           ),
           ui.add('TextField', { label: 'Limit', placeholder: 'none', value: bind('wip'), variant: 'number' }, 'flow_column_limit'),
           ui.add('CheckBox', { label: 'Closes the issue', value: bind('closes') }, 'flow_column_closes'),
-          ui.button('↑', event('flow.up', { id: bind('id'), ...all }), 'borderless', 'flow_column_up'),
-          ui.button('↓', event('flow.down', { id: bind('id'), ...all }), 'borderless', 'flow_column_down'),
+          move('↑', 'up'),
+          move('↓', 'down'),
           ui.button('Remove', event('flow.remove', { id: bind('id'), ...all }), 'borderless', 'flow_column_remove'),
         ],
         { align: 'end' },
@@ -247,7 +259,9 @@ export function flowTab(ui: Builder, ctx: AppContext): string {
       'caption',
       'flow_help',
     ),
-    ui.add('List', { children: each('/flow/columns', flowRow) }, 'flow_list'),
+    // Empty, and so hidden, unless the view sorts the columns.
+    ui.add('Text', { text: bind('/flow/sortNote'), variant: 'caption' }, 'flow_sort_note'),
+    ui.add('List', { children: { ...each('/flow/columns', flowRow), order: '/flow/order' } }, 'flow_list'),
     ui.row(
       [
         ui.add('TextField', { label: 'New column', value: bind('/flow/newTitle'), weight: 1 }, 'flow_new_title'),

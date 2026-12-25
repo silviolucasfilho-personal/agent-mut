@@ -286,13 +286,23 @@ export const VIEW_LINE_SCREENS: Record<string, string> = {
   steps_rows: 'steps',
   agents_list: 'agents',
   flow_list: 'flow',
+  flow_rules_list: 'flow',
+  screens_rows: 'screens',
 };
 
 /**
  * How many items the view of `target` keeps (`shown`) of what the list holds before it (`total`). For the graph these
  * are the specs the view matches, not the neighbors it adds. Undefined for a list that has no line.
  */
-function viewCount(store: Store, view: DataView, target: string, activity: ActivityView, steps: StepsFilter): { shown: number; total: number } | undefined {
+function viewCount(store: Store, view: DataView, target: string, activity: ActivityView, steps: StepsFilter, screens: () => ScreenEntry[]): { shown: number; total: number } | undefined {
+  if (target === 'flow_rules_list') {
+    const rules = flowRuleRows(store);
+    return { shown: applyView(rules.map(flowRuleFields), view, FIELDS.flowRule).items.length, total: rules.length };
+  }
+  if (target === 'screens_rows') {
+    const entries = screens();
+    return { shown: applyView(entries.map(screenFields), view, FIELDS.screen).items.length, total: entries.length };
+  }
   if (target === 'steps_rows') return { shown: buildStepsView(store.steps(), steps, 0, view).total, total: buildStepsView(store.steps(), steps, 0).total };
   if (target === 'agents_list') {
     const agents = store.agents();
@@ -321,7 +331,8 @@ function viewCount(store: Store, view: DataView, target: string, activity: Activ
 
 /**
  * The line above each list that a `data` change (`changes`) views, by target: "Showing 4 of 31: <the view in words>",
- * or, for a list in `showAll`, "Showing all 31 (not applied: <the view in words>)". No model is called.
+ * or, for a list in `showAll`, "Showing all 31 (not applied: <the view in words>)". A view that hides every item also
+ * has `<target>_empty`, the message shown in place of the blank list. `screens` reads the saved screens. No model is called.
  */
 export function viewLines(
   store: Store,
@@ -329,13 +340,16 @@ export function viewLines(
   showAll: ReadonlySet<string> = new Set(),
   activity: ActivityView = DEFAULT_ACTIVITY_VIEW,
   steps: StepsFilter = DEFAULT_STEPS_FILTER,
+  screens: () => ScreenEntry[] = () => [],
 ): JsonObject {
   const lines: JsonObject = {};
   for (const change of activeViews(changes)) {
-    const count = viewCount(store, change.view, change.target, activity, steps);
+    const count = viewCount(store, change.view, change.target, activity, steps, screens);
     if (!count) continue;
     const words = describeView(change.view);
-    lines[change.target] = showAll.has(change.target) ? `Showing all ${count.total} (not applied: ${words})` : `Showing ${count.shown} of ${count.total}: ${words}`;
+    const all = showAll.has(change.target);
+    lines[change.target] = all ? `Showing all ${count.total} (not applied: ${words})` : `Showing ${count.shown} of ${count.total}: ${words}`;
+    if (!all && count.shown === 0 && count.total > 0) lines[`${change.target}_empty`] = `The view hides all ${count.total} items. Show all lists them.`;
   }
   return lines;
 }
@@ -370,9 +384,32 @@ export const flowRuleFields = (rule: { id: string; title: string; restrict: bool
   criteria: rule.criteria,
 });
 
-/** The Flow tab; with a `data` change on `flow_list` (`changes`), the columns its view keeps, in its order. */
+/** The rows of the flow rules editor, one per column. */
+function flowRuleRows(store: Store): Array<{ id: string; title: string; restrict: boolean; targets: string[]; criteria: boolean }> {
+  const { columns, rules } = store.flow;
+  return columns.map((column) => ({
+    id: column.id,
+    title: column.title,
+    restrict: rules?.allowedMoves[column.id] !== undefined,
+    targets: rules?.allowedMoves[column.id] ?? [],
+    criteria: rules?.requiredConditions[column.id]?.includes('all_criteria_checked') === true,
+  }));
+}
+
+/** What the Flow tab says while the view of its columns sorts them. */
+export const FLOW_SORTED_NOTE = 'The list is sorted by the view, so ↑ and ↓ are off.';
+
+/**
+ * The Flow tab. `columns` is always the whole flow in its saved order: the tab's buttons send it back. With a `data`
+ * change on `flow_list` (`changes`), `order` (positions in `columns`) and `shown` (ids) say which columns the list
+ * draws, in the order of the view; `upOff` and `downOff` of a column switch its ↑ and ↓ off.
+ */
 export function flowData(store: Store, changes: Array<{ op: string }> = []): JsonObject {
   const checks = store.flow.checks;
+  const columns = store.flow.columns;
+  const drawn = viewList(columns, changes, 'flow_list', 'flowColumn', flowColumnFields);
+  // A sort on a field that is gone is skipped, as in `applyView`: the list is then not sorted.
+  const sorted = viewOf(changes, 'flow_list')?.sort?.some((entry) => FIELDS.flowColumn.some((field) => field.name === entry.field)) === true;
   // One command per line; a command with an argument that holds a space is written as a JSON list.
   const lines = (commands: string[][] = []): string => commands.map((c) => (c.some((arg) => /\s/.test(arg)) ? JSON.stringify(c) : c.join(' '))).join('\n');
   return {
@@ -386,24 +423,14 @@ export function flowData(store: Store, changes: Array<{ op: string }> = []): Jso
         : 'No checks are declared: an agent with the run tool publishes without any check.',
     },
     // A `data` change on `flow_rules_list` keeps some of the rows; saving the rules keeps the rules of the others.
-    rules: viewList(
-      store.flow.columns.map((column) => {
-        const rules = store.flow.rules;
-        return {
-          id: column.id,
-          title: column.title,
-          restrict: rules?.allowedMoves[column.id] !== undefined,
-          targets: rules?.allowedMoves[column.id] ?? [],
-          criteria: rules?.requiredConditions[column.id]?.includes('all_criteria_checked') === true,
-        };
-      }),
-      changes,
-      'flow_rules_list',
-      'flowRule',
-      flowRuleFields,
-    ),
-    columns: viewList(store.flow.columns, changes, 'flow_list', 'flowColumn', flowColumnFields).map((column) => ({
+    rules: viewList(flowRuleRows(store), changes, 'flow_rules_list', 'flowRule', flowRuleFields),
+    order: drawn.map((column) => columns.indexOf(column)),
+    shown: drawn.map((column) => column.id),
+    sortNote: sorted ? FLOW_SORTED_NOTE : '',
+    columns: columns.map((column) => ({
       id: column.id,
+      upOff: sorted || column === drawn[0] ? 'off' : '',
+      downOff: sorted || column === drawn.at(-1) ? 'off' : '',
       title: column.title,
       agentSel: [column.agent ?? 'none'],
       wip: column.wipLimit ? String(column.wipLimit) : '',

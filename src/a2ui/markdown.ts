@@ -84,9 +84,20 @@ class Renderer {
       const base = absolute(list.path, scope);
       const items = getPointer(this.data, base);
       const id = list.componentId;
-      return Array.isArray(items) ? items.map((_, index): [string, string] => [id, `${base}/${index}`]) : [];
+      if (!Array.isArray(items)) return [];
+      // `order`: the positions of the items to show, in order, as the browser renderer reads it.
+      const order = typeof list.order === 'string' ? getPointer(this.data, absolute(list.order, scope)) : undefined;
+      const indexes = Array.isArray(order) ? order.filter((index): index is number => typeof index === 'number' && items[index] !== undefined) : [...items.keys()];
+      return indexes.map((index): [string, string] => [id, `${base}/${index}`]);
     }
     return typeof component.child === 'string' ? [[component.child, scope]] : [];
+  }
+
+  /** Whether `disabledFor` switches the control off. */
+  private locked(component: Component, scope: string): boolean {
+    const lock = isObject(component.disabledFor) ? component.disabledFor : undefined;
+    const held = lock ? [this.value(lock.value, scope)].flat() : [];
+    return Array.isArray(lock?.values) && lock.values.some((value) => held.includes(value));
   }
 
   /** Whether a component needs lines of its own. */
@@ -157,16 +168,13 @@ class Renderer {
         return `![${oneLine(this.text(component.description, scope))}](${this.text(component.url, scope)})`;
       case 'Button': {
         const label = typeof component.child === 'string' ? this.inline(component.child, scope, depth + 1) : '';
-        return `[${label}${this.action(component.action, scope)}]`;
+        return this.locked(component, scope) ? `[${label} (disabled)]` : `[${label}${this.action(component.action, scope)}]`;
       }
       case 'TextField': {
         const value = this.text(component.value, scope);
         const empty = oneLine(this.text(component.placeholder, scope)) || 'empty';
         const shown = !value ? `_${empty}_` : component.variant === 'obscured' ? '•••' : oneLine(value);
-        const lock = isObject(component.disabledFor) ? component.disabledFor : undefined;
-        const held = lock ? [this.value(lock.value, scope)].flat() : [];
-        const off = Array.isArray(lock?.values) && lock.values.some((value) => held.includes(value));
-        return `**${oneLine(this.text(component.label, scope))}:** ${shown}${off ? ' (disabled)' : ''}`;
+        return `**${oneLine(this.text(component.label, scope))}:** ${shown}${this.locked(component, scope) ? ' (disabled)' : ''}`;
       }
       case 'CheckBox':
         return `${this.value(component.value, scope) === true ? '[x]' : '[ ]'} ${oneLine(this.text(component.label, scope))}`;
@@ -224,7 +232,7 @@ class Renderer {
       }
       case 'List': {
         const children = this.children(component, scope);
-        if (children.length === 0) return ['_Nothing here._'];
+        if (children.length === 0) return [`_${oneLine(this.text(component.emptyText, scope)) || 'Nothing here.'}_`];
         if (children.some(([child]) => this.blocky(child))) return children.flatMap(([child, childScope]) => nested(child, childScope));
         return [children.map(([child, childScope]) => `- ${this.inline(child, childScope, depth + 1)}`).join('\n')];
       }

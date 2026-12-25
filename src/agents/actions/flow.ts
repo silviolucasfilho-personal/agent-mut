@@ -75,13 +75,28 @@ export function applyFlow(context: Context, columns: unknown[], note: string): v
   dashboard.status(`Flow saved: ${flow.columns.map((c) => c.title).join(' → ')}. Sync to share it.`);
 }
 
-function reorder(input: JsonObject, context: Context, offset: number): void {
+/**
+ * `columns` with the column `id` put directly before the previous shown one (`step` -1) or directly after the next
+ * shown one (1); the others keep their order. Without `shown` every column is shown. Undefined when there is none.
+ */
+export function movedColumns<T extends { id?: unknown }>(columns: T[], id: unknown, step: -1 | 1, shown?: ReadonlySet<unknown>): T[] | undefined {
+  const from = columns.findIndex((c) => c.id === id);
+  if (from < 0) return undefined;
+  let to = from + step;
+  while (shown && columns[to] !== undefined && !shown.has(columns[to]!.id)) to += step;
+  if (columns[to] === undefined) return undefined;
+  const result = columns.filter((_, index) => index !== from);
+  // Taking the column out first makes the target's old position "before it" going up and "after it" going down.
+  result.splice(to, 0, columns[from]!);
+  return result;
+}
+
+function reorder(input: JsonObject, context: Context, step: -1 | 1): void {
+  const shown = Array.isArray(input.shown) ? new Set<unknown>(input.shown) : undefined;
   const columns = columnsFromUi(input);
-  const index = columns.findIndex((c) => c.id === input.id);
-  const target = index + offset;
-  if (index < 0 || target < 0 || target >= columns.length) return;
-  [columns[index], columns[target]] = [columns[target]!, columns[index]!];
-  applyFlow(context, columns, `moved the column "${String(columns[target]!.title)}"`);
+  const moved = movedColumns(columns, input.id, step, shown);
+  if (!moved) return;
+  applyFlow(context, moved, `moved the column "${String(columns.find((c) => c.id === input.id)!.title)}"`);
 }
 
 /** Refuses the change, and says why, unless the user is an admin. */

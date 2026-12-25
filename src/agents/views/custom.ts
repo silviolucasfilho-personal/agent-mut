@@ -139,6 +139,8 @@ function withReply(tab: { id: string }, control: Component[], reply: CustomizeRe
 /**
  * `components` with, above each list that a `data` change views, its line (the text is at `/viewLines/<id>`, see
  * `viewLines`) and a button: Show all, or Back to the view for a list in `showAll`. The Board's columns have no line.
+ * A view that hides every item says so (`/viewLines/<id>_empty`): as the `emptyText` of a List or a graph, else as a
+ * text before the list.
  */
 function withViewLines(components: Component[], changes: Change[], root: string, showAll: ReadonlySet<string>): Component[] {
   const ui = new Builder('sys');
@@ -167,7 +169,14 @@ function withViewLines(components: Component[], changes: Change[], root: string,
       { align: 'center' },
       id,
     );
-    result = result.map((component) => (component === parent ? { ...component, children: (component.children as Json[]).flatMap((one) => (one === change.target ? [id, one] : [one])) } : component));
+    const list = result.find((component) => component.id === change.target)!;
+    const ownEmpty = list.component === 'List' || list.component === 'DependencyGraph';
+    const empty = bind(`/viewLines/${change.target}_empty`);
+    const above = ownEmpty ? [id] : [id, ui.add('Text', { text: empty, plain: true }, `${id}_empty`)];
+    result = result.map((component) => {
+      if (component === parent) return { ...component, children: (component.children as Json[]).flatMap((one) => (one === change.target ? [...above, one] : [one])) };
+      return component === list && ownEmpty ? { ...component, emptyText: empty } : component;
+    });
   }
   return result.concat(ui.components);
 }

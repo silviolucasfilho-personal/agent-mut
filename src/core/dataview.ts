@@ -176,10 +176,10 @@ export const DATA_TARGETS: Record<string, DataTarget> = {
   steps_rows: { prop: 'children', kind: 'step', rebind: {} },
   agents_list: { prop: 'children', kind: 'agent', rebind: {} },
   flow_list: { prop: 'children', kind: 'flowColumn', rebind: {} },
-  screens_rows: { prop: 'children', kind: 'screen', rebind: {}, noLine: true },
+  screens_rows: { prop: 'children', kind: 'screen', rebind: {} },
   trace_nodes: { prop: 'nodes', kind: 'traceNode', rebind: { nodes: '/trace/view/nodes' }, tree: true, noLine: true },
   insights_sections: { prop: 'children', kind: 'insightsSection', rebind: {}, noLine: true },
-  flow_rules_list: { prop: 'children', kind: 'flowRule', rebind: {}, noLine: true },
+  flow_rules_list: { prop: 'children', kind: 'flowRule', rebind: {} },
   traces_list: { prop: 'children', kind: 'issueTrace', rebind: {}, noLine: true },
   history_rows: { prop: 'children', kind: 'historyRow', rebind: {}, noLine: true },
 };

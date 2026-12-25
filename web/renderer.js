@@ -227,7 +227,10 @@ function renderChildren(children, scope, surface, depth) {
     const base = absolute(children.path, scope);
     const items = getPointer(surface.data, base);
     if (!Array.isArray(items)) return [];
-    return items.map((_, index) => renderComponent(children.componentId, `${base}/${index}`, surface, depth));
+    // `order`: the positions of the items to draw, in order. Each keeps its own path, so the list stays whole in the data.
+    const order = typeof children.order === 'string' ? getPointer(surface.data, absolute(children.order, scope)) : undefined;
+    const indexes = Array.isArray(order) ? order.filter((index) => Number.isInteger(index) && index >= 0 && index < items.length) : [...items.keys()];
+    return indexes.map((index) => renderComponent(children.componentId, `${base}/${index}`, surface, depth));
   }
   return [];
 }
@@ -326,7 +329,7 @@ const renderers = {
 
   List(component, scope, surface, depth) {
     const node = flexContainer(component.direction === 'horizontal' ? 'list list-horizontal' : 'list', component, scope, surface, depth);
-    if (node.childElementCount === 0) node.append(el('p', { class: 'empty' }, 'Nothing here yet.'));
+    if (node.childElementCount === 0) node.append(el('p', { class: 'empty' }, textOf(resolve(component.emptyText, scope, surface)) || 'Nothing here yet.'));
     // `stickToEnd`: render() keeps the list scrolled to its end, unless the user had scrolled away from it.
     if (component.stickToEnd === true) {
       node.classList.add('list-stick');
@@ -392,6 +395,7 @@ const renderers = {
         type: 'button',
         class: `button button-${variant}`,
         dataset: { key: keyOf(component, scope) },
+        disabled: isLocked(component, scope, surface),
         onclick: () => {
           if (surface.id === CHAT_SURFACE && component.id === 'chat_send') noteSent(surface.data?.input);
           fire(component.action, component, scope, surface);
