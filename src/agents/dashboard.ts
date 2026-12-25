@@ -16,7 +16,7 @@ import { effectiveAssistant } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
 import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customizeScreen } from './views/custom.ts';
-import type { CustomScreen, CustomizeSession } from './views/custom.ts';
+import type { CustomScreen, CustomizeReply, CustomizeSession } from './views/custom.ts';
 import { applyChanges, screenOf, validateChanges } from '../core/customize.ts';
 import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyView } from '../core/dataview.ts';
 import type { Change } from '../core/customize.ts';
@@ -180,6 +180,12 @@ export class Dashboard {
   private resetAsked: string | undefined;
   /** The tab that is being customized: its request field is open, or its changes are previewed and not stored. */
   private customizing: CustomizeSession | undefined;
+  /** What Customize answered on each screen; kept until its next request, Cancel or leaving it. */
+  private readonly customizeReplies = new Map<string, CustomizeReply>();
+  /** For each screen, the newest request of each window that sent one: an earlier or dropped one is abandoned. */
+  private readonly customizeRequests = new Map<string, Map<string, symbol>>();
+  /** The tab each browser window reported last, by the window's id ('' for a caller without one). */
+  private readonly windowTabs = new Map<string, string>();
   /** The lists (by component id) that show their full data for now, instead of their view. In memory only: never stored. */
   private readonly showingAll = new Set<string>();
   /** The components of the modals and saved screens as they were built, before their customization: Customize rebuilds from these. */
@@ -211,7 +217,7 @@ export class Dashboard {
     const base = mode === 'update' ? mergeById(this.baseOf.get(surfaceId) ?? [], components) : components;
     this.baseOf.set(surfaceId, base);
     // The stored components keep their views (`base`); the surface lists the rows of each view (`/views`).
-    return bindViews(customizeScreen(base, this.views, screen, this.resetAsked, this.customizing));
+    return bindViews(customizeScreen(base, this.views, screen, this.resetAsked, this.customizing, undefined, this.customizeReplies));
   }
 
   /** The rows of the components with a view in a generated surface: those of the saved screen as customized, or the model's. */
@@ -695,9 +701,16 @@ export class Dashboard {
 
   // The chat's context: the tab the renderer reports and the spec whose editor is open.
 
-  /** Records the tab that is open now (a title from `CUSTOM_TABS`); the context chip follows. */
-  setViewingTab(tab: string): void {
+  /**
+   * Records the tab that is open now (a title from `CUSTOM_TABS`); the context chip follows. What this window asked
+   * Customize on the tab it had open before is dropped, and its request abandoned: that window left the tab.
+   */
+  setViewingTab(tab: string, windowId = ''): void {
     if (!CUSTOM_TABS.some((candidate) => candidate.title === tab)) throw new Error('That is not a tab.');
+    const before = this.windowTabs.get(windowId);
+    const gone = CUSTOM_TABS.find((candidate) => candidate.title === before && candidate.title !== tab);
+    if (gone && this.leaveCustomize(gone.id, windowId)) this.refreshScreen(gone.id);
+    this.windowTabs.set(windowId, tab);
     this.viewingTab = tab;
     this.refreshChatPanel();
   }
@@ -850,9 +863,10 @@ export class Dashboard {
       this.refreshChatPanel();
     }
     if (surfaceId === ANSWER_SURFACE) this.answering = undefined;
-    // A Customize request that was open on this surface ends with it.
+    // A Customize request that was open on this surface ends with it, and so does its answer.
     const closing = this.screenOfSurface(surfaceId);
     if (closing && this.customizing?.screen === closing.id) this.customizing = undefined;
+    if (closing) this.dropCustomizeAnswer(closing.id);
     this.baseOf.delete(surfaceId);
     if (surfaceId === LANGFUSE_SURFACE) this.langfuseOpened++;
     if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId === SETTINGS_SURFACE || surfaceId === TRACE_TREE_SURFACE || surfaceId === CHAT_SURFACE || surfaceId === RUN_REPORT_SURFACE || surfaceId === HEALTH_SURFACE || surfaceId === LANGFUSE_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
@@ -903,7 +917,11 @@ export class Dashboard {
     const wrapped = savable ? validateComponents(shown, { requireRoot: true }) : [];
     if (wrapped.length > 0) throw new Error(`the generated interface was rejected: ${wrapped.slice(0, 3).join('; ')}`);
     const existing = this.surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
-    for (const id of existing.slice(0, Math.max(0, existing.length - 2))) this.surfaces.delete(id);
+    for (const id of existing.slice(0, Math.max(0, existing.length - 2))) {
+      const closing = this.screenOfSurface(id);
+      if (closing) this.dropCustomizeAnswer(closing.id);
+      this.surfaces.delete(id);
+    }
     for (const id of this.shownScreens.keys()) if (!this.surfaces.has(id)) this.shownScreens.delete(id);
     // Recorded first: the surface's customization control depends on whether it is a saved screen.
     this.shownScreens.set(surfaceId, { components, ...from });
@@ -1239,7 +1257,58 @@ export class Dashboard {
     const choices = stepsOptions(this.store.steps(), this.stepsFilter.run);
     this.stepsChoices = JSON.stringify(choices);
     // Every tab goes through the customizations stored in `.agent-mut/views/custom/`; no model is called.
-    return customizeApp(appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: choices }), this.views, this.resetAsked, this.customizing, this.showingAll);
+    return customizeApp(appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: choices }), this.views, this.resetAsked, this.customizing, this.showingAll, this.customizeReplies);
+  }
+
+  /** Starts a request of a screen's field: its answer goes. The result says whether the request is still wanted. */
+  startCustomizeRequest(screen: string, windowId = ''): () => boolean {
+    const request = Symbol(screen);
+    const shown = this.customizeReplies.delete(screen);
+    const requests = this.customizeRequests.get(screen) ?? new Map<string, symbol>();
+    this.customizeRequests.set(screen, requests.set(windowId, request));
+    if (shown) this.refreshScreen(screen);
+    return () => this.customizeRequests.get(screen)?.get(windowId) === request;
+  }
+
+  /** Shows `reply` under the field of the screen; nothing when the screen is not open. */
+  answerCustomize(screen: string, reply: CustomizeReply): void {
+    if (!this.findScreen(screen)) return;
+    this.customizeReplies.set(screen, reply);
+    this.refreshScreen(screen);
+  }
+
+  /**
+   * One window moves on: its request on the screen is abandoned, and the answer it got (or one that belongs to no
+   * window) is forgotten. True when an answer was forgotten: the caller rebuilds the screen.
+   */
+  leaveCustomize(screen: string, windowId = ''): boolean {
+    this.customizeRequests.get(screen)?.delete(windowId);
+    const owner = this.customizeReplies.get(screen)?.windowId;
+    return (owner === undefined || owner === windowId) && this.customizeReplies.delete(screen);
+  }
+
+  /** The screen closes, for every window: its answer is forgotten and all its requests are abandoned. */
+  dropCustomizeAnswer(screen: string): void {
+    this.customizeReplies.delete(screen);
+    this.customizeRequests.delete(screen);
+  }
+
+  /** The context of a message that Customize hands to the chat: the screen, and the spec of a spec's panel. */
+  customizeAbout(screen: string): ChatAbout {
+    const { id, title } = this.customScreen(screen);
+    const open = id === 'spec-editor' ? this.editingSpec : id === 'answers' ? this.answering : undefined;
+    const spec = open ? this.store.getSpec(open) : undefined;
+    const ref = spec ? { id: spec.id, title: spec.title.slice(0, 80), ...(spec.issue !== undefined ? { issue: spec.issue } : {}) } : undefined;
+    return { tab: title, ...(ref ? { spec: ref } : {}), label: `About: ${title}` };
+  }
+
+  /** Cancel: closes the field or the preview, drops the answer and abandons the request that runs. */
+  cancelCustomize(windowId = ''): void {
+    if (!this.customizing) return;
+    this.leaveCustomize(this.customizing.screen, windowId);
+    // Cancel closes the shared field, so its answer goes whoever asked.
+    this.customizeReplies.delete(this.customizing.screen);
+    this.showSession(undefined);
   }
 
   // Customize: the control of a tab, a modal or a saved screen, one model call in the agent, the preview, Save. Only the
