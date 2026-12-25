@@ -44,6 +44,11 @@ export class Builder {
     this.prefix = prefix;
   }
 
+  /** Passes over `count` counter ids, so that those after a component that got a fixed id stay as they were. */
+  skip(count: number): void {
+    this.counter += count;
+  }
+
   add(component: string, props: JsonObject = {}, id?: string): string {
     const componentId = id ?? `${this.prefix}_${component.toLowerCase()}_${++this.counter}`;
     this.components.push({ ...props, id: componentId, component });

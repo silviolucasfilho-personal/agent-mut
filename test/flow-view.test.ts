@@ -75,6 +75,13 @@ test('Save flow with a filter that hides half of the columns changes no column, 
   assert.deepEqual(space.places(), space.placedBefore);
 });
 
+test('"has an agent" hides the columns without one, and the opposite keeps only those', async () => {
+  const having = await flowSpace(EIGHT, [dataChange({ filter: { field: 'agent', op: 'exists' } }, 'flow_list')]);
+  assert.deepEqual(flowOf(having.surfaces).shown, ['b', 'c', 'g']);
+  const without = await flowSpace(EIGHT, [dataChange({ filter: { field: 'agent', op: 'empty' } }, 'flow_list')]);
+  assert.deepEqual(flowOf(without.surfaces).shown, ['a', 'd', 'e', 'f', 'h']);
+});
+
 test('a limit and a sort keep every column on Save flow, in the saved order', async () => {
   for (const view of [{ limit: 2 }, { sort: [{ field: 'title', direction: 'desc' as const }], limit: 3 }]) {
     const space = await flowSpace(EIGHT, [dataChange(view, 'flow_list')]);

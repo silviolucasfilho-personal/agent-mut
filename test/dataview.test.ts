@@ -57,8 +57,10 @@ test('applyView filters with all the operators, all / any / not', () => {
   assert.deepEqual(ids({ filter: { field: 'n', op: 'gte', value: 2 } }), ['s1', 's3']);
   assert.deepEqual(ids({ filter: { field: 'n', op: 'lt', value: 3 } }), ['s2', 's3']);
   assert.deepEqual(ids({ filter: { field: 'n', op: 'lte', value: 1 } }), ['s2']);
-  assert.deepEqual(ids({ filter: { field: 'note', op: 'exists' } }), ['s1', 's2']);
+  // `note` is filled on s1, an empty text on s2 and missing on s3: an empty text is no value.
+  assert.deepEqual(ids({ filter: { field: 'note', op: 'exists' } }), ['s1']);
   assert.deepEqual(ids({ filter: { field: 'note', op: 'empty' } }), ['s2', 's3']);
+  assert.deepEqual(ids({ filter: { not: { field: 'note', op: 'exists' } } }), ['s2', 's3']);
   assert.deepEqual(ids({ filter: { all: [{ field: 'ok', op: 'eq', value: true }, { field: 'n', op: 'gt', value: 2 }] } }), ['s1']);
   assert.deepEqual(ids({ filter: { any: [{ field: 'n', op: 'eq', value: 1 }, { field: 'n', op: 'eq', value: 2 }] } }), ['s2', 's3']);
   assert.deepEqual(ids({ filter: { not: { field: 'ok', op: 'eq', value: true } } }), ['s2']);

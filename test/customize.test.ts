@@ -98,6 +98,19 @@ test('the ids of every modal are the same across builds with different data, uni
   assert.ok(editorComponents(busy.store, undefined, two.id).some((component) => component.id === HISTORY_SECTION));
 });
 
+test('the rows inside the column card and the rule card have ids of their own, also with more columns', () => {
+  const { store } = workspace();
+  const rows = (): unknown[] => {
+    const components = appComponents({ store, admin: true, apiKeySet: false });
+    const rulesRow = byId(components, 'rules_row_fields');
+    return [byId(components, 'flow_row')?.child, byId(components, 'rules_row')?.child, (rulesRow?.children as unknown[] | undefined)?.[0]];
+  };
+  const expected = ['flow_row_fields', 'rules_row_fields', 'rules_title'];
+  assert.deepEqual(rows(), expected);
+  store.setFlow({ ...store.flow, columns: [{ id: 'first', title: 'First' }, ...store.flow.columns] }, { dirty: true });
+  assert.deepEqual(rows(), expected);
+});
+
 test('agent-mut render shows the customized Board tab, from the files and with no model call', () => {
   const dir = tempProject();
   const shown = (): string => {
