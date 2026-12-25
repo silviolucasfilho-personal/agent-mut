@@ -307,9 +307,10 @@ test('the prompt holds the screen only: its components, its lists with counts, e
   model.answer = { changes: [] };
   const { dashboard, act } = workspace({ dir, llm: model });
   for (const tab of CUSTOM_TABS) {
+    // Read before the request: its model call adds a line to the step ledger, which the Steps list shows.
+    const description = dashboard.screenDescription(tab.id);
     await act('screens.preview', { screen: tab.id, request: 'change it' });
     const { components, lists } = told(model);
-    const description = dashboard.screenDescription(tab.id);
     assert.deepEqual(components.map((one) => one.id), description.parts.map((part) => part.id), tab.id);
     assert.deepEqual(lists, description.lists.map((list) => ({ ...list, ...(list.count === 0 ? { empty: true } : {}) })), tab.id);
     assert.match(model.request!.system, /children of a Card or a Button cannot be changed/);
@@ -358,7 +359,9 @@ test('cannotDo is read with or without operations and list, and an empty list wi
 
 test('with nothing accepted every reason is given, with no Save and not the fixed message', async () => {
   const model = new AnswerLlm();
-  const { surfaces, act } = workspace({ llm: model });
+  const { surfaces, dashboard, act } = workspace({ llm: model });
+  // Only an admin's Flow tab has the flow rules.
+  dashboard.setAdmin(true);
   const cases = [
     ['flow', { name: 'guardrails section', why: 'notOnScreen' }, 'The Flow tab has no guardrails section.'],
     ['agents', { name: 'rows of the agents list', why: 'cannotChange', list: 'agents_list' }, 'The rows of the agents list cannot be changed.'],

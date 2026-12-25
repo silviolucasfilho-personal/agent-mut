@@ -179,7 +179,9 @@ class RecordingLlm extends NoModelLlm {
 
 test("the Customize request lists the screen's own targets and their fields, and stays small", async () => {
   const model = new RecordingLlm();
-  const { act } = workspace({ dir: tempProject(), llm: model });
+  const { dashboard, act } = workspace({ dir: tempProject(), llm: model });
+  // Only an admin's Flow tab has the flow rules.
+  dashboard.setAdmin(true);
   const targets = [
     ['steps', 'steps_rows', 'step'],
     ['agents', 'agents_list', 'agent'],
