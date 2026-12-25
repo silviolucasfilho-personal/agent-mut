@@ -111,6 +111,14 @@ test('the rows inside the column card and the rule card have ids of their own, a
   assert.deepEqual(rows(), expected);
 });
 
+test('the counter ids of the components built after the Flow tab did not shift', () => {
+  const { store } = workspace();
+  const components = appComponents({ store, admin: true, apiKeySet: false });
+  // The literal id this Row has on main, before the three rows above got fixed ids: `Builder.skip` keeps it.
+  // A saved customization aimed at a component built after the Flow tab still finds it.
+  assert.equal(byId(components, 'agent_row')?.child, 'app_row_23');
+});
+
 test('agent-mut render shows the customized Board tab, from the files and with no model call', () => {
   const dir = tempProject();
   const shown = (): string => {
