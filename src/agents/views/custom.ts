@@ -72,6 +72,13 @@ export interface CustomizeSession {
   skipped: number;
 }
 
+/** What Customize answered on a screen, shown under its field; with `chat`, a button opens the chat. */
+export interface CustomizeReply {
+  text: string;
+  chat: boolean;
+}
+
+export const OPEN_CHAT_LABEL = 'Open the chat';
 export const REQUEST_LABEL = 'What should change on this screen?';
 export const PREVIEW_BANNER = 'Preview, not saved';
 
@@ -115,6 +122,16 @@ function customizeRow(tab: { id: string }, session: CustomizeSession | undefined
     ui.add('Card', { child: body }, id);
   }
   return ui.components;
+}
+
+/** `control` (the Customize row or preview card of a screen) with the answer directly under it, as one component, last. */
+function withReply(tab: { id: string }, control: Component[], reply: CustomizeReply): Component[] {
+  const ui = new Builder('sys');
+  const id = `sys_${keyOf(tab)}_customize`;
+  const under = [ui.add('Text', { text: reply.text, plain: true }, `${id}_answer`)];
+  if (reply.chat) under.push(ui.add('Button', { child: ui.add('Text', { text: OPEN_CHAT_LABEL }, `${id}_chat_label`), action: event('chat.open'), variant: 'borderless' }, `${id}_chat`));
+  ui.column([control.at(-1)!.id, ...under], { align: 'start' }, `${id}_box`);
+  return [...control, ...ui.components];
 }
 
 /**
@@ -185,6 +202,7 @@ export function customizeScreen(
   confirming?: string,
   session?: CustomizeSession,
   showAll: ReadonlySet<string> = new Set(),
+  replies: ReadonlyMap<string, CustomizeReply> = new Map(),
 ): Component[] {
   let result = components;
   const stored: { changes: Change[]; note?: string } = screen.kind === 'saved' ? { changes: [] } : views.customization(screen.id);
@@ -227,7 +245,8 @@ export function customizeScreen(
     rows.push(...mark);
     ids.push(mark[mark.length - 1]!.id);
   }
-  const control = customizeRow(screen, session);
+  const reply = replies.get(screen.id);
+  const control = reply ? withReply(screen, customizeRow(screen, session), reply) : customizeRow(screen, session);
   rows.push(...control);
   ids.push(control[control.length - 1]!.id);
   const kept = children.map(String);
@@ -236,6 +255,6 @@ export function customizeScreen(
 }
 
 /** `components` (the default app surface) with the customization of every tab applied, and the Customize control in each. */
-export function customizeApp(components: Component[], views: ViewStore, confirming?: string, session?: CustomizeSession, showAll: ReadonlySet<string> = new Set()): Component[] {
-  return CUSTOM_TABS.reduce((result, tab) => customizeScreen(result, views, tab, confirming, session, showAll), components);
+export function customizeApp(components: Component[], views: ViewStore, confirming?: string, session?: CustomizeSession, showAll: ReadonlySet<string> = new Set(), replies?: ReadonlyMap<string, CustomizeReply>): Component[] {
+  return CUSTOM_TABS.reduce((result, tab) => customizeScreen(result, views, tab, confirming, session, showAll, replies), components);
 }

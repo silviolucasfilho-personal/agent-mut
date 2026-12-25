@@ -6,6 +6,8 @@
 import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component, Json } from '../a2ui/protocol.ts';
 import { screenActionProblems } from '../agents/actions/screen.ts';
+import { AREAS } from './chatOperations.ts';
+import type { Area } from './chatOperations.ts';
 import { FIELDS, dataTarget, describeView, validateView } from './dataview.ts';
 import type { DataChange } from './dataview.ts';
 
@@ -86,11 +88,45 @@ export function validateChanges(changes: unknown, stored = false): string[] {
   return problems;
 }
 
-/** The model's answer to a Customize request: the changes as given, and the short reason when it gave one (it should, with no changes). */
-export function parseAnswer(answer: unknown): { changes: unknown; reason?: string } {
+/** What a request is: a change of the screen, a change of the workspace that the chat may propose, both, or neither. */
+export const KINDS = ['layout', 'workspace', 'both', 'neither'] as const;
+
+export interface CustomizeAnswer {
+  changes: unknown;
+  reason?: string;
+  /** The part that the chat is asked to propose; `request` is that part in words. */
+  workspace?: { areas: Area[]; request?: string };
+  /** The parts that neither a customization nor the chat can do. */
+  impossible?: Array<{ part: string; reason: string }>;
+}
+
+const words = (value: unknown, max: number): string => (typeof value === 'string' ? value.trim().slice(0, max) : '');
+
+/**
+ * The model's answer to a Customize request: the changes as given, the short reason when it gave one (it should, with
+ * no changes), the workspace part and the parts nobody can do. It holds no operation: the chat builds those.
+ */
+export function parseAnswer(answer: unknown): CustomizeAnswer {
   if (!isObject(answer)) return { changes: undefined };
-  const reason = typeof answer.reason === 'string' ? answer.reason.trim().slice(0, 300) : '';
-  return reason ? { changes: answer.changes, reason } : { changes: answer.changes };
+  const { kind } = answer;
+  const parsed: CustomizeAnswer = { changes: kind === 'workspace' || kind === 'neither' ? [] : answer.changes };
+  const reason = words(answer.reason, 300);
+  if (reason) parsed.reason = reason;
+  if (kind !== 'layout' && kind !== 'neither' && isObject(answer.workspace) && Array.isArray(answer.workspace.areas)) {
+    const given: unknown[] = answer.workspace.areas;
+    const areas = AREAS.filter((area) => given.includes(area));
+    const request = words(answer.workspace.request, 4000);
+    if (areas.length > 0) parsed.workspace = { areas, ...(request ? { request } : {}) };
+  }
+  if (Array.isArray(answer.impossible)) {
+    const impossible = answer.impossible
+      .filter(isObject)
+      .map((item) => ({ part: words(item.part, 200), reason: words(item.reason, 300) }))
+      .filter((item) => item.part && item.reason)
+      .slice(0, 5);
+    if (impossible.length > 0) parsed.impossible = impossible;
+  }
+  return parsed;
 }
 
 /** An id as words: `iteration_row` is "iteration row". */

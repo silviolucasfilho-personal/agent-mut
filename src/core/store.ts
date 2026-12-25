@@ -600,7 +600,7 @@ export class Store extends EventEmitter {
   private chatRunValue: ChatRun | undefined;
   private chatController: AbortController | undefined;
   /** The messages sent while the chat was answering; they are sent one by one when the answer ends. */
-  private chatQueueValue: string[] = [];
+  private chatQueueValue: Array<{ text: string; carried?: unknown }> = [];
   /** The step ledger, all of it, in the order it was appended. */
   private ledger: Recorded[] = [];
   /** `recordIds` of the ledger, computed when first needed after a change of it. */
@@ -1414,19 +1414,20 @@ export class Store extends EventEmitter {
 
   /** The messages that wait for the answer being written, oldest first (not persisted, like `chatBusy`). */
   get chatQueue(): readonly string[] {
-    return this.chatQueueValue;
+    return this.chatQueueValue.map((waiting) => waiting.text);
   }
 
-  queueChatMessage(text: string): void {
-    this.chatQueueValue.push(text);
+  /** `carried` is kept with the message and given back with it; the store does not read it. */
+  queueChatMessage(text: string, carried?: unknown): void {
+    this.chatQueueValue.push({ text, carried });
     this.emit('change', 'chat');
   }
 
   /** Takes the oldest waiting message off the queue. */
-  takeQueuedChatMessage(): string | undefined {
-    const text = this.chatQueueValue.shift();
-    if (text !== undefined) this.emit('change', 'chat');
-    return text;
+  takeQueuedChatMessage(): { text: string; carried?: unknown } | undefined {
+    const next = this.chatQueueValue.shift();
+    if (next !== undefined) this.emit('change', 'chat');
+    return next;
   }
 
   /** The id is the UTC start time; `-2`, `-3`, … are added when that file already exists. */
