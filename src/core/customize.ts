@@ -142,7 +142,8 @@ export function parseAnswer(answer: unknown): CustomizeAnswer {
   const parsed: CustomizeAnswer = { changes: kind === 'workspace' || kind === 'neither' ? [] : answer.changes };
   const reason = words(answer.reason, 300);
   if (reason) parsed.reason = reason;
-  const cannotDo = parseCannotDo(answer.cannotDo);
+  // A pure workspace request has no part of this screen: it goes to the chat in the user's own words.
+  const cannotDo = kind === 'workspace' ? [] : parseCannotDo(answer.cannotDo);
   if (cannotDo.length > 0) parsed.cannotDo = cannotDo;
   if (kind !== 'layout' && kind !== 'neither' && isObject(answer.workspace) && Array.isArray(answer.workspace.areas)) {
     const given: unknown[] = answer.workspace.areas;

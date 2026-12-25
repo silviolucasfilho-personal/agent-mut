@@ -49,7 +49,7 @@ export interface ScreenDescription {
 
 export type Cause =
   | { kind: 'cannot' | 'missing' | 'missingList' | 'notList' | 'hidden' | 'add' | 'invalid' | 'unreadable' | 'tooMany' }
-  | { kind: 'filtered'; list: string }
+  | { kind: 'filtered' | 'emptyList'; list: string }
   | { kind: 'property'; name: string }
   | { kind: 'view'; detail: string };
 
@@ -235,7 +235,32 @@ const LIST_NAMES: Record<string, string> = {
   traces_list: 'traces',
   history_rows: 'history entries',
   trace_nodes: 'trace tree',
+  files_rows: 'files',
+  deps_selected: 'dependencies',
+  deps_blocks: 'blocked specs',
+  deps_candidates: 'specs to add as dependencies',
+  answer_last_step: 'last step',
+  chat_history: 'past conversations',
+  chat_messages: 'chat messages',
+  health_rows: 'health checks',
+  langfuse_prompts: 'prompts',
+  langfuse_traces: 'Langfuse traces',
+  report_lines: 'report lines',
 };
+
+/** The data paths of bound rows that hold a control or a message, not data: they are not described as lists. */
+const CONTROL_ROWS = new Set([
+  ...['/log/differs', '/log/showMore', '/steps/showMore', '/screens/confirm', '/files/open', '/files/document', '/insights/empty'],
+  ...['/spec/conflict', '/spec/damaged', '/traces/showCosts'],
+  ...['/chat/stop', '/chat/retry', '/chat/suggestions', '/chat/ideas', '/chat/screens', '/chat/saveAs', '/chat/context'],
+]);
+
+/** The data path that the items of a list, graph or tree come from, when they are bound. */
+function boundPath(component: Component): string | undefined {
+  const bound = component.component === 'DependencyGraph' || component.component === 'Tree' ? component.nodes : component.children;
+  const path = isObject(bound) ? (typeof bound.path === 'string' ? bound.path : bound['@path']) : undefined;
+  return typeof path === 'string' ? path : undefined;
+}
 
 function titleOf(component: Component, byId: Map<string, Component>): string | undefined {
   const label = component.component === 'Button' && typeof component.child === 'string' ? byId.get(component.child)?.text : undefined;
@@ -250,7 +275,8 @@ function listName(id: string, byId: Map<string, Component>): string {
   const component = byId.get(id);
   const title = component && titleOf(component, byId);
   if (id.startsWith(BOARD_COLUMN_PREFIX)) return title ? `cards of the "${title}" column` : 'cards of a column';
-  return 'list';
+  // A list of a saved screen, or one without a fixed id, is named by its data: `/spec/comments` is "comments".
+  return (component && boundPath(component)?.split('/').filter(Boolean).pop()) || 'list';
 }
 
 /** A part in words, never by its id: "the "Add spec" button", "the saved screens list" or "a row without a title". */
@@ -316,11 +342,10 @@ function describe(screen: EvalScreen, render: ReturnType<typeof renderer>): Scre
     });
   const data = screen.data([]);
   const lists = tree.flatMap((component): DataList[] => {
-    const bound = component.component === 'DependencyGraph' || component.component === 'Tree' ? component.nodes : component.children;
-    const path = isObject(bound) ? (typeof bound.path === 'string' ? bound.path : bound['@path']) : undefined;
-    const isRows = typeof path === 'string' && path.startsWith('/') && !fixed.has(component.id);
+    const path = boundPath(component);
+    const isRows = path !== undefined && path.startsWith('/') && !CONTROL_ROWS.has(path) && !fixed.has(component.id);
     if (!isRows && !dataTarget(component.id)) return [];
-    const items = typeof path === 'string' ? getPointer(data, path) : component.children;
+    const items = path !== undefined ? getPointer(data, path) : component.children;
     return [{ id: component.id, name: listName(component.id, byId), count: Array.isArray(items) ? items.length : 0 }];
   });
   return { parts, lists };
@@ -343,8 +368,11 @@ export function evaluate(screen: EvalScreen, operations: unknown): Evaluation {
   for (const operation of Array.isArray(operations) ? operations : []) {
     const before = all(accepted.map((one) => one.change));
     const judged = judge(screen, render, before, operation);
-    if (judged.cause) refused.push({ operation, subject: judged.subject, cause: judged.cause });
-    else {
+    if (judged.cause) {
+      // Whatever is wrong with a view of an empty list, there is nothing to view yet.
+      const empty = isObject(operation) && operation.op === 'data' ? description.lists.find((list) => list.id === operation.target && list.count === 0) : undefined;
+      refused.push({ operation, subject: judged.subject, cause: empty ? { kind: 'emptyList', list: empty.name } : judged.cause });
+    } else {
       const change = operation as Change;
       const own = description.lists.find((list) => change.op !== 'add' && list.id === change.target);
       let emptyList = own?.count === 0;
@@ -448,6 +476,7 @@ function judge(screen: EvalScreen, render: ReturnType<typeof renderer>, before: 
 // The words
 
 const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+const emptyListReason = (name: string): string => `The list of ${name} is empty, so there is nothing to change yet`;
 
 function reasonOf({ subject, cause }: Refused): string {
   switch (cause.kind) {
@@ -463,6 +492,8 @@ function reasonOf({ subject, cause }: Refused): string {
       return `${capital(subject)} is hidden right now`;
     case 'filtered':
       return `${capital(subject)} is hidden by a saved filter on the ${cause.list}; Reset to default removes the filter`;
+    case 'emptyList':
+      return emptyListReason(cause.list);
     case 'property':
       return `${capital(subject)} cannot take that value of ${cause.name}`;
     case 'view':
@@ -488,7 +519,7 @@ const listKey = (text: string): string => text.trim().toLowerCase().replace(/^th
 export function cannotDoReasons(lists: DataList[], where: string, entries: CannotDo[]): string[] {
   return entries.map(({ name, why, list }) => {
     const empty = list === undefined ? undefined : lists.find((one) => one.count === 0 && [one.id, one.name].some((known) => listKey(known) === listKey(list)));
-    if (empty) return `The list of ${empty.name} is empty, so there is nothing to change yet`;
+    if (empty) return emptyListReason(empty.name);
     const part = name.replace(/^(the|a|an) /i, '').replace(/[.!?]+$/, '');
     return why === 'cannotChange' ? `The ${part} cannot be changed` : `${where} has no ${part}`;
   });

@@ -747,7 +747,7 @@ stored.
 
 The answer may also say what cannot be done (`cannotDo`): a part the screen does not have ("The Flow tab has no
 guardrails section"), one that cannot be changed ("The rows of the screens list cannot be changed"), or an empty list
-("…is empty, so there is nothing to change yet"). The preview lists these, and the refused changes, under **Not applied**;
+("…is empty, so there is nothing to change yet", also the answer to a refused filter or sort of an empty list). The preview lists these, and the refused changes, under **Not applied**;
 a change that alters nothing you see now is marked "no visible effect right now".
 
 Each change of the answer is judged on its own. One is refused when its part cannot be changed (a row of a list, a text
