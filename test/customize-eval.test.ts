@@ -383,6 +383,14 @@ test('a refused data operation on an empty list says that the list is empty', ()
   assert.deepEqual(causes(evaluate(listScreen(), [invalid])), ['view']);
 });
 
+test('a wrong-shaped filter written directly on an empty list names the field', async () => {
+  const { surfaces, act } = workspace();
+  const changes = [{ op: 'data', target: 'screens_rows', prop: 'children', view: { filter: [{ field: 'name' }] } }];
+  await act('screens.apply', { screen: 'screens', changes });
+  assert.match(statusOf(surfaces), /Nothing was changed\. .*a filter must be an object/);
+  assert.doesNotMatch(statusOf(surfaces), /is empty/);
+});
+
 test('after a hide is saved the prompt has the part marked hidden, and a show previews it with Save', async () => {
   const model = new AnswerLlm();
   const { surfaces, act } = workspace({ llm: model });

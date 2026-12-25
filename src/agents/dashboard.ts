@@ -1560,11 +1560,11 @@ export class Dashboard {
   /**
    * Evaluates the operations of an answer and shows the accepted ones as a preview on the screen, not stored, with what
    * was not applied (refused operations and `cannotDo` entries). Without a visible change nothing is previewed, and the
-   * result is the answer that says why.
+   * result is the answer that says why. `direct` is for operations written by the caller, not by the model.
    */
-  showCustomizePreview(screen: string, operations: unknown, cannotDo: CannotDo[] = []): { refused: string } | Outcome {
+  showCustomizePreview(screen: string, operations: unknown, cannotDo: CannotDo[] = [], options: { direct?: boolean } = {}): { refused: string } | Outcome {
     const target = this.customScreen(screen);
-    const result = evaluate(this.evalScreen(target), operations);
+    const result = evaluate(this.evalScreen(target), operations, options);
     const where = target.kind === 'saved' ? `The screen "${target.title}"` : `The ${target.title} ${target.kind === 'tab' ? 'tab' : 'panel'}`;
     const reasons = cannotDoReasons(result.lists, where, cannotDo);
     if (!result.save) return { refused: nothingChanged(result, reasons) };

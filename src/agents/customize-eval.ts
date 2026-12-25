@@ -358,8 +358,11 @@ export function describeScreen(screen: EvalScreen): ScreenDescription {
 
 // The evaluation
 
-/** Judges each operation on its own, against the screen as it is now plus the operations accepted before it. */
-export function evaluate(screen: EvalScreen, operations: unknown): Evaluation {
+/**
+ * Judges each operation on its own, against the screen as it is now plus the operations accepted before it. With
+ * `direct` the operations were written by the caller, not by the model: every refusal keeps its own reason.
+ */
+export function evaluate(screen: EvalScreen, operations: unknown, { direct = false }: { direct?: boolean } = {}): Evaluation {
   const render = renderer(screen);
   const description = describe(screen, render);
   const accepted: Accepted[] = [];
@@ -369,8 +372,9 @@ export function evaluate(screen: EvalScreen, operations: unknown): Evaluation {
     const before = all(accepted.map((one) => one.change));
     const judged = judge(screen, render, before, operation);
     if (judged.cause) {
-      // Whatever is wrong with a view of an empty list, there is nothing to view yet.
-      const empty = isObject(operation) && operation.op === 'data' ? description.lists.find((list) => list.id === operation.target && list.count === 0) : undefined;
+      // Whatever is wrong with the model's view of an empty list, there is nothing to view yet for who typed the request.
+      // A caller that wrote the operation needs the reason itself, to correct it.
+      const empty = !direct && isObject(operation) && operation.op === 'data' ? description.lists.find((list) => list.id === operation.target && list.count === 0) : undefined;
       refused.push({ operation, subject: judged.subject, cause: empty ? { kind: 'emptyList', list: empty.name } : judged.cause });
     } else {
       const change = operation as Change;

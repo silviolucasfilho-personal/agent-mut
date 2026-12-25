@@ -289,7 +289,7 @@ export const screensAgent: Agent = {
       const cannotDo = parseCannotDo(input.cannotDo);
       let outcome = '';
       if (input.changes !== undefined || cannotDo.length > 0) {
-        const shown = dashboard.showCustomizePreview(screen, input.changes ?? [], cannotDo);
+        const shown = dashboard.showCustomizePreview(screen, input.changes ?? [], cannotDo, { direct: true });
         if ('refused' in shown) throw new Error(shown.refused);
         outcome = outcomeText(shown);
       }

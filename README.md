@@ -747,7 +747,8 @@ stored.
 
 The answer may also say what cannot be done (`cannotDo`): a part the screen does not have ("The Flow tab has no
 guardrails section"), one that cannot be changed ("The rows of the screens list cannot be changed"), or an empty list
-("…is empty, so there is nothing to change yet", also the answer to a refused filter or sort of an empty list). The preview lists these, and the refused changes, under **Not applied**;
+("…is empty, so there is nothing to change yet", also the answer to a typed request whose filter or sort of an empty list is
+refused). The preview lists these, and the refused changes, under **Not applied**;
 a change that alters nothing you see now is marked "no visible effect right now".
 
 Each change of the answer is judged on its own. One is refused when its part cannot be changed (a row of a list, a text
@@ -780,7 +781,7 @@ stored one with no changes is ignored and removed:
 From a shell or a coding harness the list of changes can be written directly, with no model call:
 `agent-mut act screens.apply '{"screen":"board","changes":[{"op":"hide","target":"iteration_row"}]}'`. It goes through the
 same evaluation as a model-written one: only the accepted changes are stored, and a list that would change nothing you
-can see is refused with the reasons. It takes the same optional `cannotDo` list, which is named in the answer with the
+can see is refused with the reasons (a refused filter or sort says what is wrong with it, even on an empty list). It takes the same optional `cannotDo` list, which is named in the answer with the
 changes and never saved. `act screens.reset
 '{"screen":"board","confirm":true}'` removes it, and both accept `--dry-run`. `config get views.customizations` shows the stored changes.
 
