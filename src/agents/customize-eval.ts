@@ -1,0 +1,477 @@
+// What a Customize answer does to a screen: the screen description (its changeable parts and data lists), the
+// evaluation of each operation, and the words for the answer. Everything here is pure: no model call and no saving.
+// What a screen draws is compared with the components and data that the dashboard draws it with, and with the style
+// that the web renderer reads from them (web/look.js).
+
+import { EMPTY_TEXT, lookOf } from '../../web/look.js';
+import { resolveRefs } from '../a2ui/markdown.ts';
+import { getPointer } from '../a2ui/protocol.ts';
+import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
+import { MAX_CHANGES, SET_PROPS, SYSTEM_PREFIX, applyChanges, childIds, resolveShows, screenOf, validateChanges } from '../core/customize.ts';
+import type { Change } from '../core/customize.ts';
+import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, dataTarget, validateView } from '../core/dataview.ts';
+import { bindViews as rebindViews } from './views/custom.ts';
+import { bindViews as bindRows } from './views/data.ts';
+
+/** A screen as the evaluation reads it. */
+export interface EvalScreen {
+  /** The components of the surface as they are built now, without the saved customization. */
+  components: Component[];
+  /** The id of the screen's top component. */
+  root: string;
+  /** The saved customization. */
+  saved: Change[];
+  /** The data of the surface as it is drawn with the `data` changes among `changes`. */
+  data(changes: Change[]): Json;
+  /** Why the components may not be shown; undefined when they may. */
+  problem(components: Component[]): string | undefined;
+}
+
+export interface Part {
+  id: string;
+  /** The component type. */
+  kind: string;
+  /** What the person reads on it, saved label changes included. */
+  title?: string;
+  state: 'shown' | 'hidden' | 'filtered';
+}
+
+export interface DataList {
+  id: string;
+  name: string;
+  count: number;
+}
+
+export interface ScreenDescription {
+  parts: Part[];
+  lists: DataList[];
+}
+
+export type Cause =
+  | { kind: 'cannot' | 'missing' | 'missingList' | 'notList' | 'hidden' | 'add' | 'invalid' | 'unreadable' | 'tooMany' }
+  | { kind: 'filtered'; list: string }
+  | { kind: 'property'; name: string }
+  | { kind: 'view'; detail: string };
+
+export interface Accepted {
+  change: Change;
+  /** Whether the final screen would differ without it. */
+  visible: boolean;
+  /** The part or list it is about, in words. */
+  subject: string;
+  /** The list it targets, or that its part draws from, has no items. */
+  emptyList: boolean;
+}
+
+export interface Refused {
+  operation: unknown;
+  subject: string;
+  cause: Cause;
+}
+
+export interface Evaluation {
+  accepted: Accepted[];
+  refused: Refused[];
+  /** The screen with the accepted operations differs from the screen as it is now. */
+  save: boolean;
+}
+
+export const NOTHING_WORKED_OUT = 'Nothing was changed: no change could be worked out for this request. Try naming a part of this screen by its title.';
+
+const MAX_DEPTH = 40;
+const isObject = (value: unknown): value is JsonObject => value !== null && typeof value === 'object' && !Array.isArray(value);
+const absolute = (pointer: string, scope: string): string => (pointer.startsWith('/') ? pointer : `${scope}/${pointer}`);
+const mapOf = (components: Component[]): Map<string, Component> => new Map(components.map((component) => [component.id, component]));
+
+// Drawing
+
+/** The properties that are not looked at as they are: ids, what a press sends, and what is handled apart. */
+const NOT_DRAWN = new Set([
+  ...['id', 'child', 'children', 'tabs', 'action', 'dropAction', 'dragData', 'view', 'disabledFor', '@accessibility', 'emptyText'],
+  // The style, read by `lookOf`.
+  ...['weight', 'variant', 'plain', 'justify', 'align', 'direction', 'axis', 'tone', 'displayStyle'],
+  // The words, read as the renderer writes them.
+  ...['text', 'label', 'placeholder', 'title'],
+]);
+const WORDS = ['text', 'label', 'placeholder', 'title'] as const;
+/** A value as the renderer writes it: nothing for a missing one. */
+const textOf = (value: Json): string => (value === null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value));
+
+/** What the screen with the top component `root` draws: its content as text to compare, and the ids that draw something. */
+export function draw(components: Component[], root: string, data: Json): { content: string; ids: Set<string> } {
+  const byId = mapOf(components);
+  const ids = new Set<string>();
+  const walk = (id: string, scope: string, depth: number): Json | undefined => {
+    const component = byId.get(id);
+    if (!component || depth > MAX_DEPTH) return undefined;
+    const read = (value: Json | undefined): Json => (value === undefined ? null : resolveRefs(value, data, scope));
+    const node: JsonObject = {};
+    for (const [key, value] of Object.entries(component)) if (!NOT_DRAWN.has(key)) node[key] = read(value as Json);
+    // In a fixed order, so that a property that a change adds does not move the others.
+    for (const key of WORDS) {
+      const words = textOf(read(component[key] as Json | undefined));
+      if (words !== '') node[key] = words;
+    }
+    Object.assign(node, lookOf(component, textOf(read(component.tone as Json | undefined))));
+    const lock = component.disabledFor;
+    if (isObject(lock) && Array.isArray(lock.values)) {
+      const held = [read(lock.value)].flat();
+      node.locked = lock.values.some((value) => held.includes(value));
+    }
+    const at: Array<[string, string]> = [];
+    const list = component.children;
+    if (Array.isArray(list)) for (const child of list) at.push([String(child), scope]);
+    else if (isObject(list) && typeof list.path === 'string') {
+      const base = absolute(list.path, scope);
+      const items = getPointer(data, base);
+      if (Array.isArray(items)) {
+        const order = typeof list.order === 'string' ? getPointer(data, absolute(list.order, scope)) : undefined;
+        const indexes = Array.isArray(order) ? order.filter((index): index is number => typeof index === 'number' && items[index] !== undefined) : [...items.keys()];
+        for (const index of indexes) at.push([String(list.componentId), `${base}/${index}`]);
+      }
+    } else if (typeof component.child === 'string') at.push([component.child, scope]);
+    const children = at.map(([child, childScope]) => walk(child, childScope, depth + 1)).filter((child): child is Json => child !== undefined);
+    if (children.length > 0) node.children = children;
+    if (Array.isArray(component.tabs)) {
+      node.tabs = component.tabs.filter(isObject).map((tab) => ({ title: read(tab.title), child: walk(String(tab.child), scope, depth + 1) ?? null }));
+    }
+    const empty = (kind: keyof typeof EMPTY_TEXT): void => {
+      node.emptyText = textOf(read(component.emptyText as Json | undefined)) || EMPTY_TEXT[kind];
+    };
+    switch (component.component) {
+      case 'Text':
+      case 'Badge':
+        if (node.text === undefined) return undefined;
+        break;
+      case 'Row':
+      case 'Column':
+      case 'Card':
+        if (children.length === 0) return undefined;
+        break;
+      case 'List':
+        if (children.length === 0) empty('List');
+        break;
+      case 'DependencyGraph':
+        if (!Array.isArray(node.nodes) || node.nodes.length === 0) empty('DependencyGraph');
+        break;
+      case 'Tree': {
+        // The children of a closed node are not drawn.
+        const open = new Set(Array.isArray(node.expanded) ? node.expanded.map(String) : []);
+        const prune = (nodes: Json): Json =>
+          Array.isArray(nodes)
+            ? nodes.filter(isObject).map((one) => ({ ...one, children: open.has(String(one.id)) ? prune(one.children ?? []) : Array.isArray(one.children) && one.children.length > 0 }))
+            : [];
+        node.nodes = prune(node.nodes ?? []);
+        break;
+      }
+    }
+    ids.add(id);
+    return node;
+  };
+  return { content: JSON.stringify(walk(root, '', 0) ?? null), ids };
+}
+
+/** Draws the screen with `changes` applied; each list of changes is drawn once. */
+function renderer(screen: EvalScreen): (changes: Change[]) => ReturnType<typeof draw> & { components: Component[] } {
+  const drawn = new Map<string, ReturnType<typeof draw> & { components: Component[] }>();
+  const data = new Map<string, Json>();
+  return (changes) => {
+    const key = JSON.stringify(changes);
+    let result = drawn.get(key);
+    if (!result) {
+      const views = changes.filter((change) => change.op === 'data');
+      const viewKey = JSON.stringify(views);
+      let model = data.get(viewKey);
+      if (model === undefined) data.set(viewKey, (model = screen.data(views)));
+      const components = applyChanges(screen.components, changes, screen.root).components;
+      result = { ...draw(rebindViews(bindRows(components), resolveShows(changes), screen.root), screen.root, model), components };
+      drawn.set(key, result);
+    }
+    return result;
+  };
+}
+
+const withoutViews = (changes: Change[]): Change[] => changes.filter((change) => change.op !== 'data');
+
+// Names
+
+const KIND_WORDS: Record<string, string> = {
+  Text: 'text',
+  Row: 'row',
+  Column: 'section',
+  Card: 'card',
+  List: 'list',
+  Button: 'button',
+  TextField: 'field',
+  CheckBox: 'checkbox',
+  ChoicePicker: 'picker',
+  Badge: 'badge',
+  KanbanColumn: 'column',
+  KanbanCard: 'card',
+  DependencyGraph: 'graph',
+  Tree: 'tree',
+  Tabs: 'set of tabs',
+  Divider: 'divider',
+  Image: 'image',
+  MarkdownDocument: 'document',
+  Mermaid: 'diagram',
+};
+const kindWords = (kind: string): string => KIND_WORDS[kind] ?? 'part';
+
+const LIST_NAMES: Record<string, string> = {
+  dependencies_graph: 'dependency graph',
+  archived_list: 'archived specs',
+  activity_list: 'activity lines',
+  steps_rows: 'steps',
+  agents_list: 'agents',
+  flow_list: 'flow columns',
+  flow_rules_list: 'flow rules',
+  screens_rows: 'saved screens',
+  insights_sections: 'insight sections',
+  traces_list: 'traces',
+  history_rows: 'history entries',
+  trace_nodes: 'trace tree',
+};
+
+function titleOf(component: Component, byId: Map<string, Component>): string | undefined {
+  const label = component.component === 'Button' && typeof component.child === 'string' ? byId.get(component.child)?.text : undefined;
+  const title = [component.title, component.label, component.text, label].find((value): value is string => typeof value === 'string' && value.trim() !== '');
+  if (title === undefined) return undefined;
+  const line = title.replace(/\s+/g, ' ').trim();
+  return line.length > 60 ? `${line.slice(0, 59)}…` : line;
+}
+
+function listName(id: string, byId: Map<string, Component>): string {
+  if (Object.hasOwn(LIST_NAMES, id)) return LIST_NAMES[id]!;
+  const component = byId.get(id);
+  const title = component && titleOf(component, byId);
+  if (id.startsWith(BOARD_COLUMN_PREFIX)) return title ? `cards of the "${title}" column` : 'cards of a column';
+  return 'list';
+}
+
+/** A part in words, never by its id: "the "Add spec" button", "the saved screens list" or "a row without a title". */
+function subjectOf(id: string, byId: Map<string, Component>): string {
+  const component = byId.get(id);
+  if (!component) return 'a part';
+  const title = titleOf(component, byId);
+  if (title !== undefined) return `the "${title}" ${kindWords(component.component)}`;
+  if (Object.hasOwn(LIST_NAMES, id)) return `the ${LIST_NAMES[id]} list`;
+  return `a ${kindWords(component.component)} without a title`;
+}
+
+// The description
+
+/** The ids that cannot be changed: rows of lists, bound texts, and the child of a Card or a Button. */
+function fixedIds(components: Component[]): Set<string> {
+  const byId = mapOf(components);
+  const fixed = new Set<string>();
+  const row = (id: string, depth: number): void => {
+    const component = byId.get(id);
+    if (!component || depth > MAX_DEPTH) return;
+    fixed.add(id);
+    for (const child of childIds(component)) row(child, depth + 1);
+  };
+  for (const component of components) {
+    const { children } = component;
+    if (isObject(children) && typeof children.componentId === 'string') row(children.componentId, 0);
+    if ((component.component === 'Card' || component.component === 'Button' || component.component === 'KanbanCard') && typeof component.child === 'string') fixed.add(component.child);
+    if (component.component === 'Text' && isObject(component.text)) fixed.add(component.id);
+  }
+  return fixed;
+}
+
+/** The list whose view keeps the part `id` from drawing anything, when one does. */
+function filteredBy(id: string, changes: Change[], render: ReturnType<typeof renderer>): string | undefined {
+  const full = render(withoutViews(changes));
+  if (!full.ids.has(id) || render(changes).ids.has(id)) return undefined;
+  const inside = new Set(screenOf(full.components, id).map((component) => component.id));
+  return activeViews(changes).find((change) => inside.has(change.target))?.target;
+}
+
+/**
+ * The parts of the screen with `changes`, those that a hide takes out included: the built tree, the tree with the
+ * changes but the hides (it holds what a hidden `add` put there), and `current`, the tree with all of them.
+ */
+function treeOf(screen: EvalScreen, changes: Change[], current: Component[]): Component[] {
+  const unhidden = applyChanges(screen.components, resolveShows(changes).filter((change) => change.op !== 'hide'), screen.root).components;
+  return [...mapOf([screen.components, unhidden, current].flatMap((components) => screenOf(components, screen.root))).values()];
+}
+
+function describe(screen: EvalScreen, render: ReturnType<typeof renderer>): ScreenDescription {
+  const saved = render(screen.saved);
+  const tree = treeOf(screen, screen.saved, saved.components);
+  const byId = mapOf([...tree, ...saved.components]);
+  const shown = new Set(screenOf(saved.components, screen.root).map((component) => component.id));
+  const fixed = fixedIds(tree);
+  const parts = tree
+    .filter((component) => !fixed.has(component.id) && !component.id.startsWith(SYSTEM_PREFIX))
+    .map((component): Part => {
+      const title = titleOf(byId.get(component.id)!, byId);
+      const state = !shown.has(component.id) ? 'hidden' : filteredBy(component.id, screen.saved, render) !== undefined ? 'filtered' : 'shown';
+      return { id: component.id, kind: component.component, ...(title !== undefined ? { title } : {}), state };
+    });
+  const data = screen.data([]);
+  const lists = tree.flatMap((component): DataList[] => {
+    const bound = component.component === 'DependencyGraph' || component.component === 'Tree' ? component.nodes : component.children;
+    const path = isObject(bound) ? (typeof bound.path === 'string' ? bound.path : bound['@path']) : undefined;
+    const isRows = typeof path === 'string' && path.startsWith('/') && !fixed.has(component.id);
+    if (!isRows && !dataTarget(component.id)) return [];
+    const items = typeof path === 'string' ? getPointer(data, path) : component.children;
+    return [{ id: component.id, name: listName(component.id, byId), count: Array.isArray(items) ? items.length : 0 }];
+  });
+  return { parts, lists };
+}
+
+/** What the screen holds: its changeable parts and its data lists, empty ones included. */
+export function describeScreen(screen: EvalScreen): ScreenDescription {
+  return describe(screen, renderer(screen));
+}
+
+// The evaluation
+
+/** Judges each operation on its own, against the screen as it is now plus the operations accepted before it. */
+export function evaluate(screen: EvalScreen, operations: unknown): Evaluation {
+  const render = renderer(screen);
+  const description = describe(screen, render);
+  const accepted: Accepted[] = [];
+  const refused: Refused[] = [];
+  const all = (changes: Change[]): Change[] => [...screen.saved, ...changes];
+  for (const operation of Array.isArray(operations) ? operations : []) {
+    const before = all(accepted.map((one) => one.change));
+    const judged = judge(screen, render, before, operation);
+    if (judged.cause) refused.push({ operation, subject: judged.subject, cause: judged.cause });
+    else {
+      const change = operation as Change;
+      const own = description.lists.find((list) => change.op !== 'add' && list.id === change.target);
+      let emptyList = own?.count === 0;
+      // A part that draws nothing may be there for a list that has no items yet.
+      if (!own && change.op !== 'add' && !render(before).ids.has(change.target)) {
+        const inside = new Set(screenOf(render(before).components, change.target).map((component) => component.id));
+        const drawn = description.lists.filter((list) => inside.has(list.id));
+        emptyList = drawn.length > 0 && drawn.every((list) => list.count === 0);
+      }
+      accepted.push({ change, visible: false, subject: judged.subject, emptyList });
+    }
+  }
+  const baseline = render(screen.saved).content;
+  const content = (kept: Accepted[]): string => render(all(kept.map((one) => one.change))).content;
+  const final = content(accepted);
+  const save = final !== baseline;
+  if (save) {
+    // Last first, an operation that the final screen does not need is dropped, until nothing more can be.
+    let kept = [...accepted];
+    for (let dropped = true; dropped; ) {
+      dropped = false;
+      for (let index = kept.length - 1; index >= 0; index--) {
+        const without = kept.filter((_, position) => position !== index);
+        if (content(without) !== final) continue;
+        kept = without;
+        dropped = true;
+      }
+    }
+    for (const one of kept) one.visible = true;
+  }
+  return { accepted, refused, save };
+}
+
+function judge(screen: EvalScreen, render: ReturnType<typeof renderer>, before: Change[], operation: unknown): { subject: string; cause?: Cause } {
+  const unreadable = { subject: 'an operation', cause: { kind: 'unreadable' } as const };
+  if (!isObject(operation) || !['hide', 'show', 'move', 'set', 'add', 'data'].includes(String(operation.op))) return unreadable;
+  const change = operation as unknown as Change;
+  const targets: unknown[] = change.op === 'add' ? [change.parent] : change.op === 'move' ? [change.target, change.parent] : [change.target];
+  if (targets.some((id) => typeof id !== 'string' || id === '')) return unreadable;
+
+  const current = render(before).components;
+  const tree = treeOf(screen, before, current);
+  const byId = mapOf([...tree, ...current]);
+  const subject = subjectOf(targets[0] as string, byId);
+  const refuse = (cause: Cause, about = subject): { subject: string; cause: Cause } => ({ subject: about, cause });
+  const reachable = new Set(screenOf(current, screen.root).map((component) => component.id));
+  const known = new Set(tree.map((component) => component.id));
+  const fixed = fixedIds(tree);
+
+  for (const id of targets as string[]) {
+    if (id.startsWith(SYSTEM_PREFIX)) return refuse({ kind: 'cannot' }, 'a control of agent-mut');
+    if (!known.has(id)) return refuse({ kind: change.op === 'data' ? 'missingList' : 'missing' });
+    if (fixed.has(id)) return refuse({ kind: 'cannot' }, subjectOf(id, byId));
+  }
+  if ((change.op === 'hide' || change.op === 'move') && change.target === screen.root) return refuse({ kind: 'cannot' });
+  if (before.length >= MAX_CHANGES) return refuse({ kind: 'tooMany' });
+
+  if (change.op === 'show') {
+    // Asked of the screen with the show: a saved hide would otherwise cover the filter.
+    const list = filteredBy(change.target, [...before, change], render);
+    if (list !== undefined) return refuse({ kind: 'filtered', list: listName(list, byId) });
+    // Only the part's own hide is taken back, not that of a part around it.
+    const after = render([...before, change]).components;
+    if (!screenOf(after, screen.root).some((component) => component.id === change.target)) return refuse({ kind: 'hidden' });
+    return { subject };
+  }
+  for (const id of targets as string[]) {
+    // Hiding what is hidden is accepted; a view may bring back what a view hides.
+    if (change.op === 'hide') continue;
+    if (!reachable.has(id) || (change.op !== 'data' && filteredBy(id, before, render) !== undefined)) return refuse({ kind: 'hidden' }, subjectOf(id, byId));
+  }
+
+  if (change.op === 'data') {
+    const target = dataTarget(change.target);
+    if (!target || change.prop !== target.prop) return refuse({ kind: 'notList' });
+    const [problem] = validateView(change.view, FIELDS[target.kind]);
+    return problem ? refuse({ kind: 'view', detail: problem }, `the ${listName(change.target, byId)}`) : { subject: `the ${listName(change.target, byId)}` };
+  }
+  if (change.op === 'set') {
+    if (!isObject(change.props) || Object.keys(change.props).length === 0) return unreadable;
+    const component = byId.get(change.target)!;
+    for (const [name, value] of Object.entries(change.props)) {
+      const plain = typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+      if (!SET_PROPS.has(name) || !plain || isObject(component[name]) || screen.problem(current.map((one) => (one.id === change.target ? { ...one, [name]: value } : one)))) {
+        return refuse({ kind: 'property', name: SET_PROPS.has(name) ? name : 'that property' });
+      }
+    }
+  }
+  if (validateChanges([change]).length > 0) return refuse({ kind: change.op === 'add' ? 'add' : 'unreadable' });
+  if (change.op === 'hide' && !reachable.has(change.target)) return { subject };
+  const next = applyChanges(current, [change], screen.root);
+  if (next.skipped > 0) return refuse({ kind: change.op === 'add' ? 'add' : 'cannot' });
+  if (screen.problem(next.components)) return refuse({ kind: change.op === 'add' ? 'add' : 'invalid' });
+  return { subject };
+}
+
+// The words
+
+const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+
+function reasonOf({ subject, cause }: Refused): string {
+  switch (cause.kind) {
+    case 'cannot':
+      return `${capital(subject)} cannot be changed`;
+    case 'missing':
+      return 'A part that the request names is not on this screen';
+    case 'missingList':
+      return 'This screen does not have the list to filter, sort or limit';
+    case 'notList':
+      return `${capital(subject)} cannot be filtered, sorted or limited`;
+    case 'hidden':
+      return `${capital(subject)} is hidden right now`;
+    case 'filtered':
+      return `${capital(subject)} is hidden by a saved filter on the ${cause.list}; Reset to default removes the filter`;
+    case 'property':
+      return `${capital(subject)} cannot take that value of ${cause.name}`;
+    case 'view':
+      return `${capital(subject)} cannot be shown that way: ${cause.detail}`;
+    case 'add':
+      return `A new part cannot be added to ${subject}`;
+    case 'invalid':
+      return `${capital(subject)} cannot be changed that way`;
+    case 'tooMany':
+      return `${capital(subject)} was left as it is: there are more than ${MAX_CHANGES} changes`;
+    case 'unreadable':
+      return 'One change could not be read';
+  }
+}
+
+/** The answer when there is nothing to save: a reason for every operation. */
+export function nothingChanged({ accepted, refused }: Evaluation): string {
+  const reasons = [...accepted.map((one) => `${capital(one.subject)}: ${one.emptyList ? 'nothing to show yet' : 'already looks as requested'}`), ...refused.map(reasonOf)];
+  return reasons.length === 0 ? NOTHING_WORKED_OUT : `Nothing was changed. ${reasons.map((reason) => `${reason}.`).join(' ')}`;
+}

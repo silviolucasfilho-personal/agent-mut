@@ -6,6 +6,7 @@ import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
+import { NOTHING_WORKED_OUT } from '../src/agents/customize-eval.ts';
 import { APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { CHAT_OPERATIONS, areaWords } from '../src/core/chatOperations.ts';
 import { parseAnswer, screenOf } from '../src/core/customize.ts';
@@ -98,7 +99,7 @@ test('a request that neither can do is refused in the row, stays after a data up
   const s = space();
   s.llm.customize = { kind: 'neither', changes: [], reason: 'nothing can play music.' };
   await s.ask('flow', 'play music');
-  const refusal = 'This request cannot be done by changing the layout of this screen: nothing can play music. Nothing was changed.';
+  const refusal = NOTHING_WORKED_OUT;
   assert.equal(answerOn(s.surfaces, 'flow'), refusal);
   assert.equal(s.status(), `⚠ ${refusal}`);
   s.store.createSpec({ title: 'Unrelated' });
@@ -114,7 +115,7 @@ test('the answer is gone after another request, after Cancel and after leaving t
   const s = space();
   s.llm.customize = { kind: 'neither', changes: [], reason: 'no.' };
   await s.ask('flow', 'first');
-  s.llm.customize = { kind: 'layout', changes: [{ op: 'hide', target: 'iteration_row' }] };
+  s.llm.customize = { kind: 'layout', changes: [{ op: 'hide', target: 'flow_help' }] };
   await s.act('screens.preview', { screen: 'flow', request: 'second' });
   assert.equal(answerOn(s.surfaces, 'flow'), undefined);
 

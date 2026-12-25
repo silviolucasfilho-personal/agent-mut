@@ -9,7 +9,7 @@ import type { Agent, Context } from '../runtime.ts';
 import { SCREEN_ACTIONS } from './screen.ts';
 import { AREAS, CHAT_OPERATIONS, areaWords } from '../../core/chatOperations.ts';
 import { KINDS, SET_PROPS, SYSTEM_PREFIX, USER_PREFIX, describeChange, parseAnswer, screenOf } from '../../core/customize.ts';
-import type { Change } from '../../core/customize.ts';
+import { NOTHING_WORKED_OUT } from '../customize-eval.ts';
 import { FIELDS, MAX_LIMIT, OPERATORS, describedTargets } from '../../core/dataview.ts';
 
 const CHANGES_SCHEMA = {
@@ -20,8 +20,8 @@ const CHANGES_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          op: { type: 'string', enum: ['hide', 'move', 'set', 'add', 'data'] },
-          target: { type: 'string', description: 'hide, move, set, data: the id of the component.' },
+          op: { type: 'string', enum: ['hide', 'show', 'move', 'set', 'add', 'data'] },
+          target: { type: 'string', description: 'hide, show, move, set, data: the id of the component.' },
           prop: { type: 'string', description: 'data: the bound property of the component, for example nodes.' },
           view: { type: 'object', description: 'data: {filter, sort, limit, withNeighbors}, as described in the instructions.' },
           parent: { type: 'string', description: 'move, add: the id of the component whose children list receives it.' },
@@ -80,6 +80,7 @@ function customizeSystem(): string {
     'You change one screen of agent-mut, a local workspace for spec-driven development. You are given the components of the screen as JSON, each with its id, and a request in words. Answer with the list of changes that does what was asked, and nothing else.',
     'The changes, applied in order:',
     '- {"op":"hide","target"} removes a component from its parent\'s children.',
+    '- {"op":"show","target"} brings back a component listed in <hidden>.',
     '- {"op":"move","target","parent","index"} moves a component into the children list of another component.',
     `- {"op":"set","target","props"} changes properties of a component. Only these: ${[...SET_PROPS].join(', ')}. Values are plain text, numbers or true/false.`,
     `- {"op":"add","parent","index","components"} adds new components; every new component id starts with "${USER_PREFIX}". A new Button may send only these actions: ${SCREEN_ACTIONS.join(', ')}.`,
@@ -117,12 +118,13 @@ export async function customize(context: Context, screen: string, request: strin
   try {
     if (!request) throw new Error('Say what should change on this screen.');
     const components = screenOf(dashboard.customizedScreen(screen), dashboard.customScreenRoot(screen)).filter((component) => !component.id.startsWith(SYSTEM_PREFIX));
+    const hidden = dashboard.hiddenParts(screen).map(({ id, kind, title }) => ({ id, component: kind, title }));
     const answer = await tracedGeneration(
       context,
       'screens',
       assistantRequest(context, {
         system: customizeSystem(),
-        prompt: `<screen id="${screen}">\n${JSON.stringify(components)}\n</screen>\n\n<request>\n${request}\n</request>`,
+        prompt: `<screen id="${screen}">\n${JSON.stringify(components)}\n</screen>\n\n${hidden.length > 0 ? `<hidden>\n${JSON.stringify(hidden)}\n</hidden>\n\n` : ''}<request>\n${request}\n</request>`,
         schema: CHANGES_SCHEMA,
       }),
       (call) => llm.json(call),
@@ -131,23 +133,21 @@ export async function customize(context: Context, screen: string, request: strin
     if (store.origin) store.log('screens', `asked the model to change the ${screen} screen`);
     // An abandoned request writes nothing, shows nothing and is not sent to the chat.
     if (!current()) return {};
-    const { changes, reason, workspace, impossible = [] } = parseAnswer(answer);
+    const { changes, workspace, impossible = [] } = parseAnswer(answer);
     const undone = impossible.map((item) => `Not done: "${item.part}": ${item.reason}`);
     const layout = !(Array.isArray(changes) && changes.length === 0);
     // An empty answer is not a preview: nothing changes on the screen, the field stays open with the request.
     if (!layout && !workspace) {
-      const why = reason ?? impossible[0]?.reason;
-      const text = `This request cannot be done by changing the layout of this screen${why ? `: ${why}` : '.'} Nothing was changed.`;
-      say(text);
-      dashboard.status(`⚠ ${text}`);
+      say(NOTHING_WORKED_OUT);
+      dashboard.status(`⚠ ${NOTHING_WORKED_OUT}`);
       return {};
     }
     let previewed = '';
     let problem = '';
     if (layout) {
       const shown = dashboard.showCustomizePreview(screen, changes);
-      if ('problem' in shown) problem = `The change was not previewed: ${shown.problem}. Nothing was saved.`;
-      else previewed = (changes as Change[]).map(describeChange).join('; ');
+      if ('refused' in shown) problem = shown.refused;
+      else previewed = shown.changes.map(describeChange).join('; ');
     }
     if (!workspace) {
       const notes = [problem, ...undone].filter(Boolean);
@@ -216,17 +216,13 @@ export const screensAgent: Agent = {
     preview: async (input, context) => {
       await customize(context, textOf(input, 'screen', 40), textOf(input, 'request', 4000), context.store.origin ? 'command' : 'field');
     },
-    // With `changes` the list is written directly, without the model: it goes through the same preview checks as a
-    // model-written one (which refuse an empty list), and a list in which no change finds its target is refused too.
+    // With `changes` the list is written directly, without the model: it is evaluated as a model-written one, so a list
+    // that would change nothing visible is refused with the same words, and only the accepted changes are stored.
     apply: (input, { store, dashboard }) => {
       const screen = textOf(input, 'screen', 40);
       if (input.changes !== undefined) {
         const shown = dashboard.showCustomizePreview(screen, input.changes);
-        if ('problem' in shown) throw new Error(`The change was refused: ${shown.problem}. Nothing was saved.`);
-        if (Array.isArray(input.changes) && shown.skipped >= input.changes.length) {
-          dashboard.discardCustomize();
-          throw new Error('The change was refused: no change finds its target on this screen, so it does nothing. Nothing was saved.');
-        }
+        if ('refused' in shown) throw new Error(shown.refused);
       }
       const title = dashboard.saveCustomize(screen);
       store.log('screens', `customized the ${title} screen`);

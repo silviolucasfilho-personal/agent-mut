@@ -22,6 +22,7 @@ import {
   shouldReopen,
   startingText,
 } from './chat-input.js';
+import { EMPTY_TEXT, lookOf } from './look.js';
 import { applyUpdate, createRedrawQueue, getPointer, keep, setPointer } from './redraw.js';
 import { createRequestStack } from './requests.js';
 import { startStream } from './stream.js';
@@ -211,7 +212,6 @@ function inlineMarkdown(text) {
     .replace(/\n/g, '<br>');
 }
 
-const FLEX = { start: 'flex-start', center: 'center', end: 'flex-end', stretch: 'stretch', spaceBetween: 'space-between', spaceAround: 'space-around', spaceEvenly: 'space-evenly' };
 const keyOf = (component, scope) => `${component.id}|${scope}`;
 /** `disabledFor`: a control is off while the list bound in `value` holds one of `values`. */
 const isLocked = (component, scope, surface) => {
@@ -237,8 +237,9 @@ function renderChildren(children, scope, surface, depth) {
 
 function flexContainer(className, component, scope, surface, depth) {
   const node = el('div', { class: className });
-  if (component.justify) node.style.justifyContent = FLEX[component.justify] ?? '';
-  if (component.align) node.style.alignItems = FLEX[component.align] ?? '';
+  const look = lookOf(component);
+  if (look.justify) node.style.justifyContent = look.justify;
+  if (look.align) node.style.alignItems = look.align;
   node.append(...renderChildren(component.children, scope, surface, depth));
   return node;
 }
@@ -303,9 +304,10 @@ const renderers = {
 
   Text(component, scope, surface) {
     const text = textOf(resolve(component.text, scope, surface));
-    const variant = /^h[1-5]$/.test(component.variant) ? component.variant : component.variant === 'caption' ? 'caption' : 'body';
+    const look = lookOf(component);
+    const variant = look.variant ?? 'body';
     // Text that comes from a model is plain: no Markdown, no headings, never markup.
-    if (component.plain === true) {
+    if (look.plain) {
       const node = el(variant.startsWith('h') ? variant : 'p', { class: `text text-${variant}` });
       node.textContent = text;
       node.style.whiteSpace = 'pre-wrap';
@@ -328,8 +330,8 @@ const renderers = {
   Column: (component, scope, surface, depth) => flexContainer('column', component, scope, surface, depth),
 
   List(component, scope, surface, depth) {
-    const node = flexContainer(component.direction === 'horizontal' ? 'list list-horizontal' : 'list', component, scope, surface, depth);
-    if (node.childElementCount === 0) node.append(el('p', { class: 'empty' }, textOf(resolve(component.emptyText, scope, surface)) || 'Nothing here yet.'));
+    const node = flexContainer(lookOf(component).horizontal ? 'list list-horizontal' : 'list', component, scope, surface, depth);
+    if (node.childElementCount === 0) node.append(el('p', { class: 'empty' }, textOf(resolve(component.emptyText, scope, surface)) || EMPTY_TEXT.List));
     // `stickToEnd`: render() keeps the list scrolled to its end, unless the user had scrolled away from it.
     if (component.stickToEnd === true) {
       node.classList.add('list-stick');
@@ -341,10 +343,10 @@ const renderers = {
 
   Card: (component, scope, surface, depth) => el('div', { class: 'card' }, renderComponent(component.child, scope, surface, depth)),
 
-  Divider: (component) => el('hr', { class: component.axis === 'vertical' ? 'divider divider-vertical' : 'divider' }),
+  Divider: (component) => el('hr', { class: lookOf(component).vertical ? 'divider divider-vertical' : 'divider' }),
 
   Badge(component, scope, surface) {
-    const tone = textOf(resolve(component.tone, scope, surface)).replace(/[^a-z]/g, '');
+    const { tone } = lookOf(component, textOf(resolve(component.tone, scope, surface)));
     return el('span', { class: `badge${tone ? ` badge-${tone}` : ''}` }, textOf(resolve(component.text, scope, surface)));
   },
 
@@ -388,7 +390,7 @@ const renderers = {
   },
 
   Button(component, scope, surface, depth) {
-    const variant = ['primary', 'borderless'].includes(component.variant) ? component.variant : 'default';
+    const variant = lookOf(component).variant ?? 'default';
     return el(
       'button',
       {
@@ -407,16 +409,17 @@ const renderers = {
 
   TextField(component, scope, surface) {
     const value = textOf(resolve(component.value, scope, surface));
+    const { variant } = lookOf(component);
     const common = {
       class: 'input',
       placeholder: textOf(resolve(component.placeholder, scope, surface)),
       dataset: { key: keyOf(component, scope) },
       disabled: isLocked(component, scope, surface),
-      inputMode: component.variant === 'digits' ? 'numeric' : undefined,
+      inputMode: variant === 'digits' ? 'numeric' : undefined,
       oninput: (event) => writeBinding(component, scope, surface, event.target.value),
     };
     let input;
-    if (component.variant === 'longText') {
+    if (variant === 'longText') {
       const isChat = surface.id === CHAT_SURFACE && component.id === 'chat_input';
       input = el('textarea', { ...common, rows: isChat ? 4 : 16 });
       input.value = value;
@@ -436,7 +439,7 @@ const renderers = {
         );
       }
     } else {
-      const type = component.variant === 'number' ? 'number' : component.variant === 'obscured' ? 'password' : 'text';
+      const type = variant === 'number' ? 'number' : variant === 'obscured' ? 'password' : 'text';
       input = el('input', { ...common, type, value, min: type === 'number' ? '1' : undefined });
       // Enter in a one-line field presses the first button of its row.
       input.addEventListener('keydown', (event) => {
@@ -448,7 +451,7 @@ const renderers = {
         }
       });
     }
-    const field = el('label', { class: `field${component.variant === 'number' || component.variant === 'digits' ? ' field-narrow' : ''}` });
+    const field = el('label', { class: `field${variant === 'number' || variant === 'digits' ? ' field-narrow' : ''}` });
     field.append(el('span', { class: 'field-label' }, textOf(resolve(component.label, scope, surface))), input);
     return field;
   },
@@ -467,7 +470,8 @@ const renderers = {
     const options = Array.isArray(component.options) ? component.options : [];
     const current = resolve(component.value, scope, surface);
     const selected = Array.isArray(current) ? current.map(String) : [];
-    const multiple = component.variant === 'multipleSelection';
+    const look = lookOf(component);
+    const multiple = look.variant === 'multipleSelection';
     const key = keyOf(component, scope);
     const locked = isLocked(component, scope, surface);
     const toggle = (value) => {
@@ -477,12 +481,12 @@ const renderers = {
       // After the binding is written, so that a context bound to the value sends the new choice.
       if (component.action) fire(component.action, component, scope, surface);
     };
-    const group = el('div', { class: `choices${component.displayStyle === 'chips' ? ' choices-chips' : ''}`, role: 'group' });
+    const group = el('div', { class: `choices${look.chips ? ' choices-chips' : ''}`, role: 'group' });
     options.forEach((option, index) => {
       const value = String(option.value);
       const label = textOf(resolve(option.label, scope, surface));
       const off = locked || option.disabled === true;
-      if (component.displayStyle === 'chips') {
+      if (look.chips) {
         group.append(
           el('button', { type: 'button', class: 'chip', disabled: off, 'aria-pressed': String(selected.includes(value)), dataset: { key: `${key}|${index}` }, onclick: () => toggle(value) }, label),
         );
@@ -505,7 +509,7 @@ const renderers = {
     const nodes = resolve(component.nodes, scope, surface);
     const edges = resolve(component.edges, scope, surface);
     if (!Array.isArray(nodes) || nodes.length === 0) {
-      return el('p', { class: 'empty' }, textOf(resolve(component.emptyText, scope, surface)) || 'Nothing to show.');
+      return el('p', { class: 'empty' }, textOf(resolve(component.emptyText, scope, surface)) || EMPTY_TEXT.DependencyGraph);
     }
     // The graph is laid out and drawn again only when what it shows changed; its colors follow the theme through CSS.
     const stamp = JSON.stringify([nodes, edges, component.action ?? null]);
@@ -752,8 +756,9 @@ function renderComponent(id, scope, surface, depth = 0) {
     if (['polite', 'assertive'].includes(accessibility.live)) node.setAttribute('aria-live', accessibility.live);
     if (typeof accessibility.label === 'string') node.setAttribute('aria-label', accessibility.label);
   }
-  if (typeof component.weight === 'number' && component.weight > 0) {
-    node.style.flex = `${component.weight} 1 0`;
+  const { weight } = lookOf(component);
+  if (weight) {
+    node.style.flex = `${weight} 1 0`;
     node.style.minWidth = '0';
   }
   return node;

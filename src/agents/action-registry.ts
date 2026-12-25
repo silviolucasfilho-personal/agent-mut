@@ -260,8 +260,8 @@ export const ACTIONS: Record<string, ActionDef> = {
         {
           type: 'object',
           properties: {
-            op: { type: 'string', enum: ['hide', 'move', 'set', 'add', 'data'], description: 'The kind of change.' },
-            target: str('hide, move, set, data: the id of the component.'),
+            op: { type: 'string', enum: ['hide', 'show', 'move', 'set', 'add', 'data'], description: 'The kind of change.' },
+            target: str('hide, show, move, set, data: the id of the component.'),
             prop: str('data: the bound property of the component, e.g. nodes.'),
             view: { type: 'object', description: 'data: {filter, sort, limit, withNeighbors}.' },
             parent: str('move, add: the id of the component whose children list receives it.'),
@@ -271,7 +271,7 @@ export const ACTIONS: Record<string, ActionDef> = {
           },
           required: ['op'],
         },
-        'The changes to save, applied in order: hide {target}, move {target, parent, index}, set {target, props}, add {parent, index, components}, data {target, prop, view: {filter, sort, limit}}; leave it out to save the preview that is open.',
+        'The changes to save, applied in order: hide {target}, show {target} (takes back a saved hide), move {target, parent, index}, set {target, props}, add {parent, index, components}, data {target, prop, view: {filter, sort, limit}}; leave it out to save the preview that is open.',
       ),
     },
     { screen: 'board', changes: [{ op: 'hide', target: 'iteration_row' }] },

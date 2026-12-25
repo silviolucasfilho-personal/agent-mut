@@ -7,6 +7,7 @@ import { Builder } from '../src/a2ui/protocol.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import type { ServerMessage } from '../src/a2ui/protocol.ts';
+import { NOTHING_WORKED_OUT } from '../src/agents/customize-eval.ts';
 import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { appComponents } from '../src/agents/views/app.ts';
 import { customizedText } from '../src/agents/views/custom.ts';
@@ -272,9 +273,9 @@ test('screens.apply with a list of changes saves it without the model, with the 
   const { surfaces, act } = workspace({ dir, llm: model });
   const status = (): string => (surfaces.data(APP_SURFACE) as { status: string }).status;
   await act('screens.apply', { screen: 'board', changes: [] });
-  assert.match(status(), /^⚠ .*there are no changes/);
+  assert.match(status(), /^⚠ .*no change could be worked out/);
   await act('screens.apply', { screen: 'board', changes: [{ op: 'hide', target: 'gone_row' }] });
-  assert.match(status(), /^⚠ .*does nothing/);
+  assert.match(status(), /^⚠ .*A part that the request names is not on this screen/);
   await act('screens.apply', { screen: 'board', changes: [{ op: 'hide', target: 'sys_board_reset' }] });
   assert.match(status(), /^⚠ /);
   assert.equal(existsSync(customFile(dir, 'board')), false);
@@ -321,7 +322,7 @@ test('Customize previews, Discard and Try again store nothing, Save appends and 
   await act('screens.apply', { screen: 'board' });
   assert.deepEqual(JSON.parse(readFileSync(customFile(dir, 'board'), 'utf8')).changes, hideIteration);
   // Customizing again starts from the stored changes, and Save appends.
-  const more: Change[] = [{ op: 'hide', target: 'gone_row' }];
+  const more: Change[] = [{ op: 'hide', target: 'board_new_row' }];
   model.answer = { changes: more };
   await act('screens.preview', { screen: 'board', request: 'more' });
   await act('screens.apply', { screen: 'board' });
@@ -351,7 +352,7 @@ test('a failed model call and refused changes store nothing', async () => {
   model.answer = { changes: sneaky };
   await act('screens.preview', { screen: 'board', request: 'add a run button' });
   assert.equal(model.calls, 2);
-  assert.match(status(), /not previewed.*Nothing was saved/);
+  assert.match(status(), /^⚠ Nothing was changed\. A new part cannot be added/);
   assert.equal(byId(appOf(surfaces), 'user_b'), undefined);
   assert.equal(existsSync(customFile(dir, 'board')), false);
   await act('screens.apply', { screen: 'board' });
@@ -376,7 +377,7 @@ test('an empty answer is not a preview: the field keeps its text, the status nam
   model.answer = { changes: [], reason: 'this screen cannot filter its data' };
   await act('screens.preview', { screen: 'dependencies', request: 'show only issues with dependency' });
   assert.equal(model.calls, 1);
-  assert.match(status(), /cannot be done by changing the layout.*this screen cannot filter its data/);
+  assert.ok(status().endsWith(NOTHING_WORKED_OUT), status());
   assert.ok(byId(appOf(surfaces), 'sys_dependencies_customize_request'));
   assert.equal(byId(appOf(surfaces), 'sys_dependencies_customize_banner'), undefined);
   assert.equal((surfaces.data(APP_SURFACE) as { customize: { request: string } }).customize.request, 'show only issues with dependency');
@@ -384,10 +385,10 @@ test('an empty answer is not a preview: the field keeps its text, the status nam
   assert.match(status(), /^⚠ There is no preview to save/);
   assert.equal(existsSync(customFile(dir, 'dependencies')), false);
 
-  // Without a reason the message still says it cannot be done.
-  model.answer = { changes: [] };
+  // An answer that cannot be read gets the same message.
+  model.answer = 'nope';
   await act('screens.preview', { screen: 'dependencies', request: 'show only issues with dependency' });
-  assert.match(status(), /cannot be done by changing the layout/);
+  assert.ok(status().endsWith(NOTHING_WORKED_OUT), status());
   assert.equal(byId(appOf(surfaces), 'sys_dependencies_customize_banner'), undefined);
   assert.throws(() => storeOf(dir).saveCustomization('dependencies', []), /cannot be saved/);
   assert.equal(existsSync(customFile(dir, 'dependencies')), false);
@@ -395,7 +396,8 @@ test('an empty answer is not a preview: the field keeps its text, the status nam
 
 test('a preview banner lists each change in words, first in the tab', async () => {
   const model = new ChangesLlm();
-  model.answer = { changes: [...hideIteration, { op: 'set', target: 'board_title', props: { text: 'Work' } }] };
+  // The refused operation is not in the preview.
+  model.answer = { changes: [...hideIteration, { op: 'set', target: 'board_title', props: { text: 'No such part' } }, { op: 'set', target: 'board_new_title', props: { label: 'Work' } }] };
   const { surfaces, act } = workspace({ llm: model });
   await act('screens.customize', { screen: 'board' });
   await act('screens.preview', { screen: 'board', request: 'hide the iteration row' });
@@ -403,7 +405,8 @@ test('a preview banner lists each change in words, first in the tab', async () =
   assert.equal(childrenOf(components, 'board_tab')[0], 'sys_board_customize');
   assert.equal(byId(components, 'sys_board_customize')!.component, 'Card');
   assert.equal(byId(components, 'sys_board_customize_line_1')!.text, 'Hidden: iteration row');
-  assert.equal(byId(components, 'sys_board_customize_line_2')!.text, 'Set: board title, text to "Work"');
+  assert.equal(byId(components, 'sys_board_customize_line_2')!.text, 'Set: board new title, label to "Work"');
+  assert.equal(byId(components, 'sys_board_customize_line_3'), undefined);
 });
 
 test('a stored customization with an empty list is none: no Customized mark, and the file is removed', () => {
@@ -660,7 +663,7 @@ test('a data change works where its list is: on a tab it is previewed, on a moda
   for (const screen of ['board', 'spec-editor', `saved-${entry.id}`]) {
     await space.act('screens.customize', { screen });
     await space.act('screens.preview', { screen, request: 'only with a dependency' });
-    assert.match(status(), /not previewed: this screen has no list "dependencies_graph" to filter, sort or limit/, screen);
+    assert.match(status(), /Nothing was changed\. This screen does not have the list to filter, sort or limit\./, screen);
     await space.act('screens.apply', { screen });
     assert.match(status(), /no preview to save/, screen);
     await space.act('screens.discard');
