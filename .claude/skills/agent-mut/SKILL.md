@@ -171,6 +171,8 @@ Generated from `agent-mut actions`. A field marked * is required.
 | `chat.stop` | Stops the answer that is being prepared. | none |
 | `checks.save` | Declares the install and check commands run on an agent's change before it publishes; a part that is left out keeps its value. | `install`: a list, each item a list, each item a string or a string; `commands`: a list, each item a list, each item a string or a string; `timeoutSeconds`: a whole number from 1 to 86400 or a string |
 | `doctor.run` | Runs the checks of the Health panel. | none |
+| `files.list` | Reads the list of the project's Markdown files into the Files tab. | none |
+| `files.open` | Shows one Markdown file of the project in the Files tab. | `path*`: a non-empty string |
 | `flow.add` | Adds a column at the end of the flow. | `title*`: a non-empty string; `columns*`: a list, each item an object |
 | `flow.down` | Moves a column one place down. | `id*`: a non-empty string; `columns*`: a list, each item an object |
 | `flow.remove` | Removes a column from the flow. | `id*`: a non-empty string; `columns*`: a list, each item an object |

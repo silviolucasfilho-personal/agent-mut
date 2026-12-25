@@ -64,7 +64,8 @@ Options:
   --sync-interval <seconds>  serve: time between automatic syncs (default 60, at least 15)
   --model <name>     Claude Code model for the agents (default: sonnet, or $AGENT_MUT_MODEL);
                      an agent that names its own model, or runs on Pi, uses that
-  --tab <title>      render: only this tab (Board, Flow, Agents, Activity, Insights, Screens)
+  --tab <title>      render: only this tab (Board, Flow, Agents, Activity, Insights, Screens, Files)
+  --file <path>      render: only this Markdown file of the project (path as --tab files lists it)
   --spec <issue|id>  render: only this spec, opened in the editor (the answer form when it waits for a person);
                      the issue number as 12 (or '#12', quoted for the shell), or the id on this machine (s3)
   --screen <name>    render: only this saved screen (name as in agent-mut screens, case ignored)
@@ -111,6 +112,7 @@ export const OPTIONS = {
   tab: { type: 'string' },
   spec: { type: 'string' },
   screen: { type: 'string' },
+  file: { type: 'string' },
   surface: { type: 'string' },
   actions: { type: 'boolean', default: false },
   data: { type: 'string' },

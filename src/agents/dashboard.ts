@@ -6,6 +6,7 @@ import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { ChangeKind, ChatAbout, Spec, Store } from '../core/store.ts';
+import { FileProblem, listMarkdownFiles, readMarkdownFile } from '../core/files.ts';
 import { iterationStatus } from '../core/iteration.ts';
 import { specProgress } from '../core/progress.ts';
 import { questionsToAnswer } from '../core/questions.ts';
@@ -131,6 +132,12 @@ const traceRowData = (row: IssueTraceRow): JsonObject => ({
   ...costCell(row),
   open: `[Open](${row.url})`,
 });
+
+/** What the Files tab says when the project has no Markdown file. */
+export const NO_FILES = 'This project has no Markdown files.';
+
+/** `/files` of the app: a list, or an open file with its text or the reason there is none. */
+const filesData = (part: JsonObject = {}): JsonObject => ({ rows: [], empty: '', open: [], document: [], error: '', ...part });
 
 /** A time as the activity log shows it: `14:03:12`. */
 const clockTime = (time: string): string => new Date(time).toLocaleTimeString('en-GB');
@@ -268,6 +275,8 @@ export class Dashboard {
       screens,
       // Apart from `/screens`, so that refreshing the list never overwrites what is typed.
       screensForm: { name: '' },
+      // Read when the Files tab is opened, not before.
+      files: filesData(),
       // The request field of Customize.
       customize: { request: '' },
     });
@@ -567,6 +576,46 @@ export class Dashboard {
     this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
   }
 
+  // Files tab
+
+  /** The file the Files tab shows; undefined for the list. In memory only. */
+  private openPath: string | undefined;
+
+  /** Reads what the Files tab shows again, when it is opened. */
+  showFiles(): void {
+    if (this.openPath === undefined) this.listFiles();
+    else this.openFile(this.openPath);
+  }
+
+  /** Shows the list of Markdown files, read now. Returns why it could not be listed, if it could not. */
+  listFiles(): string | undefined {
+    this.openPath = undefined;
+    try {
+      const rows = listMarkdownFiles(this.store.projectDir).map((path) => ({ path }));
+      this.surfaces.setData(APP_SURFACE, '/files', filesData({ rows, empty: rows.length === 0 ? NO_FILES : '' }));
+      return undefined;
+    } catch (error) {
+      if (!(error instanceof FileProblem)) throw error;
+      this.surfaces.setData(APP_SURFACE, '/files', filesData({ error: error.message }));
+      return error.message;
+    }
+  }
+
+  /** Shows one file, checked and read now. Returns why it is not shown, if it is not. */
+  openFile(path: string): string | undefined {
+    this.openPath = path;
+    const open = [{ path }];
+    try {
+      const content = readMarkdownFile(this.store.projectDir, path);
+      this.surfaces.setData(APP_SURFACE, '/files', filesData({ open, document: [{ content }] }));
+      return undefined;
+    } catch (error) {
+      if (!(error instanceof FileProblem)) throw error;
+      this.surfaces.setData(APP_SURFACE, '/files', filesData({ open, error: error.message }));
+      return error.message;
+    }
+  }
+
   // Insights tab
 
   /** Shows the Insights tab for another period: "24h", "7d", "30d" or "all". */
@@ -712,6 +761,8 @@ export class Dashboard {
     if (gone && this.leaveCustomize(gone.id, windowId)) this.refreshScreen(gone.id);
     this.windowTabs.set(windowId, tab);
     this.viewingTab = tab;
+    // The renderer reports a tab when it is opened: the files are read then.
+    if (tab === 'Files') this.showFiles();
     this.refreshChatPanel();
   }
 

@@ -382,6 +382,12 @@ export async function render(ctx: CommandContext): Promise<number> {
   let views: SurfaceView[];
   let source: string;
   let history: string | undefined;
+  // `--file` shows one Markdown file in the Files tab, so it is that tab.
+  let tab = values.tab;
+  if (values.file !== undefined && (values.spec !== undefined || values.screen !== undefined || (tab !== undefined && tab.trim().toLowerCase() !== 'files'))) {
+    process.stderr.write('--file shows a file in the Files tab: it cannot be combined with --spec, --screen or another --tab.\n');
+    return 2;
+  }
   if (values.spec !== undefined) {
     // A spec is read from the files (the running workspace saves every change), so
     // that looking at one does not open a panel in somebody's browser.
@@ -413,6 +419,18 @@ export async function render(ctx: CommandContext): Promise<number> {
     }
     views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === surfaceId);
     source = `the saved screen "${name}", read from .agent-mut/views/screens`;
+  } else if (values.file !== undefined || (values.tab?.trim().toLowerCase() === 'files' && values.surface === undefined)) {
+    // The files are read here, with the checks of the web app, so that no file opens in somebody's browser.
+    const app = local();
+    const { dashboard } = app.runtime.context;
+    const problem = values.file !== undefined ? dashboard.openFile(values.file) : dashboard.listFiles();
+    if (problem) {
+      process.stderr.write(`${problem}\n`);
+      return 1;
+    }
+    tab ??= 'Files';
+    views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === APP_SURFACE);
+    source = values.file !== undefined ? 'the file, read from the project' : 'the files of the project';
   } else if (values.tab?.trim().toLowerCase() === 'steps' && values.data === undefined && values.surface === undefined) {
     // The filters are the workspace's, in memory: here none, and the first 50 rows, as a table.
     const view = buildStepsView(store.steps(), DEFAULT_STEPS_FILTER, STEPS_PAGE);
@@ -458,13 +476,13 @@ export async function render(ctx: CommandContext): Promise<number> {
     process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
     return 0;
   }
-  const rendered = views.map((view) => ({ view, ...renderMarkdown(view, { tab: values.tab, actions: values.actions }) }));
-  if (values.tab !== undefined && !rendered.some((item) => item.tabFound)) {
-    process.stderr.write(`There is no tab "${values.tab}".\n`);
+  const rendered = views.map((view) => ({ view, ...renderMarkdown(view, { tab, actions: values.actions }) }));
+  if (tab !== undefined && !rendered.some((item) => item.tabFound)) {
+    process.stderr.write(`There is no tab "${tab}".\n`);
     return 1;
   }
   // With a tab asked for, the panels beside the main surface are left out.
-  const shown = values.tab === undefined ? rendered : rendered.filter((item) => item.tabFound);
+  const shown = tab === undefined ? rendered : rendered.filter((item) => item.tabFound);
   const parts = shown.map((item) =>
     item.view.surfaceId === APP_SURFACE || shown.length === 1 ? item.markdown : `---\n\n**Panel \`${item.view.surfaceId}\`**\n\n${item.markdown}`,
   );

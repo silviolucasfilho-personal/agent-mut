@@ -238,6 +238,10 @@ export const ACTIONS: Record<string, ActionDef> = {
   'steps.focus': define('Filters the Steps tab by one agent or outcome, every other filter back to All.', { agent: filterField('Only this agent.'), outcome: filterField('Only this outcome.') }, { agent: 'planner' }),
   'insights.period': define('Chooses the period of the Insights tab.', { period: picked({ type: 'string', enum: period }, 'The period: 24h, 7d, 30d or all.') }, { period: '30d' }, ['period']),
 
+  // The Markdown files of the project.
+  'files.list': define("Reads the list of the project's Markdown files into the Files tab.", {}, {}),
+  'files.open': define('Shows one Markdown file of the project in the Files tab.', { path: text('The path of the file, relative to the project directory.') }, { path: 'README.md' }, ['path']),
+
   // Saved screens and the customizing of a screen.
   'screens.open': define('Opens a saved screen.', { id: text('The id of the screen, as `agent-mut screens` shows it.') }, { id: 'weekly-review' }, ['id']),
   'screens.save': define('Saves a generated screen under a name.', { surfaceId: text('The id of the generated screen.'), name: text('The name.') }, { surfaceId: 'gen_1', name: 'Weekly review' }, ['surfaceId', 'name']),

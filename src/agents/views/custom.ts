@@ -24,7 +24,7 @@ export interface CustomScreen {
 }
 
 /** The tabs of the app, each with the id of its top component. */
-export const CUSTOM_TABS: ReadonlyArray<CustomScreen> = ['Board', 'Flow', 'Agents', 'Activity', 'Steps', 'Archived', 'Dependencies', 'Insights', 'Screens'].map(
+export const CUSTOM_TABS: ReadonlyArray<CustomScreen> = ['Board', 'Flow', 'Agents', 'Activity', 'Steps', 'Archived', 'Dependencies', 'Insights', 'Screens', 'Files'].map(
   (title) => ({ id: title.toLowerCase(), root: `${title.toLowerCase()}_tab`, title, kind: 'tab' as const }),
 );
 
