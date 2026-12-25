@@ -222,7 +222,7 @@ export const screensAgent: Agent = {
       const screen = textOf(input, 'screen', 40);
       if (input.changes !== undefined) {
         const shown = dashboard.showCustomizePreview(screen, input.changes);
-        if ('refused' in shown) throw new Error(`The change was refused, so it does nothing. ${shown.refused}`);
+        if ('refused' in shown) throw new Error(shown.refused);
       }
       const title = dashboard.saveCustomize(screen);
       store.log('screens', `customized the ${title} screen`);

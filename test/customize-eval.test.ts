@@ -8,8 +8,9 @@ import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { NOTHING_WORKED_OUT, describeScreen, draw, evaluate, nothingChanged } from '../src/agents/customize-eval.ts';
 import type { EvalScreen, Evaluation } from '../src/agents/customize-eval.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
+import { CUSTOM_TABS } from '../src/agents/views/custom.ts';
 import type { Change } from '../src/core/customize.ts';
-import { FIELDS, activeViews, applyView } from '../src/core/dataview.ts';
+import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyView } from '../src/core/dataview.ts';
 import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { NoModelLlm, tempProject, workspace } from './helpers.ts';
 
@@ -116,6 +117,118 @@ test('a hidden part refuses a set until it is shown, and a show cannot undo a sa
   assert.deepEqual([shown.save, marks(shown), causes(shown)], [true, [true, true], []]);
   const filtered = evaluate(listScreen([filter('Nobody')]), [show('screens_rows')]);
   assert.equal(nothingChanged(filtered), 'Nothing was changed. The saved screens list is hidden by a saved filter on the saved screens; Reset to default removes the filter.');
+  // A saved hide of the same part does not cover the filter.
+  const both = evaluate(listScreen([filter('Nobody'), hide('screens_rows')]), [show('screens_rows')]);
+  assert.deepEqual([both.save, causes(both)], [false, ['filtered']]);
+  assert.equal(nothingChanged(both), nothingChanged(filtered));
+});
+
+test('a property set to what is drawn without it, or to a value that is ignored, gives no Save', () => {
+  const plain: Component[] = [
+    { id: 'root', component: 'Column', children: ['help', 'add', 'items'] },
+    { id: 'help', component: 'Text', text: 'Help' },
+    { id: 'add', component: 'Button', child: 'add_label', action: { event: { name: 'sync.run', context: {} } } },
+    { id: 'add_label', component: 'Text', text: 'Add' },
+    { id: 'items', component: 'List', children: { path: '/none', componentId: 'none_row' } },
+    { id: 'none_row', component: 'Text', text: { '@path': 'name' } },
+  ];
+  const input: EvalScreen = { ...screen(), components: plain };
+  const to = (target: string, props: Record<string, string | number | boolean>): Change => ({ op: 'set', target, props });
+  const same = [
+    to('help', { variant: 'body' }),
+    to('help', { plain: false }),
+    to('help', { weight: 0 }),
+    to('help', { weight: '2' }),
+    to('add', { variant: 'default' }),
+    to('items', { direction: 'vertical' }),
+    to('items', { emptyText: 'Nothing here yet.' }),
+    to('root', { justify: 'start' }),
+    to('root', { align: 'stretch' }),
+  ];
+  for (const change of same) {
+    const result = evaluate(input, [change]);
+    assert.deepEqual([result.save, marks(result), causes(result)], [false, [false], []], JSON.stringify(change));
+  }
+  const different = [
+    to('help', { variant: 'h1' }),
+    to('help', { weight: 2 }),
+    to('add', { variant: 'primary' }),
+    to('items', { direction: 'horizontal' }),
+    to('items', { emptyText: 'None' }),
+    to('root', { align: 'center' }),
+    hide('items'),
+  ];
+  for (const change of different) assert.equal(evaluate(input, [change]).save, true, JSON.stringify(change));
+});
+
+test('the description of each kind of screen: every tab with its data list, a modal and a saved screen', async () => {
+  const { store, dashboard, surfaces, act } = workspace();
+  const lists: Record<string, string> = {
+    flow: 'flow_list',
+    agents: 'agents_list',
+    activity: 'activity_list',
+    steps: 'steps_rows',
+    archived: 'archived_list',
+    dependencies: 'dependencies_graph',
+    insights: 'insights_sections',
+    screens: 'screens_rows',
+  };
+  for (const tab of CUSTOM_TABS) {
+    const description = dashboard.screenDescription(tab.id);
+    assert.equal(description.parts.find((part) => part.id === tab.root)?.state, 'shown', tab.id);
+    const list = lists[tab.id];
+    if (list) assert.ok(description.lists.some((one) => one.id === list), tab.id);
+  }
+  assert.ok(dashboard.screenDescription('board').lists.some((one) => one.id.startsWith(BOARD_COLUMN_PREFIX)));
+  assert.deepEqual(dashboard.screenDescription('screens').lists.find((one) => one.id === 'screens_rows'), { id: 'screens_rows', name: 'saved screens', count: 0 });
+
+  dashboard.openEditor(store.createSpec({ title: 'Login' }).id);
+  const editor = dashboard.screenDescription('spec-editor');
+  assert.ok(editor.parts.some((part) => part.id === 'history_section'));
+  assert.equal(editor.lists.find((one) => one.id === 'history_rows')?.name, 'history entries');
+
+  const entry = dashboard.views.save({
+    name: 'Notes',
+    source: 'ask',
+    components: [
+      { id: 'root', component: 'Column', children: ['note'] },
+      { id: 'note', component: 'Text', text: 'Old' },
+    ],
+  });
+  await act('screens.open', { id: entry.id });
+  assert.ok(surfaces.ids().some((id) => id.startsWith('gen_')));
+  assert.deepEqual(dashboard.screenDescription(`saved-${entry.id}`), {
+    parts: [
+      { id: 'root', kind: 'Column', state: 'shown' },
+      { id: 'note', kind: 'Text', title: 'Old', state: 'shown' },
+    ],
+    lists: [],
+  });
+});
+
+test('a mixed answer with a visible change previews and stores the same operations on both paths', async () => {
+  const changes = [
+    { op: 'hide', target: 'iteration_row' },
+    { op: 'hide', target: 'nowhere' },
+    { op: 'hide', target: 'sys_board_reset' },
+  ];
+  const run = async (path: 'dashboard' | 'direct'): Promise<{ stored: unknown; board: unknown }> => {
+    const dir = tempProject();
+    const model = new AnswerLlm();
+    model.answer = { changes };
+    const { surfaces, act } = workspace({ dir, llm: model });
+    const board = (): unknown => appOf(surfaces).find((component) => component.id === 'board_tab')!.children;
+    if (path === 'dashboard') {
+      await act('screens.preview', { screen: 'board', request: 'hide the iteration row' });
+      assert.equal((board() as string[]).includes('iteration_row'), false);
+      assert.ok(appOf(surfaces).some((component) => component.id === 'sys_board_customize_save'));
+      await act('screens.apply', { screen: 'board' });
+    } else await act('screens.apply', { screen: 'board', changes });
+    return { stored: JSON.parse(readFileSync(join(dir, '.agent-mut', 'views', 'custom', 'board.json'), 'utf8')).changes, board: board() };
+  };
+  const previewed = await run('dashboard');
+  assert.deepEqual(previewed.stored, [{ op: 'hide', target: 'iteration_row' }]);
+  assert.deepEqual(await run('direct'), previewed);
 });
 
 test('of two operations with the same result the first is visible; a part hidden by the same answer', () => {

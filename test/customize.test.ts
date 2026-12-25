@@ -275,7 +275,7 @@ test('screens.apply with a list of changes saves it without the model, with the 
   await act('screens.apply', { screen: 'board', changes: [] });
   assert.match(status(), /^⚠ .*no change could be worked out/);
   await act('screens.apply', { screen: 'board', changes: [{ op: 'hide', target: 'gone_row' }] });
-  assert.match(status(), /^⚠ .*does nothing/);
+  assert.match(status(), /^⚠ .*A part that the request names is not on this screen/);
   await act('screens.apply', { screen: 'board', changes: [{ op: 'hide', target: 'sys_board_reset' }] });
   assert.match(status(), /^⚠ /);
   assert.equal(existsSync(customFile(dir, 'board')), false);

@@ -20,7 +20,7 @@ import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customiz
 import type { CustomScreen, CustomizeReply, CustomizeSession } from './views/custom.ts';
 import { applyChanges, resolveShows } from '../core/customize.ts';
 import { describeScreen, evaluate, nothingChanged } from './customize-eval.ts';
-import type { EvalScreen, Part } from './customize-eval.ts';
+import type { EvalScreen, Part, ScreenDescription } from './customize-eval.ts';
 import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyView } from '../core/dataview.ts';
 import type { Change } from '../core/customize.ts';
 import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, traceView, screenFields, agentData, archivedData, boardData, commentData, conflictData, damagedData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines, viewTraceRows, historyRowFields, rowCount, traceRowFields, treeCount } from './views/data.ts';
@@ -1576,9 +1576,14 @@ export class Dashboard {
     return { changes };
   }
 
+  /** What a screen holds: its changeable parts and its data lists. */
+  screenDescription(screen: string): ScreenDescription {
+    return describeScreen(this.evalScreen(this.customScreen(screen)));
+  }
+
   /** The parts of a screen that a saved hide takes out: a `show` can bring them back. */
   hiddenParts(screen: string): Part[] {
-    return describeScreen(this.evalScreen(this.customScreen(screen))).parts.filter((part) => part.state === 'hidden');
+    return this.screenDescription(screen).parts.filter((part) => part.state === 'hidden');
   }
 
   /** The screen as the evaluation reads it: built and filled by what draws it, with the changes it is asked about. */

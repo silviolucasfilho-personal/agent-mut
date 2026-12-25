@@ -1,7 +1,9 @@
 // What a Customize answer does to a screen: the screen description (its changeable parts and data lists), the
 // evaluation of each operation, and the words for the answer. Everything here is pure: no model call and no saving.
-// What a screen draws is compared with the components and data that the dashboard draws it with.
+// What a screen draws is compared with the components and data that the dashboard draws it with, and with the style
+// that the web renderer reads from them (web/look.js).
 
+import { EMPTY_TEXT, lookOf } from '../../web/look.js';
 import { resolveRefs } from '../a2ui/markdown.ts';
 import { getPointer } from '../a2ui/protocol.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
@@ -84,7 +86,16 @@ const mapOf = (components: Component[]): Map<string, Component> => new Map(compo
 // Drawing
 
 /** The properties that are not looked at as they are: ids, what a press sends, and what is handled apart. */
-const NOT_DRAWN = new Set(['id', 'child', 'children', 'tabs', 'action', 'dropAction', 'dragData', 'view', 'disabledFor', '@accessibility', 'emptyText']);
+const NOT_DRAWN = new Set([
+  ...['id', 'child', 'children', 'tabs', 'action', 'dropAction', 'dragData', 'view', 'disabledFor', '@accessibility', 'emptyText'],
+  // The style, read by `lookOf`.
+  ...['weight', 'variant', 'plain', 'justify', 'align', 'direction', 'axis', 'tone', 'displayStyle'],
+  // The words, read as the renderer writes them.
+  ...['text', 'label', 'placeholder', 'title'],
+]);
+const WORDS = ['text', 'label', 'placeholder', 'title'] as const;
+/** A value as the renderer writes it: nothing for a missing one. */
+const textOf = (value: Json): string => (value === null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value));
 
 /** What the screen with the top component `root` draws: its content as text to compare, and the ids that draw something. */
 export function draw(components: Component[], root: string, data: Json): { content: string; ids: Set<string> } {
@@ -96,6 +107,12 @@ export function draw(components: Component[], root: string, data: Json): { conte
     const read = (value: Json | undefined): Json => (value === undefined ? null : resolveRefs(value, data, scope));
     const node: JsonObject = {};
     for (const [key, value] of Object.entries(component)) if (!NOT_DRAWN.has(key)) node[key] = read(value as Json);
+    // In a fixed order, so that a property that a change adds does not move the others.
+    for (const key of WORDS) {
+      const words = textOf(read(component[key] as Json | undefined));
+      if (words !== '') node[key] = words;
+    }
+    Object.assign(node, lookOf(component, textOf(read(component.tone as Json | undefined))));
     const lock = component.disabledFor;
     if (isObject(lock) && Array.isArray(lock.values)) {
       const held = [read(lock.value)].flat();
@@ -118,13 +135,13 @@ export function draw(components: Component[], root: string, data: Json): { conte
     if (Array.isArray(component.tabs)) {
       node.tabs = component.tabs.filter(isObject).map((tab) => ({ title: read(tab.title), child: walk(String(tab.child), scope, depth + 1) ?? null }));
     }
-    const empty = (): void => {
-      node.emptyText = read(component.emptyText as Json | undefined);
+    const empty = (kind: keyof typeof EMPTY_TEXT): void => {
+      node.emptyText = textOf(read(component.emptyText as Json | undefined)) || EMPTY_TEXT[kind];
     };
     switch (component.component) {
       case 'Text':
       case 'Badge':
-        if (node.text === null || node.text === '') return undefined;
+        if (node.text === undefined) return undefined;
         break;
       case 'Row':
       case 'Column':
@@ -132,13 +149,10 @@ export function draw(components: Component[], root: string, data: Json): { conte
         if (children.length === 0) return undefined;
         break;
       case 'List':
-        if (children.length === 0) {
-          if (!component.emptyText) return undefined;
-          empty();
-        }
+        if (children.length === 0) empty('List');
         break;
       case 'DependencyGraph':
-        if (!Array.isArray(node.nodes) || node.nodes.length === 0) empty();
+        if (!Array.isArray(node.nodes) || node.nodes.length === 0) empty('DependencyGraph');
         break;
       case 'Tree': {
         // The children of a closed node are not drawn.
@@ -385,7 +399,8 @@ function judge(screen: EvalScreen, render: ReturnType<typeof renderer>, before: 
   if (before.length >= MAX_CHANGES) return refuse({ kind: 'tooMany' });
 
   if (change.op === 'show') {
-    const list = filteredBy(change.target, before, render);
+    // Asked of the screen with the show: a saved hide would otherwise cover the filter.
+    const list = filteredBy(change.target, [...before, change], render);
     if (list !== undefined) return refuse({ kind: 'filtered', list: listName(list, byId) });
     // Only the part's own hide is taken back, not that of a part around it.
     const after = render([...before, change]).components;
