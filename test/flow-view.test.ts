@@ -36,7 +36,7 @@ const FOUR: Column[] = ['A', 'B', 'C', 'D'].map((title) => ({ id: title.toLowerC
 async function flowSpace(columns: Column[], changes: DataChange[]) {
   const dir = tempProject();
   const seed = new Store(dir);
-  seed.saveAgent({ name: 'judge', description: 'Criticizes.', instructions: 'Judge it.', tools: ['read'], role: 'critic' });
+  seed.saveAgent({ name: 'judge', description: 'Criticizes.', instructions: 'Judge it.', tools: ['read'], role: 'critic', dirty: true });
   seed.setFlow({ ...seed.flow, columns }, { dirty: true });
   for (const column of columns) seed.createSpec({ title: `In ${column.title}`, column: column.id });
   if (changes.length > 0) new ViewStore(viewsDir(join(dir, '.agent-mut'))).saveCustomization('flow', changes);
