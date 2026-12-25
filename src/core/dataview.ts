@@ -279,7 +279,8 @@ function matches(item: Record<string, unknown>, filter: Filter): boolean {
   const actual = item[filter.field];
   const { value } = filter;
   switch (filter.op) {
-    case 'exists': return actual !== undefined && actual !== null;
+    // An empty text is no value: the Flow columns, for one, hold `''` for a column without an agent.
+    case 'exists': return actual !== undefined && actual !== null && actual !== '';
     case 'empty': return isEmpty(actual);
     case 'eq': return actual === value;
     case 'ne': return actual !== value;

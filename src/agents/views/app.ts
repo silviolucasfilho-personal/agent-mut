@@ -233,6 +233,7 @@ export function flowTab(ui: Builder, ctx: AppContext): string {
           ui.button('Remove', event('flow.remove', { id: bind('id'), ...all }), 'borderless', 'flow_column_remove'),
         ],
         { align: 'end' },
+        'flow_row_fields',
       ),
     },
     'flow_row',
@@ -243,16 +244,19 @@ export function flowTab(ui: Builder, ctx: AppContext): string {
     {
       child: ui.row(
         [
-          ui.text(bind('title'), 'h4'),
+          ui.text(bind('title'), 'h4', 'rules_title'),
           ui.add('CheckBox', { label: 'Only allow moves to:', value: bind('restrict') }, 'rules_restrict'),
           ui.add('ChoicePicker', { label: 'Allowed targets', options: targetOptions, value: bind('targets'), variant: 'multipleSelection', displayStyle: 'chips', weight: 3 }, 'rules_targets'),
           ui.add('CheckBox', { label: 'Entering needs all acceptance criteria checked', value: bind('criteria') }, 'rules_criteria'),
         ],
         { align: 'center' },
+        'rules_row_fields',
       ),
     },
     'rules_row',
   );
+  // The two rows and the title above had counter ids: the ids after them stay as they were.
+  ui.skip(3);
   return ui.column([
     ui.text(bind('/roles'), 'caption', 'flow_roles'),
     ui.text(

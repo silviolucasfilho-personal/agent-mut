@@ -675,7 +675,8 @@ generated screen). Because the changes sit on top of the built-in tab, a new col
 
 - **Data views.** A fifth change, `{"op":"data","target","prop","view"}`, changes which items a list shows, never the
   data itself (no spec, flow or stored state is edited). `view` has `filter` (conditions on fields of an item with
-  `eq`, `ne`, `in`, `contains`, `gt`, `gte`, `lt`, `lte`, `exists`, `empty`, combined with `all`, `any`, `not`), `sort`
+  `eq`, `ne`, `in`, `contains`, `gt`, `gte`, `lt`, `lte`, `exists`, `empty` (an empty text is no value: `exists`
+  leaves it out and `empty` keeps it), combined with `all`, `any`, `not`), `sort`
   (`[{"field","direction":"asc"|"desc"}]`), `limit` (up to 500, applied after filter and sort) and, for the graph,
   `withNeighbors` (also keep the specs one step from a kept spec). There is no code or regular expression. It is
   applied by agent-mut on every data update, without the model; the model is called only by the Customize request that
