@@ -83,9 +83,10 @@ test('a view filters, sorts and limits the Agents list, the Flow columns and the
   assert.equal(named[0]!.name, store.agents().map((agent) => agent.name).sort().at(-1));
   const closing = store.flow.columns.filter((column) => column.closes).length;
   assert.ok(closing > 0 && closing < store.flow.columns.length);
-  const columns = flowData(store, [dataChange({ filter: { field: 'closes', op: 'eq', value: true } }, 'flow_list')]).columns as unknown[];
-  assert.equal(columns.length, closing);
-  assert.equal((flowData(store).columns as unknown[]).length, store.flow.columns.length);
+  const viewed = flowData(store, [dataChange({ filter: { field: 'closes', op: 'eq', value: true } }, 'flow_list')]) as { columns: unknown[]; order: number[] };
+  assert.equal(viewed.order.length, closing);
+  // The list the buttons send back is always the whole flow.
+  assert.equal(viewed.columns.length, store.flow.columns.length);
 
   const saved = (name: string, source: 'ask' | 'chat', savedAt: string): ScreenEntry => ({ id: name, name, source, savedAt, components: [] });
   const screens = [saved('b', 'ask', '2026-01-02T00:00:00.000Z'), saved('a', 'chat', '2026-01-03T00:00:00.000Z'), saved('c', 'ask', '2026-01-01T00:00:00.000Z')];
@@ -263,6 +264,66 @@ test('a view on the Insights sections is applied by the workspace, keeps the Sho
   assert.ok(perAgent.lines.length > 0 && perAgent.lines.every((line) => line.steps.length === 1));
   assert.equal(model.calls, 0);
   assert.equal(store.steps().length, entries.length);
+});
+
+const hideAll = (field: string, target: string): DataChange => dataChange({ filter: { field, op: 'eq', value: 'none such' } }, target);
+type Lines = { viewLines: Record<string, string> };
+
+test('a view that hides every Insights section says so, offers Show all, and Show all brings them back', async () => {
+  const dir = tempProject();
+  const seed = new Store(dir);
+  for (const entry of entries) seed.appendStep(entry);
+  new ViewStore(viewsDir(join(dir, '.agent-mut'))).saveCustomization('insights', [hideAll('title', 'insights_sections')]);
+  const { surfaces, act } = workspace({ dir });
+  await act('insights.period', { period: 'all' });
+  const app = (): Lines & InsightsData => surfaces.data(APP_SURFACE) as unknown as Lines & InsightsData;
+  assert.match(app().viewLines.insights_sections!, /^Showing 0 of 6: /);
+  assert.match(app().viewLines.insights_sections_empty!, /hides all 6/);
+  assert.ok(JSON.stringify(surfaces.snapshot()).includes('sys_insights_sections_view_button'));
+  await act('screens.showAll', { target: 'insights_sections' });
+  assert.equal(app().insights.sections.length, 6);
+  assert.equal(app().viewLines.insights_sections_empty, undefined);
+});
+
+test('a view that hides every History row and trace says so in the Spec panel, and Show all brings them back', async () => {
+  const dir = tempProject();
+  const seed = new Store(dir);
+  const created = seed.createSpec({ title: 'Login' });
+  seed.saveSpec({ ...created, issue: 7 });
+  for (const entry of entries) seed.appendStep({ ...entry, spec: created.id });
+  new ViewStore(viewsDir(join(dir, '.agent-mut'))).saveCustomization('spec-editor', [hideAll('agent', 'history_rows'), hideAll('step', 'traces_list')]);
+  const reader = new FakeLangfuseReader();
+  reader.rows.push(span('t1', 1, 'done', basename(seed.projectDir)));
+  const app = createApp({ store: new Store(dir), llm: new NoModelLlm(() => assert.fail('the model was called')), github: undefined, lookup: anyProgram, reader, langfuse: new RecordingLangfuse() });
+  await settle();
+  app.runtime.context.dashboard.openSpec(created.id);
+  await settle();
+  const panel = (): Lines & { history: { rows: unknown[] }; traces: { rows: unknown[] } } => app.surfaces.data(EDITOR_SURFACE) as never;
+  assert.match(panel().viewLines.history_rows!, /^Showing 0 of 3: /);
+  assert.match(panel().viewLines.history_rows_empty!, /hides all 3/);
+  assert.match(panel().viewLines.traces_list!, /^Showing 0 of 1: /);
+  assert.match(panel().viewLines.traces_list_empty!, /hides all 1/);
+  const components = JSON.stringify(app.surfaces.snapshot());
+  assert.ok(components.includes('sys_history_rows_view_button') && components.includes('sys_traces_list_view_button'));
+
+  for (const target of ['history_rows', 'traces_list']) await app.runtime.dispatch({ name: 'screens.showAll', context: { target } });
+  assert.equal(panel().history.rows.length, 3);
+  assert.equal(panel().traces.rows.length, 1);
+  assert.equal(panel().viewLines.history_rows_empty, undefined);
+  assert.equal(panel().viewLines.traces_list_empty, undefined);
+});
+
+test('a view on the graph keeps its own empty text unless it hides every spec', async () => {
+  for (const [extra, expected] of [[[], 'There are no specs yet.'], [[{ op: 'set' as const, target: 'dependencies_graph', props: { emptyText: 'Nothing to draw.' } }], 'Nothing to draw.']] as const) {
+    const dir = tempProject();
+    new ViewStore(viewsDir(join(dir, '.agent-mut'))).saveCustomization('dependencies', [...extra, dataChange({ limit: 5 }, 'dependencies_graph', 'nodes')]);
+    const { surfaces, act } = workspace({ dir });
+    await settle();
+    const lines = (): Record<string, string> => (surfaces.data(APP_SURFACE) as unknown as Lines).viewLines;
+    assert.equal(lines().dependencies_graph_empty, expected);
+    await act('screens.showAll', { target: 'dependencies_graph' });
+    assert.equal(lines().dependencies_graph_empty, expected);
+  }
 });
 
 test('a view on the flow rules is applied by the workspace, and saving the rules keeps those it hides', async () => {

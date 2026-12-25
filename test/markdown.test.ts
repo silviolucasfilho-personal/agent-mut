@@ -52,7 +52,7 @@ test('with actions, each control shows what `agent-mut act` can send', () => {
   assert.match(markdown, /\[Add spec → `spec\.create \{"title":""\}`\]/);
   // A list is named by its pointer instead of being repeated on every button.
   assert.match(markdown, /\[Save flow → `flow\.save \{"columns":\{"@path":"\/flow\/columns"\},"fromTab":true\}`\]/);
-  assert.match(markdown, /\[↑ → `flow\.up \{"id":"spec","columns":\{"@path":"\/flow\/columns"\},"fromTab":true\}`\]/);
+  assert.match(markdown, /\[↑ → `flow\.up \{"id":"spec","shown":\{"@path":"\/flow\/shown"\},"columns":\{"@path":"\/flow\/columns"\},"fromTab":true\}`\]/);
 });
 
 test('a spec is rendered with its text quoted', async () => {
