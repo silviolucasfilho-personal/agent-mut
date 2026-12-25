@@ -354,7 +354,7 @@ test('describeView says the filter, the sort in order with direction, the limit 
 test('the preview banner lists each change in words, data changes included', () => {
   const changes: Change[] = [{ op: 'hide', target: 'dependencies_help' }, dataChange({ filter: hasDependency }), { op: 'set', target: 'x', props: { text: 'Hi' } }];
   // One line for each change (the banner's card shows them under its heading); a data change in the words of its list's line.
-  assert.deepEqual(changes.map(describeChange), ['Hidden: dependencies help', `Shown differently: dependencies graph: ${DEPENDS}`, 'Set: x, text to "Hi"']);
+  assert.deepEqual(changes.map((change) => describeChange(change)), ['Hidden: dependencies help', `Shown differently: dependencies graph: ${DEPENDS}`, 'Set: x, text to "Hi"']);
   assert.equal(previewText(0), 'Preview, not saved');
   assert.equal(previewText(1), 'Preview, not saved · 1 change could not be applied');
 });
