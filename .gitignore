@@ -1,3 +1,8 @@
 node_modules/
 # Local agent-mut state. It is shared through GitHub issues, not through git.
 .agent-mut/
+
+# MCP registration written by `agent-mut mcp install`: absolute paths of this machine
+.mcp.json
+opencode.json
+.cursor/
