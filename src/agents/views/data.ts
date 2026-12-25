@@ -410,6 +410,8 @@ export function flowData(store: Store, changes: Array<{ op: string }> = []): Jso
       closes: column.closes === true,
       criticSel: column.critics ?? [],
       ...(column.criticRounds !== undefined ? { criticRounds: column.criticRounds } : {}),
+      // What the Flow tab's field edits, as text, so that a wrong entry is refused and not lost.
+      criticRoundsText: String(column.criticRounds ?? ''),
     })),
   };
 }
