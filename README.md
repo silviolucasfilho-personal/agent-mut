@@ -735,9 +735,20 @@ change on this screen?" (for example "hide the iteration row"). Sending it calls
 components as you see them now (customization included) and their ids; the call shows in the usual pill, and if it
 fails the pill shows the error and nothing is stored. The answer is checked, then shown as a preview of the tab, in a banner at the top of the tab, marked "Preview, not saved", with one line for each change
 ("Hidden: iteration row") and how many changes found no target. When the model finds nothing it can change (for example a
-request to filter data), there is no preview: the field stays open with your text, and the pill says the request cannot be
-done by changing the layout, with the model's reason. An empty customization is never stored, and a stored one with no
-changes is ignored and removed:
+request to filter data), there is no preview: the field stays open with your text, and the request cannot be done by
+changing the layout, with the model's reason. That answer, and a failure of the request, is shown directly under the field
+(the pill repeats it) until you send another request, press **Cancel**, or leave the tab (for a panel or a saved screen:
+close it).
+
+A request to change the workspace itself, for example "add a new column", is **handed to the chat**: a change that the
+chat may propose (the columns of the flow, their limits and agents, specs, agents, the assistant's settings; not the flow
+rules or budgets). It goes to the chat as your message, with the screen as context, the chat opens, and it answers with a
+proposal with **Apply** and **Dismiss**; nothing changes until Apply. The text under the field says so and has a button
+that opens the chat. It costs two model calls: one to say what the request is, one for the chat. A mixed request ("add a
+column QA and hide the rules") is previewed for the layout part and handed over for the rest, and a part that neither can
+do is named with its reason. `agent-mut act screens.preview` answers with the same words, waits for the chat and names the
+chat message that holds the proposal; it opens nothing in the browser. An empty customization is never stored, and a
+stored one with no changes is ignored and removed:
 
 - **Save** appends the changes to the ones already stored for the tab or panel (`.agent-mut/views/custom/<screen>.json`);
   from then on it shows them with no model call. For a saved screen, Save overwrites the saved screen itself

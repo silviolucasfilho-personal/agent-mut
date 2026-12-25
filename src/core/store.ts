@@ -254,6 +254,8 @@ export interface ChatMessage {
   opened?: { id: string; name: string };
   /** Of a user message: where the user was when it was sent; absent when the chip was removed or nothing was known. */
   about?: ChatAbout;
+  /** Of a user message: Customize handed it to the chat, so Try again never sends it back to Customize. */
+  handed?: true;
 }
 
 /** The context sent with a message: the active tab and, when one is open, the spec. `label` is the chip's text. */
@@ -352,6 +354,7 @@ const chatMessageOf = (m: ChatMessage): ChatMessage => {
     ...(screen ? { screen } : {}),
     ...(opened ? { opened } : {}),
     ...(about ? { about } : {}),
+    ...(m.handed === true ? { handed: true as const } : {}),
   };
 };
 
@@ -600,7 +603,7 @@ export class Store extends EventEmitter {
   private chatRunValue: ChatRun | undefined;
   private chatController: AbortController | undefined;
   /** The messages sent while the chat was answering; they are sent one by one when the answer ends. */
-  private chatQueueValue: string[] = [];
+  private chatQueueValue: Array<{ text: string; carried?: unknown }> = [];
   /** The step ledger, all of it, in the order it was appended. */
   private ledger: Recorded[] = [];
   /** `recordIds` of the ledger, computed when first needed after a change of it. */
@@ -1414,19 +1417,20 @@ export class Store extends EventEmitter {
 
   /** The messages that wait for the answer being written, oldest first (not persisted, like `chatBusy`). */
   get chatQueue(): readonly string[] {
-    return this.chatQueueValue;
+    return this.chatQueueValue.map((waiting) => waiting.text);
   }
 
-  queueChatMessage(text: string): void {
-    this.chatQueueValue.push(text);
+  /** `carried` is kept with the message and given back with it; the store does not read it. */
+  queueChatMessage(text: string, carried?: unknown): void {
+    this.chatQueueValue.push({ text, carried });
     this.emit('change', 'chat');
   }
 
   /** Takes the oldest waiting message off the queue. */
-  takeQueuedChatMessage(): string | undefined {
-    const text = this.chatQueueValue.shift();
-    if (text !== undefined) this.emit('change', 'chat');
-    return text;
+  takeQueuedChatMessage(): { text: string; carried?: unknown } | undefined {
+    const next = this.chatQueueValue.shift();
+    if (next !== undefined) this.emit('change', 'chat');
+    return next;
   }
 
   /** The id is the UTC start time; `-2`, `-3`, … are added when that file already exists. */

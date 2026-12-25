@@ -25,6 +25,8 @@ import type { LangfuseReader } from '../langfuse-read.ts';
 import type { Llm, LlmMeta, LlmRequest } from './llm.ts';
 
 export interface Context {
+  /** The browser window that sent the action being run, by the id it made for itself; absent for other callers. */
+  windowId?: string;
   /** Langfuse, built by the entry point; without it nothing is traced. Read it through `langfuseOf`. */
   langfuse?: Langfuse;
   /** Reads traces back from Langfuse for the tools of an agent granted `traces`; undefined when Langfuse is off. */
@@ -224,11 +226,11 @@ export class Runtime {
    * `SCREEN_ACTIONS`; any other is refused, logged and named in the status line.
    * The action shows in the app's `/pendingActions` until it has finished, so the renderer can show the slow ones.
    */
-  dispatch(action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string }): Promise<void> {
+  dispatch(action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string; windowId?: string }): Promise<void> {
     return this.context.dashboard.trackAction(action.name.slice(0, 80), () => this.run(action));
   }
 
-  private async run(action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string }): Promise<void> {
+  private async run(action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string; windowId?: string }): Promise<void> {
     const { store, dashboard, surfaces } = this.context;
     const owner = action.surfaceId === undefined ? undefined : surfaces.ownerOf(action.surfaceId);
     if (owner !== undefined) {
@@ -257,7 +259,7 @@ export class Runtime {
       // wrong shape never reaches the handler; the handler keeps its own messages for values (an empty text, an unknown option).
       const refusal = shapeRefusal(action.name, action.context ?? {});
       if (refusal) throw new Error(refusal);
-      await entry.handler(action.context ?? {}, this.context);
+      await entry.handler(action.context ?? {}, action.windowId ? { ...this.context, windowId: action.windowId } : this.context);
     } catch (error) {
       dashboard.status(`⚠ ${errorMessage(error)}`);
       dashboard.redrawBoard();
