@@ -9,6 +9,7 @@ import type { LlmRequest } from '../src/agents/llm.ts';
 import { APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { CHAT_OPERATIONS, areaWords } from '../src/core/chatOperations.ts';
 import { parseAnswer, screenOf } from '../src/core/customize.ts';
+import { windowIdOf } from '../web/window-id.js';
 import { NoModelLlm, settle, tempProject, until, workspace } from './helpers.ts';
 
 // What Customize answers at its field, and the hand-off of a workspace change to the chat.
@@ -275,6 +276,66 @@ test('switching tabs or loading in another window abandons no request and drops 
   assert.match(answerOn(s.surfaces, 'flow')!, /I asked the chat/);
   await from('a', 'chat.context', { tab: 'Board' });
   assert.equal(answerOn(s.surfaces, 'flow'), undefined);
+});
+
+test('a typed message that Customize finds to be a workspace change is proposed in its answer, with no field left open', async () => {
+  const s = space();
+  s.llm.customize = workspacePart(['flow'], 'remove the Done column from this tab');
+  const before = s.titles();
+  await s.act('chat.context', { tab: 'Flow' });
+  await s.act('chat.send', { text: 'remove the Done column from this tab' });
+  await settle();
+  assert.deepEqual([s.llm.customizeRequests.length, s.llm.chatRequests.length], [1, 1]);
+  const messages = s.store.chatMessages();
+  assert.equal(messages.length, 2);
+  assert.equal(messages[1]!.text, 'Here it is.');
+  assert.equal(messages[1]!.proposals![0]!.state, 'open');
+  const ids = shownOn(s.surfaces, APP_SURFACE, 'flow_tab').map((component) => component.id);
+  assert.ok(ids.includes('sys_flow_customize_open'));
+  assert.equal(ids.includes('sys_flow_customize_request'), false);
+  assert.deepEqual(s.titles(), before);
+});
+
+test('a typed mixed message gives a preview, asks the chat for the workspace part only, and the answer starts with the preview line', async () => {
+  const s = space();
+  s.llm.customize = mixed;
+  const before = s.titles();
+  await s.act('chat.context', { tab: 'Board' });
+  await s.act('chat.send', { text: 'hide the iteration row and add a column QA here' });
+  await settle();
+  assert.deepEqual([s.llm.customizeRequests.length, s.llm.chatRequests.length], [1, 1]);
+  assert.ok(s.llm.chatRequests[0]!.prompt.includes('<message>\nadd a column QA\n</message>'));
+  assert.ok(shownOn(s.surfaces, APP_SURFACE, 'board_tab').some((component) => component.id === 'sys_board_customize_save'));
+  const answer = s.store.chatMessages()[1]!;
+  assert.equal(answer.text, 'Here is a preview on the Board screen. Save, Try again or Discard it there; nothing is saved until you press Save.\n\nHere it is.');
+  assert.equal(answer.proposals![0]!.state, 'open');
+  assert.deepEqual(s.titles(), before);
+});
+
+test('the window id is kept over a reload, and a duplicated tab gets its own', () => {
+  // A tab: its sessionStorage, and the listeners of the page that is loaded in it.
+  const tab = (copied: Iterable<[string, string]> = []) => {
+    const stored = new Map(copied);
+    const listeners = new Map<string, () => void>();
+    const win = {
+      sessionStorage: {
+        getItem: (key: string) => stored.get(key) ?? null,
+        setItem: (key: string, value: string) => void stored.set(key, value),
+        removeItem: (key: string) => void stored.delete(key),
+      },
+      addEventListener: (type: string, listener: () => void) => void listeners.set(type, listener),
+    };
+    return { stored, win, fire: (type: string) => listeners.get(type)?.() };
+  };
+  const original = tab();
+  const id = windowIdOf(original.win);
+  assert.notEqual(windowIdOf(tab(original.stored).win), id);
+  original.fire('pagehide');
+  assert.equal(windowIdOf(original.win), id);
+  // Left and shown again without a load (the back/forward cache): a duplicate still gets its own.
+  original.fire('pagehide');
+  original.fire('pageshow');
+  assert.notEqual(windowIdOf(tab(original.stored).win), id);
 });
 
 test('Try again of a handed-over message asks the chat again and never goes back to Customize', async () => {

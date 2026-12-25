@@ -25,6 +25,7 @@ import { applyUpdate, createRedrawQueue, getPointer, keep, setPointer } from './
 import { createRequestStack } from './requests.js';
 import { startStream } from './stream.js';
 import { toggleExpanded, treeKey, visibleRows } from './tree.js';
+import { windowIdOf } from './window-id.js';
 
 const APP_SURFACE = 'app';
 const DRAG_TYPE = 'application/x-agent-mut-card';
@@ -146,17 +147,7 @@ function post(message) {
   });
 }
 
-/** An id of this browser window, sent with its actions; a reload keeps it. */
-const windowId = (() => {
-  const made = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-  try {
-    const kept = window.sessionStorage.getItem('agent-mut.window') ?? made;
-    window.sessionStorage.setItem('agent-mut.window', kept);
-    return kept;
-  } catch {
-    return made;
-  }
-})();
+const windowId = windowIdOf(window);
 
 /** Posts an action; a post that takes 300 ms or more shows as a pill until it has returned or failed. */
 async function sendAction(surface, sourceComponentId, name, context) {
