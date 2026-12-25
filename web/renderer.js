@@ -146,12 +146,24 @@ function post(message) {
   });
 }
 
+/** An id of this browser window, sent with its actions; a reload keeps it. */
+const windowId = (() => {
+  const made = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  try {
+    const kept = window.sessionStorage.getItem('agent-mut.window') ?? made;
+    window.sessionStorage.setItem('agent-mut.window', kept);
+    return kept;
+  } catch {
+    return made;
+  }
+})();
+
 /** Posts an action; a post that takes 300 ms or more shows as a pill until it has returned or failed. */
 async function sendAction(surface, sourceComponentId, name, context) {
   const key = `post:${++postCount}`;
   requests.startRequest(key, name);
   try {
-    return await post({ action: { name, surfaceId: surface.id, sourceComponentId, timestamp: new Date().toISOString(), context } });
+    return await post({ action: { name, surfaceId: surface.id, sourceComponentId, windowId, timestamp: new Date().toISOString(), context } });
   } finally {
     requests.endRequest(key);
   }

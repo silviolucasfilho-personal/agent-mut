@@ -76,6 +76,8 @@ export interface CustomizeSession {
 export interface CustomizeReply {
   text: string;
   chat: boolean;
+  /** The browser window that asked; absent for the answer to a chat message. */
+  windowId?: string;
 }
 
 export const OPEN_CHAT_LABEL = 'Open the chat';

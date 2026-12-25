@@ -229,7 +229,7 @@ export function createApp(options: {
         if (!(request.headers['content-type'] ?? '').startsWith('application/json')) {
           return send(response, 415, '{"error":"content-type must be application/json"}');
         }
-        let message: { action?: { name?: unknown; context?: unknown; surfaceId?: unknown; sourceComponentId?: unknown }; error?: { message?: unknown } };
+        let message: { action?: { name?: unknown; context?: unknown; surfaceId?: unknown; sourceComponentId?: unknown; windowId?: unknown }; error?: { message?: unknown } };
         try {
           message = JSON.parse(await readBody(request));
         } catch {
@@ -245,6 +245,8 @@ export function createApp(options: {
         const surfaceId = typeof action.surfaceId === 'string' ? action.surfaceId : undefined;
         // Which component sent it: the Save screen button of a generated screen is told apart from the model's buttons by it.
         const sourceComponentId = typeof action.sourceComponentId === 'string' ? action.sourceComponentId.slice(0, 80) : undefined;
+        // Which browser window sent it: leaving a tab in one window abandons nothing of another's.
+        const windowId = typeof action.windowId === 'string' ? action.windowId.slice(0, 80) : undefined;
         // `?wait=1` is for a caller with no stream to watch (`agent-mut act`): it gets
         // the status line once the action has run.
         if (url.searchParams.get('wait') === '1') {
@@ -259,7 +261,7 @@ export function createApp(options: {
         }
         // Answer at once; the agents report through the surfaces.
         send(response, 202, '{}');
-        void runtime.dispatch({ name: action.name, context: context as never, surfaceId, sourceComponentId });
+        void runtime.dispatch({ name: action.name, context: context as never, surfaceId, sourceComponentId, windowId });
         return;
       }
 

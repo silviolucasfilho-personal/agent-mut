@@ -182,8 +182,10 @@ export class Dashboard {
   private customizing: CustomizeSession | undefined;
   /** What Customize answered on each screen; kept until its next request, Cancel or leaving it. */
   private readonly customizeReplies = new Map<string, CustomizeReply>();
-  /** The newest request of each screen's field: an earlier or dropped one is abandoned. */
-  private readonly customizeRequests = new Map<string, symbol>();
+  /** For each screen, the newest request of each window that sent one: an earlier or dropped one is abandoned. */
+  private readonly customizeRequests = new Map<string, Map<string, symbol>>();
+  /** The tab each browser window reported last, by the window's id ('' for a caller without one). */
+  private readonly windowTabs = new Map<string, string>();
   /** The lists (by component id) that show their full data for now, instead of their view. In memory only: never stored. */
   private readonly showingAll = new Set<string>();
   /** The components of the modals and saved screens as they were built, before their customization: Customize rebuilds from these. */
@@ -700,17 +702,15 @@ export class Dashboard {
   // The chat's context: the tab the renderer reports and the spec whose editor is open.
 
   /**
-   * Records the tab that is open now (a title from `CUSTOM_TABS`); the context chip follows. What Customize answered on
-   * the tab that was recorded before is dropped, and its request abandoned: that tab was left.
+   * Records the tab that is open now (a title from `CUSTOM_TABS`); the context chip follows. What this window asked
+   * Customize on the tab it had open before is dropped, and its request abandoned: that window left the tab.
    */
-  setViewingTab(tab: string): void {
+  setViewingTab(tab: string, windowId = ''): void {
     if (!CUSTOM_TABS.some((candidate) => candidate.title === tab)) throw new Error('That is not a tab.');
-    const gone = CUSTOM_TABS.find((candidate) => candidate.title === this.viewingTab && candidate.title !== tab);
-    if (gone) {
-      const shown = this.customizeReplies.has(gone.id);
-      this.dropCustomizeAnswer(gone.id);
-      if (shown) this.refreshScreen(gone.id);
-    }
+    const before = this.windowTabs.get(windowId);
+    const gone = CUSTOM_TABS.find((candidate) => candidate.title === before && candidate.title !== tab);
+    if (gone && this.leaveCustomize(gone.id, windowId)) this.refreshScreen(gone.id);
+    this.windowTabs.set(windowId, tab);
     this.viewingTab = tab;
     this.refreshChatPanel();
   }
@@ -1261,12 +1261,13 @@ export class Dashboard {
   }
 
   /** Starts a request of a screen's field: its answer goes. The result says whether the request is still wanted. */
-  startCustomizeRequest(screen: string): () => boolean {
+  startCustomizeRequest(screen: string, windowId = ''): () => boolean {
     const request = Symbol(screen);
     const shown = this.customizeReplies.delete(screen);
-    this.customizeRequests.set(screen, request);
+    const requests = this.customizeRequests.get(screen) ?? new Map<string, symbol>();
+    this.customizeRequests.set(screen, requests.set(windowId, request));
     if (shown) this.refreshScreen(screen);
-    return () => this.customizeRequests.get(screen) === request;
+    return () => this.customizeRequests.get(screen)?.get(windowId) === request;
   }
 
   /** Shows `reply` under the field of the screen; nothing when the screen is not open. */
@@ -1276,7 +1277,17 @@ export class Dashboard {
     this.refreshScreen(screen);
   }
 
-  /** Forgets the answer of a screen and abandons its request; the caller rebuilds the screen when it stays. */
+  /**
+   * One window moves on: its request on the screen is abandoned, and the answer it got (or one that belongs to no
+   * window) is forgotten. True when an answer was forgotten: the caller rebuilds the screen.
+   */
+  leaveCustomize(screen: string, windowId = ''): boolean {
+    this.customizeRequests.get(screen)?.delete(windowId);
+    const owner = this.customizeReplies.get(screen)?.windowId;
+    return (owner === undefined || owner === windowId) && this.customizeReplies.delete(screen);
+  }
+
+  /** The screen closes, for every window: its answer is forgotten and all its requests are abandoned. */
   dropCustomizeAnswer(screen: string): void {
     this.customizeReplies.delete(screen);
     this.customizeRequests.delete(screen);
@@ -1292,9 +1303,11 @@ export class Dashboard {
   }
 
   /** Cancel: closes the field or the preview, drops the answer and abandons the request that runs. */
-  cancelCustomize(): void {
+  cancelCustomize(windowId = ''): void {
     if (!this.customizing) return;
-    this.dropCustomizeAnswer(this.customizing.screen);
+    this.leaveCustomize(this.customizing.screen, windowId);
+    // Cancel closes the shared field, so its answer goes whoever asked.
+    this.customizeReplies.delete(this.customizing.screen);
     this.showSession(undefined);
   }
 

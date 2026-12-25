@@ -106,12 +106,13 @@ export interface CustomizeResult {
  * change of the workspace is handed to the chat. The words the user gets are built here, for every caller.
  */
 export async function customize(context: Context, screen: string, request: string, from: CustomizeFrom): Promise<CustomizeResult> {
-  const { dashboard, llm, store } = context;
-  // Only a request of the field can be abandoned (a new one, Cancel, leaving the screen).
-  const current = from === 'field' ? dashboard.startCustomizeRequest(screen) : () => true;
-  if (from === 'chat') dashboard.dropCustomizeAnswer(screen);
+  const { dashboard, llm, store, windowId = '' } = context;
+  // Only a request of the field can be abandoned (a new one, Cancel, leaving the screen), and only by its own window.
+  const current = from === 'field' ? dashboard.startCustomizeRequest(screen, windowId) : () => true;
+  if (from === 'chat') dashboard.leaveCustomize(screen, windowId);
   const say = (text: string, chat = false): void => {
-    if (from !== 'command') dashboard.answerCustomize(screen, { text, chat });
+    // The answer to a chat message belongs to no window: leaving the tab in any of them drops it.
+    if (from !== 'command') dashboard.answerCustomize(screen, { text, chat, ...(from === 'field' ? { windowId } : {}) });
   };
   try {
     if (!request) throw new Error('Say what should change on this screen.');
@@ -155,9 +156,17 @@ export async function customize(context: Context, screen: string, request: strin
       return {};
     }
     // A pure workspace request is sent in the user's own words; of a mixed one, only the workspace part.
-    const sent = layout ? (workspace.request ?? request) : request;
-    if (from === 'chat') return { workspace: sent, notes: [problem, ...undone].filter(Boolean) };
+    const sent = layout ? workspace.request : request;
     const before = [previewed ? `Previewed on this screen: ${previewed}.` : '', problem].filter(Boolean);
+    // A mixed answer that does not say which part is the workspace's: the layout part must not reach the chat.
+    if (sent === undefined) {
+      const unsent = `Part of the request changes ${areaWords(workspace.areas)}, but it could not be told apart from the rest, so nothing was sent to the chat. Send that part on its own.`;
+      const text = [...before, unsent, ...undone].join(' ');
+      say(text);
+      dashboard.status(`⚠ ${text}`);
+      return { notes: [unsent, ...undone] };
+    }
+    if (from === 'chat') return { workspace: sent, notes: [problem, ...undone].filter(Boolean) };
     const changed = `${layout ? `"${sent}"` : 'This'} changes ${areaWords(workspace.areas)}, not the screen`;
     let handed: Awaited<ReturnType<typeof handToChat>>;
     try {
@@ -224,8 +233,8 @@ export const screensAgent: Agent = {
       dashboard.status(`The ${title} screen is customized.`);
     },
     retry: (_input, { dashboard }) => dashboard.retryCustomize(),
-    discard: (_input, { dashboard }) => {
-      dashboard.cancelCustomize();
+    discard: (_input, { dashboard, windowId }) => {
+      dashboard.cancelCustomize(windowId);
       dashboard.status('Nothing was changed.');
     },
     // The Save screen button under a generated screen; `surfaceId` names the screen. The name is checked by the store.

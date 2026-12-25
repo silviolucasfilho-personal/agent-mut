@@ -254,6 +254,83 @@ test('from the command line the answer has the same words and the id of the chat
   assert.equal(s.surfaces.has(CHAT_SURFACE), false);
 });
 
+test('switching tabs or loading in another window abandons no request and drops no answer; leaving in the window that asked does', async () => {
+  const s = space();
+  const held = gate();
+  s.llm.hold.customize = held.wait;
+  s.llm.customize = workspacePart(['flow']);
+  const from = (windowId: string, name: string, context: Record<string, string> = {}) => s.runtime.dispatch({ name, context, windowId });
+  await from('a', 'chat.context', { tab: 'Flow' });
+  await from('a', 'screens.customize', { screen: 'flow' });
+  const running = from('a', 'screens.preview', { screen: 'flow', request: 'add a new column' });
+  await until(() => s.llm.customizeRequests.length === 1);
+  // The other window loads (it reports its first tab), opens Flow and leaves it.
+  for (const tab of ['Board', 'Flow', 'Board']) await from('b', 'chat.context', { tab });
+  held.open();
+  await running;
+  await settle();
+  assert.equal(s.llm.chatRequests.length, 1);
+  assert.match(answerOn(s.surfaces, 'flow')!, /I asked the chat/);
+  for (const tab of ['Flow', 'Board']) await from('b', 'chat.context', { tab });
+  assert.match(answerOn(s.surfaces, 'flow')!, /I asked the chat/);
+  await from('a', 'chat.context', { tab: 'Board' });
+  assert.equal(answerOn(s.surfaces, 'flow'), undefined);
+});
+
+test('Try again of a handed-over message asks the chat again and never goes back to Customize', async () => {
+  const s = space();
+  s.llm.customize = workspacePart(['flow']);
+  s.llm.failure.chat = 'chat down';
+  // These words are ones the chat would route to Customize, had they been typed there.
+  await s.ask('flow', 'remove the Done column from this tab');
+  assert.equal(s.store.chatRun?.state, 'failed');
+  s.llm.failure = {};
+  await s.act('chat.retry');
+  await settle();
+  assert.deepEqual([s.llm.customizeRequests.length, s.llm.chatRequests.length], [1, 2]);
+  assert.equal(s.store.chatMessages().length, 2);
+});
+
+test('a saved screen shows the answer with a button that may open the chat; its own components may not', async () => {
+  const s = space();
+  s.llm.customize = workspacePart(['flow']);
+  const entry = s.dashboard.views.save({
+    name: 'Notes',
+    source: 'ask',
+    components: [
+      { id: 'root', component: 'Column', children: ['note'] },
+      { id: 'note', component: 'Text', text: 'Old' },
+    ],
+  });
+  await s.act('screens.open', { id: entry.id });
+  const surfaceId = s.surfaces.ids().find((id) => id.startsWith('gen_'))!;
+  const screen = `saved-${entry.id}`;
+  const key = `sys_saved_${entry.id.replace(/-/g, '_')}_customize`;
+  const from = (name: string, sourceComponentId: string, context: Record<string, string> = {}) => s.runtime.dispatch({ name, context, surfaceId, sourceComponentId });
+  await from('screens.customize', `${key}_open`, { screen });
+  await from('screens.preview', `${key}_send`, { screen, request: 'add a new column' });
+  await settle();
+  const shown = (id: string): Component | undefined => shownOn(s.surfaces, surfaceId).find((component) => component.id === id);
+  assert.equal(shown(`${key}_answer`)?.text, `This changes the flow, not the screen. ${ASKED}`);
+  assert.ok(shown(`${key}_chat`));
+
+  await s.act('surface.close', { surfaceId: CHAT_SURFACE });
+  await from('chat.open', 'note');
+  assert.match(s.status(), /may not send the action "chat\.open"/);
+  assert.equal(s.surfaces.has(CHAT_SURFACE), false);
+  await from('chat.open', `${key}_chat`);
+  assert.ok(s.surfaces.has(CHAT_SURFACE));
+});
+
+test('a mixed answer that does not name the workspace part sends nothing to the chat and keeps the preview', async () => {
+  const s = space();
+  s.llm.customize = { ...mixed, workspace: { areas: ['flow'] } };
+  await s.ask('board', 'add a column QA and hide the iteration row');
+  assert.equal(s.llm.chatRequests.length, 0);
+  assert.match(answerOn(s.surfaces, 'board')!, /nothing was sent to the chat/);
+  assert.ok(shownOn(s.surfaces, APP_SURFACE, 'board_tab').some((component) => component.id === 'sys_board_customize_save'));
+});
+
 test('parseAnswer reads the four kinds, and returns no operation', () => {
   const changes = [{ op: 'hide', target: 'a' }];
   assert.deepEqual(parseAnswer({ kind: 'layout', changes, workspace: { areas: ['flow'] } }), { changes });

@@ -499,7 +499,9 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
     // What the user has in view, unless the chip was removed (then it is back for the next message). Try again
     // sends the context the request already had.
     const about = handOff ? handOff.about : resent ? last?.about : dashboard.takeChatContext();
-    if (!resent) store.addChatMessage({ role: 'user', text, time: new Date().toISOString(), ...(about ? { about } : {}) });
+    // Try again of a handed message is still a handed one.
+    const handed = handOff !== undefined || (resent && last?.handed === true);
+    if (!resent) store.addChatMessage({ role: 'user', text, time: new Date().toISOString(), ...(about ? { about } : {}), ...(handed ? { handed: true as const } : {}) });
     if (handOff) {
       handOff.accepted = true;
       handOff.message = store.chatMessages().length - 1;
@@ -523,7 +525,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
     let lead: string[] = [];
     // "Customize this screen" is routed to the Customize preview of the screen in view; the chat itself changes
     // nothing. A message that Customize handed over is answered here, never sent back.
-    if (!handOff && isCustomizeRequest(text)) {
+    if (!handed && isCustomizeRequest(text)) {
       const target = dashboard.customizeTarget(about);
       let answer = CUSTOMIZE_WHICH;
       let workspace: string | undefined;
@@ -539,7 +541,8 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
             ? `Here is a preview on the ${title} screen. Save, Try again or Discard it there; nothing is saved until you press Save.`
             : `The change could not be previewed on the ${title} screen (see the status line). Nothing was changed.`;
           workspace = result.workspace;
-          if (workspace !== undefined) {
+          if (workspace === undefined) answer = [answer, ...(result.notes ?? [])].join(' ');
+          else {
             asked = workspace;
             lead = [previewed ? answer : '', ...(result.notes ?? [])].filter(Boolean);
             // With nothing to preview, the field that was just opened has no use.
@@ -732,7 +735,7 @@ export const chatAgent: Agent = {
     // The chip of the message being written: removed for that message only.
     removeContext: (_input, { dashboard }) => dashboard.removeChatContext(),
     // The renderer says which tab is open; the chat sends it with each message.
-    context: (input, { dashboard }) => dashboard.setViewingTab(textOf(input, 'tab', 40)),
+    context: (input, { dashboard, windowId }) => dashboard.setViewingTab(textOf(input, 'tab', 40), windowId),
     // Save screen under an answer: without a `name` it asks for one in the panel; with one it saves, without opening the screen.
     saveScreen: (input, { store, dashboard }) => {
       const { message } = input;

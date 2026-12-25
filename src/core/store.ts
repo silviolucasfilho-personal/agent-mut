@@ -254,6 +254,8 @@ export interface ChatMessage {
   opened?: { id: string; name: string };
   /** Of a user message: where the user was when it was sent; absent when the chip was removed or nothing was known. */
   about?: ChatAbout;
+  /** Of a user message: Customize handed it to the chat, so Try again never sends it back to Customize. */
+  handed?: true;
 }
 
 /** The context sent with a message: the active tab and, when one is open, the spec. `label` is the chip's text. */
@@ -352,6 +354,7 @@ const chatMessageOf = (m: ChatMessage): ChatMessage => {
     ...(screen ? { screen } : {}),
     ...(opened ? { opened } : {}),
     ...(about ? { about } : {}),
+    ...(m.handed === true ? { handed: true as const } : {}),
   };
 };
 
