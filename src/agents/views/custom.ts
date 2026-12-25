@@ -6,7 +6,7 @@
 import { validateComponents } from '../../a2ui/catalog.ts';
 import { Builder, bind, event } from '../../a2ui/protocol.ts';
 import type { Component, Json } from '../../a2ui/protocol.ts';
-import { applyChanges, describeChange, screenOf } from '../../core/customize.ts';
+import { applyChanges, screenOf } from '../../core/customize.ts';
 import type { Change } from '../../core/customize.ts';
 import { BOARD_COLUMN_PREFIX, activeViews, dataTarget, describeView, skippedViewParts } from '../../core/dataview.ts';
 import type { ViewStore } from '../../core/views.ts';
@@ -68,6 +68,9 @@ export interface CustomizeSession {
   stage: 'ask' | 'preview';
   /** The changes of the preview, to apply on top of the stored ones; empty while asking. */
   changes: Change[];
+  /** The changes of the preview in words, and what was not applied, each with its reason. */
+  lines: string[];
+  notApplied: string[];
   /** How many of those changes found no target. */
   skipped: number;
 }
@@ -83,6 +86,7 @@ export interface CustomizeReply {
 export const OPEN_CHAT_LABEL = 'Open the chat';
 export const REQUEST_LABEL = 'What should change on this screen?';
 export const PREVIEW_BANNER = 'Preview, not saved';
+export const NOT_APPLIED = 'Not applied';
 
 /** The heading of the preview banner, and how many changes found no target, when some did not. Each change has its own line below. */
 export const previewText = (skipped: number): string =>
@@ -119,7 +123,11 @@ function customizeRow(tab: { id: string }, session: CustomizeSession | undefined
       { align: 'center' },
       `${id}_actions`,
     );
-    const lines = mine.changes.map((change, position) => ui.add('Text', { text: describeChange(change), plain: true }, `${id}_line_${position + 1}`));
+    const lines = mine.lines.map((line, position) => ui.add('Text', { text: line, plain: true }, `${id}_line_${position + 1}`));
+    if (mine.notApplied.length > 0) {
+      lines.push(ui.add('Text', { text: NOT_APPLIED, variant: 'h5', plain: true }, `${id}_not_applied`));
+      lines.push(...mine.notApplied.map((reason, position) => ui.add('Text', { text: reason, plain: true }, `${id}_not_applied_${position + 1}`)));
+    }
     const body = ui.column([ui.add('Text', { text: previewText(mine.skipped), variant: 'h5', plain: true }, `${id}_banner`), ...lines, actions], {}, `${id}_body`);
     ui.add('Card', { child: body }, id);
   }

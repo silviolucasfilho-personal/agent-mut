@@ -177,29 +177,25 @@ class RecordingLlm extends NoModelLlm {
   }
 }
 
-test('the Customize request lists the new targets and their fields, and stays small', async () => {
+test("the Customize request lists the screen's own targets and their fields, and stays small", async () => {
   const model = new RecordingLlm();
   const { act } = workspace({ dir: tempProject(), llm: model });
-  await act('screens.preview', { screen: 'steps', request: 'show the 10 newest steps' });
-  assert.equal(model.calls, 1);
-  const lines = model.system.split('\n');
-  for (const [target, kind] of [
-    ['steps_rows', 'step'],
-    ['agents_list', 'agent'],
-    ['flow_list', 'flowColumn'],
-    ['screens_rows', 'screen'],
-    ['trace_nodes', 'traceNode'],
-    ['insights_sections', 'insightsSection'],
-    ['flow_rules_list', 'flowRule'],
-    ['traces_list', 'issueTrace'],
-    ['history_rows', 'historyRow'],
-  ] as const) {
-    const line = lines.find((one) => one.includes(`Component "${target}"`));
+  const targets = [
+    ['steps', 'steps_rows', 'step'],
+    ['agents', 'agents_list', 'agent'],
+    ['flow', 'flow_list', 'flowColumn'],
+    ['flow', 'flow_rules_list', 'flowRule'],
+    ['screens', 'screens_rows', 'screen'],
+    ['insights', 'insights_sections', 'insightsSection'],
+  ] as const;
+  for (const [screen, target, kind] of targets) {
+    await act('screens.preview', { screen, request: 'show less' });
+    const line = model.system.split('\n').find((one) => one.includes(`Component "${target}"`));
     assert.ok(line, target);
     for (const field of FIELDS[kind]) assert.ok(line.includes(`${field.name} (${field.type}: ${field.meaning})`), `${target}.${field.name}`);
+    for (const [other, id] of targets) if (other !== screen) assert.equal(model.system.includes(`"${id}"`), false, `${screen}: ${id}`);
+    assert.ok(model.system.length < 12000, `the request is ${model.system.length} characters`);
   }
-  assert.match(lines.find((one) => one.includes('"trace_nodes"'))!, /a tree: a kept item keeps its parents/);
-  assert.ok(model.system.length < 12000, `the request is ${model.system.length} characters`);
 });
 
 const screenComponents: Component[] = [

@@ -185,7 +185,7 @@ test('a mixed request gives a preview and a proposal; the chat gets the workspac
   const s = space();
   s.llm.customize = { ...mixed, impossible: [{ part: 'play music', reason: 'nothing can play it' }] };
   await s.ask('board', 'add a column QA, hide the iteration row and play music');
-  assert.equal(answerOn(s.surfaces, 'board'), `Previewed on this screen: Hidden: iteration row. "add a column QA" changes the flow, not the screen. ${ASKED} Not done: "play music": nothing can play it`);
+  assert.equal(answerOn(s.surfaces, 'board'), `Previewed on this screen: Hidden: a row without a title. "add a column QA" changes the flow, not the screen. ${ASKED} Not done: "play music": nothing can play it`);
   assert.ok(shownOn(s.surfaces, APP_SURFACE, 'board_tab').some((component) => component.id === 'sys_board_customize_save'));
   assert.equal(s.store.chatMessages()[0]!.text, 'add a column QA');
   assert.equal(s.store.chatMessages()[1]!.proposals!.length, 1);

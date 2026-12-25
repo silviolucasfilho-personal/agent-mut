@@ -740,18 +740,24 @@ Every tab, every panel (the spec editor and the other modals) and every saved sc
 in a tab, under the content in a panel or a saved screen). A customization of a panel is one for all its instances: it is
 stored as `.agent-mut/views/custom/spec-editor.json` (also `answers`, `chat`, `trace-tree`, `health`, `settings`,
 `run-report`, `archive`, `langfuse`) and applies to every spec opened in the editor. It opens a field, "What should
-change on this screen?" (for example "hide the iteration row"). Sending it calls the model once, with the tab's
-components as you see them now (customization included) and their ids; the call shows in the usual pill, and if it
-fails the pill shows the error and nothing is stored.
+change on this screen?" (for example "hide the iteration row"). Sending it calls the model once, with that screen only:
+its changeable parts with their ids and titles (hidden and filtered-out ones marked) and its data lists with their item
+counts (empty ones marked). The call shows in the usual pill, and if it fails the pill shows the error and nothing is
+stored.
+
+The answer may also say what cannot be done (`cannotDo`): a part the screen does not have ("The Flow tab has no
+guardrails section"), one that cannot be changed ("The rows of the screens list cannot be changed"), or an empty list
+("…is empty, so there is nothing to change yet"). The preview lists these, and the refused changes, under **Not applied**;
+a change that alters nothing you see now is marked "no visible effect right now".
 
 Each change of the answer is judged on its own. One is refused when its part cannot be changed (a row of a list, a text
 that shows data, the content of a card or a button), is not on the screen or is hidden right now, or when the property
 is not valid for it. **Save** is offered only when the accepted changes alter what you see now with the current data. The
 preview of the screen then holds the accepted changes only, in a banner at the top of the tab, marked "Preview, not
-saved", with one line for each change ("Hidden: iteration row"). Otherwise there is no preview: the field stays open with
+saved", with one line for each change ("Hidden: a row without a title"). Otherwise there is no preview: the field stays open with
 your text, and the answer says that nothing was changed, with a reason for each change (for example "nothing to show
-yet" for a filter on an empty list, or "already looks as requested"). An answer with no changes, or one that cannot be
-read, says that no change could be worked out. That answer, and a failure of the request, is shown directly under the
+yet" for a filter on an empty list, or "already looks as requested"). An answer with no changes and no `cannotDo`
+entry, or one that cannot be read, says that no change could be worked out. That answer, and a failure of the request, is shown directly under the
 field (the pill repeats it) until you send another request, press **Cancel**, or leave the tab (for a panel or a saved
 screen: close it).
 
@@ -774,7 +780,8 @@ stored one with no changes is ignored and removed:
 From a shell or a coding harness the list of changes can be written directly, with no model call:
 `agent-mut act screens.apply '{"screen":"board","changes":[{"op":"hide","target":"iteration_row"}]}'`. It goes through the
 same evaluation as a model-written one: only the accepted changes are stored, and a list that would change nothing you
-can see is refused with the reasons. `act screens.reset
+can see is refused with the reasons. It takes the same optional `cannotDo` list, which is named in the answer with the
+changes and never saved. `act screens.reset
 '{"screen":"board","confirm":true}'` removes it, and both accept `--dry-run`. `config get views.customizations` shows the stored changes.
 
 A screen made by the Ask box or the chat may also carry a **view** on a List, Row or Column that lists `/specs`: a filter, a

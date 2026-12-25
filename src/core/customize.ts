@@ -93,8 +93,21 @@ export function validateChanges(changes: unknown, stored = false): string[] {
 /** What a request is: a change of the screen, a change of the workspace that the chat may propose, both, or neither. */
 export const KINDS = ['layout', 'workspace', 'both', 'neither'] as const;
 
+/** Why a requested part gets no operation: the screen does not have it, or it is there but cannot be changed. */
+export const CANNOT_WHY = ['notOnScreen', 'cannotChange'] as const;
+
+export interface CannotDo {
+  /** The part, in the words of the user. */
+  name: string;
+  why: (typeof CANNOT_WHY)[number];
+  /** The data list the request is about. */
+  list?: string;
+}
+
 export interface CustomizeAnswer {
   changes: unknown;
+  /** The requested parts that get no operation. */
+  cannotDo?: CannotDo[];
   reason?: string;
   /** The part that the chat is asked to propose; `request` is that part in words. */
   workspace?: { areas: Area[]; request?: string };
@@ -103,6 +116,21 @@ export interface CustomizeAnswer {
 }
 
 const words = (value: unknown, max: number): string => (typeof value === 'string' ? value.trim().slice(0, max) : '');
+
+/** The `cannotDo` entries of an answer, as plain one-line text; an entry without a name is dropped. */
+export function parseCannotDo(value: unknown): CannotDo[] {
+  if (!Array.isArray(value)) return [];
+  const line = (text: unknown, max: number): string => words(typeof text === 'string' ? text.replace(/\s+/g, ' ') : text, max);
+  return value
+    .filter(isObject)
+    .map((item): CannotDo => {
+      const list = line(item.list, 100);
+      // An unknown `why` does not claim that the part is missing.
+      return { name: line(item.name, 200), why: item.why === 'notOnScreen' ? 'notOnScreen' : 'cannotChange', ...(list ? { list } : {}) };
+    })
+    .filter((item) => item.name)
+    .slice(0, 20);
+}
 
 /**
  * The model's answer to a Customize request: the changes as given, the short reason when it gave one (it should, with
@@ -114,6 +142,8 @@ export function parseAnswer(answer: unknown): CustomizeAnswer {
   const parsed: CustomizeAnswer = { changes: kind === 'workspace' || kind === 'neither' ? [] : answer.changes };
   const reason = words(answer.reason, 300);
   if (reason) parsed.reason = reason;
+  const cannotDo = parseCannotDo(answer.cannotDo);
+  if (cannotDo.length > 0) parsed.cannotDo = cannotDo;
   if (kind !== 'layout' && kind !== 'neither' && isObject(answer.workspace) && Array.isArray(answer.workspace.areas)) {
     const given: unknown[] = answer.workspace.areas;
     const areas = AREAS.filter((area) => given.includes(area));
@@ -134,22 +164,22 @@ export function parseAnswer(answer: unknown): CustomizeAnswer {
 /** An id as words: `iteration_row` is "iteration row". */
 const nameOf = (id: string): string => id.replace(/^user_/, '').replace(/_/g, ' ');
 
-/** One change in one line of words, for the preview banner: "Hidden: iteration row". */
-export function describeChange(change: Change): string {
+/** One change in one line of words, with each part named by `name`: 'Hidden: the "Add spec" button'. */
+export function describeChange(change: Change, name: (id: string) => string = nameOf): string {
   switch (change.op) {
     case 'hide':
-      return `Hidden: ${nameOf(change.target)}`;
+      return `Hidden: ${name(change.target)}`;
     case 'show':
-      return `Shown again: ${nameOf(change.target)}`;
+      return `Shown again: ${name(change.target)}`;
     case 'move':
-      return `Moved: ${nameOf(change.target)} into ${nameOf(change.parent)}, position ${change.index + 1}`;
+      return `Moved: ${name(change.target)} into ${name(change.parent)}, position ${change.index + 1}`;
     case 'set':
-      return `Set: ${nameOf(change.target)}, ${Object.entries(change.props).map(([name, value]) => `${name} to "${String(value)}"`).join(', ')}`;
+      return `Set: ${name(change.target)}, ${Object.entries(change.props).map(([prop, value]) => `${prop} to "${String(value)}"`).join(', ')}`;
     case 'add':
-      return `Added: ${nameOf(change.components[0]?.id ?? 'component')} in ${nameOf(change.parent)}`;
+      return `Added: ${name(change.components[0]?.id ?? 'component')} in ${name(change.parent)}`;
     case 'data':
       // The same words as the line above the list.
-      return `Shown differently: ${nameOf(change.target)}: ${describeView(change.view)}`;
+      return `Shown differently: ${name(change.target)}: ${describeView(change.view)}`;
   }
 }
 

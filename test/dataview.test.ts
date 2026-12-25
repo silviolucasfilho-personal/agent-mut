@@ -373,7 +373,7 @@ test('the line shows N of M and the view in words; Show all shows the full data,
   assert.deepEqual(linesOf(surfaces), { dependencies_graph: `Showing 2 of 3: ${DEPENDS}` });
   assert.deepEqual(textOfComponent(surfaces, 'sys_dependencies_graph_view_text'), { '@path': '/viewLines/dependencies_graph' });
   assert.equal(textOfComponent(surfaces, 'sys_dependencies_customize_banner'), 'Preview, not saved');
-  assert.equal(textOfComponent(surfaces, 'sys_dependencies_customize_line_1'), `Shown differently: dependencies graph: ${DEPENDS}`);
+  assert.equal(textOfComponent(surfaces, 'sys_dependencies_customize_line_1'), `Shown differently: the dependency graph: ${DEPENDS}`);
   await act('screens.apply', { screen: 'dependencies' });
   const stored = readFileSync(customFile(dir), 'utf8');
   assert.deepEqual(shownNodes(surfaces), [a!.id, b!.id]);
