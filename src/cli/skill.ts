@@ -34,7 +34,8 @@ const cell = (value: string): string => value.replace(/\|/g, '\\|').replace(/\n/
 
 /** The input of an action as one table cell: `field (required): shape`, or `none`. */
 function inputShape(def: ActionDef): string {
-  const fields = Object.entries(def.input.properties ?? {}).map(([field, schema]) => `\`${field}${def.input.required?.includes(field) ? '*' : ''}\`: ${expectation(schema)}`);
+  const listed = Object.entries(def.input.properties ?? {}).filter(([, schema]) => !schema.internal);
+  const fields = listed.map(([field, schema]) => `\`${field}${def.input.required?.includes(field) ? '*' : ''}\`: ${expectation(schema)}`);
   return fields.length > 0 ? fields.join('; ') : 'none';
 }
 

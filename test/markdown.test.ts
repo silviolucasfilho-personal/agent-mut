@@ -35,7 +35,7 @@ test('every tab is rendered when none is asked for, and an unknown tab is report
   const { surfaces } = workspace();
   const all = renderMarkdown(view(surfaces, APP_SURFACE));
   for (const title of ['Board', 'Flow', 'Agents', 'Activity']) assert.match(all.markdown, new RegExp(`^## ${title}$`, 'm'));
-  assert.match(all.markdown, /- \*\*Column:\*\* Spec · \*\*Agent:\*\* ○ No agent ○ planner ◉ spec-writer · \*\*Critics \(need an agent\):\*\*  · \*\*Limit:\*\* _none_ · \[ \] Closes the issue/);
+  assert.match(all.markdown, /- \*\*Column:\*\* Spec · \*\*Agent:\*\* ○ No agent ○ planner ◉ spec-writer · \*\*Critics \(need an agent\):\*\*  · \*\*Critic rounds:\*\* _2_ · \*\*Limit:\*\* _none_ · \[ \] Closes the issue/);
   assert.match(all.markdown, /\*\*Limit:\*\* 3/);
   assert.match(all.markdown, /\[x\] Closes the issue/);
   assert.match(all.markdown, /☐ Read the repository ☐ Change files on a branch/);
@@ -51,8 +51,8 @@ test('with actions, each control shows what `agent-mut act` can send', () => {
   assert.match(markdown, /### Build \(0\/3\) — move a card here → `spec\.move \{"column":"build","card":"<card id>"\}`/);
   assert.match(markdown, /\[Add spec → `spec\.create \{"title":""\}`\]/);
   // A list is named by its pointer instead of being repeated on every button.
-  assert.match(markdown, /\[Save flow → `flow\.save \{"columns":\{"@path":"\/flow\/columns"\}\}`\]/);
-  assert.match(markdown, /\[↑ → `flow\.up \{"id":"spec","columns":\{"@path":"\/flow\/columns"\}\}`\]/);
+  assert.match(markdown, /\[Save flow → `flow\.save \{"columns":\{"@path":"\/flow\/columns"\},"fromTab":true\}`\]/);
+  assert.match(markdown, /\[↑ → `flow\.up \{"id":"spec","columns":\{"@path":"\/flow\/columns"\},"fromTab":true\}`\]/);
 });
 
 test('a spec is rendered with its text quoted', async () => {

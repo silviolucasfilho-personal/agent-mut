@@ -11,6 +11,8 @@ import { TOOLS } from '../core/store.ts';
 export interface Schema {
   type?: 'string' | 'number' | 'integer' | 'boolean' | 'object' | 'array';
   description?: string;
+  /** A field that only a control of the web app sends; the skill's table of actions leaves it out. */
+  internal?: boolean;
   enum?: Array<string | number | boolean>;
   properties?: Record<string, Schema>;
   required?: string[];
@@ -75,11 +77,14 @@ const columnRow: Schema = {
     closes: bool('Whether a spec that enters the column closes its issue.'),
     critics: list(str('The name of a critic agent.'), 'The critics of the column; it needs an agent.'),
     criticSel: list(str('The name of a critic agent.'), 'The critics as the Flow tab sends them; wins over `critics`.'),
-    criticRounds: { anyOf: [int('How many rounds the critics may ask for.', 0), { type: 'string' }], description: 'The most rounds of critics; 0 or more.' },
+    criticRounds: { anyOf: [int('How many rounds the critics may ask for.', 0), { type: 'string' }], description: 'The most rounds of critics; 0 or more, default 2. The Flow tab accepts 0 to 5.' },
+    criticRoundsText: str("The Flow tab's Critic rounds field; read only with `fromTab`."),
   },
   required: ['title'],
 };
-const columns = list(columnRow, 'Every column of the flow, in order (read them with `render --data /flow/columns`).');
+const columns = list(columnRow, 'Every column of the flow, in order (read them with `render --data /flow/columns`). A column\'s `criticRounds` is the most rounds of its critics: default 2; the Flow tab accepts 0 to 5.');
+/** Sent by the Flow tab's buttons; leave it out from the command line. */
+const fromTab: Schema = { ...bool('Set by the Flow tab: the rounds are then those of `criticRoundsText`, 0 to 5, and `criticRounds` is ignored.'), internal: true };
 const exampleColumns = [
   { id: 'backlog', title: 'Backlog', agentSel: ['none'], wip: '', closes: false },
   { id: 'done', title: 'Done', agentSel: ['none'], wip: '', closes: true },
@@ -126,11 +131,11 @@ export const ACTIONS: Record<string, ActionDef> = {
   'spec.depRemove': define('Removes a dependency from the picker of a spec; spec.save keeps it.', { id: specId, dep: text('The spec to remove: #12, 12 or s3.') }, { id: 's1', dep: 's2' }, ['id', 'dep']),
 
   // The flow: columns, budgets, rules, guardrails and checks. Only an admin changes them.
-  'flow.save': define('Saves the columns of the flow: titles, agents, limits, closing and critics.', { columns }, { columns: exampleColumns }, ['columns']),
-  'flow.add': define('Adds a column at the end of the flow.', { title: text('The title of the new column.'), columns }, { title: 'QA', columns: exampleColumns }, ['title', 'columns']),
-  'flow.remove': define('Removes a column from the flow.', { id: column.id, columns }, { id: 'done', columns: exampleColumns }, ['id', 'columns']),
-  'flow.up': define('Moves a column one place up.', { id: column.id, columns }, { id: 'done', columns: exampleColumns }, ['id', 'columns']),
-  'flow.down': define('Moves a column one place down.', { id: column.id, columns }, { id: 'backlog', columns: exampleColumns }, ['id', 'columns']),
+  'flow.save': define('Saves the columns of the flow: titles, agents, limits, closing and critics.', { columns, fromTab }, { columns: exampleColumns }, ['columns']),
+  'flow.add': define('Adds a column at the end of the flow.', { title: text('The title of the new column.'), columns, fromTab }, { title: 'QA', columns: exampleColumns }, ['title', 'columns']),
+  'flow.remove': define('Removes a column from the flow.', { id: column.id, columns, fromTab }, { id: 'done', columns: exampleColumns }, ['id', 'columns']),
+  'flow.up': define('Moves a column one place up.', { id: column.id, columns, fromTab }, { id: 'done', columns: exampleColumns }, ['id', 'columns']),
+  'flow.down': define('Moves a column one place down.', { id: column.id, columns, fromTab }, { id: 'backlog', columns: exampleColumns }, ['id', 'columns']),
   'budget.save': define(
     'Changes the budgets of model runs, time and attempts; a figure that is left out keeps its value.',
     {

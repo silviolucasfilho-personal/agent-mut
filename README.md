@@ -890,7 +890,9 @@ answers. Screens the assistant generates can bind to `/settings` (`harness`, `mo
 An agent saved with `role: critic` (the *Critic* box in the *Agents* tab) is a critic: it may only have the
 `read` tool. In the *Flow* tab, or with `flow.save` (`critics: ["name", …]` and optional `criticRounds` on a
 column), you connect critics to columns that have an agent. A column cannot name an unknown critic, and a
-critic that is connected to a column cannot be deleted.
+critic that is connected to a column cannot be deleted. The *Critic rounds* field of a column in the *Flow* tab sets
+`criticRounds`, a whole number from 0 to 5; leave it empty for the default of 2. The command line also takes larger
+numbers, which the tab shows but does not save until they are corrected or emptied.
 
 When the agent of a column ends a step that would move the card on, each critic of the column runs first, in the
 listed order. A critic reads the spec, the step's output (the rewritten spec, the plan, the diff and pull request
