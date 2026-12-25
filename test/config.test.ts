@@ -303,7 +303,7 @@ test('a customization written directly is checked like a model-written one, and 
   for (const flags of [[], ['--dry-run']]) {
     const empty = await apply({ screen: 'board', changes: [] }, ...flags);
     assert.equal(empty.code, 1);
-    assert.match(empty.stdout + empty.stderr, /there are no changes/);
+    assert.match(empty.stdout + empty.stderr, /no change could be worked out/);
     const nowhere = await apply({ screen: 'board', changes: [{ op: 'hide', target: 'no_such_thing' }] }, ...flags);
     assert.equal(nowhere.code, 1);
     assert.match(nowhere.stdout + nowhere.stderr, /does nothing/);

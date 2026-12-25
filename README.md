@@ -671,7 +671,8 @@ Dependencies, Insights, Screens), kept in `.agent-mut/views/custom/<tab>.json` a
 by sync (see [Shared views](#shared-views)) and is shown without the model, in the app and in `agent-mut render`. Each change aims at
 a component by a stable id (for example `iteration_row` on the Board tab) and is one of `hide`, `move`, `set` (text,
 label and style properties only) or `add` (components with ids starting `user_`, sending only the actions of a
-generated screen). Because the changes sit on top of the built-in tab, a new column or button of agent-mut still shows.
+generated screen). A `show` takes back a saved `hide` of the same component: it is never stored, Save removes the hide
+from the file instead. Because the changes sit on top of the built-in tab, a new column or button of agent-mut still shows.
 
 - **Data views.** A fifth change, `{"op":"data","target","prop","view"}`, changes which items a list shows, never the
   data itself (no spec, flow or stored state is edited). `view` has `filter` (conditions on fields of an item with
@@ -689,7 +690,7 @@ generated screen). Because the changes sit on top of the built-in tab, a new col
   Activity lines have `agent`, `kind` (`step` for a line with a trace id, else `note`) and `date`. A column whose view
   hides cards says "4 of 31 shown", and its limit still counts all its specs (`· limit 31/3`). Dragging, opening a spec
   and the editor act on the real spec. A drop inside a column that a view sorts is refused with a message; moving a card
-  to another column still works. `hide`, `set` and `add` already work on the components inside a list's template. More
+  to another column still works. More
   lists take a view, each with its own fields: the Steps list (`steps_rows`: `time`, `agent`, `spec`, `column`,
   `outcome`, `seconds`, `modelCalls`, `tokensIn`, `tokensOut`, `cost`, `reason`; applied to the entries the Steps filters
   keep, before *Show more*), the Agents list (`agents_list`: `name`, `description`, `toolCount`, `canPublish`,
@@ -741,12 +742,18 @@ stored as `.agent-mut/views/custom/spec-editor.json` (also `answers`, `chat`, `t
 `run-report`, `archive`, `langfuse`) and applies to every spec opened in the editor. It opens a field, "What should
 change on this screen?" (for example "hide the iteration row"). Sending it calls the model once, with the tab's
 components as you see them now (customization included) and their ids; the call shows in the usual pill, and if it
-fails the pill shows the error and nothing is stored. The answer is checked, then shown as a preview of the tab, in a banner at the top of the tab, marked "Preview, not saved", with one line for each change
-("Hidden: iteration row") and how many changes found no target. When the model finds nothing it can change (for example a
-request to filter data), there is no preview: the field stays open with your text, and the request cannot be done by
-changing the layout, with the model's reason. That answer, and a failure of the request, is shown directly under the field
-(the pill repeats it) until you send another request, press **Cancel**, or leave the tab (for a panel or a saved screen:
-close it).
+fails the pill shows the error and nothing is stored.
+
+Each change of the answer is judged on its own. One is refused when its part cannot be changed (a row of a list, a text
+that shows data, the content of a card or a button), is not on the screen or is hidden right now, or when the property
+is not valid for it. **Save** is offered only when the accepted changes alter what you see now with the current data. The
+preview of the screen then holds the accepted changes only, in a banner at the top of the tab, marked "Preview, not
+saved", with one line for each change ("Hidden: iteration row"). Otherwise there is no preview: the field stays open with
+your text, and the answer says that nothing was changed, with a reason for each change (for example "nothing to show
+yet" for a filter on an empty list, or "already looks as requested"). An answer with no changes, or one that cannot be
+read, says that no change could be worked out. That answer, and a failure of the request, is shown directly under the
+field (the pill repeats it) until you send another request, press **Cancel**, or leave the tab (for a panel or a saved
+screen: close it).
 
 A request to change the workspace itself, for example "add a new column", is **handed to the chat**: a change that the
 chat may propose (the columns of the flow, their limits and agents, specs, agents, the assistant's settings; not the flow
@@ -766,7 +773,8 @@ stored one with no changes is ignored and removed:
 
 From a shell or a coding harness the list of changes can be written directly, with no model call:
 `agent-mut act screens.apply '{"screen":"board","changes":[{"op":"hide","target":"iteration_row"}]}'`. It goes through the
-same checks as a model-written one, and it is also refused when no change finds its target. `act screens.reset
+same evaluation as a model-written one: only the accepted changes are stored, and a list that would change nothing you
+can see is refused with the reasons. `act screens.reset
 '{"screen":"board","confirm":true}'` removes it, and both accept `--dry-run`. `config get views.customizations` shows the stored changes.
 
 A screen made by the Ask box or the chat may also carry a **view** on a List, Row or Column that lists `/specs`: a filter, a
@@ -775,11 +783,11 @@ specs. A view with an unknown field or operator rejects the screen with the reas
 it after a restart without the model.
 
 The screen of a user-built agent cannot carry a view: it is rejected with the reason. A filter, sort or limit asked through
-**Customize** works where its list is: on a tab, a modal or a saved screen that does not have that list, the request is refused
-with the reason and nothing is previewed.
+**Customize** works where its list is: on a tab, a modal or a saved screen that does not have that list, the change is refused
+with the reason.
 
 Changes that are refused (an action or binding change, the Customize or Reset controls, a button with an action a screen
-may not send) are not previewed; a message says why. To go back to the built-in tab, use **Reset to default** in the
+may not send) are never previewed or saved; when no other change is visible, a message says why. To go back to the built-in tab, use **Reset to default** in the
 mark; it is on tabs and panels only. A screen that is open in another browser tab shows a saved customization the next
 time it loads that screen; when two tabs save the same screen, the last write wins.
 

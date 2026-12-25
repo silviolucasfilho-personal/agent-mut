@@ -134,6 +134,8 @@ test('"show only specs with dependencies here" starts the Customize preview of t
   const dir = tempProject();
   const view = { filter: { field: 'dependencyCount', op: 'gt', value: 0 } };
   const llm = new FakeLlm([{ changes: [{ op: 'data', target: 'dependencies_graph', prop: 'nodes', view }] }]);
+  // A spec without dependencies, so that the filter changes what the graph shows.
+  new Store(dir).createSpec({ title: 'Alone' });
   const { surfaces, act } = space({ dir, llm });
   await act('chat.context', { tab: 'Dependencies' });
   await act('chat.send', { text: 'show only specs with dependencies here' });

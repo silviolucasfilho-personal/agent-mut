@@ -14,7 +14,9 @@ import type { DataChange } from './dataview.ts';
 export type Change =
   | DataChange
   | { op: 'hide'; target: string }
-  | { op: 'move'; target: string; parent: string; index: number }
+  /** Takes back the hides of `target` before it; it is never stored (`resolveShows`). */
+  | { op: 'show'; target: string }
+  | { op: 'move';target: string; parent: string; index: number }
   | { op: 'set'; target: string; props: Record<string, string | number | boolean> }
   | { op: 'add'; parent: string; index: number; components: Component[] };
 
@@ -27,7 +29,7 @@ export const MAX_CHANGES = 200;
 /** The properties a `set` may change: text, label and style. Never an action or a binding. */
 export const SET_PROPS: ReadonlySet<string> = new Set(['text', 'label', 'placeholder', 'title', 'emptyText', 'variant', 'weight', 'align', 'justify', 'tone', 'plain', 'displayStyle', 'direction', 'axis']);
 
-const OPS = ['hide', 'move', 'set', 'add', 'data'];
+const OPS = ['hide', 'show', 'move', 'set', 'add', 'data'];
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isIndex = (value: unknown): boolean => typeof value === 'number' && Number.isInteger(value) && value >= 0;
 
@@ -137,6 +139,8 @@ export function describeChange(change: Change): string {
   switch (change.op) {
     case 'hide':
       return `Hidden: ${nameOf(change.target)}`;
+    case 'show':
+      return `Shown again: ${nameOf(change.target)}`;
     case 'move':
       return `Moved: ${nameOf(change.target)} into ${nameOf(change.parent)}, position ${change.index + 1}`;
     case 'set':
@@ -192,6 +196,11 @@ export function screenOf(components: Component[], root: string): Component[] {
   return components.filter((component) => inside.has(component.id));
 }
 
+/** `changes` without the `show` changes and the hides that each of them takes back. The input is not changed. */
+export function resolveShows(changes: Change[]): Change[] {
+  return changes.reduce<Change[]>((kept, change) => (change.op === 'show' ? kept.filter((one) => one.op !== 'hide' || one.target !== change.target) : [...kept, change]), []);
+}
+
 /**
  * Applies `changes` to the components of one screen whose top component is `root`, in order, and returns the new list
  * with how many changes were skipped: a target or parent that is not inside the screen, a move into itself, a `set`
@@ -200,7 +209,7 @@ export function screenOf(components: Component[], root: string): Component[] {
 export function applyChanges(input: Component[], changes: Change[], root: string): { components: Component[]; skipped: number } {
   const components = structuredClone(input);
   let skipped = 0;
-  for (const change of changes) {
+  for (const change of resolveShows(changes)) {
     const byId = new Map(components.map((component) => [component.id, component]));
     if (!applyOne(components, byId, within(byId, root), root, change)) skipped++;
   }
@@ -217,6 +226,8 @@ function applyOne(components: Component[], byId: Map<string, Component>, inside:
   };
   // A data view changes what a component shows, not the components: it only needs its target to be on the screen.
   if (change.op === 'data') return inside.has(change.target);
+  // `resolveShows` has taken these out.
+  if (change.op === 'show') return true;
   if (change.op === 'set') {
     const target = byId.get(change.target);
     if (!target || !inside.has(change.target)) return false;

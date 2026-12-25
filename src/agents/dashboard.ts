@@ -18,7 +18,9 @@ import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
 import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customizeScreen } from './views/custom.ts';
 import type { CustomScreen, CustomizeReply, CustomizeSession } from './views/custom.ts';
-import { applyChanges, screenOf, validateChanges } from '../core/customize.ts';
+import { applyChanges, resolveShows } from '../core/customize.ts';
+import { describeScreen, evaluate, nothingChanged } from './customize-eval.ts';
+import type { EvalScreen, Part } from './customize-eval.ts';
 import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyView } from '../core/dataview.ts';
 import type { Change } from '../core/customize.ts';
 import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, traceView, screenFields, agentData, archivedData, boardData, commentData, conflictData, damagedData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines, viewTraceRows, historyRowFields, rowCount, traceRowFields, treeCount } from './views/data.ts';
@@ -191,6 +193,8 @@ export class Dashboard {
   private resetAsked: string | undefined;
   /** The tab that is being customized: its request field is open, or its changes are previewed and not stored. */
   private customizing: CustomizeSession | undefined;
+  /** While an answer is evaluated: the changes that the data of this screen is built with, in place of its own. */
+  private trial: { screen: string; changes: Change[] } | undefined;
   /** What Customize answered on each screen; kept until its next request, Cancel or leaving it. */
   private readonly customizeReplies = new Map<string, CustomizeReply>();
   /** For each screen, the newest request of each window that sent one: an earlier or dropped one is abandoned. */
@@ -1422,12 +1426,14 @@ export class Dashboard {
 
   /** The changes of a tab, stored and, while it is previewed, previewed. Only `data` changes are read from them. */
   private lineChanges(screen: string): Change[] {
+    if (this.trial?.screen === screen) return this.trial.changes;
     const preview = this.customizing?.screen === screen && this.customizing.stage === 'preview' ? this.customizing.changes : [];
     return [...this.views.customization(screen).changes, ...preview];
   }
 
   /** The changes of a tab that count now: those of `lineChanges`, without the views of the lists that show all. */
   private viewChanges(screen: string): Change[] {
+    if (this.trial?.screen === screen) return this.trial.changes;
     return this.lineChanges(screen).filter((change) => change.op !== 'data' || !this.showingAll.has(change.target));
   }
 
@@ -1557,27 +1563,73 @@ export class Dashboard {
   }
 
   /**
-   * Shows `changes` as a preview on the tab, not stored. Returns the problem when they are refused (nothing is shown
-   * then) or the number of changes that found no target.
+   * Evaluates the operations of an answer and shows the accepted ones as a preview on the screen, not stored. Without a
+   * visible change nothing is previewed, and the result is the answer that says why.
    */
-  showCustomizePreview(screen: string, changes: unknown): { problem: string } | { skipped: number } {
+  showCustomizePreview(screen: string, operations: unknown): { refused: string } | { changes: Change[] } {
     const target = this.customScreen(screen);
-    if (Array.isArray(changes) && changes.length === 0) return { problem: 'there are no changes' };
-    const problems = validateChanges(changes);
-    if (problems.length > 0) return { problem: problems[0]! };
-    // A saved screen is changed as it was saved, and the result is checked as a saved screen (catalog and actions).
-    const current = target.kind === 'saved' ? (this.baseOf.get(target.surface) ?? []) : this.customizedScreen(target.id);
-    // A data change needs its list on this screen: on a tab, a modal or a saved screen without it, it is refused.
-    const here = new Set(screenOf(current, target.root).map((component) => component.id));
-    for (const change of changes as Change[]) {
-      if (change.op === 'data' && !here.has(change.target)) return { problem: `this screen has no list "${change.target}" to filter, sort or limit` };
-    }
-    const next = applyChanges(current, changes as Change[], target.root);
-    const broken = target.kind === 'saved' ? screenProblem(next.components) : validateComponents(next.components, { requireRoot: true })[0];
-    if (broken) return { problem: broken };
+    const result = evaluate(this.evalScreen(target), operations);
+    if (!result.save) return { refused: nothingChanged(result) };
+    const changes = result.accepted.map((one) => one.change);
     this.forgetShowAll(target.id);
-    this.showSession({ screen: target.id, stage: 'preview', changes: changes as Change[], skipped: next.skipped });
-    return { skipped: next.skipped };
+    this.showSession({ screen: target.id, stage: 'preview', changes, skipped: 0 });
+    return { changes };
+  }
+
+  /** The parts of a screen that a saved hide takes out: a `show` can bring them back. */
+  hiddenParts(screen: string): Part[] {
+    return describeScreen(this.evalScreen(this.customScreen(screen))).parts.filter((part) => part.state === 'hidden');
+  }
+
+  /** The screen as the evaluation reads it: built and filled by what draws it, with the changes it is asked about. */
+  private evalScreen(target: OpenScreen): EvalScreen {
+    const stored = target.kind === 'saved' ? undefined : this.views.customization(target.id);
+    return {
+      components:
+        target.kind === 'tab'
+          ? appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: stepsOptions(this.store.steps(), this.stepsFilter.run) })
+          : (this.baseOf.get(target.surface) ?? []),
+      root: target.root,
+      // A list that shows all is seen without its view.
+      saved: !stored || stored.note ? [] : stored.changes.filter((change) => change.op !== 'data' || !this.showingAll.has(change.target)),
+      data: (changes) => {
+        this.trial = { screen: target.id, changes };
+        try {
+          return this.screenData(target);
+        } finally {
+          this.trial = undefined;
+        }
+      },
+      problem: (components) => (target.kind === 'saved' ? screenProblem(components) : validateComponents(components, { requireRoot: true })[0]),
+    };
+  }
+
+  /** The data of the surface of a screen, with the lists that a view changes built again; nothing is sent. */
+  private screenData(target: OpenScreen): Json {
+    const data = structuredClone((this.surfaces.data(target.surface) ?? {}) as JsonObject);
+    if (target.id === 'dependencies') data.graph = this.graphModel();
+    if (target.id === 'board') {
+      data.board = this.boardModel();
+      data.counts = this.countModel();
+    }
+    if (target.id === 'archived') data.archived = this.archivedModel();
+    if (target.id === 'activity') data.log = this.logModel();
+    if (target.id === 'steps') data.steps = this.stepsView();
+    if (target.id === 'agents') data.agents = this.agentsModel();
+    if (target.id === 'flow') data.flow = this.flowModel();
+    if (target.id === 'screens') data.screens = this.screensData();
+    if (target.id === 'insights') data.insights = this.insightsView();
+    if (target.id === 'trace-tree') {
+      const trace = data.trace as { nodes?: TreeNode[] } | undefined;
+      if (trace?.nodes) data.trace = { ...(trace as JsonObject), ...traceView(trace.nodes, this.viewChanges('trace-tree')) };
+    }
+    const id = this.editingSpec;
+    if (target.id === 'spec-editor' && id) {
+      const changes = this.viewChanges('spec-editor');
+      data.history = historyData(this.store, id, this.traceUrl, changes);
+      if (this.readTraceRows?.id === id) data.traces = { ...(data.traces as JsonObject), rows: viewTraceRows(this.readTraceRows.rows, changes) };
+    }
+    return data;
   }
 
   /** Back to the request field of the screen, with the text of the request still in it. */
@@ -1611,7 +1663,10 @@ export class Dashboard {
       // A `data` change replaces the stored one for the same component and property.
       const replaced = new Set(activeViews(session.changes).map((change) => `${change.target}\n${change.prop}`));
       const kept = this.views.customization(target.id).changes.filter((change) => change.op !== 'data' || !replaced.has(`${change.target}\n${change.prop}`));
-      this.views.saveCustomization(target.id, [...kept, ...session.changes]);
+      // A `show` takes its hides out of the file; when nothing is left, there is no customization.
+      const changes = resolveShows([...kept, ...session.changes]);
+      if (changes.length > 0) this.views.saveCustomization(target.id, changes);
+      else this.views.deleteCustomization(target.id);
     }
     this.surfaces.setData(target.surface, '/customize/request', '');
     this.forgetShowAll(target.id);

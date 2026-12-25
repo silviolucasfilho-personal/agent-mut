@@ -189,7 +189,7 @@ function withViewLines(components: Component[], changes: Change[], root: string,
  * `components` with every list that a `data` change aims at bound to the viewed data (for example `/graph/view/nodes`)
  * instead of the full data, which stays where it is for the other components. A target that is not there is left alone.
  */
-function bindViews(components: Component[], changes: Change[], root: string): Component[] {
+export function bindViews(components: Component[], changes: Change[], root: string): Component[] {
   const rebound = new Map<string, Record<string, string>>();
   const inside = new Set(screenOf(components, root).map((component) => component.id));
   for (const change of activeViews(changes)) {
@@ -225,24 +225,28 @@ export function customizeScreen(
   let skipped = 0;
   let applied = false;
   const shownChanges: Change[] = [];
-  if (!note && stored.changes.length > 0) {
-    const next = applyChanges(result, stored.changes, screen.root);
+  const preview = session?.screen === screen.id && session.stage === 'preview' ? session.changes : [];
+  // A previewed `show` takes back a stored hide.
+  const shownAgain = new Set(preview.flatMap((change) => (change.op === 'show' ? [change.target] : [])));
+  const kept = stored.changes.filter((change) => change.op !== 'hide' || !shownAgain.has(change.target));
+  if (!note && kept.length > 0) {
+    const next = applyChanges(result, kept, screen.root);
     const problem = validateComponents(next.components, { requireRoot: true })[0];
     if (problem) note = views.refuseCustomization(screen.id, problem);
     else {
       result = next.components;
       // A data view that names a field that is gone is skipped for that part: it counts as one change that could not be applied.
-      skipped = next.skipped + skippedViewParts(stored.changes);
+      skipped = next.skipped + skippedViewParts(kept);
       applied = true;
-      shownChanges.push(...stored.changes);
+      shownChanges.push(...kept);
     }
   }
   // The previewed changes were checked when they were made; if they no longer fit, the screen stays as it is.
-  if (!note && session?.screen === screen.id && session.stage === 'preview') {
-    const next = applyChanges(result, session.changes, screen.root);
+  if (!note && preview.length > 0) {
+    const next = applyChanges(result, preview, screen.root);
     if (!validateComponents(next.components, { requireRoot: true })[0]) {
       result = next.components;
-      shownChanges.push(...session.changes);
+      shownChanges.push(...preview);
     }
   }
   if (shownChanges.length > 0) {
@@ -265,8 +269,8 @@ export function customizeScreen(
   const control = reply ? withReply(screen, customizeRow(screen, session), reply) : customizeRow(screen, session);
   rows.push(...control);
   ids.push(control[control.length - 1]!.id);
-  const kept = children.map(String);
-  const withRows = { ...top, children: screen.kind === 'tab' ? [...ids, ...kept] : [...kept, ...ids] };
+  const own = children.map(String);
+  const withRows = { ...top, children: screen.kind === 'tab' ? [...ids, ...own] : [...own, ...ids] };
   return result.map((component) => (component === top ? withRows : component)).concat(rows);
 }
 
