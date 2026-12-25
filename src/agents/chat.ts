@@ -8,6 +8,7 @@ import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component, JsonObject } from '../a2ui/protocol.ts';
 import { effectiveBudgets } from '../core/flow.ts';
 import type { StepEntry } from '../core/ledger.ts';
+import { cutText } from '../core/local-paths.ts';
 import { specProgress } from '../core/progress.ts';
 import { pullRequestToShow, waitingFor } from '../core/select.ts';
 import type { ChatAbout, ChatMessage, ChatProposal, ChatScreen, Spec, Store } from '../core/store.ts';
@@ -358,10 +359,10 @@ const openScreenOf = (answer: unknown): string =>
 const replyOf = (answer: unknown): string =>
   answer !== null && typeof answer === 'object' && typeof (answer as { reply?: unknown }).reply === 'string' ? (answer as { reply: string }).reply.trim() : '';
 
-/** `text` cut to `max` code points, so that no surrogate pair is split. */
+/** `text` cut to `max` code points, so that no surrogate pair is split, and before a local path the cut falls inside. */
 const cut = (text: string, max: number): string => {
   const points = [...text];
-  return points.length > max ? points.slice(0, max).join('') : text;
+  return points.length > max ? cutText(text, points.slice(0, max).join('').length) : text;
 };
 
 /**

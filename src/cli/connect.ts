@@ -4,6 +4,7 @@
 
 import type { ApiClient } from '../agents/anthropic-api.ts';
 import type { Llm } from '../agents/llm.ts';
+import { useProjectPaths } from '../core/local-paths.ts';
 import type { Store } from '../core/store.ts';
 import { createGitHub, detectRepo } from '../github/gh.ts';
 import type { GitHub } from '../github/gh.ts';
@@ -27,6 +28,8 @@ export async function connectAnthropic(): Promise<void> {
 
 /** `save` false (for `mcp serve`, whose reads write nothing) does not keep the repository in the workspace. */
 export async function connect(store: Store, repoOption: string | undefined, enabled: boolean, save = true): Promise<GitHub | undefined> {
+  // Before any return: a text cut while working without GitHub may be posted by a later sync.
+  useProjectPaths(store.projectDir);
   if (!enabled) return undefined;
   const repo = repoOption ?? (await detectRepo(process.cwd())) ?? store.repo;
   if (!repo) return undefined;

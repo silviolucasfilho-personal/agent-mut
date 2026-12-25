@@ -14,6 +14,7 @@ import type { Component } from '../a2ui/protocol.ts';
 import { screenActionProblems } from '../agents/actions/screen.ts';
 import { SYSTEM_PREFIX, validateChanges } from './customize.ts';
 import type { Change } from './customize.ts';
+import { cutText } from './local-paths.ts';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -229,7 +230,7 @@ export class ViewStore {
     const fields = raw as Record<string, unknown>;
     const entry: ScreenEntry = {
       id,
-      name: typeof fields.name === 'string' && fields.name.trim() ? fields.name.trim().slice(0, SCREEN_NAME_MAX) : id,
+      name: typeof fields.name === 'string' && fields.name.trim() ? cutText(fields.name.trim(), SCREEN_NAME_MAX) : id,
       source: fields.source === 'ask' || fields.source === 'chat' ? fields.source : '',
       savedAt: typeof fields.savedAt === 'string' ? fields.savedAt : '',
     };

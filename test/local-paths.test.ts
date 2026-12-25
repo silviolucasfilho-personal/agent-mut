@@ -7,6 +7,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runColumnAgentOutcome } from '../src/agents/builtin.ts';
+import { normalizeProposals } from '../src/agents/chat.ts';
 import { tail } from '../src/agents/checks.ts';
 import { HarnessChain, HarnessError } from '../src/agents/harness.ts';
 import { followStep } from '../src/agents/pipeline.ts';
@@ -14,6 +15,8 @@ import { delegate, handInTask, takeTask } from '../src/agents/session-tasks.ts';
 import { Bus } from '../src/bus/bus.ts';
 import { encodeComment, encodeStepComment, parseComment } from '../src/bus/marker.ts';
 import { localPaths } from '../src/cli/commands.ts';
+import { connect } from '../src/cli/connect.ts';
+import { cutReason } from '../src/core/ledger.ts';
 import { cutText, localRoots, replaceLocalPaths, stripLocalPaths, useProjectPaths } from '../src/core/local-paths.ts';
 import { Store } from '../src/core/store.ts';
 import { createGitHub } from '../src/github/gh.ts';
@@ -313,6 +316,22 @@ test('a cut inside a path leaves no half of a root, and the tail of an output ke
   for (let max = 'failed: '.length; max < 'failed: '.length + dir.length; max++) assert.equal(cutText(text, max), 'failed: ');
   assert.equal(stripLocalPaths(cutText(text, text.length - 2)), 'failed: src/a.');
   assert.equal(stripLocalPaths(tail(`${dir}/one\n${dir}/two`, 1)), 'two');
+});
+
+test('a chat proposal and a step reason cut inside a path keep no half of a root', () => {
+  // The limit falls a few characters into the root.
+  const at = (max: number, fill = 'x'): string => `${fill.repeat(max - 10)} ${dir}/src/a.ts`;
+  const [proposal] = normalizeProposals([{ title: at(200), body: at(8_000) }]);
+  assert.deepEqual([proposal!.title, proposal!.body], [`${'x'.repeat(190)} `, `${'x'.repeat(7_990)} `]);
+  // The title's limit counts code points, so no surrogate pair is split.
+  assert.equal(normalizeProposals([{ title: at(200, '😀'), body: '' }])[0]!.title, `${'😀'.repeat(190)} `);
+  assert.equal(cutReason(at(500)), `${'x'.repeat(490)} `);
+});
+
+test('connecting without GitHub names the project, for the texts cut before a later sync', async () => {
+  const store = new Store(tempProject());
+  await connect(store, undefined, false);
+  assert.equal(stripLocalPaths(`${store.projectDir}/a.ts`), 'a.ts');
 });
 
 test('the real client sends no local path to gh, in any write', async () => {
