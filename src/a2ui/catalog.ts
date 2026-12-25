@@ -63,10 +63,11 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
     enums: { variant: ['default', 'primary', 'borderless'] },
   },
   TextField: {
-    description: 'A text input. value is a two-way data binding.',
+    description:
+      'A text input. value is a two-way data binding. The digits variant is a text input with a numeric keyboard, which keeps what is typed. disabledFor {value: binding to a list, values: [...]} switches the field off while that list holds one of the values.',
     required: ['label', 'value'],
-    optional: ['placeholder', 'variant'],
-    enums: { variant: ['shortText', 'longText', 'number', 'obscured'] },
+    optional: ['placeholder', 'variant', 'disabledFor'],
+    enums: { variant: ['shortText', 'longText', 'number', 'digits', 'obscured'] },
   },
   CheckBox: { description: 'A boolean toggle. value is a two-way data binding.', required: ['label', 'value'], optional: [] },
   ChoicePicker: {

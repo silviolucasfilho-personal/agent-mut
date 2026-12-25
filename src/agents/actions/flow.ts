@@ -13,6 +13,19 @@ import { isRecord } from '../steps/shared.ts';
 // ---------------------------------------------------------------------------
 // flow: defines the columns of the board.
 
+/** The most rounds of critics that the Flow tab accepts; the command line has no upper limit. */
+const MAX_TAB_ROUNDS = 5;
+
+/** The rounds typed in the Flow tab's field; an empty field, and a column without an agent, have none. */
+function roundsFromTab(item: Record<string, unknown>, agent: unknown): number | undefined {
+  const text = String(item.criticRoundsText ?? '').trim();
+  if (typeof agent !== 'string' || agent === 'none' || text === '') return undefined;
+  if (!/^\d+$/.test(text) || Number(text) > MAX_TAB_ROUNDS) {
+    throw new Error(`The critic rounds of "${String(item.title).trim()}" must be a whole number from 0 to ${MAX_TAB_ROUNDS}.`);
+  }
+  return Number(text);
+}
+
 function columnsFromUi(input: JsonObject): Array<Record<string, unknown>> {
   if (!Array.isArray(input.columns)) throw new Error('The action did not carry the flow.');
   return input.columns.map((row) => {
@@ -20,7 +33,9 @@ function columnsFromUi(input: JsonObject): Array<Record<string, unknown>> {
     const agent = Array.isArray(item.agentSel) ? item.agentSel[0] : undefined;
     // The Flow tab sends the critics as `criticSel`; the command line and the chat send `critics`.
     const critics = Array.isArray(item.criticSel) ? item.criticSel : item.critics;
-    return { id: item.id, title: item.title, agent: typeof agent === 'string' ? agent : undefined, wipLimit: item.wip, closes: item.closes, critics, criticRounds: item.criticRounds };
+    // The Flow tab's buttons send `fromTab`, and their rounds are what its field holds; others send `criticRounds`.
+    const criticRounds = input.fromTab === true ? roundsFromTab(item, agent) : item.criticRounds;
+    return { id: item.id, title: item.title, agent: typeof agent === 'string' ? agent : undefined, wipLimit: item.wip, closes: item.closes, critics, criticRounds };
   });
 }
 
