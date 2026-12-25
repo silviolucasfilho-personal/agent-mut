@@ -3,6 +3,7 @@
 // spec writes it, and it holds commit ids and hashes, never text.
 
 import { createHash, randomBytes } from 'node:crypto';
+import { stripLocalPaths } from '../core/local-paths.ts';
 import type { GitHub } from '../github/gh.ts';
 import { encodeComment, markersOf } from './marker.ts';
 import type { Marker } from './marker.ts';
@@ -27,11 +28,17 @@ export interface RecordContext {
   sender: string;
 }
 
-/** The hash of a spec text or a submission; line endings and trailing whitespace make no difference. */
-export function specHash(text: string): string {
-  const normal = text.replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').trimEnd();
-  return createHash('sha256').update(normal).digest('hex').slice(0, 16);
-}
+const hashOf = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 16);
+const normalized = (text: string): string => text.replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').trimEnd();
+
+/**
+ * The hash of a spec text or a submission; line endings and trailing whitespace make no difference, nor do local paths,
+ * which GitHub holds replaced.
+ */
+export const specHash = (text: string): string => hashOf(stripLocalPaths(normalized(text)));
+
+/** Whether a text has this hash; one stored before local paths were replaced is of the unreplaced text. */
+export const hasSpecHash = (text: string, hash: string | undefined): boolean => hash !== undefined && (specHash(text) === hash || hashOf(normalized(text)) === hash);
 
 /** The records of a column that are not cleared, the oldest first. */
 async function records({ github, isWriter }: RecordContext, issue: number, column: string) {

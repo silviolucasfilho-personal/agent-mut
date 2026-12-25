@@ -11,6 +11,7 @@ import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyGraphView, applyTreeView
 import type { DataView } from '../../core/dataview.ts';
 import { DEFAULT_DONE_MODE, filterDone } from '../../core/doneFilter.ts';
 import type { DoneMode } from '../../core/doneFilter.ts';
+import { stripLocalPaths } from '../../core/local-paths.ts';
 import { specProgress } from '../../core/progress.ts';
 import { CRITIC_COMMENT_MARK } from '../../core/critic.ts';
 import { DEFAULT_CHECK_TIMEOUT_SECONDS, effectiveBudgets } from '../../core/flow.ts';
@@ -498,7 +499,8 @@ export function editorData(store: Store, spec: Spec, traceLink: ((spec: Spec) =>
 export function conflictData(spec: Spec): Array<{ fields: string; mineTitle: string; mine: string; theirsTitle: string; theirs: string }> {
   const { theirs } = spec;
   if (!theirs) return [];
-  const differ = [spec.title !== theirs.title && 'Title', spec.body.replace(/\r\n/g, '\n') !== theirs.body && 'Text', ...(theirs.fields ?? []).map((field) => FIELD_NAMES[field])];
+  const differs = (mine: string, other: string): boolean => stripLocalPaths(mine.replace(/\r\n/g, '\n')) !== stripLocalPaths(other);
+  const differ = [differs(spec.title, theirs.title) && 'Title', differs(spec.body, theirs.body) && 'Text',...(theirs.fields ?? []).map((field) => FIELD_NAMES[field])];
   return [{ fields: `Differs: ${differ.filter(Boolean).join(', ')}`, mineTitle: spec.title, mine: spec.body, theirsTitle: theirs.title, theirs: theirs.body }];
 }
 

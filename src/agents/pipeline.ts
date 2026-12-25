@@ -3,6 +3,7 @@
 
 import { criticFeedback } from '../core/critic.ts';
 import { DEFAULT_CRITIC_ROUNDS, checkMove } from '../core/flow.ts';
+import { cutText } from '../core/local-paths.ts';
 import type { Column, Flow } from '../core/flow.ts';
 import { sanitizeQuestions } from '../core/questions.ts';
 import type { HumanQuestions } from '../core/questions.ts';
@@ -42,7 +43,7 @@ export type FollowUp = { rounds: number } & (
   | { kind: 'stays'; message?: string; comment?: boolean }
 );
 
-const short = (text: string, max = 300): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+const short = (text: string, max = 300): string => (text.length > max ? `${cutText(text, max - 1)}…` : text);
 
 /**
  * Does what follows a step and says what happened. A card that moved or waits for a person ends the step record of the

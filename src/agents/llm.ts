@@ -7,6 +7,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { cutText } from '../core/local-paths.ts';
 import { run } from '../github/gh.ts';
 import { DEFAULT_API_MODEL } from './anthropic-api.ts';
 import { API_KEY_MISSING, HarnessError, classifyAnswer, classifyFailure, harnessById } from './harness.ts';
@@ -153,7 +154,7 @@ export async function runPi(request: LlmRequest, spawnProgram: Spawn = run, time
     try {
       return parsePiOutput(result.stdout);
     } catch (error) {
-      const detail = result.stderr.trim().slice(0, 300);
+      const detail = cutText(result.stderr.trim(), 300);
       const why = (error as Error).message;
       // Only Pi's own errors are classified: an answer without a JSON block is the model's doing.
       const said = why.startsWith('Pi failed:') ? `${why} ${detail}` : why === 'Pi gave no answer.' ? detail : '';
@@ -220,12 +221,12 @@ export function parseAgyOutput(stdout: string, stderr = ''): AgyOutput {
     parsed = undefined;
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    const said = (stderr || stdout).trim().slice(0, 300);
+    const said = cutText((stderr || stdout).trim(), 300);
     throw new HarnessError(`The language model gave no readable answer: ${said}`, classifyFailure(said));
   }
   const output = parsed as AgyOutput;
   if (output.status !== undefined && output.status !== 'SUCCESS') {
-    const detail = typeof output.response === 'string' ? ` ${output.response.slice(0, 300)}` : '';
+    const detail = typeof output.response === 'string' ? ` ${cutText(output.response, 300)}` : '';
     // `response` is the model's answer, so it is read more strictly than what the harness writes to stderr.
     const answered = classifyAnswer(typeof output.response === 'string' ? output.response : '');
     const kind = answered === 'other' ? classifyFailure(stderr.slice(0, 300)) : answered;
@@ -343,11 +344,11 @@ export class ClaudeCli implements Llm {
     try {
       output = JSON.parse(result.stdout);
     } catch {
-      const said = (result.stderr || result.stdout).trim().slice(0, 300);
+      const said = cutText((result.stderr || result.stdout).trim(), 300);
       throw new HarnessError(`The language model gave no readable answer: ${said}`, classifyFailure(said));
     }
     if (output.is_error || output.structured_output === undefined || output.structured_output === null) {
-      const said = String(output.result ?? 'no structured answer').slice(0, 300);
+      const said = cutText(String(output.result ?? 'no structured answer'), 300);
       // Without `is_error` the text is the model's own, which may well speak of signing in.
       throw new HarnessError(`The language model failed: ${said}`, output.is_error ? classifyFailure(said) : 'other');
     }

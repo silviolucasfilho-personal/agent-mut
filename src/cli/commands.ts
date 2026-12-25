@@ -21,6 +21,7 @@ import { historyMarkdown, recordedSince, specHistory } from '../core/specHistory
 import { insightsJson } from '../core/insights.ts';
 import { insightsText } from '../agents/views/insights.ts';
 import type { Store } from '../core/store.ts';
+import { stripLocalPaths, useProjectPaths } from '../core/local-paths.ts';
 import { ViewStore, savedAtLabel, sourceLabel, viewsDir } from '../core/views.ts';
 import type { GitHub } from '../github/gh.ts';
 import { connectProject, describeReport, syncAll } from '../github/sync.ts';
@@ -299,6 +300,32 @@ export async function rebuild(ctx: CommandContext): Promise<number> {
   }
   process.stdout.write(`${posted}${skipped > 0 ? ` Skipped ${skipped} with no spec issue and no run issue.` : ''}\n`);
   return code;
+}
+
+/**
+ * `agent-mut local-paths`: the comments and reviews already on the repository's issues and pull requests that hold a
+ * local path of this machine, one link a line. It changes nothing on GitHub.
+ */
+export async function localPaths(
+  ctx: Pick<CommandContext, 'store' | 'github'>,
+  out: (text: string) => void = (text) => void process.stdout.write(text),
+  err: (text: string) => void = (text) => void process.stderr.write(text),
+): Promise<number> {
+  const { store, github } = ctx;
+  if (!github) {
+    err('No GitHub repository was found. Run inside a repository that `gh` can reach, or pass --repo.\n');
+    return 1;
+  }
+  useProjectPaths(store.projectDir);
+  try {
+    const found = (await github.listPostedComments()).filter((comment) => stripLocalPaths(comment.body) !== comment.body);
+    const count = `${found.length} comment${found.length === 1 ? ' holds' : 's hold'} a local path of this machine`;
+    out(found.length === 0 ? 'No comment holds a local path of this machine.\n' : `${count}:\n${found.map((comment) => comment.url).join('\n')}\n`);
+    return 0;
+  } catch (error) {
+    err(`${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
 }
 
 /** `agent-mut project connect [number]`. A running workspace gets the link from the flow issue at its next sync. */

@@ -8,6 +8,7 @@ import { HeldError } from '../bus/bus.ts';
 import type { Bus, Delegation } from '../bus/bus.ts';
 import { runLimitReached, specLimitReached } from '../core/budget.ts';
 import { effectiveBudgets } from '../core/flow.ts';
+import { cutText } from '../core/local-paths.ts';
 import type { Critique } from '../core/critic.ts';
 import type { HumanQuestion } from '../core/questions.ts';
 import { CLAIM_HOURS, claimActivity, dependencyCycles, isStale, nextSpec, skipReason, waitingFor } from '../core/select.ts';
@@ -79,7 +80,7 @@ export interface AgentOutcome {
 export type Execute = (specId: string, run: AgentRun) => Promise<AgentOutcome>;
 
 const now = (): string => new Date().toISOString();
-const short = (text: string, max = 300): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+const short = (text: string, max = 300): string => (text.length > max ? `${cutText(text, max - 1)}…` : text);
 
 /** A bounded whole number from untrusted input, or the fallback. */
 export function limitFrom(value: unknown, fallback: number, max: number): number {

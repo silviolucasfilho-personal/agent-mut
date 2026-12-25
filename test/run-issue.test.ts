@@ -12,12 +12,12 @@ import type { AgentOutcome } from '../src/agents/run.ts';
 import { parseStepComment } from '../src/bus/marker.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
 import type { RunRecord } from '../src/core/store.ts';
-import { GhCli, GitHubUnreachableError } from '../src/github/gh.ts';
+import { GitHubUnreachableError, createGitHub } from '../src/github/gh.ts';
 import { flushOutbox } from '../src/github/outbox.ts';
 import { BODY_LIMIT, RUN_LABEL, parseRunBody, refreshRuns } from '../src/github/run-issue.ts';
 import { refreshSteps } from '../src/github/step-cache.ts';
 import { connectProject, syncAll } from '../src/github/sync.ts';
-import { FakeGitHub, until, workspace } from './helpers.ts';
+import { FakeGitHub, tempProject, until, workspace } from './helpers.ts';
 
 const AT = '2026-01-01T10:00:00.000Z';
 const deadPid = (): number => spawnSync(process.execPath, ['-e', '']).pid!;
@@ -105,7 +105,7 @@ test('a lost reply, a failed close or an issue closed meanwhile still gives one 
 test('the run issues are read across all pages', async () => {
   const page = (number: number) => [{ number, title: 'run', body: '', labels: [{ name: RUN_LABEL }], state: 'closed', user: { login: 'alice' } }];
   const calls: string[][] = [];
-  const gh = new GhCli('owner/project', async (_command, args) => {
+  const gh = createGitHub('owner/project', tempProject(), async (_command, args) => {
     calls.push(args);
     return { code: 0, stdout: JSON.stringify([page(1), page(2)]), stderr: '' };
   });

@@ -12,7 +12,8 @@ import type { ProgramLookup } from '../agents/harness.ts';
 import { LEDGER_FILE } from '../core/ledger.ts';
 import { Store } from '../core/store.ts';
 import type { AgentDef, Tool } from '../core/store.ts';
-import { GhCli, lacksProjectScope, run } from '../github/gh.ts';
+import { createGitHub, lacksProjectScope, run } from '../github/gh.ts';
+import { useProjectPaths } from '../core/local-paths.ts';
 import { projectProblem } from '../github/project.ts';
 import type { Role } from '../github/roles.ts';
 import { unsharedState } from '../github/unshared.ts';
@@ -467,8 +468,8 @@ export function stateReader(dir: string): StateReader {
 export function ghDoctorClient(repo: string): DoctorGitHub {
   return {
     repo,
-    project: (number) => new GhCli(repo).getProject(number),
-    tokenScopes: (signal) => new GhCli(repo).tokenScopes(signal),
+    project: (number) => createGitHub(repo, process.cwd()).getProject(number),
+    tokenScopes: (signal) => createGitHub(repo, process.cwd()).tokenScopes(signal),
     async role(signal) {
       // `gh api` takes no -R: the repository is part of the path.
       const result = await run('gh', ['api', `repos/${repo}`, '--jq', '.permissions'], { signal });
@@ -525,6 +526,8 @@ export async function gitRepoAt(cwd: string): Promise<boolean> {
 export async function doctor(options: { cwd: string; port: number; repo?: string; noGithub: boolean; json: boolean }, overrides: Partial<DoctorDeps> = {}): Promise<number> {
   let store: Store | undefined;
   let problem = '';
+  // What is not shared yet is compared as it would be posted.
+  useProjectPaths(options.cwd);
   try {
     store = new Store(options.cwd, { readOnly: true });
   } catch (error) {

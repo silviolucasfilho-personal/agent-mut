@@ -131,6 +131,8 @@ async function main(): Promise<number> {
       return await commands.rebuild(ctx);
     case 'project':
       return await commands.project(ctx);
+    case 'local-paths':
+      return await commands.localPaths(ctx);
     case 'spec':
       return await commands.specNew(ctx);
     case 'render':

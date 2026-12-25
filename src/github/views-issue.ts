@@ -8,6 +8,7 @@
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { encodeJson } from '../core/local-paths.ts';
 import type { Store } from '../core/store.ts';
 import { VIEW_KEY, ViewStore, viewsDir } from '../core/views.ts';
 import type { GitHub, Issue } from './gh.ts';
@@ -26,8 +27,15 @@ const isRecord = (value: unknown): value is Record<string, unknown> => value !==
 const canonical = (value: unknown): string =>
   JSON.stringify(value, (_key, held: unknown) => (isRecord(held) ? Object.fromEntries(Object.entries(held).sort(([a], [b]) => (a < b ? -1 : 1))) : held));
 
+/** A view's canonical JSON as it is posted and compared with GitHub: with local paths replaced. */
+function posted(content: string): string;
+function posted(content: string | undefined): string | undefined;
+function posted(content: string | undefined): string | undefined {
+  return content === undefined ? undefined : encodeJson(JSON.parse(content) as unknown);
+}
+
 export function renderViewsBody(views: Views): string {
-  const blocks = [...views.keys()].sort().map((key) => '```json\n' + `{"view":${JSON.stringify(key)},"content":${views.get(key)!}}` + '\n```');
+  const blocks = [...views.keys()].sort().map((key) => '```json\n' + `{"view":${JSON.stringify(key)},"content":${posted(views.get(key)!)}}` + '\n```');
   return [
     'This issue shares the **agent-mut views**: the saved screens and the customizations of the tabs.',
     'It is written by agent-mut, one JSON block per view.',
@@ -87,7 +95,7 @@ function writeSynced(store: Store, repo: string, issue: number | undefined, view
   renameSync(`${path}.tmp`, path);
 }
 
-const sameViews = (a: Views, b: Views): boolean => a.size === b.size && [...a].every(([key, value]) => b.get(key) === value);
+const sameViews = (a: Views, b: Views): boolean => a.size === b.size && [...a].every(([key, value]) => posted(b.get(key)) === posted(value));
 
 /**
  * The keys of the views that were added, changed or deleted here since GitHub last held them (of this repository).
@@ -105,7 +113,7 @@ export function unsharedViews(store: Store, repo: string): string[] {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
   const mine: Views = new Map([...views].map(([key, content]) => [key, canonical(content)]));
-  return [...new Set([...mine.keys(), ...base.keys()])].filter((key) => mine.get(key) !== base.get(key)).sort();
+  return [...new Set([...mine.keys(), ...base.keys()])].filter((key) => posted(mine.get(key)) !== posted(base.get(key))).sort();
 }
 
 /** How Activity names a view: by its name and its key. */
@@ -161,8 +169,10 @@ export async function syncViews(store: Store, github: GitHub, refusal: (issue: I
       if (before !== undefined) seen.set(key, before);
       continue;
     }
-    const conflict = here !== there && here !== before && there !== before;
-    let value = here === there || there === before ? here : there;
+    // Compared as posted; the values kept are the ones each side holds, so that a local view keeps its full paths.
+    const [mineSent, theirsSent, seenSent] = [posted(here), posted(there), posted(before)];
+    const conflict = mineSent !== theirsSent && mineSent !== seenSent && theirsSent !== seenSent;
+    let value = mineSent === theirsSent || theirsSent === seenSent ? here : there;
     // Changed on one side and deleted on the other: the change wins.
     const keptHere = conflict && there === undefined;
     if (keptHere) {
@@ -181,7 +191,7 @@ export async function syncViews(store: Store, github: GitHub, refusal: (issue: I
     if (value !== undefined) merged.set(key, value);
     // A local change that GitHub does not hold yet stays a change. One that won over a deletion is then new here,
     // so that the conflict is said once, also when the issue is not written.
-    const agreed = value === there || keptHere ? there : before;
+    const agreed = posted(value) === theirsSent || keptHere ? there : before;
     if (agreed !== undefined) seen.set(key, agreed);
   }
   writeSynced(store, github.repo, remote?.number, seen);

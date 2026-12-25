@@ -72,6 +72,7 @@ agent-mut doctor [--json]    check that everything a run needs is in place, and 
 agent-mut sync               share and pull through GitHub issues
 agent-mut rebuild [--push-history]  recreate .agent-mut/ from GitHub (see "Rebuild from GitHub")
 agent-mut project connect [number]  show the board on a GitHub Project (see "The GitHub Project")
+agent-mut local-paths        list the comments on GitHub that hold a local path of this machine (see "Local paths")
 agent-mut spec new <title>   create a spec (the body is read from stdin when piped)
 agent-mut status             print the board
 agent-mut render             print the interface as Markdown
@@ -1632,6 +1633,14 @@ Any issue you label `spec` on GitHub appears on the board at the next sync. Movi
 it there is changing its `flow:` label. A local change that has not been shared yet
 wins over the remote copy; otherwise the remote copy wins. A spec's title and text are the exception, below.
 
+### Local paths
+
+Whatever agent-mut posts to GitHub has the local paths of this machine replaced: a path inside the project or a
+worktree becomes relative (`src/a.ts:12`), one under your home directory `~/…`, one under the temporary directory
+`<tmp>/…`. Files in `.agent-mut/`, the workspace, the terminal and Langfuse keep the full text. What was posted before is
+not rewritten: `agent-mut local-paths` prints a link to each comment and review that still holds such a path, and
+changes nothing. See [docs/architecture.md](docs/architecture.md) for what is and is not replaced.
+
 ### Rebuild from GitHub
 
 `agent-mut rebuild`, and the first sync of an empty project, recreate the workspace from GitHub. Only the repository
@@ -1851,6 +1860,7 @@ src/cli/                           helpers of bin/agent-mut.ts: help text and op
 src/bus/                           peers and messages on GitHub: the markers, the bus and the operations of MCP and `agent-mut bus`
 src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
 src/core/activity.ts               the matching of the activity log, shared by the Activity tab and `agent-mut activity`
+src/core/local-paths.ts            replaces this machine's local paths in what is posted to GitHub (`src/github/pathless.ts` applies it)
 src/core/ledger.ts                 the step ledger `.agent-mut/steps.jsonl`: its entries, read, append, merge with the shared ones, filters and table
 src/core/specHistory.ts            the history of a spec from the ledger: rows, totals, totals line and Markdown
 src/core/doneFilter.ts             the filter of the Done column: sort by completion time, the modes, the total

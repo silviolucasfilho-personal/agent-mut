@@ -11,6 +11,7 @@ import type { CriticRound, Critique } from '../../core/critic.ts';
 import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets } from '../../core/flow.ts';
 import type { Column } from '../../core/flow.ts';
 import { UsageSum, cutReason, roundSeconds } from '../../core/ledger.ts';
+import { cutText } from '../../core/local-paths.ts';
 import type { AgentDef, Spec } from '../../core/store.ts';
 import type { Llm, LlmMeta, LlmRequest } from '../llm.ts';
 import type { TraceRecorder } from '../../langfuse.ts';
@@ -435,7 +436,7 @@ export async function readUsage(context: Context, specId: string): Promise<void>
 
 /** The outcome of a step for its trace, in the one vocabulary; `reason` is set for a step that failed or that a budget stopped. */
 function describeOutcome(outcome: AgentOutcome): { outcome: Outcome; reason?: string } {
-  const reason = (outcome.reason ?? 'the agent could not finish').slice(0, 300);
+  const reason = cutText(outcome.reason ?? 'the agent could not finish', 300);
   if (!outcome.ok && outcome.budget) return { outcome: 'budget-stopped', reason };
   if (!outcome.ok) return { outcome: 'failed', reason };
   if (outcome.merged) return { outcome: 'merged' };

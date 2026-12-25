@@ -4,6 +4,7 @@
 
 import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component } from '../a2ui/protocol.ts';
+import { encodeJson } from '../core/local-paths.ts';
 import { DEFAULT_HARNESS, harnessById, harnessSetting } from '../agents/harness.ts';
 import { AGENT_NAME, TOOLS, normalizeTools } from '../core/store.ts';
 import type { AgentDef, Tool } from '../core/store.ts';
@@ -58,7 +59,7 @@ export function renderAgentIssue(agent: AgentDef): string {
     '',
     AGENT_MARKER,
     '```json',
-    JSON.stringify(settings, null, 2),
+    encodeJson(settings, 2),
     '```',
   ].join('\n');
 }
@@ -123,7 +124,7 @@ export function withCopiedHash(body: string, hash: string): string {
   const text = body.replace(/\r\n/g, '\n').trimEnd();
   const block = BLOCK.exec(text)!;
   const settings = { ...(JSON.parse(block[1]!) as object), langfuse: hash };
-  return `${text.slice(0, block.index)}${block[0].slice(0, block[0].indexOf('```json'))}\`\`\`json\n${JSON.stringify(settings, null, 2)}\n\`\`\``;
+  return `${text.slice(0, block.index)}${block[0].slice(0, block[0].indexOf('```json'))}\`\`\`json\n${encodeJson(settings, 2)}\n\`\`\``;
 }
 
 export function parseAgentIssue(body: string): ParsedAgentIssue {

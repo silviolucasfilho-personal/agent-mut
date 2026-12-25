@@ -15,7 +15,7 @@ import type { ContentMode } from '../src/trace-content.ts';
 import { costOf } from '../src/langfuse-read.ts';
 import type { LangfuseReader, Observation, RootQuery } from '../src/langfuse-read.ts';
 import { GitHubNotFoundError, GitHubRateLimitError, GitHubUnreachableError, closesIssue, parseTimeline } from '../src/github/gh.ts';
-import type { Assignments, CommentQuery, CommentRead, GitHub, Issue, IssueComment, Label, Project, ProjectField, ProjectItem, PullRequest, PullRequestStatus, StatusOption } from '../src/github/gh.ts';
+import type { Assignments, CommentQuery, CommentRead, GitHub, Issue, IssueComment, Label, PostedComment,Project, ProjectField, ProjectItem, PullRequest, PullRequestStatus, StatusOption } from '../src/github/gh.ts';
 
 export const tempProject = (): string => mkdtempSync(join(tmpdir(), 'agent-mut-test-'));
 
@@ -338,6 +338,17 @@ export class FakeGitHub implements GitHub {
 
   /** Comments as people or bots wrote them on GitHub; set up by tests. */
   readonly remoteComments: Array<{ number: number } & IssueComment> = [];
+
+  /** Reviews and review line comments, set up by tests. */
+  readonly reviewComments: PostedComment[] = [];
+
+  async listPostedComments(): Promise<PostedComment[]> {
+    this.reach();
+    return [
+      ...this.remoteComments.map((c) => ({ url: `https://github.com/${this.repo}/issues/${c.number}#issuecomment-${c.id}`, body: c.body })),
+      ...this.reviewComments,
+    ];
+  }
 
   async listComments(number: number): Promise<IssueComment[]> {
     return this.remoteComments.filter((c) => c.number === number).map(({ number: _number, ...comment }) => structuredClone(comment));

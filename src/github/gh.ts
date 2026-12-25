@@ -1,6 +1,14 @@
 // GitHub access through the local `gh` CLI, so agent-mut needs no token of its own.
 
 import { spawn } from 'node:child_process';
+import { useProjectPaths } from '../core/local-paths.ts';
+import { withoutLocalPaths } from './pathless.ts';
+
+/** A comment or review on an issue or pull request, with its link. */
+export interface PostedComment {
+  url: string;
+  body: string;
+}
 
 export interface Issue {
   number: number;
@@ -232,6 +240,8 @@ export interface GitHub {
   editComment(id: number, body: string): Promise<IssueComment>;
   /** Comments of one issue or of the whole repository, across all pages, as a conditional request. */
   readComments(query: CommentQuery): Promise<CommentRead>;
+  /** Every comment, review and review line comment of every issue and pull request, open or closed. Reads only. */
+  listPostedComments(): Promise<PostedComment[]>;
   /** The numbers of an issue's sub-issues; `GitHubNotFoundError` when sub-issues are not available. */
   listSubIssues(number: number): Promise<number[]>;
   addSubIssue(parent: number, child: number): Promise<void>;
@@ -426,13 +436,32 @@ export function run(
 
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 
-export class GhCli implements GitHub {
+/**
+ * The GitHub client of a project, and the only way to get one: nothing it writes holds a local path of this machine.
+ * `runner` runs `gh`; a test passes its own.
+ */
+export function createGitHub(repo: string, projectDir: string, runner: typeof run = run): GitHub {
+  useProjectPaths(projectDir);
+  return withoutLocalPaths(new GhCli(repo, runner));
+}
+
+/** The repository of the project in `cwd`, or undefined when gh cannot tell. */
+export async function detectRepo(cwd: string): Promise<string | undefined> {
+  try {
+    const result = await run('gh', ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'], { cwd, timeoutMs: 20_000 });
+    const repo = result.stdout.trim();
+    return result.code === 0 && REPO.test(repo) ? repo : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+class GhCli implements GitHub {
   readonly repo: string;
   private readonly knownLabels = new Set<string>();
 
   private readonly runner: typeof run;
 
-  /** `runner` runs `gh`; a test passes its own. */
   constructor(repo: string, runner: typeof run = run) {
     if (!REPO.test(repo)) throw new Error(`Not a GitHub repository name: ${repo}`);
     this.repo = repo;
@@ -496,15 +525,13 @@ export class GhCli implements GitHub {
     await this.rest('POST', `issues/${parent}/sub_issues`, { sub_issue_id: id });
   }
 
-  /** The repository of the project in `cwd`, or undefined when gh cannot tell. */
-  static async detectRepo(cwd: string): Promise<string | undefined> {
-    try {
-      const result = await run('gh', ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'], { cwd, timeoutMs: 20_000 });
-      const repo = result.stdout.trim();
-      return result.code === 0 && REPO.test(repo) ? repo : undefined;
-    } catch {
-      return undefined;
-    }
+  async listPostedComments(): Promise<PostedComment[]> {
+    const rows = async (path: string): Promise<Array<Record<string, any>>> =>
+      (JSON.parse((await this.api([`repos/${this.repo}/${path}`, '--paginate', '--slurp'])) || '[]') as unknown[]).flat() as Array<Record<string, any>>;
+    const found = [...(await rows('issues/comments?per_page=100')), ...(await rows('pulls/comments?per_page=100'))];
+    // GitHub has no list of the reviews of a repository: they are read pull request by pull request.
+    for (const pullRequest of await rows('pulls?state=all&per_page=100')) found.push(...(await rows(`pulls/${Number(pullRequest.number)}/reviews?per_page=100`)));
+    return found.map((row) => ({ url: String(row.html_url ?? ''), body: String(row.body ?? '') }));
   }
 
   private async gh(args: string[], input?: string): Promise<string> {
@@ -519,13 +546,13 @@ export class GhCli implements GitHub {
 
   /** `gh project` takes no -R: the owner is an option of its own. */
   private async project(args: string[]): Promise<string> {
-    const result = await run('gh', ['project', ...args, '--owner', this.owner], { timeoutMs: 60_000 });
+    const result = await this.runner('gh', ['project', ...args, '--owner', this.owner], { timeoutMs: 60_000 });
     if (result.code !== 0) throw new Error(`gh project ${args[0]} failed: ${result.stderr.trim() || `exit ${result.code}`}`);
     return result.stdout;
   }
 
   private async graphql(query: string, variables: Record<string, unknown> = {}): Promise<any> {
-    const result = await run('gh', ['api', 'graphql', '--input', '-'], { input: JSON.stringify({ query, variables }), timeoutMs: 60_000 });
+    const result = await this.runner('gh', ['api', 'graphql', '--input', '-'], { input: JSON.stringify({ query, variables }), timeoutMs: 60_000 });
     if (result.code !== 0) {
       // The type of the error is in the answer on stdout, not always in the message.
       const scopes = result.stdout.includes('INSUFFICIENT_SCOPES') ? ' (INSUFFICIENT_SCOPES)' : '';
@@ -538,7 +565,7 @@ export class GhCli implements GitHub {
     await this.graphql('query{viewer{projectsV2(first:1){totalCount}}}');
     if (!write) return;
     // A classic token lists its scopes in a header; `read:project` passes the query above and fails the first write.
-    const result = await run('gh', ['api', '-i', 'user'], { timeoutMs: 60_000 });
+    const result = await this.runner('gh', ['api', '-i', 'user'], { timeoutMs: 60_000 });
     const scopes = scopesOf(result.stdout);
     if (result.code === 0 && scopes && !scopes.includes('project')) throw new Error('the token can read projects but not write them (INSUFFICIENT_SCOPES)');
   }
@@ -679,14 +706,14 @@ export class GhCli implements GitHub {
 
   async listComments(number: number): Promise<IssueComment[]> {
     // `gh api` takes no -R; --paginate follows every page and --slurp joins the pages into one array.
-    const result = await run('gh', ['api', `repos/${this.repo}/issues/${number}/comments?per_page=100`, '--paginate', '--slurp'], { timeoutMs: 60_000 });
+    const result = await this.runner('gh', ['api', `repos/${this.repo}/issues/${number}/comments?per_page=100`, '--paginate', '--slurp'], { timeoutMs: 60_000 });
     if (result.code !== 0) throw new Error(`gh api failed: ${result.stderr.trim() || `exit ${result.code}`}`);
     return parseComments(JSON.parse(result.stdout || '[]'));
   }
 
   async defaultBranch(): Promise<string> {
     // `gh repo view` takes the repository as an argument, not through -R.
-    const result = await run('gh', ['repo', 'view', this.repo, '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name'], { timeoutMs: 60_000 });
+    const result = await this.runner('gh', ['repo', 'view', this.repo, '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name'], { timeoutMs: 60_000 });
     if (result.code !== 0) throw new Error(`gh repo view failed: ${result.stderr.trim() || `exit ${result.code}`}`);
     return result.stdout.trim() || 'main';
   }
@@ -730,7 +757,7 @@ export class GhCli implements GitHub {
 
   async removePullRequestLabel(number: number, label: string): Promise<void> {
     // `gh api` takes no -R, so the repository is part of the path.
-    const result = await run('gh', ['api', '-X', 'DELETE', `repos/${this.repo}/issues/${number}/labels/${encodeURIComponent(label)}`], { timeoutMs: 60_000 });
+    const result = await this.runner('gh', ['api', '-X', 'DELETE', `repos/${this.repo}/issues/${number}/labels/${encodeURIComponent(label)}`], { timeoutMs: 60_000 });
     // A 404 says the label is not on the pull request (or not in the repository): it is not there, as asked. Anything else is a failure.
     if (result.code !== 0 && !/HTTP 404/.test(result.stderr)) throw new Error(`gh api failed: ${result.stderr.trim() || `exit ${result.code}`}`);
   }

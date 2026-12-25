@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { GhCli, GitHubNotFoundError, GitHubRateLimitError, GitHubUnreachableError, ghError } from '../src/github/gh.ts';
+import { GitHubNotFoundError, GitHubRateLimitError, GitHubUnreachableError, createGitHub, ghError } from '../src/github/gh.ts';
 import type { RunResult } from '../src/github/gh.ts';
-import { FakeGitHub } from './helpers.ts';
+import { FakeGitHub, tempProject } from './helpers.ts';
 
 test('the fake answers 304 for unchanged comments, loses replies and fails after N writes', async () => {
   const github = new FakeGitHub();
@@ -29,7 +29,7 @@ test('the fake answers 304 for unchanged comments, loses replies and fails after
 test('gh reads comments conditionally across pages, and tells its errors apart', async () => {
   const calls: string[][] = [];
   const answers: RunResult[] = [];
-  const gh = new GhCli('owner/project', async (_command, args) => (calls.push(args), answers.shift()!));
+  const gh = createGitHub('owner/project', tempProject(), async (_command, args) => (calls.push(args), answers.shift()!));
   const head = 'HTTP/2.0 200 OK\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\nEtag: "a"\r\n';
   const row = (id: number) => JSON.stringify([{ id, issue_url: 'https://api.github.com/repos/owner/project/issues/7', user: { login: 'alice' }, body: 'b' }]);
   const later = head.replace('00:00:00 GMT', '00:00:09 GMT');
@@ -69,7 +69,7 @@ test('gh reads comments conditionally across pages, and tells its errors apart',
 test('gh writes and edits a comment and links a sub-issue by its database id', async () => {
   const calls: Array<{ args: string[]; input?: string }> = [];
   const answers: string[] = [];
-  const gh = new GhCli('owner/project', async (_command, args, options) => (calls.push({ args, input: options?.input }), { code: 0, stderr: '', stdout: answers.shift() ?? '' }));
+  const gh = createGitHub('owner/project', tempProject(), async (_command, args, options) =>(calls.push({ args, input: options?.input }), { code: 0, stderr: '', stdout: answers.shift() ?? '' }));
   const comment = JSON.stringify({ id: 5, user: { login: 'alice' }, body: 'hello', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:01Z' });
   answers.push(comment, comment, '8\n9\n', '4242\n', '');
   const made = await gh.createComment(7, 'hello');

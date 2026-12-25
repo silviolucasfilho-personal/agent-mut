@@ -10,6 +10,7 @@
 // A block has no blank lines, and every `>` of its JSON is written as `\u003e`, so that `-->` cannot occur inside.
 // Pure functions: nothing here reads or writes a file or GitHub.
 
+import { encodeJson } from '../core/local-paths.ts';
 import { readStoredQuestions } from '../core/questions.ts';
 import type { HumanQuestions } from '../core/questions.ts';
 
@@ -222,7 +223,7 @@ export function joinIssueBody(text: string, fields: BlockFields, onIssue: boolea
       completedAt: completedAt ?? null,
       ...(fence ? { fence } : {}),
     };
-    return `${BLOCK_MARKER}\n${JSON.stringify(value).replaceAll('>', '\\u003e')}\n-->`;
+    return `${BLOCK_MARKER}\n${encodeJson(value).replaceAll('>', '\\u003e')}\n-->`;
   });
 }
 

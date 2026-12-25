@@ -1,6 +1,8 @@
 // The questions an agent puts to a person when a spec is marked "human needed".
 // They come from a model, so everything is cut to size and kept as plain text.
 
+import { cutText } from './local-paths.ts';
+
 export type QuestionKind = 'text' | 'one' | 'many';
 
 export interface HumanQuestion {
@@ -30,7 +32,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => value !==
 
 const clean = (value: unknown, max: number): string => {
   const text = typeof value === 'string' ? value.trim() : '';
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  return text.length > max ? `${cutText(text, max - 1)}…` : text;
 };
 
 /**
