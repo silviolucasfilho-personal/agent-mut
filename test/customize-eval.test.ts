@@ -317,7 +317,8 @@ test('the prompt holds the screen only: its components, its lists with counts, e
     assert.match(model.request!.system, /a "show" operation on it, never "notOnScreen"/);
   }
   await act('screens.preview', { screen: 'screens', request: 'change it' });
-  assert.deepEqual(told(model).lists, [{ id: 'screens_rows', name: 'saved screens', count: 0, empty: true }]);
+  // The tab also holds the list of the delete confirmation, empty too: the loop above checks the whole list.
+  assert.deepEqual(told(model).lists.find((list) => list.id === 'screens_rows'), { id: 'screens_rows', name: 'saved screens', count: 0, empty: true });
 
   const entry = dashboard.views.save({ name: 'Notes', source: 'ask', components: [{ id: 'root', component: 'Column', children: ['note'] }, { id: 'note', component: 'Text', text: 'Old' }] });
   dashboard.views.saveCustomization('screens', [{ op: 'data', target: 'screens_rows', prop: 'children', view: { filter: { field: 'name', op: 'eq', value: 'none such' } } }]);
