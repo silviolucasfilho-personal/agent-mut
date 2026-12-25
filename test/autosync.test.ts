@@ -9,10 +9,23 @@ import { createApp } from '../src/server.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { anyProgram, FakeGitHub, FakeLlm, tempProject, until } from './helpers.ts';
 
-const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const specIssues = (github: FakeGitHub) => github.issues.filter((issue) => issue.labels.includes('spec'));
 
+// Automatic sync runs on the test's clock, so that no result depends on how busy the machine is. Enabled before
+// automatic sync is made; the clock starts at the real time, so that timestamps stay current.
+const mockClock = (t: TestContext): void => t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+
+// `until` waits on the real timers. The deadline is only reached when a test is failing.
+const idle = (auto: AutoSync): Promise<void> => until(() => !auto['running'], { timeoutMs: 30_000 });
+
+/** Moves the clock, then waits for the sync a timer may have started: it has then also set the next timer. */
+async function tick(t: TestContext, auto: AutoSync, ms: number): Promise<void> {
+  t.mock.timers.tick(ms);
+  await idle(auto);
+}
+
 function setup(t: TestContext, options: Partial<AutoSyncOptions> = {}, github = new FakeGitHub()) {
+  mockClock(t);
   const store = new Store(tempProject());
   const state = { editing: undefined as string | undefined, problems: [] as string[] };
   const auto = new AutoSync(
@@ -38,35 +51,47 @@ test('a sync runs at the start and then on every interval, saying nothing when n
   await syncAll(store, github);
   const logged = store.activity().length;
   auto.start();
-  // A fourth start means the first three syncs have finished, so whatever they logged is in the activity.
-  await until(() => auto.runs >= 4);
-  assert.ok(auto.runs >= 3, `ran ${auto.runs} times`);
+  await tick(t, auto, 1);
+  assert.equal(auto.runs, 1);
+  for (const runs of [2, 3, 4]) {
+    await tick(t, auto, 29);
+    assert.equal(auto.runs, runs - 1);
+    await tick(t, auto, 1);
+    assert.equal(auto.runs, runs);
+  }
   assert.equal(store.activity().length, logged);
 });
 
 test('a burst of local changes is shared by one sync after they settle', async (t) => {
   const { store, auto, github } = setup(t);
   auto.start();
-  await wait(30);
+  await tick(t, auto, 1);
   assert.equal(auto.runs, 1);
 
+  // Each change comes within the settle time of the one before; the burst as a whole lasts longer than it.
   for (const title of ['One', 'Two', 'Three']) {
     store.createSpec({ title });
-    await wait(5);
+    await tick(t, auto, 15);
+    assert.equal(auto.runs, 1);
   }
+  // 1 ms short of the settle time after the last change.
+  await tick(t, auto, 4);
+  assert.equal(auto.runs, 1);
   assert.equal(specIssues(github).length, 0);
-  await wait(80);
+  await tick(t, auto, 1);
   assert.equal(auto.runs, 2);
   assert.deepEqual(specIssues(github).map((issue) => issue.title), ['One', 'Two', 'Three']);
   assert.equal(store.unshared(), '');
   assert.match(store.activity().at(-1)!.message, /^Automatic sync finished: 3 shared, 0 pulled\.$/);
+  await tick(t, auto, 1_000);
+  assert.equal(auto.runs, 2);
 });
 
 test('with automatic sync off only a manual sync runs, and turning it on shares at once', async (t) => {
   const { store, auto, github } = setup(t, { enabled: false });
   auto.start();
   store.createSpec({ title: 'Login' });
-  await wait(60);
+  await tick(t, auto, 120_000);
   assert.equal(auto.runs, 0);
   // The flag for this run did not change the saved choice.
   assert.equal(store.autoSync, true);
@@ -76,12 +101,12 @@ test('with automatic sync off only a manual sync runs, and turning it on shares 
 
   store.createSpec({ title: 'Logout' });
   auto.setOn(true);
-  await wait(40);
+  await tick(t, auto, 1);
   assert.equal(specIssues(github).length, 2);
   auto.setOn(false);
   assert.equal(store.autoSync, false);
   store.createSpec({ title: 'Reset' });
-  await wait(60);
+  await tick(t, auto, 120_000);
   assert.equal(specIssues(github).length, 2);
 });
 
@@ -92,7 +117,8 @@ test('only one sync runs at a time', async (t) => {
   const list = github.listIssues.bind(github);
   github.listIssues = async (label, state) => {
     most = Math.max(most, ++running);
-    await wait(10);
+    // Gives another sync the chance to overlap.
+    await new Promise((resolve) => setImmediate(resolve));
     running--;
     return list(label, state);
   };
@@ -112,24 +138,27 @@ test('while GitHub fails the wait grows, the failure is reported once, and a cha
     return labels(input);
   };
   auto.start();
-  await until(() => auto.failing);
+  await tick(t, auto, 1);
   assert.equal(auto.runs, 1);
   assert.equal(auto.failing, true);
 
   // The next attempt is 40 ms away; a local change now does not bring it forward.
   store.createSpec({ title: 'Login' });
-  // Stays: it checks that no sync happens within the settle time of the change, which only a fixed wait can show.
-  await wait(15);
+  await tick(t, auto, 39);
   assert.equal(auto.runs, 1);
-  // Stays: the upper bound checks that the attempts do not come too often while GitHub fails, over a fixed time.
-  await wait(150);
-  // The lower bound is a count that must be reached: on a busy machine the timers fire late.
-  await until(() => auto.runs >= 3);
-  assert.ok(auto.runs >= 3 && auto.runs <= 5, `ran ${auto.runs} times`);
+  await tick(t, auto, 1);
+  assert.equal(auto.runs, 2);
+  // From then on the wait is the longest one, 50 ms.
+  for (const runs of [3, 4]) {
+    await tick(t, auto, 49);
+    assert.equal(auto.runs, runs - 1);
+    await tick(t, auto, 1);
+    assert.equal(auto.runs, runs);
+  }
   assert.deepEqual(state.problems, ['Automatic sync could not reach GitHub: offline']);
 
   down = false;
-  await until(() => !auto.failing);
+  await tick(t, auto, 50);
   assert.equal(auto.failing, false);
   assert.equal(specIssues(github).length, 1);
 });
@@ -143,14 +172,14 @@ test('a manual sync that works ends the backoff', async (t) => {
     return labels(input);
   };
   auto.start();
-  await wait(15);
+  await tick(t, auto, 1);
   assert.equal(auto.failing, true);
   down = false;
   await syncOnce(store, github);
   auto.succeeded();
   assert.equal(auto.failing, false);
   store.createSpec({ title: 'Login' });
-  await wait(60);
+  await tick(t, auto, 20);
   assert.equal(specIssues(github).length, 1);
 });
 
@@ -162,9 +191,10 @@ test('a spec that could not be shared is not retried in a loop', async (t) => {
     return create(input);
   };
   auto.start();
-  await wait(30);
+  await tick(t, auto, 1);
   store.createSpec({ title: 'Login' });
-  await wait(120);
+  // Several settle times, one at a time, so that a retry that a sync set up would be reached.
+  for (let i = 0; i < 6; i++) await tick(t, auto, 20);
   // One attempt after the change; the next one waits for the interval.
   assert.equal(auto.runs, 2);
   assert.deepEqual(state.problems, ['Spec "Login" was not shared: refused']);
@@ -175,20 +205,23 @@ test('the spec open in the editor keeps its text; the remote change arrives afte
   const spec = store.createSpec({ title: 'Login', body: 'local text' });
   await syncAll(store, github);
   const issue = store.getSpec(spec.id)!.issue!;
+  const intervals = async (): Promise<void> => {
+    for (let i = 0; i < 3; i++) await tick(t, auto, 30);
+  };
   state.editing = spec.id;
   auto.start();
   await github.editIssue(issue, { body: 'text from GitHub' });
-  await wait(100);
+  await intervals();
   assert.equal(store.getSpec(spec.id)!.body, 'local text');
 
   state.editing = undefined;
-  await wait(100);
+  await intervals();
   assert.equal(store.getSpec(spec.id)!.body, 'text from GitHub');
 
   // What is typed and saved while the panel is open is pushed when the issue did not change.
   state.editing = spec.id;
   store.saveSpec({ ...store.getSpec(spec.id)!, body: 'typed here', dirty: true, updatedAt: new Date().toISOString() });
-  await wait(100);
+  await intervals();
   assert.equal(github.issues.find((i) => i.number === issue)!.body, 'typed here');
 });
 
@@ -214,12 +247,13 @@ test('a spec opened in the editor while a sync is already running keeps its text
   };
 
   auto.start();
-  await waiting;
+  t.mock.timers.tick(1);
   assert.equal(auto.runs, 1);
+  await waiting;
   // Only now does the user open the spec and start typing.
   state.editing = spec.id;
   release();
-  await wait(30);
+  await idle(auto);
   assert.equal(store.getSpec(spec.id)!.body, 'local text');
 
   // After the panel is closed, a later sync brings the remote text.
@@ -230,6 +264,7 @@ test('a spec opened in the editor while a sync is already running keeps its text
 });
 
 test('the workspace shows the state and the button switches it', async (t) => {
+  mockClock(t);
   const store = new Store(tempProject());
   const github = new FakeGitHub();
   const app = createApp({ store, llm: new FakeLlm(), github, lookup: anyProgram, autoSync: { intervalMs: 60_000, settleMs: 10 } });
@@ -239,14 +274,14 @@ test('the workspace shows the state and the button switches it', async (t) => {
 
   app.autoSync!.start();
   await app.runtime.dispatch({ name: 'spec.create', context: { title: 'Login' } });
-  await wait(80);
+  await tick(t, app.autoSync!, 10);
   assert.equal(specIssues(github).length, 1);
 
   await app.runtime.dispatch({ name: 'sync.auto', context: {} });
   assert.equal(label(), 'Automatic sync: off');
   assert.equal(store.autoSync, false);
   await app.runtime.dispatch({ name: 'spec.create', context: { title: 'Logout' } });
-  await wait(60);
+  await tick(t, app.autoSync!, 120_000);
   assert.equal(specIssues(github).length, 1);
 
   // The manual sync still works.
