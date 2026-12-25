@@ -8,9 +8,11 @@ import { errorMessage, textOf, tracedGeneration } from '../runtime.ts';
 import type { Agent, Context } from '../runtime.ts';
 import { SCREEN_ACTIONS } from './screen.ts';
 import { AREAS, CHAT_OPERATIONS, areaWords } from '../../core/chatOperations.ts';
-import { KINDS, SET_PROPS, SYSTEM_PREFIX, USER_PREFIX, describeChange, parseAnswer, screenOf } from '../../core/customize.ts';
-import { NOTHING_WORKED_OUT } from '../customize-eval.ts';
-import { FIELDS, MAX_LIMIT, OPERATORS, describedTargets } from '../../core/dataview.ts';
+import { CANNOT_WHY, KINDS, SET_PROPS, SYSTEM_PREFIX, USER_PREFIX, childIds, parseAnswer, parseCannotDo } from '../../core/customize.ts';
+import { NOTHING_WORKED_OUT, outcomeText } from '../customize-eval.ts';
+import type { DataList } from '../customize-eval.ts';
+import { SAVED_PREFIX } from '../views/custom.ts';
+import { FIELDS, MAX_LIMIT, OPERATORS, dataTarget } from '../../core/dataview.ts';
 
 const CHANGES_SCHEMA = {
   type: 'object',
@@ -30,6 +32,19 @@ const CHANGES_SCHEMA = {
           components: { type: 'array', items: { type: 'object' }, description: 'add: the new components; the first is the one placed in the parent.' },
         },
         required: ['op'],
+      },
+    },
+    cannotDo: {
+      type: 'array',
+      description: 'The requested parts of this screen that get no operation.',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'The part, in the words of the user.' },
+          why: { type: 'string', enum: [...CANNOT_WHY] },
+          list: { type: 'string', description: 'The id of the data list the request is about, when it is about one.' },
+        },
+        required: ['name', 'why'],
       },
     },
     reason: { type: 'string', description: 'When changes is empty: one short sentence on why the request cannot be done, for example "this screen cannot filter its data".' },
@@ -62,32 +77,76 @@ function workspaceSystem(): string {
   ].join('\n');
 }
 
-/** The `data` change and the fields it may use, for the components that can show a view now. */
-function dataViewSystem(): string {
-  const targets = describedTargets().map(([id, target]) => {
+/**
+ * The `data` change and the fields it may use, for the lists of this screen only; empty when none can show a view. A
+ * saved screen lists specs, so its lists take the fields of a spec.
+ */
+function dataViewSystem(lists: DataList[], saved: boolean): string[] {
+  /** The lists that take the same prop and fields share one line. */
+  const groups = new Map<string, string[]>();
+  for (const { id } of lists) {
+    const target = dataTarget(id) ?? (saved ? { prop: 'children', kind: 'spec' as const, tree: false } : undefined);
+    if (!target) continue;
     const fields = FIELDS[target.kind].map((field) => `${field.name} (${field.type}: ${field.meaning})`).join('; ');
-    return `  Component "${id}", prop "${target.prop}"${target.tree ? ' (a tree: a kept item keeps its parents)' : ''}, fields: ${fields}.`;
-  });
+    const rest = `prop "${target.prop}"${target.tree ? ' (a tree: a kept item keeps its parents)' : ''}, fields: ${fields}.`;
+    groups.set(rest, [...(groups.get(rest) ?? []), `"${id}"`]);
+  }
+  if (groups.size === 0) return [];
   return [
     '- {"op":"data","target","prop","view"} changes which items a list shows, never the data itself. Only these components can: ',
-    ...targets,
+    ...[...groups].map(([rest, ids]) => `  Component${ids.length > 1 ? 's' : ''} ${ids.join(', ')}, ${rest}`),
     `  view is {"filter","sort","limit","withNeighbors"}, each optional. filter is a condition {"field","op","value"} or {"all":[…]}, {"any":[…]}, {"not":condition}; op is one of ${OPERATORS.join(', ')} (exists and empty take no value; in takes a list). sort is [{"field","direction":"asc"|"desc"}]. limit is a whole number up to ${MAX_LIMIT}, applied after filter and sort. withNeighbors (graph) also keeps the specs one step from a kept spec, so that arrows stay complete. Use only the fields listed; one data change for each target and prop.`,
-  ].join('\n');
+  ];
 }
 
-function customizeSystem(): string {
+/** How a saved screen is to take a request to filter; one without a list has nothing for a `data` operation to name. */
+function savedSystem(lists: DataList[]): string {
+  return lists.length > 0
+    ? 'This is a saved screen: write a request to filter, sort or limit what it shows as a "data" operation on the list, never as a "cannotDo" entry.'
+    : 'This is a saved screen: a request to filter, sort or limit what it shows is a "data" operation on one of its lists. It has no list now, so such a request gets no operation: name the list it asks for in "cannotDo" as "notOnScreen".';
+}
+
+function customizeSystem(lists: DataList[], saved: boolean): string {
+  const data = dataViewSystem(lists, saved);
   return [
-    'You change one screen of agent-mut, a local workspace for spec-driven development. You are given the components of the screen as JSON, each with its id, and a request in words. Answer with the list of changes that does what was asked, and nothing else.',
+    'You change one screen of agent-mut, a local workspace for spec-driven development. You are given the changeable components and the data lists of the screen as JSON, each with its id, and a request in words. Answer with the list of changes that does what was asked, and nothing else.',
     'The changes, applied in order:',
     '- {"op":"hide","target"} removes a component from its parent\'s children.',
-    '- {"op":"show","target"} brings back a component listed in <hidden>.',
+    '- {"op":"show","target"} brings back a component with "state":"hidden".',
     '- {"op":"move","target","parent","index"} moves a component into the children list of another component.',
     `- {"op":"set","target","props"} changes properties of a component. Only these: ${[...SET_PROPS].join(', ')}. Values are plain text, numbers or true/false.`,
     `- {"op":"add","parent","index","components"} adds new components; every new component id starts with "${USER_PREFIX}". A new Button may send only these actions: ${SCREEN_ACTIONS.join(', ')}.`,
-    dataViewSystem(),
-    `Never change an action or a binding of an existing component. Never touch components whose id starts with "${SYSTEM_PREFIX}". Use only ids that are in the given components. A customization can only hide, move, set or add components${describedTargets().length > 0 ? ' and change which items the listed components show' : ''}; it cannot compute data, or filter or change what a component shows in any other way. If the request cannot be done with these changes, answer with an empty "changes" list and a short "reason" saying why (for example "this screen cannot filter its data").`,
+    ...data,
+    `Never change an action or a binding of an existing component. Never touch components whose id starts with "${SYSTEM_PREFIX}". Use only ids that are in the given components. A customization can only hide, move, set or add components${data.length > 0 ? ' and change which items the listed components show' : ''}; it cannot compute data, or filter or change what a component shows in any other way. If the request cannot be done with these changes, answer with an empty "changes" list and a short "reason" saying why (for example "this screen cannot filter its data").`,
+    'Rows of lists, bound texts (texts that show data) and the children of a Card or a Button cannot be changed; they are not among the components (a null in "children" stands for one).',
+    'A component with "state":"hidden" is on this screen: a request to show it is a "show" operation on it, never "notOnScreen". One with "state":"filtered out" is on this screen too, removed by a saved filter.',
+    ...(saved ? [savedSystem(lists)] : []),
+    'For each requested part of this screen that gets no operation, add to "cannotDo" its "name" in the words of the user and "why": "notOnScreen" for a part the screen does not have, "cannotChange" for one that is there but cannot be changed. Never pick another part instead. A request to hide, or to change the look of, an empty list that has no component to name also goes in "cannotDo", with "list" set to the id of the list. When the request is about a list, set "list".',
     workspaceSystem(),
   ].join('\n');
+}
+
+/**
+ * What the model is told the screen holds: the changeable components and data lists of the screen description that the
+ * evaluation uses. The children of a component are those shown now, so that a position counts as the person sees it.
+ */
+function screenPrompt(dashboard: Context['dashboard'], screen: string): { lists: DataList[]; json: string } {
+  const { parts, lists } = dashboard.screenDescription(screen);
+  const changeable = new Set(parts.map((part) => part.id));
+  const shown = new Map(dashboard.customizedScreen(screen).map((component) => [component.id, component]));
+  const components = parts.map(({ id, kind, title, state }) => {
+    const component = shown.get(id);
+    const children = component ? childIds(component).filter((child) => !child.startsWith(SYSTEM_PREFIX)) : [];
+    return {
+      id,
+      component: kind,
+      ...(title !== undefined ? { title } : {}),
+      ...(state !== 'shown' ? { state: state === 'filtered' ? 'filtered out' : state } : {}),
+      ...(children.length > 0 ? { children: children.map((child) => (changeable.has(child) ? child : null)) } : {}),
+    };
+  });
+  const described = lists.map((list) => ({ ...list, ...(list.count === 0 ? { empty: true } : {}) }));
+  return { lists, json: JSON.stringify({ components, lists: described }) };
 }
 
 /**
@@ -117,14 +176,13 @@ export async function customize(context: Context, screen: string, request: strin
   };
   try {
     if (!request) throw new Error('Say what should change on this screen.');
-    const components = screenOf(dashboard.customizedScreen(screen), dashboard.customScreenRoot(screen)).filter((component) => !component.id.startsWith(SYSTEM_PREFIX));
-    const hidden = dashboard.hiddenParts(screen).map(({ id, kind, title }) => ({ id, component: kind, title }));
+    const described = screenPrompt(dashboard, screen);
     const answer = await tracedGeneration(
       context,
       'screens',
       assistantRequest(context, {
-        system: customizeSystem(),
-        prompt: `<screen id="${screen}">\n${JSON.stringify(components)}\n</screen>\n\n${hidden.length > 0 ? `<hidden>\n${JSON.stringify(hidden)}\n</hidden>\n\n` : ''}<request>\n${request}\n</request>`,
+        system: customizeSystem(described.lists, screen.startsWith(SAVED_PREFIX)),
+        prompt: `<screen id="${screen}">\n${described.json}\n</screen>\n\n<request>\n${request}\n</request>`,
         schema: CHANGES_SCHEMA,
       }),
       (call) => llm.json(call),
@@ -133,9 +191,9 @@ export async function customize(context: Context, screen: string, request: strin
     if (store.origin) store.log('screens', `asked the model to change the ${screen} screen`);
     // An abandoned request writes nothing, shows nothing and is not sent to the chat.
     if (!current()) return {};
-    const { changes, workspace, impossible = [] } = parseAnswer(answer);
+    const { changes, workspace, impossible = [], cannotDo = [] } = parseAnswer(answer);
     const undone = impossible.map((item) => `Not done: "${item.part}": ${item.reason}`);
-    const layout = !(Array.isArray(changes) && changes.length === 0);
+    const layout = !(Array.isArray(changes) && changes.length === 0) || cannotDo.length > 0;
     // An empty answer is not a preview: nothing changes on the screen, the field stays open with the request.
     if (!layout && !workspace) {
       say(NOTHING_WORKED_OUT);
@@ -144,20 +202,27 @@ export async function customize(context: Context, screen: string, request: strin
     }
     let previewed = '';
     let problem = '';
+    // Of a preview: the changes and what was not applied, as the banner lists them.
+    let outcome = '';
+    let notApplied = '';
     if (layout) {
-      const shown = dashboard.showCustomizePreview(screen, changes);
+      const shown = dashboard.showCustomizePreview(screen, changes, cannotDo);
       if ('refused' in shown) problem = shown.refused;
-      else previewed = shown.changes.map(describeChange).join('; ');
+      else {
+        previewed = shown.lines.join('; ');
+        outcome = outcomeText(shown);
+        notApplied = outcomeText({ lines: [], notApplied: shown.notApplied });
+      }
     }
     if (!workspace) {
       const notes = [problem, ...undone].filter(Boolean);
       if (notes.length > 0) say(notes.join(' '));
-      dashboard.status(problem ? `⚠ ${notes.join(' ')}` : ['Preview, not saved. Save, Try again or Discard.', ...notes].join(' '));
+      dashboard.status(problem ? `⚠ ${notes.join(' ')}` : ['Preview, not saved. Save, Try again or Discard.', outcome, ...notes].filter(Boolean).join(' '));
       return {};
     }
     // A pure workspace request is sent in the user's own words; of a mixed one, only the workspace part.
     const sent = layout ? workspace.request : request;
-    const before = [previewed ? `Previewed on this screen: ${previewed}.` : '', problem].filter(Boolean);
+    const before = [previewed ? `Previewed on this screen: ${previewed}.` : '', notApplied, problem].filter(Boolean);
     // A mixed answer that does not say which part is the workspace's: the layout part must not reach the chat.
     if (sent === undefined) {
       const unsent = `Part of the request changes ${areaWords(workspace.areas)}, but it could not be told apart from the rest, so nothing was sent to the chat. Send that part on its own.`;
@@ -166,7 +231,7 @@ export async function customize(context: Context, screen: string, request: strin
       dashboard.status(`⚠ ${text}`);
       return { notes: [unsent, ...undone] };
     }
-    if (from === 'chat') return { workspace: sent, notes: [problem, ...undone].filter(Boolean) };
+    if (from === 'chat') return { workspace: sent, notes: [notApplied, problem, ...undone].filter(Boolean) };
     const changed = `${layout ? `"${sent}"` : 'This'} changes ${areaWords(workspace.areas)}, not the screen`;
     let handed: Awaited<ReturnType<typeof handToChat>>;
     try {
@@ -220,13 +285,17 @@ export const screensAgent: Agent = {
     // that would change nothing visible is refused with the same words, and only the accepted changes are stored.
     apply: (input, { store, dashboard }) => {
       const screen = textOf(input, 'screen', 40);
-      if (input.changes !== undefined) {
-        const shown = dashboard.showCustomizePreview(screen, input.changes);
+      // `cannotDo` entries are only told back, never saved.
+      const cannotDo = parseCannotDo(input.cannotDo);
+      let outcome = '';
+      if (input.changes !== undefined || cannotDo.length > 0) {
+        const shown = dashboard.showCustomizePreview(screen, input.changes ?? [], cannotDo, { direct: true });
         if ('refused' in shown) throw new Error(shown.refused);
+        outcome = outcomeText(shown);
       }
       const title = dashboard.saveCustomize(screen);
       store.log('screens', `customized the ${title} screen`);
-      dashboard.status(`The ${title} screen is customized.`);
+      dashboard.status([`The ${title} screen is customized.`, outcome].filter(Boolean).join(' '));
     },
     retry: (_input, { dashboard }) => dashboard.retryCustomize(),
     discard: (_input, { dashboard, windowId }) => {

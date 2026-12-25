@@ -7,8 +7,8 @@ import { EMPTY_TEXT, lookOf } from '../../web/look.js';
 import { resolveRefs } from '../a2ui/markdown.ts';
 import { getPointer } from '../a2ui/protocol.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
-import { MAX_CHANGES, SET_PROPS, SYSTEM_PREFIX, applyChanges, childIds, resolveShows, screenOf, validateChanges } from '../core/customize.ts';
-import type { Change } from '../core/customize.ts';
+import { MAX_CHANGES, SET_PROPS, SYSTEM_PREFIX, applyChanges, childIds, describeChange, resolveShows, screenOf, validateChanges } from '../core/customize.ts';
+import type { CannotDo, Change } from '../core/customize.ts';
 import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, dataTarget, validateView } from '../core/dataview.ts';
 import { bindViews as rebindViews } from './views/custom.ts';
 import { bindViews as bindRows } from './views/data.ts';
@@ -49,7 +49,7 @@ export interface ScreenDescription {
 
 export type Cause =
   | { kind: 'cannot' | 'missing' | 'missingList' | 'notList' | 'hidden' | 'add' | 'invalid' | 'unreadable' | 'tooMany' }
-  | { kind: 'filtered'; list: string }
+  | { kind: 'filtered' | 'emptyList'; list: string }
   | { kind: 'property'; name: string }
   | { kind: 'view'; detail: string };
 
@@ -59,6 +59,8 @@ export interface Accepted {
   visible: boolean;
   /** The part or list it is about, in words. */
   subject: string;
+  /** The change in words, with no component id. */
+  words: string;
   /** The list it targets, or that its part draws from, has no items. */
   emptyList: boolean;
 }
@@ -74,6 +76,8 @@ export interface Evaluation {
   refused: Refused[];
   /** The screen with the accepted operations differs from the screen as it is now. */
   save: boolean;
+  /** The data lists of the screen, as described. */
+  lists: DataList[];
 }
 
 export const NOTHING_WORKED_OUT = 'Nothing was changed: no change could be worked out for this request. Try naming a part of this screen by its title.';
@@ -231,7 +235,32 @@ const LIST_NAMES: Record<string, string> = {
   traces_list: 'traces',
   history_rows: 'history entries',
   trace_nodes: 'trace tree',
+  files_rows: 'files',
+  deps_selected: 'dependencies',
+  deps_blocks: 'blocked specs',
+  deps_candidates: 'specs to add as dependencies',
+  answer_last_step: 'last step',
+  chat_history: 'past conversations',
+  chat_messages: 'chat messages',
+  health_rows: 'health checks',
+  langfuse_prompts: 'prompts',
+  langfuse_traces: 'Langfuse traces',
+  report_lines: 'report lines',
 };
+
+/** The data paths of bound rows that hold a control or a message, not data: they are not described as lists. */
+const CONTROL_ROWS = new Set([
+  ...['/log/differs', '/log/showMore', '/steps/showMore', '/screens/confirm', '/files/open', '/files/document', '/insights/empty'],
+  ...['/spec/conflict', '/spec/damaged', '/traces/showCosts'],
+  ...['/chat/stop', '/chat/retry', '/chat/suggestions', '/chat/ideas', '/chat/screens', '/chat/saveAs', '/chat/context'],
+]);
+
+/** The data path that the items of a list, graph or tree come from, when they are bound. */
+function boundPath(component: Component): string | undefined {
+  const bound = component.component === 'DependencyGraph' || component.component === 'Tree' ? component.nodes : component.children;
+  const path = isObject(bound) ? (typeof bound.path === 'string' ? bound.path : bound['@path']) : undefined;
+  return typeof path === 'string' ? path : undefined;
+}
 
 function titleOf(component: Component, byId: Map<string, Component>): string | undefined {
   const label = component.component === 'Button' && typeof component.child === 'string' ? byId.get(component.child)?.text : undefined;
@@ -246,7 +275,8 @@ function listName(id: string, byId: Map<string, Component>): string {
   const component = byId.get(id);
   const title = component && titleOf(component, byId);
   if (id.startsWith(BOARD_COLUMN_PREFIX)) return title ? `cards of the "${title}" column` : 'cards of a column';
-  return 'list';
+  // A list of a saved screen, or one without a fixed id, is named by its data: `/spec/comments` is "comments".
+  return (component && boundPath(component)?.split('/').filter(Boolean).pop()) || 'list';
 }
 
 /** A part in words, never by its id: "the "Add spec" button", "the saved screens list" or "a row without a title". */
@@ -312,11 +342,10 @@ function describe(screen: EvalScreen, render: ReturnType<typeof renderer>): Scre
     });
   const data = screen.data([]);
   const lists = tree.flatMap((component): DataList[] => {
-    const bound = component.component === 'DependencyGraph' || component.component === 'Tree' ? component.nodes : component.children;
-    const path = isObject(bound) ? (typeof bound.path === 'string' ? bound.path : bound['@path']) : undefined;
-    const isRows = typeof path === 'string' && path.startsWith('/') && !fixed.has(component.id);
+    const path = boundPath(component);
+    const isRows = path !== undefined && path.startsWith('/') && !CONTROL_ROWS.has(path) && !fixed.has(component.id);
     if (!isRows && !dataTarget(component.id)) return [];
-    const items = typeof path === 'string' ? getPointer(data, path) : component.children;
+    const items = path !== undefined ? getPointer(data, path) : component.children;
     return [{ id: component.id, name: listName(component.id, byId), count: Array.isArray(items) ? items.length : 0 }];
   });
   return { parts, lists };
@@ -329,8 +358,11 @@ export function describeScreen(screen: EvalScreen): ScreenDescription {
 
 // The evaluation
 
-/** Judges each operation on its own, against the screen as it is now plus the operations accepted before it. */
-export function evaluate(screen: EvalScreen, operations: unknown): Evaluation {
+/**
+ * Judges each operation on its own, against the screen as it is now plus the operations accepted before it. With
+ * `direct` the operations were written by the caller, not by the model: every refusal keeps its own reason.
+ */
+export function evaluate(screen: EvalScreen, operations: unknown, { direct = false }: { direct?: boolean } = {}): Evaluation {
   const render = renderer(screen);
   const description = describe(screen, render);
   const accepted: Accepted[] = [];
@@ -339,8 +371,12 @@ export function evaluate(screen: EvalScreen, operations: unknown): Evaluation {
   for (const operation of Array.isArray(operations) ? operations : []) {
     const before = all(accepted.map((one) => one.change));
     const judged = judge(screen, render, before, operation);
-    if (judged.cause) refused.push({ operation, subject: judged.subject, cause: judged.cause });
-    else {
+    if (judged.cause) {
+      // Whatever is wrong with the model's view of an empty list, there is nothing to view yet for who typed the request.
+      // A caller that wrote the operation needs the reason itself, to correct it.
+      const empty = !direct && isObject(operation) && operation.op === 'data' ? description.lists.find((list) => list.id === operation.target && list.count === 0) : undefined;
+      refused.push({ operation, subject: judged.subject, cause: empty ? { kind: 'emptyList', list: empty.name } : judged.cause });
+    } else {
       const change = operation as Change;
       const own = description.lists.find((list) => change.op !== 'add' && list.id === change.target);
       let emptyList = own?.count === 0;
@@ -350,7 +386,11 @@ export function evaluate(screen: EvalScreen, operations: unknown): Evaluation {
         const drawn = description.lists.filter((list) => inside.has(list.id));
         emptyList = drawn.length > 0 && drawn.every((list) => list.count === 0);
       }
-      accepted.push({ change, visible: false, subject: judged.subject, emptyList });
+      const current = render(before).components;
+      const byId = mapOf([...treeOf(screen, before, current), ...current, ...(change.op === 'add' ? change.components : [])]);
+      // A list is named as a list, not by what it is drawn with.
+      const words = describeChange(change, (id) => (change.op === 'data' ? judged.subject : subjectOf(id, byId)));
+      accepted.push({ change, visible: false, subject: judged.subject, words, emptyList });
     }
   }
   const baseline = render(screen.saved).content;
@@ -371,7 +411,7 @@ export function evaluate(screen: EvalScreen, operations: unknown): Evaluation {
     }
     for (const one of kept) one.visible = true;
   }
-  return { accepted, refused, save };
+  return { accepted, refused, save, lists: description.lists };
 }
 
 function judge(screen: EvalScreen, render: ReturnType<typeof renderer>, before: Change[], operation: unknown): { subject: string; cause?: Cause } {
@@ -440,6 +480,7 @@ function judge(screen: EvalScreen, render: ReturnType<typeof renderer>, before: 
 // The words
 
 const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+const emptyListReason = (name: string): string => `The list of ${name} is empty, so there is nothing to change yet`;
 
 function reasonOf({ subject, cause }: Refused): string {
   switch (cause.kind) {
@@ -455,6 +496,8 @@ function reasonOf({ subject, cause }: Refused): string {
       return `${capital(subject)} is hidden right now`;
     case 'filtered':
       return `${capital(subject)} is hidden by a saved filter on the ${cause.list}; Reset to default removes the filter`;
+    case 'emptyList':
+      return emptyListReason(cause.list);
     case 'property':
       return `${capital(subject)} cannot take that value of ${cause.name}`;
     case 'view':
@@ -470,8 +513,44 @@ function reasonOf({ subject, cause }: Refused): string {
   }
 }
 
-/** The answer when there is nothing to save: a reason for every operation. */
-export function nothingChanged({ accepted, refused }: Evaluation): string {
-  const reasons = [...accepted.map((one) => `${capital(one.subject)}: ${one.emptyList ? 'nothing to show yet' : 'already looks as requested'}`), ...refused.map(reasonOf)];
-  return reasons.length === 0 ? NOTHING_WORKED_OUT : `Nothing was changed. ${reasons.map((reason) => `${reason}.`).join(' ')}`;
+/** A list as the model may write it: its id or its name, with or without "the" and "list". */
+const listKey = (text: string): string => text.trim().toLowerCase().replace(/^the /, '').replace(/ list$/, '');
+
+/**
+ * The reason of each `cannotDo` entry, in the host's words. `where` names the screen ("The Flow tab"). An entry about an
+ * empty list says so, whatever its `why`.
+ */
+export function cannotDoReasons(lists: DataList[], where: string, entries: CannotDo[]): string[] {
+  return entries.map(({ name, why, list }) => {
+    const empty = list === undefined ? undefined : lists.find((one) => one.count === 0 && [one.id, one.name].some((known) => listKey(known) === listKey(list)));
+    if (empty) return emptyListReason(empty.name);
+    const part = name.replace(/^(the|a|an) /i, '').replace(/[.!?]+$/, '');
+    return why === 'cannotChange' ? `The ${part} cannot be changed` : `${where} has no ${part}`;
+  });
+}
+
+const sentences = (reasons: string[]): string => reasons.map((reason) => `${reason}.`).join(' ');
+
+/** What a preview or a save holds, in words: the accepted changes, and what was not applied with its reason. */
+export interface Outcome {
+  lines: string[];
+  notApplied: string[];
+}
+
+export function outcomeOf({ accepted, refused }: Evaluation, cannotDo: string[]): Outcome {
+  return {
+    lines: accepted.map((one) => (one.visible ? one.words : `${one.words} (no visible effect right now)`)),
+    notApplied: [...refused.map(reasonOf), ...cannotDo],
+  };
+}
+
+/** The outcome in one text, for the answers that have no banner. */
+export function outcomeText({ lines, notApplied }: Outcome): string {
+  return [lines.length > 0 ? `Changes: ${lines.join('; ')}.` : '', notApplied.length > 0 ? `Not applied: ${sentences(notApplied)}` : ''].filter(Boolean).join(' ');
+}
+
+/** The answer when there is nothing to save: a reason for every operation and `cannotDo` entry. */
+export function nothingChanged({ accepted, refused }: Evaluation, cannotDo: string[] = []): string {
+  const reasons = [...accepted.map((one) => `${capital(one.subject)}: ${one.emptyList ? 'nothing to show yet' : 'already looks as requested'}`), ...refused.map(reasonOf), ...cannotDo];
+  return reasons.length === 0 ? NOTHING_WORKED_OUT : `Nothing was changed. ${sentences(reasons)}`;
 }

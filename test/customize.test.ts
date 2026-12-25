@@ -404,8 +404,8 @@ test('a preview banner lists each change in words, first in the tab', async () =
   const components = appOf(surfaces);
   assert.equal(childrenOf(components, 'board_tab')[0], 'sys_board_customize');
   assert.equal(byId(components, 'sys_board_customize')!.component, 'Card');
-  assert.equal(byId(components, 'sys_board_customize_line_1')!.text, 'Hidden: iteration row');
-  assert.equal(byId(components, 'sys_board_customize_line_2')!.text, 'Set: board new title, label to "Work"');
+  assert.equal(byId(components, 'sys_board_customize_line_1')!.text, 'Hidden: a row without a title');
+  assert.equal(byId(components, 'sys_board_customize_line_2')!.text, 'Set: the "New spec" field, label to "Work"');
   assert.equal(byId(components, 'sys_board_customize_line_3'), undefined);
 });
 

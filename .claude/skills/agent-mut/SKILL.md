@@ -190,7 +190,7 @@ Generated from `agent-mut actions`. A field marked * is required.
 | `run.start` | Starts a run: the agents work through the board on their own. | `maxSpecs`: a whole number from 1 to 1000000 or a string; `maxRounds`: a whole number from 1 to 1000000 or a string; `maxParallelBuilds`: a whole number from 1 to 1000000 or a string |
 | `run.status` | Tells where the run is. | none |
 | `run.stop` | Stops the run that is going. | none |
-| `screens.apply` | Saves the previewed customization of a screen; with `changes` it saves that list directly, with the checks of a model-written one and without a model call. | `screen*`: a non-empty string; `changes`: a list, each item an object |
+| `screens.apply` | Saves the previewed customization of a screen; with `changes` it saves that list directly, with the checks of a model-written one and without a model call. | `screen*`: a non-empty string; `changes`: a list, each item an object; `cannotDo`: a list, each item an object |
 | `screens.customize` | Opens the Customize field of a built-in screen. | `screen*`: a non-empty string |
 | `screens.delete` | Deletes a saved screen; without `confirm: true` it only asks. | `id*`: a non-empty string; `confirm`: true or false |
 | `screens.discard` | Discards the preview of a customization. | none |

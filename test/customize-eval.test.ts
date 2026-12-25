@@ -5,10 +5,14 @@ import { test } from 'node:test';
 import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component, Json } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
-import { NOTHING_WORKED_OUT, describeScreen, draw, evaluate, nothingChanged } from '../src/agents/customize-eval.ts';
+import { NOTHING_WORKED_OUT, cannotDoReasons, describeScreen, draw, evaluate, nothingChanged } from '../src/agents/customize-eval.ts';
 import type { EvalScreen, Evaluation } from '../src/agents/customize-eval.ts';
+import type { LlmRequest } from '../src/agents/llm.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { CUSTOM_TABS } from '../src/agents/views/custom.ts';
+import { DEFAULT_DEP_PICKER } from '../src/agents/views/data.ts';
+import { answerComponents, chatComponents, editorComponents, healthComponents, langfuseComponents, treeComponents } from '../src/agents/views/panels.ts';
+import { parseAnswer } from '../src/core/customize.ts';
 import type { Change } from '../src/core/customize.ts';
 import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyView } from '../src/core/dataview.ts';
 import { ViewStore, viewsDir } from '../src/core/views.ts';
@@ -180,7 +184,7 @@ test('the description of each kind of screen: every tab with its data list, a mo
     if (list) assert.ok(description.lists.some((one) => one.id === list), tab.id);
   }
   assert.ok(dashboard.screenDescription('board').lists.some((one) => one.id.startsWith(BOARD_COLUMN_PREFIX)));
-  assert.deepEqual(dashboard.screenDescription('screens').lists.find((one) => one.id === 'screens_rows'), { id: 'screens_rows', name: 'saved screens', count: 0 });
+  assert.deepEqual(dashboard.screenDescription('screens').lists, [{ id: 'screens_rows', name: 'saved screens', count: 0 }]);
 
   dashboard.openEditor(store.createSpec({ title: 'Login' }).id);
   const editor = dashboard.screenDescription('spec-editor');
@@ -258,8 +262,10 @@ test('drawing is the same each time, an evaluation changes no input, and a long 
 
 class AnswerLlm extends NoModelLlm {
   answer: unknown;
-  override async json(): Promise<unknown> {
+  request: LlmRequest | undefined;
+  override async json(request?: LlmRequest): Promise<unknown> {
     this.calls++;
+    this.request = request;
     return this.answer;
   }
 }
@@ -288,6 +294,173 @@ test('a filter on the empty Screens tab says "nothing to show yet" on both paths
   model.answer = { changes: [onEmptyList] };
   await act('screens.preview', { screen: 'screens', request: 'change it' });
   assert.equal(statusOf(surfaces), '⚠ Nothing was changed. The saved screens: nothing to show yet.');
+});
+
+interface Told {
+  components: Array<{ id: string; title?: string; state?: string }>;
+  lists: Array<{ id: string; name: string; count: number; empty?: boolean }>;
+}
+const told = (model: AnswerLlm): Told => JSON.parse(/<screen id="[^"]+">\n(.*)\n<\/screen>/.exec(model.request!.prompt)![1]!) as Told;
+const textIn = (surfaces: Surfaces, id: string): unknown => appOf(surfaces).find((component) => component.id === id)?.text;
+
+test('the prompt holds the screen only: its components, its lists with counts, empty, hidden and filtered parts marked', async () => {
+  const dir = tempProject();
+  const model = new AnswerLlm();
+  model.answer = { changes: [] };
+  const { dashboard, act } = workspace({ dir, llm: model });
+  for (const tab of CUSTOM_TABS) {
+    // Read before the request: its model call adds a line to the step ledger, which the Steps list shows.
+    const description = dashboard.screenDescription(tab.id);
+    await act('screens.preview', { screen: tab.id, request: 'change it' });
+    const { components, lists } = told(model);
+    assert.deepEqual(components.map((one) => one.id), description.parts.map((part) => part.id), tab.id);
+    assert.deepEqual(lists, description.lists.map((list) => ({ ...list, ...(list.count === 0 ? { empty: true } : {}) })), tab.id);
+    assert.match(model.request!.system, /children of a Card or a Button cannot be changed/);
+    assert.match(model.request!.system, /a "show" operation on it, never "notOnScreen"/);
+  }
+  await act('screens.preview', { screen: 'screens', request: 'change it' });
+  // The row of the delete confirmation is a control, not a list.
+  assert.deepEqual(told(model).lists, [{ id: 'screens_rows', name: 'saved screens', count: 0, empty: true }]);
+
+  const entry = dashboard.views.save({ name: 'Notes', source: 'ask', components: [{ id: 'root', component: 'Column', children: ['note'] }, { id: 'note', component: 'Text', text: 'Old' }] });
+  dashboard.views.saveCustomization('screens', [{ op: 'data', target: 'screens_rows', prop: 'children', view: { filter: { field: 'name', op: 'eq', value: 'none such' } } }]);
+  await act('screens.preview', { screen: 'screens', request: 'change it' });
+  assert.equal(told(model).components.find((one) => one.id === 'screens_rows')!.state, 'filtered out');
+
+  await act('screens.open', { id: entry.id });
+  await act('screens.preview', { screen: `saved-${entry.id}`, request: 'only the newest' });
+  assert.match(model.request!.system, /This is a saved screen: a request to filter, sort or limit what it shows is a "data" operation on one of its lists\. It has no list now/);
+  assert.doesNotMatch(model.request!.system, /Only these components can|the listed components/);
+  assert.deepEqual(told(model).lists, []);
+
+  const listed = dashboard.views.save({
+    name: 'Specs',
+    source: 'ask',
+    components: [
+      { id: 'root', component: 'Column', children: ['spec_list'] },
+      { id: 'spec_list', component: 'List', children: { path: '/specs', componentId: 'spec_row' } },
+      { id: 'spec_row', component: 'Text', text: { path: 'title' } },
+    ],
+  });
+  await act('screens.open', { id: listed.id });
+  await act('screens.preview', { screen: `saved-${listed.id}`, request: 'only the newest' });
+  assert.match(model.request!.system, /This is a saved screen: write a request to filter, sort or limit what it shows as a "data" operation on the list/);
+  assert.match(model.request!.system, /Component "spec_list", prop "children"/);
+  assert.deepEqual(told(model).lists, [{ id: 'spec_list', name: 'specs', count: 0, empty: true }]);
+});
+
+test('the prompt of a panel has its own lists only', async () => {
+  const model = new AnswerLlm();
+  model.answer = { changes: [] };
+  const { store, dashboard, act } = workspace({ llm: model });
+  dashboard.openEditor(store.createSpec({ title: 'Login' }).id);
+  await act('screens.preview', { screen: 'spec-editor', request: 'change it' });
+  assert.deepEqual(told(model).lists.map((list) => list.name).sort(), ['comments', 'history entries']);
+});
+
+test('every described list on every screen has a real name, and a row of controls is not one', () => {
+  const { store, dashboard } = workspace();
+  dashboard.setAdmin(true);
+  const spec = store.createSpec({ title: 'Login' });
+  const other = store.createSpec({ title: 'Other' });
+  const panel = (components: Component[]) => describeScreen({ components, root: 'root', saved: [], data: () => ({}), problem: () => undefined }).lists;
+  const lists = [
+    ...CUSTOM_TABS.flatMap((tab) => dashboard.screenDescription(tab.id).lists),
+    ...panel(editorComponents(store, undefined, spec.id, { sel: [other.id], picker: { ...DEFAULT_DEP_PICKER, open: true } })),
+    ...panel(answerComponents(store, spec)),
+    ...panel(chatComponents()),
+    ...panel(treeComponents()),
+    ...panel(healthComponents()),
+    ...panel(langfuseComponents(true)),
+  ];
+  for (const list of lists) assert.ok(!['list', 'rows'].includes(list.name), `${list.id}: ${list.name}`);
+  for (const id of ['activity_more_row', 'steps_more_row', 'screens_confirm_list', 'chat_stop_row']) assert.equal(lists.some((list) => list.id === id), false, id);
+});
+
+test('a refused data operation on an empty list says that the list is empty', () => {
+  const invalid = { op: 'data', target: 'screens_rows', prop: 'children', view: { filter: { field: 'name', op: 'startsWith', value: 'A' } } };
+  assert.equal(nothingChanged(evaluate(listScreen([], []), [invalid])), 'Nothing was changed. The list of saved screens is empty, so there is nothing to change yet.');
+  assert.deepEqual(causes(evaluate(listScreen(), [invalid])), ['view']);
+});
+
+test('a wrong-shaped filter written directly on an empty list names the field', async () => {
+  const { surfaces, act } = workspace();
+  const changes = [{ op: 'data', target: 'screens_rows', prop: 'children', view: { filter: [{ field: 'name' }] } }];
+  await act('screens.apply', { screen: 'screens', changes });
+  assert.match(statusOf(surfaces), /Nothing was changed\. .*a filter must be an object/);
+  assert.doesNotMatch(statusOf(surfaces), /is empty/);
+});
+
+test('after a hide is saved the prompt has the part marked hidden, and a show previews it with Save', async () => {
+  const model = new AnswerLlm();
+  const { surfaces, act } = workspace({ llm: model });
+  await act('screens.apply', { screen: 'board', changes: [{ op: 'hide', target: 'iteration_row' }] });
+  model.answer = { changes: [{ op: 'show', target: 'iteration_row' }] };
+  await act('screens.preview', { screen: 'board', request: 'show the iteration row' });
+  assert.equal(told(model).components.find((one) => one.id === 'iteration_row')!.state, 'hidden');
+  assert.ok(appOf(surfaces).some((component) => component.id === 'sys_board_customize_save'));
+});
+
+test('cannotDo is read with or without operations and list, and an empty list wins over why', () => {
+  assert.deepEqual(parseAnswer({ changes: [], cannotDo: [{ name: ' a\nchart ', why: 'notOnScreen' }, { why: 'cannotChange' }] }), { changes: [], cannotDo: [{ name: 'a chart', why: 'notOnScreen' }] });
+  const changes = [{ op: 'hide', target: 'a' }];
+  assert.deepEqual(parseAnswer({ changes, cannotDo: [{ name: 'rows', why: 'cannotChange', list: 'agents_list' }] }), { changes, cannotDo: [{ name: 'rows', why: 'cannotChange', list: 'agents_list' }] });
+  assert.deepEqual(parseAnswer({ kind: 'workspace', changes: [], cannotDo: [{ name: 'a chart', why: 'notOnScreen' }] }), { changes: [] });
+  const lists = [{ id: 'screens_rows', name: 'saved screens', count: 0 }];
+  const empty = 'The list of saved screens is empty, so there is nothing to change yet';
+  assert.deepEqual(
+    cannotDoReasons(lists, 'The Screens tab', [
+      { name: 'the list', why: 'notOnScreen', list: 'screens_rows' },
+      { name: 'the list', why: 'cannotChange', list: 'the saved screens list' },
+      { name: 'the rows of the screens list', why: 'cannotChange' },
+      { name: 'a chart', why: 'notOnScreen' },
+    ]),
+    [empty, empty, 'The rows of the screens list cannot be changed', 'The Screens tab has no chart'],
+  );
+});
+
+test('with nothing accepted every reason is given, with no Save and not the fixed message', async () => {
+  const model = new AnswerLlm();
+  const { surfaces, dashboard, act } = workspace({ llm: model });
+  // Only an admin's Flow tab has the flow rules.
+  dashboard.setAdmin(true);
+  const cases = [
+    ['flow', { name: 'guardrails section', why: 'notOnScreen' }, 'The Flow tab has no guardrails section.'],
+    ['agents', { name: 'rows of the agents list', why: 'cannotChange', list: 'agents_list' }, 'The rows of the agents list cannot be changed.'],
+    ['screens', { name: 'saved screens list', why: 'notOnScreen', list: 'screens_rows' }, 'The list of saved screens is empty, so there is nothing to change yet.'],
+  ] as const;
+  for (const [screen, entry, reason] of cases) {
+    model.answer = { changes: [], cannotDo: [entry] };
+    await act('screens.customize', { screen });
+    await act('screens.preview', { screen, request: 'change it' });
+    assert.equal(textIn(surfaces, `sys_${screen}_customize_answer`), `Nothing was changed. ${reason}`);
+    assert.equal(appOf(surfaces).some((component) => component.id === `sys_${screen}_customize_save`), false, screen);
+    if (screen === 'flow') assert.ok(appOf(surfaces).some((component) => component.id === 'flow_rules_list'));
+  }
+});
+
+test('a preview and a direct save list every change, with the no-effect mark, and everything that was not applied', async () => {
+  const changes = [{ op: 'hide', target: 'screens_intro' }, onEmptyList, { op: 'hide', target: 'nowhere' }, { op: 'hide', target: 'sys_screens_mark' }];
+  const cannotDo = [{ name: 'the weather panel', why: 'notOnScreen' }];
+  const reasons = ['A part that the request names is not on this screen', 'A control of agent-mut cannot be changed', 'The Screens tab has no weather panel'];
+
+  const model = new AnswerLlm();
+  model.answer = { changes, cannotDo };
+  const previewed = workspace({ llm: model });
+  await previewed.act('screens.preview', { screen: 'screens', request: 'change it' });
+  assert.match(String(textIn(previewed.surfaces, 'sys_screens_customize_line_1')), /^Hidden: the "Screens that .*" text$/);
+  assert.match(String(textIn(previewed.surfaces, 'sys_screens_customize_line_2')), /^Shown differently: the saved screens: .*\(no visible effect right now\)$/);
+  assert.equal(textIn(previewed.surfaces, 'sys_screens_customize_not_applied'), 'Not applied');
+  reasons.forEach((reason, index) => assert.equal(textIn(previewed.surfaces, `sys_screens_customize_not_applied_${index + 1}`), reason));
+
+  const dir = tempProject();
+  const direct = workspace({ dir });
+  await direct.act('screens.apply', { screen: 'screens', changes, cannotDo });
+  const status = statusOf(direct.surfaces);
+  assert.match(status, /^The Screens screen is customized\. Changes: Hidden: .*\(no visible effect right now\)\. Not applied: /);
+  for (const reason of reasons) assert.ok(status.includes(`${reason}.`), reason);
+  assert.doesNotMatch(status, /screens_|nowhere|sys_/);
+  assert.doesNotMatch(readFileSync(join(dir, '.agent-mut', 'views', 'custom', 'screens.json'), 'utf8'), /weather|cannotDo/);
 });
 
 test('a mixed answer previews and stores the accepted operations only, and a show takes a saved hide out of the file', async () => {

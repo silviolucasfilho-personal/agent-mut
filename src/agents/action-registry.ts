@@ -273,6 +273,10 @@ export const ACTIONS: Record<string, ActionDef> = {
         },
         'The changes to save, applied in order: hide {target}, show {target} (takes back a saved hide), move {target, parent, index}, set {target, props}, add {parent, index, components}, data {target, prop, view: {filter, sort, limit}}; leave it out to save the preview that is open.',
       ),
+      cannotDo: list(
+        { type: 'object', properties: { name: str('The part, in words.'), why: { type: 'string', enum: ['notOnScreen', 'cannotChange'] }, list: str('The data list it is about.') }, required: ['name', 'why'] },
+        'Requested parts that get no change: they are named in the answer with their reason, and never saved.',
+      ),
     },
     { screen: 'board', changes: [{ op: 'hide', target: 'iteration_row' }] },
     ['screen'],

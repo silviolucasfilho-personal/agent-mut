@@ -19,10 +19,10 @@ import { appComponents } from './views/app.ts';
 import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customizeScreen } from './views/custom.ts';
 import type { CustomScreen, CustomizeReply, CustomizeSession } from './views/custom.ts';
 import { applyChanges, resolveShows } from '../core/customize.ts';
-import { describeScreen, evaluate, nothingChanged } from './customize-eval.ts';
-import type { EvalScreen, Part, ScreenDescription } from './customize-eval.ts';
+import { cannotDoReasons, describeScreen, evaluate, nothingChanged, outcomeOf } from './customize-eval.ts';
+import type { EvalScreen, Outcome, ScreenDescription } from './customize-eval.ts';
 import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyView } from '../core/dataview.ts';
-import type { Change } from '../core/customize.ts';
+import type { CannotDo, Change } from '../core/customize.ts';
 import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, traceView, screenFields, agentData, archivedData, boardData, commentData, conflictData, damagedData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines, viewTraceRows, historyRowFields, rowCount, traceRowFields, treeCount } from './views/data.ts';
 import type { ViewCount } from './views/data.ts';
 import type { DataView } from '../core/dataview.ts';
@@ -1394,13 +1394,8 @@ export class Dashboard {
   openCustomize(screen: string): string {
     const target = this.customScreen(screen);
     this.surfaces.setData(target.surface, '/customize/request', '');
-    this.showSession({ screen: target.id, stage: 'ask', changes: [], skipped: 0 });
+    this.showSession({ screen: target.id, stage: 'ask', changes: [], lines: [], notApplied: [], skipped: 0 });
     return target.title;
-  }
-
-  /** The id of the top component of a screen. */
-  customScreenRoot(screen: string): string {
-    return this.customScreen(screen).root;
   }
 
   /**
@@ -1563,27 +1558,26 @@ export class Dashboard {
   }
 
   /**
-   * Evaluates the operations of an answer and shows the accepted ones as a preview on the screen, not stored. Without a
-   * visible change nothing is previewed, and the result is the answer that says why.
+   * Evaluates the operations of an answer and shows the accepted ones as a preview on the screen, not stored, with what
+   * was not applied (refused operations and `cannotDo` entries). Without a visible change nothing is previewed, and the
+   * result is the answer that says why. `direct` is for operations written by the caller, not by the model.
    */
-  showCustomizePreview(screen: string, operations: unknown): { refused: string } | { changes: Change[] } {
+  showCustomizePreview(screen: string, operations: unknown, cannotDo: CannotDo[] = [], options: { direct?: boolean } = {}): { refused: string } | Outcome {
     const target = this.customScreen(screen);
-    const result = evaluate(this.evalScreen(target), operations);
-    if (!result.save) return { refused: nothingChanged(result) };
+    const result = evaluate(this.evalScreen(target), operations, options);
+    const where = target.kind === 'saved' ? `The screen "${target.title}"` : `The ${target.title} ${target.kind === 'tab' ? 'tab' : 'panel'}`;
+    const reasons = cannotDoReasons(result.lists, where, cannotDo);
+    if (!result.save) return { refused: nothingChanged(result, reasons) };
     const changes = result.accepted.map((one) => one.change);
+    const outcome = outcomeOf(result, reasons);
     this.forgetShowAll(target.id);
-    this.showSession({ screen: target.id, stage: 'preview', changes, skipped: 0 });
-    return { changes };
+    this.showSession({ screen: target.id, stage: 'preview', changes, ...outcome, skipped: 0 });
+    return outcome;
   }
 
   /** What a screen holds: its changeable parts and its data lists. */
   screenDescription(screen: string): ScreenDescription {
     return describeScreen(this.evalScreen(this.customScreen(screen)));
-  }
-
-  /** The parts of a screen that a saved hide takes out: a `show` can bring them back. */
-  hiddenParts(screen: string): Part[] {
-    return this.screenDescription(screen).parts.filter((part) => part.state === 'hidden');
   }
 
   /** The screen as the evaluation reads it: built and filled by what draws it, with the changes it is asked about. */
@@ -1641,7 +1635,7 @@ export class Dashboard {
   retryCustomize(): void {
     const session = this.customizing;
     if (!session) throw new Error('There is no preview to change.');
-    this.showSession({ ...session, stage: 'ask', changes: [], skipped: 0 });
+    this.showSession({ ...session, stage: 'ask', changes: [], lines: [], notApplied: [], skipped: 0 });
   }
 
   /** Closes the field or the preview; nothing is stored. */
