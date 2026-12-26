@@ -20,7 +20,7 @@ import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customiz
 import type { CustomScreen, CustomizeReply, CustomizeSession } from './views/custom.ts';
 import { applyChanges, resolveShows } from '../core/customize.ts';
 import { screenMessage, screenProblems } from '../core/screen-check.ts';
-import { cannotDoReasons, describeScreen, evaluate, leftOutOf, nothingChanged, outcomeOf, refusalOf } from './customize-eval.ts';
+import { addedDataProblem, cannotDoReasons, describeScreen, evaluate, leftOutOf, nothingChanged, outcomeOf, refusalOf } from './customize-eval.ts';
 import { FailureError, invalidScreen, missingItem, refusedRequest, translateReason } from '../core/failures.ts';
 import type { Failure } from '../core/failures.ts';
 import { Refusal } from '../core/refusal.ts';
@@ -1748,6 +1748,11 @@ export class Dashboard {
     const session = this.customizing;
     if (!session || session.screen !== target.id || session.stage !== 'preview') throw new FailureError(missingItem({ outcome: 'nothing' }, 'preview'));
     if (session.changes.length === 0) throw new FailureError(refusedRequest({ outcome: 'nothing' }, { reason: 'There are no changes to save.' }));
+    // Bound data can grow after the preview: a free HTML page that is added must be within its limit now.
+    const evaluated = this.evalScreen(target);
+    const all = [...evaluated.saved, ...session.changes];
+    const oversized = addedDataProblem(evaluated, applyChanges(evaluated.components, all, target.root).components, session.changes, all);
+    if (oversized) throw new FailureError(invalidScreen({ outcome: 'nothing' }, { name: target.title, reason: translateReason(oversized).sentence }), oversized);
     if (target.kind === 'saved') {
       const next = applyChanges(this.baseOf.get(target.surface) ?? [], session.changes, target.root);
       const id = target.id.slice(SAVED_PREFIX.length);

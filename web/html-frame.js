@@ -181,10 +181,11 @@ function place(parent, fresh, kept) {
     const node = fresh[index];
     const stay = stays[index];
     if (!stay) parent.insertBefore(node, after);
-    else if (!kept.has(node)) {
+    else {
+      // Also of a kept figure: its weight or accessibility may have changed. Its iframe is left as it is.
       for (const name of stay.getAttributeNames()) if (!node.hasAttribute(name)) stay.removeAttribute(name);
       for (const name of node.getAttributeNames()) stay.setAttribute(name, node.getAttribute(name));
-      place(stay, [...node.childNodes], kept);
+      if (!kept.has(node)) place(stay, [...node.childNodes], kept);
     }
     after = stay ?? node;
   }

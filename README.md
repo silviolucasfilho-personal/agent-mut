@@ -727,16 +727,17 @@ The page is not trusted: it may come from a model, or from issue text that other
   the page around it, to cookies or to storage, no forms, popups, downloads or dialogs, and no navigation of the tab. It
   cannot call an action or read the workspace beyond the `data` it is given. The only message read from it is the height
   of its content. The label "Free HTML page" above it is agent-mut's own, and the page cannot draw outside its frame.
-- **It has no network.** A Content-Security-Policy ahead of your HTML, which the HTML cannot loosen, allows inline
+- **It loads nothing from the network** (connection hints are an exception, see below). A Content-Security-Policy ahead of your HTML, which the HTML cannot loosen, allows inline
   script and style and `data:` images, and nothing else: no remote scripts, styles, images or fonts, no `fetch`,
   WebSocket or frames. agent-mut ships no libraries; paste the one you need into `source`. A link to an address does
   nothing; a link to a `#` anchor scrolls within the page.
 - **Limits of "no network".** WebRTC is not reliably covered by such a policy. agent-mut removes its constructors from
   the page as a best effort, which a page can get around (for example through a child frame it makes), so this is no
-  guarantee. A `<link rel="preconnect">` or `rel="dns-prefetch"` is not covered by the policy either, and a browser may
-  open a connection or look a name up for it, which can carry a little data in the host name. A link that you open
-  yourself from the browser's context menu is your own request. Do not give a page `data` that must never leave the
-  machine, unless you trust where its HTML came from.
+  guarantee. Connection hints (`<link rel="preconnect">`, `rel="dns-prefetch"`) are **not blocked** by the browser: the
+  policy does not cover them, and in headless Chrome `preconnect` opens a connection to the host it names, also when a
+  script adds it. So a page can signal out to hosts it names, and carry data in a host name. Whether agent-mut is to do
+  more about this is not decided yet. A link that you open yourself from the browser's context menu is your own request.
+  Do not give a page `data` that must never leave the machine, unless you trust where its HTML came from.
 - The source is read after agent-mut's own part of the document, so its doctype is ignored and it renders in standards
   mode.
 

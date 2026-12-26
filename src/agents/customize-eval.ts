@@ -3,6 +3,7 @@
 // What a screen draws is compared with the components and data that the dashboard draws it with, and with the style
 // that the web renderer reads from them (web/look.js).
 
+import { DATA_TOO_LARGE, SOURCE_TOO_LARGE } from '../../web/html-frame.js';
 import { EMPTY_TEXT, lookOf } from '../../web/look.js';
 import { resolveRefs } from '../a2ui/markdown.ts';
 import { getPointer } from '../a2ui/protocol.ts';
@@ -12,6 +13,7 @@ import type { CannotDo, Change } from '../core/customize.ts';
 import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, dataTarget, validateView } from '../core/dataview.ts';
 import { invalidScreen, partialRequest, refusedRequest, translateReason } from '../core/failures.ts';
 import type { Failure } from '../core/failures.ts';
+import { frameDataProblems } from '../core/screen-check.ts';
 import { bindViews as rebindViews } from './views/custom.ts';
 import { bindViews as bindRows } from './views/data.ts';
 
@@ -495,16 +497,37 @@ function judge(screen: EvalScreen, render: ReturnType<typeof renderer>, before: 
       if (!allowed || check) return refuse({ kind: 'property', name: SET_PROPS.has(name) ? name : 'that property', ...(check ? { check } : {}) });
     }
   }
-  if (validateChanges([change]).length > 0) return refuse({ kind: change.op === 'add' ? 'add' : 'unreadable' });
+  const invalid = validateChanges([change]);
+  if (invalid.length > 0) {
+    // A size limit is said; what else is wrong with an added part is not.
+    const size = invalid.find(sizeSentence);
+    return refuse(change.op === 'add' ? { kind: 'add', ...(size ? { check: size } : {}) } : { kind: 'unreadable' });
+  }
   if (change.op === 'hide' && !reachable.has(change.target)) return { subject };
   const next = applyChanges(current, [change], screen.root);
   if (next.skipped > 0) return refuse({ kind: change.op === 'add' ? 'add' : 'cannot' });
-  const check = screen.problem(next.components);
+  const check = screen.problem(next.components) ?? addedDataProblem(screen, next.components, [change], [...before, change]);
   if (check) return refuse({ kind: change.op === 'add' ? 'add' : 'invalid', check });
   return { subject };
 }
 
+/**
+ * The problem of a free HTML page that `adding` adds to `components` whose bound data is over its limit. The data is
+ * that of the screen with the views of `changes`.
+ */
+export function addedDataProblem(screen: EvalScreen, components: Component[], adding: Change[], changes: Change[]): string | undefined {
+  const frames = adding.flatMap((change) => (change.op === 'add' ? change.components.filter((one) => one.component === 'HtmlFrame').map((one) => one.id) : []));
+  if (frames.length === 0) return undefined;
+  return frameDataProblems(components, screen.data(changes.filter((change) => change.op === 'data')), new Set(frames), screen.root)[0];
+}
+
 // The words
+
+/** The sentence of a check that is a size limit of a free HTML page. */
+function sizeSentence(check: string): string | undefined {
+  const { sentence } = translateReason(check);
+  return sentence === SOURCE_TOO_LARGE || sentence === DATA_TOO_LARGE ? sentence : undefined;
+}
 
 const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 const emptyListReason = (name: string): string => `The list of ${name} is empty, so there is nothing to change yet`;
@@ -530,8 +553,10 @@ function reasonOf({ subject, cause }: Refused): string {
       return `${capital(subject)} cannot take that value of ${cause.name}`;
     case 'view':
       return `${capital(subject)} cannot be shown that way: ${cause.detail}`;
-    case 'add':
-      return `A new part cannot be added to ${subject}`;
+    case 'add': {
+      const size = cause.check ? sizeSentence(cause.check) : undefined;
+      return `A new part cannot be added to ${subject}${size ? `: ${size.replace(/\.$/, '')}` : ''}`;
+    }
     case 'invalid':
       return `${capital(subject)} cannot be changed that way`;
     case 'tooMany':

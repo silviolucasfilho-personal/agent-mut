@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { validateComponents } from '../src/a2ui/catalog.ts';
 import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
-import { SAVE_SCREEN_BUTTON } from '../src/agents/dashboard.ts';
+import { APP_SURFACE, SAVE_SCREEN_BUTTON } from '../src/agents/dashboard.ts';
 import { validateChanges } from '../src/core/customize.ts';
 import { invalidScreen, translateReason } from '../src/core/failures.ts';
 import { screenProblems } from '../src/core/screen-check.ts';
@@ -97,10 +97,48 @@ test('bound data over the limit is refused by Save and nothing is stored; a save
   });
   assert.equal(failure, frameRefusal(DATA_TOO_LARGE));
   assert.deepEqual(views.list(), []);
-  // The renderer shows the refusal in place of the frame.
+  // What the renderer shows in place of the frame is in `html-frame-browser.test.ts`.
   views.save({ name: 'Grown', source: 'ask', components });
   assert.equal(screenProblems(components, { settings: { model: 'x'.repeat(MAX_BYTES) } }).length, 0);
-  dashboard.openScreenNamed('Grown');
+  assert.ok(surfaces.has(dashboard.openScreenNamed('Grown').surfaceId));
+});
+
+test('Customize adds a frame to a tab and to a saved screen, and stores nothing that is over a limit', async () => {
+  const { surfaces, dashboard, runtime, act } = workspace({ llm: new NoModelLlm() });
+  const entry = dashboard.views.save({ name: 'Notes', source: 'ask', components: [{ id: 'root', component: 'Column', children: ['note'] }, { id: 'note', component: 'Text', text: 'Old' }] });
+  const saved = dashboard.openScreenNamed('Notes').surfaceId;
+  const targets = [
+    { screen: 'board', name: 'Board', parent: 'board_tab', surface: APP_SURFACE, stored: (): string => JSON.stringify(dashboard.views.customization('board').changes) },
+    { screen: `saved-${entry.id}`, name: 'Notes', parent: 'root', surface: saved, stored: (): string => JSON.stringify(dashboard.views.get(entry.id)!.components) },
+  ];
+  const apply = async (context: Record<string, unknown>): Promise<unknown[]> => {
+    let answer: unknown[] = [];
+    await runtime.dispatch({ name: 'screens.apply', context: context as never }, (applied, failure) => (answer = [applied, failure]));
+    return answer;
+  };
+  for (const { screen, name, parent, surface, stored } of targets) {
+    const add = (props: Record<string, unknown>) => [{ op: 'add', parent, index: 0, components: [{ id: 'user_page', component: 'HtmlFrame', source: '<p>hi</p>', ...props }] }];
+    const refusal = (reason: string): string => invalidScreen({ outcome: 'nothing' }, { name, reason }).text;
+    const before = stored();
+    const bound = { data: { '@path': '/probe' } };
+
+    assert.deepEqual(await apply({ screen, changes: add({ source: 'x'.repeat(MAX_BYTES + 1) }) }), [false, refusal(SOURCE_TOO_LARGE)]);
+    surfaces.setData(surface, '/probe', 'x'.repeat(MAX_BYTES));
+    assert.deepEqual(await apply({ screen, changes: add(bound) }), [false, refusal(DATA_TOO_LARGE)]);
+    assert.equal(stored(), before, screen);
+
+    // Data that grows between the preview and Save.
+    surfaces.setData(surface, '/probe', 'small');
+    dashboard.showCustomizePreview(screen, add(bound), [], { direct: true });
+    surfaces.setData(surface, '/probe', 'x'.repeat(MAX_BYTES));
+    assert.deepEqual(await apply({ screen }), [false, refusal(DATA_TOO_LARGE)]);
+    assert.equal(stored(), before, screen);
+    await act('screens.discard');
+
+    surfaces.setData(surface, '/probe', 'small');
+    await act('screens.apply', { screen, changes: add(bound) });
+    assert.match(stored(), /"component":"HtmlFrame"/, screen);
+  }
 });
 
 test('a saved screen opens in a new session without the model, with the current data', async () => {
@@ -209,7 +247,10 @@ test('a redraw leaves an unchanged frame in the document and replaces one whose 
   const body = node('body', node('div', node('p'), first));
   const column = body.childNodes[0]!;
   const heading = node('h1');
-  replaceKeepingFrames(body, node('div', heading, figure(1), node('p')));
+  const redrawn = figure(1);
+  redrawn.setAttribute('aria-label', 'Changed');
+  replaceKeepingFrames(body, node('div', heading, redrawn, node('p')));
+  assert.equal(first.getAttribute('aria-label'), 'Changed');
   assert.equal(body.childNodes[0], column);
   assert.deepEqual(column.childNodes.slice(0, 2), [heading, first]);
   assert.equal(column.childNodes.length, 3);

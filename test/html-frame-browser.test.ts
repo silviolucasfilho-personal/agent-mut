@@ -8,6 +8,7 @@ import type { Component } from '../src/a2ui/protocol.ts';
 import { GENERATED_PREFIX } from '../src/agents/dashboard.ts';
 import { Store } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
+import { DATA_TOO_LARGE, MAX_BYTES, frameRefusal } from '../web/html-frame.js';
 import { NoModelLlm, anyProgram, tempProject, until } from './helpers.ts';
 
 // What only a browser enforces for a free HTML page: the sandbox, the policy of its document and the header of the web
@@ -246,6 +247,16 @@ test('a free HTML page in a browser', { skip, timeout: 120_000 }, async (t) => {
       assert.equal((await browser.run(loads)).length, 2);
       assert.equal(await browser.run("document.querySelector('.html-frame iframe').title"), 'Free HTML page');
       assert.equal(await browser.run("document.querySelector('.html-frame figcaption').textContent"), 'Free HTML page');
+    });
+
+    await t.test('bound data that grows past the limit shows the refusal in place of the frame', async () => {
+      const id = await show('<p>hi</p>', { data: { '@path': '/settings/model' } });
+      app.surfaces.setData(id, '/settings/model', 'x'.repeat(MAX_BYTES));
+      const refusal = await browser.wait("document.querySelector('.html-frame-error')?.textContent");
+      assert.equal(refusal, frameRefusal(DATA_TOO_LARGE));
+      assert.equal(await browser.run("document.querySelectorAll('.html-frame iframe').length"), 0);
+      app.surfaces.setData(id, '/settings/model', 'small again');
+      await browser.wait("document.querySelector('.html-frame iframe') && !document.querySelector('.html-frame-error')");
     });
   } finally {
     browser.close();
