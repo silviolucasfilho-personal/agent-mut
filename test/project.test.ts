@@ -177,7 +177,7 @@ test('without the scope connect changes nothing and names it, sync works with la
   const github = new FakeGitHub();
   const store = new Store(tempProject());
   github.projectFails = SCOPE;
-  await assert.rejects(connectProject(store, github), /Nothing was changed.*project scope/);
+  await assert.rejects(connectProject(store, github), /The GitHub Project cannot be connected: .*project scope/);
   assert.equal(github.issues.length, 0);
   assert.equal(store.flow.project, undefined);
 
