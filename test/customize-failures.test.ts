@@ -68,6 +68,14 @@ test('a refused change shows the refused-request message under the field and sta
   assert.equal(answerOn(s.surfaces), undefined);
 });
 
+test('an empty request shows the refused-request message under the field, with one Activity line', async () => {
+  const s = await asked();
+  const message = refusedRequest(nothing, { reason: 'Say what should change on this screen.' });
+  await s.act('screens.preview', { screen: 'board', request: '' });
+  assert.equal(answerOn(s.surfaces), message.text);
+  assert.deepEqual([logged(s.store, message), s.added()], [1, 1]);
+});
+
 test('screens.apply with changes gives the same words in the status line and answers that nothing was applied', async () => {
   const { store, surfaces, runtime } = workspace();
   const message = refusedRequest(nothing, { reason: MISSING });

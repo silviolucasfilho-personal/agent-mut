@@ -574,7 +574,7 @@ test('a change refused for want of the admin role is one blocked trace; n counts
   assert.equal(store.getSpec(spec.id)!.traceCount, undefined);
 
   // About a spec: in the spec's session, with its card, and counted in its n.
-  await assert.rejects(requireAdminStep(runtime.context, 'save-agent', 'change agents', spec), /Only an admin can change agents/);
+  await assert.rejects(requireAdminStep(runtime.context, 'save-agent', 'change agents', spec), /^Error: The action was not allowed\./);
   await settle();
   assert.equal(fake.traces.length, 2);
   const about = fake.traces[1]!.options;

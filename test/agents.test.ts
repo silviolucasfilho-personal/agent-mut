@@ -8,6 +8,7 @@ import { Runtime } from '../src/agents/runtime.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { createApp } from '../src/server.ts';
 import { Store } from '../src/core/store.ts';
+import { refusedRequest } from '../src/core/failures.ts';
 import { anyProgram, FakeGitHub, FakeLlm, settle, tempProject, until, workspace } from './helpers.ts';
 
 const uiColumns = (store: Store) =>
@@ -232,7 +233,8 @@ test('the sync agent shares through GitHub and says so', async () => {
 
   const local = workspace();
   await local.act('sync.run');
-  assert.match(local.store.activity().at(-1)!.message, /No GitHub repository/);
+  const reason = 'No GitHub repository was found. Run agent-mut inside a repository that `gh` can reach.';
+  assert.equal(local.store.activity().at(-1)!.message, refusedRequest({ outcome: 'nothing' }, { reason }).text);
 });
 
 test('the server streams A2UI, takes actions and refuses other sites', async (t) => {

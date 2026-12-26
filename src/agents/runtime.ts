@@ -9,7 +9,9 @@ import type { DoctorDeps } from '../cli/doctor.ts';
 import type { Git } from '../core/iteration.ts';
 import { UsageSum, roundSeconds } from '../core/ledger.ts';
 import { FailureError, refusalError, refusedRequest, reportFailure, unexpectedFailure, unreadableAnswer, missingItem, modelFailure } from '../core/failures.ts';
-import type { Failure } from '../core/failures.ts';
+import type { Changed, Failure } from '../core/failures.ts';
+import { githubFailure, githubRefused } from '../github/failure.ts';
+import { isGitHubError } from '../github/gh.ts';
 import { cutText } from '../core/local-paths.ts';
 import { Refusal } from '../core/refusal.ts';
 import type { Store } from '../core/store.ts';
@@ -307,9 +309,9 @@ export class Runtime {
     const saveButton = action.name === SAVE_SCREEN_ACTION && action.surfaceId !== undefined && dashboard.isSaveControl(action.surfaceId, action.sourceComponentId);
     const customizeControl = CUSTOMIZE_ACTIONS.includes(action.name) && action.surfaceId !== undefined && dashboard.isCustomizeControl(action.surfaceId, action.sourceComponentId);
     if (action.surfaceId !== undefined && dashboard.isGeneratedSurface(action.surfaceId) && !SCREEN_ACTIONS.includes(action.name) && !saveButton && !customizeControl) {
-      store.log('runtime', `refused the action \`${action.name.slice(0, 80)}\` from the generated screen ${action.surfaceId.slice(0, 80)}`);
-      answer?.(false, undefined, screenRefused(action.name.slice(0, 80)));
-      dashboard.status(`⚠ ${screenRefused(action.name.slice(0, 80))}`);
+      failAction(request, 'runtime', refusedRequest({ outcome: 'nothing' }, { reason: screenRefused(action.name.slice(0, 80)) }), {
+        detail: `refused the action \`${action.name.slice(0, 80)}\` from the generated screen ${action.surfaceId.slice(0, 80)}`,
+      });
       return false;
     }
     const entry = this.handlers.get(action.name);
@@ -332,6 +334,15 @@ export class Runtime {
         dashboard.redrawBoard();
         failAction(request, entry.agent.name, known.failure, { detail: known.detail });
         return false;
+      }
+      if (isGitHubError(error)) {
+        dashboard.redrawBoard();
+        // With no recorded change, nothing is known when GitHub did not answer: a write may have arrived and only its
+        // reply been lost. A sync writes as it goes and keeps no list of it, so for it that holds after a refusal too.
+        const unknown = !githubRefused(error) || action.name === 'sync.run';
+        const changed: Changed = applied ? { outcome: 'done', changes: request.changes } : { outcome: unknown ? 'unknown' : 'nothing' };
+        failAction(request, entry.agent.name, githubFailure(error, changed), { applied, detail: error });
+        return applied;
       }
       if (applied || !errorMessage(error)) {
         dashboard.redrawBoard();

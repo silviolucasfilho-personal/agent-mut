@@ -238,7 +238,7 @@ test('only the Save screen button may send screens.save from a generated screen;
   await act('assistant.prompt', { prompt: 'a table' });
   const surfaceId = generatedOf(surfaces)[0]!;
   await runtime.dispatch({ name: 'screens.save', context: { surfaceId, name: 'Sneaky' }, surfaceId, sourceComponentId: 'save' });
-  assert.equal(statusOf(surfaces), '⚠ This screen may not send the action "screens.save".');
+  assert.equal(statusOf(surfaces), `⚠ ${refusedRequest({ outcome: 'nothing' }, { reason: 'This screen may not send the action "screens.save".' }).text}`);
   assert.equal(existsSync(folderOf(store)), false);
 
   // A screen that uses an id of the bar is rejected as a duplicate, and nothing opens.
@@ -312,7 +312,7 @@ test('a saved screen that is open has no Save screen button: screens.save from i
   await act('screens.open', { id: ids[0]! });
   const surfaceId = generatedOf(surfaces)[0]!;
   await save(runtime, surfaceId, 'Copy');
-  assert.equal(statusOf(surfaces), '⚠ This screen may not send the action "screens.save".');
+  assert.equal(statusOf(surfaces), `⚠ ${refusedRequest({ outcome: 'nothing' }, { reason: 'This screen may not send the action "screens.save".' }).text}`);
   assert.deepEqual(screensOf(surfaces).rows.map((row) => row.name), ['Specs table']);
 });
 

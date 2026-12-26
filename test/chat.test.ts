@@ -1214,14 +1214,19 @@ for (const from of ['chat', 'ask'] as const) {
     const { store, surfaces, spec, surfaceId, press } = await withScreen(from);
     const specs = store.specs().length;
     await press('spec.move', { card: spec.id, column: 'plan' });
-    assert.equal(statusOf(surfaces), '⚠ This screen may not send the action "spec.move".');
+    assert.equal(statusOf(surfaces), refusedStatus('This screen may not send the action "spec.move".'));
     assert.equal(store.getSpec(spec.id)!.column, store.flow.columns[0]!.id);
     await press('chat.accept', { message: 1, proposal: 0 });
-    assert.equal(statusOf(surfaces), '⚠ This screen may not send the action "chat.accept".');
+    assert.equal(statusOf(surfaces), refusedStatus('This screen may not send the action "chat.accept".'));
     assert.equal(store.specs().length, specs);
     if (from === 'chat') assert.equal(store.chatMessages()[1]!.proposals![0]!.state, 'open');
     const refused = store.activity().filter((line) => line.agent === 'runtime').map((line) => line.message);
-    assert.deepEqual(refused, [`refused the action \`spec.move\` from the generated screen ${surfaceId}`, `refused the action \`chat.accept\` from the generated screen ${surfaceId}`]);
+    // One entry each, with the text that is shown; the surface goes to the server log only.
+    assert.deepEqual(
+      refused,
+      ['spec.move', 'chat.accept'].map((name) => refusedRequest({ outcome: 'nothing' }, { reason: screenRefused(name) }).text),
+    );
+    assert.ok(refused.every((line) => !line.includes(surfaceId)));
     assert.ok(surfaces.has(surfaceId));
   });
 

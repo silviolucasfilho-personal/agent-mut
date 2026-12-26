@@ -2,6 +2,7 @@
 // Without a GitHub repository there is one local user, and that user is an admin.
 // When GitHub cannot be asked, the user is a member: a failure never grants more.
 
+import { FailureError, noPermission } from '../core/failures.ts';
 import type { GitHub } from './gh.ts';
 
 export type Role = 'admin' | 'member';
@@ -64,13 +65,29 @@ export async function currentStanding(github: GitHub | undefined): Promise<Stand
   return cache.get(github) ?? refreshStanding(github);
 }
 
-/** Throws a refusal that says why, unless the user is an admin. */
+/**
+ * A member's refusal. Its message is the public no-permission message; `legacyMessage` says which step and who to ask,
+ * for the command line, a trace and the server log.
+ */
+export class PermissionError extends FailureError {
+  readonly legacyMessage: string;
+
+  constructor(legacyMessage: string) {
+    super(noPermission({ outcome: 'nothing' }), legacyMessage);
+    this.legacyMessage = legacyMessage;
+  }
+}
+
+/** The text of an error for the command line and traces: a refusal's own sentence, else the message. */
+export const legacyText = (error: unknown): string => (error instanceof PermissionError ? error.legacyMessage : message(error));
+
+/** Throws a `PermissionError`, unless the user is an admin. */
 export async function requireAdmin(github: GitHub | undefined, what: string): Promise<void> {
   const standing = await currentStanding(github);
   if (standing.role === 'admin') return;
   const admins = standing.admins.length > 0 ? ` Ask an admin: ${standing.admins.join(', ')}.` : '';
   const why = standing.problem ? ` ${standing.problem}` : '';
-  throw new Error(`Only an admin can ${what}. You are a member.${admins}${why}`);
+  throw new PermissionError(`Only an admin can ${what}. You are a member.${admins}${why}`);
 }
 
 /** One line for the interface. */

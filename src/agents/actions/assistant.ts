@@ -2,7 +2,10 @@
 // on the flow, specs, agents and settings, and into generated interfaces.
 
 import type { Component } from '../../a2ui/protocol.ts';
-import { FailureError, classifyModelError, invalidScreen, refusalError, reportFailure, translateReason, unreadableAnswer, withChanged } from '../../core/failures.ts';
+import { FailureError, classifyModelError, invalidScreen, refusalError, reportFailure, translateReason, unexpectedFailure, unreadableAnswer, withChanged } from '../../core/failures.ts';
+import { githubFailure, githubRefused } from '../../github/failure.ts';
+import { isGitHubError } from '../../github/gh.ts';
+import { PermissionError } from '../../github/roles.ts';
 import type { Changed } from '../../core/failures.ts';
 import { keepCritics } from '../../core/flow.ts';
 import { cutText } from '../../core/local-paths.ts';
@@ -213,7 +216,8 @@ export const assistant: Agent = {
       if (!isRecord(answer) || !Array.isArray(answer.operations)) return failAction(context, 'assistant', unreadableAnswer({ outcome: 'nothing' }), { detail: raw() });
       const operations: unknown[] = answer.operations;
       const reply = typeof answer.reply === 'string' ? answer.reply.trim() : '';
-      const failures: string[] = [];
+      // What was thrown by an operation that has no message of its own.
+      const failures: unknown[] = [];
       // The saved screens that were opened: the status line names each one the reply does not name.
       const opened: string[] = [];
       // Failures that carry their own message (a refused operation, a screen that cannot be opened): reported once every
@@ -230,17 +234,29 @@ export const assistant: Agent = {
           if (isRecord(operation) && operation.op === 'openScreen') opened.push(done.replace(/^opened the saved screen /, ''));
         } catch (error) {
           const known = error instanceof Refusal ? refusalError(error) : error;
-          if (known instanceof FailureError) {
+          // A lack of permission is a failed step: it is said in the note after the reply, not in place of the reply.
+          if (known instanceof FailureError && !(known instanceof PermissionError)) {
             unopened.push(known);
             continue;
           }
-          failures.push(errorMessage(error));
-          store.log('assistant', `could not apply an operation: ${errorMessage(error)}`);
+          failures.push(error);
         }
       }
       const changedBy = context.changes ?? [];
       const changed: Changed = changedBy.length > 0 ? { outcome: 'done', changes: changedBy } : { outcome: 'nothing' };
       const report = ({ failure, detail }: FailureError): void => reportFailure(store, 'assistant', withChanged(failure, changed), detail);
+      // One Activity entry each, with the public message; the error itself goes to the server log.
+      const stepFailures = failures.map((error) => {
+        // With no recorded change, a GitHub that did not answer may still have received a write.
+        const failure =
+          error instanceof PermissionError
+            ? withChanged(error.failure, changed)
+            : isGitHubError(error)
+              ? githubFailure(error, changed.outcome === 'nothing' && !githubRefused(error) ? { outcome: 'unknown' } : changed)
+              : unexpectedFailure(changed);
+        reportFailure(store, 'assistant', failure, error instanceof PermissionError ? error.detail : error);
+        return failure.text;
+      });
       // An answer without a reply is a failure, also when its operations ran: it names what they changed.
       if (!reply) {
         const changes = context.changes ?? [];
@@ -260,7 +276,9 @@ export const assistant: Agent = {
       }
       const named = opened.filter((name) => !reply.toLowerCase().includes(name.slice(1, -1).toLowerCase())).map((name) => `Opened the saved screen ${name}.`);
       const said = [reply, ...named].filter(Boolean).join(' ');
-      dashboard.status(failures.length > 0 ? `⚠ ${said} (${failures.length} step failed: ${failures[0]})` : said || 'Done.');
+      if (stepFailures.length === 0) return dashboard.status(said || 'Done.');
+      context.answer?.(succeeded > 0 || changedBy.length > 0, stepFailures[0]);
+      dashboard.status(`⚠ ${said} (${stepFailures.length} step failed: ${stepFailures[0]})`);
     },
   },
 };

@@ -91,7 +91,7 @@ test('only an admin changes the protected paths and the size limits', async () =
   const member = workspace({ github: team('carol') });
   await member.act('guardrails.save', { protectedPaths: [], sizeLimits: { maxFiles: 9999 } });
   assert.equal(member.store.flow.guardrails, undefined);
-  assert.ok(member.store.activity().some((entry) => /Only an admin can change the protected paths and size limits/.test(entry.message)));
+  assert.ok(member.store.activity().some((entry) => /^The action was not allowed\./.test(entry.message)));
 
   const admin = workspace({ github: team('alice') });
   await admin.act('guardrails.save', { protectedPaths: ['infra/'], sizeLimits: { maxLines: '200' } });
