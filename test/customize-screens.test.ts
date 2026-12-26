@@ -287,7 +287,7 @@ test('an action with an id is answered on the stream with whether it was applied
   }
   let text = '';
   while (!/"id":"two","applied":(true|false)/.test(text)) text += new TextDecoder().decode((await reader.read()).value);
-  assert.match(text, /"actionResult":\{"id":"one","applied":false\}/);
+  assert.match(text, /"actionResult":\{"id":"one","applied":false[,}]/);
   assert.match(text, /"actionResult":\{"id":"two","applied":true\}/);
 });
 

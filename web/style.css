@@ -380,6 +380,32 @@ a {
   overflow: auto;
 }
 
+.failure-note {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  max-width: 480px;
+  margin: 4px 0;
+  color: var(--danger);
+  font-size: 0.85rem;
+}
+
+/* Holds the status line's failure while the app is not on screen. */
+#failures {
+  position: fixed;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+}
+
+.failure-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
 .render-error {
   color: var(--danger);
   font-size: 0.85rem;

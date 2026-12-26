@@ -1,0 +1,242 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { unexpectedFailure } from '../src/core/failures.ts';
+import { Store } from '../src/core/store.ts';
+import { createApp } from '../src/server.ts';
+import { CONNECTION_LOST, STATUS, UNEXPECTED, createFailures } from '../web/failures.js';
+import type { Answer, Failures } from '../web/failures.js';
+import { NoModelLlm, anyProgram, tempProject } from './helpers.ts';
+
+// Which failures the page shows and where (web/failures.js), with plain objects and no page.
+
+const ok: Answer = { reached: true, status: 202, body: {} };
+const gone: Answer = { reached: false };
+const at = (failures: Failures, place: string): string | undefined => failures.list().find((entry) => entry.place === place)?.text;
+const shown = (failures: Failures): number => failures.list().length;
+/** An action sent from the control `button`. */
+const sent = (name = 'spec.create', place = 'button'): Failures => {
+  const failures = createFailures();
+  failures.send('a', place, name);
+  return failures;
+};
+
+test('a status line failure is kept through later progress and success messages', () => {
+  const failures = createFailures();
+  failures.status('⚠ It broke.');
+  failures.status('Working…');
+  failures.status('Done.');
+  failures.status('');
+  assert.equal(at(failures, STATUS), 'It broke.');
+});
+
+test('a newer failure replaces an older one in the same place only', () => {
+  const failures = createFailures();
+  failures.report('one', 'first');
+  failures.report('two', 'other');
+  failures.report('one', 'second');
+  assert.equal(at(failures, 'one'), 'second');
+  assert.equal(at(failures, 'two'), 'other');
+});
+
+test('closing removes a failure and no older one returns', () => {
+  const failures = createFailures();
+  failures.status('⚠ first');
+  failures.status('⚠ second');
+  failures.close(STATUS);
+  assert.equal(shown(failures), 0);
+});
+
+test("acting again on a control removes that control's failure only", () => {
+  const failures = createFailures();
+  failures.report('one', 'first');
+  failures.report('two', 'other');
+  failures.report(STATUS, 'status');
+  failures.act('one');
+  failures.act(STATUS);
+  assert.deepEqual(failures.list().map((entry) => entry.text), ['other', 'status']);
+});
+
+test('a failure of a vanished control moves to the status line, the later one wins, and it does not return', () => {
+  for (const first of ['control', STATUS]) {
+    const failures = createFailures();
+    failures.report(first, 'older');
+    failures.report(first === STATUS ? 'control' : STATUS, 'newer');
+    failures.fallback(() => false);
+    assert.deepEqual(failures.list(), [{ place: STATUS, text: 'newer' }]);
+    failures.act('control');
+    failures.fallback(() => true);
+    assert.deepEqual(failures.list(), [{ place: STATUS, text: 'newer' }]);
+  }
+});
+
+test('one outage gives one message, and an error after a reconnect a new one', () => {
+  const failures = createFailures();
+  failures.streamError();
+  assert.equal(at(failures, STATUS), CONNECTION_LOST);
+  failures.close(STATUS);
+  failures.streamError();
+  assert.equal(shown(failures), 0);
+  failures.streamOpen();
+  failures.streamError();
+  assert.equal(at(failures, STATUS), CONNECTION_LOST);
+});
+
+test('each action that cannot reach the server shows the connection-lost message', () => {
+  const failures = createFailures();
+  failures.streamError();
+  for (const id of ['a', 'b']) {
+    failures.send(id, id, 'spec.create');
+    failures.answer(id, gone);
+    assert.equal(at(failures, id), CONNECTION_LOST);
+  }
+});
+
+test('a report made while offline is handed over once, and requeued when the write fails', () => {
+  const failures = createFailures();
+  failures.streamError();
+  failures.send('a', 'one', 'spec.create');
+  failures.answer('a', gone);
+  const reports = failures.streamOpen();
+  assert.deepEqual(reports.map((report) => report.text), [CONNECTION_LOST]);
+  failures.written(reports[0]!, true);
+  assert.deepEqual(failures.streamOpen(), []);
+  failures.written(reports[0]!, false);
+  assert.equal(failures.streamOpen().length, 1);
+});
+
+test('identical reports on either side of a handover are not merged', () => {
+  const failures = createFailures();
+  const lose = (id: string): void => {
+    failures.send(id, STATUS, 'spec.create');
+    failures.answer(id, gone);
+  };
+  lose('a');
+  const [first] = failures.streamOpen();
+  lose('b');
+  failures.written(first!, false);
+  assert.equal(failures.streamOpen().length, 2);
+});
+
+test('with no open outage an answered action hands over what waits; during an outage it does not', () => {
+  const failures = createFailures();
+  failures.send('a', STATUS, 'spec.create');
+  failures.answer('a', gone);
+  failures.send('b', STATUS, 'spec.create');
+  const [report] = failures.answer('b', ok);
+  assert.equal(report?.text, CONNECTION_LOST);
+  failures.written(report!, false);
+  failures.send('c', STATUS, 'spec.create');
+  assert.equal(failures.answer('c', ok).length, 1);
+  failures.streamError();
+  failures.send('d', STATUS, 'spec.create');
+  assert.deepEqual(failures.answer('d', ok), []);
+});
+
+test('what the server answered is never queued', () => {
+  const failures = sent();
+  failures.answer('a', { reached: true, status: 500, body: { error: 'internal error' } });
+  assert.deepEqual(failures.streamOpen(), []);
+});
+
+test('each answer shows the server text, the unexpected-failure text or nothing', () => {
+  const cases: Array<[Answer, string | undefined]> = [
+    [gone, CONNECTION_LOST],
+    [{ reached: true, status: 403, body: { error: 'forbidden origin' } }, 'forbidden origin'],
+    [{ reached: true, status: 500, body: {} }, UNEXPECTED],
+    [{ reached: true, status: 202 }, UNEXPECTED],
+    [{ reached: true, status: 200, body: { failure: 'Refused.' } }, 'Refused.'],
+    [{ reached: true, status: 200, body: { result: 1, failure: 'Partly.' } }, 'Partly.'],
+    [ok, undefined],
+  ];
+  for (const [answer, text] of cases) {
+    const failures = sent();
+    failures.answer('a', answer);
+    assert.equal(at(failures, 'button'), text);
+  }
+});
+
+test('the unexpected-failure text is that of the message module', () => {
+  assert.equal(UNEXPECTED, unexpectedFailure({ outcome: 'unknown' }).text);
+});
+
+test('a result not applied shows exactly one failure, with the server text next to the control', () => {
+  const failures = sent();
+  failures.answer('a', ok);
+  failures.status('⚠ Refused.');
+  failures.result({ id: 'a', applied: false, failure: 'Refused.' });
+  assert.deepEqual(failures.list(), [{ place: 'button', text: 'Refused.' }]);
+  const without = sent();
+  without.result({ id: 'a', applied: false });
+  without.answer('a', ok);
+  assert.deepEqual(without.list(), [{ place: 'button', text: UNEXPECTED }]);
+});
+
+test('a status line failure that an action claims gives back the one it displaced', () => {
+  const failures = sent();
+  failures.status('⚠ Older.');
+  failures.status('⚠ Refused.');
+  failures.result({ id: 'a', applied: false, failure: 'Refused.' });
+  assert.equal(at(failures, STATUS), 'Older.');
+  assert.equal(at(failures, 'button'), 'Refused.');
+});
+
+test('a result that arrives before the answer shows its text once, and a partial failure is shown', () => {
+  const failures = sent();
+  failures.result({ id: 'a', applied: true, failure: 'Partly.' });
+  failures.answer('a', ok);
+  assert.deepEqual(failures.list(), [{ place: 'button', text: 'Partly.' }]);
+});
+
+test('server text takes the place of the unexpected-failure text, but not after it was closed or replaced', () => {
+  const unread = sent();
+  unread.answer('a', { reached: true, status: 202 });
+  unread.result({ id: 'a', applied: false, failure: 'Refused.' });
+  assert.deepEqual(unread.list(), [{ place: 'button', text: 'Refused.' }]);
+  for (const remove of [(f: Failures) => f.close('button'), (f: Failures) => f.act('button')]) {
+    const failures = sent();
+    failures.answer('a', { reached: true, status: 202 });
+    remove(failures);
+    failures.result({ id: 'a', applied: false, failure: 'Refused.' });
+    assert.equal(shown(failures), 0);
+  }
+  const moved = sent();
+  moved.answer('a', { reached: true, status: 202 });
+  moved.fallback(() => false);
+  moved.result({ id: 'a', applied: false, failure: 'Refused.' });
+  assert.deepEqual(moved.list(), [{ place: STATUS, text: 'Refused.' }]);
+});
+
+test('the chat and Customize show their own results, but a lost connection is said for them too', () => {
+  const failures = sent('screens.preview');
+  failures.result({ id: 'a', applied: false, failure: 'Refused.' });
+  assert.equal(shown(failures), 0);
+  const lost = sent('chat.send');
+  lost.answer('a', gone);
+  assert.equal(at(lost, 'button'), CONNECTION_LOST);
+});
+
+test('the server sends the status line of a refusal with the result, and logs a report unchanged', async (t) => {
+  const store = new Store(tempProject());
+  const app = createApp({ store, llm: new NoModelLlm(), github: undefined, lookup: anyProgram });
+  await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  const address = app.server.address();
+  const base = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
+  const abort = new AbortController();
+  t.after(() => {
+    abort.abort();
+    app.server.close();
+  });
+  const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+    fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+
+  const reader = (await fetch(`${base}/a2ui/stream`, { signal: abort.signal })).body!.getReader();
+  await post('/a2ui/message', { version: '1.0', action: { id: 'one', name: 'spec.create', surfaceId: 'app', context: { title: '', open: false } } });
+  let text = '';
+  while (!/"id":"one","applied":false[^\n]*\n/.test(text)) text += new TextDecoder().decode((await reader.read()).value);
+  assert.match(text, /"actionResult":\{"id":"one","applied":false,"failure":"[^"]+"\}/);
+
+  assert.equal((await post('/api/activity', { text: CONNECTION_LOST })).status, 202);
+  assert.equal(store.activity().filter((entry) => entry.message === CONNECTION_LOST).length, 1);
+  assert.equal((await post('/api/activity', { text: 'x' }, { origin: 'http://elsewhere.example' })).status, 403);
+  assert.equal((await post('/api/activity', {})).status, 400);
+});

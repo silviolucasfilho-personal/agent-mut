@@ -34,7 +34,7 @@ export interface Context {
    * handler calls it to say `false` when it refuses without throwing, or `true` once it has accepted input before
    * work that takes long; otherwise the runtime answers when the handler ends (`true`) or throws (`false`).
    */
-  answer?: (applied: boolean, failure?: string) => void;
+  answer?: (applied: boolean, failure?: string, line?: string) => void;
   /**
    * The changes that the action being run has made so far, in words a person can read. `Runtime.run` starts it empty;
    * whoever changes the workspace adds to it, so that a failure that comes later names what was changed.
@@ -246,6 +246,7 @@ export class Runtime {
       store.log(owner, reply.trim().slice(0, 500));
       return true;
     } catch (error) {
+      context.answer?.(false, undefined, errorMessage(error));
       dashboard.status(`⚠ ${errorMessage(error)}`);
       store.log(owner, `failed: ${errorMessage(error)}`);
       return false;
@@ -262,14 +263,15 @@ export class Runtime {
    */
   dispatch(
     action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string; windowId?: string },
-    onResult?: (applied: boolean, failure?: string) => void,
+    onResult?: (applied: boolean, failure?: string, line?: string) => void,
   ): Promise<void> {
     let answered = false;
     const answer = onResult
-      ? (applied: boolean, failure?: string): void => {
+      ? (applied: boolean, failure?: string, line?: string): void => {
           if (answered) return;
           answered = true;
-          onResult(applied, failure);
+          if (line === undefined) onResult(applied, failure);
+          else onResult(applied, failure, line);
         }
       : undefined;
     return this.context.dashboard.trackAction(action.name.slice(0, 80), async () => {
@@ -304,6 +306,7 @@ export class Runtime {
     const customizeControl = CUSTOMIZE_ACTIONS.includes(action.name) && action.surfaceId !== undefined && dashboard.isCustomizeControl(action.surfaceId, action.sourceComponentId);
     if (action.surfaceId !== undefined && dashboard.isGeneratedSurface(action.surfaceId) && !SCREEN_ACTIONS.includes(action.name) && !saveButton && !customizeControl) {
       store.log('runtime', `refused the action \`${action.name.slice(0, 80)}\` from the generated screen ${action.surfaceId.slice(0, 80)}`);
+      answer?.(false, undefined, screenRefused(action.name.slice(0, 80)));
       dashboard.status(`⚠ ${screenRefused(action.name.slice(0, 80))}`);
       return false;
     }
@@ -327,6 +330,7 @@ export class Runtime {
         failAction(request, entry.agent.name, unexpectedFailure(applied ? { outcome: 'done', changes: request.changes } : { outcome: 'nothing' }), { applied, detail: error });
         return applied;
       }
+      answer?.(false, undefined, errorMessage(error));
       dashboard.status(`⚠ ${errorMessage(error)}`);
       dashboard.redrawBoard();
       store.log(entry.agent.name, `failed: ${errorMessage(error)}`);
