@@ -12,6 +12,8 @@ import { SYSTEM_PREFIX } from './customize.ts';
 export const SCREEN_SIZE = 60_000;
 /** As deep as the renderer draws. */
 const MAX_DEPTH = 40;
+/** The property of each input whose binding the renderer writes to (`web/renderer.js`). */
+const WRITTEN_PROPS: Record<string, string> = { TextField: 'value', CheckBox: 'value', ChoicePicker: 'value', Tree: 'selected' };
 
 /** The one message of a screen that is refused. */
 export const screenMessage = (problems: string[]): string => `The screen could not be built: ${problems.join('; ')}.`;
@@ -52,7 +54,8 @@ function bindingsOf(value: unknown, found: string[], depth = 0): void {
 /**
  * The paths that are not in `data`, resolved as the renderer resolves them. A path inside a list row is relative to the
  * row: it is there when at least one row has it (all rows of all outer lists together), and it is not checked when
- * there is no row. A path that holds an empty value, null or an empty list is there.
+ * there is no row. A path that holds an empty value, null or an empty list is there. So is a path that an input of the
+ * screen writes, and what holds it: an input bound to a new path is how a screen collects input.
  */
 function bindingProblems(components: Component[], data: unknown): string[] {
   const byId = new Map(components.map((component) => [component.id, component]));
@@ -85,13 +88,23 @@ function bindingProblems(components: Component[], data: unknown): string[] {
   };
   walk('root', [''], 0);
 
+  const written = [...scopes].flatMap(([id, at]) => {
+    const component = byId.get(id)!;
+    const property = WRITTEN_PROPS[component.component];
+    const binding = property ? component[property] : undefined;
+    if (!isObject(binding) || typeof binding['@path'] !== 'string') return [];
+    const path = binding['@path'];
+    return path.startsWith('/') ? [path] : [...at].map((scope) => absolutePointer(path, scope));
+  });
+  const isWritten = (place: string): boolean => written.some((target) => target === place || target.startsWith(`${place}/`));
+
   const problems = new Set<string>();
   for (const [id, at] of scopes) {
     const component = byId.get(id)!;
     const missing = (path: string): boolean => {
       if (!path.startsWith('/') && at.size === 0) return false;
       const places = path.startsWith('/') ? [path] : [...at].map((scope) => absolutePointer(path, scope));
-      return places.every((place) => getPointer(data, place) === undefined);
+      return places.every((place) => getPointer(data, place) === undefined && !isWritten(place));
     };
     const paths: string[] = [];
     for (const [key, value] of Object.entries(component)) if (key !== 'children' && key !== 'view') bindingsOf(value, paths);

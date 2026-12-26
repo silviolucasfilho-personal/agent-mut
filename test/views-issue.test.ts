@@ -278,10 +278,12 @@ test('views that do not fit in the issue stay local, and the issue stays as it w
   viewsOf(store).save({ name: 'Small', source: 'ask', components: screen('1') });
   await syncAll(store, github);
   const before = viewIssues(github)[0]!.body;
-  viewsOf(store).save({ name: 'Large', source: 'ask', components: screen('x'.repeat(70_000)) });
+  // Each is under the size limit of a screen; together they are over what an issue holds.
+  viewsOf(store).save({ name: 'Large', source: 'ask', components: screen('x'.repeat(40_000)) });
+  viewsOf(store).save({ name: 'Larger', source: 'ask', components: screen('y'.repeat(40_000)) });
   const report = await syncAll(store, github);
   assert.match(report.notes.join(' '), /The views were not shared/);
   assert.equal(viewIssues(github)[0]!.body, before);
   await syncAll(store, github);
-  assert.deepEqual(names(store), ['Large', 'Small']);
+  assert.deepEqual(names(store), ['Large', 'Larger', 'Small']);
 });

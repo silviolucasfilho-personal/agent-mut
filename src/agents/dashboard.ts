@@ -985,8 +985,9 @@ export class Dashboard {
     this.checkScreen(components, this.generatedData());
     const surfaceId = `${GENERATED_PREFIX}${Date.now().toString(36)}`;
     const savable = 'source' in from;
-    // A saved screen is bound to its views when its surface decorates it; the others here.
-    const shown = savable ? bindViews(withSaveBar(components, surfaceId)) : components;
+    // A saved screen is bound to its views when its surface decorates it; the others here, before the bar renames
+    // `root`: the rows under `/views` are kept by the model's ids.
+    const shown = savable ? withSaveBar(bindViews(components), surfaceId) : components;
     // A screen that uses an id of the bar is a duplicate here, and is rejected.
     const wrapped = savable ? validateComponents(shown, { requireRoot: true }) : [];
     if (wrapped.length > 0) throw new Error(screenMessage(wrapped));

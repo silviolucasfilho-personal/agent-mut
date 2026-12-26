@@ -596,8 +596,8 @@ is read on, and its screen is ignored like its reply.
 **One check for every generated screen.** The chat, the Ask box (also `assistant.prompt`), *Save screen* and reopening a
 saved screen check the same things: the catalog (component names, properties, references and `root`), at most 60,000
 characters of components as JSON, no id that starts with `sys_`, only the actions above, and that every binding's path is
-in the data the screen gets (an empty value is fine; inside a list row the path must be in at least one row, and is not
-checked without rows). A screen that fails is not shown or saved, and one message names every problem, such as "The
+in the data the screen gets (an empty value is fine, and so is a new path that an input of the screen writes; inside a
+list row the path must be in at least one row, and is not checked without rows). A screen that fails is not shown or saved, and one message names every problem, such as "The
 screen could not be built: too large.". In the chat the reply is kept with that message as one more line.
 
 A flow change that the chat or the Ask box proposes keeps the critics and critic rounds that it leaves out (or gives as

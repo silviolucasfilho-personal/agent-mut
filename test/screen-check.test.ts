@@ -148,6 +148,38 @@ test('a list of a generated screen says when its view hides every row, and not w
   }
 });
 
+test('a list at the root of a generated screen with a view shows the rows its view keeps', async () => {
+  const components = [
+    { id: 'root', component: 'List', children: { path: '/specs', componentId: 'row' }, view: { filter: { field: 'title', op: 'eq', value: 'Login' } } },
+    { id: 'row', component: 'Text', text: { '@path': 'title' } },
+  ];
+  const { store, surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'ok', operations: [{ op: 'showSurface', components }] }]) });
+  store.createSpec({ title: 'Login' });
+  await act('assistant.prompt', { prompt: 'a screen' });
+  const id = generatedOf(surfaces)[0]!;
+  assert.match(renderMarkdown(surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === id)!).markdown, /- Login/);
+});
+
+test('a saved screen whose inputs are bound to paths without data still opens', async () => {
+  const components = [
+    { id: 'root', component: 'Column', children: ['name', 'done', 'pick', 'echo', 'rows'] },
+    { id: 'name', component: 'TextField', label: 'Name', value: { '@path': '/form/name' } },
+    { id: 'done', component: 'CheckBox', label: 'Done', value: { '@path': '/form/done' } },
+    { id: 'pick', component: 'ChoicePicker', options: [{ label: 'A', value: 'a' }], value: { '@path': '/choice' } },
+    { id: 'echo', component: 'Text', text: { '@path': '/form/name' } },
+    { id: 'rows', component: 'List', children: { path: '/columns', componentId: 'note' } },
+    { id: 'note', component: 'TextField', label: 'Note', value: { '@path': 'note' } },
+  ];
+  const dir = tempProject();
+  const folder = join(dir, '.agent-mut', 'views', 'screens');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'form.json'), JSON.stringify({ name: 'Form', source: 'ask', savedAt: '2026-01-01T00:00:00.000Z', components }));
+  const { surfaces, act } = workspace({ dir });
+  await act('screens.open', { id: 'form' });
+  assert.equal(statusOf(surfaces), 'Opened the screen "Form".');
+  assert.equal(generatedOf(surfaces).length, 1);
+});
+
 test('the Screens tab says when its view hides every saved screen, and not when none is saved', async () => {
   const { surfaces, dashboard, act } = workspace();
   dashboard.views.saveCustomization('screens', [{ op: 'data', target: 'screens_rows', prop: 'children', view: { filter: { field: 'name', op: 'eq', value: 'none such' } } }]);

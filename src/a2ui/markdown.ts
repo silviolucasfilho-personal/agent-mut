@@ -152,6 +152,8 @@ class Renderer {
   inline(id: string, scope: string, depth = 0): string {
     const component = this.byId.get(id);
     if (!component || depth > MAX_DEPTH) return '';
+    const hidden = this.text(component.hiddenText, scope);
+    if (hidden && this.children(component, scope).length === 0) return `_${oneLine(hidden)}_`;
     switch (component.component) {
       case 'Text': {
         const plain = component.plain === true;
