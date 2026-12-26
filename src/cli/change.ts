@@ -10,6 +10,8 @@ import type { Json, JsonObject } from '../a2ui/protocol.ts';
 import { inputRefusal } from '../agents/action-registry.ts';
 import type { Llm } from '../agents/llm.ts';
 import { APP_SURFACE } from '../agents/dashboard.ts';
+import { refusedRequest } from '../core/failures.ts';
+import { inputReason } from './report.ts';
 import { Store } from '../core/store.ts';
 import type { GitHub } from '../github/gh.ts';
 import { createApp, runAndReport } from '../server.ts';
@@ -51,7 +53,7 @@ export const TRIED_ON_A_COPY = new Set([
 export async function dryRun(options: { store: Store; github: GitHub | undefined; llm: Llm }, name: string, input: JsonObject): Promise<Outcome> {
   const { store } = options;
   const refusal = inputRefusal(name, input);
-  if (refusal) return { code: 1, text: `${refusal}\nNothing was changed.` };
+  if (refusal) return { code: 1, text: refusedRequest({ outcome: 'nothing' }, { reason: inputReason(refusal) }).text };
   if (!TRIED_ON_A_COPY.has(name)) {
     return { code: 0, text: `Dry run: ${name} was accepted. Its input is valid. It starts agents, calls a model, reaches GitHub or changes only what is shown, so it was not run. Nothing was changed.` };
   }
@@ -83,7 +85,7 @@ export async function applyChange(
 ): Promise<Outcome & { route: 'the running workspace' | 'the files' }> {
   const { store, port } = options;
   const refusal = inputRefusal(name, input);
-  if (refusal) return { code: 1, text: refusal, route: 'the files' };
+  if (refusal) return { code: 1, text: refusedRequest({ outcome: 'nothing' }, { reason: inputReason(refusal) }).text, route: 'the files' };
   if (await liveSnapshot(port, store.projectDir)) {
     const { report, error } = await postAction(port, APP_SURFACE, name, input as Json);
     if (!report) return { code: 1, text: error ?? 'The workspace did not answer.', route: 'the running workspace' };

@@ -100,7 +100,7 @@ test('act refuses a wrong input with exit 1 and names the field', async () => {
   const dir = tempProject();
   const wrong = await cli(dir, ['act', 'spec.move', '{"card":3,"column":"build"}']);
   assert.equal(wrong.code, 1);
-  assert.match(wrong.stderr, /field card: got 3; expected a non-empty string/);
+  assert.match(wrong.stderr, /^The request was refused\. The input of spec\.move is not accepted: field card: got 3; expected a non-empty string\. Nothing was changed\./);
   const missing = await cli(dir, ['act', 'spec.create', '{}']);
   assert.equal(missing.code, 1);
   assert.match(missing.stderr, /field title: missing; expected a non-empty string/);
@@ -136,7 +136,8 @@ test('actions refuses an unknown name with exit 1 and the close names', async ()
   const dir = tempProject();
   const unknown = await cli(dir, ['actions', 'spec.mvoe']);
   assert.equal(unknown.code, 1);
-  assert.match(unknown.stderr, /unknown action: spec\.mvoe/);
+  assert.match(unknown.stderr, /^The request was refused\. The app does not know this action\. /);
+  assert.match(unknown.stderr, /You asked for "spec\.mvoe"\./);
   assert.match(unknown.stderr, /Close names: .*spec\.move/);
 });
 

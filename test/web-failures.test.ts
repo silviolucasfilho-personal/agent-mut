@@ -161,6 +161,21 @@ test('the close control keeps Enter and Space from the control around it', async
   assert.match(element, /onkeydown: \(event\) => \{\s*if \(event\.key === 'Enter' \|\| event\.key === ' '\) event\.stopPropagation\(\);/);
 });
 
+test('a chat message sent with Enter has its failure at the Send button, as one sent with a click', async () => {
+  const renderer = await readFile(new URL('../web/renderer.js', import.meta.url), 'utf8');
+  // A click: `fire` sends from the place of the Button.
+  assert.match(renderer, /const place = placeOf\(surface, component, scope\);\s*failures\.act\(place\);/);
+  // Enter: the place of the Send button, `chat_send`.
+  const send = renderer.slice(renderer.indexOf('send: (text) => {'), renderer.indexOf('Enter in a one-line field'));
+  assert.match(send, /const place = placeOf\(surface, \{ id: 'chat_send' \}, ''\);/);
+  assert.match(send, /sendAction\(surface, 'chat_send', 'chat\.send', \{ text \}, undefined, place\);/);
+  // What cannot be sent stands at that place either way.
+  const failures = createFailures();
+  failures.send('a', 'chat|chat_send|', 'chat.send');
+  failures.answer('a', gone);
+  assert.equal(at(failures, 'chat|chat_send|'), CONNECTION_LOST);
+});
+
 test('each action that cannot reach the server shows the connection-lost message', () => {
   const failures = createFailures();
   failures.streamError();

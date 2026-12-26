@@ -131,8 +131,10 @@ agent-mut act spec.move '{"card": "s3", "column": "plan"}'
 agent-mut act flow.add '{"title": "QA", "columns": {"@path": "/flow/columns"}}'
 ```
 
-`act` prints the status line the agents answer with and exits with 1 when they
-refuse. `{"@path": "/pointer"}` in a context is replaced by the current value at
+`act` waits for the action's result, prints the status line the agents answer with, and exits with 1 when nothing was
+applied, with the failure on stderr. A lost connection exits with 1 too: the outcome is unknown. Every command that
+fails prints the public message to stderr and exits with 1, wrong arguments included. A command without a running
+workspace keeps the raw detail back; `AGENT_MUT_DEBUG=1` prints it after the message. `{"@path": "/pointer"}` in a context is replaced by the current value at
 that place of the interface's data, as a button does.
 
 A request is never dropped without a word: an empty or unreadable answer of a model, an unknown action, a column or
@@ -201,7 +203,7 @@ agent-mut chat                                            # on a terminal: a con
 It prints the reply, then "Read: …" when the chat looked something up, then
 `Screen: <title>` when the answer rendered a screen (the command line does not open it), then each
 proposal with its title, its body and the `agent-mut act chat.accept` command that adds
-it. It exits with 1 and the reason on stderr when the chat fails, and with 2 and the
+it. It exits with 1 and the reason on stderr when the chat fails, and with 1 and the
 usage when there is no message and no terminal. Several arguments are one message; a
 message argument wins over stdin. On a terminal without a message, it prints the last 6
 messages with their role, then sends each line you type and prints the answer, until
@@ -1352,7 +1354,7 @@ agent-mut activity --json -n 200                      # each line as stored, one
 
 `agent-mut activity` reads `.agent-mut/activity.jsonl`, also while a workspace runs, and matches `--agent` and
 `--grep` exactly as the tab's *Agent* and *Filter* do (both use `src/core/activity.ts`). `-n` (60 by default) must be
-a whole number above 0, otherwise the command prints an error and exits with 2; it shows no more than the log holds.
+a whole number above 0, otherwise the command prints an error and exits with 1; it shows no more than the log holds.
 Without a log it prints nothing and exits with 0. A line of the file that does not parse is skipped, here and in the
 tab.
 
@@ -1500,7 +1502,7 @@ agent-mut insights                                  # the last 7 days, as text, 
 agent-mut insights --days 1 --json                  # the figures as JSON, with each spec's title
 ```
 
-`--days` takes a whole number above 0 (7 by default); anything else prints an error and exits with 2.
+`--days` takes a whole number above 0 (7 by default); anything else prints an error and exits with 1.
 
 ### The history of a spec
 

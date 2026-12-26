@@ -22,7 +22,7 @@ import { actionsCommand } from '../src/cli/actions.ts';
 import { skillInstall } from '../src/cli/skill.ts';
 import { mcpInstall } from '../src/cli/mcp-install.ts';
 import { homedir } from 'node:os';
-
+import { failError, holdDetail, refuse, showDetail } from '../src/cli/report.ts';
 // The only place that reads the environment for Langfuse. Every other module receives the client.
 let langfuse: Langfuse = noopLangfuse;
 /** Reads traces back for `langfuse traces | show | web` and the Spec panel's link; undefined when Langfuse is off. */
@@ -71,6 +71,8 @@ async function main(): Promise<number> {
   }
 
   const command = positionals[0] ?? 'serve';
+  // The stderr of a running server is its log; any other command keeps the raw detail of a failure back.
+  if (command !== 'serve' && !(command === 'mcp' && positionals[1] === 'serve')) holdDetail();
   // Before the shared set-up, which may create `.agent-mut/` and save the repository: doctor only reads.
   if (command === 'doctor') {
     return await doctor({ cwd: process.cwd(), port: Number(values.port), repo: values.repo, noGithub: values['no-github'], json: values.json });
@@ -84,10 +86,7 @@ async function main(): Promise<number> {
   }
   // The skill is generated from the registry too; it needs no workspace.
   if (command === 'skill') {
-    if (positionals[1] !== 'install') {
-      process.stderr.write('Usage: agent-mut skill install [--harness <id>] [--global]\n');
-      return 1;
-    }
+    if (positionals[1] !== 'install') return refuse(undefined, { help: 'Usage: agent-mut skill install [--harness <id>] [--global]' });
     const result = skillInstall({ cwd: process.cwd(), home: homedir(), harness: values.harness, global: values.global === true });
     process.stdout.write(result.stdout);
     process.stderr.write(result.stderr);
@@ -164,16 +163,26 @@ async function main(): Promise<number> {
     case 'insights':
       return await commands.insightsCommand(ctx);
     default:
-      process.stderr.write(`Unknown command: ${command}\n\n${HELP}`);
-      return 2;
+      return refuse(`Unknown command: ${command}.`, { help: `\n${HELP}` });
   }
 }
 
+/** An error that nothing caught: wrong options are a refused request, anything else an unexpected failure. */
+function uncaught(error: unknown): void {
+  const code = (error as { code?: unknown } | null)?.code;
+  const exit =
+    typeof code === 'string' && code.startsWith('ERR_PARSE_ARGS')
+      ? refuse((error as Error).message, { help: 'agent-mut --help lists the commands and their options.' })
+      : failError(error);
+  void closeLangfuse().finally(() => process.exit(exit));
+}
+
+// Also for what is thrown outside `main`'s own promise.
+process.on('uncaughtException', uncaught);
+process.on('unhandledRejection', uncaught);
+
 // The traces still waiting are sent before a one-shot command exits.
-main().then(
-  (code) => closeLangfuse().finally(() => process.exit(code)),
-  (error) => {
-    process.stderr.write(`agent-mut failed: ${error instanceof Error ? error.message : String(error)}\n`);
-    closeLangfuse().finally(() => process.exit(1));
-  },
-);
+main().then((code) => {
+  showDetail();
+  return closeLangfuse().finally(() => process.exit(code));
+}, uncaught);

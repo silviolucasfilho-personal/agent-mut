@@ -305,8 +305,15 @@ export function translateReason(reason: string): { sentence: string; raw?: strin
   return found ? { sentence: found[1] } : { sentence: GENERAL_REASON, raw: reason };
 }
 
+let writeServerLog = (line: string): void => void process.stderr.write(`${line}\n`);
+
+/** Replaces where the server log goes: a command without a workspace holds it back (`src/cli/report.ts`). */
+export function setServerLog(write: (line: string) => void): void {
+  writeServerLog = write;
+}
+
 /** Writes the raw detail (an error or a text) of `agent` to the server log only, which is the process's stderr. */
-export function logDetail(agent: string, detail: unknown, serverLog: (line: string) => void = (line) => void process.stderr.write(`${line}\n`)): void {
+export function logDetail(agent: string, detail: unknown, serverLog: (line: string) => void = writeServerLog): void {
   serverLog(`agent-mut: ${agent}: ${detail instanceof Error ? (detail.stack ?? detail.message) : String(detail)}`);
 }
 

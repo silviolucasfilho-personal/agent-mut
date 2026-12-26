@@ -201,7 +201,7 @@ test('agent-mut run report prints the last run or one by id, --json the same sec
   const dir = tempProject();
   const none = await cli(dir, ['run', 'report']);
   assert.equal(none.code, 1);
-  assert.equal(none.stderr, 'No run yet.\n');
+  assert.equal(none.stderr, 'The request was refused. No run yet. Nothing was changed. Check what you asked for and try again.\n');
 
   const store = new Store(dir);
   store.createSpec({ title: 'Login', column: 'done', issue: 1 });
@@ -225,5 +225,5 @@ test('agent-mut run report prints the last run or one by id, --json the same sec
 
   const unknown = await cli(dir, ['run', 'report', 'nope']);
   assert.equal(unknown.code, 1);
-  assert.equal(unknown.stderr, 'No run nope.\n');
+  assert.equal(unknown.stderr, 'The request was refused. No run nope. Nothing was changed. Check what you asked for and try again.\n');
 });
