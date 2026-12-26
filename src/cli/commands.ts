@@ -23,9 +23,10 @@ import { insightsText } from '../agents/views/insights.ts';
 import type { Store } from '../core/store.ts';
 import { stripLocalPaths, useProjectPaths } from '../core/local-paths.ts';
 import { ViewStore, savedAtLabel, sourceLabel, viewsDir } from '../core/views.ts';
+import { GitHubRateLimitError } from '../github/gh.ts';
 import type { GitHub } from '../github/gh.ts';
+import { PlainRefusal, UnsettledRefusal } from '../core/refusal.ts';
 import { connectProject, describeReport, syncAll } from '../github/sync.ts';
-import { legacyText } from '../github/roles.ts';
 import { flushOutbox } from '../github/outbox.ts';
 import { createApp, runAndReport } from '../server.ts';
 import type { ActionReport, App } from '../server.ts';
@@ -46,7 +47,10 @@ import { showCommand, tracesCommand, webCommand } from '../langfuse-commands.ts'
 import type { CommandResult } from '../langfuse-commands.ts';
 import type { OPTIONS } from './help.ts';
 import { anthropicApi } from './connect.ts';
-import { liveBoard, liveSnapshot, liveSteps, postAction, printBoard, stdinText, workingLines } from './live.ts';
+import { liveBoard, liveSnapshot, liveSteps, postAction, printBoard, sendAction, stdinText, workingLines } from './live.ts';
+import { closeNames } from './actions.ts';
+import { fail, failError, failedStatus, inputReason, printStatus, refuse, showDetail } from './report.ts';
+import { logDetail, refusedRequest, unexpectedFailure } from '../core/failures.ts';
 import { applyChange, dryRun } from './change.ts';
 import { onStopSignal } from './signals.ts';
 import { serveMcp } from '../mcp/server.ts';
@@ -79,15 +83,9 @@ export interface CommandContext {
 
 export async function serve(ctx: CommandContext): Promise<number> {
   const { values, port, store, github, langfuse, langfuseReader, newLlm, closeLangfuse } = ctx;
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    process.stderr.write(`Invalid port: ${values.port}\n`);
-    return 2;
-  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return refuse(`Invalid port: ${values.port}.`);
   const interval = Number(values['sync-interval']);
-  if (!Number.isFinite(interval) || interval < 15) {
-    process.stderr.write(`Invalid --sync-interval: ${values['sync-interval']} (seconds, at least 15)\n`);
-    return 2;
-  }
+  if (!Number.isFinite(interval) || interval < 15) return refuse(`Invalid --sync-interval: ${values['sync-interval']} (seconds, at least 15).`);
   // The web app is one peer for as long as it serves.
   const peer = github && busFor(store, github, { id: newPeerId(), harness: 'web', agent: process.env.AGENT_MUT_AGENT });
   const app = createApp({
@@ -103,9 +101,7 @@ export async function serve(ctx: CommandContext): Promise<number> {
     autoSync: { intervalMs: interval * 1000, ...(values['no-auto-sync'] ? { enabled: false } : {}) },
   });
   app.server.on('error', (error: NodeJS.ErrnoException) => {
-    const reason = error.code === 'EADDRINUSE' ? `port ${port} is already in use; choose another with --port` : error.message;
-    process.stderr.write(`agent-mut could not start: ${reason}\n`);
-    process.exit(1);
+    process.exit(error.code === 'EADDRINUSE' ? refuse(`agent-mut could not start: port ${port} is already in use; choose another with --port.`) : failError(error, { changed: { outcome: 'nothing' } }));
   });
   // Loopback only: the workspace is for this machine.
   app.server.listen(port, '127.0.0.1', () => {
@@ -125,10 +121,7 @@ export async function serve(ctx: CommandContext): Promise<number> {
 /** `agent-mut mcp serve`: the MCP server over stdio, until the harness closes its input or a signal stops it. */
 export async function mcp(ctx: CommandContext, share: (store: Store) => Promise<string | undefined>): Promise<number> {
   const { values, positionals, port, store, github, langfuse, langfuseReader, newLlm } = ctx;
-  if (positionals[1] !== 'serve') {
-    process.stderr.write('Usage: agent-mut mcp serve [--project <dir>] | mcp install|uninstall [--harness <id>] [--global] [--dry-run]\n');
-    return 2;
-  }
+  if (positionals[1] !== 'serve') return refuse(undefined, { help: 'Usage: agent-mut mcp serve [--project <dir>] | mcp install|uninstall [--harness <id>] [--global] [--dry-run]' });
   // stdout carries the protocol only: whatever else would be printed there goes to stderr.
   const stdout = process.stdout.write.bind(process.stdout);
   process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
@@ -146,7 +139,9 @@ export async function mcp(ctx: CommandContext, share: (store: Store) => Promise<
   return 0;
 }
 
-const BAD_AGENT = 'AGENT_MUT_AGENT is not an agent name (lower-case letters, digits and "-", and not "all").';
+const NO_REPOSITORY = 'No GitHub repository was found. Run inside a repository that `gh` can reach, or pass --repo.';
+
+const BAD_AGENT ='AGENT_MUT_AGENT is not an agent name (lower-case letters, digits and "-", and not "all").';
 
 function busFor(store: Store, github: GitHub, peer: { id: string; harness: string; agent?: string }): Bus {
   // A server or a run goes on without the name, and says so; `agent-mut bus` refuses it before this.
@@ -163,37 +158,43 @@ export async function bus(
 ): Promise<number> {
   const { values, positionals, port, store, github } = ctx;
   const name = positionals[1] ?? '';
-  if (!Object.hasOwn(BUS_OPS, name)) {
-    err(`Usage: agent-mut bus ${Object.keys(BUS_OPS).join('|')} [json] [--json]\n`);
-    return 2;
-  }
+  const help = `Usage: agent-mut bus ${Object.keys(BUS_OPS).join('|')} [json] [--json]`;
+  if (!Object.hasOwn(BUS_OPS, name)) return refuse(undefined, { help, err });
   let args: unknown;
   try {
     args = JSON.parse(positionals[2] ?? ((name === 'send' ? await stdinText() : '') || '{}'));
   } catch {
-    err('The input is not valid JSON.\n');
-    return 2;
+    return refuse('The input is not valid JSON.', { help, err });
   }
-  if (args === null || typeof args !== 'object' || Array.isArray(args)) {
-    err('The input must be a JSON object.\n');
-    return 2;
-  }
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) return refuse('The input must be a JSON object.', { help, err });
   try {
-    if (env.AGENT_MUT_AGENT && !isAgentName(env.AGENT_MUT_AGENT)) throw new Error(BAD_AGENT);
+    if (env.AGENT_MUT_AGENT && !isAgentName(env.AGENT_MUT_AGENT)) throw new PlainRefusal(BAD_AGENT);
     const peer = github && busFor(store, github, { id: cliPeerId(store.dir, env), harness: 'cli', agent: env.AGENT_MUT_AGENT });
     let { text, data } = await runBusOp(peer, name, args as JsonObject);
     // A move made while a workspace runs is claimed by the workspace: it is asked to release the claim of its peer.
     if (name === 'release' && data.released === false && port !== undefined && (await liveSnapshot(port, store.projectDir))) {
       const { report, error } = await postAction(port, APP_SURFACE, 'spec.release', { id: String(data.spec) });
-      if (!report || report.status?.startsWith('⚠')) throw new Error(error ?? report?.status ?? 'The workspace did not answer.');
+      const failed = report ? failedStatus(report.status) : error;
+      // The public text already: printed as it is.
+      if (!report || failed !== undefined) {
+        err(`${failed}\n`);
+        showDetail(err);
+        return 1;
+      }
       text = report.status ?? 'Done.';
       data = { ...data, released: text.startsWith('Released') };
     }
     out(`${values.json ? JSON.stringify(data, null, 2) : text}\n`);
     return 0;
   } catch (error) {
-    err(`${error instanceof Error ? error.message : String(error)}\n`);
-    return 1;
+    // The bus words its own refusals itself; anything else follows the standard.
+    if (error instanceof PlainRefusal) return refuse(inputReason(error.message), { err, changed: { outcome: error instanceof UnsettledRefusal ? 'unknown' : 'nothing' } });
+    // The limit may be reached after some writes, and the error holds what `gh` printed.
+    if (error instanceof GitHubRateLimitError) {
+      logDetail('cli', error);
+      return refuse("GitHub's rate limit is reached; try again later.", { err, changed: { outcome: 'unknown' } });
+    }
+    return failError(error, { err });
   }
 }
 
@@ -201,6 +202,7 @@ export async function bus(
 async function dryRunCommand(ctx: CommandContext, name: string, input: JsonObject): Promise<number> {
   const outcome = await dryRun({ store: ctx.store, github: ctx.github, llm: ctx.newLlm(ctx.values.model) }, name, input);
   (outcome.code === 0 ? process.stdout : process.stderr).write(`${outcome.text}\n`);
+  if (outcome.code !== 0) showDetail();
   return outcome.code;
 }
 
@@ -213,33 +215,34 @@ export async function config(ctx: CommandContext): Promise<number> {
   const verb = positionals[1];
   if (verb === 'get') {
     const found = lookup(configOf(store), positionals[2]);
-    if (!found.found) {
-      process.stderr.write(`${found.error}\n`);
-      return 1;
-    }
+    if (!found.found) return refuse(found.error);
     process.stdout.write(`${JSON.stringify(found.value, null, 2)}\n`);
     return 0;
   }
-  if (verb !== 'set' || positionals[2] === undefined || positionals[3] === undefined) {
-    process.stderr.write('Usage: agent-mut config get [path] | config set <path> <json> [--dry-run]\n');
-    return 2;
-  }
+  if (verb !== 'set' || positionals[2] === undefined || positionals[3] === undefined) return refuse(undefined, { help: 'Usage: agent-mut config get [path] | config set <path> <json> [--dry-run]' });
   let value: unknown;
   try {
     value = JSON.parse(positionals[3]);
   } catch {
-    process.stderr.write(`The value is not valid JSON: ${positionals[3]}\n`);
-    return 2;
+    return refuse(`The value is not valid JSON: ${positionals[3]}.`);
   }
   const planned = plan(positionals[2], value);
-  if ('refusal' in planned) {
-    process.stderr.write(`${planned.refusal}\nNothing was changed.\n`);
-    return 1;
-  }
+  if ('refusal' in planned) return refuse(inputReason(planned.refusal));
   const { name, input } = planned.plan;
   if (values['dry-run']) return await dryRunCommand(ctx, name, input as JsonObject);
   const outcome = await applyChange({ store, github, llm: newLlm(values.model), port }, name, input as JsonObject);
-  (outcome.code === 0 ? process.stdout : process.stderr).write(`${outcome.text}${outcome.code === 0 ? ` (through ${outcome.route}; run \`agent-mut sync\` to share it)` : '\nNothing was changed.'}\n`);
+  if (outcome.code === 0) {
+    // A partial failure: its message on stderr, the change that was made on stdout.
+    if (outcome.failure !== undefined) {
+      process.stderr.write(`${outcome.failure}\n`);
+      showDetail();
+    }
+    process.stdout.write(`${outcome.text} (through ${outcome.route}; run \`agent-mut sync\` to share it)\n`);
+  } else {
+    const text = outcome.text.replace(/^⚠\s*/, '');
+    process.stderr.write(`${text}${text.includes('Nothing was changed') ? '' : '\nNothing was changed.'}\n`);
+    showDetail();
+  }
   return outcome.code;
 }
 
@@ -252,13 +255,9 @@ export async function sync(ctx: CommandContext): Promise<number> {
       process.stderr.write(`${error}\n`);
       return 1;
     }
-    process.stdout.write(`${report.status ?? 'Done.'}\n`);
-    return report.status?.startsWith('⚠') ? 1 : 0;
+    return printStatus(report);
   }
-  if (!github) {
-    process.stderr.write('No GitHub repository was found. Run inside a repository that `gh` can reach, or pass --repo.\n');
-    return 1;
-  }
+  if (!github) return refuse(NO_REPOSITORY);
   return await syncHere(ctx, github);
 }
 
@@ -277,19 +276,10 @@ async function syncHere(ctx: CommandContext, github: GitHub, options: { restore?
  */
 export async function rebuild(ctx: CommandContext): Promise<number> {
   const { values, positionals, port, store, github } = ctx;
-  if (values['dry-run'] || positionals.length > 1) {
-    process.stderr.write('Usage: agent-mut rebuild [--push-history] [--repo <owner/name>]\n');
-    return 2;
-  }
+  if (values['dry-run'] || positionals.length > 1) return refuse(undefined, { help: 'Usage: agent-mut rebuild [--push-history] [--repo <owner/name>]' });
   // A running workspace holds its state in memory and would not see the files written here.
-  if (await liveSnapshot(port, store.projectDir)) {
-    process.stderr.write('The workspace is running: stop it, then run `agent-mut rebuild`.\n');
-    return 1;
-  }
-  if (!github) {
-    process.stderr.write('No GitHub repository was found. Run inside a repository that `gh` can reach, or pass --repo.\n');
-    return 1;
-  }
+  if (await liveSnapshot(port, store.projectDir)) return refuse('The workspace is running: stop it, then run `agent-mut rebuild`.');
+  if (!github) return refuse(NO_REPOSITORY);
   const code = await syncHere(ctx, github, { restore: true });
   if (!values['push-history']) return code;
   const { history, problem } = await flushOutbox(store, github, { history: true });
@@ -313,10 +303,7 @@ export async function localPaths(
   err: (text: string) => void = (text) => void process.stderr.write(text),
 ): Promise<number> {
   const { store, github } = ctx;
-  if (!github) {
-    err('No GitHub repository was found. Run inside a repository that `gh` can reach, or pass --repo.\n');
-    return 1;
-  }
+  if (!github) return refuse(NO_REPOSITORY, { err });
   useProjectPaths(store.projectDir);
   try {
     const found = (await github.listPostedComments()).filter((comment) => stripLocalPaths(comment.body) !== comment.body);
@@ -324,8 +311,7 @@ export async function localPaths(
     out(found.length === 0 ? 'No comment holds a local path of this machine.\n' : `${count}:\n${found.map((comment) => comment.url).join('\n')}\n`);
     return 0;
   } catch (error) {
-    err(`${error instanceof Error ? error.message : String(error)}\n`);
-    return 1;
+    return failError(error, { changed: { outcome: 'nothing' }, err });
   }
 }
 
@@ -334,41 +320,32 @@ export async function project(ctx: CommandContext): Promise<number> {
   const { values, positionals, store, github } = ctx;
   const given = positionals[2];
   const number = given === undefined ? undefined : Number(given.replace(/^#/, ''));
-  if (positionals[1] !== 'connect' || values['dry-run'] || (number !== undefined && !(Number.isInteger(number) && number > 0))) {
-    process.stderr.write('Usage: agent-mut project connect [number]\n');
-    return 2;
-  }
-  if (!github) {
-    process.stderr.write('No GitHub repository was found. Run inside a repository that `gh` can reach, or pass --repo.\n');
-    return 1;
-  }
+  if (positionals[1] !== 'connect' || values['dry-run'] || (number !== undefined && !(Number.isInteger(number) && number > 0))) return refuse(undefined, { help: 'Usage: agent-mut project connect [number]' });
+  if (!github) return refuse(NO_REPOSITORY);
   try {
     process.stdout.write(`${await connectProject(store, github, number)}\n`);
     return 0;
   } catch (error) {
-    process.stderr.write(`${legacyText(error)}\n`);
-    return 1;
+    // A refusal of agent-mut says what to do in its own words; anything else, also a member's refusal, follows the standard.
+    if (error instanceof PlainRefusal) return refuse(error.message, { changed: { outcome: error instanceof UnsettledRefusal ? 'unknown' : 'nothing' } });
+    return failError(error);
   }
 }
 
 export async function specNew(ctx: CommandContext): Promise<number> {
   const { values, positionals, port, store, shareNow } = ctx;
   const title = positionals.slice(2).join(' ').trim();
-  if (positionals[1] !== 'new' || !title) {
-    process.stderr.write('Usage: agent-mut spec new <title>\n');
-    return 2;
-  }
+  if (positionals[1] !== 'new' || !title) return refuse(undefined, { help: 'Usage: agent-mut spec new <title>' });
   const body = await stdinText();
   if (values['dry-run']) return await dryRunCommand(ctx, 'spec.create', { title, body, open: false });
   if (await liveSnapshot(port, store.projectDir)) {
     // The running workspace owns the state: it creates the spec, saves it and shows it.
     const { report, error } = await postAction(port, APP_SURFACE, 'spec.create', { title, body, open: false });
-    if (!report || report.status?.startsWith('⚠')) {
-      process.stderr.write(`${error ?? report?.status}\n`);
+    if (!report) {
+      process.stderr.write(`${error}\n`);
       return 1;
     }
-    process.stdout.write(`${report.status ?? 'Done.'}\n`);
-    return 0;
+    return printStatus(report);
   }
   const spec = store.createSpec({ title, body });
   process.stdout.write(`Created ${spec.id} "${spec.title}" in ${store.flow.columns[0]!.title}.\n`);
@@ -386,17 +363,13 @@ export async function render(ctx: CommandContext): Promise<number> {
   // `--file` shows one Markdown file in the Files tab, so it is that tab.
   let tab = values.tab;
   if (values.file !== undefined && (values.spec !== undefined || values.screen !== undefined || (tab !== undefined && tab.trim().toLowerCase() !== 'files'))) {
-    process.stderr.write('--file shows a file in the Files tab: it cannot be combined with --spec, --screen or another --tab.\n');
-    return 2;
+    return refuse('--file shows a file in the Files tab: it cannot be combined with --spec, --screen or another --tab.');
   }
   if (values.spec !== undefined) {
     // A spec is read from the files (the running workspace saves every change), so
     // that looking at one does not open a panel in somebody's browser.
     const spec = store.specByRef(values.spec);
-    if (!spec) {
-      process.stderr.write(`There is no spec "${values.spec}". Use its issue number (6, or '#6' in quotes) or, on this machine, its id (s3).\n`);
-      return 1;
-    }
+    if (!spec) return refuse(`There is no spec "${values.spec}". Use its issue number (6, or '#6' in quotes) or, on this machine, its id (s3).`);
     const app = local();
     app.runtime.context.dashboard.openSpec(spec.id);
     views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === EDITOR_SURFACE || view.surfaceId === ANSWER_SURFACE);
@@ -415,8 +388,7 @@ export async function render(ctx: CommandContext): Promise<number> {
     try {
       ({ surfaceId, name } = app.runtime.context.dashboard.openScreenNamed(values.screen));
     } catch (error) {
-      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-      return 1;
+      return failError(error, { changed: { outcome: 'nothing' } });
     }
     views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === surfaceId);
     source = `the saved screen "${name}", read from .agent-mut/views/screens`;
@@ -425,10 +397,7 @@ export async function render(ctx: CommandContext): Promise<number> {
     const app = local();
     const { dashboard } = app.runtime.context;
     const problem = values.file !== undefined ? dashboard.openFile(values.file) : dashboard.listFiles();
-    if (problem) {
-      process.stderr.write(`${problem}\n`);
-      return 1;
-    }
+    if (problem) return refuse(problem);
     tab ??= 'Files';
     views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === APP_SURFACE);
     source = values.file !== undefined ? 'the file, read from the project' : 'the files of the project';
@@ -463,25 +432,16 @@ export async function render(ctx: CommandContext): Promise<number> {
       views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === LANGFUSE_SURFACE);
       source = 'the Langfuse panel is not open; `agent-mut act langfuse.traces \'{"issue":"N"}\'` searches the traces';
     }
-    if (views.length === 0) {
-      process.stderr.write(`There is no surface "${values.surface}".\n`);
-      return 1;
-    }
+    if (views.length === 0) return refuse(`There is no surface "${values.surface}".`);
   }
   if (values.data !== undefined) {
     const value = getPointer(views[0]!.dataModel, values.data);
-    if (value === undefined) {
-      process.stderr.write(`There is no data at ${values.data}.\n`);
-      return 1;
-    }
+    if (value === undefined) return refuse(`There is no data at ${values.data}.`);
     process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
     return 0;
   }
   const rendered = views.map((view) => ({ view, ...renderMarkdown(view, { tab, actions: values.actions }) }));
-  if (tab !== undefined && !rendered.some((item) => item.tabFound)) {
-    process.stderr.write(`There is no tab "${tab}".\n`);
-    return 1;
-  }
+  if (tab !== undefined && !rendered.some((item) => item.tabFound)) return refuse(`There is no tab "${tab}".`);
   // With a tab asked for, the panels beside the main surface are left out.
   const shown = tab === undefined ? rendered : rendered.filter((item) => item.tabFound);
   const parts = shown.map((item) =>
@@ -525,21 +485,15 @@ export async function act(ctx: CommandContext): Promise<number> {
   const { values, positionals, port, store, github, langfuse, langfuseReader, newLlm, shareNow } = ctx;
   const name = positionals[1];
   const raw = positionals[2] ?? (await stdinText());
-  if (!name) {
-    process.stderr.write('Usage: agent-mut act <action> [json context]\n');
-    return 2;
-  }
+  const help = 'Usage: agent-mut act <action> [json context]';
+  if (!name) return refuse(undefined, { help });
   let context: Json;
   try {
     context = raw ? (JSON.parse(raw) as Json) : {};
   } catch {
-    process.stderr.write('The context is not valid JSON.\n');
-    return 2;
+    return refuse('The context is not valid JSON.', { help });
   }
-  if (context === null || typeof context !== 'object' || Array.isArray(context)) {
-    process.stderr.write('The context must be a JSON object.\n');
-    return 2;
-  }
+  if (context === null || typeof context !== 'object' || Array.isArray(context)) return refuse('The context must be a JSON object.', { help });
   const surfaceId = values.surface ?? APP_SURFACE;
   const dataOf = (views: SurfaceView[]): Json => views.find((view) => view.surfaceId === surfaceId)?.dataModel ?? {};
   const live = await liveSnapshot(port, store.projectDir);
@@ -549,49 +503,70 @@ export async function act(ctx: CommandContext): Promise<number> {
     return await dryRunCommand(ctx, name, resolveRefs(context, dataOf(views)) as JsonObject);
   }
   let report: ActionReport;
+  let applied: boolean;
+  let failure: string | undefined;
   let shared: string | undefined;
+  const unknownAction = (): number => {
+    const close = closeNames(name);
+    return fail(refusedRequest({ outcome: 'nothing' }, { unknownAction: true }), { help: `You asked for "${name}".\n${close.length > 0 ? `Close names: ${close.join(', ')}\n` : ''}agent-mut actions lists them all.` });
+  };
   if (live) {
     const resolved = resolveRefs(context, dataOf(surfacesOf(live)));
     const refusal = inputRefusal(name, resolved);
-    if (refusal) {
-      process.stderr.write(`${refusal}\n`);
-      return 1;
+    if (refusal) return refuse(inputReason(refusal));
+    const sent = await sendAction(port, surfaceId, name, resolved);
+    if (sent.end === 'lost') {
+      logDetail('cli', sent.detail);
+      return fail(unexpectedFailure({ outcome: sent.sent ? 'unknown' : 'nothing' }, { cause: 'lost connection' }));
     }
-    const posted = await postAction(port, surfaceId, name, resolved);
-    if (!posted.report) {
-      process.stderr.write(`${posted.error}\n`);
-      return 1;
+    if (sent.end === 'refused') {
+      if (sent.status === 404 && sent.error?.startsWith('unknown action')) return unknownAction();
+      // The server's message when the answer has one.
+      if (sent.error) {
+        process.stderr.write(`${sent.error}\n`);
+        return 1;
+      }
+      logDetail('cli', sent.detail ?? `the workspace answered ${sent.status}`);
+      return fail(unexpectedFailure({ outcome: 'unknown' }));
     }
-    report = posted.report;
+    if (sent.end === 'no answer') return fail(unexpectedFailure({ outcome: 'unknown' }));
+    ({ report, applied, failure } = sent);
   } else {
     // The reader serves the Traces section and the `traces` tools of the agents this action starts.
     // Moves and steps claim as the command line's saved peer, so that `bus release` can release them.
     const peer = github && busFor(store, github, { id: cliPeerId(store.dir, process.env), harness: 'cli', agent: process.env.AGENT_MUT_AGENT });
     const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined, bus: peer });
-    if (!app.runtime.has(name)) {
-      process.stderr.write(`unknown action: ${name}\n`);
-      return 1;
-    }
+    if (!app.runtime.has(name)) return unknownAction();
     const resolved = resolveRefs(context, dataOf(surfacesOf(app.surfaces.snapshot())));
     const refusal = inputRefusal(name, resolved);
-    if (refusal) {
-      process.stderr.write(`${refusal}\n`);
-      return 1;
-    }
-    report = await store.withOrigin('cli', () => runAndReport(app.runtime, { name, context: resolved as never }));
+    if (refusal) return refuse(inputReason(refusal));
+    // The action's result, as the stream of a workspace would carry it; the first one counts.
+    const results: Array<{ applied: boolean; failure: string | undefined }> = [];
+    report = await store.withOrigin('cli', () =>
+      runAndReport(app.runtime, { name, context: resolved as never }, (wasApplied, message, line) => {
+        results.push({ applied: wasApplied, failure: message ?? line });
+      }),
+    );
     // Nobody is left to finish the work once this process ends, so wait for the agents.
     while (store.running.size > 0 || runInProgress(app.runtime.context)) await new Promise((resolve) => setTimeout(resolve, 200));
     report.running = 0;
+    const result = results[0];
+    if (!result) return fail(unexpectedFailure({ outcome: 'unknown' }));
+    ({ applied, failure } = result);
     // A running workspace would share the change on its own; here it is done at once.
     if (name !== 'sync.run' && (report.applied || !report.status?.startsWith('⚠'))) shared = await shareNow();
   }
   const working = report.running > 0 ? ` An agent is still working on ${report.running} spec${report.running === 1 ? '' : 's'}; render again to see the result.` : '';
-  // A failure message goes to stderr; the exit code is 1 only when nothing was applied.
-  if (report.failure) process.stderr.write(`${report.failure}\n`);
-  const onlyFailure = report.failure !== undefined && report.status === `⚠ ${report.failure}`;
-  if (!onlyFailure) process.stdout.write(`${report.status ?? 'Done.'}${working}${shared ? `\n${shared}` : ''}\n`);
-  if (report.failure) return report.applied ? 0 : 1;
-  return report.status?.startsWith('⚠') ? 1 : 0;
+  // An action that says it failed in the status line only.
+  const onlyStatus = failure === undefined && applied ? failedStatus(report.status) : undefined;
+  // A failure message goes to stderr; a silent failure still gets one.
+  const message = failure ?? onlyStatus ?? (applied ? undefined : unexpectedFailure({ outcome: 'nothing' }).text);
+  if (message !== undefined) process.stderr.write(`${message}\n`);
+  // The result goes to stdout: not the status line that only repeats the failure, and no "Done." for nothing done.
+  const status = message !== undefined && report.status === `⚠ ${message}` ? undefined : (report.status ?? (applied ? 'Done.' : undefined));
+  if (status !== undefined) process.stdout.write(`${status}${working}${shared ? `\n${shared}` : ''}\n`);
+  showDetail();
+  return applied && onlyStatus === undefined ? 0 : 1;
 }
 
 export async function run(ctx: CommandContext): Promise<number> {
@@ -599,8 +574,7 @@ export async function run(ctx: CommandContext): Promise<number> {
   const verb = positionals[1] ?? 'status';
   if (verb === 'report') return runReportCommand(store, positionals[2], values.json === true);
   if (!['start', 'stop', 'status'].includes(verb)) {
-    process.stderr.write('Usage: agent-mut run [start|stop|status] [--max-specs <n>] [--max-rounds <n>] [--max-parallel <n>] | run report [id] [--json]\n');
-    return 2;
+    return refuse(undefined, { help: 'Usage: agent-mut run [start|stop|status] [--max-specs <n>] [--max-rounds <n>] [--max-parallel <n>] | run report [id] [--json]' });
   }
   const context: JsonObject = {};
   if (verb === 'start') {
@@ -610,10 +584,7 @@ export async function run(ctx: CommandContext): Promise<number> {
   }
   // `--max-specs abc` is refused here, naming the field, as `act run.start` would.
   const refusal = inputRefusal(`run.${verb}`, context);
-  if (refusal) {
-    process.stderr.write(`${refusal}\n`);
-    return 1;
-  }
+  if (refusal) return refuse(inputReason(refusal));
   if (values['dry-run'] && verb !== 'status') return await dryRunCommand(ctx, `run.${verb}`, context);
   const live = await liveSnapshot(port, store.projectDir);
   if (live) {
@@ -623,17 +594,16 @@ export async function run(ctx: CommandContext): Promise<number> {
       process.stderr.write(`${error}\n`);
       return 1;
     }
-    process.stdout.write(`${report.status ?? 'Done.'}\n`);
+    const code = printStatus(report);
     // What each working agent is doing now, from the board as the workspace shows it: only it knows.
     if (verb === 'status') for (const line of workingLines(liveBoard(live))) process.stdout.write(`${line}\n`);
-    return report.status?.startsWith('⚠') ? 1 : 0;
+    return code;
   }
   // A run is a peer of its own.
   const peer = verb === 'start' && github ? busFor(store, github, { id: newPeerId(), harness: 'run', agent: process.env.AGENT_MUT_AGENT }) : undefined;
   const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined, bus: peer });
   const report = await store.withOrigin('cli', () => runAndReport(app.runtime, { name: `run.${verb}`, context }));
-  process.stdout.write(`${report.status ?? 'Done.'}\n`);
-  if (report.status?.startsWith('⚠')) return 1;
+  if (printStatus(report) !== 0) return 1;
   if (verb === 'start') {
     // Nobody else owns the run: this process works until it ends, and Ctrl-C stops it cleanly.
     const controller = runController(app.runtime.context);
@@ -652,10 +622,7 @@ export async function run(ctx: CommandContext): Promise<number> {
  */
 function runReportCommand(store: Store, id: string | undefined, json: boolean): number {
   const run = id === undefined ? store.latestRuns(1)[0] : store.getRun(id);
-  if (!run) {
-    process.stderr.write(id === undefined ? 'No run yet.\n' : `No run ${id}.\n`);
-    return 1;
-  }
+  if (!run) return refuse(id === undefined ? 'No run yet.' : `No run ${id}.`);
   const data = runReportData(run, store.steps(), store.allSpecs(), store.flow);
   process.stdout.write(`${json ? JSON.stringify(data, null, 2) : renderReport(data)}\n`);
   return 0;
@@ -677,8 +644,7 @@ export async function langfuse(ctx: CommandContext): Promise<number> {
       issue = whole(values.issue, '--issue');
       limit = whole(values.limit, '-n');
     } catch (error) {
-      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-      return 2;
+      return refuse(error instanceof Error ? error.message : String(error));
     }
     // The sessions are named after `<owner>/<repo>`, as the traces are (see `traceRepo`).
     const repo = github?.repo ?? store.repo ?? basename(store.projectDir);
@@ -690,6 +656,8 @@ export async function langfuse(ctx: CommandContext): Promise<number> {
     } else {
       result = await webCommand(langfuseReader, repo, { issue, trace: values.trace, run: values.run });
     }
+    // Code 2 of these commands is a usage line.
+    if (result.code === 2) return refuse(undefined, { help: result.text });
     (result.code === 0 ? process.stdout : process.stderr).write(`${result.text}\n`);
     if (result.code === 0 && result.url && values.open) {
       // The system's own opener; the link is printed either way.
@@ -701,10 +669,7 @@ export async function langfuse(ctx: CommandContext): Promise<number> {
     }
     return result.code;
   }
-  if (verb !== 'push' && verb !== 'status') {
-    process.stderr.write('Usage: agent-mut langfuse push | status | traces | show | web\n');
-    return 2;
-  }
+  if (verb !== 'push' && verb !== 'status') return refuse(undefined, { help: 'Usage: agent-mut langfuse push | status | traces | show | web' });
   if (verb === 'push' && values['dry-run']) return await dryRunCommand(ctx, 'langfuse.push', {});
   const safe = safeLangfuse();
   process.stdout.write(`${verb === 'push' ? await pushPrompts(store, safe) : await promptStatus(store, safe)}\n`);
@@ -715,10 +680,7 @@ export async function iteration(ctx: CommandContext): Promise<number> {
   const { values, positionals, port, store, github } = ctx;
   const verb = positionals[1];
   const title = positionals.slice(2).join(' ').trim();
-  if (verb !== 'status' && verb !== 'end' && !(verb === 'start' && title)) {
-    process.stderr.write('Usage: agent-mut iteration start <title> | end [--outcome <text>] | status\n');
-    return 2;
-  }
+  if (verb !== 'status' && verb !== 'end' && !(verb === 'start' && title)) return refuse(undefined, { help: 'Usage: agent-mut iteration start <title> | end [--outcome <text>] | status' });
   if (values['dry-run'] && verb !== 'status') return await dryRunCommand(ctx, `iteration.${verb}`, verb === 'start' ? { title } : { outcome: values.outcome ?? '' });
   const live = await liveSnapshot(port, store.projectDir);
   if (verb === 'status') {
@@ -735,13 +697,13 @@ export async function iteration(ctx: CommandContext): Promise<number> {
       process.stderr.write(`${error}\n`);
       return 1;
     }
-    process.stdout.write(`${report.status ?? 'Done.'}\n`);
-    return report.status?.startsWith('⚠') ? 1 : 0;
+    return printStatus(report);
   }
   // No workspace runs: the files are the state.
   const result = verb === 'start' ? await startIteration(store, github, title) : await endIteration(store, github, values.outcome);
+  if (!result.ok) return refuse(result.message);
   process.stdout.write(`${result.message}\n`);
-  return result.ok ? 0 : 1;
+  return 0;
 }
 
 /**
@@ -752,10 +714,7 @@ export async function activity(ctx: CommandContext): Promise<number> {
   const { values, store } = ctx;
   const raw = values.limit ?? String(ACTIVITY_PAGE);
   const limit = Number(raw);
-  if (!/^\d+$/.test(raw) || limit < 1) {
-    process.stderr.write(`-n must be a whole number above 0, not "${raw}".\n`);
-    return 2;
-  }
+  if (!/^\d+$/.test(raw) || limit < 1) return refuse(`-n must be a whole number above 0, not "${raw}".`);
   let text: string;
   try {
     text = readFileSync(join(store.dir, 'activity.jsonl'), 'utf8');
@@ -777,8 +736,7 @@ export async function steps(ctx: CommandContext): Promise<number> {
   try {
     filter = { issue: whole(values.issue, '--issue'), card: values.card, agent: values.agent, run: values.run, outcome: values.outcome, limit: whole(values.limit, '-n') };
   } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    return 2;
+    return refuse(error instanceof Error ? error.message : String(error));
   }
   // Through the running workspace when there is one, like `status`; otherwise the files.
   const entries = (await liveSteps(port, store.projectDir)) ?? store.steps();
@@ -802,10 +760,7 @@ export async function steps(ctx: CommandContext): Promise<number> {
 export async function insightsCommand(ctx: CommandContext): Promise<number> {
   const { values, store } = ctx;
   const raw = values.days ?? '7';
-  if (!/^\d+$/.test(raw) || Number(raw) < 1) {
-    process.stderr.write(`--days must be a whole number above 0, not "${raw}".\n`);
-    return 2;
-  }
+  if (!/^\d+$/.test(raw) || Number(raw) < 1) return refuse(`--days must be a whole number above 0, not "${raw}".`);
   const title = (issue: number): string | undefined => store.specByIssue(issue)?.title;
   const json = insightsJson(store.steps(), Number(raw), Date.now(), title);
   process.stdout.write(`${values.json ? JSON.stringify(json, null, 2) : insightsText(json, title)}\n`);

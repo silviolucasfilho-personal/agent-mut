@@ -101,7 +101,8 @@ test('act through a running workspace changes its state and reports refusals', a
 
   const unknown = await cli(dir, port, ['act', 'nope.run']);
   assert.equal(unknown.code, 1);
-  assert.match(unknown.stderr, /unknown action: nope\.run/);
+  assert.match(unknown.stderr, /^The request was refused\. The app does not know this action\. Nothing was changed\. /);
+  assert.match(unknown.stderr, /You asked for "nope\.run"\./);
 });
 
 test('sync through the workspace prints its summary and exits 1 on a problem', async (t) => {
@@ -110,7 +111,8 @@ test('sync through the workspace prints its summary and exits 1 on a problem', a
   t.after(() => app.server.close());
   const result = await cli(dir, port, ['sync']);
   assert.equal(result.code, 1);
-  assert.ok(result.stdout.startsWith('⚠'), result.stdout);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /^The request was refused\. /);
 });
 
 test('rebuild refuses a running workspace, extra arguments and a missing repository', async (t) => {
@@ -124,7 +126,8 @@ test('rebuild refuses a running workspace, extra arguments and a missing reposit
 
   for (const args of [['rebuild', '--dry-run'], ['rebuild', 'now']]) {
     const usage = await cli(dir, 1, args);
-    assert.equal(usage.code, 2);
+    assert.equal(usage.code, 1);
+    assert.match(usage.stderr, /^The request was refused\. /);
     assert.match(usage.stderr, /^Usage: agent-mut rebuild/m);
   }
 
@@ -165,7 +168,8 @@ test('an iteration started in one process is ended in another', async () => {
 
   const second = await cli(dir, 1, ['iteration', 'start', 'Again']);
   assert.equal(second.code, 1);
-  assert.match(second.stdout, /already open: "Quick fix"/);
+  assert.equal(second.stdout, '');
+  assert.match(second.stderr, /^The request was refused\. .*already open: "Quick fix"/);
 
   const ended = await cli(dir, 1, ['iteration', 'end', '--outcome', 'It "works"\nnow.']);
   assert.equal(ended.code, 0, ended.stderr);
@@ -191,7 +195,8 @@ test('iteration start, status and end go through a running workspace and show in
 
   const second = await cli(dir, port, ['iteration', 'start', 'Again']);
   assert.equal(second.code, 1);
-  assert.match(second.stdout, /^⚠ The request was refused\. An iteration is already open: "Quick fix"/);
+  assert.equal(second.stdout, '');
+  assert.match(second.stderr, /^The request was refused\. An iteration is already open: "Quick fix"/);
 
   const ended = await cli(dir, port, ['iteration', 'end', '--outcome', 'Fixed.']);
   assert.equal(ended.code, 0, ended.stderr);
@@ -244,7 +249,7 @@ test('chat through a running workspace prints the answer, shows in its /chat dat
   assert.deepEqual(store.specs().map((spec) => spec.title), ['Export']);
 });
 
-test('chat exits 1 with the reason when the model fails, 2 with the usage without a message, and --new sends into a new conversation', async (t) => {
+test('chat exits 1 with the reason when the model fails or with the usage without a message, and --new sends into a new conversation', async (t) => {
   const dir = tempProject();
   const llm = new FakeLlm();
   const { app, store, port } = await start(dir, llm);
@@ -259,7 +264,8 @@ test('chat exits 1 with the reason when the model fails, 2 with the usage withou
   assert.match(failed.stderr, /agent-mut act chat\.retry/);
 
   const empty = await cli(dir, port, ['chat'], '  \n');
-  assert.equal(empty.code, 2);
+  assert.equal(empty.code, 1);
+  assert.match(empty.stderr, /^The request was refused\. /);
   assert.match(empty.stderr, /Usage: agent-mut chat/);
 
   llm.answers.push({ reply: 'First.' }, { reply: 'Fresh.' });

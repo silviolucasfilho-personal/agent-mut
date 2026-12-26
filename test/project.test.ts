@@ -177,7 +177,7 @@ test('without the scope connect changes nothing and names it, sync works with la
   const github = new FakeGitHub();
   const store = new Store(tempProject());
   github.projectFails = SCOPE;
-  await assert.rejects(connectProject(store, github), /Nothing was changed.*project scope/);
+  await assert.rejects(connectProject(store, github), /The GitHub Project cannot be connected: .*project scope/);
   assert.equal(github.issues.length, 0);
   assert.equal(store.flow.project, undefined);
 
@@ -333,7 +333,7 @@ test('a token that can only read projects makes connect change nothing', async (
   github.projectReadOnly = true;
   const store = new Store(tempProject());
   store.setFlow({ ...store.flow, wipLimit: undefined } as Flow, { dirty: true });
-  await assert.rejects(connectProject(store, github), /Nothing was changed: the token lacks the project scope/);
+  await assert.rejects(connectProject(store, github), /^Error: The GitHub Project cannot be connected: the token lacks the project scope \(run `gh auth refresh -s project`\)\.$/);
   assert.deepEqual([github.issues.length, github.projects.size, store.flow.project, store.flowDirty], [0, 0, undefined, true]);
 });
 

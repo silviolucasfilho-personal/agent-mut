@@ -13,6 +13,8 @@ import { createApp, runAndReport } from '../server.ts';
 import type { App } from '../server.ts';
 import type { CommandContext } from './commands.ts';
 import { anthropicApi } from './connect.ts';
+import { refuse } from './report.ts';
+import { unexpectedFailure } from '../core/failures.ts';
 import { liveSnapshot, postAction, stdinText } from './live.ts';
 
 export const CHAT_USAGE = 'Usage: agent-mut chat [--new] [<message>]  (the message may be piped on stdin; on a terminal without one, a conversation starts)\n';
@@ -95,7 +97,7 @@ function clientOf(transport: ChatTransport): ChatClient {
       const message = messages.length - 1;
       const answer = messages[message];
       if (answer?.failed) throw new FailedAnswer(answer.text);
-      if (!answer || answer.role !== 'assistant') throw new Error('The chat gave no answer.');
+      if (!answer || answer.role !== 'assistant') throw new Error(unexpectedFailure({ outcome: 'unknown' }).text);
       return {
         message,
         reply: answer.text,
@@ -300,10 +302,7 @@ export async function chat(ctx: CommandContext): Promise<number> {
   // A message argument wins: stdin is then not read.
   let text = positionals.slice(1).join(' ').trim();
   if (!text && !terminal) text = await stdinText();
-  if (!text && !terminal) {
-    process.stderr.write(CHAT_USAGE);
-    return 2;
-  }
+  if (!text && !terminal) return refuse(undefined, { help: CHAT_USAGE });
   const client = (await liveSnapshot(port, store.projectDir))
     ? workspaceChat(port, store.projectDir)
     : localChat(createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse }));

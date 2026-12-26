@@ -130,7 +130,7 @@ test('an invalid config set is refused and changes no file', async () => {
   assert.match(refused.stderr, /field spec\.modelRuns: got 0; expected a whole number/);
   assert.match(refused.stderr, /Expected a value like/);
   const notJson = await cli(dir, ['config', 'set', 'budgets', '{nope']);
-  assert.equal(notJson.code, 2);
+  assert.equal(notJson.code, 1);
   assert.deepEqual(snapshot(dir), before);
 });
 
@@ -298,7 +298,7 @@ test('a customization written directly is checked like a model-written one, and 
   // The shape: the registry names the field and what was expected.
   const asText = await apply({ screen: 'board', changes: 'hide the iteration row' });
   assert.equal(asText.code, 1);
-  assert.match(asText.stderr, /screens\.apply was refused:\nfield changes: got "hide the iteration row"; expected a list/);
+  assert.match(asText.stderr, /^The request was refused\. The input of screens\.apply is not accepted: field changes: got "hide the iteration row"; expected a list/);
   const noOp = await apply({ screen: 'board', changes: [{ target: 'iteration_row' }] });
   assert.equal(noOp.code, 1);
   assert.match(noOp.stderr, /field changes\[0\]\.op: missing/);

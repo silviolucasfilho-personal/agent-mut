@@ -1,12 +1,14 @@
 // The paths of a file lease: repository-relative paths and globs (`*`, `**`, `?`), whether two of them can name the same
 // file, and the `## Files` section of a plan that lists them.
 
+import { PlainRefusal } from '../core/refusal.ts';
+
 /** An entry as a lease keeps it: `./` and empty parts dropped, a trailing `/` is the whole directory. Throws for a path outside the repository. */
 export function repoPath(entry: string): string {
   const text = entry.trim();
-  if (/^([/~\\]|[A-Za-z]:)/.test(text) || text.split(/[/\\]/).includes('..')) throw new Error(`"${entry}" is not a path inside the repository: it must be relative and without "..".`);
+  if (/^([/~\\]|[A-Za-z]:)/.test(text) || text.split(/[/\\]/).includes('..')) throw new PlainRefusal(`"${entry}" is not a path inside the repository: it must be relative and without "..".`);
   const parts = text.split('/').filter((part) => part !== '' && part !== '.');
-  if (parts.length === 0 || /[\r\n]/.test(text)) throw new Error(`"${entry}" is not a path or glob of the repository.`);
+  if (parts.length === 0 || /[\r\n]/.test(text)) throw new PlainRefusal(`"${entry}" is not a path or glob of the repository.`);
   return [...parts, ...(text.endsWith('/') ? ['**'] : [])].join('/');
 }
 

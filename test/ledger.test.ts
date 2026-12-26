@@ -382,5 +382,5 @@ test('agent-mut steps --issue N --json reads through the running workspace, and 
   assert.match(table.stdout, /builder\s+#12\s+failed/);
 
   const bad = await cli(dir, 1, ['steps', '--issue', 'x']);
-  assert.equal(bad.code, 2);
+  assert.equal(bad.code, 1);
 });

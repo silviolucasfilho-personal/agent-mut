@@ -293,5 +293,6 @@ test('agent-mut render --surface langfuse prints the panel and agent-mut act lan
   assert.ok(render.stdout.includes(LANGFUSE_OFF.replace(/_/g, '\\_')), render.stdout);
   const act = await cli(dir, ['act', 'langfuse.traces', '{"issue":"121"}']);
   assert.equal(act.code, 1, act.stderr);
-  assert.ok(act.stdout.includes(LANGFUSE_OFF), act.stdout);
+  assert.ok(act.stderr.includes(LANGFUSE_OFF), act.stderr);
+  assert.equal(act.stdout, '');
 });

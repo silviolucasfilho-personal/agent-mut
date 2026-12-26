@@ -86,6 +86,8 @@ Options:
   --days <n>, --json insights: the last n days (default 7); print the figures as JSON
   -h, --help         Show this help
 
+A command that fails says so on stderr and exits with 1. AGENT_MUT_DEBUG=1 also prints the raw detail.
+
 Langfuse is on when LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_BASE_URL are set and
 AGENT_MUT_LANGFUSE is not "off": every model call is traced, and the instructions of each agent are
 copied to the Langfuse prompt agent-mut/<name>. Agents always run on the instructions of their issue: an edit

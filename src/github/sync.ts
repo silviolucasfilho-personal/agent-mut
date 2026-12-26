@@ -19,7 +19,8 @@ import { RUN_LABEL, refreshRuns } from './run-issue.ts';
 import { VIEWS_LABEL, syncViews } from './views-issue.ts';
 import { compare, judge, mark, pulledOver, pushedAs, sameAsStamp, seenAs, stamp, textHash } from '../core/conflict.ts';
 import { encodeJson, keepLocal, stripLocalPaths } from '../core/local-paths.ts';
-import { Refusal } from '../core/refusal.ts';
+import { PlainRefusal, Refusal, UnsettledRefusal } from '../core/refusal.ts';
+import { isGitHubError, lacksProjectScope } from './gh.ts';
 import type { Mark, Text, Verdict } from '../core/conflict.ts';
 import { MARKED_ON_GITHUB, applyFields, emptyFields, localFields, mergeBlock, sameField, sameFields, withField, writtenBase } from './block-merge.ts';
 import { joinDamagedBody, joinIssueBody, splitIssueBody } from './spec-block.ts';
@@ -971,7 +972,10 @@ export function connectProject(store: Store, github: GitHub, number?: number): P
     try {
       await github.projectAccess(true);
     } catch (error) {
-      throw new Error(`Nothing was changed: ${projectProblem(error)}.`);
+      const message = `The GitHub Project cannot be connected: ${projectProblem(error)}.`;
+      if (lacksProjectScope(error)) throw new PlainRefusal(message);
+      // A failure of GitHub keeps its own class, so that it is worded as one; any other is not a refusal.
+      throw isGitHubError(error) ? error : new Error(message);
     }
     const report: SyncReport = { pulled: 0, pushed: 0, comments: 0, notes: [] };
     await github.ensureLabels([{ name: FLOW_ISSUE_LABEL, color: '5319e7', description: 'The agent-mut flow definition' }]);
@@ -983,7 +987,10 @@ export function connectProject(store: Store, github: GitHub, number?: number): P
       // Kept at once: a failure below must not make a rerun create a second project.
       store.setFlow({ ...store.flow, project: { number: target } }, { dirty: true });
     }
-    const project = await github.getProject(target);
+    // The label and the flow are written by now: a refusal of the project cannot say that nothing changed.
+    const project = await github.getProject(target).catch((error: unknown) => {
+      throw error instanceof PlainRefusal ? new UnsettledRefusal(`GitHub Project #${target} cannot be used: ${error.message}.`) : error;
+    });
     await github.linkProject(target);
     const { extras } = await alignOptions(store, github, target, project, await github.listProjectItems(project.id));
     if (store.flow.project?.number !== target) store.setFlow({ ...store.flow, project: { number: target } }, { dirty: true });

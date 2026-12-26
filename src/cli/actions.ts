@@ -2,6 +2,7 @@
 // `agent-mut act` checks its input with, so the list cannot go out of date. It needs no workspace and no model.
 
 import { ACTIONS, actionNames, expectation, jsonSchemaOf } from '../agents/action-registry.ts';
+import { refusedRequest } from '../core/failures.ts';
 
 /** The edit distance of two names, to find the ones that are close to a mistyped name. */
 function distance(a: string, b: string): number {
@@ -39,7 +40,8 @@ export function actionsCommand(name: string | undefined, json: boolean): { code:
   const def = ACTIONS[name];
   if (!def) {
     const close = closeNames(name);
-    return { code: 1, stdout: '', stderr: `unknown action: ${name}${close.length > 0 ? `\nClose names: ${close.join(', ')}` : ''}\nagent-mut actions lists them all.\n` };
+    const { text } = refusedRequest({ outcome: 'nothing' }, { unknownAction: true });
+    return { code: 1, stdout: '', stderr: `${text}\nYou asked for "${name}".\n${close.length > 0 ? `Close names: ${close.join(', ')}\n` : ''}agent-mut actions lists them all.\n` };
   }
   if (json) return { code: 0, stdout: `${JSON.stringify({ name, description: def.description, input: jsonSchemaOf(name, def), example: def.example }, null, 2)}\n`, stderr: '' };
   const fields = Object.entries(def.input.properties ?? {}).map(([field, schema]) => {

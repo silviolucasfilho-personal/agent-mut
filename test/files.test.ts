@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { FILE_MISSING, FILE_REFUSED, FILE_TOO_LARGE, FILE_UNREADABLE, MAX_FILE_BYTES, listMarkdownFiles, readMarkdownFile } from '../src/core/files.ts';
 import { NO_FILES } from '../src/agents/dashboard.ts';
+import { refusedRequest } from '../src/core/failures.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import { Store } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
@@ -138,12 +139,12 @@ test('render prints the list and a file, and refuses the same paths', async () =
   for (const path of ['../outside.md', '.env', 'out.md', 'ignored.md']) {
     const refused = await cli(dir, ['render', '--file', path]);
     assert.equal(refused.code, 1, path);
-    assert.equal(refused.stderr.trim(), FILE_REFUSED);
+    assert.equal(refused.stderr.trim(), refusedRequest({ outcome: 'nothing' }, { reason: FILE_REFUSED }).text);
     assert.equal(refused.stdout, '');
   }
   for (const other of [['--tab', 'board'], ['--spec', 's1'], ['--screen', 'x']]) {
     const mixed = await cli(dir, ['render', '--file', 'docs/a.md', ...other]);
-    assert.equal(mixed.code, 2, other.join(' '));
+    assert.equal(mixed.code, 1, other.join(' '));
     assert.equal(mixed.stdout, '');
   }
 });

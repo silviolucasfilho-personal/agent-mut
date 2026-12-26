@@ -572,7 +572,11 @@ const renderers = {
             change: (text) => writeBinding(component, scope, surface, text),
             send: (text) => {
               noteSent(text);
-              sendAction(surface, 'chat_send', 'chat.send', { text });
+              // As a press of the Send button does, so that a failure stands next to it.
+              const place = placeOf(surface, { id: 'chat_send' }, '');
+              failures.act(place);
+              drawFailures();
+              sendAction(surface, 'chat_send', 'chat.send', { text }, undefined, place);
             },
           }),
         );

@@ -8,6 +8,7 @@ import { ACTIONS, actionNames, expectation } from '../agents/action-registry.ts'
 import type { ActionDef } from '../agents/action-registry.ts';
 import { SKILL_WORDS, numberedRules } from '../agents/agent-rules.ts';
 import { HARNESSES } from '../agents/harness.ts';
+import { refusedRequest } from '../core/failures.ts';
 
 /** Where the skill of one harness goes. `none`: the harness has no skill or rules mechanism that agent-mut knows. */
 export interface SkillTarget {
@@ -66,7 +67,8 @@ export function skillInstall(options: SkillInstallOptions): { code: number; stdo
   const all = skillTargets();
   const selected = options.harness === undefined ? all : all.filter((entry) => entry.id === options.harness);
   if (selected.length === 0) {
-    return { code: 1, stdout: '', stderr: `unknown harness: ${options.harness}\nValid ids: ${all.map((entry) => entry.id).join(', ')}\n` };
+    const { text: message } = refusedRequest({ outcome: 'nothing' }, { reason: `There is no harness "${options.harness}".` });
+    return { code: 1, stdout: '', stderr: `${message}\nValid ids: ${all.map((entry) => entry.id).join(', ')}\n` };
   }
   const text = generateSkill();
   const written: string[] = [];

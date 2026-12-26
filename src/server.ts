@@ -82,8 +82,12 @@ export interface ActionReport {
   applied?: boolean;
 }
 
-/** Runs an action and tells what the agents answered. */
-export async function runAndReport(runtime: Runtime, action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string }): Promise<ActionReport> {
+/** Runs an action and tells what the agents answered. `onResult` gets the action's result, as `Runtime.dispatch` does. */
+export async function runAndReport(
+  runtime: Runtime,
+  action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string },
+  onResult?: (applied: boolean, failure?: string, line?: string) => void,
+): Promise<ActionReport> {
   const { surfaces, dashboard, store } = runtime.context;
   const read = (): string => {
     const status = (surfaces.data(APP_SURFACE) as { status?: unknown } | undefined)?.status;
@@ -93,8 +97,9 @@ export async function runAndReport(runtime: Runtime, action: Pick<UserAction, 'n
   const before = read();
   dashboard.status('');
   let failed: { failure: string; applied: boolean } | undefined;
-  await runtime.dispatch(action, (applied, failure) => {
+  await runtime.dispatch(action, (applied, failure, line) => {
     if (failure) failed = { failure, applied };
+    onResult?.(applied, failure, line);
   });
   const status = read();
   if (!status) dashboard.status(before);
@@ -261,8 +266,16 @@ export function createApp(options: {
         const sourceComponentId = typeof action.sourceComponentId === 'string' ? action.sourceComponentId.slice(0, 80) : undefined;
         // Which browser window sent it: leaving a tab in one window abandons nothing of another's.
         const windowId = typeof action.windowId === 'string' ? action.windowId.slice(0, 80) : undefined;
-        // `?wait=1` is for a caller with no stream to watch (`agent-mut act`): it gets
-        // the status line once the action has run.
+        const id = typeof action.id === 'string' ? action.id.slice(0, 120) : undefined;
+        // `line` is the status line of a refusal that has no failure message: the page needs its text either way.
+        // After the next turn, so that the data the action changed (flushed with setImmediate) is on the stream first.
+        const answer = (applied: boolean, failure?: string, line?: string): void =>
+          void setImmediate(() => {
+            const text = failure ?? line;
+            for (const client of clients) write(client, { version: '1.0', actionResult: { id: id!, applied, ...(text ? { failure: text } : {}) } });
+          });
+        // `?wait=1` is for a caller that needs the status line once the action has run (`agent-mut act`, the other
+        // commands and the MCP server). With an id, `actionResult` goes on the stream too, and `answered` says so.
         if (url.searchParams.get('wait') === '1') {
           if (!runtime.has(action.name) && (surfaceId === undefined || surfaces.ownerOf(surfaceId) === undefined)) {
             return send(response, 404, JSON.stringify({ error: `unknown action: ${action.name.slice(0, 80)}` }));
@@ -271,18 +284,23 @@ export function createApp(options: {
           // Activity log say so.
           const from = originOf(url.searchParams.get('origin'));
           const actionName: string = action.name;
-          return send(response, 200, JSON.stringify(await store.withOrigin(from, () => runAndReport(runtime, { name: actionName, context: context as never, surfaceId, sourceComponentId }))));
+          let answered = false;
+          const report = await store.withOrigin(from, () =>
+            runAndReport(
+              runtime,
+              { name: actionName, context: context as never, surfaceId, sourceComponentId },
+              id === undefined
+                ? undefined
+                : (applied, failure, line) => {
+                    answered = true;
+                    answer(applied, failure, line);
+                  },
+            ),
+          );
+          return send(response, 200, JSON.stringify({ ...report, ...(answered ? { answered } : {}) }));
         }
         // Answer at once; the agents report through the surfaces.
         send(response, 202, '{}');
-        const id = typeof action.id === 'string' ? action.id.slice(0, 120) : undefined;
-        // After the next turn, so that the data the action changed (flushed with setImmediate) is on the stream first.
-        // `line` is the status line of a refusal that has no failure message: the page needs its text either way.
-        const answer = (applied: boolean, failure?: string, line?: string): void =>
-          void setImmediate(() => {
-            const text = failure ?? line;
-            for (const client of clients) write(client, { version: '1.0', actionResult: { id: id!, applied, ...(text ? { failure: text } : {}) } });
-          });
         void runtime.dispatch({ name: action.name, context: context as never, surfaceId, sourceComponentId, windowId }, id === undefined ? undefined : answer);
         return;
       }

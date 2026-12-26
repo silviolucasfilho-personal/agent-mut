@@ -7,6 +7,7 @@ import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, wri
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { SPEC_LABEL } from '../core/flow.ts';
+import { PlainRefusal, UnsettledRefusal } from '../core/refusal.ts';
 import { AGENT_NAME } from '../core/store.ts';
 import { GitHubNotFoundError } from '../github/gh.ts';
 import type { GitHub, IssueComment, RepoComment } from '../github/gh.ts';
@@ -77,7 +78,7 @@ export interface BusOptions {
 }
 
 /** A spec that another session holds, or that is assigned to somebody without a claim. */
-export class HeldError extends Error {}
+export class HeldError extends PlainRefusal {}
 
 interface Claim {
   comment: IssueComment;
@@ -93,7 +94,7 @@ export interface Lease extends Claim {
 export class LeaseError extends HeldError {}
 
 /** A lease that lapsed or lost its claim: it is not renewed. */
-export class LeaseLostError extends Error {}
+export class LeaseLostError extends PlainRefusal {}
 
 /** How a claim ended: its work was handed in, it was given up, or it never took effect. */
 export type Released = 'handed_in' | 'gave_up' | 'lost';
@@ -224,7 +225,7 @@ function readJson(path: string): unknown {
 export function cliPeerId(dir: string, env: Record<string, string | undefined>): string {
   const given = env.AGENT_MUT_PEER?.trim();
   if (given) {
-    if (!PEER_ID.test(given)) throw new Error('AGENT_MUT_PEER must be "p-" followed by lower-case letters, digits or "-".');
+    if (!PEER_ID.test(given)) throw new PlainRefusal('AGENT_MUT_PEER must be "p-" followed by lower-case letters, digits or "-".');
     return given;
   }
   const path = join(dir, 'bus', 'cli-peer');
@@ -251,7 +252,7 @@ export function cliPeerId(dir: string, env: Record<string, string | undefined>):
   }
   rmSync(temporary, { force: true });
   const id = saved();
-  if (!id) throw new Error(`${path} does not hold a peer id; delete it and try again.`);
+  if (!id) throw new PlainRefusal(`${path} does not hold a peer id; delete it and try again.`);
   return id;
 }
 
@@ -345,7 +346,7 @@ export class Bus {
     const issue = await this.findIssue();
     // Without write access the marker would not count, and every beat would add a comment.
     this.login ??= await github.currentLogin();
-    if (!(await this.isWriter(this.login))) throw new Error(`The bus needs write access to ${github.repo}; ${this.login} does not have it.`);
+    if (!(await this.isWriter(this.login))) throw new PlainRefusal(`The bus needs write access to ${github.repo}; ${this.login} does not have it.`);
     const { now, peers } = await this.readPeers();
     const mine = peers.find((peer) => peer.id === this.id);
     const epoch = mine ? mine.epoch + (mine.gone ? 1 : 0) : 1;
@@ -453,7 +454,7 @@ export class Bus {
   async specIssue(ref: string): Promise<number> {
     const number = /^#?([1-9]\d*)$/.exec(ref.trim())?.[1];
     const issue = number ? await this.options.github.getIssue(Number(number)) : undefined;
-    if (!issue?.labels.includes(SPEC_LABEL) || issue.labels.includes(TASK_LABEL)) throw new Error(`${ref} is not a spec.`);
+    if (!issue?.labels.includes(SPEC_LABEL) || issue.labels.includes(TASK_LABEL)) throw new PlainRefusal(`${ref} is not a spec.`);
     return issue.number;
   }
 
@@ -502,7 +503,7 @@ export class Bus {
     const mine: Claim = { comment: await this.options.github.createComment(issue, claimBody(issue, marker)), marker };
     try {
       const winner = (await this.claimsOn(issue, marker.delegated)).live[0];
-      if (!winner) throw new Error(`The claim of #${issue} could not be read back; try again.`);
+      if (!winner) throw new UnsettledRefusal(`The claim of #${issue} could not be read back; try again.`);
       if (winner.comment.id !== mine.comment.id) throw this.heldBy(issue, winner);
     } catch (error) {
       await this.end(issue, mine, 'lost').catch(() => {});
@@ -662,8 +663,8 @@ export class Bus {
   /** Writes a delegated task: one comment on the bus issue. */
   async delegate(task: { text: string; spec?: number; toAgent?: string; toHarness?: string }): Promise<{ id: string }> {
     const text = task.text.replace(/\r\n/g, '\n');
-    if (!text.trim()) throw new Error('The request is empty.');
-    if (text.length > MAX_BODY) throw new Error(`The request has ${text.length} characters; at most ${MAX_BODY} are allowed.`);
+    if (!text.trim()) throw new PlainRefusal('The request is empty.');
+    if (text.length > MAX_BODY) throw new PlainRefusal(`The request has ${text.length} characters; at most ${MAX_BODY} are allowed.`);
     await this.ensure();
     const id = `d-${randomBytes(6).toString('hex')}`;
     const { spec, toAgent, toHarness } = task;
@@ -828,11 +829,11 @@ export class Bus {
    */
   async lease(issue: number, paths: string[], minutes = LEASE_MINUTES): Promise<Lease> {
     const entries = [...new Set(paths.map(repoPath))];
-    if (entries.length === 0) throw new Error('Name at least one path to lease.');
-    if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_LEASE_MINUTES) throw new Error(`A lease lasts 1 to ${MAX_LEASE_MINUTES} minutes.`);
+    if (entries.length === 0) throw new PlainRefusal('Name at least one path to lease.');
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_LEASE_MINUTES) throw new PlainRefusal(`A lease lasts 1 to ${MAX_LEASE_MINUTES} minutes.`);
     await this.refresh();
     const claim = (await this.claimsOn(issue)).live[0];
-    if (!claim) throw new Error(`You hold no claim of #${issue}; claim it before you lease files for it.`);
+    if (!claim) throw new PlainRefusal(`You hold no claim of #${issue}; claim it before you lease files for it.`);
     if (claim.marker.peer !== this.id) throw this.heldBy(issue, claim);
     const held = await this.leasedBy(entries);
     if (held) throw held;
@@ -926,17 +927,17 @@ export class Bus {
    */
   async updateTask(key: string, state: 'claimed' | 'done' | 'failed', note?: string): Promise<{ changed: boolean }> {
     const spec = TASK_KEY.exec(key)?.[1];
-    if (!spec) throw new Error(`"${key}" is not a task id; agent_mut_tasks lists them.`);
+    if (!spec) throw new PlainRefusal(`"${key}" is not a task id; agent_mut_tasks lists them.`);
     const issue = await this.specIssue(spec);
     // A claim records the epoch of a refresh made now.
     const peer = state === 'claimed' ? await this.refresh() : await this.ensure();
     const read = await this.readTasks(issue);
     const split = committedSplits(read.markers).find(({ tasks }) => tasks.some((task) => task.key === key));
-    if (!split) throw new Error(`There is no task ${key}.`);
+    if (!split) throw new PlainRefusal(`There is no task ${key}.`);
     const now = stateOf(read.markers, key, read.peers, read.ending);
     if (now.state === 'done' || now.state === 'failed') {
       if (now.state === state && now.marker!.from === this.id) return { changed: false };
-      throw new Error(`Task ${key} is ${now.state}; a final state does not change.`);
+      throw new PlainRefusal(`Task ${key} is ${now.state}; a final state does not change.`);
     }
     if (now.marker && now.marker.peer !== this.id) throw new HeldError(`Task ${key} is claimed by ${holderOf(now.marker)}.`);
     const agent = this.agent ? { agent: this.agent } : {};
@@ -948,18 +949,18 @@ export class Bus {
         const back = await this.readTasks(issue);
         const { state: found, marker: winner } = stateOf(back.markers, key, back.peers, back.ending);
         // A final marker is a message: it names no holder.
-        if (found === 'done' || found === 'failed') throw new Error(`Task ${key} is ${found}; a final state does not change.`);
-        if (!winner)throw new Error(`The claim of task ${key} could not be read back; try again.`);
+        if (found === 'done' || found === 'failed') throw new PlainRefusal(`Task ${key} is ${found}; a final state does not change.`);
+        if (!winner) throw new UnsettledRefusal(`The claim of task ${key} could not be read back; try again.`);
         if (winner.id !== marker.id) throw new HeldError(`Task ${key} is claimed by ${holderOf(winner)}.`);
       } catch (error) {
         await this.end(issue, mine, 'lost').catch(() => {});
         throw error;
       }
     } else {
-      if (now.state !== 'claimed') throw new Error(`Claim task ${key} before you mark it ${state}.`);
+      if (now.state !== 'claimed') throw new PlainRefusal(`Claim task ${key} before you mark it ${state}.`);
       const to = split.agent ?? split.from;
       const text = `Task \`${key}\` of #${issue} is ${state}.${note ? `\n\n${note.replace(/\r\n/g, '\n')}` : ''}`;
-      if (text.length > MAX_BODY) throw new Error(`The note is too long: the message has ${text.length} characters; at most ${MAX_BODY} are allowed.`);
+      if (text.length > MAX_BODY) throw new PlainRefusal(`The note is too long: the message has ${text.length} characters; at most ${MAX_BODY} are allowed.`);
       const marker: Marker = { v: 1, type: 'message', id: `m-${randomBytes(6).toString('hex')}`, from: this.id, ...agent, to, topic: 'task', task: key, state };
       await this.options.github.createComment(issue, encodeComment(this.agent ?? this.id, `message to ${to}`, marker, text));
     }
@@ -978,24 +979,24 @@ export class Bus {
     const spec = /^#([1-9]\d*)$/.exec(to);
     if (spec) {
       const issue = await this.options.github.getIssue(Number(spec[1]));
-      if (!issue.labels.includes(SPEC_LABEL)) throw new Error(`${to} is not a spec.`);
+      if (!issue.labels.includes(SPEC_LABEL)) throw new PlainRefusal(`${to} is not a spec.`);
       return { to, issue: issue.number };
     }
     if (to.startsWith('p-')) {
       if ((await this.readPeers()).peers.some((peer) => peer.id === to)) return { to };
-      if (!this.options.isAgent?.(to)) throw new Error(`There is no peer "${to}"; agent_mut_peers lists them.`);
+      if (!this.options.isAgent?.(to)) throw new PlainRefusal(`There is no peer "${to}"; agent_mut_peers lists them.`);
     }
-    if (!AGENT_NAME.test(to)) throw new Error(`"${to}" is not a peer id, an agent name, "all" or a spec "#N".`);
+    if (!AGENT_NAME.test(to)) throw new PlainRefusal(`"${to}" is not a peer id, an agent name, "all" or a spec "#N".`);
     return { to };
   }
 
   /** Sends one message: a single comment, so it is there whole or not at all. */
   async send(input: { to: string; body: string; topic?: string; replyTo?: string }): Promise<{ id: string; to: string }> {
     const text = input.body.replace(/\r\n/g, '\n');
-    if (!text.trim()) throw new Error('The message is empty.');
-    if (text.length > MAX_BODY) throw new Error(`The message has ${text.length} characters; at most ${MAX_BODY} are allowed.`);
+    if (!text.trim()) throw new PlainRefusal('The message is empty.');
+    if (text.length > MAX_BODY) throw new PlainRefusal(`The message has ${text.length} characters; at most ${MAX_BODY} are allowed.`);
     for (const [name, value] of [['topic', input.topic], ['reply_to', input.replyTo]] as const) {
-      if ((value?.length ?? 0) > MAX_SHORT) throw new Error(`The ${name} has ${value!.length} characters; at most ${MAX_SHORT} are allowed.`);
+      if ((value?.length ?? 0) > MAX_SHORT) throw new PlainRefusal(`The ${name} has ${value!.length} characters; at most ${MAX_SHORT} are allowed.`);
     }
     await this.ensure();
     const { to, issue } = await this.target(input.to.trim());

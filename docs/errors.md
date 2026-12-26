@@ -66,6 +66,7 @@ in seconds ("30 seconds", "90 seconds"), rounded to the nearest whole second and
 | Some changes were made and others left out | Some changes were made and 2 changes were left out. ("1 change was left out" for one) |
 | It is not known | It is not known whether anything changed. |
 | Some changes are previewed and others left out | The other changes are previewed and not saved, and 1 change was left out. |
+| Some changes are proposed and others left out | The other changes are proposed and wait for Apply, and 1 change was left out. |
 | A stored customization is not applied | Nothing was changed, and the screen is shown without its customization. |
 | A stored customization is applied in part | The rest of the customization is shown. |
 
@@ -149,8 +150,11 @@ recognised reads "The request did not pass the checks.", and the original goes t
 - A **partial failure** means a request applied some changes and left others out. It answers as a success that carries
   the result **and** a failure message. The browser shows that message next to the control that caused it, or in the
   status line when there is none.
-- From the command line, `act` prints the message to stderr and exits 0 for a partial failure. It exits 1 only when
-  nothing was applied.
+- The command line prints the message to stderr and exits 0 for a partial failure, in `act` and every other command.
+  It exits 1 only when nothing was applied.
+- `act` waits for `actionResult` and has no time limit of its own. A connection that drops before it reads "The
+  connection to the app was lost." with "It is not known whether anything changed."; a run that ends without a result,
+  and an action that was not applied and has no message, read as an unexpected failure.
 - When invalid proposed operations are dropped, the message says how many were left out and what happened to the valid
   ones.
 - Whether an action was applied comes from the existing `actionResult {id, applied}` on the stream (`src/server.ts`,
@@ -163,7 +167,9 @@ recognised reads "The request did not pass the checks.", and the original goes t
 
 - A failure is shown in one place: next to the control that caused it, otherwise (including when that control is no
   longer on screen) in the status line. For a request typed in the chat, the chat answer itself carries the full
-  message, with no "(see the status line)".
+  message, with no "(see the status line)". A message of the chat that could not be sent (no connection, or an HTTP
+  error) shows next to the Send button, whether Enter or the button sent it; a refusal that comes back as the result of
+  a `chat.*` action shows where the app writes it (the chat's answer or the status line).
 - It stays until the person dismisses it (a simple close control in the status line), acts again on that control, or,
   in the status line, a newer failure replaces it. Progress and success messages never replace it, and the same code
   never overwrites it.
@@ -175,5 +181,8 @@ recognised reads "The request did not pass the checks.", and the original goes t
   `reply`, even if it made changes. A non-2xx answer to an action shows the server's message if it has one, otherwise
   the unexpected-failure message. A stream error says the connection was lost and what to do.
 - The command line prints the same text to stderr, for `act` and all other commands. A failed command exits 1; partial
-  failures follow the rules above.
-- Failures on screen do not survive a page reload.
+  failures follow the rules above. Wrong arguments and unknown actions are refused requests; usage help may follow.
+- The server log is the stderr of the running workspace. A command that runs without one, and an uncaught exception in
+  any command, print the public message only; with `AGENT_MUT_DEBUG=1` the raw detail follows it.
+- A failure that the server holds (the status line, the messages of the chat, the notes of a customization) survives a
+  page reload. Other failures on screen do not.
