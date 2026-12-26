@@ -144,7 +144,7 @@ test('act through a running workspace reports a refusal made with context.answer
   const result = await cli(dir, port, ['act', 'langfuse.traces', '{"issue":"121"}']);
   assert.equal(result.code, 1);
   assert.equal(result.stdout, '');
-  assert.equal(result.stderr, line(LANGFUSE_OFF));
+  assert.equal(result.stderr, line(refusedRequest({ outcome: 'nothing' }, { reason: LANGFUSE_OFF }).text));
 });
 
 test('a model timeout reads from act as elsewhere, without a signal name or milliseconds', async (t) => {

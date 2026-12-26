@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { runColumnAgentOutcome, runController } from '../src/agents/builtin.ts';
 import { RunController } from '../src/agents/run.ts';
 import type { AgentOutcome, AgentRun } from '../src/agents/run.ts';
+import { unexpectedFailure } from '../src/core/failures.ts';
 import { defaultFlow, readRules } from '../src/core/flow.ts';
 import { branchLastCommit } from '../src/agents/repo.ts';
 import { claimActivity, dependencyCycles, isStale, nextSpec, parseDependencies, waitingFor } from '../src/core/select.ts';
@@ -508,6 +509,42 @@ test('only one run goes at a time', async () => {
   await space.controller.idle();
   space.controller.start();
   await space.controller.idle();
+});
+
+test('a second run.start is a refused request with one Activity entry and no run id', async () => {
+  // A model that answers only when it is stopped, so that the first run is still going.
+  const llm = new FakeLlm();
+  llm.json = (request) => new Promise((_, reject) => request.signal?.addEventListener('abort', () => reject(new Error('stopped'))));
+  const space = workspace({ llm });
+  space.store.createSpec({ title: 'One' });
+  const { context } = space.runtime;
+  await space.act('run.start');
+  await space.act('run.start');
+  const refused = 'The request was refused. A run is still going. Stop it first. Nothing was changed. Check what you asked for and try again.';
+  assert.equal((context.surfaces.data('app') as { status: string }).status, `⚠ ${refused}`);
+  assert.equal(space.store.activity().filter((e) => e.message === refused).length, 1);
+  await runController(context).stop();
+});
+
+test('a run that fails on a spec parks it with the public message; the raw error goes to the server log only', async (t) => {
+  const serverLog: string[] = [];
+  t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
+  const space = board();
+  const spec = space.add('One');
+  const controller = new RunController(space.runtime.context, async () => {
+    throw new Error('EACCES: marker-7f3a');
+  });
+  const run = controller.start();
+  await controller.idle();
+
+  const failed = unexpectedFailure({ outcome: 'unknown' }).text;
+  assert.equal(space.store.getSpec(spec.id)!.humanNeeded, failed);
+  assert.deepEqual(
+    space.store.activity().filter((e) => e.message.includes(failed)).map((e) => e.message),
+    [`${run.id} "One": marked "human needed": ${failed}`],
+  );
+  assert.ok(!JSON.stringify([space.store.activity(), space.store.getRun(run.id), space.store.getSpec(spec.id)]).includes('marker-7f3a'));
+  assert.ok(serverLog.some((line) => line.includes('marker-7f3a')));
 });
 
 test('the run actions start, show and stop a run from the interface and the command line', async () => {

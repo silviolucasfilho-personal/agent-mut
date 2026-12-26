@@ -158,7 +158,7 @@ test('the Report button opens the last run, the picker lists the 10 newest, and 
   const status = (): string => String((runtime.context.surfaces.data('app') as { status?: unknown }).status);
   await act('run.report');
   assert.equal(surfaces.has(RUN_REPORT_SURFACE), false);
-  assert.match(status(), /No run yet\./);
+  assert.equal(status(), '⚠ The request was refused. No run yet. Nothing was changed. Check what you asked for and try again.');
 
   const marked = store.createSpec({ title: 'Payments', body: 'BODY TEXT', column: 'spec' });
   store.setHumanNeeded(marked.id, 'asked', { askedBy: 'spec-writer', askedAt: run.startedAt, questions: [{ id: 'q1', text: 'Is <b>this</b> **bold**?', kind: 'text' }] });
@@ -183,7 +183,9 @@ test('the Report button opens the last run, the picker lists the 10 newest, and 
   assert.equal(components.find((c) => c.id === 'report_line')?.plain, true);
 
   await act('run.report', { id: 'nope' });
-  assert.match(status(), /No run nope\./);
+  const refused = 'The request was refused. No run nope. Nothing was changed. Check what you asked for and try again.';
+  assert.equal(status(), `⚠ ${refused}`);
+  assert.deepEqual(store.activity().filter((e) => e.message.includes('No run nope')).map((e) => [e.agent, e.message]), [['run', refused]]);
   assert.equal(panel().id, 'r5');
 });
 

@@ -188,6 +188,26 @@ export class HarnessError extends Error {
   }
 }
 
+/**
+ * No harness could be run. `message` holds the errors' own text, for the server log; `reason` says why in agent-mut's
+ * own plain sentences and may be shown.
+ */
+export class NoHarnessError extends Error {
+  readonly reason: string;
+
+  constructor(message: string, reason: string) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
+/** What is said of a harness that answered that it is not available, instead of its own text. */
+const UNAVAILABLE_KIND: Record<Exclude<FailureKind, 'other'>, string> = {
+  'not-installed': 'is not installed',
+  'not-signed-in': 'is not signed in',
+  'out-of-credit': 'is out of credit',
+};
+
 const nameOf = (id: string): string => harnessById(id)?.name ?? id;
 
 /** The room for all the errors of "No harness of the list can run", so that every name stays within the reason of a step. */
@@ -209,6 +229,8 @@ export class HarnessChain {
   private readonly moved: (next: string, why: string, detail: string) => void;
   private at = 0;
   private readonly failures: Array<[name: string, said: string]> = [];
+  /** A plain sentence for each harness that failed. */
+  private readonly reasons: string[] = [];
 
   /** `moved` gets `why`, which may be shown, and `detail`, the error's text, for the server log only. */
   constructor(ids: string[], lookup: ProgramLookup = onPath, moved: (next: string, why: string, detail: string) => void = () => {}) {
@@ -253,12 +275,15 @@ export class HarnessChain {
   }
 
   private next(error: Error): void {
-    if (this.ids.length === 1) throw error;
+    // An error that is not a harness's own is agent-mut's plain sentence on a program that is not there.
+    const plain = error instanceof HarnessError ? undefined : error.message;
+    if (this.ids.length === 1) throw plain === undefined ? error : new NoHarnessError(plain, plain);
     this.failures.push([nameOf(this.current), error.message.replace(PREAMBLE, '')]);
+    this.reasons.push(plain ?? `${nameOf(this.current)} ${UNAVAILABLE_KIND[(error as HarnessError).kind as Exclude<FailureKind, 'other'>]}.`);
     if (this.at === this.ids.length - 1) {
       const room = Math.floor(ERRORS_ROOM / this.ids.length);
       const each = this.failures.map(([name, said]) => `${name}: ${said.length > room ? `${cutText(said, room - 1)}…` : said}`);
-      throw new Error(`No harness of the list can run. ${each.join('; ')}`);
+      throw new NoHarnessError(`No harness of the list can run. ${each.join('; ')}`, `No harness of the list can run. ${this.reasons.join(' ')}`);
     }
     const why = `${nameOf(this.current)} is not available; trying ${nameOf(this.ids[this.at + 1]!)}`;
     this.at++;

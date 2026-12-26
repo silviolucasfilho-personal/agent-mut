@@ -11,7 +11,7 @@ import { UsageSum, cutReason } from '../core/ledger.ts';
 import { cutText } from '../core/local-paths.ts';
 import type { AgentDef, Store } from '../core/store.ts';
 import { splitIssueBody } from '../github/spec-block.ts';
-import { DEFAULT_HARNESS, HarnessChain, TOOL_HARNESSES, harnessList } from './harness.ts';
+import { DEFAULT_HARNESS, HarnessChain, HarnessError, TOOL_HARNESSES, harnessList } from './harness.ts';
 import type { LlmMeta, LlmRequest } from './llm.ts';
 import { Checkout } from './repo.ts';
 import { errorMessage } from './runtime.ts';
@@ -197,7 +197,8 @@ export async function doTask(context: Context, found: Delegation, run: TaskRun):
     if (timeStop) throw new BudgetStop('spec', timeStop);
     const result = isRecord(answer) && typeof answer.result === 'string' ? answer.result.replace(/\r\n/g, '\n').trim() : '';
     const summary = isRecord(answer) && typeof answer.summary === 'string' ? answer.summary.trim() : '';
-    if (!result) throw new Error('the agent returned no result');
+    // Marked, so that the run says the answer was empty and not that something unexpected went wrong.
+    if (!result) throw new HarnessError('the agent returned no result', 'other', 'unusable-answer');
     const message = `Delegated task \`${id}\` is done: ${summary}\n\n${result}`;
     clearInterval(timer);
     await renewing;

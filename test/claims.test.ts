@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { RunController } from '../src/agents/run.ts';
 import type { AgentOutcome, AgentRun } from '../src/agents/run.ts';
+import { githubUnreachable } from '../src/core/failures.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, workspace } from './helpers.ts';
 
@@ -143,8 +144,50 @@ test('when GitHub cannot be asked, the spec is not worked on and the reason is l
   const run = await s.b.run();
   assert.deepEqual(s.b.calls, []);
   assert.equal(run.status, 'finished');
-  assert.ok(s.b.logged('not worked on: GitHub could not be asked'));
+  // One entry per spec that could not be claimed, with the public message only.
+  const failed = githubUnreachable({ outcome: 'unknown' }).text;
+  const lines = s.b.store.activity().filter((e) => e.agent === 'run' && e.message.includes(failed));
+  assert.deepEqual(lines.map((e) => e.message).sort(), [`${run.id} "One": ${failed}`, `${run.id} "Two": ${failed}`]);
+  assert.ok(s.b.store.activity().every((e) => !e.message.includes('HTTP 502')));
   assert.deepEqual(s.assignees('One'), []);
+});
+
+test('a claim that GitHub refuses says what was changed before it, once for each spec', async (t) => {
+  t.mock.method(process.stderr, 'write', () => true);
+  const s = await twoUsers();
+  const one = s.issueOf('One');
+  await s.alice.assign(one, 'alice');
+  await syncAll(s.b.store, s.bob);
+  // Alice's claim is stale by now: it is removed, and then the assignment is refused.
+  s.fake.advance(25 * HOUR);
+  s.bob.assign = async () => {
+    throw new Error('gh issue failed: HTTP 403 marker-7f3a');
+  };
+  const run = await s.b.run();
+
+  assert.deepEqual(s.b.calls, []);
+  const refused = (changed: string): string => `The request was refused. GitHub did not accept the request. ${changed} Check what you asked for and try again.`;
+  const lines = s.b.store.activity().filter((e) => e.agent === 'run' && e.message.includes('GitHub did not accept'));
+  assert.deepEqual(lines.map((e) => e.message).sort(), [
+    `${run.id} "One": ${refused(`This change was made: removed alice from issue #${one}.`)}`,
+    `${run.id} "Two": ${refused('Nothing was changed.')}`,
+  ]);
+  assert.ok(s.b.store.activity().every((e) => !e.message.includes('marker-7f3a')));
+});
+
+test('a claim that cannot be released is one Activity entry with the public message', async (t) => {
+  t.mock.method(process.stderr, 'write', () => true);
+  const s = await twoUsers((call) => (call.id === 's1' && call.column === 'build' ? { ok: false, reason: 'broke' } : undefined));
+  s.alice.unassign = async () => {
+    throw new Error('gh issue failed: HTTP 502 marker-7f3a');
+  };
+  const run = await s.a.run();
+
+  const failed = 'GitHub could not be reached. The connection failed or GitHub did not respond. It is not known whether anything changed. Check your network connection and try again.';
+  const lines = s.a.store.activity().filter((e) => e.message.includes(failed));
+  assert.deepEqual(lines.map((e) => [e.agent, e.message]), [['run', `${run.id} "One": ${failed}`]]);
+  assert.ok(s.a.store.activity().every((e) => !e.message.includes('marker-7f3a')));
+  assert.deepEqual(s.assignees('One'), ['alice']);
 });
 
 test('marking a spec "human needed" removes the assignment; a merged spec keeps it', async () => {

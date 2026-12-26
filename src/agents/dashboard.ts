@@ -11,7 +11,7 @@ import { iterationStatus } from '../core/iteration.ts';
 import { specProgress } from '../core/progress.ts';
 import { questionsToAnswer } from '../core/questions.ts';
 import { dependencyEntries, dependencyTarget } from '../core/select.ts';
-import { DEFAULT_TRACE_LIMIT, TRACES_UNREADABLE, noSuchTrace } from '../langfuse-commands.ts';
+import { DEFAULT_TRACE_LIMIT, TRACES_UNREADABLE, noSuchTrace, panelReadFailure } from '../langfuse-commands.ts';
 import type { IssueTraceRow, QuietRead, TraceReads, TreeNode } from '../langfuse-commands.ts';
 import { effectiveAssistant } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
@@ -364,14 +364,13 @@ export class Dashboard {
    * Reads the traces of the open spec's issue into the Traces section, without their costs. Called when the panel
    * opens and on Refresh, never on its own; with `cost` (*Show costs*) it reads the rows again with their costs and
    * the note when some were not read. The panel is not held up: it shows "Reading from Langfuse…" until the answer
-   * comes, and a failure is one sentence (`TRACES_UNREADABLE`, `TRACES_SLOW` or the rate-limit message), inside the
-   * section only.
+   * comes, and a failure is the message of `panelReadFailure`, inside the section only.
    */
   async readTraces(id: string, cost = false): Promise<string | undefined> {
     const spec = this.store.getSpec(id);
     if (!spec) throw new Refusal('That spec no longer exists.');
     if (!this.traceReads) {
-      this.status(TRACES_UNREADABLE);
+      this.status(panelReadFailure({ message: TRACES_UNREADABLE }).text);
       return undefined;
     }
     // Only the open panel has a section to fill. What is returned says why nothing was read.
@@ -390,7 +389,7 @@ export class Dashboard {
     // A newer read, or a panel that was closed since: the person moved on.
     if (count !== this.traceReadCount || this.editingSpec !== id) return undefined;
     if (!read.ok) {
-      this.surfaces.setData(EDITOR_SURFACE, '/traces', { state: read.message, rows: [] });
+      this.surfaces.setData(EDITOR_SURFACE, '/traces', { state: panelReadFailure(read).text, rows: [] });
       return undefined;
     }
     const { rows } = read.value;
@@ -406,11 +405,11 @@ export class Dashboard {
   /**
    * Opens a panel with the observation tree of one trace: a `Tree` with the root and the first level open, and the
    * detail of the selected observation beside it (the root at first). `/tree/text` says what is going on until the
-   * tree is there: reading, no such trace, or the one sentence of a failure.
+   * tree is there: reading, or the message of no such trace or of a failed read (docs/errors.md).
    */
   async showTraceTree(traceId: string): Promise<void> {
     if (!traceId) throw new Refusal('Name the trace to show.');
-    if (!this.traceReads) return this.status(TRACES_UNREADABLE);
+    if (!this.traceReads) return this.status(panelReadFailure({ message: TRACES_UNREADABLE }).text);
     const count = ++this.treeReadCount;
     this.surfaces.create(TRACE_TREE_SURFACE, treeComponents(), {
       tree: { trace: traceId, text: READING_LANGFUSE },
@@ -418,7 +417,10 @@ export class Dashboard {
     });
     const read = await this.traceReads.nodes(traceId);
     if (count !== this.treeReadCount || !this.surfaces.has(TRACE_TREE_SURFACE)) return;
-    if (!read.ok || read.value === undefined) return this.surfaces.setData(TRACE_TREE_SURFACE, '/tree/text', read.ok ? noSuchTrace(traceId) : read.message);
+    if (!read.ok || read.value === undefined) {
+      const failed = read.ok ? refusedRequest({ outcome: 'nothing' }, { reason: noSuchTrace(traceId) }) : panelReadFailure(read);
+      return this.surfaces.setData(TRACE_TREE_SURFACE, '/tree/text', failed.text);
+    }
     const { nodes, expanded } = read.value;
     const root = nodes[0]!;
     this.surfaces.setData(TRACE_TREE_SURFACE, '/tree/text', '');

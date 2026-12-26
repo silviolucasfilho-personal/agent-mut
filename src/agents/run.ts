@@ -6,24 +6,29 @@
 import { hostname } from 'node:os';
 import { HeldError } from '../bus/bus.ts';
 import type { Bus, Delegation } from '../bus/bus.ts';
-import { runLimitReached, specLimitReached } from '../core/budget.ts';
+import { BudgetStop, runLimitReached, specLimitReached } from '../core/budget.ts';
+import { FailureError, alsoBecause, logDetail, modelFailure, modelUnavailable, refusalError, refusedRequest, reportFailure, unexpectedFailure } from '../core/failures.ts';
+import type { Changed, Failure } from '../core/failures.ts';
 import { effectiveBudgets } from '../core/flow.ts';
-import { cutText } from '../core/local-paths.ts';
 import type { Critique } from '../core/critic.ts';
 import type { HumanQuestion } from '../core/questions.ts';
+import { PlainRefusal, Refusal, UnsettledRefusal } from '../core/refusal.ts';
 import { CLAIM_HOURS, claimActivity, dependencyCycles, isStale, nextSpec, skipReason, waitingFor } from '../core/select.ts';
 import type { Selection } from '../core/select.ts';
 import type { RunLimits, RunRecord, RunSkip, Spec, Store } from '../core/store.ts';
-import { flushOutbox } from '../github/outbox.ts';
+import { githubFailure, githubRefused } from '../github/failure.ts';
+import { isGitHubError } from '../github/gh.ts';
+import { OUTBOX_BUSY, flushOutbox } from '../github/outbox.ts';
 import { processAlive } from '../github/run-issue.ts';
 import type { TraceRecorder } from '../langfuse.ts';
 import { RUN_STEP, runTrace, seedTraceId, stepMetadata } from '../trace-step.ts';
 import type { Outcome, RunDecision } from '../trace-step.ts';
 import { claimsSeen, leaseOn } from './eligibility.ts';
+import { NoHarnessError } from './harness.ts';
 import { followStep } from './pipeline.ts';
 import { branchLastCommit, branchName, pruneStaleWorktrees } from './repo.ts';
 import type { Context } from './runtime.ts';
-import { errorMessage, langfuseOf } from './runtime.ts';
+import { langfuseOf } from './runtime.ts';
 import { runReportData } from './run-report.ts';
 import { doTask, openRunTasks } from './run-tasks.ts';
 import { readUsage } from './steps/column.ts';
@@ -82,7 +87,29 @@ export interface AgentOutcome {
 export type Execute = (specId: string, run: AgentRun) => Promise<AgentOutcome>;
 
 const now = (): string => new Date().toISOString();
-const short = (text: string, max = 300): string => (text.length > max ? `${cutText(text, max - 1)}…` : text);
+
+/** What was changed when GitHub failed: without a recorded change, nothing is known when GitHub did not answer. */
+const changedOnGitHub = (error: unknown, changes: readonly string[]): Changed =>
+  changes.length > 0 ? { outcome: 'done', changes } : { outcome: githubRefused(error) ? 'nothing' : 'unknown' };
+
+/**
+ * The public message (docs/errors.md) of an error that a run caught; the raw error goes to the server log only.
+ * `changes` are what was changed before it, `otherwise` what is known without them, for an error that is not GitHub's.
+ */
+function runFailure(error: unknown, { changes = [], otherwise = { outcome: 'unknown' } }: { changes?: string[]; otherwise?: Changed } = {}): Failure {
+  logDetail('run', error instanceof FailureError ? (error.detail ?? error.message) : error);
+  if (error instanceof FailureError) return error.failure;
+  const changed: Changed = changes.length > 0 ? { outcome: 'done', changes } : otherwise;
+  if (error instanceof Refusal) return refusalError(error, changed).failure;
+  // A refusal of the bus, such as a lost claim: its own sentence says why.
+  if (error instanceof PlainRefusal) {
+    const reason = `${error.message.charAt(0).toUpperCase()}${error.message.slice(1).replace(/\.?$/, '.')}`;
+    return refusedRequest(error instanceof UnsettledRefusal ? { outcome: 'unknown' } : changed, { reason });
+  }
+  if (error instanceof NoHarnessError) return modelUnavailable(changed, error.reason);
+  if (isGitHubError(error)) return githubFailure(error, changedOnGitHub(error, changes));
+  return modelFailure(changed, error);
+}
 
 /** A bounded whole number from untrusted input, or the fallback. */
 export function limitFrom(value: unknown, fallback: number, max: number): number {
@@ -152,7 +179,7 @@ export class RunController {
   /** Starts a run in the background. Only one run goes at a time. */
   start(limits: Partial<RunLimits> = {}): RunRecord {
     const { store } = this.context;
-    if (this.active) throw new Error(`Run ${this.active.id} is still going. Stop it first.`);
+    if (this.active) throw new Refusal(`Run ${this.active.id} is still going. Stop it first.`, { reason: 'A run is still going. Stop it first.' });
     // A record that says "running" but belongs to no live run was cut off when agent-mut closed.
     for (const loaded of store.runs().filter((r) => r.status === 'running')) {
       // Another process of this host may run it, or have ended it since this one read it.
@@ -194,7 +221,8 @@ export class RunController {
     this.failure = undefined;
     const work = (): Promise<void> =>
       this.loop(record.id, abort.signal).catch((error) => {
-        this.failure = `the run failed: ${errorMessage(error)}`;
+        // `finish` writes the one Activity line, after the run's id.
+        this.failure = runFailure(error).text;
         this.finish(record.id, 'finished', this.failure, Date.parse(record.startedAt));
       });
     // With GitHub, the run's issue is opened before the work and closed after it.
@@ -226,8 +254,17 @@ export class RunController {
   /** Posts the run records as issues. A failure never stops the run: the record stays and is posted later. */
   private async publish(closeDead: boolean): Promise<void> {
     const { store, github } = this.context;
-    const { problem } = await flushOutbox(store, github!, { closeDead });
-    if (problem) store.log('run', `the run is not recorded on GitHub yet and is tried again at the next sync: ${problem}`);
+    const { problem, error, posted } = await flushOutbox(store, github!, { closeDead });
+    if (!problem) return;
+    const changed = changedOnGitHub(error, posted > 0 ? [`posted ${posted} step record${posted === 1 ? '' : 's'} on GitHub`] : []);
+    // An error of this machine, such as of a file, is no failure of GitHub.
+    const failure =
+      problem === OUTBOX_BUSY
+        ? refusedRequest({ outcome: 'nothing' }, { reason: 'Another process is posting steps.' })
+        : isGitHubError(error)
+          ? githubFailure(error, changed)
+          : unexpectedFailure(changed);
+    reportFailure(store, 'run', alsoBecause(failure, 'The run is not recorded on GitHub yet and is tried again at the next sync.'), error ?? problem);
   }
 
   // The trace of the run
@@ -360,7 +397,7 @@ export class RunController {
       this.decide('pick-spec', next, { column: next.column });
       // A failure ends the work on this spec only; the others go on.
       const working = this.work(runId, next.id, signal)
-        .catch((error) => this.park(runId, next.id, `the run failed on this spec: ${errorMessage(error)}`))
+        .catch((error) => this.park(runId, next.id, runFailure(error).text))
         .finally(async () => {
           // A claim that no step released, as when the spec was moved on without one.
           if (this.context.bus) await this.release(runId, next.id);
@@ -390,7 +427,9 @@ export class RunController {
       if (!task || signal.aborted) return false;
       tried.add(task.id);
     } catch (error) {
-      store.log('run', `${runId}: could not read the delegated tasks: ${short(errorMessage(error))}`);
+      // Only a read: nothing was changed, unless GitHub did not answer (docs/errors.md).
+      const failure = runFailure(error, { otherwise: { outcome: 'nothing' } });
+      reportFailure(store, 'run', failure);
       return false;
     }
     const key = `task:${task.id}`;
@@ -423,7 +462,12 @@ export class RunController {
       const sent = await doTask(this.context, task, { signal, runId, starting, budgetReached: () => this.budgetReason });
       this.step(runId, sent ? `sent the result of the delegated task ${task.id} to ${sent.to}` : `left the delegated task ${task.id}: another worker has it or it is done`, specId);
     } catch (error) {
-      this.step(runId, `the delegated task ${task.id} failed and can be taken again: ${short(errorMessage(error))}`, specId);
+      // A stop on purpose keeps its own words (docs/errors.md).
+      if (error instanceof BudgetStop) this.step(runId, `the delegated task ${task.id} failed and can be taken again: ${error.message}`, specId);
+      else if (signal.aborted) {
+        logDetail('run', error);
+        this.step(runId, `the delegated task ${task.id} was stopped and can be taken again`, specId);
+      } else this.step(runId, runFailure(error).text, specId);
     } finally {
       release();
     }
@@ -612,6 +656,8 @@ export class RunController {
     const { github, store, bus } = this.context;
     if (!github || spec.issue === undefined) return true;
     const issue = spec.issue;
+    // What was written on GitHub so far, for the message of a failure.
+    const changes: string[] = [];
     try {
       // A spec to be built whose files another session has leased is not claimed at all.
       const held = bus && (await leaseOn(store, bus, spec));
@@ -633,9 +679,15 @@ export class RunController {
         return false;
       }
       const taken = others.length > 0;
-      for (const other of names) await github.unassign(issue, other);
+      for (const other of names) {
+        await github.unassign(issue, other);
+        changes.push(`removed ${other} from issue #${issue}`);
+      }
       // With a bus, the claim marker is written first and the assignment follows it.
-      if (!bus && !before.assignees.some((a) => a.login === login)) await github.assign(issue, login);
+      if (!bus && !before.assignees.some((a) => a.login === login)) {
+        await github.assign(issue, login);
+        changes.push(`assigned issue #${issue} to ${login}`);
+      }
       if (taken) {
         await github.comment(issue, `**agent-mut run ${runId}**: took over this spec from ${names.join(', ')}: no activity for ${CLAIM_HOURS} hours. It is now claimed by ${login}.`);
         this.step(runId, `took over the claim of ${names.join(', ')}: no activity for ${CLAIM_HOURS} hours`, spec.id);
@@ -664,7 +716,7 @@ export class RunController {
       }
       return true;
     } catch (error) {
-      this.step(runId, `not worked on: GitHub could not be asked (${short(errorMessage(error))})`, spec.id);
+      this.step(runId, runFailure(error, { changes }).text, spec.id);
       return false;
     }
   }
@@ -704,7 +756,7 @@ export class RunController {
       this.step(runId, 'released the claim: a person can take over', specId);
       void recordStep(this.context, spec, 'release-spec', { outcome: 'done', actor: 'run', run: runId });
     } catch (error) {
-      this.step(runId, `could not release the claim: ${short(errorMessage(error))}`, specId);
+      this.step(runId, runFailure(error).text, specId);
     }
   }
 
@@ -749,7 +801,7 @@ export class RunController {
       const spec = store.getSpec(id);
       const column = store.flow.columns.find((c) => c.id === spec?.column)?.title ?? '?';
       const mark = spec?.humanNeeded ? ` It waits for a person: ${spec.humanNeeded}` : '';
-      this.comment(id, `**agent-mut run ${runId}** ${status}: ${reason}. This run used ${ended.use.agentRuns} agent runs in ${seconds}s. The spec is in ${column}.${mark}`);
+      this.comment(id, `**agent-mut run ${runId}** ${status}: ${reason.replace(/\.$/, '')}. This run used ${ended.use.agentRuns} agent runs in ${seconds}s. The spec is in ${column}.${mark}`);
     }
     const report = runReportData(ended, store.steps(), store.allSpecs(), store.flow);
     store.log('run', `run ${runId} ended: ${report.merged.length} merged, ${report.waiting.length} waiting for a person, ${report.notStarted.length} not started`);

@@ -194,13 +194,13 @@ export function unpostedRuns(store: Store): { pending: RunRecord[]; old: RunReco
 
 /**
  * Opens, updates and closes the issues of the pending runs. `alive` says whether the lock is still held; a run is left as
- * soon as it is not. Returns why runs stay unposted. With `history`, the old records get a closed issue too, and
+ * soon as it is not. Returns the error that kept runs unposted. With `history`, the old records get a closed issue too, and
  * `history.runs` counts those made; an issue that is there already is closed and never rewritten.
  */
-export async function postRuns(store: Store, github: GitHub, alive: () => boolean, history?: { runs: number }): Promise<string | undefined> {
+export async function postRuns(store: Store, github: GitHub, alive: () => boolean, history?: { runs: number }): Promise<unknown> {
   const runs = [...pendingRuns(store), ...(history ? oldRuns(store) : [])];
   if (runs.length === 0) return undefined;
-  let problem: string | undefined;
+  let problem: unknown;
   let listed: Awaited<ReturnType<typeof runIssues>> | undefined;
   for (const run of runs) {
     try {
@@ -232,7 +232,7 @@ export async function postRuns(store: Store, github: GitHub, alive: () => boolea
       if (open) await github.setState(issue, 'closed');
       confirm(store, run.id, issue, true);
     } catch (error) {
-      problem = error instanceof Error ? error.message : String(error);
+      problem = error;
       if (error instanceof GitHubUnreachableError || error instanceof GitHubRateLimitError) break;
     }
   }
@@ -254,7 +254,7 @@ export function processAlive(pid: number): boolean {
  * Closes, as interrupted, the open run issues that dead processes of this host left. A run whose local record says it
  * ended is left to `postRuns`, so that a run that finished is never closed as interrupted.
  */
-export async function closeDeadRuns(store: Store, github: GitHub, alive: () => boolean): Promise<string | undefined> {
+export async function closeDeadRuns(store: Store, github: GitHub, alive: () => boolean): Promise<unknown> {
   try {
     for (const { issue, block } of await runIssues(github)) {
       if (issue.state !== 'open' || block.host !== hostname() || processAlive(block.pid)) continue;
@@ -269,7 +269,7 @@ export async function closeDeadRuns(store: Store, github: GitHub, alive: () => b
     }
     return undefined;
   } catch (error) {
-    return error instanceof Error ? error.message : String(error);
+    return error;
   }
 }
 

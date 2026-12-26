@@ -5,6 +5,7 @@ import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { readChatLookup } from '../src/agents/chat-lookups.ts';
 import { EDITOR_SURFACE, LANGFUSE_SURFACE, READING_LANGFUSE, TRACE_TREE_SURFACE } from '../src/agents/dashboard.ts';
 import { createTraceTools } from '../src/agents/trace-tools.ts';
+import { langfuseRateLimited } from '../src/core/failures.ts';
 import { Store } from '../src/core/store.ts';
 import { guarded } from '../src/langfuse.ts';
 import {
@@ -32,7 +33,7 @@ const SECRET = 'sk-lf-secret';
 const REPO = 'owner/project';
 const CONFIG = { publicKey: 'pk-lf-public', secretKey: SECRET, baseUrl: 'https://langfuse.test' };
 /** What every place that reads traces says for a `RateLimited` of 500 seconds: the number is capped at 120. */
-const LIMITED = 'Langfuse is limiting reads (30 per minute for this key). Try again in 120 seconds.';
+const LIMITED = 'Langfuse could not be read. Langfuse is limiting reads (30 per minute for this key). Nothing was changed. Try again in 120 seconds.';
 
 const json = (body: unknown): Response => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
 const limited = (retryAfter?: string): Response => new Response('Rate limit exceeded', { status: 429, headers: retryAfter === undefined ? {} : { 'retry-after': retryAfter } });
@@ -504,8 +505,9 @@ test('Show costs and "Show cost" fill the column and show the note when some cos
 // The rate-limit message
 
 test('rateLimitMessage keeps N between 1 and 120, and traceReadError gives TRACES_UNREADABLE for anything but RateLimited', () => {
-  assert.equal(rateLimitMessage(30), 'Langfuse is limiting reads (30 per minute for this key). Try again in 30 seconds.');
-  assert.equal(rateLimitMessage(0), 'Langfuse is limiting reads (30 per minute for this key). Try again in 1 second.');
+  const limitedFor = (wait: string): string => `Langfuse could not be read. Langfuse is limiting reads (30 per minute for this key). Nothing was changed. Try again in ${wait}.`;
+  assert.equal(rateLimitMessage(30), limitedFor('30 seconds'));
+  assert.equal(rateLimitMessage(0), limitedFor('1 second'));
   assert.equal(rateLimitMessage(500), LIMITED);
   assert.equal(traceReadError(new RateLimited(45)), rateLimitMessage(45));
   assert.equal(traceReadError(new Error(`Langfuse answered 429 for pk-lf-public:${SECRET}`)), TRACES_UNREADABLE);
@@ -520,7 +522,7 @@ test('a fetch error that holds a key still gives TRACES_UNREADABLE, and a real 4
   assert.deepEqual(await readQuietly(throwing, (r) => traceRows(r, REPO, { issue: 7 })), { ok: false, message: TRACES_UNREADABLE });
   const { reader } = scripted([() => limited('45')]);
   const read = await readQuietly(reader, (r) => traceRows(r, REPO, { issue: 7 }));
-  assert.deepEqual(read, { ok: false, message: rateLimitMessage(45) });
+  assert.deepEqual(read, { ok: false, message: rateLimitMessage(45), failure: langfuseRateLimited({ outcome: 'nothing' }, 45) });
   assert.doesNotMatch(JSON.stringify(read), /sk-lf|pk-lf|langfuse\.test/);
 });
 
@@ -530,6 +532,8 @@ test('the Langfuse panel, the Traces section, the trace tree, the command line, 
   assert.deepEqual(await s.openSpec(), { state: LIMITED, rows: [] });
   assert.ok(markdownOf(s.surfaces, EDITOR_SURFACE).includes(LIMITED));
   assert.deepEqual(await s.search(), { state: LIMITED, rows: [] });
+  // The failed search is the one Activity entry, with the text of the row.
+  assert.deepEqual(s.store.activity().filter((entry) => entry.message === LIMITED).map((entry) => entry.agent), ['langfuse']);
   await s.act('spec.tree', { trace: 't01' });
   assert.equal((s.surfaces.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text, LIMITED);
 

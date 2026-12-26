@@ -1578,7 +1578,9 @@ off the panel holds only the sentence that says so. Otherwise it has three secti
   that issue's session, as `agent-mut langfuse web` builds them.
 
 Every read of the panel goes through the reads of the Spec panel's Traces section: it waits at most 20 seconds, a
-failure is one fixed sentence, and an answer for a panel closed or searched again since is dropped. `agent-mut render
+failure is one fixed sentence, and an answer for a panel closed or searched again since is dropped. The panel shows that
+sentence as the reason of a message worded as in [docs/errors.md](docs/errors.md). A refused or failed *Search* or
+*Create missing prompts* also writes that message once to the Activity log. `agent-mut render
 --surface langfuse` prints the panel, and `agent-mut act langfuse.traces '{"issue":"121"}'` searches and prints the
 line above the rows.
 
@@ -1593,10 +1595,12 @@ of one process share that one reader. A cost that was not read shows `-`, and a 
 "Cost read for 14 of 20 traces. Press Search again for the rest." ("Press Show costs again" in a spec's Traces
 section, "Run it again" on the command line); the list is still shown, and when every cost was read there is no line.
 When the list itself does not arrive within 20 seconds, the read ends with "Langfuse is slow to answer (20 seconds).
-Try again."; "The traces could not be read: …" means Langfuse is off, cannot be reached, or refused the keys. When Langfuse answers "too many
+Try again."; "The traces could not be read: …" means Langfuse is off, cannot be reached, or refused the keys. The
+panels put that sentence in a message worded as in [docs/errors.md](docs/errors.md) ("Langfuse could not be read. …").
+When Langfuse answers "too many
 requests" (429) asking to wait at most 10 seconds, agent-mut waits and asks once more; a longer wait, or a second
-refusal, ends the read with "Langfuse is limiting reads (30 per minute for this key). Try again in N seconds.", where
-N is what Langfuse asked for (60 when it did not say, at most 120). It means the keys are fine: wait N seconds and
+refusal, ends the read with "Langfuse could not be read. Langfuse is limiting reads (30 per minute for this key).
+Nothing was changed. Try again in N seconds.", where N is what Langfuse asked for (60 when it did not say, at most 120). It means the keys are fine: wait N seconds and
 search again. A read of traces waits at most 20 seconds in total, that wait included; the prompts read before each
 step keep their 5 seconds.
 
@@ -1685,7 +1689,7 @@ trace and its first level open, and the details of the selected observation besi
 (none while it has not ended), model, tokens, cost, level and status message, and under the `full` content mode its
 input and output, each cut at 4,000 characters with a `… [cut, N more characters]` line. An observation whose parent
 is missing is shown under the trace. The section reads when the panel opens and on *Refresh* and *Show costs* only,
-waits at most 20 seconds (a short rate limit is waited out once), and shows one sentence when Langfuse cannot be
+waits at most 20 seconds (a short rate limit is waited out once), and shows one message when Langfuse cannot be
 read, is slow to answer, or is limiting reads (the messages of *Langfuse*); `agent-mut act spec.traces '{"id":"s3"}'`,
 `spec.traceCosts '{"id":"s3"}'`, `spec.tree '{"trace":"<id>"}'` and `spec.treeSelect '{"id":"<observation id>"}'` do
 the same. The tree panel shows the trace id under its heading. On a screen wider than 900 pixels the tree's dialog is

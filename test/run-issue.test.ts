@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -13,7 +13,7 @@ import { parseStepComment } from '../src/bus/marker.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
 import type { RunRecord } from '../src/core/store.ts';
 import { GitHubUnreachableError, createGitHub } from '../src/github/gh.ts';
-import { flushOutbox } from '../src/github/outbox.ts';
+import { LOCK_FILE, flushOutbox } from '../src/github/outbox.ts';
 import { BODY_LIMIT, RUN_LABEL, parseRunBody, refreshRuns } from '../src/github/run-issue.ts';
 import { refreshSteps } from '../src/github/step-cache.ts';
 import { connectProject, syncAll } from '../src/github/sync.ts';
@@ -58,6 +58,60 @@ test('a run opens an issue, closes it at the end without free text, and is no sp
   const other = workspace({ github: w.github });
   await syncAll(other.store, w.github);
   assert.deepEqual(other.store.allSpecs().map((spec) => spec.title), ['Login']);
+});
+
+test('a post of the run that fails is one Activity entry each time, with the public message', async (t) => {
+  t.mock.method(process.stderr, 'write', () => true);
+  const later = 'The run is not recorded on GitHub yet and is tried again at the next sync.';
+  const cases: Array<[string, (w: ReturnType<typeof setup>) => void, string]> = [
+    [
+      'unreachable',
+      (w) => (w.github.unreachable = true),
+      `GitHub could not be reached. The connection failed or GitHub did not respond. ${later} It is not known whether anything changed. Check your network connection and try again.`,
+    ],
+    [
+      'refused',
+      (w) =>
+        (w.github.createIssue = async () => {
+          throw new Error('gh issue create failed: HTTP 422 marker-7f3a');
+        }),
+      `The request was refused. GitHub did not accept the request. ${later} Nothing was changed. Check what you asked for and try again.`,
+    ],
+    [
+      'an error of this machine',
+      // A directory where the lock file belongs.
+      (w) => mkdirSync(join(w.store.dir, LOCK_FILE)),
+      `Something went wrong. An unexpected error occurred. ${later} It is not known whether anything changed. Try again, and check the server log if it happens again.`,
+    ],
+  ];
+  for (const [name, fail, shown] of cases) {
+    const w = setup();
+    fail(w);
+    const controller = new RunController(w.runtime.context, idle);
+    controller.start();
+    await controller.idle();
+    // At the start and at the end of the run.
+    const lines = w.store.activity().filter((entry) => entry.message.includes(later));
+    assert.deepEqual(lines.map((entry) => [entry.agent, entry.message]), [['run', shown], ['run', shown]], name);
+    assert.ok(w.store.activity().every((entry) => !entry.message.includes('marker-7f3a')), name);
+  }
+});
+
+test('a post of the run while another process posts is a refused request', async (t) => {
+  t.mock.method(process.stderr, 'write', () => true);
+  const w = setup();
+  writeFileSync(join(w.store.dir, LOCK_FILE), `${process.pid} other`);
+  // Every look at the clock is a second later, so that the wait for the lock ends soon.
+  const real = Date.now;
+  let passed = 0;
+  t.mock.method(Date, 'now', () => real() + (passed += 1000));
+  const controller = new RunController(w.runtime.context, idle);
+  controller.start();
+  await controller.idle();
+  const shown =
+    'The request was refused. Another process is posting steps. The run is not recorded on GitHub yet and is tried again at the next sync. Nothing was changed. Check what you asked for and try again.';
+  const lines = w.store.activity().filter((entry) => entry.message.includes('posting steps'));
+  assert.deepEqual(lines.map((entry) => [entry.agent, entry.message]), [['run', shown], ['run', shown]]);
 });
 
 test('old run records are never posted, also after the post of a new run failed', async () => {

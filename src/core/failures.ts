@@ -128,8 +128,30 @@ export function modelTimeout(changed: Changed, limitMs?: number): Failure {
   return failure('The model did not answer in time.', why, changed, 'Try again, or ask for less at once.');
 }
 
-export function modelUnavailable(changed: Changed): Failure {
-  return failure('The model request failed.', 'The model was not available or did not accept the request.', changed, 'Run agent-mut doctor to check that the model is set up, then try again.');
+/** `reason` is agent-mut's own plain sentence on why no model could be asked, when it has one. */
+export function modelUnavailable(changed: Changed, reason = 'The model was not available or did not accept the request.'): Failure {
+  return failure('The model request failed.', reason, changed, 'Run agent-mut doctor to check that the model is set up, then try again.');
+}
+
+/** Langfuse refused a read for its rate limit: nothing is wrong with what was asked, so the only next step is to wait. */
+export function langfuseRateLimited(changed: Changed, seconds: number): Failure {
+  return failure('Langfuse could not be read.', 'Langfuse is limiting reads (30 per minute for this key).', changed, `Try again in ${seconds} second${seconds === 1 ? '' : 's'}.`);
+}
+
+/** A read of Langfuse that gave nothing: nothing was refused. `reason` is the sentence of the read, `next` the one step. */
+export function langfuseUnreadable(changed: Changed, reason: string, next = 'Check that Langfuse is set up and reachable, then try again.'): Failure {
+  return failure('Langfuse could not be read.', reason, changed, next);
+}
+
+/** A write that Langfuse did not answer or take; `reasons` are the sentences that say which. */
+export function langfuseUnreachable(changed: Changed, reasons: string): Failure {
+  return failure('Langfuse could not be reached.', reasons, changed, 'Check your network connection and try again.');
+}
+
+/** The same failure with one more sentence of agent-mut's own after its reason. */
+export function alsoBecause({ what, why, changed, next }: Failure, sentence: string): Failure {
+  const reasons = `${why} ${sentence}`;
+  return { what, why: reasons, changed, next, text: [what, reasons, changed, next].join(' ') };
 }
 
 export function unreadableAnswer(changed: Changed): Failure {

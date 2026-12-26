@@ -8,7 +8,7 @@ import { RENEW_MS } from '../src/agents/run-tasks.ts';
 import { RunController } from '../src/agents/run.ts';
 import type { WorkRequest, WorkResult } from '../src/agents/llm.ts';
 import { delegate, openTasks } from '../src/agents/session-tasks.ts';
-import { Bus } from '../src/bus/bus.ts';
+import { Bus, LeaseLostError } from '../src/bus/bus.ts';
 import { readBudgets } from '../src/core/flow.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
 import { syncAll } from '../src/github/sync.ts';
@@ -223,6 +223,10 @@ test('a task that no harness of the list can run is recorded as a failed step', 
   const [step] = s.steps();
   assert.deepEqual([step!.delegated, step!.outcome, step!.harness, step!.used?.modelRuns], [task, 'failed', 'agy', 0]);
   assert.ok(run.steps.some((entry) => /No harness of the list can run\. Claude Code.*Google Antigravity/.test(entry.message)));
+  const shown =
+    'The model request failed. No harness of the list can run. Claude Code is not installed: the `claude` program was not found on the PATH. Google Antigravity is not installed: the `agy` program was not found on the PATH. It is not known whether anything changed. Run agent-mut doctor to check that the model is set up, then try again.';
+  assert.deepEqual(run.steps.filter((entry) => entry.message.includes('No harness')).map((entry) => entry.message), [shown]);
+  assert.equal(s.store.activity().filter((entry) => entry.message.endsWith(shown)).length, 1);
   assert.equal(run.use.agentRuns, 0);
 });
 
@@ -241,6 +245,55 @@ test('a failed agent releases the task, which only a later run takes again', asy
   s.llm.worker = () => ANSWER;
   await s.run();
   assert.equal((await s.tasks())[0]!.done, true);
+});
+
+/** The Activity lines of the run that hold `text`. */
+const runLines = (s: Awaited<ReturnType<typeof setup>>, text: string): string[] =>
+  s.store.activity().filter((entry) => entry.agent === 'run' && entry.message.includes(text)).map((entry) => entry.message);
+
+test('an empty result of a task is one Activity entry with the public message', async (t: TestContext) => {
+  t.mock.method(process.stderr, 'write', () => true);
+  const s = await setup();
+  await delegate(s.asker, { request: 'Do.', agent: 'helper' });
+  s.llm.worker = () => ({ answer: { result: '', summary: '' }, denied: [] });
+  const run = await s.run();
+  const shown = 'The model gave no usable answer. Its answer was empty or could not be read. It is not known whether anything changed. Try again, or ask in other words.';
+  assert.deepEqual(runLines(s, 'usable answer'), [`${run.id}: ${shown}`]);
+  assert.deepEqual((await s.tasks()).map((task) => [task.done, task.holder]), [[false, undefined]]);
+});
+
+test('a task whose claim is lost is one Activity entry with the sentence of the bus', async (t: TestContext) => {
+  t.mock.method(process.stderr, 'write', () => true);
+  const s = await setup();
+  await delegate(s.asker, { request: 'Do.', agent: 'helper' });
+  s.runner.bus.renewClaim = async () => {
+    throw new LeaseLostError('the claim of #2 was lost: it lapsed or was released');
+  };
+  const run = await s.run();
+  const shown = 'The request was refused. The claim of #2 was lost: it lapsed or was released. It is not known whether anything changed. Check what you asked for and try again.';
+  assert.deepEqual(runLines(s, 'was lost'), [`${run.id}: ${shown}`]);
+  assert.equal((await s.tasks())[0]!.done, false);
+});
+
+test('a task stopped with its run keeps its own words, and the error goes to the server log only', async (t: TestContext) => {
+  const serverLog: string[] = [];
+  t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
+  const s = await setup();
+  const { task } = await delegate(s.asker, { request: 'Slow.', agent: 'helper' });
+  let working!: () => void;
+  const started = new Promise<void>((resolve) => (working = resolve));
+  s.llm.work = (request) =>
+    new Promise((_resolve, reject) => {
+      request.signal!.addEventListener('abort', () => reject(new Error('marker-7f3a')));
+      working();
+    });
+  const run = s.controller.start();
+  await started;
+  await s.controller.stop();
+  assert.deepEqual(runLines(s, 'was stopped'), [`${run.id}: the delegated task ${task} was stopped and can be taken again`]);
+  assert.ok(s.store.activity().every((entry) => !entry.message.includes('marker-7f3a')));
+  assert.ok(serverLog.some((line) => line.includes('marker-7f3a')));
+  assert.deepEqual((await s.tasks()).map((one) => [one.done, one.holder]), [[false, undefined]]);
 });
 
 test('the claim is renewed while the agent works', async (t: TestContext) => {
