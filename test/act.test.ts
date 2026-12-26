@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import type { Json } from '../src/a2ui/protocol.ts';
 import { agentSurfaceId } from '../src/agents/dashboard.ts';
 import { modelTimeout, unexpectedFailure } from '../src/core/failures.ts';
 import { Store } from '../src/core/store.ts';
@@ -151,7 +152,7 @@ test('a model timeout reads from act as elsewhere, without a signal name or mill
     }
   }
   const app = createApp({ store, llm: new TimingOut(), github: undefined, lookup: anyProgram });
-  const components = [
+  const components: Json = [
     { id: 'root', component: 'Column', children: ['go'] },
     { id: 'label', component: 'Text', text: 'Go' },
     { id: 'go', component: 'Button', child: 'label', action: { event: { name: 'helper.go', context: {} } } },
