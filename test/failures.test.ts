@@ -211,6 +211,21 @@ test('the errors of the Claude CLI, the API and Pi are classified', async () => 
   }
 });
 
+test('a prose answer of the Claude CLI is an unreadable answer', async () => {
+  const error = await cli(exits(JSON.stringify({ result: 'Here is what I would change.' })));
+  assert.equal(classifyModelError(error), 'unreadable-answer');
+});
+
+test('a failed request of the Claude CLI without a result is a failed request', async () => {
+  for (const output of [{ is_error: true }, { is_error: true, result: '' }]) {
+    assert.equal(classifyModelError(await cli(exits(JSON.stringify(output)))), 'model-unavailable', JSON.stringify(output));
+  }
+});
+
+test('a request timeout of the API is a model timeout', async () => {
+  assert.equal(classifyModelError(await apiFails(Anthropic.APIConnectionTimeoutError)), 'model-timeout');
+});
+
 test('an unrecognised error is an unexpected failure', () => {
   assert.equal(classifyModelError(new Error('boom')), 'unexpected');
   assert.equal(classifyModelError('boom'), 'unexpected');

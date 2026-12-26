@@ -3,6 +3,7 @@
 // detail goes to `reportFailure`, which writes it to the server log only.
 
 import { HarnessError } from '../agents/harness.ts';
+import type { FailureMark } from '../agents/harness.ts';
 import { MAX_LIMIT, MAX_SORT_FIELDS } from './dataview.ts';
 import type { Store } from './store.ts';
 
@@ -99,8 +100,7 @@ const TIMEOUT = [
 ];
 const UNREADABLE = [
   /^The language model gave no readable answer:/,
-  // Nothing after the colon: the CLI gave an empty result.
-  /^The language model failed: (no structured answer)?$/,
+  /^The language model failed: no structured answer$/,
   /^(The language model failed: )?Pi gave (no answer|no JSON answer|an answer that is not valid JSON)\./,
   /^The model gave (no reply|an answer that is not valid JSON)\.$/,
   /^The model stopped without an answer \(/,
@@ -117,9 +117,16 @@ const UNAVAILABLE = [
   / is not installed: the `/,
 ];
 
-/** The kind of the error that a model call threw. */
+const MARKED: Record<FailureMark, ModelFailureKind> = {
+  'unusable-answer': 'unreadable-answer',
+  'request-failed': 'model-unavailable',
+  timeout: 'model-timeout',
+};
+
+/** The kind of the error that a model call threw: by its mark when it has one, else by its text. */
 export function classifyModelError(error: unknown): ModelFailureKind {
   if (!(error instanceof Error)) return 'unexpected';
+  if (error instanceof HarnessError && error.mark) return MARKED[error.mark];
   const { message } = error;
   const any = (patterns: RegExp[]): boolean => patterns.some((pattern) => pattern.test(message));
   if (any(TIMEOUT)) return 'model-timeout';

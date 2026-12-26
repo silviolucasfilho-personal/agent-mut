@@ -222,7 +222,8 @@ export class AnthropicApi implements Llm {
       if (error instanceof Stopped) throw error;
       if (signal?.aborted) throw new Stopped(why());
       const sentence = describeError(error, this.sdk);
-      throw new HarnessError(sentence, classifyFailure(sentence));
+      // The sentence of a timeout is that of any connection error, so the error is marked.
+      throw new HarnessError(sentence, classifyFailure(sentence), error instanceof this.sdk.APIConnectionTimeoutError ? 'timeout' : undefined);
     }
   }
 

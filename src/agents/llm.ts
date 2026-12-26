@@ -350,7 +350,7 @@ export class ClaudeCli implements Llm {
     if (output.is_error || output.structured_output === undefined || output.structured_output === null) {
       const said = cutText(String(output.result ?? 'no structured answer'), 300);
       // Without `is_error` the text is the model's own, which may well speak of signing in.
-      throw new HarnessError(`The language model failed: ${said}`, output.is_error ? classifyFailure(said) : 'other');
+      throw new HarnessError(`The language model failed: ${said}`, output.is_error ? classifyFailure(said) : 'other', output.is_error ? 'request-failed' : 'unusable-answer');
     }
     request.onMeta?.(metaOf(output));
     return output;
