@@ -188,7 +188,7 @@ export async function bus(
     return 0;
   } catch (error) {
     // The bus words its own refusals itself; anything else follows the standard.
-    if (error instanceof PlainRefusal) return refuse(error.message, { err, changed: { outcome: error instanceof UnsettledRefusal ? 'unknown' : 'nothing' } });
+    if (error instanceof PlainRefusal) return refuse(inputReason(error.message), { err, changed: { outcome: error instanceof UnsettledRefusal ? 'unknown' : 'nothing' } });
     // The limit may be reached after some writes, and the error holds what `gh` printed.
     if (error instanceof GitHubRateLimitError) {
       logDetail('cli', error);
@@ -224,7 +224,7 @@ export async function config(ctx: CommandContext): Promise<number> {
   try {
     value = JSON.parse(positionals[3]);
   } catch {
-    return refuse(`The value is not valid JSON: ${positionals[3]}`);
+    return refuse(`The value is not valid JSON: ${positionals[3]}.`);
   }
   const planned = plan(positionals[2], value);
   if ('refusal' in planned) return refuse(inputReason(planned.refusal));

@@ -972,7 +972,7 @@ export function connectProject(store: Store, github: GitHub, number?: number): P
     try {
       await github.projectAccess(true);
     } catch (error) {
-      const message = `Nothing was changed: ${projectProblem(error)}.`;
+      const message = `The GitHub Project cannot be connected: ${projectProblem(error)}.`;
       if (lacksProjectScope(error)) throw new PlainRefusal(message);
       // A failure of GitHub keeps its own class, so that it is worded as one; any other is not a refusal.
       throw isGitHubError(error) ? error : new Error(message);
@@ -989,7 +989,7 @@ export function connectProject(store: Store, github: GitHub, number?: number): P
     }
     // The label and the flow are written by now: a refusal of the project cannot say that nothing changed.
     const project = await github.getProject(target).catch((error: unknown) => {
-      throw error instanceof PlainRefusal ? new UnsettledRefusal(error.message) : error;
+      throw error instanceof PlainRefusal ? new UnsettledRefusal(`GitHub Project #${target} cannot be used: ${error.message}.`) : error;
     });
     await github.linkProject(target);
     const { extras } = await alignOptions(store, github, target, project, await github.listProjectItems(project.id));

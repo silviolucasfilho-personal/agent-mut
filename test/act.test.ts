@@ -15,6 +15,7 @@ import { bus, project } from '../src/cli/commands.ts';
 import type { CommandContext } from '../src/cli/commands.ts';
 import { postAction } from '../src/cli/live.ts';
 import { modelTimeout, noPermission, refusedRequest, unexpectedFailure } from '../src/core/failures.ts';
+import { PlainRefusal } from '../src/core/refusal.ts';
 import { Store } from '../src/core/store.ts';
 import { ghError } from '../src/github/gh.ts';
 import { LANGFUSE_OFF } from '../src/langfuse-commands.ts';
@@ -255,6 +256,46 @@ test('a split refused after the text of the spec was written does not say that n
   assert.equal(await bus(ctx, { AGENT_MUT_PEER: 'p-me' }, () => {}, (text) => void printed.push(text)), 1);
   const reason = 'The text of #1 changed while the tasks were written; run the split again.';
   assert.deepEqual(printed, [line(refusedRequest({ outcome: 'unknown' }, { reason }).text)]);
+});
+
+test('a refused argument of a bus command reads as one sentence, with the fields', async () => {
+  const printed: string[] = [];
+  const ctx = { values: {} as never, positionals: ['bus', 'send', '{}'], store: new Store(tempProject()), github: undefined };
+  assert.equal(await bus(ctx, {}, () => {}, (text) => void printed.push(text)), 1);
+  const reason = 'The input of agent_mut_send is not accepted: field to: missing; expected a string. field body: missing; expected a string.';
+  assert.deepEqual(printed, [line(refusedRequest({ outcome: 'nothing' }, { reason }).text)]);
+});
+
+test('a refused value of config set reads as one sentence, with the field and an example', async () => {
+  const result = await cli(tempProject(), 1, ['config', 'set', 'budgets', '{"spec":{"modelRuns":0}}']);
+  assert.equal(result.code, 1);
+  assert.match(
+    result.stderr,
+    /^The request was refused\. The input of config set budgets is not accepted: field spec\.modelRuns: got 0; expected a whole number[^\n]*\. Expected a value like: [^\n]*\. Nothing was changed\. Check what you asked for and try again\.\n$/,
+  );
+});
+
+test('the refusals of project connect are full sentences that say once what was changed', async (t) => {
+  const written: string[] = [];
+  t.mock.method(process.stderr, 'write', (text: string) => written.push(text) > 0);
+  const connect = async (github: FakeGitHub): Promise<string[]> => {
+    written.length = 0;
+    const ctx = { values: {}, positionals: ['project', 'connect', '7'], store: new Store(tempProject()), github } as unknown as CommandContext;
+    assert.equal(await project(ctx), 1);
+    return written.filter((text) => !text.startsWith('agent-mut: '));
+  };
+
+  const missing = new FakeGitHub();
+  missing.getProject = async () => {
+    throw new PlainRefusal('owner has no project #7');
+  };
+  const unused = 'GitHub Project #7 cannot be used: owner has no project #7.';
+  assert.deepEqual(await connect(missing), [line(refusedRequest({ outcome: 'unknown' }, { reason: unused }).text)]);
+
+  const readOnly = new FakeGitHub();
+  readOnly.projectReadOnly = true;
+  const scope = 'The GitHub Project cannot be connected: the token lacks the project scope (run `gh auth refresh -s project`).';
+  assert.deepEqual(await connect(readOnly), [line(refusedRequest({ outcome: 'nothing' }, { reason: scope }).text)]);
 });
 
 test('project connect by a member reads as no permission, and who to ask goes to the server log', async (t) => {

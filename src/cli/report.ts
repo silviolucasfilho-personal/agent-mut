@@ -51,10 +51,13 @@ export function failError(error: unknown, { changed = { outcome: 'unknown' }, er
   return fail(isGitHubError(error) ? githubFailure(error, changed) : unexpectedFailure(changed), { err });
 }
 
-/** The lines of `inputRefusal` as the reason of a refused request, which names the action and its fields. */
+/**
+ * The lines of `inputRefusal`, also as `config set` words them, as the reason of a refused request, which names the
+ * action and its fields. Any other text is returned as it is.
+ */
 export function inputReason(refusal: string): string {
   const [head = '', ...lines] = refusal.split('\n');
-  const name = /^(\S+) was refused:$/.exec(head)?.[1];
+  const name = /^(config set \S+|\S+) was refused(?: \(\S+\))?:$/.exec(head)?.[1];
   return name ? `The input of ${name} is not accepted: ${lines.join('. ')}.` : refusal;
 }
 
