@@ -21,7 +21,7 @@ async function report(context: Context, work: () => Promise<IterationResult>): P
     result = { ok: false, message: errorMessage(error) };
   }
   context.dashboard.status(result.ok ? result.message : `⚠ ${result.message}`);
-  if (!result.ok) context.answer?.(false);
+  if (!result.ok) context.answer?.(false, undefined, result.message);
   return result.ok;
 }
 
@@ -33,7 +33,7 @@ export const iterationAgent: Agent = {
     start: async (input, context) => {
       const title = textOf(input, 'title', 256);
       if (!title) {
-        context.answer?.(false);
+        context.answer?.(false, undefined, ITERATION_TITLE_MISSING);
         return context.dashboard.status(`⚠ ${ITERATION_TITLE_MISSING}`);
       }
       const { store, github, git } = context;

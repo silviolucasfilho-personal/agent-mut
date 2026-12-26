@@ -106,6 +106,11 @@ field *Outcome* and an *End iteration* button when one is (`iteration.end {"outc
 An iteration started or ended with `agent-mut iteration` while the workspace runs goes through it and shows in the
 row at once.
 
+In the browser, a failure shows next to the control that caused it, otherwise in the status line, and has a close
+control. Later progress and success messages do not replace it: it goes when you close it, act on that control again,
+or a newer failure takes its place. When the server cannot be reached, the message says that the connection was lost,
+and it is written to the Activity log once the server answers again (see [docs/errors.md](docs/errors.md)).
+
 ## Without a browser
 
 The interface is A2UI, so the browser is only one way to draw it. `agent-mut

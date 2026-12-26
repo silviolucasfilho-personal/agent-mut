@@ -190,18 +190,6 @@ body {
   }
 }
 
-#connection {
-  position: fixed;
-  bottom: 16px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 10;
-  padding: 8px 14px;
-  border-radius: var(--radius);
-  background: var(--danger);
-  color: #fff;
-}
-
 .panel {
   position: relative;
   background: var(--surface);
@@ -378,6 +366,32 @@ a {
 
 .mermaid pre {
   overflow: auto;
+}
+
+.failure-note {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  max-width: 480px;
+  margin: 4px 0;
+  color: var(--danger);
+  font-size: 0.85rem;
+}
+
+/* Holds the status line's failure while the app is not on screen. */
+#failures {
+  position: fixed;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+}
+
+.failure-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
 }
 
 .render-error {

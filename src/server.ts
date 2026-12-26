@@ -230,7 +230,8 @@ export function createApp(options: {
         return send(response, 200, JSON.stringify(catalogDocument(), null, 2));
       }
 
-      if (request.method === 'POST' && url.pathname === '/a2ui/message') {
+      // `/api/activity`: what the page reported while it could not reach the server, logged with the text it showed.
+      if (request.method === 'POST' && (url.pathname === '/a2ui/message' || url.pathname === '/api/activity')) {
         const origin = request.headers.origin;
         if (origin !== undefined && !allowedOrigins.includes(origin)) return send(response, 403, '{"error":"forbidden origin"}');
         if (!(request.headers['content-type'] ?? '').startsWith('application/json')) {
@@ -241,6 +242,12 @@ export function createApp(options: {
           message = JSON.parse(await readBody(request));
         } catch {
           return send(response, 400, '{"error":"invalid JSON"}');
+        }
+        if (url.pathname === '/api/activity') {
+          const text = (message as { text?: unknown } | null)?.text;
+          if (typeof text !== 'string' || !text) return send(response, 400, '{"error":"expected a text"}');
+          store.log('renderer', text.slice(0, 1000));
+          return send(response, 202, '{}');
         }
         if (message?.error) {
           store.log('renderer', `reported an error: ${String(message.error.message).slice(0, 300)}`);
@@ -270,9 +277,11 @@ export function createApp(options: {
         send(response, 202, '{}');
         const id = typeof action.id === 'string' ? action.id.slice(0, 120) : undefined;
         // After the next turn, so that the data the action changed (flushed with setImmediate) is on the stream first.
-        const answer = (applied: boolean, failure?: string): void =>
+        // `line` is the status line of a refusal that has no failure message: the page needs its text either way.
+        const answer = (applied: boolean, failure?: string, line?: string): void =>
           void setImmediate(() => {
-            for (const client of clients) write(client, { version: '1.0', actionResult: { id: id!, applied, ...(failure ? { failure } : {}) } });
+            const text = failure ?? line;
+            for (const client of clients) write(client, { version: '1.0', actionResult: { id: id!, applied, ...(text ? { failure: text } : {}) } });
           });
         void runtime.dispatch({ name: action.name, context: context as never, surfaceId, sourceComponentId, windowId }, id === undefined ? undefined : answer);
         return;

@@ -22,6 +22,7 @@ import {
   shouldReopen,
   startingText,
 } from './chat-input.js';
+import { STATUS, createFailures, keepNotes } from './failures.js';
 import { fieldValue, forget, forgetSent, keptSpec, leaveTab, listFields, merge, readPage, sentValues } from './fields.js';
 import { EMPTY_TEXT, lookOf } from './look.js';
 import { absolutePointer as absolute, applyUpdate, createRedrawQueue, deepEqual, getPointer, keep, setPointer } from './redraw.js';
@@ -42,7 +43,6 @@ const MAX_DEPTH = 40;
 const surfaces = new Map();
 const appHost = document.getElementById('app');
 const panelsHost = document.getElementById('panels');
-const connection = document.getElementById('connection');
 const generating = document.getElementById('generating');
 /** The pills of the actions that run 300 ms or more (see requests.js). */
 const requests = createRequestStack(document, document.getElementById('request-stack'));
@@ -142,14 +142,80 @@ const textOf = (value) => (value === undefined || value === null ? '' : typeof v
 
 // --- Talking to the agents --------------------------------------------------
 
+const postJson = (url, body) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+/** Posts a message and says what came back, in the shape that failures.js reads. */
 function post(message) {
-  return fetch('/a2ui/message', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ version: '1.0', ...message }),
-  }).catch(() => {
-    connection.hidden = false;
-  });
+  return postJson('/a2ui/message', { version: '1.0', ...message }).then(
+    async (response) => ({ reached: true, status: response.status, body: await response.json().catch(() => undefined) }),
+    () => ({ reached: false }),
+  );
+}
+
+// --- Failures (see failures.js) ----------------------------------------------
+
+const failures = createFailures();
+/** Where the status line's failure goes while the app is not on screen. */
+const failureHost = document.getElementById('failures');
+const STATUS_TEXT = `${APP_SURFACE}|status_text|`;
+
+/** The key of a control: by the id of its list item when it has one, so that it stays with the item. */
+function placeOf(surface, component, scope) {
+  const item = scope ? getPointer(surface.data, scope) : undefined;
+  return `${surface.id}|${component.id}|${item?.id ?? scope}`;
+}
+
+const nodeOf = (place) => surfaces.get(place.split('|')[0])?.body.querySelector(`[data-place="${CSS.escape(place)}"]`) ?? undefined;
+
+/** The one element of a failure, next to a control and in the status line. */
+function failureElement({ place, text }) {
+  const close = el(
+    'button',
+    {
+      type: 'button',
+      class: 'failure-close',
+      'aria-label': 'Close message',
+      title: 'Close message',
+      // render() puts the focus back by this key.
+      dataset: { key: `failure|${place}` },
+      // A control around it (a card) takes neither the keys that press this button nor the click.
+      onkeydown: (event) => {
+        if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+      },
+      onclick: (event) => {
+        event.stopPropagation();
+        failures.close(place);
+        drawFailures();
+      },
+    },
+    '✕',
+  );
+  return el('div', { class: 'failure-note', role: 'status' }, el('span', {}, text), close);
+}
+
+/** place -> the element on screen for its failure (see keepNotes). */
+const failureNotes = new Map();
+
+/** Puts each failure next to its control, or in the status line. Called after a render and after each change. */
+function drawFailures() {
+  failures.fallback((place) => nodeOf(place) !== undefined);
+  for (const { place, node } of keepNotes(failureNotes, failures.list(), failureElement)) {
+    const anchor = nodeOf(place === STATUS ? STATUS_TEXT : place);
+    // A node that is in its place is not touched: moving it would drop the focus and be read out again.
+    if (anchor) {
+      if (anchor.nextSibling !== node) anchor.after(node);
+    } else if (node.parentNode !== failureHost) failureHost.append(node);
+  }
+}
+
+/** Writes to the Activity log what was reported while the server could not be reached. */
+function writeReports(reports) {
+  for (const report of reports) {
+    postJson('/api/activity', { text: report.text }).then(
+      (response) => failures.written(report, response.ok),
+      () => failures.written(report, false),
+    );
+  }
 }
 
 const windowId = windowIdOf(window);
@@ -161,12 +227,18 @@ const windowId = windowIdOf(window);
 const submitted = new Map();
 let actionCount = 0;
 
+/** An id that is unique across the tabs of the browser, which share the stream. */
+const newActionId = () => `${windowId}:${Date.now()}:${++actionCount}`;
+
 /** Posts an action; a post that takes 300 ms or more shows as a pill until it has returned or failed. */
-async function sendAction(surface, sourceComponentId, name, context, id) {
+async function sendAction(surface, sourceComponentId, name, context, id = newActionId(), place = STATUS) {
   const key = `post:${++postCount}`;
   requests.startRequest(key, name);
+  failures.send(id, place, name);
   try {
-    return await post({ action: { name, ...(id ? { id } : {}), surfaceId: surface.id, sourceComponentId, windowId, timestamp: new Date().toISOString(), context } });
+    const answer = await post({ action: { name, id, surfaceId: surface.id, sourceComponentId, windowId, timestamp: new Date().toISOString(), context } });
+    writeReports(failures.answer(id, answer));
+    drawFailures();
   } finally {
     requests.endRequest(key);
   }
@@ -188,10 +260,12 @@ function fire(action, component, scope, surface, extra = {}) {
   // Cancel and Discard of Customize also discard the request that was typed.
   if (eventSpec.name === 'screens.discard') forgetFields(surface, Object.keys(surface.record).filter((key) => surface.record[key].pointer === '/customize/request'));
   const sent = sentValues(surface.record, action, scope);
-  // Unique across the tabs of the browser, which share the stream.
-  const id = Object.keys(sent).length > 0 ? `${windowId}:${Date.now()}:${++actionCount}` : undefined;
-  if (id) submitted.set(id, { surface, sent });
-  sendAction(surface, component.id, eventSpec.name, { ...(resolve(eventSpec.context ?? {}, scope, surface) ?? {}), ...extra }, id);
+  const id = newActionId();
+  if (Object.keys(sent).length > 0) submitted.set(id, { surface, sent });
+  const place = placeOf(surface, component, scope);
+  failures.act(place);
+  drawFailures();
+  sendAction(surface, component.id, eventSpec.name, { ...(resolve(eventSpec.context ?? {}, scope, surface) ?? {}), ...extra }, id, place);
 }
 
 /** The server's answer to an action: when it was applied, the fields it sent show the server's value again. */
@@ -211,7 +285,11 @@ const reported = new Set();
 function reportError(surface, message) {
   if (reported.has(message)) return;
   reported.add(message);
-  post({ error: { code: 'VALIDATION_FAILED', surfaceId: surface.id, message } });
+  post({ error: { code: 'VALIDATION_FAILED', surfaceId: surface.id, message } }).then((answer) => {
+    if (answer.reached) return;
+    failures.unreachable(STATUS);
+    drawFailures();
+  });
 }
 
 // --- DOM helpers ------------------------------------------------------------
@@ -360,7 +438,9 @@ const renderers = {
   },
 
   Text(component, scope, surface) {
-    const text = textOf(resolve(component.text, scope, surface));
+    let text = textOf(resolve(component.text, scope, surface));
+    // A failure in the status line is drawn apart from it (drawFailures), so that no later message overwrites it.
+    if (surface.id === APP_SURFACE && component.id === 'status_text' && text.startsWith('⚠')) text = '';
     const look = lookOf(component);
     const variant = look.variant ?? 'body';
     // Text that comes from a model is plain: no Markdown, no headings, never markup.
@@ -807,10 +887,14 @@ function renderComponent(id, scope, surface, depth = 0) {
   const renderer = component && renderers[component.component];
   if (!renderer || depth > MAX_DEPTH) {
     const reason = depth > MAX_DEPTH ? `components nest too deeply at "${id}"` : component ? `unknown component "${component.component}"` : `missing component "${id}"`;
+    // The reason is shown once, next to this empty anchor, until it is closed.
+    const place = `${surface.id}|render|${id}`;
+    if (!reported.has(reason)) failures.report(place, reason);
     reportError(surface, reason);
-    return el('span', { class: 'render-error' }, reason);
+    return el('span', { class: 'render-error', dataset: { place } });
   }
   const node = renderer(component, scope, surface, depth + 1);
+  if (node.dataset) node.dataset.place = placeOf(surface, component, scope);
   const accessibility = component['@accessibility'];
   if (accessibility && typeof accessibility === 'object') {
     if (['polite', 'assertive'].includes(accessibility.live)) node.setAttribute('aria-live', accessibility.live);
@@ -848,6 +932,8 @@ function render(surface) {
   // The chat field that is on screen stays the same node when the panel is drawn again (a refresh of the data).
   if (oldField) keepField(oldField, root.querySelector?.('[data-key^="chat_input|"]'), getPointer(surface.data, '/input'));
   surface.body.replaceChildren(root);
+  // Before the focus is put back, which may be on the close control of a failure.
+  drawFailures();
 
   const find = (key) => surface.body.querySelector(`[data-key="${CSS.escape(key)}"]`);
   for (const [key, top] of scrolls) {
@@ -925,6 +1011,8 @@ function deleteSurface(surfaceId) {
   redraws.forget(surface);
   if (surfaceId === CHAT_SURFACE) panelsHost.style.removeProperty('--panel-width');
   document.body.classList.toggle('has-panels', panelsHost.childElementCount > 0);
+  // Later, so that a surface that is replaced is back before its failures look for their controls.
+  queueMicrotask(drawFailures);
 }
 
 /** Asks the agents to close a surface; they answer with deleteSurface. */
@@ -937,13 +1025,24 @@ function closeSurface(surfaceId) {
 // Escape closes the topmost modal only; with no modal open it does nothing.
 document.addEventListener('keydown', (event) => closeTopmostOnEscape(document, event, closeSurface));
 
+function noteStatus(line, written) {
+  failures.status(line, written);
+  drawFailures();
+}
+
 function handle(message) {
   if (message.createSurface) {
     createSurface(message.createSurface);
+    if (message.createSurface.surfaceId === APP_SURFACE) noteStatus(message.createSurface.dataModel?.status, false);
     return syncLoader();
   }
   if (message.deleteSurface) return deleteSurface(message.deleteSurface.surfaceId);
-  if (message.actionResult) return applyResult(message.actionResult);
+  if (message.actionResult) {
+    failures.result(message.actionResult);
+    drawFailures();
+    return applyResult(message.actionResult);
+  }
+  if (message.updateDataModel?.surfaceId === APP_SURFACE && message.updateDataModel.path === '/status') noteStatus(message.updateDataModel.value, true);
   const update = message.updateComponents ?? message.updateDataModel;
   const surface = update && surfaces.get(update.surfaceId);
   if (!surface) return;
@@ -995,8 +1094,10 @@ startStream({
       console.error('agent-mut: could not apply a message', error);
     }
   },
-  onStatus: (status) => {
-    connection.hidden = status === 'open';
+  onStatus: (status, own) => {
+    if (status === 'open') writeReports(failures.streamOpen());
+    else failures.streamError(own);
+    drawFailures();
   },
   getSnapshot,
 });

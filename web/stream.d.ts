@@ -34,7 +34,7 @@ export interface StreamDeps {
   locks?: StreamLocks | undefined;
   target: { addEventListener(type: string, listener: (event: any) => void): void };
   onMessage(data: string): void;
-  onStatus(status: StreamStatus): void;
+  onStatus(status: StreamStatus, own: boolean): void;
   getSnapshot(): unknown[];
 }
 

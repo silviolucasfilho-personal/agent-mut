@@ -108,7 +108,7 @@ export const langfuseAgent: Agent = {
     traces: async (input, context) => {
       const { dashboard } = context;
       if (!ensureOpen(context)) {
-        context.answer?.(false);
+        context.answer?.(false, undefined, LANGFUSE_OFF);
         return dashboard.status(`⚠ ${LANGFUSE_OFF}`);
       }
       const search = searchFilters(input);
@@ -118,7 +118,7 @@ export const langfuseAgent: Agent = {
         // A search still on its way is dropped: its rows would not match the fields.
         dashboard.dropLangfuseRead('traces');
         dashboard.setLangfuseData('/traces', { state: search.error, rows: [] });
-        context.answer?.(false);
+        context.answer?.(false, undefined, search.error);
         return dashboard.status(`⚠ ${search.error}`);
       }
       const { filters } = search;
@@ -135,7 +135,7 @@ export const langfuseAgent: Agent = {
         ),
         readLinks(context, { issue: filters.issue, run: filters.run }),
       ]);
-      if (!read.ok) context.answer?.(false);
+      if (!read.ok) context.answer?.(false, undefined, read.message);
       // The answer of the action: `agent-mut act langfuse.traces` prints this line.
       dashboard.status(read.ok ? langfuseTracesState(read.value.rows.length) : `⚠ ${read.message}`);
     },
