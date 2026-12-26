@@ -227,6 +227,7 @@ const KIND_WORDS: Record<string, string> = {
   Image: 'image',
   MarkdownDocument: 'document',
   Mermaid: 'diagram',
+  HtmlFrame: 'free HTML page',
 };
 const kindWords = (kind: string): string => KIND_WORDS[kind] ?? 'part';
 

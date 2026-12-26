@@ -3,6 +3,7 @@
 // terminal, or a coding agent's conversation). It only reads; actions are sent with
 // `agent-mut act`.
 
+import { FRAME_LABEL, utf8Bytes } from '../../web/html-frame.js';
 import { documentMarkdown } from '../../web/markdown-view.js';
 import { getPointer } from './protocol.ts';
 import type { Component, Json, JsonObject, ServerMessage } from './protocol.ts';
@@ -265,6 +266,13 @@ class Renderer {
       case 'MarkdownDocument': {
         const markdown = documentMarkdown(this.text(component.source, scope));
         return markdown ? [markdown] : [];
+      }
+      // Its title and size only, never the HTML.
+      case 'HtmlFrame': {
+        const title = plainMarkdown(oneLine(this.text(component.title, scope)));
+        const bytes = utf8Bytes(typeof component.source === 'string' ? component.source : '');
+        const size = bytes < 1024 ? `${bytes} bytes` : `${(bytes / 1024).toFixed(1)} KB`;
+        return [`_${FRAME_LABEL}_${title ? ` "${title}"` : ''} (${size} of HTML)`];
       }
       case 'Divider':
         return ['---'];

@@ -1036,7 +1036,7 @@ export class Dashboard {
 
   /** As `checkScreen`, with the message that the save controls show. */
   private checkScreenToSave(components: Component[], data: unknown): void {
-    const problems = screenProblems(components, data);
+    const problems = screenProblems(components, data, { saving: true });
     if (problems.length === 0) return;
     throw new FailureError(invalidScreen({ outcome: 'nothing' }, { reason: translateReason(problems[0]!).sentence }), problems.join('; '));
   }

@@ -2,6 +2,7 @@
 // implements, plus the kanban components. Agents (and the language model) may only
 // emit components declared here; validateComponents() enforces it.
 
+import { dataTooLarge, sourceTooLarge } from '../../web/html-frame.js';
 import { FIELDS, validateView } from '../core/dataview.ts';
 import type { Component, Json } from './protocol.ts';
 
@@ -34,6 +35,17 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
       'A whole Markdown document: headings, lists, task lists, tables, quotes, code blocks, links (http, https, mailto) and https images. source is the Markdown text; HTML in it is shown as text.',
     required: ['source'],
     optional: [],
+  },
+  HtmlFrame: {
+    description:
+      'A free HTML page with its own layout and script, in an isolated frame without network and without actions. ' +
+      'Use it only when the request asks for a free HTML page; never otherwise. source is the whole HTML document as ' +
+      'literal text (never a data binding), at most 200 KB, with all CSS and script inline; no library can be loaded. ' +
+      'title is the accessible name. height is in pixels, at most 800; without it the frame follows its content. ' +
+      'data (a value or a binding, at most 200 KB as JSON) is what the script reads with ' +
+      'JSON.parse(document.getElementById("agent-mut-data").textContent).',
+    required: ['source'],
+    optional: ['title', 'height', 'data'],
   },
   Row: {
     description: 'Lays children out horizontally.',
@@ -150,6 +162,21 @@ function viewProblems(component: Component): string[] {
   return validateView(component.view, FIELDS.spec).map((problem) => `"${component.id}": view: ${problem}`);
 }
 
+/**
+ * The problems of the properties of an `HtmlFrame`: `source` is literal, so that changing workspace text never becomes
+ * code, and both it and a literal `data` are within their limits.
+ */
+function frameProblems(component: Component): string[] {
+  if (component.component !== 'HtmlFrame') return [];
+  const { source, height, data } = component;
+  const problems: string[] = [];
+  if (source !== undefined && typeof source !== 'string') problems.push(`"${component.id}": the source of a free HTML page must be literal text`);
+  else if (typeof source === 'string' && sourceTooLarge(source)) problems.push(`"${component.id}": the source of the free HTML page is larger than 200 KB`);
+  if (height !== undefined && !(typeof height === 'number' && Number.isFinite(height) && height > 0)) problems.push(`"${component.id}": the height of a free HTML page must be a number of pixels above 0`);
+  if (data !== undefined && dataTooLarge(data)) problems.push(`"${component.id}": the data of the free HTML page is larger than 200 KB`);
+  return problems;
+}
+
 /** Ids of the components that `component` refers to. */
 function references(component: Component, spec: ComponentSpec): string[] {
   const ids: string[] = [];
@@ -199,7 +226,7 @@ export function validateComponents(input: unknown, options: { requireRoot?: bool
         errors.push(`"${component.id}": ${component.component} has no property \`${prop}\``);
       }
     }
-    errors.push(...viewProblems(component));
+    errors.push(...viewProblems(component), ...frameProblems(component));
     for (const [prop, allowed] of Object.entries(spec.enums ?? {})) {
       const value = component[prop];
       if (typeof value === 'string' && !allowed.includes(value)) {
