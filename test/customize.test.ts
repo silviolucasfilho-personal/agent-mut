@@ -210,8 +210,8 @@ test('the store saves, reads and deletes a customization, and refuses a broken f
 
   writeFileSync(join(dir, 'custom', 'flow.json'), '{ not json');
   writeFileSync(join(dir, 'custom', 'agents.json'), JSON.stringify({ screenId: 'agents', changes: [{ op: 'set', target: 'agents_name', props: { action: 'x' } }] }));
-  assert.match(views.customization('flow').note ?? '', /not valid JSON/);
-  assert.match(views.customization('agents').note ?? '', /cannot be set/);
+  assert.match(views.customization('flow').note ?? '', /The saved customization could not be read\./);
+  assert.match(views.customization('agents').note ?? '', /Only texts, labels and style can be set\./);
   views.customization('flow');
   assert.equal(lines.length, 2);
 });
@@ -309,7 +309,7 @@ test('a part absent only in the current state is reported, stays stored and appl
 
   // Written by hand, with no list name: the list of blocked specs is not built while there is none.
   storeOf(dir).saveCustomization('spec-editor', [{ op: 'hide', target: 'deps_blocks' }]);
-  assert.equal(textOfMark(editor().surfaces), customizedText(1));
+  assert.equal(textOfMark(editor().surfaces), customizedText(1, 0, ['the blocked specs list']));
   blocks(true);
   const back = editor().surfaces;
   assert.equal(textOfMark(back), customizedText(0));
@@ -756,7 +756,10 @@ test('a data change works where its list is: on a tab it is previewed, on a moda
     await space.act('screens.customize', { screen });
     await space.act('screens.preview', { screen, request: 'only with a dependency' });
     const reason = screen.startsWith('saved-') ? /To filter this list, ask the chat for a new screen with that filter\./ : /This screen does not have the list to filter, sort or limit\./;
-    assert.match(status(), reason, screen);
+    // The refusal is under the field of the screen, not in the status line.
+    const key = `sys_${(screen.startsWith('saved-') ? `saved-${entry.id}` : screen).replace(/-/g, '_')}_customize_answer`;
+    const answer = surfacesOf(space.surfaces.snapshot()).flatMap((view) => view.components).find((component) => component.id === key)?.text;
+    assert.match(String(answer), reason, screen);
     await space.act('screens.apply', { screen });
     assert.match(status(), /no preview to save/, screen);
     await space.act('screens.discard');

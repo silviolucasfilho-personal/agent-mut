@@ -119,9 +119,12 @@ export function storedFailure({ what, why }: Failure): Failure {
 }
 
 /** The parts of a stored customization that found nothing to change (`missing`) or could not be applied (`failed`). */
-export function unappliedCustomization(missing: number, failed: number): Failure {
+export function unappliedCustomization(missing: number, failed: number, names: string[] = []): Failure {
+  // `names` are those of the missing parts that have one; at most 5 are listed.
+  const listed = names.slice(0, 5);
   const why = [
     ...(missing === 0 ? [] : [`${missing} customized ${missing === 1 ? 'part is' : 'parts are'} not on the screen right now.`]),
+    ...(listed.length === 0 ? [] : [`Not found${listed.length < missing ? ', among others' : ''}: ${listed.join(', ')}.`]),
     ...(failed === 0 ? [] : [`${failed} ${failed === 1 ? 'change' : 'changes'} could not be applied.`]),
   ].join(' ');
   return failure('Part of the customization of this screen was not applied.', why, { outcome: 'rest shown' }, 'Open the screen again once it has what is missing, or reset it to the default.');

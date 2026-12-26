@@ -14,6 +14,7 @@ import type { DataList, HandOffOutcome } from '../customize-eval.ts';
 import { invalidScreen, modelFailure, reportFailure, translateReason, unreadableAnswer } from '../../core/failures.ts';
 import type { Failure } from '../../core/failures.ts';
 import { SAVED_PREFIX } from '../views/custom.ts';
+import type { CustomizeReply } from '../views/custom.ts';
 import { FIELDS, MAX_LIMIT, OPERATORS, dataTarget } from '../../core/dataview.ts';
 
 const CHANGES_SCHEMA = {
@@ -188,9 +189,9 @@ export async function customize(context: Context, screen: string, request: strin
   // Only a request of the field can be abandoned (a new one, Cancel, leaving the screen), and only by its own window.
   const current = from === 'field' ? dashboard.startCustomizeRequest(screen, windowId) : () => true;
   if (from === 'chat') dashboard.leaveCustomize(screen, windowId);
-  const say = (text: string, chat = false): void => {
+  const say = (text: string, chat = false, held: Pick<CustomizeReply, 'failed' | 'leftOut'> = {}): void => {
     // The answer to a chat message belongs to no window: leaving the tab in any of them drops it.
-    if (from !== 'command') dashboard.answerCustomize(screen, { text, chat, ...(from === 'field' ? { windowId } : {}) });
+    if (from !== 'command') dashboard.answerCustomize(screen, { text, chat, ...(from === 'field' ? { windowId } : {}), ...held });
   };
   try {
     if (!request) throw new Error('Say what should change on this screen.');
@@ -242,6 +243,8 @@ export async function customize(context: Context, screen: string, request: strin
     // Of a preview: the changes and what was not applied, as the banner lists them.
     let outcome = '';
     let notApplied = '';
+    // Of a preview: the changes alone, for when the failure message says what was not applied.
+    let changesOnly = '';
     // What was refused or left out; the chat words its own answer.
     let failure: Failure | undefined;
     if (layout) {
@@ -251,6 +254,7 @@ export async function customize(context: Context, screen: string, request: strin
       else {
         previewed = shown.lines.join('; ');
         outcome = outcomeText(shown);
+        changesOnly = outcomeText({ lines: shown.lines, notApplied: [] });
         notApplied = outcomeText({ lines: [], notApplied: shown.notApplied });
       }
     }
@@ -265,21 +269,26 @@ export async function customize(context: Context, screen: string, request: strin
       if (failure) {
         // Part of the request was left out: said under the preview; the command line reads it from the answer.
         reportFailure(store, 'screens', failure);
-        if (from === 'field') dashboard.answerCustomize(screen, { text: [failure.text, ...undone].join(' '), chat: false, windowId, failed: true });
+        if (from === 'field') dashboard.answerCustomize(screen, { text: [failure.text, ...undone].join(' '), chat: false, windowId, failed: true, leftOut: true });
       } else if (notes.length > 0) say(notes.join(' '));
-      dashboard.status(problem ? `⚠ ${notes.join(' ')}` : ['Preview, not saved. Save, Try again or Discard.', outcome, ...notes].filter(Boolean).join(' '));
+      dashboard.status(problem ? `⚠ ${notes.join(' ')}` : ['Preview, not saved. Save, Try again or Discard.', failure && from === 'field' ? changesOnly : outcome, ...notes].filter(Boolean).join(' '));
       return {};
     }
     if (failure) reportFailure(store, 'screens', failure);
     // A pure workspace request is sent in the user's own words; of a mixed one, only the workspace part.
     const sent = layout ? workspace.request : request;
-    const before = [previewed ? `Previewed on this screen: ${previewed}.` : '', notApplied, problem].filter(Boolean);
+    // A preview that left something out: the failure message says it, so the banner does not list it too.
+    const partial = failure && !problem ? failure : undefined;
+    const held: Pick<CustomizeReply, 'failed' | 'leftOut'> = partial ? { failed: true, leftOut: true } : {};
+    const before = [previewed ? `Previewed on this screen: ${previewed}.` : '', partial ? partial.text : notApplied, problem].filter(Boolean);
+    // A failure that the row holds is not said in the status line too.
+    const inRow = partial !== undefined && from === 'field';
     // A mixed answer that does not say which part is the workspace's: the layout part must not reach the chat.
     if (sent === undefined) {
       const unsent = `Part of the request changes ${areaWords(workspace.areas)}, but it could not be told apart from the rest, so nothing was sent to the chat. Send that part on its own.`;
       const text = [...before, unsent, ...undone].join(' ');
-      say(text);
-      dashboard.status(`⚠ ${text}`);
+      say(text, false, held);
+      if (!inRow) dashboard.status(`⚠ ${text}`);
       return { notes: [unsent, ...undone] };
     }
     if (from === 'chat') return { workspace: sent, notes: [notApplied, problem, ...undone].filter(Boolean) };
@@ -289,28 +298,27 @@ export async function customize(context: Context, screen: string, request: strin
       handed = await handToChat(context, sent, dashboard.customizeAbout(screen), from === 'command');
     } catch (error) {
       const text = [...before, `${changed}, but it could not be sent to the chat: ${errorMessage(error)}`, ...undone].join(' ');
-      say(text);
-      dashboard.status(`⚠ ${text}`);
+      say(text, false, held);
+      if (!inRow) dashboard.status(`⚠ ${text}`);
       store.log('screens', `failed: ${errorMessage(error)}`);
       return {};
     }
     const text = [...before, `${changed}. I asked the chat to propose it: see the chat.`, ...undone].join(' ');
     if (from === 'field') {
       const handOff = Symbol(screen);
-      dashboard.answerCustomize(screen, { text, chat: true, windowId, handOff, ...(failure ? { failed: true } : {}) });
+      dashboard.answerCustomize(screen, { text, chat: true, windowId, handOff, ...(failure ? { failed: true } : {}), ...held });
       dashboard.openChat();
       // A failure that the row holds is not said in the status line too.
       if (!failure) dashboard.status(text);
       // What became of it takes the place of "I asked", unless the row has moved on by then. The chat's own limit on
       // a model call ends one that gives no answer.
       const row = (outcome: string): string => [...before, `${changed}.`, outcome, ...undone].join(' ');
-      const end = (outcome: HandOffOutcome): void => dashboard.endCustomizeHandOff(screen, handOff, row(handOffText(outcome)));
+      const end = (outcome: HandOffOutcome): void => void dashboard.endCustomizeHandOff(screen, handOff, row(handOffText(outcome)));
       const failed = (reason: string): void => {
         const failure = handOffFailure(reason);
         reportFailure(store, 'screens', failure, reason);
-        // Under the field while it still waits for this hand-off; in the status line when the screen is gone.
-        if (!dashboard.hasScreen(screen)) dashboard.status(`⚠ ${failure.text}`);
-        else dashboard.endCustomizeHandOff(screen, handOff, row(failure.text), true);
+        // Under the field while it still waits for this hand-off; else (the screen is gone, or the row moved on) in the status line.
+        if (!dashboard.endCustomizeHandOff(screen, handOff, row(failure.text), true)) dashboard.status(`⚠ ${failure.text}`);
       };
       void handed.reply.then(
         ({ proposal, screen: shown, problem }) => {

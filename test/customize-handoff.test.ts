@@ -211,7 +211,25 @@ test('a failed Customize call is shown in the row', async () => {
   s.llm.failure.customize = 'model down';
   await s.ask('flow', 'add a new column');
   assert.equal(answerOn(s.surfaces, 'flow'), unexpectedFailure({ outcome: 'nothing' }).text);
-  assert.equal(s.status(), '');
+  // The status line of a new workspace, untouched.
+  assert.equal(s.status(), 'Ready.');
+});
+
+test('a failure of a screen that was closed meanwhile is in the status line, logged once', async () => {
+  const s = space();
+  s.dashboard.openEditor(s.store.createSpec({ title: 'Login' }).id);
+  const held = gate();
+  s.llm.hold.customize = held.wait;
+  s.llm.failure.customize = 'model down';
+  await s.act('screens.customize', { screen: 'spec-editor' });
+  const running = s.act('screens.preview', { screen: 'spec-editor', request: 'change it' });
+  await until(() => s.llm.customizeRequests.length === 1);
+  await s.act('surface.close', { surfaceId: EDITOR_SURFACE });
+  held.open();
+  await running;
+  const { text } = unexpectedFailure({ outcome: 'nothing' });
+  assert.equal(s.status(), `⚠ ${text}`);
+  assert.equal(s.store.activity().filter((entry) => entry.message === text).length, 1);
 });
 
 test('a chat call that fails after the message was accepted shows in the chat and in the row', async () => {
@@ -221,7 +239,9 @@ test('a chat call that fails after the message was accepted shows in the chat an
   await s.ask('flow', 'add a new column');
   assert.equal(answerOn(s.surfaces, 'flow'), `This changes the flow, not the screen. ${unexpectedFailure({ outcome: 'nothing' }).text}`);
   assert.equal(s.store.chatRun?.state, 'failed');
-  assert.match(s.status(), /^⚠ .*chat down/);
+  assert.doesNotMatch(s.status(), /chat down|went wrong/);
+  const failures = s.store.activity().filter((entry) => /failed|chat down|went wrong/.test(entry.message));
+  assert.deepEqual(failures.map((entry) => entry.message), [unexpectedFailure({ outcome: 'nothing' }).text]);
 });
 
 test('the row says when the chat proposed nothing, or only what was refused', async () => {

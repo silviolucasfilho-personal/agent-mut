@@ -431,6 +431,8 @@ interface HandOff {
   accepted: boolean;
   /** The index of the message in the conversation, once it is there. */
   message?: number;
+  /** Set once it is answered: an error before that is for Customize to report, one after it is the chat's. */
+  replied?: boolean;
   answered: (reply: ChatReply) => void;
   failed: (error: Error) => void;
 }
@@ -467,8 +469,9 @@ export async function handToChat(context: Context, text: string, about: ChatAbou
     await run;
     throw new Error('The chat did not accept the message.');
   }
+  // A hand-off that fails is reported by Customize, through `reply`: one Activity line, shown at its control.
   run.catch((error: unknown) => {
-    if (quiet) return;
+    if (quiet || !handOff.replied) return;
     context.dashboard.status(`⚠ ${errorMessage(error)}`);
     context.store.log('chat', `failed: ${errorMessage(error)}`);
   });
@@ -650,6 +653,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
       // The message shows Open "<name>" and says it is a saved screen.
       ...(opens ? { opened: { id: opens.id, name: opens.name } } : {}),
     });
+    if (handOff) handOff.replied = true;
     handOff?.answered({ message: store.chatMessages().length - 1, proposal: proposals.length > 0, screen: screen !== undefined, ...(problem ? { problem } : {}) });
     // The screen opens at once, as the Ask box's does; the panel's answering line was its progress, so no
     // `trackGeneration`. Through `showGenerated` it is checked again and gets the generated panels' data model.
@@ -683,8 +687,8 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
     if (next !== undefined) {
       const waiting = next.carried as HandOff | undefined;
       deliver({ text: next.text, from: FROM_QUEUE }, context, waiting).catch((error: unknown) => {
-        // The command line's caller says it, with the id of its message.
-        if (waiting?.quiet) return;
+        // Of a handed message, Customize says it (the command line with the id of its message).
+        if (waiting && (waiting.quiet || !waiting.replied)) return;
         dashboard.status(`⚠ ${errorMessage(error)}`);
         store.log('chat', `failed: ${errorMessage(error)}`);
       });

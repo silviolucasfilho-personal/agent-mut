@@ -15,6 +15,8 @@ import { NoModelLlm, tempProject, workspace } from './helpers.ts';
 // A failure of Customize: its wording, its one Activity line and where it is shown.
 
 const nothing = { outcome: 'nothing' } as const;
+/** The status line of a new workspace: a failure that is shown elsewhere leaves it as it was. */
+const READY = 'Ready.';
 const MISSING = 'A part that the request names is not on this screen.';
 const gone = { op: 'hide', target: 'nowhere' };
 const iteration = { op: 'hide', target: 'iteration_row' };
@@ -51,7 +53,7 @@ test('a refused change shows the refused-request message under the field and sta
   const message = refusedRequest(nothing, { reason: MISSING });
   await s.ask();
   assert.equal(answerOn(s.surfaces), message.text);
-  assert.equal(statusOf(s.surfaces), '');
+  assert.equal(statusOf(s.surfaces), READY);
   assert.deepEqual([logged(s.store, message), s.added()], [1, 1]);
 
   await s.act('chat.context', { tab: 'Board' });
@@ -83,7 +85,7 @@ test('a change that fails the screen check is an invalid screen; stored, it has 
   const message = invalidScreen(nothing, { name: 'Screens', reason: 'A part of the screen has a value that is not allowed.' });
   await s.act('screens.preview', { screen: 'screens', request: 'make it huge' });
   assert.equal(textOn(s.surfaces, 'sys_screens_customize_answer', 'screens'), message.text);
-  assert.deepEqual([statusOf(s.surfaces), logged(s.store, message), s.added()], ['', 1, 1]);
+  assert.deepEqual([statusOf(s.surfaces), logged(s.store, message), s.added()], [READY, 1, 1]);
 
   const dir = tempProject();
   mkdirSync(join(dir, '.agent-mut', 'views', 'custom'), { recursive: true });
@@ -94,7 +96,7 @@ test('a change that fails the screen check is an invalid screen; stored, it has 
   assert.deepEqual([note.what, note.why], [message.what, message.why]);
   stored.store.createSpec({ title: 'Redraw' });
   assert.equal(logged(stored.store, note), 1);
-  assert.equal(statusOf(stored.surfaces), '');
+  assert.equal(statusOf(stored.surfaces), READY);
 });
 
 test('each failure of the model call has its own message, without the raw detail', async () => {
@@ -111,7 +113,7 @@ test('each failure of the model call has its own message, without the raw detail
     s.model.failure = raw;
     await s.ask();
     assert.equal(answerOn(s.surfaces), message.text, raw);
-    assert.deepEqual([statusOf(s.surfaces), logged(s.store, message), s.added()], ['', 1, 1], raw);
+    assert.deepEqual([statusOf(s.surfaces), logged(s.store, message), s.added()], [READY, 1, 1], raw);
     assert.doesNotMatch(JSON.stringify(s.store.activity()), /SIGTERM|420000|overloaded|<html>|boom/, raw);
   }
   assert.match(modelTimeout(nothing, 420_000).text, /took longer than 7 minutes\./);
@@ -123,7 +125,7 @@ test('an empty model answer is a failure', async () => {
   const message = unreadableAnswer(nothing);
   await s.ask();
   assert.equal(answerOn(s.surfaces), message.text);
-  assert.deepEqual([statusOf(s.surfaces), logged(s.store, message), s.added()], ['', 1, 1]);
+  assert.deepEqual([statusOf(s.surfaces), logged(s.store, message), s.added()], [READY, 1, 1]);
 });
 
 test('a partly applied request keeps its result and says what was left out', async () => {
@@ -153,5 +155,17 @@ test('a stored customization that applies in part says so beside the Customized 
   assert.equal(textOn(surfaces, 'sys_board_mark_text'), `Customized · ${message.text}`);
   store.createSpec({ title: 'Redraw' });
   assert.equal(logged(store, message), 1);
-  assert.equal(statusOf(surfaces), '');
+  assert.equal(statusOf(surfaces), READY);
+});
+
+test('a stored customization names the missing parts that have a name', () => {
+  const dir = tempProject();
+  mkdirSync(join(dir, '.agent-mut', 'views', 'custom'), { recursive: true });
+  const added = { op: 'add', parent: 'nowhere', index: 0, components: [{ id: 'user_t', component: 'Text', text: 'Read me' }] };
+  writeFileSync(join(dir, '.agent-mut', 'views', 'custom', 'board.json'), JSON.stringify({ screenId: 'board', changes: [added, gone] }));
+  const { store, surfaces } = workspace({ dir });
+  const message = unappliedCustomization(2, 0, ['the added "Read me"']);
+  assert.match(message.why, /^2 customized parts are not on the screen right now\. Not found, among others: the added "Read me"\.$/);
+  assert.equal(textOn(surfaces, 'sys_board_mark_text'), `Customized · ${message.text}`);
+  assert.equal(logged(store, message), 1);
 });

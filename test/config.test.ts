@@ -314,4 +314,10 @@ test('a customization written directly is checked like a model-written one, and 
   // No refused attempt wrote a customization.
   assert.deepEqual((configOf(new Store(dir)).views as { customizations: unknown }).customizations, {});
   assert.deepEqual([...snapshot(dir).keys()].filter((path) => path.includes('custom')), [...before.keys()].filter((path) => path.includes('custom')));
+
+  // A partly applied list: the message goes to stderr, and the exit code is 0.
+  const partly = await apply({ screen: 'board', changes: [{ op: 'hide', target: 'iteration_row' }, { op: 'hide', target: 'no_such_thing' }] });
+  assert.equal(partly.code, 0, partly.stderr);
+  assert.match(partly.stderr, /Part of the request was not made\. A part that the request names is not on this screen\./);
+  assert.match(partly.stdout, /The Board screen is customized\./);
 });

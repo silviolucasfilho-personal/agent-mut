@@ -731,7 +731,9 @@ from the file instead. Because the changes sit on top of the built-in tab, a new
   view*. A new preview, Save or Reset on the tab, or a restart of agent-mut, shows the view again. The preview banner
   lists each change in words, data changes included.
 - **The mark.** A customized tab starts with *Customized*, and says in a failure message how many customized parts are
-  not on the screen right now (a component that agent-mut no longer has, or one that the current data does not build). They are matched
+  not on the screen right now (a component that agent-mut no longer has, or one that the current data does not build), naming those
+  that have a name. It is written to the activity log once per run of agent-mut for each different message, not on every
+  opening. They are matched
   against the screen without its customization, so a part that your own hide or filter removes is not counted; neither
   is a hide or set of a list that is not built because it is empty. They stay stored and apply again when the part
   returns; only **Reset to default** removes them.
@@ -767,7 +769,8 @@ cancel it. When only some changes can be made, the preview or save goes ahead an
 The answer may also say what cannot be done (`cannotDo`): a part the screen does not have ("The Flow tab has no
 guardrails section"), one that cannot be changed ("The rows of the screens list cannot be changed"), or an empty list
 ("…is empty, so there is nothing to change yet", also the answer to a typed request whose filter or sort of an empty list is
-refused). The preview lists these, and the refused changes, under **Not applied**;
+refused). The message under the preview gives these, and the refused changes, each once (a preview that the chat asked for
+lists them in the banner under **Not applied**);
 a change that alters nothing you see now is marked "no visible effect right now".
 
 Each change of the answer is judged on its own. One is refused when its part cannot be changed (a row of a list, a text

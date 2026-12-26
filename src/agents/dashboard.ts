@@ -1387,11 +1387,11 @@ export class Dashboard {
 
   /**
    * Replaces the answer of the screen that speaks of the hand-off `handOff` with `text`. Dropped when another answer
-   * took its place or it was forgotten.
+   * took its place or it was forgotten. True when the text is shown.
    */
-  endCustomizeHandOff(screen: string, handOff: symbol, text: string, failed = false): void {
+  endCustomizeHandOff(screen: string, handOff: symbol, text: string, failed = false): boolean {
     const reply = this.customizeReplies.get(screen);
-    if (reply?.handOff === handOff) this.answerCustomize(screen, { ...reply, text, ...(failed ? { failed } : {}) });
+    return reply?.handOff === handOff && this.answerCustomize(screen, { ...reply, text, ...(failed ? { failed } : {}) });
   }
 
   /**

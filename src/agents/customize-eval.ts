@@ -297,6 +297,21 @@ function subjectOf(id: string, byId: Map<string, Component>): string {
   return `a ${kindWords(component.component)} without a title`;
 }
 
+/**
+ * The name of the part of a change that finds nothing on the screen, when one is known: what an addition says, the words
+ * that a `set` gives, or the name of a data list. Never an id.
+ */
+export function partName(change: Change): string | undefined {
+  if (change.op === 'add') {
+    const first = change.components[0];
+    const title = first && titleOf(first, mapOf(change.components));
+    return title === undefined ? undefined : `the added "${title}"`;
+  }
+  const title = change.op === 'set' ? titleOf({ id: '', component: 'Text', ...change.props }, new Map()) : undefined;
+  if (title !== undefined) return `the part renamed to "${title}"`;
+  return Object.hasOwn(LIST_NAMES, change.target) ? `the ${LIST_NAMES[change.target]} list` : undefined;
+}
+
 // The description
 
 /** The ids that cannot be changed: rows of lists, bound texts, and the child of a Card or a Button. */

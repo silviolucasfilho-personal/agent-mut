@@ -370,7 +370,9 @@ test('a filter on a saved screen is refused with what to do; the other operation
 
   model.answer = { changes: [filtering, { op: 'hide', target: 'note' }] };
   await act('screens.preview', { screen: id, request: 'only x, and hide the note' });
-  assert.equal(shownText(`${key}_not_applied_1`), reason.slice(0, -1));
+  // What was left out is said once, in the message under the preview.
+  assert.equal(shownText(`${key}_not_applied_1`), undefined);
+  assert.equal(String(shownText(`${key}_answer`)).split(reason).length, 2);
   assert.equal(shownText(`${key}_save_label`), 'Save');
 });
 
@@ -475,8 +477,10 @@ test('a preview and a direct save list every change, with the no-effect mark, an
   await previewed.act('screens.preview', { screen: 'screens', request: 'change it' });
   assert.match(String(textIn(previewed.surfaces, 'sys_screens_customize_line_1')), /^Hidden: the "Screens that .*" text$/);
   assert.match(String(textIn(previewed.surfaces, 'sys_screens_customize_line_2')), /^Shown differently: the saved screens: .*\(no visible effect right now\)$/);
-  assert.equal(textIn(previewed.surfaces, 'sys_screens_customize_not_applied'), 'Not applied');
-  reasons.forEach((reason, index) => assert.equal(textIn(previewed.surfaces, `sys_screens_customize_not_applied_${index + 1}`), reason));
+  // Each reason once: in the message under the preview, not in a list of the banner too.
+  assert.equal(textIn(previewed.surfaces, 'sys_screens_customize_not_applied'), undefined);
+  const said = String(textIn(previewed.surfaces, 'sys_screens_customize_answer'));
+  for (const reason of reasons) assert.equal(said.split(`${reason}.`).length, 2, reason);
 
   const dir = tempProject();
   const direct = workspace({ dir });
