@@ -165,6 +165,8 @@ test('a free HTML page in a browser', { skip, timeout: 120_000 }, async (t) => {
             attempt('open', () => window.open('${away}/open'));
             document.getElementById('address').click();
             document.getElementById('form').submit();
+            // The frame has no size until its first layout, and nothing scrolls before that.
+            for (let i = 0; i < 100 && !innerHeight; i++) await new Promise((r) => setTimeout(r, 50));
             document.getElementById('down').click();
             result.scrolled = scrollY > 0;
             result.href = location.href;
