@@ -4,6 +4,7 @@
 import { HeldError, LEASE_MINUTES, LeaseError, LeaseLostError, startHeartbeat } from '../bus/bus.ts';
 import type { Bus, Lease } from '../bus/bus.ts';
 import { planFiles } from '../bus/paths.ts';
+import { Refusal } from '../core/refusal.ts';
 import type { AgentOutcome } from './run.ts';
 import { errorMessage } from './runtime.ts';
 import type { Context } from './runtime.ts';
@@ -155,7 +156,10 @@ export function byHand<T>(context: Context, id: string, column: string | undefin
 async function claimedMove<T>(context: Context, bus: Bus, id: string, issue: number, column: string, change: () => T): Promise<T> {
   // An assignee without a claim marker is left as it was before claims: the card moves and nothing is claimed.
   if ((await bus.assignedOnly(issue)).length > 0) return change();
-  const { created } = await bus.claim(issue);
+  const { created } = await bus.claim(issue).catch((error: unknown) => {
+    // A spec that somebody else holds is a refusal; who holds it is what the person needs, so the sentence stays whole.
+    throw error instanceof HeldError ? new Refusal(error.message) : error;
+  });
   // A move that starts a step hands its claim to the step; any other keeps it, also while a step is at work.
   const agent = context.store.flow.columns.find((c) => c.id === column)?.agent;
   // A move to a card that waits for a worker does not keep the claim it made: a session is to take the spec.

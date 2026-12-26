@@ -177,6 +177,16 @@ test('a move by hand claims the spec and keeps the claim; a move of a held spec 
   assert.equal(w.column(), 'build');
 });
 
+test('a held spec is a refused request, with the same text in the status line and in one Activity line', async () => {
+  const w = await claiming();
+  await w.other.claim(w.issue);
+  await w.act('spec.move', { card: w.id, column: 'build' });
+  const text = `The request was refused. #${w.issue} is held by p-other (test on host). Nothing was changed. Check what you asked for and try again.`;
+  assert.equal(w.status(), `⚠ ${text}`);
+  assert.equal(w.store.activity().filter((entry) => entry.message === text).length, 1);
+  assert.equal(w.store.activity().filter((entry) => entry.message.startsWith('failed')).length, 0);
+});
+
 /** Gives the column Plan an external agent. */
 function externalPlan(w: Awaited<ReturnType<typeof claiming>>): void {
   w.store.saveAgent({ name: 'outside', description: 'Works outside.', instructions: 'Do it.', tools: [], external: true, dirty: true });

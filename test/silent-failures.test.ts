@@ -13,10 +13,11 @@ import type { Agent } from '../src/agents/runtime.ts';
 import { act as actCommand } from '../src/cli/commands.ts';
 import type { CommandContext } from '../src/cli/commands.ts';
 import { Store } from '../src/core/store.ts';
+import { syncAll } from '../src/github/sync.ts';
 import { noopLangfuse } from '../src/langfuse.ts';
 import { panelReads } from '../src/langfuse-commands.ts';
 import { createApp, runAndReport } from '../src/server.ts';
-import { FakeLangfuseReader, FakeLlm, anyProgram, tempProject, workspace } from './helpers.ts';
+import { FakeGitHub, FakeLangfuseReader, FakeLlm, anyProgram, settle, tempProject, workspace } from './helpers.ts';
 
 const unreadable = (changed = 'Nothing was changed.'): string => `The model gave no usable answer. Its answer was empty or could not be read. ${changed} Try again, or ask in other words.`;
 const unexpected = (changed: string): string => `Something went wrong. An unexpected error occurred. ${changed} Try again, and check the server log if it happens again.`;
@@ -283,6 +284,25 @@ test('a missing column is a missing item, and its id goes to the server log only
   const spec = space.store.createSpec({ title: 'Login' });
   assertFailure(space, await send(space.runtime, 'spec.move', { card: spec.id, column: 'nowhere' }), missing('That column'));
   assert.ok(log.join('').includes('nowhere'));
+});
+
+test('spec.keepMine against an issue that changed again is a refused request, also in the panel', async (t) => {
+  serverLog(t);
+  const github = new FakeGitHub();
+  const space = workspace({ github, llm: new FakeLlm() });
+  const { id } = space.store.createSpec({ title: 'Login', body: 'v1' });
+  await syncAll(space.store, github);
+  const number = space.store.getSpec(id)!.issue!;
+  space.store.saveSpec({ ...space.store.getSpec(id)!, title: 'Mine', dirty: true, updatedAt: 'later' });
+  await github.editIssue(number, { title: 'Theirs' });
+  await syncAll(space.store, github);
+  await settle();
+  await space.act('spec.open', { id });
+  await github.editIssue(number, { title: 'Newer' });
+
+  const text = refused('The issue of "Mine" changed again. Nothing was written: look at its new text and choose again.');
+  assertFailure(space, await send(space.runtime, 'spec.keepMine', { id }), text);
+  assert.equal((space.surfaces.data('spec_editor') as { conflictNote?: string }).conflictNote, text);
 });
 
 test('act prints a refusal to stderr once, with the text of its one Activity line, and exits 1', async (t) => {
