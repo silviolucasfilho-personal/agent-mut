@@ -2,7 +2,8 @@
 // on the flow, specs, agents and settings, and into generated interfaces.
 
 import type { Component } from '../../a2ui/protocol.ts';
-import { classifyModelError, unreadableAnswer } from '../../core/failures.ts';
+import { FailureError, classifyModelError, reportFailure, unreadableAnswer, withChanged } from '../../core/failures.ts';
+import type { Changed } from '../../core/failures.ts';
 import { keepCritics } from '../../core/flow.ts';
 import { cutText } from '../../core/local-paths.ts';
 import { assistantRequest } from '../assistant-setting.ts';
@@ -207,27 +208,47 @@ export const assistant: Agent = {
       const failures: string[] = [];
       // The saved screens that were opened: the status line names each one the reply does not name.
       const opened: string[] = [];
+      // Failures that carry their own message (a screen that cannot be opened): reported once every operation has run,
+      // so that they say what the others changed.
+      const unopened: FailureError[] = [];
+      let succeeded = 0;
       for (const operation of operations.slice(0, 20)) {
         try {
           if (isRecord(operation) && operation.op === 'setFlow') await requireAdminStep(context, 'change-columns', 'change the board columns');
           if (isRecord(operation) && operation.op === 'saveAgent') await requireAdminStep(context, 'save-agent', AGENTS_RULE);
           const done = await applyByHand(context, isRecord(operation) ? operation : {});
           store.log('assistant', done);
+          succeeded += 1;
           if (isRecord(operation) && operation.op === 'openScreen') opened.push(done.replace(/^opened the saved screen /, ''));
         } catch (error) {
+          if (error instanceof FailureError) {
+            unopened.push(error);
+            continue;
+          }
           failures.push(errorMessage(error));
           store.log('assistant', `could not apply an operation: ${errorMessage(error)}`);
         }
       }
+      const changedBy = context.changes ?? [];
+      const changed: Changed = changedBy.length > 0 ? { outcome: 'done', changes: changedBy } : { outcome: 'nothing' };
+      const report = ({ failure, detail }: FailureError): void => reportFailure(store, 'assistant', withChanged(failure, changed), detail);
       // An answer without a reply is a failure, also when its operations ran: it names what they changed.
       if (!reply) {
         const changes = context.changes ?? [];
         const applied = changes.length > 0;
         // The request stays in the field when nothing was changed, to be sent again.
         if (applied) dashboard.setAppData('/prompt', '');
+        unopened.forEach(report);
         return failAction(context, 'assistant', unreadableAnswer(applied ? { outcome: 'done', changes } : { outcome: 'nothing' }), { applied, detail: raw() });
       }
       dashboard.setAppData('/prompt', '');
+      // The first one takes the status line and the answer, in place of the reply; each one has its Activity entry.
+      const [first, ...others] = unopened;
+      if (first) {
+        failAction(context, 'assistant', withChanged(first.failure, changed), { applied: succeeded > 0 || changedBy.length > 0, detail: first.detail });
+        others.forEach(report);
+        return;
+      }
       const named = opened.filter((name) => !reply.toLowerCase().includes(name.slice(1, -1).toLowerCase())).map((name) => `Opened the saved screen ${name}.`);
       const said = [reply, ...named].filter(Boolean).join(' ');
       dashboard.status(failures.length > 0 ? `⚠ ${said} (${failures.length} step failed: ${failures[0]})` : said || 'Done.');

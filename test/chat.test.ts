@@ -8,8 +8,8 @@ import type { SurfaceView } from '../src/a2ui/markdown.ts';
 import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { ASSISTANT_SCHEMA, SCREEN_ACTIONS, assistantSystem, screenRefused, screenRules } from '../src/agents/actions/assistant.ts';
-import { CHAT_STOPPED, CHAT_SYSTEM, LAST_CALL, NOTHING_TO_RETRY, NOT_A_CHANGE, NO_SCREEN, PROPOSAL_BODY, SCREEN_SIZE, conversationWindow, describeOperation, normalizeProposals, normalizeScreen, workspaceDigest } from '../src/agents/chat.ts';
-import { invalidScreen, modelTimeout, modelUnavailable, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
+import { CHAT_STOPPED, CHAT_SYSTEM, LAST_CALL, NOTHING_TO_RETRY, NOT_A_CHANGE, PROPOSAL_BODY, SCREEN_SIZE, conversationWindow, describeOperation, normalizeProposals, normalizeScreen, workspaceDigest } from '../src/agents/chat.ts';
+import { invalidScreen, missingItem, modelTimeout, modelUnavailable, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
 import { readLookup } from '../src/agents/chat-lookups.ts';
 import { appComponents } from '../src/agents/views/app.ts';
 import { APP_SURFACE, CHAT_ANSWERING, CHAT_IDEA, CHAT_SUGGESTIONS, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, SETTINGS_SURFACE, agentSurfaceId, chatComponents, generatedComponents } from '../src/agents/dashboard.ts';
@@ -1155,7 +1155,7 @@ test('an answer that names lookups ignores its screen: nothing is opened or stor
   assert.deepEqual(generatedOf(surfaces), []);
 });
 
-test('chat.screen opens the stored screen again, also after a restart; a message without a screen gives NO_SCREEN and opens nothing', async () => {
+test('chat.screen opens the stored screen again, also after a restart; a message without a screen reads as a missing screen and opens nothing', async () => {
   const { store, surfaces, act } = workspace({ llm: new FakeLlm([showing(table)]) });
   await act('chat.send', { text: 'Show the specs in Review as a table' });
   await act('surface.close', { surfaceId: generatedOf(surfaces)[0]! });
@@ -1168,9 +1168,11 @@ test('chat.screen opens the stored screen again, also after a restart; a message
   await act('surface.close', { surfaceId: reopened[0]! });
   for (const context of [{ message: 0 }, { message: 2 }, { message: -1 }, { message: 1.5 }]) {
     await act('chat.screen', context);
-    assert.equal(statusOf(surfaces), `⚠ ${NO_SCREEN}`, JSON.stringify(context));
+    assert.equal(statusOf(surfaces), `⚠ ${missingItem({ outcome: 'nothing' }, 'screen').text}`, JSON.stringify(context));
   }
-  assert.equal(NO_SCREEN, 'That message has no screen to open.');
+  // Saving the screen of such a message reads the same.
+  await act('chat.saveScreen', { message: 0, name: 'None' });
+  assert.equal(statusOf(surfaces), `⚠ ${missingItem({ outcome: 'nothing' }, 'screen').text}`);
   // An input of the wrong shape is refused before the handler, and opens nothing either.
   await act('chat.screen', { message: '1' });
   assert.equal(statusOf(surfaces), '⚠ chat.screen was refused:\nfield message: got "1"; expected a whole number, 0 or more');

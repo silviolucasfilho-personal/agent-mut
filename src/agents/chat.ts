@@ -6,7 +6,7 @@
 
 import type { Component, JsonObject } from '../a2ui/protocol.ts';
 import { CHAT_OPERATIONS } from '../core/chatOperations.ts';
-import { invalidScreen, modelFailure, partialRequest, refusedRequest, reportFailure, translateReason, unexpectedFailure } from '../core/failures.ts';
+import { invalidScreen, missingItem, modelFailure, partialRequest, refusedRequest, reportFailure, translateReason, unexpectedFailure } from '../core/failures.ts';
 import type { Failure } from '../core/failures.ts';
 import { SCREEN_SIZE, screenMessage, screenProblems } from '../core/screen-check.ts';
 import { effectiveBudgets } from '../core/flow.ts';
@@ -15,6 +15,7 @@ import { cutText } from '../core/local-paths.ts';
 import { specProgress } from '../core/progress.ts';
 import { pullRequestToShow, waitingFor } from '../core/select.ts';
 import type { ChatAbout, ChatMessage, ChatProposal, ChatScreen, Spec, Store } from '../core/store.ts';
+import { noSavedScreen } from '../core/views.ts';
 import { AGENTS_RULE } from './actions/agents.ts';
 import { ASSISTANT_SCHEMA, applyByHand, applyOperation, screenRules } from './actions/assistant.ts';
 import { customize } from './actions/screens.ts';
@@ -56,7 +57,6 @@ export const CHAT_QUEUE_FULL = 'Five messages are already waiting for the chat.'
 export const SCREEN_TITLE = 80;
 export { SCREEN_SIZE };
 export const SCREEN_DEFAULT_TITLE = 'Generated screen';
-export const NO_SCREEN = 'That message has no screen to open.';
 /** What the status line says when an answer was stopped, and what a stopped answer is called in text. */
 export const CHAT_STOPPED = 'Stopped.';
 /** The status line while an answer is prepared. */
@@ -637,7 +637,6 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
     let proposals: ChatProposal[] = [];
     let immediate: Array<Record<string, unknown>> = [];
     let screen: ChatScreen | undefined;
-    let note = '';
     // Why what the answer proposed was refused, for a hand-off.
     let problem: string | undefined;
     // The saved screen the answer asks to open, by name; it is opened instead of a new screen.
@@ -696,14 +695,14 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
     let openedLine = '';
     // One that cannot be shown is not opened: the answer says why.
     const refusal = savedScreen && dashboard.openRefusal(savedScreen);
-    if (openName && !savedScreen) note = [note, `There is no saved screen "${openName.slice(0, 80)}".`].filter(Boolean).join('\n\n');
+    if (openName && !savedScreen) failures.push({ failure: missingItem({ outcome: 'nothing' }, 'screen', openName.slice(0, 80)) });
     else if (savedScreen && refusal !== undefined) failures.push({ failure: screenFailure(savedScreen.name, refusal), detail: `the saved screen "${savedScreen.name}" ${refusal}` });
     else if (savedScreen) {
       screen = undefined;
       // The reply names the screen; a line is added when the model did not.
       if (!reply.toLowerCase().includes(savedScreen.name.toLowerCase())) openedLine = `Opened the saved screen "${savedScreen.name}".`;
     }
-    const answered = [...lead, reply, openedLine, note].filter(Boolean).join('\n\n');
+    const answered = [...lead, reply, openedLine].filter(Boolean).join('\n\n');
     const shown = [answered, ...failures.map(({ failure }) => failure.text)].join('\n\n');
     const opens = savedScreen && refusal === undefined ? savedScreen : undefined;
     // Proposals are only kept: nothing is created until a person adds one.
@@ -849,7 +848,7 @@ export const chatAgent: Agent = {
     saveScreen: (input, { store, dashboard }) => {
       const { message } = input;
       const found = typeof message === 'number' && Number.isInteger(message) ? store.chatMessages()[message]?.screen : undefined;
-      if (!found) throw new Error(NO_SCREEN);
+      if (!found) throw noSavedScreen();
       if (input.name === undefined) {
         dashboard.askChatScreenName(message as number);
         dashboard.status(`Name the screen "${found.title}" and press Save.`);
@@ -912,7 +911,7 @@ export const chatAgent: Agent = {
     screen: (input, { store, dashboard, answer }) => {
       const { message } = input;
       const found = typeof message === 'number' && Number.isInteger(message) ? store.chatMessages()[message]?.screen : undefined;
-      if (!found) throw new Error(NO_SCREEN);
+      if (!found) throw noSavedScreen();
       try {
         dashboard.showGenerated(found.components, undefined, { source: 'chat' });
       } catch (error) {

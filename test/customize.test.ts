@@ -446,7 +446,7 @@ test('a failed model call and refused changes store nothing', async () => {
   assert.equal(byId(appOf(surfaces), 'user_b'), undefined);
   assert.equal(existsSync(customFile(dir, 'board')), false);
   await act('screens.apply', { screen: 'board' });
-  assert.match(status(), /^⚠ There is no preview to save/);
+  assert.match(status(), /^⚠ The preview was not found\./);
   assert.equal(existsSync(customFile(dir, 'board')), false);
 });
 
@@ -472,7 +472,7 @@ test('an empty answer is not a preview: the field keeps its text, the status nam
   assert.equal(byId(appOf(surfaces), 'sys_dependencies_customize_banner'), undefined);
   assert.equal((surfaces.data(APP_SURFACE) as { customize: { request: string } }).customize.request, 'show only issues with dependency');
   await act('screens.apply', { screen: 'dependencies' });
-  assert.match(status(), /^⚠ There is no preview to save/);
+  assert.match(status(), /^⚠ The preview was not found\./);
   assert.equal(existsSync(customFile(dir, 'dependencies')), false);
 
   // An answer that cannot be read is a failure.
@@ -761,7 +761,7 @@ test('a data change works where its list is: on a tab it is previewed, on a moda
     const answer = surfacesOf(space.surfaces.snapshot()).flatMap((view) => view.components).find((component) => component.id === key)?.text;
     assert.match(String(answer), reason, screen);
     await space.act('screens.apply', { screen });
-    assert.match(status(), /no preview to save/, screen);
+    assert.match(status(), /The preview was not found\./, screen);
     await space.act('screens.discard');
   }
   assert.equal(existsSync(customFile(dir, 'spec-editor')), false);

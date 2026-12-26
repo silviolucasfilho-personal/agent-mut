@@ -21,6 +21,7 @@ import type { CustomScreen, CustomizeReply, CustomizeSession } from './views/cus
 import { applyChanges, resolveShows } from '../core/customize.ts';
 import { screenMessage, screenProblems } from '../core/screen-check.ts';
 import { cannotDoReasons, describeScreen, evaluate, leftOutOf, nothingChanged, outcomeOf, refusalOf } from './customize-eval.ts';
+import { FailureError, invalidScreen, missingItem, refusedRequest, translateReason } from '../core/failures.ts';
 import type { Failure } from '../core/failures.ts';
 import type { EvalScreen, Outcome, ScreenDescription } from './customize-eval.ts';
 import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyView } from '../core/dataview.ts';
@@ -42,7 +43,7 @@ import type { Insights } from '../core/insights.ts';
 import { DEFAULT_DONE_MODE } from '../core/doneFilter.ts';
 import type { DoneMode } from '../core/doneFilter.ts';
 import type { Period } from './views/insights.ts';
-import { ViewStore, savedAtLabel, screenProblem, sourceLabel, viewsDir } from '../core/views.ts';
+import { ViewStore, noSavedScreen, savedAtLabel, screenProblem, sourceLabel, unopenableScreen, viewsDir } from '../core/views.ts';
 import { SAVE_SCREEN_ACTION } from './actions/screen.ts';
 import type { ScreenEntry, ScreenSource } from '../core/views.ts';
 
@@ -866,7 +867,7 @@ export class Dashboard {
 
   /** Saves the components of an answer's screen under `name`, without opening it; a refused name keeps the prompt. */
   saveChatScreen(components: Component[], name: unknown): ScreenEntry {
-    this.checkScreen(components, this.generatedData());
+    this.checkScreenToSave(components, this.generatedData());
     const saved = this.views.save({ name, source: 'chat', components });
     this.savingScreen = undefined;
     if (this.surfaces.has(CHAT_SURFACE)) this.surfaces.setData(CHAT_SURFACE, '/saveName', '');
@@ -1030,6 +1031,13 @@ export class Dashboard {
     if (problems.length > 0) throw new Error(screenMessage(problems));
   }
 
+  /** As `checkScreen`, with the message that the save controls show. */
+  private checkScreenToSave(components: Component[], data: unknown): void {
+    const problems = screenProblems(components, data);
+    if (problems.length === 0) return;
+    throw new FailureError(invalidScreen({ outcome: 'nothing' }, { reason: translateReason(problems[0]!).sentence }), problems.join('; '));
+  }
+
   /** Why a saved screen cannot be opened now, as a sentence after its name; undefined when it can. */
   openRefusal(entry: ScreenEntry): string | undefined {
     if (!entry.components) return entry.note;
@@ -1050,16 +1058,19 @@ export class Dashboard {
     return componentId === SAVE_SCREEN_BUTTON && shown !== undefined && 'source' in shown && this.surfaces.has(surfaceId);
   }
 
-  /** Saves the open generated screen `surfaceId` under `name`; the note under the bar says how it went, also when it is refused. */
+  /**
+   * Saves the open generated screen `surfaceId` under `name`; the note under the bar says that it was saved. A refusal
+   * is shown once, as every failure of a control, so the note is emptied then.
+   */
   saveScreen(surfaceId: string, name: unknown): ScreenEntry {
     const shown = this.shownScreens.get(surfaceId);
-    if (!shown || !('source' in shown) || !this.surfaces.has(surfaceId)) throw new Error('That screen is no longer open.');
+    if (!shown || !('source' in shown) || !this.surfaces.has(surfaceId)) throw noSavedScreen();
     let saved: ScreenEntry;
     try {
-      this.checkScreen(shown.components, this.surfaces.data(surfaceId));
+      this.checkScreenToSave(shown.components, this.surfaces.data(surfaceId));
       saved = this.views.save({ name, source: shown.source, components: shown.components });
     } catch (error) {
-      this.surfaces.setData(surfaceId, '/saveScreen/note', error instanceof Error ? error.message : String(error));
+      this.surfaces.setData(surfaceId, '/saveScreen/note', '');
       throw error;
     }
     this.surfaces.setData(surfaceId, '/saveScreen', { name: '', note: `Saved as "${saved.name}". Open it again from the Screens tab.` });
@@ -1071,20 +1082,20 @@ export class Dashboard {
   /** Opens a saved screen by id, checked again as it is read. Returns the entry and the surface it opened in. */
   openSavedScreen(id: string): ScreenEntry & { surfaceId: string } {
     const entry = this.views.get(id);
-    if (!entry) throw new Error('That screen no longer exists.');
+    if (!entry) throw noSavedScreen();
     return this.openEntry(entry);
   }
 
   /** Opens a saved screen by name (trimmed, case ignored), as the Ask box, the chat and `render --screen` name it. */
   openScreenNamed(name: string): ScreenEntry & { surfaceId: string } {
     const entry = this.views.find(name);
-    if (!entry) throw new Error(`There is no saved screen "${name.trim().slice(0, 80)}". \`agent-mut screens\` lists them.`);
+    if (!entry) throw noSavedScreen(name.trim().slice(0, 80));
     return this.openEntry(entry);
   }
 
   private openEntry(entry: ScreenEntry): ScreenEntry & { surfaceId: string } {
     const refusal = this.openRefusal(entry);
-    if (refusal !== undefined || !entry.components) throw new Error(`The screen "${entry.name}" ${refusal}`);
+    if (refusal !== undefined || !entry.components) throw unopenableScreen(entry.name, refusal ?? '');
     const surfaceId = this.showGenerated(entry.components, undefined, { saved: entry.id });
     this.markUsed(entry.id);
     this.refreshChatPanel();
@@ -1107,7 +1118,7 @@ export class Dashboard {
   /** Asks in the Screens tab to confirm the deletion of a saved screen; nothing is deleted yet. */
   askDeleteScreen(id: string): ScreenEntry {
     const entry = this.views.get(id);
-    if (!entry) throw new Error('That screen no longer exists.');
+    if (!entry) throw noSavedScreen();
     this.screenToDelete = id;
     this.refreshScreens();
     return entry;
@@ -1551,7 +1562,7 @@ export class Dashboard {
   /** Show all (`all`) or back to the view of the list `target`, for now: nothing is stored. */
   showAllOf(target: string, all: boolean): void {
     const screen = VIEW_LINE_SCREENS[target];
-    if (screen === undefined || !Object.hasOwn(VIEW_LINE_SCREENS, target)) throw new Error('That list has no view to show all of.');
+    if (screen === undefined || !Object.hasOwn(VIEW_LINE_SCREENS, target)) throw new FailureError(refusedRequest({ outcome: 'nothing' }, { reason: 'That list has no view to show all of.' }));
     if (all) this.showingAll.add(target);
     else this.showingAll.delete(target);
     this.refreshScreen(screen);
@@ -1715,7 +1726,7 @@ export class Dashboard {
   /** Back to the request field of the screen, with the text of the request still in it. */
   retryCustomize(): void {
     const session = this.customizing;
-    if (!session) throw new Error('There is no preview to change.');
+    if (!session) throw new FailureError(missingItem({ outcome: 'nothing' }, 'preview'));
     this.dropCustomizeFailure(session.screen);
     this.showSession({ ...session, stage: 'ask', changes: [], lines: [], notApplied: [], skipped: 0 });
   }
@@ -1732,8 +1743,8 @@ export class Dashboard {
   saveCustomize(screen: string): string {
     const target = this.customScreen(screen);
     const session = this.customizing;
-    if (!session || session.screen !== target.id || session.stage !== 'preview') throw new Error('There is no preview to save.');
-    if (session.changes.length === 0) throw new Error('There are no changes to save.');
+    if (!session || session.screen !== target.id || session.stage !== 'preview') throw new FailureError(missingItem({ outcome: 'nothing' }, 'preview'));
+    if (session.changes.length === 0) throw new FailureError(refusedRequest({ outcome: 'nothing' }, { reason: 'There are no changes to save.' }));
     if (target.kind === 'saved') {
       const next = applyChanges(this.baseOf.get(target.surface) ?? [], session.changes, target.root);
       const id = target.id.slice(SAVED_PREFIX.length);
@@ -1759,7 +1770,7 @@ export class Dashboard {
   /** Asks, in the Customized mark of a screen, whether to reset its customization. */
   askResetCustomization(screen: string): string {
     const target = this.customScreen(screen);
-    if (target.kind === 'saved') throw new Error('A saved screen has no default to go back to.');
+    if (target.kind === 'saved') throw new FailureError(refusedRequest({ outcome: 'nothing' }, { reason: 'A saved screen has no default to go back to.' }));
     this.resetAsked = target.id;
     this.refreshScreen(target.id);
     return target.title;
@@ -1768,7 +1779,7 @@ export class Dashboard {
   /** Deletes the customization file of a built-in screen and shows the default screen again; only its surface is rebuilt. */
   resetCustomization(screen: string): string {
     const target = this.customScreen(screen);
-    if (target.kind === 'saved') throw new Error('A saved screen has no default to go back to.');
+    if (target.kind === 'saved') throw new FailureError(refusedRequest({ outcome: 'nothing' }, { reason: 'A saved screen has no default to go back to.' }));
     this.views.deleteCustomization(target.id);
     this.forgetShowAll(target.id);
     this.resetAsked = undefined;
@@ -1791,7 +1802,7 @@ export class Dashboard {
 
   private customScreen(screen: string): OpenScreen {
     const found = this.findScreen(screen);
-    if (!found) throw new Error(`There is no open screen "${screen.slice(0, 40)}" to customize.`);
+    if (!found) throw new FailureError(missingItem({ outcome: 'nothing' }, 'screen'), `no open screen "${screen.slice(0, 40)}" to customize`);
     return found;
   }
 

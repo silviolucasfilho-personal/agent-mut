@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import type { Component } from '../a2ui/protocol.ts';
 import { validateChanges } from './customize.ts';
 import type { Change } from './customize.ts';
-import { refusedRequest, reportFailure, storedFailure, translateReason } from './failures.ts';
+import { FailureError, invalidScreen, missingItem, refusedRequest, reportFailure, storedFailure, translateReason } from './failures.ts';
 import type { Failure } from './failures.ts';
 import { cutText } from './local-paths.ts';
 import { screenMessage, screenProblems } from './screen-check.ts';
@@ -23,10 +23,20 @@ const isRecord = (value: unknown): value is Record<string, unknown> => value !==
 export type ScreenSource = 'ask' | 'chat';
 /** The longest name of a saved screen, in characters, after trimming. */
 export const SCREEN_NAME_MAX = 60;
-export const SCREEN_NAME_EMPTY = 'Type a name for the screen.';
+/** Why a name is refused; the message of the refusal holds the sentence. */
+export const SCREEN_NAME_EMPTY = 'A screen needs a name.';
 export const SCREEN_NAME_LONG = `A screen name has at most ${SCREEN_NAME_MAX} characters.`;
 export const screenNameTaken = (name: string): string => `There is already a screen named "${name}".`;
-export const NO_SAVED_SCREEN = 'That screen no longer exists.';
+
+const nameRefused = (reason: string): FailureError => new FailureError(refusedRequest({ outcome: 'nothing' }, { reason }));
+/** A saved screen that is not there; `name` is the one a person asked for. */
+export const noSavedScreen = (name?: string): FailureError => new FailureError(missingItem({ outcome: 'nothing' }, 'screen', name));
+
+/** A saved screen that cannot be opened; `refusal` is the note or `cannot be opened: …`, for the server log. */
+export function unopenableScreen(name: string, refusal: string): FailureError {
+  const first = refusal.replace(/^cannot be opened: /, '').split('; ')[0]!.replace(/[.\s]+$/, '');
+  return new FailureError(invalidScreen({ outcome: 'nothing' }, { name, reason: translateReason(first).sentence }), `the saved screen "${name}" ${refusal}`);
+}
 
 /** The folder of the views of a workspace whose state is in `stateDir` (`.agent-mut`). */
 export const viewsDir = (stateDir: string): string => join(stateDir, 'views');
@@ -119,10 +129,10 @@ export class ViewStore {
    */
   checkName(raw: unknown, except?: string): string {
     const name = typeof raw === 'string' ? raw.trim() : '';
-    if (!name) throw new Error(SCREEN_NAME_EMPTY);
-    if ([...name].length > SCREEN_NAME_MAX) throw new Error(SCREEN_NAME_LONG);
+    if (!name) throw nameRefused(SCREEN_NAME_EMPTY);
+    if ([...name].length > SCREEN_NAME_MAX) throw nameRefused(SCREEN_NAME_LONG);
     const taken = this.list().find((entry) => entry.id !== except && entry.name.toLowerCase() === name.toLowerCase());
-    if (taken) throw new Error(screenNameTaken(taken.name));
+    if (taken) throw nameRefused(screenNameTaken(taken.name));
     return name;
   }
 
@@ -139,9 +149,9 @@ export class ViewStore {
   /** Overwrites the components of a saved screen (Customize on a saved screen); nothing is written when they are refused. */
   update(id: string, components: Component[]): ScreenEntry {
     const entry = this.get(id);
-    if (!entry) throw new Error(NO_SAVED_SCREEN);
+    if (!entry) throw noSavedScreen();
     const problem = screenProblem(components);
-    if (problem) throw new Error(screenMessage([problem]));
+    if (problem) throw new FailureError(invalidScreen({ outcome: 'nothing' }, { name: entry.name, reason: translateReason(problem.split('; ')[0]!).sentence }), problem);
     const updated = { ...entry, components };
     this.write(updated);
     return updated;
@@ -150,8 +160,8 @@ export class ViewStore {
   /** Renames a saved screen with the rules of Save. A refused file cannot be renamed: it can only be deleted. */
   rename(id: string, raw: unknown): ScreenEntry {
     const entry = this.get(id);
-    if (!entry) throw new Error(NO_SAVED_SCREEN);
-    if (!entry.components) throw new Error(`"${entry.name}" ${entry.note}`);
+    if (!entry) throw noSavedScreen();
+    if (!entry.components) throw unopenableScreen(entry.name, entry.note ?? '');
     const renamed = { ...entry, name: this.checkName(raw, id) };
     this.write(renamed);
     return renamed;
@@ -160,7 +170,7 @@ export class ViewStore {
   /** Deletes a saved screen, also one whose file was refused. */
   delete(id: string): ScreenEntry {
     const entry = this.get(id);
-    if (!entry) throw new Error(NO_SAVED_SCREEN);
+    if (!entry) throw noSavedScreen();
     rmSync(join(this.screensDir, `${id}.json`), { force: true });
     return entry;
   }
@@ -279,7 +289,10 @@ export class ViewStore {
   saveCustomization(screenId: string, changes: Change[]): void {
     const path = this.customPath(screenId);
     const problem = changes.length === 0 ? 'there are no changes' : validateChanges(changes, true)[0];
-    if (!path || problem) throw new Error(`The customization cannot be saved: ${problem ?? 'unknown screen'}.`);
+    if (!path || problem) {
+      const reason = ['The customization cannot be saved.', ...(problem ? [translateReason(problem).sentence] : [])].join(' ');
+      throw new FailureError(refusedRequest({ outcome: 'nothing' }, { reason }), problem ?? `unknown screen ${screenId}`);
+    }
     mkdirSync(this.customDir, { recursive: true });
     writeFileSync(`${path}.tmp`, JSON.stringify({ screenId, changes }, null, 2) + '\n');
     renameSync(`${path}.tmp`, path);

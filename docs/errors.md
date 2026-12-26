@@ -2,8 +2,8 @@
 
 How agent-mut words a failure, and where it shows and logs it. The messages are built by `src/core/failures.ts`.
 Customize, the chat and the requests that would otherwise fail silently (an unusable answer of a model, an unknown
-action, a missing item, a failure after some changes) follow this standard; other failures still show their own messages
-until they are changed to follow it.
+action, a missing item, a failure after some changes) follow this standard, and so do saving a screen, saving a preview
+and opening a saved screen; other failures still show their own messages until they are changed to follow it.
 
 ## The four parts
 
