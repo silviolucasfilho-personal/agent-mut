@@ -470,7 +470,8 @@ test('Try again of a handed-over message asks the chat again and never goes back
   await s.act('chat.retry');
   await settle();
   assert.deepEqual([s.llm.customizeRequests.length, s.llm.chatRequests.length], [1, 2]);
-  assert.equal(s.store.chatMessages().length, 2);
+  // The message, the failure that answered it, and the answer of the second try.
+  assert.equal(s.store.chatMessages().length, 3);
 });
 
 test('a saved screen shows the answer with a button that may open the chat; its own components may not', async () => {

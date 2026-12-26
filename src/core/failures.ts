@@ -24,6 +24,8 @@ export type Changed =
   | { outcome: 'partial'; leftOut: number }
   /** A preview that holds some of the changes: nothing is saved yet. */
   | { outcome: 'previewed'; leftOut: number }
+  /** Changes of the workspace that the chat proposes: nothing is changed until Apply. */
+  | { outcome: 'proposed'; leftOut: number }
   /** A stored customization: all of it, or part of it, is not on the screen. */
   | { outcome: 'not shown' }
   | { outcome: 'rest shown' }
@@ -41,6 +43,8 @@ const changedSentence = (changed: Changed): string => {
       return `Some changes were made and ${leftOutWords(changed.leftOut)}.`;
     case 'previewed':
       return `The other changes are previewed and not saved, and ${leftOutWords(changed.leftOut)}.`;
+    case 'proposed':
+      return `The other changes are proposed and wait for Apply, and ${leftOutWords(changed.leftOut)}.`;
     case 'not shown':
       return 'Nothing was changed, and the screen is shown without its customization.';
     case 'rest shown':

@@ -11,7 +11,7 @@ import { AREAS, CHAT_OPERATIONS, areaWords } from '../../core/chatOperations.ts'
 import { CANNOT_WHY, KINDS, SET_PROPS, SYSTEM_PREFIX, USER_PREFIX, childIds, parseAnswer, parseCannotDo } from '../../core/customize.ts';
 import { NOTHING_WORKED_OUT, handOffText, outcomeText } from '../customize-eval.ts';
 import type { DataList, HandOffOutcome } from '../customize-eval.ts';
-import { invalidScreen, modelFailure, reportFailure, translateReason, unreadableAnswer } from '../../core/failures.ts';
+import { invalidScreen, modelFailure, refusedRequest, reportFailure, translateReason, unreadableAnswer } from '../../core/failures.ts';
 import type { Failure } from '../../core/failures.ts';
 import { SAVED_PREFIX } from '../views/custom.ts';
 import type { CustomizeReply } from '../views/custom.ts';
@@ -159,15 +159,17 @@ export type CustomizeFrom = 'field' | 'command' | 'chat';
 export interface CustomizeResult {
   workspace?: string;
   notes?: string[];
+  /** What was refused or left out: the chat shows and logs it. */
+  failure?: Failure;
 }
 
 /**
- * The message for why a hand-off failed. `reason` is the line the chat gives for it (`failureReason`, the screen note
+ * The message for why a hand-off failed. `reason` is what the chat says of it (its failure message, the screen note
  * or `UNREADABLE_PROPOSAL`); `cause` is the error of the answer, when there was one, which says its kind.
  */
 function handOffFailure(reason: string, cause?: unknown): Failure {
   if (reason === UNREADABLE_PROPOSAL) return unreadableAnswer({ outcome: 'nothing' });
-  const rejected = /^(?:The screen was rejected|The screen could not be built): /;
+  const rejected = /^The screen could not be built: /;
   if (rejected.test(reason)) return invalidScreen({ outcome: 'nothing' }, { reason: translateReason(reason.replace(rejected, '').replace(/[.\s]+$/, '')).sentence });
   return modelFailure({ outcome: 'nothing' }, cause ?? new Error(reason));
 }
@@ -231,8 +233,9 @@ export async function customize(context: Context, screen: string, request: strin
     const { changes, workspace, impossible = [], cannotDo = [] } = parseAnswer(answer);
     const undone = impossible.map((item) => `Not done: "${item.part}": ${item.reason}`);
     // An answer with no list of changes at all is empty or unreadable: a failure, never a success.
-    if (from !== 'chat' && !Array.isArray(changes) && !workspace && cannotDo.length === 0) {
+    if (!Array.isArray(changes) && !workspace && cannotDo.length === 0) {
       const failure = unreadableAnswer({ outcome: 'nothing' });
+      if (from === 'chat') return { failure, notes: undone };
       context.answer?.(false, failure.text);
       showFailure(context, screen, from, failure, { detail: `the answer holds no changes: ${JSON.stringify(answer)?.slice(0, 500)}` });
       return {};
@@ -240,6 +243,7 @@ export async function customize(context: Context, screen: string, request: strin
     const layout = !(Array.isArray(changes) && changes.length === 0) || cannotDo.length > 0;
     // An empty answer is not a preview: nothing changes on the screen, the field stays open with the request.
     if (!layout && !workspace) {
+      if (from === 'chat') return { failure: refusedRequest({ outcome: 'nothing' }, { reason: 'No change could be worked out for this request.' }), notes: undone };
       say(NOTHING_WORKED_OUT);
       dashboard.status(`⚠ ${NOTHING_WORKED_OUT}`);
       return {};
@@ -251,11 +255,11 @@ export async function customize(context: Context, screen: string, request: strin
     let notApplied = '';
     // Of a preview: the changes alone, for when the failure message says what was not applied.
     let changesOnly = '';
-    // What was refused or left out; the chat words its own answer.
+    // What was refused or left out.
     let failure: Failure | undefined;
     if (layout) {
       const shown = dashboard.showCustomizePreview(screen, changes, cannotDo);
-      if (from !== 'chat') failure = shown.failure;
+      failure = shown.failure;
       if ('refused' in shown) problem = failure?.text ?? shown.refused;
       else {
         previewed = shown.lines.join('; ');
@@ -267,6 +271,8 @@ export async function customize(context: Context, screen: string, request: strin
     // Applied when a preview came of it: the failure then says what was left out.
     if (failure) context.answer?.(previewed !== '', failure.text);
     if (!workspace) {
+      // The chat's answer is the one place of a failure of its message.
+      if (from === 'chat' && (failure || problem)) return { ...(failure ? { failure } : {}), notes: [failure ? '' : problem, ...undone].filter(Boolean) };
       const notes = [problem, ...undone].filter(Boolean);
       if (failure && problem) {
         showFailure(context, screen, from, failure, { text: notes.join(' ') });
@@ -281,9 +287,14 @@ export async function customize(context: Context, screen: string, request: strin
       dashboard.status(problem ? `⚠ ${notes.join(' ')}` : ['Preview, not saved. Save, Try again or Discard.', failure ? changesOnly : outcome, ...notes].filter(Boolean).join(' '));
       return {};
     }
-    if (failure) reportFailure(store, 'screens', failure);
+    if (failure && from !== 'chat') reportFailure(store, 'screens', failure);
     // A pure workspace request is sent in the user's own words; of a mixed one, only the workspace part.
     const sent = layout ? workspace.request : request;
+    const unsent = `Part of the request changes ${areaWords(workspace.areas)}, but it could not be told apart from the rest, so nothing was sent to the chat. Send that part on its own.`;
+    if (from === 'chat') {
+      const notes = [failure ? '' : notApplied, failure ? '' : problem, ...(sent === undefined ? [unsent] : []), ...undone].filter(Boolean);
+      return { ...(sent === undefined ? {} : { workspace: sent }), ...(failure ? { failure } : {}), notes };
+    }
     // A preview that left something out: the failure message says it, so the banner does not list it too.
     const partial = failure && !problem ? failure : undefined;
     const held: Pick<CustomizeReply, 'failed' | 'leftOut'> = partial ? { failed: true, leftOut: true } : {};
@@ -293,13 +304,11 @@ export async function customize(context: Context, screen: string, request: strin
     const inRow = partial !== undefined && from === 'field';
     // A mixed answer that does not say which part is the workspace's: the layout part must not reach the chat.
     if (sent === undefined) {
-      const unsent = `Part of the request changes ${areaWords(workspace.areas)}, but it could not be told apart from the rest, so nothing was sent to the chat. Send that part on its own.`;
       const text = [...before, unsent, ...undone].join(' ');
       say(text, false, held);
       if (!inRow) dashboard.status(`⚠ ${text}`);
       return { notes: [unsent, ...undone] };
     }
-    if (from === 'chat') return { workspace: sent, notes: [notApplied, problem, ...undone].filter(Boolean) };
     const changed = `${layout ? `"${sent}"` : 'This'} changes ${areaWords(workspace.areas)}, not the screen`;
     let handed: Awaited<ReturnType<typeof handToChat>>;
     try {
@@ -362,6 +371,8 @@ export async function customize(context: Context, screen: string, request: strin
     }
     return {};
   } catch (error) {
+    // The chat words and shows the failure of its own message.
+    if (from === 'chat') throw error;
     if (!current()) {
       store.log('screens', `failed: ${errorMessage(error)}`);
       return {};

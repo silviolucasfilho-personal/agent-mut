@@ -57,16 +57,20 @@ interface ChatTransport {
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+/** An answer that is a failure message, which Try again can send again. */
+class FailedAnswer extends Error {}
+
 /**
- * What a message that got no answer prints, as the chat panel shows it: "Stopped" for an answer the user stopped, else
- * "Failed: <reason>" and the Try again button with the action that is its press. Nothing is sent again by itself.
+ * What a message that got no answer prints, as the chat panel shows it: "Stopped" for an answer the user stopped, the
+ * failure message and the Try again button with the action that is its press for a `failed` one, else the reason (a
+ * refusal such as "Type a message." has nothing to try again). Nothing is sent again by itself.
  */
-export function formatFailure(reason: string): string {
+export function formatFailure(reason: string, failed = false): string {
   if (reason === CHAT_STOPPED) return CHAT_STOPPED_MARK;
-  // A refusal ("Type a message.") is not a failed answer: it has nothing to try again.
-  if (!/^The (model (failed|timed out)|screen was rejected):/.test(reason)) return reason;
-  return `Failed: ${reason}\n[Try again → \`agent-mut act chat.retry\`]`;
+  return failed ? `${reason}\n[Try again → \`agent-mut act chat.retry\`]` : reason;
 }
+
+const failureText = (error: unknown): string => formatFailure(reasonOf(error), error instanceof FailedAnswer);
 
 /** Throws the reason of a status line that is a refusal (`⚠ …`), or that says the answer was stopped. */
 function throwRefusal(status: string | null | undefined): void {
@@ -80,12 +84,16 @@ function clientOf(transport: ChatTransport): ChatClient {
       const unwatch = onStep ? transport.watchSteps?.(onStep) : undefined;
       try {
         await transport.act('chat.send', { text });
+      } catch (error) {
+        const last = transport.messages().at(-1);
+        throw last?.failed && last.text === reasonOf(error) ? new FailedAnswer(last.text) : error;
       } finally {
         unwatch?.();
       }
       const messages = transport.messages();
       const message = messages.length - 1;
       const answer = messages[message];
+      if (answer?.failed) throw new FailedAnswer(answer.text);
       if (!answer || answer.role !== 'assistant') throw new Error('The chat gave no answer.');
       return {
         message,
@@ -190,7 +198,7 @@ export async function sendOnce(client: ChatClient, text: string, options: { fres
     output.write(`${formatAnswer(await client.send(text, options.steps ? stepPrinter(errorOutput) : undefined))}\n`);
     return 0;
   } catch (error) {
-    errorOutput.write(`${formatFailure(reasonOf(error))}\n`);
+    errorOutput.write(`${failureText(error)}\n`);
     return 1;
   }
 }
@@ -278,7 +286,7 @@ export async function runChatLoop(
     try {
       output.write(`${formatAnswer(await client.send(text, options.steps ? stepPrinter(errorOutput) : undefined))}\n\n`);
     } catch (error) {
-      errorOutput.write(`${formatFailure(reasonOf(error))}\n`);
+      errorOutput.write(`${failureText(error)}\n`);
     }
   }
   if (!closed) lines.close();

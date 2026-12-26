@@ -6,6 +6,8 @@
 
 import type { Component, JsonObject } from '../a2ui/protocol.ts';
 import { CHAT_OPERATIONS } from '../core/chatOperations.ts';
+import { invalidScreen, modelFailure, partialRequest, refusedRequest, reportFailure, translateReason, unexpectedFailure } from '../core/failures.ts';
+import type { Failure } from '../core/failures.ts';
 import { SCREEN_SIZE, screenMessage, screenProblems } from '../core/screen-check.ts';
 import { effectiveBudgets } from '../core/flow.ts';
 import type { StepEntry } from '../core/ledger.ts';
@@ -89,8 +91,20 @@ const DATA_REQUEST = /^(please\s+)?((show|display|list|keep)\b[^?\n]*\b(only|jus
  */
 export const isCustomizeRequest = (text: string): boolean => BARE_CUSTOMIZE.test(text.trim()) || CUSTOMIZE_VERB.test(text.trim()) || DATA_REQUEST.test(text.trim());
 
-/** The line added to an answer whose screen was dropped. */
-export const screenNote = (problem: string): string => screenMessage([problem]);
+/**
+ * The message for a screen that was dropped or cannot be opened. `problem` is the text of the screen check, which
+ * goes to the server log; `name` is the screen's title.
+ */
+function screenFailure(name: string | undefined, problem: string): Failure {
+  const first = problem.replace(/^(The screen could not be built|cannot be opened): /, '').split('; ')[0]!.replace(/[.\s]+$/, '');
+  return invalidScreen({ outcome: 'nothing' }, { ...(name ? { name } : {}), reason: translateReason(first).sentence });
+}
+
+/** A failure that an answer shows, with the raw detail for the server log. */
+interface ShownFailure {
+  failure: Failure;
+  detail?: unknown;
+}
 
 const idNumber = (spec: Spec): number => Number(spec.id.slice(1)) || 0;
 
@@ -326,6 +340,26 @@ export function normalizeOperations(raw: unknown, current: ReadonlyArray<{ id: s
   return proposals.slice(0, MAX_PROPOSALS);
 }
 
+/**
+ * How many changes of an answer are left out of it, and why: those that `describeOperation` does not accept, and
+ * those over the `room` that the proposed specs leave. Opening the settings is never left out.
+ */
+function leftOutOperations(raw: unknown, current: ReadonlyArray<{ id: string; title: string }>, room: number): { leftOut: number; reasons: string } {
+  const asked = (Array.isArray(raw) ? raw : []).filter((item) => (item as { op?: unknown } | null)?.op !== 'openSettings');
+  const usable = asked.filter((item) => {
+    if (item === null || typeof item !== 'object') return false;
+    const operation = item as Record<string, unknown>;
+    return PROPOSED_OPERATIONS.includes(String(operation.op)) && describeOperation(operation, current) !== undefined;
+  }).length;
+  const unusable = asked.length - usable;
+  const over = Math.max(0, usable - room);
+  const reasons = [
+    unusable > 0 ? 'A change asked for something that the chat cannot propose, or lacked a detail it needs.' : '',
+    over > 0 ? `One answer can hold at most ${MAX_PROPOSALS} proposals.` : '',
+  ].filter(Boolean);
+  return { leftOut: unusable + over, reasons: reasons.join(' ') };
+}
+
 /** The operations of an answer that run at once: opening the settings changes nothing. */
 const immediateOperations = (answer: unknown): Array<Record<string, unknown>> => {
   const raw = answer !== null && typeof answer === 'object' ? (answer as { operations?: unknown }).operations : undefined;
@@ -347,14 +381,6 @@ function untilStopped<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
     signal.addEventListener('abort', onAbort, { once: true });
     promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
   });
-}
-
-/** The one line a failed answer shows: what failed (the provider, a timeout or a rejected screen) and why. */
-export function failureReason(error: unknown, stage: 'model' | 'screen'): string {
-  const message = cut(errorMessage(error).replace(/\s+/g, ' ').trim(), 200);
-  if (stage === 'screen') return `The screen was rejected: ${message}`;
-  if (/timed? ?out|after \d+ ms/i.test(message)) return `The model timed out: ${message}`;
-  return `The model failed: ${message}`;
 }
 
 /** The trimmed name of the saved screen an answer asks to open, or ''. */
@@ -508,14 +534,24 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
   // Busy is set before the first await, so that a second message is queued at once.
   store.setChatBusy(true);
   const signal = store.startChatRun(text, STEP_FLOW);
-  let stage: 'model' | 'screen' = 'model';
+  // What a failure is of: the model's answer, opening its screen, or anything done after that.
+  let stage: 'model' | 'screen' | 'apply' = 'model';
+  let screenName: string | undefined;
+  // The failures that the answer shows and that are not logged yet.
+  const failures: ShownFailure[] = [];
+  const logFailures = (): void => {
+    for (const { failure, detail } of failures.splice(0)) reportFailure(store, 'chat', failure, detail);
+  };
   try {
     const digest = workspaceDigest(store);
     // Try again resends the request that is already the last message: it is not added a second time.
     const earlier = store.chatMessages();
-    const last = earlier[earlier.length - 1];
+    // The failure messages that followed the request are not its answer.
+    let end = earlier.length;
+    while (end > 0 && earlier[end - 1]!.failed) end--;
+    const last = earlier[end - 1];
     const resent = input.from === FROM_RETRY && last?.role === 'user' && last.text === text;
-    const window = conversationWindow(resent ? earlier.slice(0, -1) : earlier);
+    const window = conversationWindow(resent ? earlier.slice(0, end - 1) : earlier);
     // What the user has in view, unless the chip was removed (then it is back for the next message). Try again
     // sends the context the request already had.
     const about = handOff ? handOff.about : resent ? last?.about : dashboard.takeChatContext();
@@ -559,14 +595,13 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
           store.setChatStep(`Customizing the ${title} screen`);
           const result = await untilStopped(customize(context, target, text, 'chat'), signal);
           const previewed = dashboard.isCustomizePreview(target);
-          answer = previewed
-            ? `Here is a preview on the ${title} screen. Save, Try again or Discard it there; nothing is saved until you press Save.`
-            : `The change could not be previewed on the ${title} screen (see the status line). Nothing was changed.`;
+          const preview = previewed ? `Here is a preview on the ${title} screen. Save, Try again or Discard it there; nothing is saved until you press Save.` : '';
+          if (result.failure) failures.push({ failure: result.failure });
           workspace = result.workspace;
-          if (workspace === undefined) answer = [answer, ...(result.notes ?? [])].join(' ');
+          if (workspace === undefined) answer = [preview, ...(result.notes ?? [])].filter(Boolean).join(' ');
           else {
             asked = workspace;
-            lead = [previewed ? answer : '', ...(result.notes ?? [])].filter(Boolean);
+            lead = [preview, ...(result.notes ?? [])].filter(Boolean);
             // With nothing to preview, the field that was just opened has no use.
             if (!previewed) dashboard.discardCustomize();
           }
@@ -575,8 +610,11 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
       if (signal.aborted) throw new Error(CHAT_STOPPED);
       // A change of the workspace is proposed by the answer below.
       if (workspace === undefined) {
-        store.addChatMessage({ role: 'assistant', text: answer, time: new Date().toISOString() });
-        dashboard.status(answer);
+        const shown = [answer, ...failures.map(({ failure }) => failure.text)].filter(Boolean).join('\n\n');
+        store.addChatMessage({ role: 'assistant', text: shown, time: new Date().toISOString() });
+        // The browser shows a failure in the chat only; the command line reads the whole answer from the status line.
+        dashboard.status(store.origin ? shown : answer);
+        logFailures();
         return;
       }
     }
@@ -617,8 +655,20 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
         // Checked with the data it would be shown with.
         const built = screenOf(answer, dashboard.generatedData());
         if (built && 'screen' in built) screen = built.screen;
-        if (built && 'note' in built) note = problem = built.note;
+        if (built && 'note' in built) {
+          problem = built.note;
+          const { title } = (answer as { screen: { title?: unknown } }).screen;
+          failures.push({ failure: screenFailure(typeof title === 'string' ? cut(title.trim(), SCREEN_TITLE) : undefined, built.note), detail: built.note });
+        }
         if (!problem && proposals.length === 0 && namesProposal(answer)) problem = UNREADABLE_PROPOSAL;
+        const { leftOut, reasons } = leftOutOperations(operationsOf(answer), store.flow.columns, MAX_PROPOSALS - proposalsOf(answer).length);
+        if (leftOut > 0) {
+          const failure =
+            proposals.length > 0
+              ? partialRequest({ outcome: 'proposed', leftOut }, reasons)
+              : refusedRequest({ outcome: 'nothing' }, { reason: `Left out: ${leftOut} ${leftOut === 1 ? 'change' : 'changes'}. ${reasons}` });
+          failures.push({ failure, detail: `left out of the answer: ${JSON.stringify(operationsOf(answer)).slice(0, 500)}` });
+        }
         openName = openScreenOf(answer);
         break;
       }
@@ -638,13 +688,14 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
     // One that cannot be shown is not opened: the answer says why.
     const refusal = savedScreen && dashboard.openRefusal(savedScreen);
     if (openName && !savedScreen) note = [note, `There is no saved screen "${openName.slice(0, 80)}".`].filter(Boolean).join('\n\n');
-    else if (savedScreen && refusal !== undefined) note = [note, `The saved screen "${savedScreen.name}" ${refusal}`].filter(Boolean).join('\n\n');
+    else if (savedScreen && refusal !== undefined) failures.push({ failure: screenFailure(savedScreen.name, refusal), detail: `the saved screen "${savedScreen.name}" ${refusal}` });
     else if (savedScreen) {
       screen = undefined;
       // The reply names the screen; a line is added when the model did not.
       if (!reply.toLowerCase().includes(savedScreen.name.toLowerCase())) openedLine = `Opened the saved screen "${savedScreen.name}".`;
     }
-    const shown = [...lead, reply, openedLine, note].filter(Boolean).join('\n\n');
+    const answered = [...lead, reply, openedLine, note].filter(Boolean).join('\n\n');
+    const shown = [answered, ...failures.map(({ failure }) => failure.text)].join('\n\n');
     const opens = savedScreen && refusal === undefined ? savedScreen : undefined;
     // Proposals are only kept: nothing is created until a person adds one.
     store.addChatMessage({
@@ -657,20 +708,24 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
       // The message shows Open "<name>" and says it is a saved screen.
       ...(opens ? { opened: { id: opens.id, name: opens.name } } : {}),
     });
+    // A handed message whose answer brought nothing but a problem is reported, and logged, by Customize.
+    if (handOff && problem && proposals.length === 0 && !screen) failures.length = 0;
+    logFailures();
     if (handOff) handOff.replied = true;
     handOff?.answered({ message: store.chatMessages().length - 1, proposal: proposals.length > 0, screen: screen !== undefined, ...(problem ? { problem } : {}) });
     // The screen opens at once, as the Ask box's does; the panel's answering line was its progress, so no
     // `trackGeneration`. Through `showGenerated` it is checked again and gets the generated panels' data model.
     stage = 'screen';
+    screenName = screen?.title ?? opens?.name;
     // The command line opens nothing: the screen stays in the message.
     if (!handOff?.quiet) {
       if (screen) dashboard.showGenerated(screen.components, undefined, { source: 'chat' });
       if (opens) dashboard.openSavedScreen(opens.id);
-      stage = 'model';
+      stage = 'apply';
       // Opening the settings changes nothing, so it needs no Apply.
       for (const operation of immediate) applyOperation(context, operation);
     }
-    dashboard.status(shown);
+    dashboard.status(store.origin ? shown : answered);
   } catch (error) {
     // Stop is the user's choice, not a failure: nothing of the answer was kept or applied, and there is no Try again.
     if (signal.aborted) {
@@ -678,12 +733,25 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
       dashboard.status(CHAT_STOPPED);
       return;
     }
-    // The status line and the command line say the same one line as the panel.
-    const reason = failureReason(error, stage);
-    store.failChatRun(reason);
+    const failure =
+      stage === 'screen'
+        ? screenFailure(screenName, errorMessage(error))
+        : stage === 'model'
+          ? modelFailure({ outcome: 'nothing' }, error)
+          : unexpectedFailure({ outcome: 'unknown' });
+    // The failure is the chat's answer. What had failed before it (a refused Customize change) is shown with it.
+    failures.push({ failure, detail: error });
+    store.addChatMessage({ role: 'assistant', text: failures.map((one) => one.failure.text).join('\n\n'), time: new Date().toISOString(), failed: true });
+    // Of a handed message that has no answer yet, Customize writes the Activity line.
+    if (!handOff || handOff.replied) logFailures();
+    store.failChatRun(failure.text);
+    // Of a handed message the context is that of Customize's action, which answers for itself.
+    if (!handOff) context.answer?.(false, failure.text);
+    // The command line reads a failure from the status line; in the browser only the progress is taken away.
+    if (store.origin && !handOff) dashboard.status(`⚠ ${failure.text}`);
+    else dashboard.clearStatus(CHAT_ANSWERING);
     // With the error itself, so that Customize words it by its kind.
-    handOff?.failed(new Error(reason, { cause: error }));
-    throw new Error(reason);
+    handOff?.failed(new Error(failure.text, { cause: error }));
   } finally {
     store.endChatRun();
     store.setChatBusy(false);
@@ -831,11 +899,20 @@ export const chatAgent: Agent = {
       dashboard.status(`Dismissed "${found.title}".`);
     },
     // Opens the screen of an answer again (`message` is its index in the conversation, as for `chat.accept`). No model call.
-    screen: (input, { store, dashboard }) => {
+    screen: (input, { store, dashboard, answer }) => {
       const { message } = input;
       const found = typeof message === 'number' && Number.isInteger(message) ? store.chatMessages()[message]?.screen : undefined;
       if (!found) throw new Error(NO_SCREEN);
-      dashboard.showGenerated(found.components, undefined, { source: 'chat' });
+      try {
+        dashboard.showGenerated(found.components, undefined, { source: 'chat' });
+      } catch (error) {
+        const failure = screenFailure(found.title, errorMessage(error));
+        store.addChatMessage({ role: 'assistant', text: failure.text, time: new Date().toISOString(), failed: true });
+        reportFailure(store, 'chat', failure, error);
+        answer?.(false, failure.text);
+        if (store.origin) dashboard.status(`⚠ ${failure.text}`);
+        return;
+      }
       dashboard.status(`Opened the screen "${found.title}".`);
     },
   },

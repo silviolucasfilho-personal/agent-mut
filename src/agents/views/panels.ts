@@ -277,7 +277,7 @@ export function chatComponents(): Component[] {
       ui.add('Text', { text: bind('/chat/answering'), plain: true, variant: 'caption', '@accessibility': { live: 'polite' } }, 'chat_answering'),
       // Stop, only while an answer runs (a one-item list, empty otherwise).
       ui.row(each('/chat/stop', stopButton), {}, 'chat_stop_row'),
-      // "Stopped", or "Failed: <reason>" (the reason is model or provider output: plain text), then Try again after a failure.
+      // "Stopped", then Try again after a failure, whose message is in the conversation.
       ui.add('Text', { text: bind('/chat/notice'), plain: true, variant: 'caption', '@accessibility': { live: 'polite' } }, 'chat_notice'),
       ui.row(each('/chat/retry', retryButton), {}, 'chat_retry_row'),
       ui.add('Text', { text: bind('/chat/queued'), plain: true, variant: 'caption' }, 'chat_queued'),
