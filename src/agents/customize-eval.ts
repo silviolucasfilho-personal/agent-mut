@@ -376,7 +376,7 @@ export function evaluate(screen: EvalScreen, operations: unknown, { direct = fal
     if (judged.cause) {
       // Whatever is wrong with the model's view of an empty list, there is nothing to view yet for who typed the request.
       // A caller that wrote the operation needs the reason itself, to correct it.
-      const empty = !direct && judged.cause.kind !== 'savedFilter' && isObject(operation) && operation.op === 'data' ?description.lists.find((list) => list.id === operation.target && list.count === 0) : undefined;
+      const empty = !direct && judged.cause.kind !== 'savedFilter' && isObject(operation) && operation.op === 'data' ? description.lists.find((list) => list.id === operation.target && list.count === 0) : undefined;
       refused.push({ operation, subject: judged.subject, cause: empty ? { kind: 'emptyList', list: empty.name } : judged.cause });
     } else {
       const change = operation as Change;

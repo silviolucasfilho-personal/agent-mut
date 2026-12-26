@@ -246,7 +246,7 @@ test('with a Board customization, a new column still appears and the iteration r
   assert.ok(!childrenOf(components, 'board_tab').includes('iteration_row'));
 });
 
-test('a missing component and an old counter id are reported and stay stored through a save; empty lists and filtered-out parts are not', async () => {
+test('a missing component and an old counter id are reported and stay stored through a save; a filter and a hide on the empty Screens list are not', async () => {
   const dir = tempProject();
   const gone: Change[] = [
     { op: 'hide', target: 'gone_row' },
@@ -273,7 +273,25 @@ test('a missing component and an old counter id are reported and stay stored thr
   assert.equal(byId(appOf(surfaces), 'sys_board_mark'), undefined);
 });
 
-test('a part absent only in the current state is reported and applies again; a saved hide of a list records its name and is not', () => {
+test('a hand-written hide of an empty list, and a hide of a part that a saved filter removes, show no notice', () => {
+  const dir = tempProject();
+  const seed = workspace({ dir });
+  const one = seed.store.createSpec({ title: 'Login' });
+  // Nothing depends on the spec, so the list of blocked specs is not built.
+  storeOf(dir).saveCustomization('spec-editor', [{ op: 'hide', target: 'deps_blocks', list: 'blocked specs' }]);
+  // The Screens list has a row, and the stored filter removes it.
+  seed.dashboard.views.save({ name: 'Notes', source: 'ask', components: [{ id: 'root', component: 'Column', children: ['note'] }, { id: 'note', component: 'Text', text: 'Old' }] });
+  storeOf(dir).saveCustomization('screens', [
+    { op: 'data', target: 'screens_rows', prop: 'children', view: { filter: { field: 'name', op: 'eq', value: 'none such' } } },
+    { op: 'hide', target: 'screens_rows' },
+  ]);
+  const { surfaces, dashboard } = workspace({ dir });
+  dashboard.openEditor(one.id);
+  assert.equal(byId(viewOf(surfaces, EDITOR_SURFACE), 'sys_spec_editor_mark_text')!.text, customizedText(0));
+  assert.equal(byId(appOf(surfaces), 'sys_screens_mark_text')!.text, customizedText(0));
+});
+
+test('a part absent only in the current state is reported, stays stored and applies again', () => {
   const dir = tempProject();
   const seed = workspace({ dir });
   const one = seed.store.createSpec({ title: 'Login' });
@@ -293,6 +311,7 @@ test('a part absent only in the current state is reported and applies again; a s
   const back = editor().surfaces;
   assert.equal(textOfMark(back), customizedText(0));
   assert.ok(!viewOf(back, EDITOR_SURFACE).some((component) => (component.children as unknown[] | undefined)?.includes?.('deps_blocks')));
+  assert.deepEqual(storeOf(dir).customization('spec-editor').changes, [{ op: 'hide', target: 'deps_blocks' }]);
 });
 
 test('a hide saved on a list records the list name, and emptying the list shows no notice', async () => {

@@ -101,7 +101,7 @@ function dataViewSystem(lists: DataList[], saved: boolean): string[] {
 
 /** How a saved screen is to take a request to filter: as an operation, which the evaluation refuses with what to do. */
 const SAVED_SYSTEM =
-  'This is a saved screen: write a request to filter, sort or limit what it shows as a {"op":"data","target","prop":"children","view"} operation, with the condition in "view.filter", never as a "cannotDo" entry. "target" is the id of the list, or of any component when the screen has no list.';
+  'This is a saved screen: write a request to filter, sort or limit what it shows as a {"op":"data","target","prop":"children","view"} operation, with the condition in "view.filter", never as a "cannotDo" entry. "target" is the id of the list. The one exception is when the screen has no list: a filter is still written this way, with the id of any component as "target", but a request that only sorts or limits goes in "cannotDo".';
 
 function customizeSystem(lists: DataList[], saved: boolean): string {
   const data = dataViewSystem(lists, saved);

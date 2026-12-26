@@ -9,7 +9,7 @@ import { NOTHING_WORKED_OUT, cannotDoReasons, describeScreen, draw, evaluate, no
 import type { EvalScreen, Evaluation } from '../src/agents/customize-eval.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
-import { CUSTOM_TABS } from '../src/agents/views/custom.ts';
+import { CUSTOM_TABS, customizedText } from '../src/agents/views/custom.ts';
 import { DEFAULT_DEP_PICKER } from '../src/agents/views/data.ts';
 import { answerComponents, chatComponents, editorComponents, healthComponents, langfuseComponents, treeComponents } from '../src/agents/views/panels.ts';
 import { parseAnswer } from '../src/core/customize.ts';
@@ -485,6 +485,61 @@ test('a preview and a direct save list every change, with the no-effect mark, an
   for (const reason of reasons) assert.ok(status.includes(`${reason}.`), reason);
   assert.doesNotMatch(status, /screens_|nowhere|sys_/);
   assert.doesNotMatch(readFileSync(join(dir, '.agent-mut', 'views', 'custom', 'screens.json'), 'utf8'), /weather|cannotDo/);
+});
+
+test('every path that saves stores the visible and the no-effect operation of a mixed preview, and nothing else', async () => {
+  const note: Component = { id: 'note', component: 'Text', text: 'Old' };
+  const other: Component = { id: 'other', component: 'Text', text: 'Stays' };
+  const gone = hide('nowhere');
+  const cannotDo = [{ name: 'the weather panel', why: 'notOnScreen' }];
+  const filtering = { op: 'data', target: 'root', prop: 'children', view: { filter: { field: 'title', op: 'eq', value: 'x' } } };
+  const tab = [{ op: 'hide', target: 'screens_intro' }, onEmptyList];
+  const modal = [hide('history_section'), set('spec_actions', { justify: 'start' })];
+  const saved = [hide('note'), set('root', { justify: 'start' })];
+  // The Save button after a preview of the model's answer, and a list of changes written directly.
+  for (const path of ['button', 'direct'] as const) {
+    for (const kind of ['tab', 'modal', 'saved'] as const) {
+      const at = `${kind}, ${path}`;
+      const dir = tempProject();
+      const model = new AnswerLlm();
+      const { store, dashboard, surfaces, act } = workspace({ dir, llm: model });
+      let screen = 'screens';
+      let specId = '';
+      let savedId = '';
+      if (kind === 'modal') {
+        screen = 'spec-editor';
+        specId = store.createSpec({ title: 'Login' }).id;
+        dashboard.openEditor(specId);
+      } else if (kind === 'saved') {
+        savedId = dashboard.views.save({ name: 'Notes', source: 'ask', components: [{ id: 'root', component: 'Column', children: ['note', 'other'] }, note, other] }).id;
+        screen = `saved-${savedId}`;
+        await act('screens.open', { id: savedId });
+      }
+      const accepted = { tab, modal, saved }[kind];
+      const changes = [...accepted, gone, ...(kind === 'saved' ? [filtering] : [])];
+      if (path === 'button') {
+        model.answer = { changes, cannotDo };
+        await act('screens.preview', { screen, request: 'change it' });
+        await act('screens.apply', { screen });
+      } else {
+        await act('screens.apply', { screen, changes, cannotDo });
+        assert.match(statusOf(surfaces), /\(no visible effect right now\)\. Not applied: /, at);
+      }
+
+      const views = new ViewStore(viewsDir(join(dir, '.agent-mut')));
+      if (kind === 'saved') {
+        assert.deepEqual(views.get(savedId)!.components, [{ id: 'root', component: 'Column', children: ['other'], justify: 'start' }, note, other], at);
+        continue;
+      }
+      assert.deepEqual(views.customization(screen).changes, accepted, at);
+      const again = workspace({ dir });
+      if (kind === 'modal') again.dashboard.openEditor(specId);
+      const mark = surfacesOf(again.surfaces.snapshot())
+        .flatMap((view) => view.components)
+        .find((component) => component.id === `sys_${screen.replace('-', '_')}_mark_text`);
+      assert.equal(mark?.text, customizedText(0), at);
+    }
+  }
 });
 
 test('a mixed answer previews and stores the accepted operations only, and a show takes a saved hide out of the file', async () => {
