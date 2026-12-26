@@ -11,8 +11,21 @@ const INPUTS = new Set(['TextField', 'CheckBox', 'ChoicePicker']);
 const PREVIEW_BANNER = /^sys_.*_customize_banner$/;
 /** As the renderer: components that nest deeper are not drawn. */
 const MAX_DEPTH = 40;
-/** Actions that write a form without being sent its values: what they write wins over what was typed in it. */
-const FILLS = { 'agent.edit': ['/agentDraft'], 'agent.draft': ['/agentDraft'] };
+/**
+ * Actions that write or reset a form without being sent all its values: what they write wins over what was typed in it.
+ * The server often writes the value it drew last (Clear filters), so a redraw alone cannot tell. A test walks the
+ * action registry, so that a new action is classified here or there.
+ */
+export const FILLS = {
+  'agent.edit': ['/agentDraft'],
+  'agent.draft': ['/agentDraft'],
+  // Also the Copy into button of a prompt, which sends another form and empties this one.
+  'agent.save': ['/agentDraft'],
+  'steps.clear': ['/stepsFilter'],
+  'steps.focus': ['/stepsFilter'],
+  'chat.saveScreen': ['/saveName'],
+  'chat.keep': ['/saveName'],
+};
 /** Fields that an action reads and does not submit: the request of a preview stays for Try again, as do the Spec panel's edits. */
 const KEEPS = { 'screens.preview': ['/customize/request'], 'spec.keepMine': ['/spec/title', '/spec/body'] };
 

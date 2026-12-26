@@ -20,6 +20,7 @@ export interface Held {
 export type FieldRecord = Record<string, Held>;
 export type FieldValues = Record<string, FieldValue>;
 
+export const FILLS: Record<string, string[]>;
 export function fieldValue(kind: string, value: unknown): FieldValue;
 export function listFields(
   components: ReadonlyMap<string, object>,

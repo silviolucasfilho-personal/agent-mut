@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { forget, forgetSent, keptSpec, leaveTab, listFields, merge, readPage, sentValues, submittedPaths } from '../web/fields.js';
+import { ACTIONS } from '../src/agents/action-registry.ts';
+import { FILLS, forget, forgetSent, keptSpec, leaveTab, listFields, merge, readPage, sentValues, submittedPaths } from '../web/fields.js';
 import type { FieldRecord, FieldValue, FieldValues } from '../web/fields.js';
 
 // Which typed values a redraw keeps (web/fields.js), with plain objects and no page. Each redraw is fed the values
@@ -103,6 +104,42 @@ test('the paths of an action are its bindings in their scope, and the form that 
   const rows = { event: { name: 'flow.remove', context: { id: { '@path': 'id' }, columns: { '@path': '/flow/columns' } } } };
   assert.deepEqual(submittedPaths(rows, '/flow/columns/0'), ['/flow/columns/0/id', '/flow/columns']);
   assert.deepEqual(submittedPaths({ event: { name: 'agent.edit', context: {} } }, ''), ['/agentDraft']);
+});
+
+// The actions that write no form field they are not sent. `screens.discard` empties the request of Customize, which
+// web/renderer.js forgets at the press.
+const RESETS_NOTHING = `
+  activity.filter activity.more agent.delete assistant.prompt budget.save
+  chat.accept chat.context chat.delete chat.dismiss chat.fill chat.history chat.new chat.open chat.removeContext
+  chat.reopen chat.retry chat.screen chat.send chat.stop
+  checks.save doctor.run files.list files.open flow.add flow.down flow.remove flow.save flow.up guardrails.save
+  insights.period iteration.end iteration.start langfuse.open langfuse.push langfuse.traces rules.save
+  run.report run.start run.status run.stop
+  screens.apply screens.customize screens.delete screens.discard screens.keep screens.open screens.preview
+  screens.rename screens.reset screens.retry screens.save screens.showAll screens.showView
+  settings.open settings.save
+  spec.answer spec.archive spec.archiveConfirm spec.clear spec.create spec.depAdd spec.depFilter spec.depRemove
+  spec.depToggle spec.doneFilter spec.edit spec.keepMine spec.move spec.open spec.release spec.restore spec.run
+  spec.save spec.takeTheirs spec.traceCosts spec.traces spec.tree spec.treeSelect
+  steps.filter steps.more surface.close sync.auto sync.run
+`
+  .trim()
+  .split(/\s+/);
+
+test('every action of the registry is classified as resetting a form or not, and a reset forgets the typed value', () => {
+  // A new action fails here: add it to FILLS (web/fields.js) when it writes a field it is not sent, else to the list.
+  assert.deepEqual([...RESETS_NOTHING, ...Object.keys(FILLS)].sort(), Object.keys(ACTIONS).sort());
+  for (const [name, paths] of Object.entries(FILLS)) {
+    for (const path of paths) {
+      // The server writes the value it drew last, so only the action tells that the typed one is to go.
+      const fields = [{ key: 'a', value: '', pointer: path }];
+      const page = type(first(fields), 'a', 'typed');
+      const record = readPage(page.record, page.values);
+      const sent = sentValues(record, { event: { name, context: {} } }, '');
+      assert.deepEqual(sent, { a: 'typed' }, name);
+      assert.deepEqual(forgetSent(record, sent).values, { a: '' }, name);
+    }
+  }
 });
 
 test('leaving a tab forgets its fields only', () => {

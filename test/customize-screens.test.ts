@@ -125,6 +125,7 @@ test('the field keys are unique and the same between two renders on every screen
     answers: ['answer_q1_pick', 'answer_q2_text'],
     chat: ['chat_input'],
     settings: ['settings_model'],
+    'run-report': ['report_runs'],
     langfuse: ['langfuse_show_cost'],
   };
   const seen = new Map<string, string[]>();
@@ -202,6 +203,58 @@ test('a refused submit keeps the typed text when Customize rewrites the data; an
   const after = forgetSent(page.record, sent);
   assert.equal(merge(after.record, { ...page.values, ...after.values }, drawn().fields).values[key], store.flow.columns[0]!.title);
   assert.equal(store.flow.columns[0]!.title, 'Typed');
+});
+
+test('Clear filters on the Steps tab empties what was typed and not applied', async () => {
+  const { view, runtime } = await fixture();
+  const drawn = () => {
+    const { components, dataModel } = view(APP_SURFACE);
+    const tabs = components.find((component) => component.id === 'main_tabs')!.tabs as unknown as Array<{ title: string }>;
+    const active = tabs.findIndex((tab) => tab.title === 'Steps');
+    const byId = new Map(components.map((component) => [component.id, component]));
+    return { ...listFields(byId, dataModel, APP_SURFACE, () => active), byId };
+  };
+  const key = 'app|steps_spec';
+  let page = merge({}, {}, drawn().fields);
+  const record = readPage(page.record, { ...page.values, [key]: '121' });
+  const action = drawn().byId.get('steps_clear')!.action as { event: { name: string } };
+  const sent = sentValues(record, action, '');
+  assert.equal(sent[key], '121');
+
+  let applied: boolean | undefined;
+  await runtime.dispatch({ name: action.event.name, context: {} }, (result) => (applied = result));
+  await settle();
+  assert.equal(applied, true);
+  page = merge(record, { ...page.values, [key]: '121' }, drawn().fields);
+  const after = forgetSent(page.record, sent);
+  assert.equal(merge(after.record, { ...page.values, ...after.values }, drawn().fields).values[key], '');
+});
+
+test('a refusal that does not throw is answered as not applied, and an accepted chat message at once', async () => {
+  let release = (): void => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const model = new (class extends AnswerLlm {
+    override async json(): Promise<unknown> {
+      await gate;
+      return { reply: 'ok', operations: [] };
+    }
+  })();
+  const { runtime } = workspace({ llm: model });
+  const answers: boolean[] = [];
+  const answer = (applied: boolean): void => void answers.push(applied);
+
+  // An empty title, and an end with no open iteration: both only say so in the status line.
+  await runtime.dispatch({ name: 'iteration.start', context: { title: ' ' } }, answer);
+  await runtime.dispatch({ name: 'iteration.end', context: { outcome: 'Done' } }, answer);
+  assert.deepEqual(answers, [false, false]);
+
+  // The model has not answered yet: the field the message came from is free already.
+  const sending = runtime.dispatch({ name: 'chat.send', context: { text: 'What is in Review?' } }, answer);
+  await settle();
+  assert.deepEqual(answers, [false, false, true]);
+  release();
+  await sending;
+  assert.deepEqual(answers, [false, false, true]);
 });
 
 test('the preview banner is sent before the viewed data, so no frame between them is a normal render', async () => {
