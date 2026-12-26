@@ -109,14 +109,15 @@ test('the check also runs once at the start of a run, and the request carries th
   assert.equal(llm.requests[1]!.model, 'm1');
 });
 
-test('a run fails with the harness named when its program is missing', async () => {
+test('a run whose harness program is missing fails with the model-unavailable message, which points to doctor', async () => {
   const space = workspace({ llm: new FakeLlm(), lookup: only() });
   space.store.saveAgent({ name: 'writer', description: 'Writes.', instructions: 'Write.', tools: [], harness: 'pi', dirty: true });
   space.store.setFlow({ ...space.store.flow, columns: space.store.flow.columns.map((c) => (c.id === 'build' ? { ...c, agent: 'writer' } : c)) }, { dirty: true });
   const spec = space.store.createSpec({ title: 'A spec', body: 'Text.' });
   await space.act('spec.move', { card: spec.id, column: 'build' });
   await new Promise((r) => setTimeout(r, 150));
-  assert.match(failures(space), /Pi is not installed/);
+  // The standard has one wording for a model that cannot be used; which program is missing is in the server log and in `agent-mut doctor`.
+  assert.match(failures(space), /failed on "A spec": The model request failed\. The model was not available or did not accept the request\. Nothing was changed\. Run agent-mut doctor /);
 });
 
 // Sync
