@@ -601,7 +601,7 @@ list row the path must be in at least one row, and is not checked without rows).
 screen could not be built: too large.". In the chat the reply is kept with that message as one more line.
 
 A flow change that the chat or the Ask box proposes keeps the critics and critic rounds that it leaves out (or gives as
-null) for each column; `"critics":[]` removes them.
+null) for each column; `"critics":[]` removes them. A column that the change leaves without an agent loses its critics.
 
 Under an answer with a generated screen there are **Open screen** and **Save screen**. *Save screen* asks for a name
 in the panel (at most 60 characters, as in the Screens tab) and saves the screen without opening it; it then shows in

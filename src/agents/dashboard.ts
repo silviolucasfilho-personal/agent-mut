@@ -978,6 +978,7 @@ export class Dashboard {
       const problems = validateComponents(components, { requireRoot: true });
       if (problems.length > 0) throw new Error(`the generated interface was rejected: ${problems.slice(0, 3).join('; ')}`);
       if (components.some((component) => component.view !== undefined)) throw new Error('the generated interface was rejected: a view works on the screens of the Ask box, the chat and the saved screens');
+      if (components.some((component) => component.hiddenText !== undefined)) throw new Error('the generated interface was rejected: only agent-mut sets `hiddenText`');
       const surfaceId = agentSurfaceId(owner);
       this.surfaces.create(surfaceId, components, this.generatedData(), owner);
       return surfaceId;

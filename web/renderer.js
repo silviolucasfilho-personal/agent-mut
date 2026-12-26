@@ -643,7 +643,8 @@ const renderers = {
   KanbanColumn(component, scope, surface, depth) {
     const body = el('div', { class: 'kanban-cards', dataset: { key: keyOf(component, scope) } });
     body.append(...renderChildren(component.children, scope, surface, depth));
-    if (body.childElementCount === 0) body.append(el('p', { class: 'empty' }, 'Drop a spec here'));
+    // `hiddenText` takes the placeholder's place while the column's view hides every row.
+    if (body.childElementCount === 0) body.append(el('p', { class: 'empty' }, textOf(resolve(component.hiddenText, scope, surface)) || 'Drop a spec here'));
     const title = textOf(resolve(component.title, scope, surface));
     const column = el(
       'section',

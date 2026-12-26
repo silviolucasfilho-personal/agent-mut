@@ -132,9 +132,10 @@ test('reopening a saved screen whose binding is missing shows the message and ke
 });
 
 test('a list of a generated screen says when its view hides every row, and not when there is no spec', async () => {
-  for (const component of ['List', 'Column']) {
+  for (const component of ['List', 'Column', 'KanbanColumn']) {
+    const column = component === 'KanbanColumn';
     const components = [
-      { id: 'root', component, children: { path: '/specs', componentId: 'row' }, view: { filter: { field: 'title', op: 'eq', value: 'none such' } } },
+      { id: 'root', component, ...(column ? { title: 'Waiting' } : {}), children: { path: '/specs', componentId: 'row' }, view: { filter: { field: 'title', op: 'eq', value: 'none such' } } },
       { id: 'row', component: 'Text', text: { '@path': 'title' } },
     ];
     const { store, surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'ok', operations: [{ op: 'showSurface', components }] }]) });
@@ -145,7 +146,20 @@ test('a list of a generated screen says when its view hides every row, and not w
     store.createSpec({ title: 'Login' });
     await settle();
     assert.match(shown(), /The view hides all 1 items\./, component);
+    // The column keeps its header.
+    if (column) assert.match(shown(), /### Waiting\n\n_The view hides all 1 items\._/);
   }
+});
+
+test('a screen may not set hiddenText itself', async () => {
+  const components = [{ id: 'root', component: 'Text', text: 'x', hiddenText: 'y' }];
+  const problem = '"root" sets `hiddenText`, which only agent-mut sets';
+  assert.deepEqual(screenProblems(components), [problem]);
+  const { surfaces, dashboard, act } = workspace({ llm: new FakeLlm([{ reply: 'ok', operations: [{ op: 'showSurface', components }] }]) });
+  await act('assistant.prompt', { prompt: 'a screen' });
+  assert.ok(statusOf(surfaces).includes(screenMessage([problem])), statusOf(surfaces));
+  assert.deepEqual(generatedOf(surfaces), []);
+  assert.throws(() => dashboard.views.save({ name: 'Hidden', source: 'ask', components: components as never }), /only agent-mut sets/);
 });
 
 test('a list at the root of a generated screen with a view shows the rows its view keeps', async () => {
@@ -198,9 +212,12 @@ const columns: Column[] = [
 
 test('a proposed flow keeps the critics and rounds it leaves out, by id or title, in any order', () => {
   const kept = { critics: ['a'], criticRounds: 3 };
-  assert.deepEqual(keepCritics([{ id: 'done', title: 'Done' }, { title: 'QA' }, { id: 'plan', title: 'Planning' }], columns), [{ id: 'done', title: 'Done' }, { title: 'QA' }, { id: 'plan', title: 'Planning', ...kept }]);
-  assert.deepEqual(keepCritics([{ title: 'Plan', critics: null, criticRounds: null }], columns), [{ title: 'Plan', ...kept }]);
-  assert.deepEqual(keepCritics([{ id: 'plan', title: 'Plan', critics: [] }], columns), [{ id: 'plan', title: 'Plan', critics: [], criticRounds: 3 }]);
+  const agent = 'planner';
+  assert.deepEqual(keepCritics([{ id: 'done', title: 'Done' }, { title: 'QA' }, { id: 'plan', title: 'Planning', agent }], columns), [{ id: 'done', title: 'Done' }, { title: 'QA' }, { id: 'plan', title: 'Planning', agent, ...kept }]);
+  assert.deepEqual(keepCritics([{ title: 'Plan', agent, critics: null, criticRounds: null }], columns), [{ title: 'Plan', agent, ...kept }]);
+  assert.deepEqual(keepCritics([{ id: 'plan', title: 'Plan', agent, critics: [] }], columns), [{ id: 'plan', title: 'Plan', agent, critics: [], criticRounds: 3 }]);
+  // Without an agent there can be no critics.
+  assert.deepEqual(keepCritics([{ id: 'plan', title: 'Plan' }], columns), [{ id: 'plan', title: 'Plan', criticRounds: 3 }]);
   assert.deepEqual(keepCritics([{ id: 'plan', title: 'Plan', critics: ['b'], criticRounds: 0 }], columns), [{ id: 'plan', title: 'Plan', critics: ['b'], criticRounds: 0 }]);
   assert.deepEqual(keepCritics([{ title: 'New', critics: null }], columns), [{ title: 'New' }]);
 });
@@ -218,4 +235,17 @@ test('Apply of a chat flow proposal keeps the critics of the other columns and s
   assert.deepEqual([of('plan').critics, of('plan').criticRounds], [['critic-a'], 3]);
   assert.deepEqual([of('spec').critics, of('spec').criticRounds], [['critic-a'], 1]);
   assert.ok(store.flow.columns.some((c) => c.title === 'QA'));
+});
+
+test('Apply of a flow proposal that removes an agent and omits critics drops the critics', async () => {
+  const answers: unknown[] = [];
+  const { store, act } = workspace({ llm: new FakeLlm(answers) });
+  await act('agent.save', { name: 'critic-a', description: 'Criticizes.', instructions: 'Judge.', role: 'critic', tools: ['read'] });
+  store.setFlow({ ...store.flow, columns: store.flow.columns.map((c) => (c.id === 'plan' ? { ...c, critics: ['critic-a'] } : c)) }, { dirty: true });
+  const proposed = store.flow.columns.map((c) => ({ id: c.id, title: c.title, closes: c.closes, ...(c.id === 'plan' ? {} : { agent: c.agent }) }));
+  answers.push({ reply: 'ok', lookups: [], proposals: [], operations: [{ op: 'setFlow', columns: proposed }] });
+  await act('chat.send', { text: 'Take the agent off Plan' });
+  await act('chat.accept', { message: 1, proposal: 0 });
+  const plan = store.flow.columns.find((c) => c.id === 'plan')!;
+  assert.deepEqual([plan.agent, plan.critics], [undefined, undefined]);
 });
