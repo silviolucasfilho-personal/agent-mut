@@ -677,8 +677,9 @@ screen that is open closes it).
   the same in every browser tab (a tab sees a change the next time the list is drawn) and are shared by sync (see
   [Shared views](#shared-views)).
 - **A file is checked each time it is read**, with the check of a generated screen (see *Screens in the chat*). A file
-  that is not JSON, or whose components fail, stays in the list with a one-line note ("This screen cannot be opened:
-  …") and without *Open*, and the refusal is written once to the activity log (agent `views`); the workspace starts
+  that is not JSON, or whose components fail, stays in the list with a one-line note ("The screen "…" could not be
+  built. …", worded as in [docs/errors.md](docs/errors.md)) and without *Open*, and the same text is written once to the
+  activity log (agent `views`); the file name and the technical reason go to the server log. The workspace starts
   and works as usual. *Delete* removes such a file; so does deleting the file by hand. Bindings need the data, so
   they are checked on *Open*: a screen with a missing path shows the message instead, and is kept.
 - **A view that hides everything says so**, on the Screens tab and on a list of a generated screen: "The view hides all
@@ -783,7 +784,7 @@ counts (empty ones marked). The call shows in the usual pill, and if it fails no
 A failure (a refused change, a resulting screen that does not pass the checks, a model call that fails or gives no
 usable answer) says what happened, why, what was changed and what to do next (see [docs/errors.md](docs/errors.md)). It
 is shown directly under the field, not in the status line, and stays until you use Customize on that screen again or
-cancel it. When only some changes can be made, the preview or save goes ahead and the message says what was left out.
+cancel it. A preview that cannot be saved says so next to its **Save** button. When only some changes can be made, the preview or save goes ahead and the message says what was left out.
 The command line prints a failure to stderr, and exits 1 only when nothing was applied.
 
 The answer may also say what cannot be done (`cannotDo`): a part the screen does not have ("The Flow tab has no

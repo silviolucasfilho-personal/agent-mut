@@ -44,7 +44,7 @@ import type { Insights } from '../core/insights.ts';
 import { DEFAULT_DONE_MODE } from '../core/doneFilter.ts';
 import type { DoneMode } from '../core/doneFilter.ts';
 import type { Period } from './views/insights.ts';
-import { ViewStore, noSavedScreen, savedAtLabel, screenProblem, sourceLabel, unopenableScreen, viewsDir } from '../core/views.ts';
+import { ViewStore, noSavedScreen, savedAtLabel, screenProblem, sourceLabel, unopenableFailure, unopenableScreen, viewsDir } from '../core/views.ts';
 import { SAVE_SCREEN_ACTION } from './actions/screen.ts';
 import type { ScreenEntry, ScreenSource } from '../core/views.ts';
 
@@ -1172,7 +1172,7 @@ export class Dashboard {
           id: entry.id,
           name: entry.name,
           detail: `${saved ? `Saved ${saved}` : 'Saved'} · from ${sourceLabel(entry.source)}`,
-          note: entry.note ? `This screen ${entry.note}` : '',
+          note: entry.note ? unopenableFailure(entry.name, entry.note).text : '',
           open: entry.components ? [{ id: entry.id }] : [],
         };
       }),

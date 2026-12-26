@@ -154,6 +154,28 @@ export function partialRequest(changed: Changed, reasons: string): Failure {
   return failure('Part of the request was not made.', reasons, changed, 'Ask again for the rest.');
 }
 
+/**
+ * The part of a Customize request that changes the workspace (`areas`, in words) could not be told apart from the rest,
+ * so the chat got nothing.
+ */
+export function unsentHandOff(changed: Changed, areas: string): Failure {
+  return partialRequest(changed, `Part of the request changes ${areas}, but it could not be told apart from the rest, so nothing was sent to the chat.`);
+}
+
+/** The sentences of Customize's hand-off to the chat that are not failures; a hand-off that fails is a `Failure`. */
+export const HAND_OFF = {
+  /** `sent` is the part that was handed over, when the request also changed the screen. */
+  changes: (areas: string, sent?: string): string => `${sent === undefined ? 'This' : `"${sent}"`} changes ${areas}, not the screen`,
+  asked: 'I asked the chat to propose it: see the chat.',
+  proposal: (message: number): string => `The proposal is in chat message ${message}.`,
+  noProposal: (message: number): string => `The chat answered in message ${message}, which holds no proposal.`,
+  /** After the failure of an answer: `message` is the request's, when it is in the conversation. */
+  unanswered: (message?: number): string => `${message === undefined ? 'The request' : `The request is chat message ${message}`}; there is no proposal.`,
+};
+
+/** An input of the Insights tab that names none of its periods; the reason of a refusal. */
+export const pickPeriod = (periods: readonly string[]): string => `Pick a period: ${periods.join(', ')}.`;
+
 /** A stored customization that cannot be applied at all: `message` says what and why, as on the other paths. */
 export function storedFailure({ what, why }: Failure): Failure {
   return failure(what, why, { outcome: 'not shown' }, 'Correct or delete the file of the customization, then open the screen again.');
@@ -252,6 +274,9 @@ const REASONS: Array<[RegExp, string]> = [
   [/^duplicate id "/, 'Two parts of the screen share one name.'],
   [/^"[\s\S]*": a view works on /, 'Only a list of specs can be filtered or sorted on this screen.'],
   [/^"[\s\S]*": unknown component "/, 'The screen uses a kind of part that does not exist.'],
+  // A saved screen's file that holds nothing to check (`core/views.ts`).
+  [/^the file is not valid JSON$/, 'Its file could not be read.'],
+  [/^the file holds no screen$/, 'Its file holds no screen.'],
   [/^"[\s\S]*": \S+ requires `/, 'A part of the screen lacks a setting it needs.'],
   [/^"[\s\S]*": \S+ has no property `/, 'A part of the screen has a setting it cannot have.'],
   [/^"[\s\S]*": \S+ must be one of /, 'A part of the screen has a value that is not allowed.'],

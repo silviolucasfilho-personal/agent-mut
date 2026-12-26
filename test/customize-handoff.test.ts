@@ -11,7 +11,7 @@ import { NOTHING_WORKED_OUT } from '../src/agents/customize-eval.ts';
 import { APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { CHAT_OPERATIONS, areaWords } from '../src/core/chatOperations.ts';
 import { parseAnswer, screenOf } from '../src/core/customize.ts';
-import { invalidScreen, modelTimeout, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
+import { invalidScreen, modelTimeout, refusedRequest, unexpectedFailure, unreadableAnswer, unsentHandOff } from '../src/core/failures.ts';
 import { windowIdOf } from '../web/window-id.js';
 import { NoModelLlm, settle, tempProject, until, workspace } from './helpers.ts';
 
@@ -204,10 +204,28 @@ test('when the chat does not accept the message, the row gives the reason and do
   s.store.setChatBusy(true);
   for (let i = 0; i < 5; i++) s.store.queueChatMessage(`waiting ${i}`);
   await s.ask('board', 'add a column QA and hide the iteration row');
-  assert.match(answerOn(s.surfaces, 'board')!, /changes the flow, not the screen, but it could not be sent to the chat: Five messages are already waiting/);
+  const refused = refusedRequest({ outcome: 'nothing' }, { reason: 'Five messages are already waiting for the chat.' }).text;
+  assert.equal(answerOn(s.surfaces, 'board'), `Previewed on this screen: Hidden: a row without a title. "add a column QA" changes the flow, not the screen. ${refused}`);
+  // Under the field only, and once in the Activity log.
+  assert.doesNotMatch(s.status(), /Five messages/);
+  assert.equal(s.store.activity().filter((entry) => entry.message === refused).length, 1);
   assert.doesNotMatch(answerOn(s.surfaces, 'board')!, /I asked the chat/);
   assert.equal(chatButtonOn(s.surfaces, 'board'), undefined);
   assert.ok(shownOn(s.surfaces, APP_SURFACE, 'board_tab').some((component) => component.id === 'sys_board_customize_save'));
+});
+
+test('an unexpected error of sending to the chat is in the row and Activity without its text', async (t) => {
+  const s = space();
+  s.llm.customize = workspacePart(['flow']);
+  t.mock.method(s.store, 'startChatRun', () => {
+    throw new Error('EACCES: boom');
+  });
+  t.mock.method(process.stderr, 'write', () => true);
+  await s.ask('flow', 'add a new column');
+  const { text } = unexpectedFailure({ outcome: 'nothing' });
+  assert.equal(answerOn(s.surfaces, 'flow'), `This changes the flow, not the screen. ${text}`);
+  assert.equal(s.store.activity().filter((entry) => entry.message === text).length, 1);
+  assert.doesNotMatch(JSON.stringify([s.status(), s.store.activity(), s.store.chatMessages()]), /EACCES|boom/);
 });
 
 test('a failed Customize call is shown in the row', async () => {
@@ -541,7 +559,10 @@ test('a mixed answer that does not name the workspace part sends nothing to the 
   s.llm.customize = { ...mixed, workspace: { areas: ['flow'] } };
   await s.ask('board', 'add a column QA and hide the iteration row');
   assert.equal(s.llm.chatRequests.length, 0);
-  assert.match(answerOn(s.surfaces, 'board')!, /nothing was sent to the chat/);
+  const unsent = unsentHandOff({ outcome: 'previewed', leftOut: 1 }, 'the flow').text;
+  assert.equal(unsent, 'Part of the request was not made. Part of the request changes the flow, but it could not be told apart from the rest, so nothing was sent to the chat. The other changes are previewed and not saved, and 1 change was left out. Ask again for the rest.');
+  assert.ok(answerOn(s.surfaces, 'board')!.endsWith(unsent), answerOn(s.surfaces, 'board'));
+  assert.doesNotMatch(s.status(), /nothing was sent/);
   assert.ok(shownOn(s.surfaces, APP_SURFACE, 'board_tab').some((component) => component.id === 'sys_board_customize_save'));
 });
 

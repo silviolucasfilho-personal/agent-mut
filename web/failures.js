@@ -12,9 +12,9 @@ export const CONNECTION_LOST =
 /** A copy of `unexpectedFailure({ outcome: 'unknown' }).text` of src/core/failures.ts; a test checks that they match. */
 export const UNEXPECTED = 'Something went wrong. An unexpected error occurred. It is not known whether anything changed. Try again, and check the server log if it happens again.';
 
-const CUSTOMIZE = ['screens.customize', 'screens.preview', 'screens.apply', 'screens.retry', 'screens.discard'];
+const CUSTOMIZE = ['screens.customize', 'screens.preview', 'screens.retry', 'screens.discard'];
 
-/** The chat and Customize show what came of their actions themselves. */
+/** The chat and Customize show what came of their actions themselves, but for the Save of a preview (`screens.apply`). */
 const isQuiet = (name) => name.startsWith('chat.') || CUSTOMIZE.includes(name);
 
 const textIn = (value) => (typeof value === 'string' && value.trim() !== '' ? value : undefined);

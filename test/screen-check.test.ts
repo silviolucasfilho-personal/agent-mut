@@ -82,10 +82,12 @@ test('a path of a row is there when one row has it, and is not checked without r
 });
 
 test('a generated screen with a missing binding and a refused action is not shown, and the first problem is said in plain words', async () => {
-  const { surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'ok', operations: [{ op: 'showSurface', components: faulty }] }]) });
+  const { store, surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'ok', operations: [{ op: 'showSurface', components: faulty }] }]) });
   await act('assistant.prompt', { prompt: 'a screen' });
   // The Ask box says the first problem as a sentence, without the ids of components; the full list goes to the server log.
-  assert.equal(statusOf(surfaces), '⚠ The screen could not be built. A part of the screen does something that a screen is not allowed to do. Nothing was changed. Try again, or ask for the screen in other words.');
+  const shown = 'The screen could not be built. A part of the screen does something that a screen is not allowed to do. Nothing was changed. Try again, or ask for the screen in other words.';
+  assert.equal(statusOf(surfaces), `⚠ ${shown}`);
+  assert.equal(store.activity().filter((entry) => entry.message === shown).length, 1);
   assert.doesNotMatch(statusOf(surfaces), /"go"|"name"|spec\.move/);
   assert.deepEqual(generatedOf(surfaces), []);
 });
