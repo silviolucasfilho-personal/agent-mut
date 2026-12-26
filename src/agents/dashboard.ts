@@ -1339,10 +1339,11 @@ export class Dashboard {
       screens: this.screenSuggestions(),
       history: this.historyData(),
       // The live step line (a chat that answers without a run, from outside, keeps the general caption), Stop while it
-      // runs, and the notice of a stopped or failed answer with Try again after a failed one. All read the store's run.
+      // runs, the notice of a stopped answer, and Try again after a failed one, whose failure message is its answer in
+      // the conversation. All read the store's run.
       answering: run?.state === 'running' ? `${run.step}…` : this.store.chatBusy && !run ? CHAT_ANSWERING : '',
       stop: run?.state === 'running' ? [{ label: 'Stop' }] : [],
-      notice: run?.state === 'stopped' ? CHAT_STOPPED_MARK : run?.state === 'failed' ? `Failed: ${run.reason}` : '',
+      notice: run?.state === 'stopped' ? CHAT_STOPPED_MARK : '',
       retry: run?.state === 'failed' && !this.store.chatBusy ? [{ label: 'Try again' }] : [],
       // The messages that wait for the answer, one line each; the user's own text, shown as plain text.
       queued: this.store.chatQueue.map((text) => `Queued: ${text.length > 80 ? `${text.slice(0, 79)}…` : text}`.replace(/\s+/g, ' ')).join('\n'),

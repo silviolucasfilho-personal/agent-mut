@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { APP_SURFACE, GENERATED_PREFIX } from '../src/agents/dashboard.ts';
+import { invalidScreen } from '../src/core/failures.ts';
 import { keepCritics } from '../src/core/flow.ts';
 import type { Column } from '../src/core/flow.ts';
 import { SCREEN_SIZE, screenMessage, screenProblems } from '../src/core/screen-check.ts';
@@ -103,7 +104,8 @@ test('the chat, the Ask box, Save screen and reopening take 60,000 characters an
     const message = problem ? screenMessage([problem]) : '';
 
     await act('chat.send', { text: 'Show a screen' });
-    assert.equal(store.chatMessages()[1]!.text, ['Here.', message].filter(Boolean).join('\n\n'));
+    const inChat = problem ? invalidScreen({ outcome: 'nothing' }, { name: 'Big', reason: 'The screen is too large.' }).text : '';
+    assert.equal(store.chatMessages()[1]!.text, ['Here.', inChat].filter(Boolean).join('\n\n'));
     await act('assistant.prompt', { prompt: 'a screen' });
     assert.equal(statusOf(surfaces).includes('too large'), problem !== '');
     if (problem) assert.ok(statusOf(surfaces).includes(message));

@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { CHAT_STOPPED } from '../src/agents/chat.ts';
 import { LOOP_HELP, NEW_CONVERSATION, formatAnswer, formatFailure, localChat, runChatLoop, sendOnce } from '../src/cli/chat.ts';
 import type { ChatClient } from '../src/cli/chat.ts';
+import { unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
 import { Store } from '../src/core/store.ts';
 import type { ChatMessage } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
@@ -106,7 +107,7 @@ test('one message prints the answer and gives 0; a failing model gives 1 and the
   const first = store.currentChat;
 
   assert.equal(await sendOnce(client, 'And now?', {}, out.stream, err.stream), 1);
-  assert.equal(err.text(), 'Failed: The model failed: no answer queued\n[Try again → `agent-mut act chat.retry`]\n');
+  assert.equal(err.text(), `${unexpectedFailure({ outcome: 'nothing' }).text}\n[Try again → \`agent-mut act chat.retry\`]\n`);
   assert.equal(out.text(), 'Nothing is blocked.\n');
 
   llm.answers.push({ reply: 'Fresh.' });
@@ -176,10 +177,26 @@ test('in the loop /help lists the commands, empty lines and unknown / commands a
   assert.equal(code, 0);
   assert.ok(out.text().includes(LOOP_HELP), out.text());
   assert.match(out.text(), /Unknown command \/x\. Type \/help for the commands\./);
-  assert.equal(err.text(), 'Failed: The model failed: The model gave no reply.\n[Try again → `agent-mut act chat.retry`]\n');
+  const failure = unreadableAnswer({ outcome: 'nothing' }).text;
+  assert.equal(err.text(), `${failure}\n[Try again → \`agent-mut act chat.retry\`]\n`);
   assert.ok(out.text().includes('Recovered.'), out.text());
   assert.equal(llm.requests.length, 2);
-  assert.deepEqual(store.chatMessages().map((m) => m.text), ['Fails?', 'Works?', 'Recovered.']);
+  assert.deepEqual(store.chatMessages().map((m) => m.text), ['Fails?', failure, 'Works?', 'Recovered.']);
+});
+
+test('a model failure after a refused Customize change prints both failures and the Try again line', async () => {
+  const store = new Store(tempProject());
+  const customized = { kind: 'both', changes: [{ op: 'hide', target: 'nowhere' }], workspace: { areas: ['flow'], request: 'add a column QA' } };
+  const app = createApp({ store, llm: new FakeLlm([customized, { reply: '' }]), github: undefined, lookup: anyProgram });
+  await app.runtime.dispatch({ name: 'chat.context', context: { tab: 'Board' } });
+  const err = sink();
+  // With an origin, as in a running workspace: the failure is read from the status line.
+  assert.equal(await store.withOrigin('cli', () => sendOnce(localChat(app), 'hide the iteration row and add a column QA here', {}, sink().stream, err.stream)), 1);
+  const stored = store.chatMessages().at(-1)!.text;
+  const [refusal, failure] = stored.split('\n\n');
+  assert.match(refusal!, /^The request was refused\./);
+  assert.equal(failure, unreadableAnswer({ outcome: 'nothing' }).text);
+  assert.equal(err.text(), `${stored}\n[Try again → \`agent-mut act chat.retry\`]\n`);
 });
 
 test('the loop started fresh prints no earlier message and talks in a new conversation', async () => {

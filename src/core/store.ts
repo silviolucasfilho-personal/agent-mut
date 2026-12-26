@@ -256,6 +256,8 @@ export interface ChatMessage {
   about?: ChatAbout;
   /** Of a user message: Customize handed it to the chat, so Try again never sends it back to Customize. */
   handed?: true;
+  /** Of an answer: it is only a failure message, so Try again does not take it for the answer to the request. */
+  failed?: true;
 }
 
 /** The context sent with a message: the active tab and, when one is open, the spec. `label` is the chip's text. */
@@ -355,6 +357,7 @@ const chatMessageOf = (m: ChatMessage): ChatMessage => {
     ...(opened ? { opened } : {}),
     ...(about ? { about } : {}),
     ...(m.handed === true ? { handed: true as const } : {}),
+    ...(m.failed === true ? { failed: true as const } : {}),
   };
 };
 

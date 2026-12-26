@@ -8,7 +8,8 @@ import type { SurfaceView } from '../src/a2ui/markdown.ts';
 import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { ASSISTANT_SCHEMA, SCREEN_ACTIONS, assistantSystem, screenRefused, screenRules } from '../src/agents/actions/assistant.ts';
-import { CHAT_STOPPED, CHAT_SYSTEM, LAST_CALL, NOTHING_TO_RETRY, NOT_A_CHANGE, NO_SCREEN, PROPOSAL_BODY, SCREEN_SIZE, conversationWindow, describeOperation, failureReason, normalizeProposals, normalizeScreen, screenNote, workspaceDigest } from '../src/agents/chat.ts';
+import { CHAT_STOPPED, CHAT_SYSTEM, LAST_CALL, NOTHING_TO_RETRY, NOT_A_CHANGE, NO_SCREEN, PROPOSAL_BODY, SCREEN_SIZE, conversationWindow, describeOperation, normalizeProposals, normalizeScreen, workspaceDigest } from '../src/agents/chat.ts';
+import { invalidScreen, modelTimeout, modelUnavailable, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
 import { readLookup } from '../src/agents/chat-lookups.ts';
 import { appComponents } from '../src/agents/views/app.ts';
 import { APP_SURFACE, CHAT_ANSWERING, CHAT_IDEA, CHAT_SUGGESTIONS, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, SETTINGS_SURFACE, agentSurfaceId, chatComponents, generatedComponents } from '../src/agents/dashboard.ts';
@@ -189,12 +190,119 @@ test('an empty or too long message is refused and nothing is sent or kept', asyn
   assert.deepEqual(store.chatMessages(), []);
 });
 
-test('a failing model gives ⚠ in the status line and keeps the user message without an answer', async () => {
+const NOTHING = { outcome: 'nothing' } as const;
+/** What an unrecognised error of a model call reads. */
+const UNEXPECTED = unexpectedFailure(NOTHING).text;
+const logged = (store: Store): string[] => store.activity().map((line) => line.message);
+
+test('a failing model answers with the failure, not in the status line, and writes it once to the Activity log', async () => {
   const { store, surfaces, act } = workspace({ llm: new FakeLlm() });
   await act('chat.send', { text: 'What is blocked?' });
-  assert.equal(statusOf(surfaces), '⚠ The model failed: no answer queued');
-  assert.deepEqual(store.chatMessages().map((m) => [m.role, m.text]), [['user', 'What is blocked?']]);
+  assert.equal(statusOf(surfaces), '');
+  assert.deepEqual(store.chatMessages().map((m) => [m.role, m.text]), [['user', 'What is blocked?'], ['assistant', UNEXPECTED]]);
+  assert.deepEqual(logged(store), [UNEXPECTED]);
   assert.equal(store.chatBusy, false);
+});
+
+test('each failure of a model call answers with its message, without the raw error, and logs it once', async () => {
+  const cases: Array<[unknown, string]> = [
+    [new Error('claude was stopped (SIGTERM) after 300000 ms'), modelTimeout(NOTHING, 300_000).text],
+    [new Error('The language model failed: secret detail'), modelUnavailable(NOTHING).text],
+    [new Error('The language model gave no readable answer: secret detail'), unreadableAnswer(NOTHING).text],
+    [{ reply: '' }, unreadableAnswer(NOTHING).text],
+    [new Error('secret detail of s12'), UNEXPECTED],
+  ];
+  for (const [outcome, expected] of cases) {
+    const llm = new HeldLlm();
+    const { store, act } = workspace({ llm });
+    const sending = act('chat.send', { text: 'What is blocked?' });
+    await settle();
+    if (outcome instanceof Error) llm.fail(outcome);
+    else llm.release(outcome);
+    await sending;
+    assert.equal(store.chatMessages()[1]!.text, expected);
+    assert.doesNotMatch(expected, /secret|SIGTERM|\d ms/);
+    assert.deepEqual(logged(store), [expected]);
+  }
+});
+
+test('a refused Customize request typed in the chat answers with the reason and next step, which a later reply does not replace', async () => {
+  const llm = new FakeLlm([{ changes: [{ op: 'hide', target: 'nowhere' }] }, { reply: 'Later.' }]);
+  const { store, surfaces, act } = workspace({ llm });
+  await act('chat.context', { tab: 'Board' });
+  await act('chat.send', { text: 'hide the iteration row here' });
+  const refusal = store.chatMessages()[1]!.text;
+  assert.match(refusal, /^The request was refused\. .+ Nothing was changed\. Check what you asked for and try again\.$/);
+  assert.doesNotMatch(refusal, /status line/);
+  assert.equal(statusOf(surfaces), '');
+  assert.deepEqual(logged(store), [refusal]);
+  await act('chat.send', { text: 'What is blocked?' });
+  assert.deepEqual(store.chatMessages().map((m) => m.text).slice(1), [refusal, 'What is blocked?', 'Later.']);
+});
+
+test('a Customize request typed in the chat that is applied in part answers with the preview and what was left out', async () => {
+  const llm = new FakeLlm([{ changes: [{ op: 'hide', target: 'iteration_row' }, { op: 'hide', target: 'nowhere' }] }]);
+  const { store, surfaces, act } = workspace({ llm });
+  await act('chat.context', { tab: 'Board' });
+  await act('chat.send', { text: 'hide the iteration row here' });
+  const [preview, failure] = store.chatMessages()[1]!.text.split('\n\n');
+  assert.match(preview!, /^Here is a preview on the Board screen\./);
+  assert.match(failure!, /^Part of the request was not made\. .+ The other changes are previewed and not saved, and 1 change was left out\. Ask again for the rest\.$/);
+  assert.equal(statusOf(surfaces), preview);
+  assert.deepEqual(logged(store), [failure]);
+});
+
+test('an answer with usable and unusable operations proposes the usable ones and says how many were left out', async () => {
+  const operations = [{ op: 'createSpec', title: 'Export', body: 'Export it.' }, { op: 'showSurface' }];
+  const { store, surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'One change.', operations }]) });
+  await act('chat.send', { text: 'add it' });
+  const failure = 'Part of the request was not made. A change asked for something that the chat cannot propose, or lacked a detail it needs. The other changes are proposed and wait for Apply, and 1 change was left out. Ask again for the rest.';
+  assert.equal(store.chatMessages()[1]!.text, `One change.\n\n${failure}`);
+  assert.equal(store.chatMessages()[1]!.proposals!.length, 1);
+  assert.equal(statusOf(surfaces), 'One change.');
+  assert.deepEqual(logged(store), [failure]);
+});
+
+test('an answer with no usable operation says how many were left out and that nothing was changed', async () => {
+  const operations = [{ op: 'showSurface' }, { op: 'createSpec' }];
+  const { store, act } = workspace({ llm: new FakeLlm([{ reply: 'Two changes.', operations }]) });
+  await act('chat.send', { text: 'add them' });
+  const failure = 'The request was refused. Left out: 2 changes. A change asked for something that the chat cannot propose, or lacked a detail it needs. Nothing was changed. Check what you asked for and try again.';
+  assert.equal(store.chatMessages()[1]!.text, `Two changes.\n\n${failure}`);
+  assert.deepEqual(logged(store), [failure]);
+});
+
+test('an answer without a reply is rejected as a whole: only the model failure is shown and logged, and nothing is proposed', async () => {
+  const operations = [{ op: 'createSpec', title: 'Export', body: 'Export it.' }, { op: 'showSurface' }];
+  const screen = { title: 'T', components: [{ id: 'root', component: 'Html' }] };
+  const { store, act } = workspace({ llm: new FakeLlm([{ reply: '', operations, screen }]) });
+  await act('chat.send', { text: 'add it' });
+  const failure = unreadableAnswer(NOTHING).text;
+  assert.deepEqual(store.chatMessages().map((m) => m.text), ['add it', failure]);
+  assert.equal(store.chatMessages()[1]!.proposals, undefined);
+  assert.deepEqual(logged(store), [failure]);
+});
+
+test('a saved screen that a chat answer names but that cannot be opened answers with the invalid-screen message and logs it once', async () => {
+  const { store, dashboard, act } = workspace({ llm: new FakeLlm([{ reply: 'Here.', openScreen: 'Old' }]) });
+  dashboard.views.save({ name: 'Old', source: 'ask', components: [{ id: 'root', component: 'Text', text: { '@path': '/nothing' } }] as never });
+  await act('chat.send', { text: 'Open Old' });
+  const failure = invalidScreen(NOTHING, { name: 'Old', reason: 'A part of the screen shows information that the screen does not have.' }).text;
+  assert.equal(store.chatMessages()[1]!.text, `Here.\n\n${failure}`);
+  assert.equal(store.chatMessages()[1]!.opened, undefined);
+  assert.deepEqual(logged(store), [failure]);
+});
+
+test('a screen that cannot be opened again answers with the invalid-screen message and logs it once', async () => {
+  const { store, surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'A screen.', screen: { title: 'T', components: [{ id: 'root', component: 'Text', text: 'Hi' }] } }]) });
+  await act('chat.send', { text: 'Show a screen' });
+  // As a conversation file edited by hand would hold it.
+  store.chatMessages()[1]!.screen!.components = [{ id: 'root', component: 'Html' }];
+  await act('chat.screen', { message: 1 });
+  const failure = invalidScreen(NOTHING, { name: 'T', reason: 'The screen uses a kind of part that does not exist.' }).text;
+  assert.equal(store.chatMessages()[2]!.text, failure);
+  assert.doesNotMatch(statusOf(surfaces), /could not be built/);
+  assert.deepEqual(logged(store), [failure]);
 });
 
 test('/chat/busy is true during a call and false after success and failure; chat.new is refused meanwhile', async () => {
@@ -219,7 +327,8 @@ test('/chat/busy is true during a call and false after success and failure; chat
   await second;
   await settle();
   assert.equal(chatOf(surfaces).busy, false);
-  assert.equal(statusOf(surfaces), '⚠ The model failed: model down');
+  assert.equal(statusOf(surfaces), '');
+  assert.equal(store.chatMessages().at(-1)!.text, UNEXPECTED);
 });
 
 test('a chat call changes no spec usage', async () => {
@@ -432,7 +541,7 @@ test('a queued message is sent also when the first answer fails; text typed afte
   llm.fail(new Error('model down'));
   await first;
   await until(() => llm.requests.length === 2);
-  assert.deepEqual(store.chatMessages().map((m) => m.text), ['One', 'Two']);
+  assert.deepEqual(store.chatMessages().map((m) => m.text), ['One', UNEXPECTED, 'Two']);
   assert.equal(panelOf(surfaces).input, 'still typing');
   llm.release({ reply: 'Done.' });
   await until(() => !store.chatBusy);
@@ -513,11 +622,11 @@ test('an empty message keeps the field and adds nothing; a failing call clears t
   surfaces.setData(CHAT_SURFACE, '/input', 'What is blocked?');
   await act('chat.send', { text: 'What is blocked?' });
   await settle();
-  assert.equal(statusOf(surfaces), '⚠ The model failed: no answer queued');
+  assert.equal(statusOf(surfaces), '');
   const panel = panelOf(surfaces);
-  assert.deepEqual(panel.chat.messages.map((m) => m.plain), ['What is blocked?']);
+  assert.deepEqual(panel.chat.messages.map((m) => m.plain || m.markdown), ['What is blocked?', UNEXPECTED]);
   assert.equal(panel.chat.answering, '');
-  assert.equal(panel.chat.notice, 'Failed: The model failed: no answer queued');
+  assert.equal(panel.chat.notice, '');
   assert.equal(panel.input, '');
 });
 
@@ -1015,13 +1124,14 @@ test('an answer with invalid components keeps its reply with the note, stores no
   const { store, surfaces, act } = workspace({ llm: new FakeLlm([{ ...showing(bad), proposals: [{ title: 'Export', body: 'Build it.' }] }]) });
   await act('chat.send', { text: 'Show the specs in Review as a table' });
   const answer = store.chatMessages()[1]!;
-  assert.equal(answer.text, `The table lists the specs in Review.\n\n${screenNote('"root": unknown component "Html"')}`);
-  assert.match(answer.text, /\nThe screen could not be built: "root": unknown component "Html"\.$/);
+  const failure = invalidScreen(NOTHING, { name: 'Specs in Review', reason: 'The screen uses a kind of part that does not exist.' }).text;
+  assert.equal(answer.text, `The table lists the specs in Review.\n\n${failure}`);
   assert.equal(answer.screen, undefined);
   // The rest of the answer is kept.
   assert.equal(answer.proposals!.length, 1);
   assert.deepEqual(generatedOf(surfaces), []);
-  assert.equal(statusOf(surfaces), answer.text);
+  assert.equal(statusOf(surfaces), 'The table lists the specs in Review.');
+  assert.deepEqual(logged(store), [failure]);
 });
 
 test('an answer with components over 60,000 characters keeps its reply with the note "too large", stores no screen and opens nothing', async () => {
@@ -1029,7 +1139,7 @@ test('an answer with components over 60,000 characters keeps its reply with the 
   const { store, surfaces, act } = workspace({ llm: new FakeLlm([showing(big)]) });
   await act('chat.send', { text: 'Show the specs in Review as a table' });
   const answer = store.chatMessages()[1]!;
-  assert.equal(answer.text, 'The table lists the specs in Review.\n\nThe screen could not be built: too large.');
+  assert.equal(answer.text, `The table lists the specs in Review.\n\n${invalidScreen(NOTHING, { name: 'Specs in Review', reason: 'The screen is too large.' }).text}`);
   assert.equal(answer.screen, undefined);
   assert.deepEqual(generatedOf(surfaces), []);
 });
@@ -1195,7 +1305,7 @@ test('Stop aborts the request, marks the answer stopped, applies and keeps nothi
   assert.equal(llm.requests.length, 1);
 });
 
-test('a failed answer shows a one-line reason and Try again, which resends the same request once per press, without adding the message again', async () => {
+test('a failed answer shows its message and Try again, which resends the same request once per press, without adding the message again', async () => {
   const llm = new HeldLlm();
   const { store, surfaces, act } = workspace({ llm });
   await act('chat.open');
@@ -1207,11 +1317,13 @@ test('a failed answer shows a one-line reason and Try again, which resends the s
   // No automatic retry.
   assert.equal(llm.requests.length, 1);
   let panel = panelOf(surfaces);
-  assert.equal(panel.chat.notice, 'Failed: The model timed out: claude was stopped (SIGTERM) after 300000 ms');
+  const timeout = modelTimeout(NOTHING, 300_000).text;
+  assert.equal(panel.chat.messages.at(-1)!.markdown, timeout);
+  assert.equal(panel.chat.notice, '');
   assert.deepEqual(panel.chat.retry, [{ label: 'Try again' }]);
   assert.deepEqual(panel.chat.stop, []);
   const text = renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown;
-  assert.ok(text.includes('Failed: The model timed out'), text);
+  assert.ok(text.includes('The model did not answer in time.'), text);
   assert.ok(text.includes('[Try again → `chat.retry {}`]'), text);
 
   // Two quick presses: the first starts one run, the second finds the chat busy and sends nothing.
@@ -1227,21 +1339,14 @@ test('a failed answer shows a one-line reason and Try again, which resends the s
   llm.release({ reply: 'Nothing is blocked.', lookups: [] });
   await first;
   await settle();
-  assert.deepEqual(store.chatMessages().map((m) => [m.role, m.text]), [['user', 'What is blocked?'], ['assistant', 'Nothing is blocked.']]);
+  assert.deepEqual(store.chatMessages().map((m) => [m.role, m.text]), [['user', 'What is blocked?'], ['assistant', timeout], ['assistant', 'Nothing is blocked.']]);
   assert.equal(store.chatRun, undefined);
   panel = panelOf(surfaces);
   assert.equal(panel.chat.notice, '');
   assert.equal(llm.requests.length, 2);
 });
 
-test('a provider error, a timeout and a rejected screen each give one line that says what failed', () => {
-  assert.equal(failureReason(new Error('The language model failed: no structured answer'), 'model'), 'The model failed: The language model failed: no structured answer');
-  assert.equal(failureReason(new Error('claude was stopped (SIGTERM) after 300000 ms'), 'model'), 'The model timed out: claude was stopped (SIGTERM) after 300000 ms');
-  assert.equal(failureReason(new Error('The screen may not\nsend that action.'), 'screen'), 'The screen was rejected: The screen may not send that action.');
-  assert.ok(!failureReason(new Error(`${'x'.repeat(500)}\nmore`), 'model').includes('\n'));
-});
-
-test('a screen that showGenerated rejects ends the answer as failed with a one-line reason and Try again', async () => {
+test('a screen that showGenerated rejects ends the answer as failed with the invalid-screen message and Try again', async () => {
   const llm = new FakeLlm([showing(table), { reply: 'Plain.' }]);
   const { store, surfaces, dashboard, act } = workspace({ llm });
   const show = dashboard.showGenerated.bind(dashboard);
@@ -1251,8 +1356,11 @@ test('a screen that showGenerated rejects ends the answer as failed with a one-l
   // The panel is read below; a message from the chat field does not open it.
   await act('chat.open');
   await act('chat.send', { text: 'Show the specs in Review as a table' });
-  assert.deepEqual(store.chatRun, { state: 'failed', reason: 'The screen was rejected: The screen may not send that action.', text: 'Show the specs in Review as a table' });
-  assert.equal(statusOf(surfaces), '⚠ The screen was rejected: The screen may not send that action.');
+  const failure = invalidScreen(NOTHING, { name: 'Specs in Review', reason: 'The request did not pass the checks.' }).text;
+  assert.deepEqual(store.chatRun, { state: 'failed', reason: failure, text: 'Show the specs in Review as a table' });
+  assert.equal(store.chatMessages().at(-1)!.text, failure);
+  assert.equal(statusOf(surfaces), '');
+  assert.deepEqual(logged(store), [failure]);
   // The panel's data follows the store after a flush.
   await until(() => panelOf(surfaces).chat.retry.length > 0);
   assert.deepEqual(panelOf(surfaces).chat.retry, [{ label: 'Try again' }]);
@@ -1264,7 +1372,7 @@ test('a screen that showGenerated rejects ends the answer as failed with a one-l
   assert.equal(store.chatRun, undefined);
 });
 
-test('a provider error through chat.send ends the answer as failed with a one-line reason and Try again', async () => {
+test('a provider error through chat.send ends the answer as failed with its message and Try again', async () => {
   const llm = new HeldLlm();
   const { store, surfaces, act } = workspace({ llm });
   // The panel is read below; a message from the chat field does not open it.
@@ -1276,7 +1384,7 @@ test('a provider error through chat.send ends the answer as failed with a one-li
   await settle();
   const run = store.chatRun;
   assert.equal(run?.state, 'failed');
-  assert.equal(run?.state === 'failed' && run.reason, 'The model failed: no structured answer second line');
+  assert.equal(run?.state === 'failed' && run.reason, UNEXPECTED);
   assert.deepEqual(panelOf(surfaces).chat.retry, [{ label: 'Try again' }]);
 });
 

@@ -474,13 +474,17 @@ press *Send*: the field empties, and a live line with the current step ("Asking 
 model…", "Reading spec #92…", "Building a screen…") shows under the last message until
 the answer comes, with a *Stop* button (`chat.stop`) that cancels the answer: it is marked
 "Stopped", nothing it proposed is kept or applied, and it has no *Try again*. A failure
-shows one line, "Failed: …" (the model failed, timed out, or the screen was rejected),
-and *Try again* (`chat.retry`), which resends the same request once per press (your
-message stays and is not added again). The same lines show in `agent-mut render --surface chat`
+is the chat's answer: a message that says what happened, why, what was or was not changed
+and what to do next (see [docs/errors.md](docs/errors.md)). It stays in the conversation,
+is not repeated in the status line, and is written once to the Activity log. A change that
+is refused, or that an answer proposes but cannot be used, is said the same way, with what
+happened to the others. When there is no answer at all, *Try again* (`chat.retry`) shows,
+which resends the same request once per press (your message stays and is not added
+again). The same lines show in `agent-mut render --surface chat`
 and in `agent-mut chat`: on a terminal it prints each step on stderr ("Working: Reading spec
 #92…") with "[Stop → Ctrl-C]" while it works (only when the chat runs in that process,
 not through a running workspace; there `agent-mut act chat.stop` stops it), then
-"Stopped" or "Failed: …" with "[Try again → `agent-mut act chat.retry`]". An empty
+"Stopped" or the failure message with "[Try again → `agent-mut act chat.retry`]". An empty
 message is refused with "Type a message." and the field keeps what it holds. *New conversation* empties the panel. An empty conversation offers five
 questions as buttons: "What is blocked, and why?", "What happened in the last run?",
 "What should I look at next?", "What did the last run cost?" and "Show the specs in Review as a table", and a sixth button, "I have an idea…", that only fills
@@ -598,7 +602,8 @@ saved screen check the same things: the catalog (component names, properties, re
 characters of components as JSON, no id that starts with `sys_`, only the actions above, and that every binding's path is
 in the data the screen gets (an empty value is fine, and so is a new path that an input of the screen writes; inside a
 list row the path must be in at least one row, and is not checked without rows). A screen that fails is not shown or saved, and one message names every problem, such as "The
-screen could not be built: too large.". In the chat the reply is kept with that message as one more line.
+screen could not be built: too large.". In the chat the reply is kept and followed by the chat's failure message, which gives
+the reason in plain words (see *Chat*).
 
 A flow change that the chat or the Ask box proposes keeps the critics and critic rounds that it leaves out (or gives as
 null) for each column; `"critics":[]` removes them. A column that the change leaves without an agent loses its critics.

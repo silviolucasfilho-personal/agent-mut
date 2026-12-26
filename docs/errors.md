@@ -126,6 +126,8 @@ recognised reads "The request did not pass the checks.", and the original goes t
 - Whether an action was applied comes from the existing `actionResult {id, applied}` on the stream (`src/server.ts`,
   `Runtime.dispatch` in `src/agents/runtime.ts`), including `context.answer(false)` for a refusal without a throw.
   There is no second mechanism.
+- For `chat.send`, applied means that the message was accepted. A failure after that is the chat's answer and does not
+  change `applied`.
 
 ## Where failures are shown and logged
 

@@ -253,7 +253,10 @@ test('chat exits 1 with the reason when the model fails, 2 with the usage withou
   const failed = await cli(dir, port, ['chat', 'Hello?']);
   assert.equal(failed.code, 1);
   assert.equal(failed.stdout, '');
-  assert.match(failed.stderr, /no answer queued/);
+  // The standard message, without the raw error of the model stub; Try again is offered.
+  assert.match(failed.stderr, /^Something went wrong\. An unexpected error occurred\. Nothing was changed\. /);
+  assert.doesNotMatch(failed.stderr, /no answer queued/);
+  assert.match(failed.stderr, /agent-mut act chat\.retry/);
 
   const empty = await cli(dir, port, ['chat'], '  \n');
   assert.equal(empty.code, 2);
