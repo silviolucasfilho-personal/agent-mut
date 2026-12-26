@@ -25,9 +25,8 @@ import { stripLocalPaths, useProjectPaths } from '../core/local-paths.ts';
 import { ViewStore, savedAtLabel, sourceLabel, viewsDir } from '../core/views.ts';
 import { GitHubRateLimitError } from '../github/gh.ts';
 import type { GitHub } from '../github/gh.ts';
-import { PlainRefusal } from '../core/refusal.ts';
+import { PlainRefusal, UnsettledRefusal } from '../core/refusal.ts';
 import { connectProject, describeReport, syncAll } from '../github/sync.ts';
-import { PermissionError, legacyText } from '../github/roles.ts';
 import { flushOutbox } from '../github/outbox.ts';
 import { createApp, runAndReport } from '../server.ts';
 import type { ActionReport, App } from '../server.ts';
@@ -188,8 +187,13 @@ export async function bus(
     out(`${values.json ? JSON.stringify(data, null, 2) : text}\n`);
     return 0;
   } catch (error) {
-    // The bus words its own refusals, and that of GitHub's rate limit, itself; anything else follows the standard.
-    if (error instanceof PlainRefusal || error instanceof GitHubRateLimitError) return refuse(error.message, { err });
+    // The bus words its own refusals itself; anything else follows the standard.
+    if (error instanceof PlainRefusal) return refuse(error.message, { err, changed: { outcome: error instanceof UnsettledRefusal ? 'unknown' : 'nothing' } });
+    // The limit may be reached after some writes, and the error holds what `gh` printed.
+    if (error instanceof GitHubRateLimitError) {
+      logDetail('cli', error);
+      return refuse("GitHub's rate limit is reached; try again later.", { err, changed: { outcome: 'unknown' } });
+    }
     return failError(error, { err });
   }
 }
@@ -322,8 +326,8 @@ export async function project(ctx: CommandContext): Promise<number> {
     process.stdout.write(`${await connectProject(store, github, number)}\n`);
     return 0;
   } catch (error) {
-    // A refusal of agent-mut says what to do in its own words; anything else follows the standard.
-    if (error instanceof PlainRefusal || error instanceof PermissionError) return refuse(legacyText(error));
+    // A refusal of agent-mut says what to do in its own words; anything else, also a member's refusal, follows the standard.
+    if (error instanceof PlainRefusal) return refuse(error.message, { changed: { outcome: error instanceof UnsettledRefusal ? 'unknown' : 'nothing' } });
     return failError(error);
   }
 }

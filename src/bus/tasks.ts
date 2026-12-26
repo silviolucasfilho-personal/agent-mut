@@ -3,7 +3,7 @@
 // are comments there too. Nothing here reads a cache: every read is from GitHub.
 
 import { createHash } from 'node:crypto';
-import { PlainRefusal } from '../core/refusal.ts';
+import { PlainRefusal, UnsettledRefusal } from '../core/refusal.ts';
 import { GitHubNotFoundError } from '../github/gh.ts';
 import type { GitHub, IssueComment } from '../github/gh.ts';
 import { joinDamagedBody, joinIssueBody, splitIssueBody } from '../github/spec-block.ts';
@@ -122,11 +122,12 @@ export async function splitTasks(context: SplitContext, issue: number, titles: s
   const markers = await markersOf((await github.readComments({ issue })).comments, isWriter);
   const made = await taskIssues(context);
   const lines = taskLines(body);
-  const refuseOtherList = (hashes: unknown[]): void => {
-    if (hashes.some((other) => other !== hash)) throw new PlainRefusal(`request_id "${requestId}" was used on #${issue} for another list of tasks; pass a new one.`);
+  // `Refused` is `UnsettledRefusal` once the tasks may have been written.
+  const refuseOtherList = (hashes: unknown[], Refused: typeof PlainRefusal = UnsettledRefusal): void => {
+    if (hashes.some((other) => other !== hash)) throw new Refused(`request_id "${requestId}" was used on #${issue} for another list of tasks; pass a new one.`);
   };
   const commitHashes = (from: Marked): unknown[] => from.filter(({ marker }) => marker.type === 'split' && marker.id === batch).map(({ marker }) => marker.hash);
-  refuseOtherList([...commitHashes(markers), ...[...made, ...lines].filter(([key]) => key.startsWith(prefix)).map(([, task]) => task.hash)]);
+  refuseOtherList([...commitHashes(markers), ...[...made, ...lines].filter(([key]) => key.startsWith(prefix)).map(([, task]) => task.hash)], PlainRefusal);
 
   const committed = committedSplits(markers).find((split) => split.batch === batch);
   const result = (numbers: Map<string, number | undefined>) => ({
@@ -171,7 +172,7 @@ export async function splitTasks(context: SplitContext, issue: number, titles: s
     // Somebody may have edited the text at the same moment.
     const written = taskLines((await github.getIssue(issue)).body);
     refuseOtherList(keys.flatMap((key) => written.get(key)?.hash ?? []));
-    if (keys.some((key) => !written.has(key))) throw new PlainRefusal(`The text of #${issue} changed while the tasks were written; run the split again.`);
+    if (keys.some((key) => !written.has(key))) throw new UnsettledRefusal(`The text of #${issue} changed while the tasks were written; run the split again.`);
   }
 
   // A split of another list may have committed meanwhile, and its lines been written over.

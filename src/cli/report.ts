@@ -36,8 +36,8 @@ export function fail(failure: Failure, { help, err = stderr }: { help?: string; 
 }
 
 /** A refused request: wrong arguments, or something the command cannot do as asked. `reason` is a plain sentence. */
-export function refuse(reason?: string, { help, err }: { help?: string; err?: Write } = {}): number {
-  return fail(refusedRequest({ outcome: 'nothing' }, reason === undefined ? {} : { reason }), { help, err });
+export function refuse(reason?: string, { help, err, changed = { outcome: 'nothing' } }: { help?: string; err?: Write; changed?: Changed } = {}): number {
+  return fail(refusedRequest(changed, reason === undefined ? {} : { reason }), { help, err });
 }
 
 /** The failure for an error that a command caught or did not catch. */

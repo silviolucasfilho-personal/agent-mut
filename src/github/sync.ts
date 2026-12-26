@@ -19,7 +19,7 @@ import { RUN_LABEL, refreshRuns } from './run-issue.ts';
 import { VIEWS_LABEL, syncViews } from './views-issue.ts';
 import { compare, judge, mark, pulledOver, pushedAs, sameAsStamp, seenAs, stamp, textHash } from '../core/conflict.ts';
 import { encodeJson, keepLocal, stripLocalPaths } from '../core/local-paths.ts';
-import { PlainRefusal, Refusal } from '../core/refusal.ts';
+import { PlainRefusal, Refusal, UnsettledRefusal } from '../core/refusal.ts';
 import { isGitHubError, lacksProjectScope } from './gh.ts';
 import type { Mark, Text, Verdict } from '../core/conflict.ts';
 import { MARKED_ON_GITHUB, applyFields, emptyFields, localFields, mergeBlock, sameField, sameFields, withField, writtenBase } from './block-merge.ts';
@@ -987,7 +987,10 @@ export function connectProject(store: Store, github: GitHub, number?: number): P
       // Kept at once: a failure below must not make a rerun create a second project.
       store.setFlow({ ...store.flow, project: { number: target } }, { dirty: true });
     }
-    const project = await github.getProject(target);
+    // The label and the flow are written by now: a refusal of the project cannot say that nothing changed.
+    const project = await github.getProject(target).catch((error: unknown) => {
+      throw error instanceof PlainRefusal ? new UnsettledRefusal(error.message) : error;
+    });
     await github.linkProject(target);
     const { extras } = await alignOptions(store, github, target, project, await github.listProjectItems(project.id));
     if (store.flow.project?.number !== target) store.setFlow({ ...store.flow, project: { number: target } }, { dirty: true });

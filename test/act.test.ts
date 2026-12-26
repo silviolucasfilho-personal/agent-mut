@@ -14,8 +14,9 @@ import { APP_SURFACE, agentSurfaceId } from '../src/agents/dashboard.ts';
 import { bus, project } from '../src/cli/commands.ts';
 import type { CommandContext } from '../src/cli/commands.ts';
 import { postAction } from '../src/cli/live.ts';
-import { modelTimeout, refusedRequest, unexpectedFailure } from '../src/core/failures.ts';
+import { modelTimeout, noPermission, refusedRequest, unexpectedFailure } from '../src/core/failures.ts';
 import { Store } from '../src/core/store.ts';
+import { ghError } from '../src/github/gh.ts';
 import { LANGFUSE_OFF } from '../src/langfuse-commands.ts';
 import { createApp } from '../src/server.ts';
 import { anyProgram, FakeGitHub, FakeLlm, tempProject } from './helpers.ts';
@@ -222,6 +223,50 @@ test('an error of project connect that is not a refusal is an unexpected failure
   assert.equal(await project(ctx), 1);
   const printed = written.filter((text) => !text.startsWith('agent-mut: '));
   assert.deepEqual(printed, [line(unexpectedFailure({ outcome: 'unknown' }).text)]);
+});
+
+test('a rate limit of GitHub is told without the text of gh, and without saying that nothing changed', async (t) => {
+  const logged: string[] = [];
+  t.mock.method(process.stderr, 'write', (text: string) => logged.push(text) > 0);
+  const github = new FakeGitHub();
+  github.listIssues = async () => {
+    throw ghError('gh api', 'HTTP 403: API rate limit exceeded for user ID 12345', 1);
+  };
+  const printed: string[] = [];
+  const ctx = { values: {} as never, positionals: ['bus', 'peers'], store: new Store(tempProject()), github };
+  assert.equal(await bus(ctx, { AGENT_MUT_PEER: 'p-me' }, () => {}, (text) => void printed.push(text)), 1);
+  assert.deepEqual(printed, [line(refusedRequest({ outcome: 'unknown' }, { reason: "GitHub's rate limit is reached; try again later." }).text)]);
+  assert.match(logged.join(''), /user ID 12345/);
+});
+
+test('a split refused after the text of the spec was written does not say that nothing changed', async () => {
+  const github = new FakeGitHub();
+  await github.createIssue({ title: 'Login', body: 'Text.', labels: ['spec'] });
+  github.noSubIssues = true;
+  // Somebody writes over the text as soon as the tasks are in it.
+  const edit = github.editIssue.bind(github);
+  github.editIssue = async (number, input) => {
+    const done = await edit(number, input);
+    await edit(number, { body: 'Text.' });
+    return done;
+  };
+  const printed: string[] = [];
+  const ctx = { values: {} as never, positionals: ['bus', 'task_split', '{"spec":"#1","tasks":["A"]}'], store: new Store(tempProject()), github };
+  assert.equal(await bus(ctx, { AGENT_MUT_PEER: 'p-me' }, () => {}, (text) => void printed.push(text)), 1);
+  const reason = 'The text of #1 changed while the tasks were written; run the split again.';
+  assert.deepEqual(printed, [line(refusedRequest({ outcome: 'unknown' }, { reason }).text)]);
+});
+
+test('project connect by a member reads as no permission, and who to ask goes to the server log', async (t) => {
+  const written: string[] = [];
+  t.mock.method(process.stderr, 'write', (text: string) => written.push(text) > 0);
+  const github = new FakeGitHub();
+  github.permissions.set(github.user, 'write');
+  const ctx = { values: {}, positionals: ['project', 'connect'], store: new Store(tempProject()), github } as unknown as CommandContext;
+  assert.equal(await project(ctx), 1);
+  const printed = written.filter((text) => !text.startsWith('agent-mut: '));
+  assert.deepEqual(printed, [line(noPermission({ outcome: 'nothing' }).text)]);
+  assert.match(written.join(''), /Only an admin can connect a GitHub Project/);
 });
 
 test('a partial failure exits 0 from the other commands too, with the message on stderr', async (t) => {

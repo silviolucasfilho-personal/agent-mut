@@ -8,6 +8,9 @@
  */
 export class PlainRefusal extends Error {}
 
+/** A `PlainRefusal` thrown after something was written: what was changed is not known. */
+export class UnsettledRefusal extends PlainRefusal {}
+
 export interface RefusalOptions {
   /** The reason of the public message, when the plain one holds an id or raw detail. */
   reason?: string;

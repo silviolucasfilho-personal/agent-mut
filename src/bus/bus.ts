@@ -7,7 +7,7 @@ import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, wri
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { SPEC_LABEL } from '../core/flow.ts';
-import { PlainRefusal } from '../core/refusal.ts';
+import { PlainRefusal, UnsettledRefusal } from '../core/refusal.ts';
 import { AGENT_NAME } from '../core/store.ts';
 import { GitHubNotFoundError } from '../github/gh.ts';
 import type { GitHub, IssueComment, RepoComment } from '../github/gh.ts';
@@ -503,7 +503,7 @@ export class Bus {
     const mine: Claim = { comment: await this.options.github.createComment(issue, claimBody(issue, marker)), marker };
     try {
       const winner = (await this.claimsOn(issue, marker.delegated)).live[0];
-      if (!winner) throw new PlainRefusal(`The claim of #${issue} could not be read back; try again.`);
+      if (!winner) throw new UnsettledRefusal(`The claim of #${issue} could not be read back; try again.`);
       if (winner.comment.id !== mine.comment.id) throw this.heldBy(issue, winner);
     } catch (error) {
       await this.end(issue, mine, 'lost').catch(() => {});
@@ -950,7 +950,7 @@ export class Bus {
         const { state: found, marker: winner } = stateOf(back.markers, key, back.peers, back.ending);
         // A final marker is a message: it names no holder.
         if (found === 'done' || found === 'failed') throw new PlainRefusal(`Task ${key} is ${found}; a final state does not change.`);
-        if (!winner)throw new PlainRefusal(`The claim of task ${key} could not be read back; try again.`);
+        if (!winner) throw new UnsettledRefusal(`The claim of task ${key} could not be read back; try again.`);
         if (winner.id !== marker.id) throw new HeldError(`Task ${key} is claimed by ${holderOf(winner)}.`);
       } catch (error) {
         await this.end(issue, mine, 'lost').catch(() => {});
