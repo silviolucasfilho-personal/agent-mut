@@ -2,8 +2,9 @@
 // records a person's answers, and applies the rules of the flow when a spec changes.
 
 import { conflictRefusal, markOlderSave, rawTextHash } from '../../core/conflict.ts';
-import { refusedRequest } from '../../core/failures.ts';
+import { refusalError, refusedRequest } from '../../core/failures.ts';
 import { cutText } from '../../core/local-paths.ts';
+import { Refusal } from '../../core/refusal.ts';
 import type { Text } from '../../core/conflict.ts';
 import { DONE_MODES } from '../../core/doneFilter.ts';
 import { checkMove } from '../../core/flow.ts';
@@ -33,7 +34,7 @@ function specIdOf(store: Store, input: JsonObject, key = 'id'): string {
   const spec = store.specByRef(ref);
   if (spec) return spec.id;
   const issue = /^#?(\d+)$/.exec(ref)?.[1];
-  if (issue !== undefined) throw new Error(`There is no spec for issue #${issue} in this workspace. Sync to pull it, or use the card id (s3).`);
+  if (issue !== undefined) throw new Refusal(`There is no spec for issue #${issue} in this workspace. Sync to pull it, or use the card id (s3).`);
   return ref;
 }
 
@@ -50,13 +51,13 @@ function dependencyRef(store: Store, ref: string): string {
 export function changeSpec(context: Context, id: string, patch: { title?: string; body?: string; column?: string; dependencies?: string[] }): Spec {
   const { store } = context;
   const spec = store.getSpec(id);
-  if (!spec) throw new Error('That spec no longer exists.');
+  if (!spec) throw new Refusal('That spec no longer exists.');
   const title = patch.title ?? spec.title;
   const body = patch.body === undefined ? spec.body : dropTrailingBlock(patch.body);
   const column = patch.column ?? spec.column;
-  if (!title) throw new Error('A spec needs a title.');
+  if (!title) throw new Refusal('A spec needs a title.');
   const target = store.flow.columns.find((c) => c.id === column);
-  if (!target) throw new Error(`There is no column "${column}".`);
+  if (!target) throw new Refusal(`There is no column "${column}".`, { missing: { item: 'flow column' } });
   const moved = column !== spec.column;
   // The spec itself and new unknown ids are dropped. A stored reference to a deleted spec stays until it is removed.
   const specs = store.allSpecs();
@@ -72,7 +73,7 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
   // The rules of the flow: a refused move changes nothing, so the card stays where it is. The refusal is a blocked trace.
   const refuse = (reason: string): never => {
     void recordStep(context, spec, 'move-card', { outcome: 'blocked', reason, metadata: { to_column: column } });
-    throw new Error(reason);
+    throw new Refusal(reason);
   };
   if (moved && spec.theirs) refuse(conflictRefusal(spec));
   if (moved) {
@@ -119,28 +120,29 @@ async function resolveConflict(context: Context, input: Record<string, unknown>,
   const id = specIdOf(store, input as JsonObject);
   try {
     const spec = store.getSpec(id);
-    if (!spec) throw new Error('That spec no longer exists.');
+    if (!spec) throw new Refusal('That spec no longer exists.');
     // A damaged block alone can only be replaced ("Keep mine").
-    if (!spec.theirs && !(choose === keepMine && spec.damaged)) throw new Error(`"${spec.title}" has no conflict to resolve.`);
-    if (!github) throw new Error('No GitHub repository was found, so the issue cannot be read.');
+    if (!spec.theirs && !(choose === keepMine && spec.damaged)) throw new Refusal(`"${spec.title}" has no conflict to resolve.`);
+    if (!github) throw new Refusal('No GitHub repository was found, so the issue cannot be read.');
     // "Take theirs" must not lose typing: the panel sends what it holds and what it loaded.
     const loaded = loadedText(input.loaded);
     if (choose === takeTheirs && loaded && rawTextHash({ title: String(input.title ?? ''), body: String(input.body ?? '') }) !== rawTextHash(loaded)) {
-      throw new Error('Save or discard your edits first.');
+      throw new Refusal('Save or discard your edits first.');
     }
     // The same for a column or a dependency chosen in the panel and not saved: the reload would reset it.
     const chosen = Array.isArray(input.column) ? input.column[0] : input.column;
     if (choose === takeTheirs && ((typeof chosen === 'string' && chosen !== spec.column) || dashboard.unsavedDeps(id))) {
-      throw new Error('Save or discard your edits first.');
+      throw new Refusal('Save or discard your edits first.');
     }
     // "Keep mine" can bring in a field or a text that changed on the issue alone and reload the panel: a dependency
     // picked and not saved would be reset, so it is saved or dropped first. Typed title and text survive the reload.
-    if (choose === keepMine && spec.theirs && dashboard.unsavedDeps(id)) throw new Error('Save or drop the dependency changes first.');
+    if (choose === keepMine && spec.theirs && dashboard.unsavedDeps(id)) throw new Refusal('Save or drop the dependency changes first.');
     dashboard.conflictNote(id, '');
     const title = await choose(store, github, id, (await signedInLogin(context)) ?? 'a person');
     dashboard.status(`${label}: resolved the conflict of "${title}".`);
   } catch (error) {
-    dashboard.conflictNote(id, errorMessage(error));
+    // A refusal reads in the panel as in the status line.
+    dashboard.conflictNote(id, error instanceof Refusal ? refusalError(error).message : errorMessage(error));
     throw error;
   }
 }
@@ -194,7 +196,7 @@ export const specAgent: Agent = {
     create: (input, context) => {
       const { dashboard } = context;
       const title = textOf(input, 'title', 200);
-      if (!title) throw new Error('Type a title for the new spec.');
+      if (!title) throw new Refusal('Type a title for the new spec.');
       const body = typeof input.body === 'string' ? cutText(input.body, 60_000) : undefined;
       const spec = createSpec(context, title, body);
       dashboard.setAppData('/draft/title', '');
@@ -216,12 +218,12 @@ export const specAgent: Agent = {
     answer: (input, context) => {
       const { store, dashboard } = context;
       const spec = store.getSpec(specIdOf(store, input));
-      if (!spec) throw new Error('That spec no longer exists.');
-      if (spec.humanNeeded === undefined) throw new Error(`"${spec.title}" is not marked "human needed".`);
+      if (!spec) throw new Refusal('That spec no longer exists.');
+      if (spec.humanNeeded === undefined) throw new Refusal(`"${spec.title}" is not marked "human needed".`);
       const given = isRecord(input.answers) ? input.answers : {};
       const questions = questionsToAnswer(spec.humanQuestions);
       const answers = questions.map((question) => answerTo(question, given[question.id]) || (question.answer ?? ''));
-      if (answers.every((answer) => !answer)) throw new Error('Answer at least one question, or clear the mark without answering.');
+      if (answers.every((answer) => !answer)) throw new Refusal('Answer at least one question, or clear the mark without answering.');
       const day = now().slice(0, 10);
       const quote = (text: string): string => text.split('\n').map((line) => (line ? `> ${line}` : '>')).join('\n');
       const section = [
@@ -255,7 +257,7 @@ export const specAgent: Agent = {
       const spec = context.store.getSpec(id);
       // A drop inside a column whose view sorts it would reorder cards that the view orders: refused. Another column is not.
       if (spec && spec.column === column && context.dashboard.columnSorted(column)) {
-        throw new Error(`The order of this column is fixed by its view (sorted), so "${spec.title}" cannot be reordered in it. Move it to another column, or reset the view.`);
+        throw new Refusal(`The order of this column is fixed by its view (sorted), so "${spec.title}" cannot be reordered in it. Move it to another column, or reset the view.`);
       }
       await byHand(context, id, column, () => changeSpec(context, id, { column }));
     },
@@ -263,7 +265,7 @@ export const specAgent: Agent = {
     doneFilter: (input, { dashboard }) => {
       const picked = Array.isArray(input.mode) ? input.mode[0] : input.mode;
       const found = DONE_MODES.find((m) => m.value === picked);
-      if (!found) throw new Error(`Pick a filter: ${DONE_MODES.map((m) => m.value).join(', ')}.`);
+      if (!found) throw new Refusal(`Pick a filter: ${DONE_MODES.map((m) => m.value).join(', ')}.`);
       dashboard.setDoneFilter(found.value);
     },
     save: async (input, context) => {
@@ -319,12 +321,13 @@ export const specAgent: Agent = {
     run: async (input, context) => {
       const spec = context.store.getSpec(specIdOf(context.store, input));
       const column = context.store.flow.columns.find((c) => c.id === spec?.column);
-      if (!spec || !column) throw new Error('That spec no longer exists.');
-      if (!column.agent) throw new Error(`The column "${column.title}" has no agent. Assign one in the Flow tab.`);
-      if (!context.store.getAgent(column.agent)) throw new Error(`The agent "${column.agent}" no longer exists.`);
-      if (spec.humanNeeded !== undefined) throw new Error(`"${spec.title}" is marked "human needed" (${spec.humanNeeded}). Clear the mark first.`);
-      if (spec.theirs) throw new Error(conflictRefusal(spec));
-      if (context.store.externalAgent(column.id)) throw new Error(`"${spec.title}" is waiting for a worker: ${column.agent} is external, so a session takes it with agent_mut_take.`);
+      if (!spec || !column) throw new Refusal('That spec no longer exists.');
+      if (!column.agent) throw new Refusal(`The column "${column.title}" has no agent. Assign one in the Flow tab.`);
+      if (!context.store.getAgent(column.agent)) throw new Refusal(`The agent "${column.agent}" no longer exists.`, { missing: { item: 'agent', name: column.agent } });
+      // Why it was marked can hold raw detail of a failed step, so the public message leaves it out.
+      if (spec.humanNeeded !== undefined) throw new Refusal(`"${spec.title}" is marked "human needed" (${spec.humanNeeded}). Clear the mark first.`, { reason: `"${spec.title}" is marked "human needed". Clear the mark first.` });
+      if (spec.theirs) throw new Refusal(conflictRefusal(spec));
+      if (context.store.externalAgent(column.id)) throw new Refusal(`"${spec.title}" is waiting for a worker: ${column.agent} is external, so a session takes it with agent_mut_take.`);
       // The step would refuse it too, without saying so.
       if (context.store.running.has(spec.id)) return failAction(context, 'spec', refusedRequest({ outcome: 'nothing' }, { reason: `An agent is already working on "${spec.title}".` }));
       context.dashboard.status(`${column.agent} is working on "${spec.title}"…`);
@@ -334,8 +337,8 @@ export const specAgent: Agent = {
     release: async (input, context) => {
       const { store, bus, dashboard } = context;
       const spec = store.getSpec(specIdOf(store, input));
-      if (!spec) throw new Error('That spec no longer exists.');
-      if (!bus || spec.issue === undefined) throw new Error(`"${spec.title}" has no claim to release.`);
+      if (!spec) throw new Refusal('That spec no longer exists.');
+      if (!bus || spec.issue === undefined) throw new Refusal(`"${spec.title}" has no claim to release.`);
       let released: boolean;
       try {
         released = await bus.release(spec.issue, 'gave_up');
@@ -359,7 +362,7 @@ export const specAgent: Agent = {
     restore: async (input, context) => {
       const { store, dashboard, github } = context;
       const spec = store.getSpec(specIdOf(store, input));
-      if (!spec?.archived) throw new Error('That spec is not archived.');
+      if (!spec?.archived) throw new Refusal('That spec is not archived.');
       const restored = store.restoreSpec(spec.id);
       context.changes?.push(`restored "${restored.title}"`);
       const first = store.flow.columns.find((c) => c.id === restored.column);
@@ -370,7 +373,7 @@ export const specAgent: Agent = {
     clear: (input, context) => {
       const { store, dashboard } = context;
       const spec = store.getSpec(specIdOf(store, input));
-      if (!spec) throw new Error('That spec no longer exists.');
+      if (!spec) throw new Refusal('That spec no longer exists.');
       if (spec.humanNeeded === undefined) return dashboard.status(`"${spec.title}" is not marked "human needed".`);
       store.setHumanNeeded(spec.id, undefined);
       context.changes?.push(`cleared the "human needed" mark of "${spec.title}"`);

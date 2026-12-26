@@ -6,6 +6,7 @@
 import { HarnessError } from '../agents/harness.ts';
 import type { FailureMark } from '../agents/harness.ts';
 import { MAX_LIMIT, MAX_SORT_FIELDS } from './dataview.ts';
+import type { Refusal } from './refusal.ts';
 import type { Store } from './store.ts';
 
 /** A failure message: its four parts, and `text`, the four joined by spaces. */
@@ -86,6 +87,16 @@ export class FailureError extends Error {
 export function refusedRequest(changed: Changed, { reason, unknownAction }: { reason?: string; unknownAction?: boolean } = {}): Failure {
   const why = unknownAction ? 'The app does not know this action.' : (reason ?? 'The app does not accept the request as it was sent.');
   return failure('The request was refused.', why, changed, 'Check what you asked for and try again.');
+}
+
+/**
+ * The error that carries the public message of a refusal: a missing item, or a refused request with the refusal's
+ * sentence as its reason. The plain message goes to the server log when the public one leaves something out.
+ */
+export function refusalError(refusal: Refusal, changed: Changed = { outcome: 'nothing' }): FailureError {
+  const { message, reason, missing } = refusal;
+  const failed = missing ? missingItem(changed, missing.item, missing.name) : refusedRequest(changed, { reason: reason ?? message });
+  return new FailureError(failed, reason !== undefined || missing !== undefined ? message : undefined);
 }
 
 /** `name` is the name a person gave the screen, `reason` a sentence of `translateReason`. */

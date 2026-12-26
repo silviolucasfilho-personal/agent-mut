@@ -44,7 +44,7 @@ test('a flow that names an unknown agent is refused and reported', async () => {
   await act('flow.save', { columns });
   assert.deepEqual(store.flow, before);
   const status = messages.flatMap((m) => ('updateDataModel' in m && m.updateDataModel.path === '/status' ? [m.updateDataModel.value] : []));
-  assert.match(String(status.at(-1)), /no agent named "ghost"/);
+  assert.match(String(status.at(-1)), /The agent "ghost" was not found\./);
 });
 
 test('moving a spec respects the column limit', async () => {
@@ -132,8 +132,9 @@ test('the assistant applies operations and shows only valid generated interfaces
   assert.deepEqual(generatedComponents(generated[0]!.components ?? []), good);
   assert.deepEqual((generated[0]!.dataModel as { specs: Array<{ title: string }> }).specs.map((s) => s.title), ['Search']);
   const log = store.activity().map((e) => e.message).join('\n');
-  assert.match(log, /there is no column "nowhere"/);
-  assert.match(log, /The screen could not be built: "root": unknown component "Html"/);
+  assert.match(log, /That column was not found\./);
+  assert.match(log, /The screen could not be built\. The screen uses a kind of part that does not exist\./);
+  assert.doesNotMatch(log, /nowhere|Html/);
 });
 
 test('the generating count goes 0 → 1 → 2 → 1 → 0 and also drops when a generation fails', async () => {

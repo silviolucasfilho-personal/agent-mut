@@ -144,7 +144,7 @@ test('a wrong input or a refused action names the problem and changes nothing', 
   assert.match(await error('agent_mut_spec_new', { title: 7 }), /field title: got 7/);
   assert.match(await error('agent_mut_act', { action: 'spec.mvoe' }), /field action: got "spec\.mvoe"/);
   assert.match(await error('agent_mut_act', { action: 'spec.move', args: { card: 's1' } }), /field args\.column: missing/);
-  assert.match(await error('agent_mut_act', { action: 'spec.move', args: { card: 's1', column: 'nowhere' } }), /There is no column "nowhere"/);
+  assert.match(await error('agent_mut_act', { action: 'spec.move', args: { card: 's1', column: 'nowhere' } }), /That column was not found\./);
   assert.match(await error('agent_mut_run_stop', { id: 'r1' }), /field id: not a field/);
   const spec = new Store(dir).specs()[0]!;
   assert.deepEqual([spec.title, spec.column, titles(dir).length], ['Login', 'backlog', 1]);

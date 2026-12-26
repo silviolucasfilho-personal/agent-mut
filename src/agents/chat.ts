@@ -8,6 +8,7 @@ import type { Component, JsonObject } from '../a2ui/protocol.ts';
 import { CHAT_OPERATIONS } from '../core/chatOperations.ts';
 import { invalidScreen, missingItem, modelFailure, partialRequest, refusedRequest, reportFailure, translateReason, unexpectedFailure } from '../core/failures.ts';
 import type { Failure } from '../core/failures.ts';
+import { Refusal } from '../core/refusal.ts';
 import { SCREEN_SIZE, screenMessage, screenProblems } from '../core/screen-check.ts';
 import { effectiveBudgets } from '../core/flow.ts';
 import type { StepEntry } from '../core/ledger.ts';
@@ -443,12 +444,12 @@ const namesProposal = (answer: unknown): boolean => {
  */
 function openProposal(store: Store, input: JsonObject): { message: number; proposal: number; found: ChatProposal } {
   const { message, proposal } = input;
-  if (typeof message !== 'number' || typeof proposal !== 'number' || !Number.isInteger(message) || !Number.isInteger(proposal)) throw new Error(NO_PROPOSAL);
+  if (typeof message !== 'number' || typeof proposal !== 'number' || !Number.isInteger(message) || !Number.isInteger(proposal)) throw new Refusal(NO_PROPOSAL);
   const found = store.chatMessages()[message]?.proposals?.[proposal];
-  if (!found) throw new Error(NO_PROPOSAL);
-  if (found.state === 'added') throw new Error(PROPOSAL_ADDED);
-  if (found.state === 'dismissed') throw new Error(PROPOSAL_DISMISSED);
-  if (found.state === 'applied') throw new Error(PROPOSAL_APPLIED);
+  if (!found) throw new Refusal(NO_PROPOSAL);
+  if (found.state === 'added') throw new Refusal(PROPOSAL_ADDED);
+  if (found.state === 'dismissed') throw new Refusal(PROPOSAL_DISMISSED);
+  if (found.state === 'applied') throw new Refusal(PROPOSAL_APPLIED);
   return { message, proposal, found };
 }
 
@@ -499,7 +500,7 @@ export async function handToChat(context: Context, text: string, about: ChatAbou
   const run = deliver({ text }, context, handOff);
   if (!handOff.accepted) {
     await run;
-    throw new Error('The chat did not accept the message.');
+    throw new Refusal('The chat did not accept the message.');
   }
   // A hand-off that fails is reported by Customize, through `reply`: one Activity line, shown at its control.
   run.catch((error: unknown) => {
@@ -514,12 +515,12 @@ export async function handToChat(context: Context, text: string, about: ChatAbou
 async function deliver(input: JsonObject, context: Context, handOff?: HandOff): Promise<void> {
   const { store, dashboard, llm } = context;
   const text = typeof input.text === 'string' ? input.text.trim() : '';
-  if (!text) throw new Error('Type a message.');
-  if (text.length > MAX_MESSAGE) throw new Error('The message is longer than 4,000 characters.');
+  if (!text) throw new Refusal('Type a message.');
+  if (text.length > MAX_MESSAGE) throw new Refusal('The message is longer than 4,000 characters.');
   // A message sent during an answer waits its turn: the field it came from is emptied, and the message is sent
   // when the answer ends (see the `finally` below).
   if (store.chatBusy) {
-    if (store.chatQueue.length >= MAX_QUEUED) throw new Error(CHAT_QUEUE_FULL);
+    if (store.chatQueue.length >= MAX_QUEUED) throw new Refusal(CHAT_QUEUE_FULL);
     store.queueChatMessage(text, handOff);
     if (store.origin) store.log('chat', 'was sent a message, which waits its turn');
     // A handed message came from no field of the chat.
@@ -787,18 +788,18 @@ export const chatAgent: Agent = {
     send: (input, context) => deliver(input, context),
     // Cancels the answer being prepared: its request is aborted, nothing it proposed is kept, and no model call is made.
     stop: (_input, { store, dashboard }) => {
-      if (!store.stopChatRun()) throw new Error(NOTHING_TO_STOP);
+      if (!store.stopChatRun()) throw new Refusal(NOTHING_TO_STOP);
       dashboard.status(CHAT_STOPPED);
     },
     // Resends the request of a failed answer, unchanged. A press while an answer runs, or after it was stopped, sends nothing.
     retry: async (_input, context) => {
       const { store } = context;
       const run = store.chatRun;
-      if (store.chatBusy || run?.state !== 'failed') throw new Error(NOTHING_TO_RETRY);
+      if (store.chatBusy || run?.state !== 'failed') throw new Refusal(NOTHING_TO_RETRY);
       await chatAgent.actions.send!({ text: run.text, from: FROM_RETRY }, context);
     },
     new: (_input, { store, dashboard }) => {
-      if (store.chatBusy) throw new Error(CHAT_BUSY);
+      if (store.chatBusy) throw new Refusal(CHAT_BUSY);
       store.endChatRun(true);
       store.newChat();
       if (store.origin) store.log('chat', 'started a new conversation');
@@ -812,7 +813,7 @@ export const chatAgent: Agent = {
     },
     // Opens an earlier conversation as the current one, so that it can be continued. No model call.
     reopen: (input, { store, dashboard }) => {
-      if (store.chatBusy) throw new Error(CHAT_BUSY);
+      if (store.chatBusy) throw new Refusal(CHAT_BUSY);
       store.openChat(textOf(input, 'id', 80));
       if (store.origin) store.log('chat', 'opened an earlier conversation');
       store.endChatRun(true);
@@ -822,13 +823,13 @@ export const chatAgent: Agent = {
     // Without `confirm: true` it only asks (Delete / Cancel in the History list); with it, the conversation is deleted.
     delete: (input, { store, dashboard }) => {
       const id = textOf(input, 'id', 80);
-      if (!store.chatList().some((chat) => chat.id === id)) throw new Error(NO_CONVERSATION);
+      if (!store.chatList().some((chat) => chat.id === id)) throw new Refusal(NO_CONVERSATION);
       if (input.confirm !== true) {
         dashboard.askDeleteChat(id);
         dashboard.status('Delete this conversation? Confirm in the History list.');
         return;
       }
-      if (store.chatBusy && id === store.currentChat) throw new Error(CHAT_BUSY);
+      if (store.chatBusy && id === store.currentChat) throw new Refusal(CHAT_BUSY);
       if (id === store.currentChat) store.endChatRun(true);
       store.deleteChat(id);
       if (store.origin) store.log('chat', 'deleted a conversation');
@@ -868,7 +869,7 @@ export const chatAgent: Agent = {
         // A change of the workspace: it runs only here, with the same role checks as the Ask box had.
         const operation = found.operation;
         // Checked again: the stored conversation is a file, and only these operations are ever proposed.
-        if (!PROPOSED_OPERATIONS.includes(String(operation.op))) throw new Error(NOT_A_CHANGE);
+        if (!PROPOSED_OPERATIONS.includes(String(operation.op))) throw new Refusal(NOT_A_CHANGE);
         if (operation.op === 'setFlow') await requireAdminStep(context, 'change-columns', 'change the board columns');
         if (operation.op === 'saveAgent') await requireAdminStep(context, 'save-agent', AGENTS_RULE);
         // The state may have changed while the role was checked.

@@ -261,6 +261,63 @@ test('spec.run while an agent works on the spec is refused', async (t) => {
   assertFailure(space, await send(space.runtime, 'spec.run', { id: spec.id }), refused('An agent is already working on "Login".'));
 });
 
+// One refusal of each area whose actions and validators throw a `Refusal`.
+for (const [name, input, reason] of [
+  ['flow.add', { title: '', columns: [] }, 'Type a name for the new column.'],
+  ['spec.create', { title: '' }, 'Type a title for the new spec.'],
+  ['chat.send', { text: ' ' }, 'Type a message.'],
+  ['assistant.prompt', { prompt: '' }, 'Type what you want the agents to do.'],
+  ['agent.draft', { description: '' }, 'Describe what the agent should do first.'],
+  ['settings.save', { harness: 'claude', model: 'two words' }, 'The model name cannot contain spaces.'],
+] as const) {
+  test(`${name} with a value it does not accept is a refused request with the reason`, async (t) => {
+    serverLog(t);
+    const space = workspace();
+    assertFailure(space, await send(space.runtime, name, input), refused(reason));
+  });
+}
+
+test('a missing column is a missing item, and its id goes to the server log only', async (t) => {
+  const log = serverLog(t);
+  const space = workspace();
+  const spec = space.store.createSpec({ title: 'Login' });
+  assertFailure(space, await send(space.runtime, 'spec.move', { card: spec.id, column: 'nowhere' }), missing('That column'));
+  assert.ok(log.join('').includes('nowhere'));
+});
+
+test('act prints a refusal to stderr once, with the text of its one Activity line, and exits 1', async (t) => {
+  const printed = serverLog(t);
+  const store = new Store(tempProject());
+  store.createSpec({ title: 'Login' });
+  // No web app listens on port 1.
+  const ctx = { values: {}, positionals: ['act', 'spec.run', '{"id":"s1"}'], port: 1, store, github: undefined, langfuse: noopLangfuse, newLlm: () => new FakeLlm(), shareNow: async () => undefined } as unknown as CommandContext;
+
+  assert.equal(await actCommand(ctx), 1);
+  const text = refused('The column "Backlog" has no agent. Assign one in the Flow tab.');
+  assert.equal(printed.filter((line) => line === `${text}\n`).length, 1);
+  assert.equal(store.activity().filter((entry) => entry.message === text).length, 1);
+});
+
+test('an assistant request with one refused operation is applied in part and says which changes were made', async (t) => {
+  serverLog(t);
+  const operations = [{ op: 'createSpec', title: 'Export' }, { op: 'createSpec', title: '' }];
+  const space = workspace({ llm: new FakeLlm([{ reply: 'Done.', operations }]) });
+  const text = 'The request was refused. A new spec needs a title. This change was made: created the spec "Export". Check what you asked for and try again.';
+  assertFailure(space, await send(space.runtime, 'assistant.prompt', { prompt: 'Add them' }), text, true);
+});
+
+test('act prints a partial refusal to stderr and exits 0', async (t) => {
+  const printed = serverLog(t);
+  const store = new Store(tempProject());
+  const llm = new FakeLlm([{ reply: 'Done.', operations: [{ op: 'createSpec', title: 'Export' }, { op: 'createSpec', title: '' }] }]);
+  // No web app listens on port 1.
+  const ctx = { values: {}, positionals: ['act', 'assistant.prompt', '{"prompt":"go"}'], port: 1, store, github: undefined, langfuse: noopLangfuse, newLlm: () => llm, shareNow: async () => undefined } as unknown as CommandContext;
+
+  assert.equal(await actCommand(ctx), 0);
+  const text = 'The request was refused. A new spec needs a title. This change was made: created the spec "Export". Check what you asked for and try again.';
+  assert.equal(printed.filter((line) => line === `${text}\n`).length, 1);
+});
+
 test('surface.close of a part that cannot be closed is refused; of a panel that is not open, nothing is wrong', async (t) => {
   serverLog(t);
   const space = workspace();

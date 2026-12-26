@@ -23,6 +23,7 @@ import { screenMessage, screenProblems } from '../core/screen-check.ts';
 import { cannotDoReasons, describeScreen, evaluate, leftOutOf, nothingChanged, outcomeOf, refusalOf } from './customize-eval.ts';
 import { FailureError, invalidScreen, missingItem, refusedRequest, translateReason } from '../core/failures.ts';
 import type { Failure } from '../core/failures.ts';
+import { Refusal } from '../core/refusal.ts';
 import type { EvalScreen, Outcome, ScreenDescription } from './customize-eval.ts';
 import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyView } from '../core/dataview.ts';
 import type { CannotDo, Change } from '../core/customize.ts';
@@ -368,7 +369,7 @@ export class Dashboard {
    */
   async readTraces(id: string, cost = false): Promise<string | undefined> {
     const spec = this.store.getSpec(id);
-    if (!spec) throw new Error('That spec no longer exists.');
+    if (!spec) throw new Refusal('That spec no longer exists.');
     if (!this.traceReads) {
       this.status(TRACES_UNREADABLE);
       return undefined;
@@ -408,7 +409,7 @@ export class Dashboard {
    * tree is there: reading, no such trace, or the one sentence of a failure.
    */
   async showTraceTree(traceId: string): Promise<void> {
-    if (!traceId) throw new Error('Name the trace to show.');
+    if (!traceId) throw new Refusal('Name the trace to show.');
     if (!this.traceReads) return this.status(TRACES_UNREADABLE);
     const count = ++this.treeReadCount;
     this.surfaces.create(TRACE_TREE_SURFACE, treeComponents(), {
@@ -429,7 +430,7 @@ export class Dashboard {
   /** Selects a node of the open trace tree (the `Tree`'s action) and shows its detail beside the tree. */
   selectTraceNode(id: string): void {
     const data = this.surfaces.data(TRACE_TREE_SURFACE) as { trace?: { nodes?: TreeNode[] } } | undefined;
-    if (!data) throw new Error('The trace tree is not open.');
+    if (!data) throw new Refusal('The trace tree is not open.');
     const find = (nodes: TreeNode[]): TreeNode | undefined => {
       for (const node of nodes) {
         const found = node.id === id ? node : find(Array.isArray(node.children) ? node.children : []);
@@ -438,7 +439,7 @@ export class Dashboard {
       return undefined;
     };
     const node = find(data.trace?.nodes ?? []);
-    if (!node) throw new Error('That node is not in the trace tree.');
+    if (!node) throw new Refusal('That node is not in the trace tree.');
     this.surfaces.setData(TRACE_TREE_SURFACE, '/trace/selected', node.id);
     this.surfaces.setData(TRACE_TREE_SURFACE, '/trace/detail', node.detail);
   }
@@ -675,7 +676,7 @@ export class Dashboard {
   /** Opens a spec: the answer form when it waits for a person, otherwise the editor. */
   openSpec(id: string): void {
     const spec = this.store.getSpec(id);
-    if (!spec) throw new Error('That spec no longer exists.');
+    if (!spec) throw new Refusal('That spec no longer exists.');
     if (spec.humanNeeded === undefined) return this.openEditor(id);
     this.closeSurface(EDITOR_SURFACE);
     this.surfaces.create(ANSWER_SURFACE, answerComponents(this.store, spec), { ...this.answerData(spec), history: historyData(this.store, spec.id, this.traceUrl) });
@@ -685,7 +686,7 @@ export class Dashboard {
   /** Opens the plain spec editor, also for a spec that waits for a person. */
   openEditor(id: string): void {
     const spec = this.store.getSpec(id);
-    if (!spec) throw new Error('That spec no longer exists.');
+    if (!spec) throw new Refusal('That spec no longer exists.');
     this.closeSurface(ANSWER_SURFACE);
     // The Traces section keeps its data apart from `/spec`, which is replaced when the spec changes.
     const reads = this.traceReads !== undefined && spec.issue !== undefined;
@@ -739,8 +740,8 @@ export class Dashboard {
     if (this.editingSpec !== id || this.deps.sel.includes(dep)) return;
     const specs = this.store.allSpecs();
     const spec = dependencyTarget(dep, specs);
-    if (!spec || spec.archived) throw new Error('That spec no longer exists.');
-    if (spec.id === id) throw new Error('A spec cannot depend on itself.');
+    if (!spec || spec.archived) throw new Refusal('That spec no longer exists.');
+    if (spec.id === id) throw new Refusal('A spec cannot depend on itself.');
     const [entry] = dependencyEntries([dep], specs);
     if (dependencyEntries(this.deps.sel, specs).includes(entry!)) return;
     this.deps = { ...this.deps, sel: [...this.deps.sel, entry!] };
@@ -795,7 +796,7 @@ export class Dashboard {
    * Customize on the tab it had open before is dropped, and its request abandoned: that window left the tab.
    */
   setViewingTab(tab: string, windowId = ''): void {
-    if (!CUSTOM_TABS.some((candidate) => candidate.title === tab)) throw new Error('That is not a tab.');
+    if (!CUSTOM_TABS.some((candidate) => candidate.title === tab)) throw new Refusal('That is not a tab.');
     const before = this.windowTabs.get(windowId);
     const gone = CUSTOM_TABS.find((candidate) => candidate.title === before && candidate.title !== tab);
     if (gone && this.leaveCustomize(gone.id, windowId)) this.refreshScreen(gone.id);
@@ -970,7 +971,7 @@ export class Dashboard {
   /** Asks the user to confirm archiving a spec. Nothing changes until the confirm button is pressed. */
   confirmArchive(id: string): void {
     const spec = this.store.getSpec(id);
-    if (!spec) throw new Error('That spec no longer exists.');
+    if (!spec) throw new Refusal('That spec no longer exists.');
     this.surfaces.create(ARCHIVE_SURFACE, confirmArchiveComponents(spec), { spec: { id: spec.id } });
   }
 

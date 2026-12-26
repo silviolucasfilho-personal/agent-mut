@@ -2,6 +2,7 @@
 // and the actions of a user-built agent's screen. One choice of this machine, kept in
 // `.agent-mut/meta.json`; column agents keep their own harness.
 
+import { Refusal } from '../core/refusal.ts';
 import type { AssistantHarness, Store } from '../core/store.ts';
 import type { Llm, LlmRequest } from './llm.ts';
 
@@ -28,10 +29,10 @@ export function assistantRequest(context: { store: Store; apiKeySet?: boolean },
 export function readAssistantChoice(input: Record<string, unknown>): { harness: AssistantHarness; model: string } {
   const picked = Array.isArray(input.harness) ? input.harness[0] : input.harness;
   const harness = ASSISTANT_HARNESSES.find((id) => id === picked);
-  if (!harness) throw new Error('The provider must be "claude" (Claude Code CLI) or "anthropic-api" (Anthropic API).');
+  if (!harness) throw new Refusal('The provider must be "claude" (Claude Code CLI) or "anthropic-api" (Anthropic API).');
   const model = typeof input.model === 'string' ? input.model.trim() : '';
-  if (model.length > MAX_MODEL_LENGTH) throw new Error(`The model name is at most ${MAX_MODEL_LENGTH} characters.`);
-  if (/\s/.test(model)) throw new Error('The model name cannot contain spaces.');
+  if (model.length > MAX_MODEL_LENGTH) throw new Refusal(`The model name is at most ${MAX_MODEL_LENGTH} characters.`);
+  if (/\s/.test(model)) throw new Refusal('The model name cannot contain spaces.');
   return { harness, model };
 }
 

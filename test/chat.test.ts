@@ -9,7 +9,7 @@ import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { ASSISTANT_SCHEMA, SCREEN_ACTIONS, assistantSystem, screenRefused, screenRules } from '../src/agents/actions/assistant.ts';
 import { CHAT_STOPPED, CHAT_SYSTEM, LAST_CALL, NOTHING_TO_RETRY, NOT_A_CHANGE, PROPOSAL_BODY, SCREEN_SIZE, conversationWindow, describeOperation, normalizeProposals, normalizeScreen, workspaceDigest } from '../src/agents/chat.ts';
-import { invalidScreen, missingItem, modelTimeout, modelUnavailable, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
+import { invalidScreen, missingItem, modelTimeout, modelUnavailable, refusedRequest, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
 import { readLookup } from '../src/agents/chat-lookups.ts';
 import { appComponents } from '../src/agents/views/app.ts';
 import { APP_SURFACE, CHAT_ANSWERING, CHAT_IDEA, CHAT_SUGGESTIONS, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, SETTINGS_SURFACE, agentSurfaceId, chatComponents, generatedComponents } from '../src/agents/dashboard.ts';
@@ -22,6 +22,8 @@ import { TRACES_UNREADABLE } from '../src/langfuse-commands.ts';
 import { FakeGitHub, FakeLangfuseReader, FakeLlm, RecordingLangfuse, contentIn, settle, tempProject, tracesNamed, until, workspace } from './helpers.ts';
 
 const statusOf = (surfaces: Surfaces): string => (surfaces.data(APP_SURFACE) as { status: string }).status;
+/** The status line of a refused request with this reason. */
+const refusedStatus = (reason: string): string => `⚠ ${refusedRequest({ outcome: 'nothing' }, { reason }).text}`;
 const chatOf = (surfaces: Surfaces) => (surfaces.data(APP_SURFACE) as { chat: { messages: Array<{ who: string; text: string; time: string }>; busy: boolean } }).chat;
 const message = (role: ChatMessage['role'], text: string): ChatMessage => ({ role, text, time: '2026-01-01T00:00:00.000Z' });
 
@@ -183,9 +185,9 @@ test('an empty or too long message is refused and nothing is sent or kept', asyn
   const llm = new FakeLlm();
   const { store, surfaces, act } = workspace({ llm });
   await act('chat.send', { text: '   ' });
-  assert.equal(statusOf(surfaces), '⚠ Type a message.');
+  assert.equal(statusOf(surfaces), refusedStatus('Type a message.'));
   await act('chat.send', { text: 'x'.repeat(4_001) });
-  assert.equal(statusOf(surfaces), '⚠ The message is longer than 4,000 characters.');
+  assert.equal(statusOf(surfaces), refusedStatus('The message is longer than 4,000 characters.'));
   assert.equal(llm.requests.length, 0);
   assert.deepEqual(store.chatMessages(), []);
 });
@@ -312,7 +314,7 @@ test('/chat/busy is true during a call and false after success and failure; chat
   await settle();
   assert.equal(chatOf(surfaces).busy, true);
   await act('chat.new');
-  assert.equal(statusOf(surfaces), '⚠ The chat is still answering.');
+  assert.equal(statusOf(surfaces), refusedStatus('The chat is still answering.'));
   llm.release({ reply: 'Nothing.' });
   await first;
   await settle();
@@ -554,7 +556,7 @@ test('at most five messages wait; the sixth is refused', async () => {
   await settle();
   for (let n = 1; n <= 6; n++) await act('chat.send', { text: `m${n}` });
   assert.equal(store.chatQueue.length, 5);
-  assert.equal(statusOf(surfaces), '⚠ Five messages are already waiting for the chat.');
+  assert.equal(statusOf(surfaces), refusedStatus('Five messages are already waiting for the chat.'));
   llm.release({ reply: 'ok' });
   await first;
 });
@@ -613,7 +615,7 @@ test('an empty message keeps the field and adds nothing; a failing call clears t
   surfaces.setData(CHAT_SURFACE, '/input', '   ');
   await act('chat.send', { text: '   ' });
   await settle();
-  assert.equal(statusOf(surfaces), '⚠ Type a message.');
+  assert.equal(statusOf(surfaces), refusedStatus('Type a message.'));
   assert.equal(panelOf(surfaces).input, '   ');
   assert.deepEqual(panelOf(surfaces).chat.messages, []);
   assert.equal(panelOf(surfaces).chat.suggestions.length, 5);
@@ -761,7 +763,7 @@ test('chat.accept creates one spec in the first column with a create-spec step a
   assert.ok(surfaces.has(EDITOR_SURFACE));
 
   await act('chat.accept', { message: 1, proposal: 1 });
-  assert.equal(statusOf(surfaces), '⚠ That proposal was already added.');
+  assert.equal(statusOf(surfaces), refusedStatus('That proposal was already added.'));
   assert.equal(store.specs().length, 1);
   assert.equal(tracesNamed(fake, 'create-spec').length, 1);
 });
@@ -784,10 +786,10 @@ test('a flow change is a proposal: nothing changes before Apply, Apply adds the 
   assert.match(applied.result!, /^Added the column Test after /);
   // A second Apply is refused and changes nothing; the proposal stays applied, and Dismiss is refused too.
   await act('chat.accept', { message: 1, proposal: 0 });
-  assert.equal(statusOf(surfaces), '⚠ That proposal was already applied.');
+  assert.equal(statusOf(surfaces), refusedStatus('That proposal was already applied.'));
   assert.equal(store.flow.columns.length, before.length + 1);
   await act('chat.dismiss', { message: 1, proposal: 0 });
-  assert.equal(statusOf(surfaces), '⚠ That proposal was already applied.');
+  assert.equal(statusOf(surfaces), refusedStatus('That proposal was already applied.'));
   assert.equal(store.chatMessages()[1]!.proposals![0]!.state, 'applied');
 
   // Dismiss changes nothing either.
@@ -806,7 +808,7 @@ test('a createSpec proposal applied twice creates exactly one spec', async () =>
   await settle();
   assert.equal(store.specs().length, 1);
   await act('chat.accept', { message: 1, proposal: 0 });
-  assert.equal(statusOf(surfaces), '⚠ That proposal was already applied.');
+  assert.equal(statusOf(surfaces), refusedStatus('That proposal was already applied.'));
   assert.equal(store.specs().length, 1);
   assert.equal(store.chatMessages()[1]!.proposals![0]!.state, 'applied');
 });
@@ -854,7 +856,7 @@ test('Apply refuses a stored proposal whose operation the chat may not propose',
   // As a conversation file edited by hand would hold it.
   store.chatMessages()[1]!.proposals![0]!.operation = { op: 'showSurface', components: [] };
   await act('chat.accept', { message: 1, proposal: 0 });
-  assert.equal(statusOf(surfaces), `⚠ ${NOT_A_CHANGE}`);
+  assert.equal(statusOf(surfaces), refusedStatus(NOT_A_CHANGE));
   assert.equal(store.chatMessages()[1]!.proposals![0]!.state, 'open');
 });
 
@@ -928,14 +930,14 @@ test('chat.dismiss marks the proposal; accepting it afterwards is refused, and s
   assert.equal(statusOf(surfaces), 'Dismissed "Export".');
   assert.equal(store.chatMessages()[1]!.proposals![0]!.state, 'dismissed');
   await act('chat.accept', { message: 1, proposal: 0 });
-  assert.equal(statusOf(surfaces), '⚠ That proposal was dismissed.');
+  assert.equal(statusOf(surfaces), refusedStatus('That proposal was dismissed.'));
   await act('chat.dismiss', { message: 1, proposal: 0 });
-  assert.equal(statusOf(surfaces), '⚠ That proposal was dismissed.');
+  assert.equal(statusOf(surfaces), refusedStatus('That proposal was dismissed.'));
   assert.deepEqual(store.specs(), []);
 
   await act('chat.accept', { message: 1, proposal: 1 });
   await act('chat.dismiss', { message: 1, proposal: 1 });
-  assert.equal(statusOf(surfaces), '⚠ That proposal was already added.');
+  assert.equal(statusOf(surfaces), refusedStatus('That proposal was already added.'));
   assert.equal(store.chatMessages()[1]!.proposals![1]!.state, 'added');
   assert.equal(store.specs().length, 1);
   await settle();
@@ -951,7 +953,7 @@ test('an index that points at no proposal is refused and changes nothing', async
   for (const context of contexts) {
     for (const name of ['chat.accept', 'chat.dismiss']) {
       await act(name, context);
-      assert.equal(statusOf(surfaces), '⚠ That proposal does not exist.', `${name} ${JSON.stringify(context)}`);
+      assert.equal(statusOf(surfaces), refusedStatus('That proposal does not exist.'),`${name} ${JSON.stringify(context)}`);
     }
   }
   // An input of the wrong shape does not reach the handler: the registry refuses it and names the field.
@@ -1303,7 +1305,7 @@ test('Stop aborts the request, marks the answer stopped, applies and keeps nothi
   await act('chat.stop');
   assert.match(statusOf(surfaces), /There is no answer to stop\./);
   await act('chat.retry');
-  assert.equal(statusOf(surfaces), `⚠ ${NOTHING_TO_RETRY}`);
+  assert.equal(statusOf(surfaces), refusedStatus(NOTHING_TO_RETRY));
   assert.equal(llm.requests.length, 1);
 });
 

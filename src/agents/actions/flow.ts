@@ -5,9 +5,10 @@ import type { JsonObject } from '../../a2ui/protocol.ts';
 import { missingItem } from '../../core/failures.ts';
 import { effectiveBudgets, emptyRules, normalizeFlow, readBudgets, readChecks, readRules } from '../../core/flow.ts';
 import type { Column, FlowRules } from '../../core/flow.ts';
+import { Refusal } from '../../core/refusal.ts';
 import { effectiveGuardrails, readGuardrails } from '../../guardrails/check.ts';
 import { requireAdminStep } from '../step-trace.ts';
-import { failAction, textOf } from '../runtime.ts';
+import { errorMessage, failAction, textOf } from '../runtime.ts';
 import type { Agent, Context, Handler } from '../runtime.ts';
 import { isRecord } from '../steps/shared.ts';
 
@@ -22,13 +23,13 @@ function roundsFromTab(item: Record<string, unknown>, agent: unknown): number | 
   const text = String(item.criticRoundsText ?? '').trim();
   if (typeof agent !== 'string' || agent === 'none' || text === '') return undefined;
   if (!/^\d+$/.test(text) || Number(text) > MAX_TAB_ROUNDS) {
-    throw new Error(`The critic rounds of "${String(item.title).trim()}" must be a whole number from 0 to ${MAX_TAB_ROUNDS}.`);
+    throw new Refusal(`The critic rounds of "${String(item.title).trim()}" must be a whole number from 0 to ${MAX_TAB_ROUNDS}.`);
   }
   return Number(text);
 }
 
 function columnsFromUi(input: JsonObject): Array<Record<string, unknown>> {
-  if (!Array.isArray(input.columns)) throw new Error('The action did not carry the flow.');
+  if (!Array.isArray(input.columns)) throw new Refusal('The action did not carry the flow.');
   return input.columns.map((row) => {
     const item = isRecord(row) ? row : {};
     const agent = Array.isArray(item.agentSel) ? item.agentSel[0] : undefined;
@@ -46,20 +47,20 @@ function checkCritics(context: Context, raw: unknown[], columns: Column[]): void
     const item = isRecord(row) ? row : {};
     const title = columns[index]?.title ?? String(item.title);
     if (item.critics !== undefined && (!Array.isArray(item.critics) || item.critics.some((c) => typeof c !== 'string'))) {
-      throw new Error(`The critics of "${title}" must be a list of agent names.`);
+      throw new Refusal(`The critics of "${title}" must be a list of agent names.`);
     }
     const rounds = item.criticRounds;
     if (rounds !== undefined && rounds !== null && (typeof rounds !== 'number' || !Number.isInteger(rounds) || rounds < 0)) {
-      throw new Error(`The critic rounds of "${title}" must be a whole number, 0 or more.`);
+      throw new Refusal(`The critic rounds of "${title}" must be a whole number, 0 or more.`);
     }
   });
   for (const column of columns) {
     if (!column.critics) continue;
-    if (!column.agent) throw new Error(`"${column.title}" has no agent, so it cannot have critics.`);
+    if (!column.agent) throw new Refusal(`"${column.title}" has no agent, so it cannot have critics.`);
     for (const name of column.critics) {
       const agent = context.store.getAgent(name);
-      if (!agent) throw new Error(`There is no critic named "${name}" (column "${column.title}").`);
-      if (agent.role !== 'critic') throw new Error(`The agent "${name}" is not a critic (column "${column.title}"); mark it as a critic in the Agents tab.`);
+      if (!agent) throw new Refusal(`There is no critic named "${name}" (column "${column.title}").`);
+      if (agent.role !== 'critic') throw new Refusal(`The agent "${name}" is not a critic (column "${column.title}"); mark it as a critic in the Agents tab.`);
     }
   }
 }
@@ -68,7 +69,7 @@ export function applyFlow(context: Context, columns: unknown[], note: string): v
   const { store, dashboard } = context;
   const flow = normalizeFlow({ name: store.flow.name, columns, budgets: store.flow.budgets, rules: store.flow.rules, guardrails: store.flow.guardrails, checks: store.flow.checks, project: store.flow.project });
   for (const column of flow.columns) {
-    if (column.agent && !store.getAgent(column.agent)) throw new Error(`There is no agent named "${column.agent}".`);
+    if (column.agent && !store.getAgent(column.agent)) throw new Refusal(`There is no agent named "${column.agent}".`, { missing: { item: 'agent', name: column.agent } });
   }
   checkCritics(context, columns, flow.columns);
   store.setFlow(flow, { dirty: true });
@@ -122,7 +123,7 @@ export const flowAgent: Agent = {
     save: adminOnly((input, context) => applyFlow(context, columnsFromUi(input), 'saved the flow')),
     add: adminOnly((input, context) => {
       const title = textOf(input, 'title', 80);
-      if (!title) throw new Error('Type a name for the new column.');
+      if (!title) throw new Refusal('Type a name for the new column.');
       applyFlow(context, [...columnsFromUi(input), { title }], `added the column "${title}"`);
     }),
     remove: adminOnly((input, context) => {
@@ -207,7 +208,13 @@ export const guardrailsAgent: Agent = {
       await requireAdminStep(context, 'change-guardrails', 'change the protected paths and size limits');
       const { store, dashboard } = context;
       // Parts that are left out keep their value.
-      const guardrails = effectiveGuardrails(readGuardrails(input, effectiveGuardrails(store.flow.guardrails)));
+      let guardrails;
+      try {
+        guardrails = effectiveGuardrails(readGuardrails(input, effectiveGuardrails(store.flow.guardrails)));
+      } catch (error) {
+        // `readGuardrails` throws only to say what is wrong with the input, in a full sentence.
+        throw new Refusal(errorMessage(error));
+      }
       store.setFlow({ ...store.flow, guardrails }, { dirty: true });
       context.changes?.push('changed the guardrails');
       const { maxFiles, maxLines } = guardrails.sizeLimits;

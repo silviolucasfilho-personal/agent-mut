@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { CHAT_STOPPED } from '../src/agents/chat.ts';
 import { LOOP_HELP, NEW_CONVERSATION, formatAnswer, formatFailure, localChat, runChatLoop, sendOnce } from '../src/cli/chat.ts';
 import type { ChatClient } from '../src/cli/chat.ts';
-import { unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
+import { refusedRequest, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
 import { Store } from '../src/core/store.ts';
 import type { ChatMessage } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
@@ -127,7 +127,7 @@ test('a stopped answer prints "Stopped" without Try again, and a refusal prints 
   const { client } = local();
   const refused = sink();
   assert.equal(await sendOnce(client, '   ', {}, out.stream, refused.stream), 1);
-  assert.equal(refused.text(), 'Type a message.\n');
+  assert.equal(refused.text(), `${refusedRequest({ outcome: 'nothing' }, { reason: 'Type a message.' }).text}\n`);
 });
 
 test('with steps on, the step line and the Stop hint are printed on stderr while the answer is prepared', async () => {

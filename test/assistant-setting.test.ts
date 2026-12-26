@@ -4,6 +4,7 @@ import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { APP_SURFACE, SETTINGS_SURFACE, agentSurfaceId } from '../src/agents/dashboard.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
+import { refusedRequest } from '../src/core/failures.ts';
 import { Store } from '../src/core/store.ts';
 import type { AssistantSetting } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
@@ -152,7 +153,7 @@ test('the assistant opens the settings and saves a choice; a bad choice goes to 
   assert.equal(statusOf(surfaces), 'Switched.');
   await act('assistant.prompt', { prompt: 'use the model two words' });
   assert.deepEqual(store.assistantSetting(), { harness: 'anthropic-api' });
-  assert.equal(statusOf(surfaces), '⚠ Tried. (1 step failed: The model name cannot contain spaces.)');
+  assert.equal(statusOf(surfaces), `⚠ ${refusedRequest({ outcome: 'nothing' }, { reason: 'The model name cannot contain spaces.' }).text}`);
 });
 
 test("an assistant saveAgent with an empty harness and model, as the API sends it, keeps the agent's own", async () => {

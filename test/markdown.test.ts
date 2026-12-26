@@ -147,7 +147,7 @@ test('the server gives a snapshot and answers a waiting action with the status',
   assert.match(String((app.surfaces.data(APP_SURFACE) as { status: string }).status), /^Created "Login"/);
 
   const refused = await post('spec.move', { card: 's9', column: 'build' });
-  assert.match(((await refused.json()) as { status: string }).status, /^⚠ That spec no longer exists/);
+  assert.match(((await refused.json()) as { status: string }).status, /^⚠ The request was refused\. That spec no longer exists\./);
   assert.equal((await post('nope.run', {})).status, 404);
 
   const snapshot = (await (await fetch(`${base}/a2ui/snapshot`)).json()) as { project: string; messages: Parameters<typeof surfacesOf>[0] };

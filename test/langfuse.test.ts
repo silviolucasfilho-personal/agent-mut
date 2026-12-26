@@ -536,7 +536,8 @@ test('a move refused by a flow rule or a column limit is one blocked trace with 
   assert.equal(store.getSpec(spec.id)!.column, spec.column);
   assert.equal(fake.traces.length, 1);
   const rule = fake.traces[0]!;
-  const refusal = store.activity().at(-1)!.message.replace(/^failed: /, '');
+  // The Activity line words the refusal for a person; the trace keeps the rule's own sentence.
+  const refusal = store.activity().at(-1)!.message.replace(/^The request was refused\. /, '').replace(/ Nothing was changed\..*$/, '');
   assert.match(refusal, /can only move to/);
   assert.deepEqual([rule.options.name, rule.options.level, rule.options.statusMessage, rule.options.metadata.outcome, rule.options.metadata.to_column], ['move-card', 'WARNING', refusal, 'blocked', 'build']);
   assert.deepEqual(rule.end, { outcome: 'blocked', level: 'WARNING', error: refusal });
