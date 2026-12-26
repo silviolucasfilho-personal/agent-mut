@@ -5,7 +5,12 @@ Customize, the chat and the requests that would otherwise fail silently (an unus
 action, a missing item, a failure after some changes) follow this standard, and so do saving a screen, saving a preview
 and opening a saved screen, and the refusals of the `spec`, `flow` (with budgets, rules, guardrails and checks),
 `agents`, `assistant`, `chat` and settings actions, and so do a failed step of a column's agent or of a critic and a
-failed action on an agent's screen; other failures still show their own messages until they are changed to follow it.
+failed action on an agent's screen. So do a member's refusal for lack of permission, a failure of GitHub in an action or
+in a step of the Ask box, the `iteration` actions, the refusals of `sync` without a repository and of an action that a
+generated screen may not send. Other failures still show their own messages until they are changed to follow it.
+
+A failure of GitHub is a refused request when GitHub answered and refused (`src/github/failure.ts`), and GitHub not
+reachable otherwise, including when `gh` is missing or not signed in.
 
 A failed step shows the same message on the card, in the Activity log (after the spec's name) and in the issue comment.
 "What was changed" names what the step had saved when it failed. Failures of GitHub, and a step that was stopped on

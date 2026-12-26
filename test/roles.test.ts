@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Store } from '../src/core/store.ts';
-import { currentStanding, describeStanding, readStanding, refreshStanding, roleOfPermission } from '../src/github/roles.ts';
+import { noPermission } from '../src/core/failures.ts';
+import { PermissionError, currentStanding, describeStanding, legacyText, readStanding, refreshStanding, requireAdmin, roleOfPermission } from '../src/github/roles.ts';
 import { syncAll } from '../src/github/sync.ts';
-import { FakeGitHub, tempProject, workspace } from './helpers.ts';
+import { FakeGitHub, FakeLlm, tempProject, workspace } from './helpers.ts';
 
 const uiColumns = (store: Store) =>
   store.flow.columns.map((c) => ({ id: c.id, title: c.title, agentSel: [c.agent ?? 'none'], wip: c.wipLimit ? String(c.wipLimit) : '', closes: c.closes === true }));
 
-const refused = (store: Store): boolean => store.activity().some((entry) => entry.message.includes('Only an admin can'));
+const refused = (store: Store): boolean => store.activity().some((entry) => entry.message === noPermission({ outcome: 'nothing' }).text);
 
 /** A fake where alice is an admin, bob maintains, carol writes and dave only reads. */
 function team(user: string): FakeGitHub {
@@ -67,6 +68,28 @@ test('the role is kept for the session and read again when refreshed', async () 
   assert.equal((await currentStanding(github)).role, 'member');
   assert.equal((await refreshStanding(github)).role, 'admin');
   assert.equal((await currentStanding(github)).role, 'admin');
+});
+
+test("a member's refusal shows the no-permission message and keeps its own sentence for the command line", async () => {
+  await assert.rejects(requireAdmin(team('carol'), 'change the budgets'), (error: unknown) => {
+    assert.ok(error instanceof PermissionError);
+    assert.equal(error.message, noPermission({ outcome: 'nothing' }).text);
+    assert.equal(legacyText(error), 'Only an admin can change the budgets. You are a member. Ask an admin: alice, bob.');
+    return true;
+  });
+});
+
+test('a member refused from an action and from an agent step gets the no-permission message, logged once', async () => {
+  const text = noPermission({ outcome: 'nothing' }).text;
+  const llm = new FakeLlm([{ reply: 'Done.', operations: [{ op: 'setFlow', columns: [{ title: 'Only' }] }] }]);
+  for (const [name, context] of [
+    ['budget.save', { spec: { attempts: 9 } }],
+    ['assistant.prompt', { prompt: 'one column' }],
+  ] as const) {
+    const { store, act } = workspace({ github: team('carol'), llm });
+    await act(name, context);
+    assert.equal(store.activity().filter((entry) => entry.message === text).length, 1, name);
+  }
 });
 
 test('a member cannot change the columns, and is told why', async () => {

@@ -1,27 +1,35 @@
 // The built-in agent that starts and ends an iteration from the Board tab: work done outside the board, tracked as
 // an issue labelled `iteration`. It calls the same functions as `agent-mut iteration start | end`.
 
+import { refusedRequest, unexpectedFailure } from '../../core/failures.ts';
 import { endIteration, startIteration } from '../../core/iteration.ts';
 import type { IterationResult } from '../../core/iteration.ts';
-import { errorMessage, textOf } from '../runtime.ts';
+import { githubFailure } from '../../github/failure.ts';
+import { isGitHubError } from '../../github/gh.ts';
+import { failAction, textOf } from '../runtime.ts';
 import type { Agent, Context } from '../runtime.ts';
 
-/** The status line when the title is empty; nothing is started. */
+/** The reason of the refusal when the title is empty; nothing is started. */
 export const ITERATION_TITLE_MISSING = 'Type what the iteration is about.';
 
+const refuse = (context: Context, reason: string): void => failAction(context, 'iteration', refusedRequest({ outcome: 'nothing' }, { reason }));
+
 /**
- * Shows the message of the result in the status line, with ⚠ when it is not ok. A failure that throws (GitHub, git)
- * is shown the same way, so the open iteration stays as it was. Returns whether it worked.
+ * Shows the message of the result in the status line, or the failure: a refusal of the iteration, or a failure of
+ * GitHub or git, after which the open iteration stays as it was. Returns whether it worked.
  */
 async function report(context: Context, work: () => Promise<IterationResult>): Promise<boolean> {
   let result: IterationResult;
   try {
     result = await work();
   } catch (error) {
-    result = { ok: false, message: errorMessage(error) };
+    // The issue may have been written before the call that failed, so what changed on GitHub is not known.
+    const failure = isGitHubError(error) ? githubFailure(error, { outcome: 'unknown' }) : unexpectedFailure({ outcome: 'unknown' });
+    failAction(context, 'iteration', failure, { detail: error });
+    return false;
   }
-  context.dashboard.status(result.ok ? result.message : `⚠ ${result.message}`);
-  if (!result.ok) context.answer?.(false, undefined, result.message);
+  if (result.ok) context.dashboard.status(result.message);
+  else refuse(context, result.message);
   return result.ok;
 }
 
@@ -32,10 +40,7 @@ export const iterationAgent: Agent = {
     // The field is emptied only when the iteration started; after a failure it keeps what was typed.
     start: async (input, context) => {
       const title = textOf(input, 'title', 256);
-      if (!title) {
-        context.answer?.(false, undefined, ITERATION_TITLE_MISSING);
-        return context.dashboard.status(`⚠ ${ITERATION_TITLE_MISSING}`);
-      }
+      if (!title) return refuse(context, ITERATION_TITLE_MISSING);
       const { store, github, git } = context;
       if (await report(context, () => startIteration(store, github, title, git))) context.dashboard.setAppData('/iteration/title', '');
     },

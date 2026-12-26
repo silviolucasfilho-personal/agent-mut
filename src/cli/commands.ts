@@ -25,6 +25,7 @@ import { stripLocalPaths, useProjectPaths } from '../core/local-paths.ts';
 import { ViewStore, savedAtLabel, sourceLabel, viewsDir } from '../core/views.ts';
 import type { GitHub } from '../github/gh.ts';
 import { connectProject, describeReport, syncAll } from '../github/sync.ts';
+import { legacyText } from '../github/roles.ts';
 import { flushOutbox } from '../github/outbox.ts';
 import { createApp, runAndReport } from '../server.ts';
 import type { ActionReport, App } from '../server.ts';
@@ -345,7 +346,7 @@ export async function project(ctx: CommandContext): Promise<number> {
     process.stdout.write(`${await connectProject(store, github, number)}\n`);
     return 0;
   } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.stderr.write(`${legacyText(error)}\n`);
     return 1;
   }
 }

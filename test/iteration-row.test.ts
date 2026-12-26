@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
+import { githubUnreachable, refusedRequest, unexpectedFailure } from '../src/core/failures.ts';
 import type { Git } from '../src/core/iteration.ts';
 import { FakeGitHub, until, workspace } from './helpers.ts';
 
@@ -94,7 +95,7 @@ test('Start iteration with an empty or whitespace-only title is refused and call
   space.dashboard.setAppData('/iteration/title', '  \n ');
   for (const context of [{ title: '' }, { title: '  \n ' }]) {
     await space.act('iteration.start', context);
-    assert.equal(data(space).status, '⚠ Type what the iteration is about.');
+    assert.equal(data(space).status, `⚠ ${refusedRequest({ outcome: 'nothing' }, { reason: 'Type what the iteration is about.' }).text}`);
   }
   // Without the field at all the input has the wrong shape: the registry refuses it and names the field.
   await space.act('iteration.start', {});
@@ -115,7 +116,11 @@ test('a GitHub or git failure shows the message with ⚠, and the row keeps its 
   };
   space.dashboard.setAppData('/iteration/title', 'Tidy');
   await space.act('iteration.start', { title: 'Tidy' });
-  assert.equal(data(space).status, '⚠ gh issue create failed: HTTP 502');
+  // The public message, once in the Activity log; what gh printed is not in it.
+  const unreachable = githubUnreachable({ outcome: 'unknown' }).text;
+  assert.equal(data(space).status, `⚠ ${unreachable}`);
+  assert.deepEqual(space.store.activity().filter((line) => line.agent === 'iteration').map((line) => line.message), [unreachable]);
+  assert.ok(space.store.activity().every((line) => !line.message.includes('HTTP 502')));
   assert.equal(space.store.iteration, undefined);
   assert.equal(data(space).iteration.title, 'Tidy');
   assert.match(board(space), /\[Start iteration → `iteration\.start \{"title":"Tidy"\}`\]/);
@@ -123,7 +128,7 @@ test('a GitHub or git failure shows the message with ⚠, and the row keeps its 
   space.github.createIssue = createIssue;
   space.runtime.context.git = { ...fakeGit(), head: async () => Promise.reject(new Error('git rev-parse failed')) };
   await space.act('iteration.start', { title: 'Tidy' });
-  assert.equal(data(space).status, '⚠ git rev-parse failed');
+  assert.equal(data(space).status, `⚠ ${unexpectedFailure({ outcome: 'unknown' }).text}`);
   assert.equal(space.store.iteration, undefined);
   assert.equal(data(space).iteration.title, 'Tidy');
 
@@ -133,15 +138,16 @@ test('a GitHub or git failure shows the message with ⚠, and the row keeps its 
   // A second start is refused by startIteration itself: its message, with ⚠.
   space.dashboard.setAppData('/iteration/title', 'Other');
   await space.act('iteration.start', { title: 'Other' });
-  assert.match(data(space).status, /^⚠ An iteration is already open: "Tidy"/);
+  assert.match(data(space).status, /^⚠ The request was refused\. An iteration is already open: "Tidy"/);
   assert.equal(data(space).iteration.title, 'Other');
 
+  // GitHub answered and refused.
   space.github.setState = async () => {
-    throw new Error('gh issue close failed: HTTP 502');
+    throw new Error('gh issue close failed: HTTP 422: Validation Failed');
   };
   space.dashboard.setAppData('/iteration/outcome', 'Done.');
   await space.act('iteration.end', { outcome: 'Done.' });
-  assert.equal(data(space).status, '⚠ gh issue close failed: HTTP 502');
+  assert.equal(data(space).status, `⚠ ${refusedRequest({ outcome: 'unknown' }, { reason: 'GitHub did not accept the request.' }).text}`);
   // Read through a function: the earlier `assert.equal(..., undefined)` narrowed the property to `undefined`.
   assert.equal(openIteration(space)?.title, 'Tidy');
   assert.equal(data(space).iteration.outcome, 'Done.');

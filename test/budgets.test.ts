@@ -162,7 +162,7 @@ test('only an admin changes the budgets, and the values are checked', async () =
   const member = workspace({ github: team('carol') });
   await member.act('budget.save', { spec: { attempts: 9 } });
   assert.equal(effectiveBudgets(member.store.flow).spec.attempts, 3);
-  assert.ok(member.store.activity().some((entry) => /Only an admin can change the budgets/.test(entry.message)));
+  assert.ok(member.store.activity().some((entry) => /^The action was not allowed\./.test(entry.message)));
 
   const admin = workspace({ github: team('alice') });
   await admin.act('budget.save', { spec: { attempts: 0 } });

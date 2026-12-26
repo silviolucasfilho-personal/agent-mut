@@ -11,8 +11,9 @@ import { AREAS, CHAT_OPERATIONS, areaWords } from '../../core/chatOperations.ts'
 import { CANNOT_WHY, KINDS, SET_PROPS, SYSTEM_PREFIX, USER_PREFIX, childIds, parseAnswer, parseCannotDo } from '../../core/customize.ts';
 import { NOTHING_WORKED_OUT, handOffText, outcomeText } from '../customize-eval.ts';
 import type { DataList, HandOffOutcome } from '../customize-eval.ts';
-import { modelFailure, refusedRequest, reportFailure, unreadableAnswer } from '../../core/failures.ts';
+import { modelFailure, refusalError, refusedRequest, reportFailure, unreadableAnswer } from '../../core/failures.ts';
 import type { Failure } from '../../core/failures.ts';
+import { Refusal } from '../../core/refusal.ts';
 import { SAVED_PREFIX } from '../views/custom.ts';
 import type { CustomizeReply } from '../views/custom.ts';
 import { FIELDS, MAX_LIMIT, OPERATORS, dataTarget } from '../../core/dataview.ts';
@@ -200,7 +201,7 @@ export async function customize(context: Context, screen: string, request: strin
     if (from !== 'command') dashboard.answerCustomize(screen, { text, chat, ...(from === 'field' ? { windowId } : {}), ...held });
   };
   try {
-    if (!request) throw new Error('Say what should change on this screen.');
+    if (!request) throw new Refusal('Say what should change on this screen.');
     const described = screenPrompt(dashboard, screen);
     let answer: unknown;
     try {
@@ -380,7 +381,7 @@ export async function customize(context: Context, screen: string, request: strin
       store.log('screens', `failed: ${errorMessage(error)}`);
       return {};
     }
-    say(errorMessage(error));
+    say(error instanceof Refusal ? refusalError(error).message : errorMessage(error));
     throw error;
   }
 }

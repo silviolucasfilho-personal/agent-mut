@@ -8,7 +8,7 @@
 import { basename } from 'node:path';
 import type { Spec } from '../core/store.ts';
 import type { GitHub } from '../github/gh.ts';
-import { requireAdmin } from '../github/roles.ts';
+import { legacyText, requireAdmin } from '../github/roles.ts';
 import { outcomeLevel, seedTraceId, stepMetadata, stepTrace, traceTags, workspaceSession } from '../trace-step.ts';
 import type { CardStep, Outcome } from '../trace-step.ts';
 import { langfuseOf } from './runtime.ts';
@@ -198,7 +198,7 @@ export async function requireAdminStep(context: Context, name: AdminStep, what: 
   try {
     await requireAdmin(context.github, what);
   } catch (error) {
-    const step: StepRecord = { outcome: 'blocked', reason: error instanceof Error ? error.message : String(error), actor: 'user' };
+    const step: StepRecord = { outcome: 'blocked', reason: legacyText(error), actor: 'user' };
     void (spec ? recordStep(context, spec, name, step) : recordWorkspaceStep(context, name, step));
     throw error;
   }

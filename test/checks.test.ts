@@ -66,7 +66,7 @@ test('only an admin declares the checks', async () => {
   const member = workspace({ github: team('carol') });
   await member.act('checks.save', { commands: 'npm test' });
   assert.equal(member.store.flow.checks, undefined);
-  assert.ok(member.store.activity().some((entry) => /Only an admin can change the checks/.test(entry.message)));
+  assert.ok(member.store.activity().some((entry) => /^The action was not allowed\./.test(entry.message)));
 
   const admin = workspace({ github: team('alice') });
   await admin.act('checks.save', { install: 'npm ci --ignore-scripts', commands: 'npx tsc --noEmit\nnpm test' });

@@ -191,7 +191,7 @@ test('iteration start, status and end go through a running workspace and show in
 
   const second = await cli(dir, port, ['iteration', 'start', 'Again']);
   assert.equal(second.code, 1);
-  assert.match(second.stdout, /^⚠ An iteration is already open: "Quick fix"/);
+  assert.match(second.stdout, /^⚠ The request was refused\. An iteration is already open: "Quick fix"/);
 
   const ended = await cli(dir, port, ['iteration', 'end', '--outcome', 'Fixed.']);
   assert.equal(ended.code, 0, ended.stderr);

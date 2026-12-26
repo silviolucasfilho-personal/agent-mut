@@ -148,7 +148,7 @@ test('a member who presses Create missing prompts is refused and nothing is crea
   await s.act('langfuse.push');
   assert.deepEqual(s.fake.created, []);
   assert.equal(s.panel().push, '');
-  assert.match(statusOf(s.surfaces), /^⚠ Only an admin can create the missing Langfuse prompts/);
+  assert.match(statusOf(s.surfaces), /^⚠ The action was not allowed\./);
   // Reading stays open to a member.
   await s.act('langfuse.traces', { issue: '7' });
   assert.equal(s.reader.queries.length, 1);

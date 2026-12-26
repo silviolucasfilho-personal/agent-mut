@@ -14,7 +14,7 @@ function team(user: string): FakeGitHub {
   return github;
 }
 
-const refused = (store: Store): boolean => store.activity().some((entry) => entry.message.includes('Only an admin can change agents'));
+const refused = (store: Store): boolean => store.activity().some((entry) => entry.message.startsWith('The action was not allowed.'));
 const fields = { name: 'designer', description: 'Designs.', instructions: 'Design tests.' };
 const issueBody = (instructions: string): string => jsonBlock({ name: 'designer', description: 'Designs.', instructions });
 
