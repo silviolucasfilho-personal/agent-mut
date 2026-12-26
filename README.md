@@ -1126,15 +1126,22 @@ it works in a checkout. The agent then gets two read-only tools (`src/agents/tra
   the same filters, newest first, 20 unless `limit` says otherwise, at most 50.
 - `get_trace {trace}`: the tree of `agent-mut langfuse show --trace`, cut at 20,000 characters with a `… cut` line.
 
-- **On the Anthropic API and Claude Code.** The *Agents* tab marks the tool as not available on Pi (agent-mut starts
-  it without tools and MCP servers) and on Google Antigravity (it is not confirmed that it can be given only the trace
-  server), and saving an agent on them with it, as a fallback too, is refused.
+- **On the Anthropic API and Claude Code.** The *Agents* tab marks the tool as not available on Pi and on Google
+  Antigravity, with the reason, and saving an agent on them with it, as a fallback too, is refused.
+  - **Pi** (1.5.2, from `pi --help` and `pi mcp --help`): MCP servers are read only from `~/.pi/agent/mcp.json` and, in
+    trusted projects, `.pi/mcp.json`, which `pi mcp add` writes. No option gives a server for one run, or leaves the
+    configured servers out while keeping one (`--no-mcp` turns all of them off). So one trace server per call, without
+    the user's configuration, is not possible.
+  - **Google Antigravity** (1.6.1, from `agy --help` and `agy mcp --help`): `agy mcp add|remove|list|enable|disable`
+    change the stored configuration, and the run flags have no MCP option and no tool allow-list, so the program has no
+    per-call MCP option in its help. `--settings` gives settings.json keys for one session; whether those can define an
+    MCP server or switch the stored ones off was not determined.
 - **On Claude Code the keys stay in agent-mut.** `claude` is started with one MCP server of agent-mut
   (`--mcp-config` next to `--strict-mcp-config`, so no other is loaded), and only its two tools are allowed beside the
   file tools. The server (`src/agents/trace-server.ts`) holds no key: it forwards each call over a Unix socket, in a
   directory only you can open and with a token of that step, and agent-mut does the reading. Both are gone when the step
-  ends. `claude` is never started with the Langfuse keys in its environment. A step whose trace server does not work
-  fails, and the server log says why.
+  ends. `claude` is never started with the Langfuse keys in its environment. A step whose trace server does not work,
+  or loses its connection to agent-mut, fails, and the server log says why.
 - **The chat reads traces on both providers.** Its `traces` and `trace` lookups (see *Chat*) give the same rows and
   tree, on Claude Code and on the Anthropic API alike, because agent-mut does the reading, not the model's tools.
 - **Through the existing reader.** Both tools read `GET /api/public/v2/observations` through the same reader as the

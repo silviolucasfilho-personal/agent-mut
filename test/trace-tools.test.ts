@@ -11,14 +11,18 @@ import { createFileTools } from '../src/agents/api-tools.ts';
 import type { ToolResult } from '../src/agents/api-tools.ts';
 import { tracesChoiceLabel } from '../src/agents/dashboard.ts';
 import { checkAgentSave, toolUnavailable } from '../src/agents/harness.ts';
-import type { WorkRequest, WorkResult } from '../src/agents/llm.ts';
+import { ClaudeCli } from '../src/agents/llm.ts';
+import type { Llm, WorkRequest, WorkResult } from '../src/agents/llm.ts';
+import { openTraceBridge } from '../src/agents/trace-bridge.ts';
+import { TRACE_SERVER, TRACE_SOCKET_ENV, TRACE_TOKEN_ENV } from '../src/agents/trace-definitions.ts';
 import { MAX_TREE_TEXT, UNTRUSTED_NOTE, createTraceTools } from '../src/agents/trace-tools.ts';
 import { normalizeTools } from '../src/core/store.ts';
 import type { Tool } from '../src/core/store.ts';
-import { COSTS_NOT_READ, TRACES_SLOW, TRACES_UNREADABLE, showCommand, traceRows, traceRowsText, tracesCommand } from '../src/langfuse-commands.ts';
+import { COSTS_NOT_READ, TRACES_SLOW, TRACES_UNREADABLE, rateLimitMessage, showCommand, traceRows, traceRowsText, tracesCommand } from '../src/langfuse-commands.ts';
+import { RateLimited } from '../src/langfuse-read.ts';
 import type { Observation } from '../src/langfuse-read.ts';
 import type { ContentMode } from '../src/trace-content.ts';
-import { FakeGitHub, FakeLangfuseReader, FakeLlm, RecordingLangfuse, anyProgram, contentIn, tempProject, tracesNamed, workspace } from './helpers.ts';
+import { FakeGitHub, FakeLangfuseReader, FakeLlm, RecordingLangfuse, anyProgram, contentIn, tempProject, traceServer, tracesNamed, until, workspace } from './helpers.ts';
 
 // No test here reaches Langfuse or the Anthropic API: a fake reader and a fake client only.
 const SECRET = 'sk-lf-secret';
@@ -70,12 +74,12 @@ test('traces is available on the Anthropic API and Claude Code: Pi and Google An
 
   assert.doesNotThrow(() => checkAgentSave({ harness: 'anthropic-api', tools: ['read', 'traces'] }, anyProgram));
   assert.doesNotThrow(() => checkAgentSave({ harness: 'claude', fallbacks: ['anthropic-api'], tools: ['read', 'traces'] }, anyProgram));
-  assert.throws(() => checkAgentSave({ harness: 'claude', fallbacks: ['agy'], tools: ['read', 'traces'] }, anyProgram), /Google Antigravity cannot have the traces tool: it is not confirmed/);
+  assert.throws(() => checkAgentSave({ harness: 'claude', fallbacks: ['agy'], tools: ['read', 'traces'] }, anyProgram), /Google Antigravity cannot have the traces tool: its help shows no per-call MCP option/);
   // Pi has no tools at all, which is said first.
   assert.throws(() => checkAgentSave({ harness: 'pi', tools: ['read', 'traces'] }, anyProgram), /Pi cannot have tools/);
   assert.equal(
     tracesChoiceLabel(),
-    'Read Langfuse traces (not available on Pi: agent-mut starts it without tools and MCP servers; Google Antigravity: it is not confirmed that it can be given only the trace server)',
+    "Read Langfuse traces (not available on Pi: one trace server per call, without the user's configuration, is not possible; Google Antigravity: its help shows no per-call MCP option, and whether --settings can give one was not determined)",
   );
 });
 
@@ -322,4 +326,131 @@ test('the calls are tool observations of the step; under metadata content they c
   assert.equal(hidden.input, undefined);
   assert.deepEqual(contentIn(quietTrace!), []);
   assert.ok(!JSON.stringify(quietTrace).includes('move-card'), 'no row of the result reached the trace');
+});
+
+// The column agent's step through the trace server of a CLI
+
+/** A reader that Langfuse limits. */
+class LimitedReader extends FakeLangfuseReader {
+  override async roots(): Promise<Observation[]> {
+    throw new RateLimited(45);
+  }
+
+  override async observations(): Promise<Observation[]> {
+    throw new RateLimited(45);
+  }
+}
+
+/** A reader whose list answers later than its trees, so that a second call would overtake the first. */
+class SlowListReader extends FakeLangfuseReader {
+  override async roots(...args: Parameters<FakeLangfuseReader['roots']>): Promise<Observation[]> {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return super.roots(...args);
+  }
+}
+
+const READS = [
+  { name: 'list_traces', input: { issue: 7 } },
+  { name: 'get_trace', input: { trace: 't00' } },
+];
+
+interface ClaudeLaunch {
+  args: string[];
+  env?: Record<string, string>;
+  input?: string;
+}
+
+/** Stands in for `claude`: it makes both reads of `READS` through its trace server, the second before the first answered. */
+function readingClaude(launches: ClaudeLaunch[]) {
+  return async (_command: string, args: string[], options: { env?: Record<string, string>; input?: string }) => {
+    launches.push({ args, env: options.env, input: options.input });
+    const { env } = JSON.parse(args[args.indexOf('--mcp-config') + 1]!).mcpServers[TRACE_SERVER];
+    const mcp = traceServer(env[TRACE_SOCKET_ENV], env[TRACE_TOKEN_ENV], options.env ?? process.env);
+    await mcp.request('tools/list');
+    await Promise.all(READS.map(({ name, input }) => mcp.request('tools/call', { name, arguments: input })));
+    await mcp.end();
+    return { code: 0, stdout: JSON.stringify({ structured_output: { body: 'Rewritten.', comment: 'Read the traces.' } }), stderr: '' };
+  };
+}
+
+/** Runs the Build column's agent with `traces` on `llm`, until its step is in the ledger. */
+async function tracedStep(llm: Llm, harness: string | undefined, reader = new FakeLangfuseReader()) {
+  issueTraces(reader, 2);
+  const langfuse = new RecordingLangfuse();
+  const space = workspace({ dir: gitProject(), llm, reader, langfuse, github: new FakeGitHub() });
+  space.store.saveAgent({ name: 'tracer', description: 'Reads traces.', instructions: 'Explain the last step.', tools: ['read', 'traces'], harness, dirty: true });
+  space.store.setFlow({ ...space.store.flow, columns: space.store.flow.columns.map((c) => (c.id === 'build' ? { ...c, agent: 'tracer' } : c)) }, { dirty: true });
+  const spec = space.store.createSpec({ title: 'Explain', body: 'Why did the build fail?' });
+  await space.act('spec.move', { card: spec.id, column: 'build' });
+  const ledger = () => space.store.steps().filter((entry) => entry.kind === 'step' && entry.agent === 'tracer');
+  await until(() => space.store.running.size === 0 && ledger().length > 0, { timeoutMs: 10_000 });
+  const [trace] = tracesNamed(langfuse, 'tracer');
+  const reads = trace!.observations.filter((o) => o.type === 'tool');
+  return { space, spec, langfuse, reads, ledger: ledger() };
+}
+
+test('each read through the CLI is recorded once, in call order, as one through the API, in the trace and in the step ledger', async () => {
+  const cli = await tracedStep(new ClaudeCli('sonnet', readingClaude([])), undefined, new SlowListReader());
+  const uses = READS.map(({ name, input }, i) => message({ stop_reason: 'tool_use', content: [{ type: 'tool_use', id: `t${i}`, name, input }] }));
+  const api = new AnthropicApi(fakeClient([...uses, message()]).client, Anthropic);
+  const direct = await tracedStep(new ClaudeCli('sonnet', async () => assert.fail('claude was started'), api), 'anthropic-api');
+
+  assert.deepEqual(cli.reads.map((o) => [o.name, o.ended]), [['list-traces', true], ['get-trace', true]]);
+  assert.deepEqual(cli.reads, direct.reads);
+  // What Steps shows and Insights counts, without the times, the harness and what only one of them reports.
+  const shown = (entries: typeof cli.ledger) =>
+    entries.map((entry) => {
+      const { kind, title, column, agent, attempt, outcome, reason } = entry as unknown as Record<string, unknown>;
+      return { kind, title, column, agent, attempt, outcome, reason };
+    });
+  assert.equal(cli.ledger.length, 1);
+  assert.deepEqual(shown(cli.ledger), shown(direct.ledger));
+});
+
+test('a slow, unreachable or rate-limited Langfuse gives the trace server the wording of the API', async () => {
+  const unreachable = new FakeLangfuseReader();
+  unreachable.failing = 'connect ECONNREFUSED';
+  for (const [reader, text] of [[new HangingReader(), TRACES_SLOW], [unreachable, TRACES_UNREADABLE], [new LimitedReader(), rateLimitMessage(45)]] as const) {
+    const tools = createTraceTools(reader, REPO, undefined, 20);
+    const bridge = await openTraceBridge(tools.execute);
+    const mcp = traceServer(bridge.socketPath, bridge.token);
+    try {
+      await mcp.request('tools/list');
+      for (const { name, input } of READS) {
+        assert.deepEqual(await tools.execute(name, input), { text, isError: true });
+        assert.deepEqual(await mcp.request('tools/call', { name, arguments: input }), { content: [{ type: 'text', text }], isError: true });
+      }
+      await mcp.end();
+    } finally {
+      await bridge.close();
+    }
+  }
+});
+
+test('the Langfuse keys are in no launch, prompt, step trace, Activity line or error message of a CLI step', async () => {
+  const names = ['LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY'];
+  const before = names.map((name) => process.env[name]);
+  const markers = ['pk-lf-marker-public', 'sk-lf-marker-secret'];
+  const secrets = [...markers, Buffer.from(markers.join(':')).toString('base64')];
+  try {
+    [process.env.LANGFUSE_PUBLIC_KEY, process.env.LANGFUSE_SECRET_KEY] = markers;
+    const launches: ClaudeLaunch[] = [];
+    // A Langfuse whose error text holds the keys.
+    const failing = new FakeLangfuseReader();
+    failing.failing = `401 for ${markers.join(':')}`;
+    const read = await tracedStep(new ClaudeCli('sonnet', readingClaude(launches)), undefined, failing);
+    // A step that fails because its trace server is never used.
+    const unused = await tracedStep(new ClaudeCli('sonnet', async () => ({ code: 0, stdout: '{"structured_output":{"body":"done"}}', stderr: 'server failed' })), undefined);
+
+    assert.equal(launches.length, 1);
+    assert.ok(launches[0]!.input);
+    assert.equal(read.reads.length, 2);
+    assert.match(unused.space.store.activity().map((e) => e.message).join('\n'), /The trace server did not work\./);
+    for (const { space, spec, langfuse, ledger } of [read, unused]) {
+      const seen = JSON.stringify([launches, langfuse.traces, space.store.activity(), ledger, space.store.getSpec(spec.id)]);
+      for (const secret of secrets) assert.ok(!seen.includes(secret), secret);
+    }
+  } finally {
+    names.forEach((name, i) => (before[i] === undefined ? delete process.env[name] : (process.env[name] = before[i])));
+  }
 });

@@ -415,6 +415,8 @@ export class ClaudeCli implements Llm {
       const said = cutText(result.stderr.trim(), 300);
       throw new FailureError(traceServerFailed({ outcome: 'nothing' }), `claude ran without asking the trace server for its tools${said ? `: ${said}` : ''}`);
     }
+    const lost = bridge?.lost();
+    if (lost) throw new FailureError(traceServerFailed({ outcome: 'nothing' }), `the connection to the trace server was dropped: ${lost}`);
     return output;
   }
 }

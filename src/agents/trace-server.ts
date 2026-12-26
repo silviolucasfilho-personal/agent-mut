@@ -44,7 +44,10 @@ await new Promise<void>((ready) => {
     for (const answer of waiting.values()) answer({ text: LOST, isError: true });
     waiting.clear();
   });
-  createInterface({ input: socket }).on('line', (line) => {
+  const replies = createInterface({ input: socket });
+  // Node may repeat the socket's error here; the socket's own listeners answer it.
+  replies.on('error', () => {});
+  replies.on('line', (line) => {
     const message = JSON.parse(line) as { ok?: boolean; id?: number; result?: Result };
     if (message.ok) {
       connected = true;

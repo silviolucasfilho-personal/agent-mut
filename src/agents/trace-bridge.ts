@@ -34,6 +34,11 @@ export interface TraceBridge {
   readonly token: string;
   /** Whether the server of the step connected with the token and the harness asked it for its tools. */
   ready(): boolean;
+  /**
+   * Why the bridge dropped an authenticated connection while the step ran, for the server log; undefined when it
+   * dropped none. A connection that its server closed does not count.
+   */
+  lost(): string | undefined;
   /** Closes the socket and removes its directory; calls that wait are not run and late results are dropped. */
   close(): Promise<void>;
 }
@@ -59,6 +64,7 @@ export async function openTraceBridge(call: (name: string, input: unknown) => Pr
   const connections = new Set<Socket>();
   let listed = false;
   let closed = false;
+  let lost: string | undefined;
   let queue: Promise<void> = Promise.resolve();
 
   const serve = (socket: Socket): void => {
@@ -68,6 +74,11 @@ export async function openTraceBridge(call: (name: string, input: unknown) => Pr
     const send = (message: unknown): void => {
       if (!closed && !socket.destroyed) socket.write(`${JSON.stringify(message)}\n`);
     };
+    // Ends the connection from this side. The step's server cannot read after that, so the step has to fail.
+    const drop = (why: string): void => {
+      if (authenticated && !closed) lost ??= why;
+      socket.destroy();
+    };
     const receive = (line: string): void => {
       let message: unknown;
       try {
@@ -75,7 +86,7 @@ export async function openTraceBridge(call: (name: string, input: unknown) => Pr
       } catch {
         message = undefined;
       }
-      if (!isPlain(message)) return void socket.destroy();
+      if (!isPlain(message)) return drop('a line was not a JSON object');
       if (!authenticated) {
         if (!sameToken(message.token, token)) return void socket.destroy();
         authenticated = true;
@@ -86,13 +97,13 @@ export async function openTraceBridge(call: (name: string, input: unknown) => Pr
         return;
       }
       const { id, name, input } = message;
-      if (typeof name !== 'string') return void socket.destroy();
+      if (typeof name !== 'string') return drop('a call named no tool');
       queue = queue.then(async () => {
         if (closed) return;
         try {
           send({ id, result: await call(name, input) });
-        } catch {
-          socket.destroy();
+        } catch (error) {
+          drop(`a call failed: ${(error as Error).message}`);
         }
       });
     };
@@ -104,7 +115,7 @@ export async function openTraceBridge(call: (name: string, input: unknown) => Pr
         buffer = buffer.slice(end + 1);
         receive(line);
       }
-      if (buffer.length > MAX_LINE) socket.destroy();
+      if (!socket.destroyed && buffer.length > MAX_LINE) drop(`a line was longer than ${MAX_LINE} characters`);
     });
     // A connection that breaks only ends itself.
     socket.on('error', () => {});
@@ -129,5 +140,5 @@ export async function openTraceBridge(call: (name: string, input: unknown) => Pr
     await close();
     throw error;
   }
-  return { socketPath, token, ready: () => listed, close };
+  return { socketPath, token, ready: () => listed, lost: () => lost, close };
 }

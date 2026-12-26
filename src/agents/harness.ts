@@ -51,8 +51,10 @@ const TRACE_SERVER_HARNESSES = ['claude'];
 
 /** Why each other harness that is offered cannot have the `traces` tool. */
 export const TRACES_UNAVAILABLE: Record<string, string> = {
-  pi: 'agent-mut starts it without tools and MCP servers',
-  agy: 'it is not confirmed that it can be given only the trace server',
+  // Pi 1.5.2 reads MCP servers from its settings files only, with no option for one run.
+  pi: "one trace server per call, without the user's configuration, is not possible",
+  // Antigravity 1.6.1: `agy mcp` changes the stored configuration; what `--settings` can set is not in its help.
+  agy: 'its help shows no per-call MCP option, and whether --settings can give one was not determined',
 };
 
 /** Why `tool` cannot be used on the harness `harnessId`, or undefined when it can. `traces` needs an `api` harness or a trace server. */

@@ -41,7 +41,7 @@ test('an agent on Google Antigravity may read and edit, but not read traces', ()
   assert.doesNotThrow(() => checkAgentSave({ harness: 'agy', tools: [] }, only('agy')));
   assert.doesNotThrow(() => checkAgentSave({ harness: 'agy', tools: ['read'] }, only('agy')));
   assert.doesNotThrow(() => checkAgentSave({ harness: 'agy', tools: ['read', 'edit'] }, only('agy')));
-  assert.throws(() => checkAgentSave({ harness: 'agy', tools: ['read', 'traces'] }, anyProgram), /Google Antigravity cannot have the traces tool: it is not confirmed that it can be given only the trace server\./);
+  assert.throws(() => checkAgentSave({ harness: 'agy', tools: ['read', 'traces'] }, anyProgram), /Google Antigravity cannot have the traces tool: its help shows no per-call MCP option, and whether --settings can give one was not determined\./);
   assert.throws(() => checkAgentSave({ harness: 'agy', tools: ['read'] }, only('claude')), /Google Antigravity is not installed/);
 });
 

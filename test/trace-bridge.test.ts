@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, statSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import type { ToolResult } from '../src/agents/api-tools.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import type { WorkRequest } from '../src/agents/llm.ts';
@@ -15,31 +12,11 @@ import { TRACE_SERVER, TRACE_SOCKET_ENV, TRACE_TOKEN_ENV, TRACE_TOOLS } from '..
 import { createTraceTools } from '../src/agents/trace-tools.ts';
 import { FailureError } from '../src/core/failures.ts';
 import { TRACES_UNREADABLE } from '../src/langfuse-commands.ts';
-import { FakeLangfuseReader } from './helpers.ts';
+import { FakeLangfuseReader, traceServer as server } from './helpers.ts';
 
 const REPO = 'owner/project';
-const SERVER = fileURLToPath(new URL('../src/agents/trace-server.ts', import.meta.url));
 
 const echo = async (name: string, input: unknown): Promise<ToolResult> => ({ text: `${name} ${JSON.stringify(input)}`, isError: false });
-
-/** A process of the trace server, spoken to as an MCP client would. */
-function server(socketPath: string, token: string) {
-  const child = spawn(process.execPath, [SERVER], { env: { ...process.env, [TRACE_SOCKET_ENV]: socketPath, [TRACE_TOKEN_ENV]: token }, stdio: ['pipe', 'pipe', 'pipe'] });
-  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-  const exited = new Promise<number | null>((resolve) => child.on('close', resolve));
-  let calls = 0;
-  return {
-    async request(method: string, params: Record<string, unknown> = {}): Promise<any> {
-      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: ++calls, method, params })}\n`);
-      return JSON.parse((await lines.next()).value!).result;
-    },
-    end(): Promise<number | null> {
-      child.stdin.end();
-      return exited;
-    },
-    exited,
-  };
-}
 
 /** What the bridge answers to these lines before it drops the connection or goes quiet. */
 function talk(socketPath: string, lines: unknown[]): Promise<string> {
@@ -93,6 +70,8 @@ test('the trace server lists only the two tools and passes the results of create
       }
       assert.equal(bridge.ready(), true);
       assert.equal(await mcp.end(), 0);
+      // The server closed the connection itself: nothing was lost.
+      assert.equal(bridge.lost(), undefined);
     } finally {
       await bridge.close();
     }
@@ -178,6 +157,43 @@ test('a step whose trace server is never used fails with the standard message', 
     assert.match(error.detail!, /server failed/);
     return true;
   });
+});
+
+test('a connection that the bridge drops after its token fails the step; the detail is for the server log only', async () => {
+  const broken = { ...createTraceTools(undefined, REPO), execute: async (): Promise<ToolResult> => Promise.reject(new Error('marker detail')) };
+  const cases = [
+    { traceTools: broken, input: {}, detail: /a call failed: marker detail/ },
+    // A call too long to be read.
+    { traceTools: createTraceTools(undefined, REPO), input: { card: 'x'.repeat(300_000) }, detail: /a line was longer than/ },
+  ];
+  for (const { traceTools, input, detail } of cases) {
+    const llm = new ClaudeCli('sonnet', async (_command, args) => {
+      const { env } = JSON.parse(args[args.indexOf('--mcp-config') + 1]!).mcpServers[TRACE_SERVER];
+      const mcp = server(env[TRACE_SOCKET_ENV], env[TRACE_TOKEN_ENV]);
+      await mcp.request('tools/list');
+      assert.equal((await mcp.request('tools/call', { name: 'list_traces', arguments: input })).isError, true);
+      await mcp.end();
+      return { code: 0, stdout: ANSWER, stderr: '' };
+    });
+    await assert.rejects(llm.work({ ...request, traceTools }), (error) => {
+      assert.ok(error instanceof FailureError);
+      assert.match(error.message, /^The trace server did not work\./);
+      assert.doesNotMatch(error.message, detail);
+      assert.match(error.detail!, detail);
+      return true;
+    });
+  }
+
+  // A line that is no JSON object, before the token and after it.
+  const bridge = await openTraceBridge(echo);
+  try {
+    await talk(bridge.socketPath, ['nonsense']);
+    assert.equal(bridge.lost(), undefined);
+    await talk(bridge.socketPath, [{ token: bridge.token }, 'nonsense']);
+    assert.match(bridge.lost()!, /not a JSON object/);
+  } finally {
+    await bridge.close();
+  }
 });
 
 test('the Langfuse keys reach neither claude nor the trace server', async () => {
