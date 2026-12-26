@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import type { JsonObject } from '../src/a2ui/protocol.ts';
 import { ACTIONS, actionNames } from '../src/agents/action-registry.ts';
 import { activityLines, parseActivity } from '../src/core/activity.ts';
+import { missingItem } from '../src/core/failures.ts';
 import { Store } from '../src/core/store.ts';
 import { applyChange, dryRun } from '../src/cli/change.ts';
 import { configOf, describeDifferences, diffConfig, diffLines, lookup, plan } from '../src/cli/config.ts';
@@ -178,6 +179,14 @@ test('a dry run that the checks refuse says why and changes nothing', async () =
   const refused = await dryRun({ store, github: undefined, llm: new FakeLlm() }, 'flow.save', { columns: [{ title: 'A', agentSel: ['no-such-agent'] }] });
   assert.equal(refused.code, 1);
   assert.match(refused.text, /The agent "no-such-agent" was not found\./);
+  assert.deepEqual(snapshot(store.projectDir), before);
+});
+
+test('a dry run of screens.apply with no preview to save reports the failure', async () => {
+  const store = new Store(tempProject());
+  const before = snapshot(store.projectDir);
+  const outcome = await dryRun({ store, github: undefined, llm: new FakeLlm() }, 'screens.apply', { screen: 'board' });
+  assert.deepEqual(outcome, { code: 1, text: `${missingItem({ outcome: 'nothing' }, 'preview').text}\nNothing was changed.` });
   assert.deepEqual(snapshot(store.projectDir), before);
 });
 

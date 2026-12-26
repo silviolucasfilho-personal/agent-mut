@@ -262,6 +262,8 @@ export async function customize(context: Context, screen: string, request: strin
     let changesOnly = '';
     // What was refused or left out.
     let failure: Failure | undefined;
+    // Set when `failure` also says that the workspace part could not be told apart.
+    let saysUnsent = false;
     if (layout) {
       const shown = dashboard.showCustomizePreview(screen, changes, cannotDo);
       failure = shown.failure;
@@ -271,6 +273,11 @@ export async function customize(context: Context, screen: string, request: strin
         outcome = outcomeText(shown);
         changesOnly = outcomeText({ lines: shown.lines, notApplied: [] });
         notApplied = outcomeText({ lines: [], notApplied: shown.notApplied });
+        // One message with one count: the workspace part is one more change that was left out.
+        if (failure && workspace && workspace.request === undefined) {
+          failure = unsentHandOff({ outcome: 'previewed', leftOut: shown.notApplied.length + 1 }, areaWords(workspace.areas), failure.why);
+          saysUnsent = true;
+        }
       }
     }
     // Applied when a preview came of it: the failure then says what was left out. A chat message is answered already.
@@ -297,7 +304,7 @@ export async function customize(context: Context, screen: string, request: strin
     const sent = layout ? workspace.request : request;
     const unsent = unsentHandOff(previewed ? { outcome: 'previewed', leftOut: 1 } : { outcome: 'nothing' }, areaWords(workspace.areas));
     if (from === 'chat') {
-      const notes = [failure ? '' : notApplied, failure ? '' : problem, ...(sent === undefined ? [unsent.text] : []), ...undone].filter(Boolean);
+      const notes = [failure ? '' : notApplied, failure ? '' : problem, ...(sent === undefined && !saysUnsent ? [unsent.text] : []), ...undone].filter(Boolean);
       return { ...(sent === undefined ? {} : { workspace: sent }), ...(failure ? { failure } : {}), notes };
     }
     // A preview that left something out: the failure message says it, so the banner does not list it too.
@@ -307,11 +314,13 @@ export async function customize(context: Context, screen: string, request: strin
     const before = [previewed ? `Previewed on this screen: ${previewed}.` : '', partial ? (from === 'command' ? '' : partial.text) : notApplied, problem].filter(Boolean);
     // A mixed answer that does not say which part is the workspace's: the layout part must not reach the chat.
     if (sent === undefined) {
-      const text = [...before, unsent.text, ...undone].join(' ');
-      context.answer?.(previewed !== '', unsent.text);
-      // Under the field, else in the status line; it is not an entry of the Activity log.
-      if (!(from === 'field' && dashboard.answerCustomize(screen, { text, chat: false, windowId, failed: true, ...held }))) dashboard.status(`⚠ ${text}`);
-      return { notes: [unsent.text, ...undone] };
+      // A failure that says it already is in `before` (the command line has it on stderr), answered and logged above.
+      const own = saysUnsent ? [] : [unsent.text];
+      const text = [...before, ...own, ...undone].join(' ');
+      if (!saysUnsent) context.answer?.(previewed !== '', unsent.text);
+      // Under the field, else in the status line; on its own it is not an entry of the Activity log.
+      if (!(from === 'field' && dashboard.answerCustomize(screen, { text, chat: false, windowId, failed: true, ...held }))) dashboard.status(saysUnsent && from === 'command' ? text : `⚠ ${text}`);
+      return { notes: [...own, ...undone] };
     }
     const changed = HAND_OFF.changes(areaWords(workspace.areas), layout ? sent : undefined);
     let handed: Awaited<ReturnType<typeof handToChat>>;

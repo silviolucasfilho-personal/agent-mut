@@ -156,10 +156,11 @@ export function partialRequest(changed: Changed, reasons: string): Failure {
 
 /**
  * The part of a Customize request that changes the workspace (`areas`, in words) could not be told apart from the rest,
- * so the chat got nothing.
+ * so the chat got nothing. `others` are the sentences on the changes that the same request left out besides.
  */
-export function unsentHandOff(changed: Changed, areas: string): Failure {
-  return partialRequest(changed, `Part of the request changes ${areas}, but it could not be told apart from the rest, so nothing was sent to the chat.`);
+export function unsentHandOff(changed: Changed, areas: string, others?: string): Failure {
+  const unsent = `Part of the request changes ${areas}, but it could not be told apart from the rest, so nothing was sent to the chat.`;
+  return partialRequest(changed, others === undefined ? unsent : `${others} ${unsent}`);
 }
 
 /** The sentences of Customize's hand-off to the chat that are not failures; a hand-off that fails is a `Failure`. */

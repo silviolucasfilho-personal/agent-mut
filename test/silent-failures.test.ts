@@ -205,6 +205,21 @@ test('act without a running workspace shares the changes of a partial failure, a
   assert.equal(shared.length, 1);
 });
 
+test('act without a running workspace does not share after a failure that has no status line', async (t) => {
+  const printed = serverLog(t);
+  const store = new Store(tempProject());
+  let shared = 0;
+  const shareNow = async (): Promise<undefined> => {
+    shared++;
+  };
+  // No web app listens on port 1. There is no preview to save.
+  const ctx = { values: {}, positionals: ['act', 'screens.apply', '{"screen":"board"}'], port: 1, store, github: undefined, langfuse: noopLangfuse, newLlm: () => new FakeLlm(), shareNow } as unknown as CommandContext;
+
+  assert.equal(await actCommand(ctx), 1);
+  assert.equal(shared, 0);
+  assert.ok(printed.some((line) => line.includes('The preview was not found.')), printed.join(''));
+});
+
 const columnsOf = (space: Space): object[] =>
   space.store.flow.columns.map((column) => ({ id: column.id, title: column.title, agentSel: [column.agent ?? 'none'], wip: '', closes: column.closes === true }));
 

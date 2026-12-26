@@ -566,6 +566,17 @@ test('a mixed answer that does not name the workspace part sends nothing to the 
   assert.ok(shownOn(s.surfaces, APP_SURFACE, 'board_tab').some((component) => component.id === 'sys_board_customize_save'));
 });
 
+test('a preview that left a change out and cannot tell the workspace part apart says so in one message with one count', async () => {
+  const s = space();
+  s.llm.customize = { ...mixed, changes: [...mixed.changes, { op: 'hide', target: 'nowhere' }], workspace: { areas: ['flow'] } };
+  await s.ask('board', 'add a column QA, hide the iteration row and hide the footer');
+  const message = 'Part of the request was not made. A part that the request names is not on this screen. Part of the request changes the flow, but it could not be told apart from the rest, so nothing was sent to the chat. The other changes are previewed and not saved, and 2 changes were left out. Ask again for the rest.';
+  const answer = answerOn(s.surfaces, 'board')!;
+  assert.ok(answer.startsWith('Previewed on this screen: ') && answer.endsWith(message), answer);
+  assert.equal(answer.split('Part of the request was not made.').length, 2, answer);
+  assert.equal(s.store.activity().filter((entry) => entry.message === message).length, 1);
+});
+
 test('parseAnswer reads the four kinds, and returns no operation', () => {
   const changes = [{ op: 'hide', target: 'a' }];
   assert.deepEqual(parseAnswer({ kind: 'layout', changes, workspace: { areas: ['flow'] } }), { changes });
