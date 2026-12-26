@@ -136,6 +136,25 @@ test('a push that fails after the issue was written names that change', async (t
   }
 });
 
+test('a push whose labels were written before the text failed does not claim that nothing changed', async (t) => {
+  const serverLog = captureServerLog(t);
+  for (const printed of PRINTED) {
+    const { store, github, id, issue } = await shared();
+    store.saveSpec({ ...store.getSpec(id)!, title: 'Sign in', column: 'build', dirty: true, updatedAt: 'later' });
+    const edit = github.editIssue.bind(github);
+    // As gh does it: the labels first, on their own, then the title and body.
+    github.editIssue = async (number, { addLabels, removeLabels }) => {
+      await edit(number, { addLabels, removeLabels });
+      return failWith(printed)();
+    };
+    const report = await syncAll(store, github);
+    assert.ok((await github.getIssue(issue)).labels.includes('flow:build'));
+    const text = standard(printed, { outcome: 'unknown' });
+    assert.deepEqual(report.notes, [`Spec "Sign in" was not shared: ${text}`]);
+    assertReported(store, serverLog, printed, text, 0);
+  }
+});
+
 test('a flow that was taken before a write failed names that change', async (t) => {
   const serverLog = captureServerLog(t);
   for (const printed of PRINTED) {

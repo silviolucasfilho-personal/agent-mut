@@ -133,6 +133,8 @@ class SpecChanges {
   private readonly specs = new Map<string, { fields: Set<SyncField>; failure?: string }>();
   /** The specs whose issue this sync has written to. */
   readonly written = new Set<string>();
+  /** The specs whose issue a failed call of this sync may have written to. */
+  readonly unsettled = new Set<string>();
 
   private entry(specId: string): { fields: Set<SyncField>; failure?: string } {
     let entry = this.specs.get(specId);
@@ -637,7 +639,11 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
     });
     const out = bodyToWrite(store.getSpec(spec.id)!, spec, remote!, text);
     if (text || out || addLabels.length > 0 || removeLabels.length > 0) {
-      const stored = await github.editIssue(issue, { title: text?.title, body: out?.body, addLabels, removeLabels });
+      const stored = await github.editIssue(issue, { title: text?.title, body: out?.body, addLabels, removeLabels }).catch((error: unknown) => {
+        // The labels are written first, on their own: they can be on the issue although the title or body was refused.
+        if (addLabels.length > 0 || removeLabels.length > 0) changes.unsettled.add(spec.id);
+        throw error;
+      });
       changes.written.add(spec.id);
       // Recorded at once: a failure below must not lose what GitHub now holds.
       const latest = store.getSpec(spec.id)!;
@@ -694,7 +700,8 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
 
 /** Notes a push that failed, with one text for the report and the trace. */
 function notShared(spec: Spec, error: unknown, report: SyncReport, changes: SpecChanges): void {
-  const why = githubText('sync', error, changes.written.has(spec.id) ? changedBy([`updated the issue of "${spec.title}"`]) : undefined);
+  const written = changes.written.has(spec.id) ? changedBy([`updated the issue of "${spec.title}"`]) : undefined;
+  const why = githubText('sync', error, changes.unsettled.has(spec.id) ? { outcome: 'unknown' } : written);
   report.notes.push(`Spec "${spec.title}" was not shared: ${why}`);
   changes.fail(spec.id, why);
 }

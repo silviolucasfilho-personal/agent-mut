@@ -599,8 +599,9 @@ test('a failed merge is reported and the spec stays in Review', async () => {
 test('a failure of GitHub while merging or commenting reads as the standard, with the raw output in the server log only', async (context) => {
   const serverLog: string[] = [];
   context.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
+  // A refused merge or a comment after an approval follows other writes, so neither says that nothing changed.
   for (const [printed, expected] of [
-    ['HTTP 422: Validation Failed', refusedRequest({ outcome: 'nothing' }, { reason: 'GitHub did not accept the request.' }).text],
+    ['HTTP 422: Validation Failed', refusedRequest({ outcome: 'unknown' }, { reason: 'GitHub did not accept the request.' }).text],
     ['error connecting to api.github.com', githubUnreachable({ outcome: 'unknown' }).text],
   ] as const) {
     const fail = async (): Promise<never> => {
@@ -624,6 +625,17 @@ test('a failure of GitHub while merging or commenting reads as the standard, wit
     }
     assert.ok(serverLog.some((line) => line.includes(printed)));
   }
+});
+
+test('a review comment that is refused after the merge names the merge', async (context) => {
+  context.mock.method(process.stderr, 'write', () => true);
+  const t = reviewing(['review', 'merge']);
+  t.github.commentPullRequest = async () => {
+    throw ghError('gh pr', 'HTTP 422: Validation Failed', 1);
+  };
+  await t.run();
+  const text = refusedRequest({ outcome: 'done', changes: ['merged the pull request'] }, { reason: 'GitHub did not accept the request.' }).text;
+  assert.equal(t.store.activity().filter((entry) => entry.message.includes(`could not comment on pull request #7: ${text}`)).length, 1, t.log());
 });
 
 /** Connects a critic to the Review column; its answers come from the queue of `llm.json`, the reviewer's from the worker. */

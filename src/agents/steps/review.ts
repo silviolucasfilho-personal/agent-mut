@@ -2,6 +2,8 @@
 // agent-mut first merges the base into the branch, then posts the review, merges when the rules allow,
 // and labels a rejected pull request for a person.
 
+import { changedBy } from '../../core/failures.ts';
+import type { Changed } from '../../core/failures.ts';
 import { checkMove } from '../../core/flow.ts';
 import type { Column } from '../../core/flow.ts';
 import { checkGuardrails, effectiveGuardrails } from '../../guardrails/check.ts';
@@ -293,17 +295,20 @@ export async function reviewPullRequest(context: Context, spec: Spec, column: Co
         outcome = `agent-mut merged it into \`${pullRequest.base}\`.${stacked}`;
       }
     } catch (error) {
-      // The merge may have been made with only its reply lost.
+      // The merge may have been made: its reply can be lost, and a call that follows it can be refused.
       // A public message is whole sentences; the text of any other error goes in parentheses.
-      outcome = isGitHubError(error) ? `Merging failed. ${githubText(agent.name, error)}` : `Merging failed (${errorMessage(error)}).`;
+      outcome = isGitHubError(error) ? `Merging failed. ${githubText(agent.name, error, { outcome: 'unknown' })}` : `Merging failed (${errorMessage(error)}).`;
     }
   }
   const review = `${approved ? 'Approved' : 'Changes requested'} at \`${oid.slice(0, 7)}\`. ${comment}`;
   const posted = `**${agent.name}** (agent-mut agent): ${review}\n\n${outcome}`;
   context.progress?.('post-review');
+  // What a refused comment cannot deny: a pushed merge of the base, the merge, or, after an approval, the label taken off.
+  const written: Changed | undefined =
+    context.changes?.length && (merged || !approved) ? changedBy(context.changes) : approved ? { outcome: 'unknown' } : undefined;
   await tracedPart(context.trace, 'post-review', { input: posted, metadata: stepMetadata({ pull_request: pullRequest.number }) }, () => github.commentPullRequest(pullRequest.number, posted), () => ({
     metadata: { outcome: approved ? 'approved' : 'rejected' },
-  })).then(() => noteChange(context, 'posted the review on the pull request')).catch((error) => logStep(context, agent.name, `could not comment on pull request #${pullRequest.number}: ${githubText(agent.name, error)}`, context.traceId));
+  })).then(() => noteChange(context, 'posted the review on the pull request')).catch((error) => logStep(context, agent.name, `could not comment on pull request #${pullRequest.number}: ${githubText(agent.name, error, written)}`, context.traceId));
   if (!approved) {
     await labelHumanNeeded(github, pullRequest.number);
     commands.push('gh label create', 'gh pr edit');

@@ -18,8 +18,9 @@ A sync, the GitHub Project, the posting of comments and the role line word a fai
 words that say what failed (`githubText` in `src/github/failure.ts`). "What was changed" names what had been written by
 then when that is known; with nothing recorded, a refusal reads "Nothing was changed." and GitHub not reachable reads
 "It is not known whether anything changed."
-Where a write may have been made that is not tracked (run issues, the "Human needed" field, the old Status options), it
-reads so after a refusal too.
+Where a write may have been made that is not tracked (run issues, the "Human needed" field, the old Status options, a
+push of a spec that was changing labels, a merge of a pull request, taking a label off a pull request, the review comment
+after an approval that did not merge), it reads so after a refusal too.
 
 A failed step shows the same message on the card, in the Activity log (after the spec's name) and in the issue comment.
 "What was changed" names what the step had saved when it failed. Failures of GitHub, and a step that was stopped on
