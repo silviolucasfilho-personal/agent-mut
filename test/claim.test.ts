@@ -13,6 +13,7 @@ import type { BusOptions } from '../src/bus/bus.ts';
 import { encodeComment, parseComment } from '../src/bus/marker.ts';
 import { bus as busCommand } from '../src/cli/commands.ts';
 import { postAction } from '../src/cli/live.ts';
+import { githubUnreachable } from '../src/core/failures.ts';
 import { Store } from '../src/core/store.ts';
 import type { Tool } from '../src/core/store.ts';
 import { GitHubRateLimitError, GitHubUnreachableError } from '../src/github/gh.ts';
@@ -300,7 +301,8 @@ test('a move with a stale cache is refused, and one whose reply was lost can be 
   // The writes of the move: the refresh of the peer, then the claim.
   w.github.loseReplyAt = w.github.counts.writes + 2;
   await w.act('spec.move', { card: w.id, column: 'build' });
-  assert.match(w.status(), /reply was lost/);
+  // The write reached GitHub and only its reply was lost, so the message does not say that nothing was changed.
+  assert.equal(w.status(), `⚠ ${githubUnreachable({ outcome: 'unknown' }).text}`);
   assert.equal(w.column(), 'backlog');
   await w.act('spec.move', { card: w.id, column: 'build' });
   assert.deepEqual([w.column(), open(w.github)], ['build', ['p-web']]);

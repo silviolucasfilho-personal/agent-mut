@@ -10,7 +10,7 @@ import type { Git } from '../core/iteration.ts';
 import { UsageSum, roundSeconds } from '../core/ledger.ts';
 import { FailureError, refusalError, refusedRequest, reportFailure, unexpectedFailure, unreadableAnswer, missingItem, modelFailure } from '../core/failures.ts';
 import type { Changed, Failure } from '../core/failures.ts';
-import { githubFailure } from '../github/failure.ts';
+import { githubFailure, githubRefused } from '../github/failure.ts';
 import { isGitHubError } from '../github/gh.ts';
 import { cutText } from '../core/local-paths.ts';
 import { Refusal } from '../core/refusal.ts';
@@ -337,8 +337,10 @@ export class Runtime {
       }
       if (isGitHubError(error)) {
         dashboard.redrawBoard();
-        // A sync writes as it goes and keeps no list of it, so what it changed before the failure is not known.
-        const changed: Changed = applied ? { outcome: 'done', changes: request.changes } : { outcome: action.name === 'sync.run' ? 'unknown' : 'nothing' };
+        // With no recorded change, nothing is known when GitHub did not answer: a write may have arrived and only its
+        // reply been lost. A sync writes as it goes and keeps no list of it, so for it that holds after a refusal too.
+        const unknown = !githubRefused(error) || action.name === 'sync.run';
+        const changed: Changed = applied ? { outcome: 'done', changes: request.changes } : { outcome: unknown ? 'unknown' : 'nothing' };
         failAction(request, entry.agent.name, githubFailure(error, changed), { applied, detail: error });
         return applied;
       }
