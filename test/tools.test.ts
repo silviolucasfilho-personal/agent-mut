@@ -9,6 +9,7 @@ import { HarnessError } from '../src/agents/harness.ts';
 import { Checkout, branchName, pruneStaleWorktrees } from '../src/agents/repo.ts';
 import { boardData } from '../src/agents/views/data.ts';
 import { Bus } from '../src/bus/bus.ts';
+import { unexpectedFailure } from '../src/core/failures.ts';
 import { Store, normalizeTools } from '../src/core/store.ts';
 import type { Tool } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
@@ -560,6 +561,20 @@ test('an agent with run publishes when every command passes, and the results go 
   assert.match(w.spec().body, /## Check results\n\nCommit `[0-9a-f]{7}`: all checks passed\./);
   assert.ok(w.spec().pendingComments.some((c) => /## Check results/.test(c)));
   assert.match(w.log(), /ran the checks on "Add a greeting".*passed/);
+});
+
+test('a step that fails after its commit says what was saved, not that nothing changed', async () => {
+  // The check fails, so the builder runs again, and that second call of the model fails.
+  const w = checked([1]);
+  const first = w.llm.worker;
+  let calls = 0;
+  w.llm.worker = (request) => {
+    if (++calls > 1) throw new Error('boom');
+    return first(request);
+  };
+  await w.run();
+  const { text } = unexpectedFailure({ outcome: 'done', changes: ['committed changes on a local branch', 'wrote the check results into the spec'] });
+  assert.ok(w.store.activity().some((entry) => entry.message.includes(text)), w.log());
 });
 
 test('a claim lost while the checks run writes and publishes nothing', async () => {

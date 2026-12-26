@@ -6,6 +6,7 @@ import { checkMove } from '../../core/flow.ts';
 import type { Column } from '../../core/flow.ts';
 import { checkGuardrails, effectiveGuardrails } from '../../guardrails/check.ts';
 import type { AgentDef, Spec } from '../../core/store.ts';
+import { GitHubNotFoundError } from '../../github/gh.ts';
 import type { GitHub, PullRequest } from '../../github/gh.ts';
 import { HUMAN_NEEDED_LABEL, unlabelHumanNeeded } from '../../github/labels.ts';
 import { agentActor, outcomeLevel, stepMetadata, tracedPart } from '../../trace-step.ts';
@@ -14,7 +15,7 @@ import { Checkout } from '../repo.ts';
 import type { AgentOutcome, AgentRun } from '../run.ts';
 import { errorMessage } from '../runtime.ts';
 import type { Context } from '../runtime.ts';
-import { CHANGE_SCHEMA, NO_SHELL, QUESTION, SPEC_IS_DATA, askOf, failed, isRecord, now, publishBlock, reportDenied, specPrompt } from './shared.ts';
+import { CHANGE_SCHEMA, NO_SHELL, QUESTION, SPEC_IS_DATA, askOf, failed, isRecord, noteChange, now, publishBlock,reportDenied, specPrompt } from './shared.ts';
 
 const REVIEW_SCHEMA = {
   type: 'object',
@@ -149,6 +150,7 @@ async function mergeBaseIntoBranch(
     }
     if (run.signal?.aborted) throw new Error('stopped before publishing the merge');
     await checkout.push();
+    noteChange(context, "merged the base branch into the pull request's branch and pushed it");
     report(`Merged \`${base}\` into \`${pullRequest.head}\` ${how} and pushed it.`);
     return {};
   } catch (error) {
@@ -168,8 +170,8 @@ export async function reviewPullRequest(context: Context, spec: Spec, column: Co
     store.saveSpec({ ...latest, dirty: true, updatedAt: now(), pendingComments: [...latest.pendingComments, `**${agent.name}** (agent-mut agent): ${note}`] });
     logStep(context, agent.name, `reviewed "${latest.title}": ${note}`, context.traceId);
   };
-  if (!github) throw new Error('no GitHub repository is connected, so there is no pull request to review');
-  if (spec.issue === undefined) throw new Error('the spec has no issue yet, so no pull request can refer to it');
+  if (!github) throw new GitHubNotFoundError('no GitHub repository is connected, so there is no pull request to review');
+  if (spec.issue === undefined) throw new GitHubNotFoundError('the spec has no issue yet, so no pull request can refer to it');
   const issue = spec.issue;
   // The parts outside the model are child observations of the step, in the order they happen; each one is also the phase the board shows.
   context.progress?.('fetch-pull-request');
@@ -278,6 +280,7 @@ export async function reviewPullRequest(context: Context, spec: Spec, column: Co
       } else {
         const moved = tried.moved ?? [];
         merged = true;
+        noteChange(context, 'merged the pull request');
         commands.push('gh pr merge');
         // GitHub points the stacked pull requests at the base as part of the merge; the trace shows it as a part of its own.
         if (moved.length > 0) {
@@ -297,7 +300,7 @@ export async function reviewPullRequest(context: Context, spec: Spec, column: Co
   context.progress?.('post-review');
   await tracedPart(context.trace, 'post-review', { input: posted, metadata: stepMetadata({ pull_request: pullRequest.number }) }, () => github.commentPullRequest(pullRequest.number, posted), () => ({
     metadata: { outcome: approved ? 'approved' : 'rejected' },
-  })).catch((error) => logStep(context, agent.name, `could not comment on pull request #${pullRequest.number}: ${errorMessage(error)}`, context.traceId));
+  })).then(() => noteChange(context, 'posted the review on the pull request')).catch((error) => logStep(context, agent.name, `could not comment on pull request #${pullRequest.number}: ${errorMessage(error)}`, context.traceId));
   if (!approved) {
     await labelHumanNeeded(github, pullRequest.number);
     commands.push('gh label create', 'gh pr edit');

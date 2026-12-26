@@ -11,6 +11,7 @@ import type { Judge, Judgement, Submission } from '../src/agents/session-work.ts
 import { stepsData } from '../src/agents/views/data.ts';
 import { specHash } from '../src/bus/baseline.ts';
 import { Bus } from '../src/bus/bus.ts';
+import { unexpectedFailure } from '../src/core/failures.ts';
 import { HUMAN_LABEL, columnLabel, effectiveBudgets } from '../src/core/flow.ts';
 import { DEFAULT_STEPS_FILTER, buildStepsView } from '../src/core/stepsView.ts';
 import { Store } from '../src/core/store.ts';
@@ -658,6 +659,22 @@ test('a hand-in that reaches the round limit of the column marks the spec "human
   assert.ok((await s.github.getIssue(s.issue)).labels.includes(HUMAN_LABEL));
   assert.equal((await s.one.bus.claimRecord(s.issue, s.claim))!.released, 'handed_in');
   assert.equal(await s.one.bus.stepBaseline(s.issue, 'plan'), undefined);
+});
+
+test('committed work: checks that cannot run give a failure message, with the raw error in the server log only', async (t) => {
+  const written = t.mock.method(process.stderr, 'write', () => true);
+  const s = await gated('build');
+  commit(s.path, 'one.txt');
+  // The directory for the copy of the files does not exist.
+  Object.assign(s.one.checks, { baseDir: join(s.path, 'no-such-dir') });
+  assert.equal((await s.hand()).kind, 'human');
+  const message = unexpectedFailure({ outcome: 'nothing' }).text;
+  assert.equal(s.spec().humanNeeded, message);
+  assert.equal(s.store.activity().filter((entry) => entry.message.includes(message)).length, 1);
+  assert.ok(s.spec().pendingComments.concat((await s.github.getIssue(s.issue)).body).every((text) => !text.includes('ENOENT')));
+  assert.doesNotMatch(JSON.stringify(s.store.activity()), /ENOENT|no-such-dir/);
+  assert.match(written.mock.calls.map((call) => String(call.arguments[0])).join(''), /ENOENT.*no-such-dir/);
+  assert.equal(s.github.pullRequests.length, 0);
 });
 
 test('committed work: a failed check answers like `changes`, then the pull request opens and the card moves', async () => {

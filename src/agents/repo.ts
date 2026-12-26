@@ -6,6 +6,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
+import { Refusal } from '../core/refusal.ts';
 import { run } from '../github/gh.ts';
 import type { ChangedFile } from '../guardrails/check.ts';
 
@@ -111,7 +112,9 @@ async function sessionEnv(projectDir: string, path: string): Promise<{ env: Reco
 async function sessionBranch(path: string, branch: string, env: { env: Record<string, string> }): Promise<string> {
   const head = (await git(path, ['symbolic-ref', '--short', '-q', 'HEAD'], env).catch(() => '')).trim();
   if (head === '') {
-    throw new Error(`The checkout ${path} has a detached HEAD. Put its commits on the branch ${branch} and check that branch out there, then try again.`);
+    const advice = `Put its commits on the branch ${branch} and check that branch out there, then try again.`;
+    // The public message of a failed step leaves the path out; it is in the server log.
+    throw new Refusal(`The checkout ${path} has a detached HEAD. ${advice}`, { reason: `A checkout of the spec has a detached HEAD. ${advice}` });
   }
   return head;
 }
@@ -151,7 +154,7 @@ export class Checkout {
    */
   static async open(projectDir: string, name: string, branch?: string, startPoint = 'HEAD'): Promise<Checkout> {
     if (!(await gitOk(projectDir, ['rev-parse', '--verify', '--quiet', 'HEAD']))) {
-      throw new Error('agents with tools need a git repository with at least one commit');
+      throw new Refusal('Agents with tools need a git repository with at least one commit.');
     }
     const path = join(projectDir, '.agent-mut', 'worktrees', name);
     let restarted = false;

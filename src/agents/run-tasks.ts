@@ -5,6 +5,7 @@
 import { HeldError, LeaseLostError, MAX_BODY } from '../bus/bus.ts';
 import type { ClaimRecord, Delegation } from '../bus/bus.ts';
 import { BudgetStop, specLimitReached } from '../core/budget.ts';
+import { logDetail } from '../core/failures.ts';
 import { effectiveBudgets } from '../core/flow.ts';
 import { UsageSum, cutReason } from '../core/ledger.ts';
 import { cutText } from '../core/local-paths.ts';
@@ -93,7 +94,10 @@ export async function doTask(context: Context, found: Delegation, run: TaskRun):
 
   const started = Date.now();
   const usage = new UsageSum();
-  const chain = new HarnessChain(harnessList(agent), context.lookup, (_next, why) => store.log(agent.name, why));
+  const chain = new HarnessChain(harnessList(agent), context.lookup, (_next, why, detail) => {
+    store.log(agent.name, why);
+    logDetail(agent.name, detail);
+  });
   let ran = false;
   // A task that no harness can run is a failed step too, as for a column, though no model run is counted for it.
   let unavailable = false;

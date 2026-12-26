@@ -48,6 +48,8 @@ export interface AgentOutcome {
   ok: boolean;
   /** Why the agent could not finish; set when `ok` is false or an approved pull request was not merged. */
   reason?: string;
+  /** Set when `reason` is a public failure message that is in the Activity log already: it is not cut or logged again. */
+  publicFailure?: boolean;
   /** The question for a person, when the agent judged that one is needed. */
   ask?: string;
   /** The questions behind `ask`, already sanitized. Without them `ask` becomes one free-text question. */
@@ -486,7 +488,7 @@ export class RunController {
       rounds = result.rounds;
       switch (result.kind) {
         case 'human':
-          return this.parked(runId, specId, result.reason);
+          return this.parked(runId, specId, result.reason, outcome?.publicFailure);
         case 'moved':
           this.step(runId, `moved to ${result.to.title}`, specId, undefined, true);
           feedback = result.feedback;
@@ -566,9 +568,13 @@ export class RunController {
     await this.parked(runId, specId, reason);
   }
 
-  /** Records that the spec is marked "human needed" and gives up its claim. */
-  private async parked(runId: string, specId: string, reason: string): Promise<void> {
-    this.step(runId, `marked "human needed": ${reason}`, specId, undefined, true);
+  /**
+   * Records that the spec is marked "human needed" and gives up its claim. A failure that is `logged` already is not
+   * written to the Activity log a second time.
+   */
+  private async parked(runId: string, specId: string, reason: string, logged = false): Promise<void> {
+    const mark = 'marked "human needed"';
+    this.step(runId, `${mark}: ${reason}`, specId, undefined, true, logged ? mark : undefined);
     await this.release(runId, specId);
   }
 
@@ -712,14 +718,14 @@ export class RunController {
   // The record
 
   /** Adds a step to the record and the activity log; with `comment`, also to the spec's issue. */
-  private step(runId: string, message: string, specId?: string, commands?: string[], comment = false): void {
+  private step(runId: string, message: string, specId?: string, commands?: string[], comment = false, activity = message): void {
     const { store } = this.context;
     const run = store.getRun(runId);
     if (!run) return;
     const entry = { time: now(), ...(specId ? { spec: specId } : {}), message, ...(commands && commands.length > 0 ? { commands } : {}) };
     store.saveRun({ ...run, steps: [...run.steps, entry] });
     const title = specId ? ` "${store.getSpec(specId)?.title ?? specId}"` : '';
-    store.log('run', `${runId}${title}: ${message}${commands && commands.length > 0 ? ` (ran ${commands.join(', ')})` : ''}`);
+    store.log('run', `${runId}${title}: ${activity}${commands && commands.length > 0 ? ` (ran ${commands.join(', ')})` : ''}`);
     if (comment && specId) this.comment(specId, `**agent-mut run ${runId}**: ${message}`);
   }
 

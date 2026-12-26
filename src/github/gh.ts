@@ -73,6 +73,12 @@ export class GitHubRateLimitError extends Error {}
 /** HTTP 404: it is not there, or the repository does not have the feature. */
 export class GitHubNotFoundError extends Error {}
 
+/** Whether the error is a failure of GitHub: of a `gh` call, or of a git command that talks to the remote. */
+export function isGitHubError(error: unknown): boolean {
+  if (error instanceof GitHubUnreachableError || error instanceof GitHubRateLimitError || error instanceof GitHubNotFoundError) return true;
+  return error instanceof Error && /^(gh( [\w-]+)* (failed: |was stopped \()|spawn gh |git (push|fetch|ls-remote) failed: )/.test(error.message);
+}
+
 /** The error of a failed `gh` call, told apart by what gh printed. */
 export function ghError(what: string, stderr: string, code: number): Error {
   const message = `${what} failed: ${stderr.trim() || `exit ${code}`}`;

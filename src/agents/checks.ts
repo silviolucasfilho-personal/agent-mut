@@ -142,7 +142,8 @@ export interface CheckStep {
 
 export type CheckRun =
   | { status: 'none' }
-  | { status: 'cannot'; reason: string }
+  /** `reason` may be shown; `detail` is the raw text of an error, for the server log only. */
+  | { status: 'cannot'; reason: string; detail?: string }
   | { status: 'done'; commit: string; passed: boolean; steps: CheckStep[]; failed?: CheckStep };
 
 /** What `runChecks` needs of a checkout. */
@@ -235,7 +236,7 @@ export async function runChecks(source: ArchiveSource, checks: Checks, options: 
     }
     return { status: 'done', commit, passed: true, steps };
   } catch (error) {
-    return { status: 'cannot', reason: `The checks could not run: ${error instanceof Error ? error.message : String(error)} Nothing was published.` };
+    return { status: 'cannot', reason: 'The checks could not run, so nothing was published.', detail: error instanceof Error ? error.message : String(error) };
   } finally {
     if (base) rmSync(base, { recursive: true, force: true });
   }

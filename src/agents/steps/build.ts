@@ -3,6 +3,7 @@
 
 import { specLimitReached } from '../../core/budget.ts';
 import { markedSince } from '../../core/conflict.ts';
+import { changedBy, logDetail, unexpectedFailure } from '../../core/failures.ts';
 import { effectiveBudgets } from '../../core/flow.ts';
 import type { Column } from '../../core/flow.ts';
 import { checkGuardrails, effectiveGuardrails } from '../../guardrails/check.ts';
@@ -18,14 +19,15 @@ import type { AgentOutcome, AgentRun } from '../run.ts';
 import { errorMessage } from '../runtime.ts';
 import type { Context } from '../runtime.ts';
 import { readUsage } from './column.ts';
-import { CHANGE_SCHEMA, NO_SHELL, SPEC_IS_DATA, askOf, failed, isRecord, now, publishBlock, reportDenied, specPrompt, startPoint } from './shared.ts';
+import { CHANGE_SCHEMA, NO_SHELL, SPEC_IS_DATA, askOf, failed, isRecord, noteChange, now, publishBlock,reportDenied, specPrompt, startPoint } from './shared.ts';
 
 /**
  * Runs the flow's checks on the committed change of an agent with the `run` tool. Returns why the
  * change must not be published (`block`: no sandbox or the checks could not run), or the command
  * that failed (`failed`); an empty answer means every command passed, or the flow declares none.
+ * `failure` is set when `block` is a failure message: an error kept the checks from running.
  */
-async function verifyChange(context: Context, spec: Spec, agent: AgentDef, checkout: Checkout): Promise<{ block?: string; failed?: CheckStep }> {
+async function verifyChange(context: Context, spec: Spec, agent: AgentDef, checkout: Checkout): Promise<{ block?: string; failure?: string; failed?: CheckStep }> {
   const { store } = context;
   // Each command is a `run-command` below `run-install` or `run-checks` in the step's trace.
   const observer = checksObserver(context.trace);
@@ -56,6 +58,12 @@ async function verifyChange(context: Context, spec: Spec, agent: AgentDef, check
   }
   const latest = store.getSpec(spec.id);
   if (result.status === 'cannot') {
+    // An error: its message is in the caller's line about the step, so it gets no Activity line of its own.
+    if (result.detail !== undefined) {
+      logDetail(agent.name, result.detail);
+      const { text } = unexpectedFailure(changedBy(context.changes ?? []));
+      return { block: text, failure: text };
+    }
     logStep(context, agent.name, `did not publish "${spec.title}": ${result.reason}`, context.traceId);
     return { block: result.reason };
   }
@@ -70,13 +78,17 @@ async function verifyChange(context: Context, spec: Spec, agent: AgentDef, check
       dirty: true,
       pendingComments: [...latest.pendingComments, `**${agent.name}** (agent-mut agent): ran the project's checks.\n\n${section}`],
     });
+    if (!discarded) noteChange(context, 'wrote the check results into the spec');
   }
   logStep(context, agent.name, `ran the checks on "${spec.title}" at ${result.commit.slice(0, 7)}: ${result.passed ? 'passed' : `failed at \`${commandText(result.failed!.command)}\``}`, context.traceId);
   return result.passed ? {} : { failed: result.failed };
 }
 
-/** What became of committed work: a failed check, or what happened to it and whether a pull request holds it. */
-export type Published = { failed: CheckStep } | { failed?: undefined; outcome: string; ready: boolean; description: string };
+/**
+ * What became of committed work: a failed check, or what happened to it and whether a pull request holds it.
+ * `failure` is the public message of a failure that `outcome` holds.
+ */
+export type Published = { failed: CheckStep } | { failed?: undefined; outcome: string; ready: boolean; description: string; failure?: string };
 
 /**
  * What follows the commit of a change: the project's checks (for an agent with `run`), the publish rules, the push and
@@ -97,11 +109,11 @@ export async function checkAndPublish(
   const branch = checkout.branch!;
   const onBranch = { metadata: stepMetadata({ branch }) };
   const { changed, comment } = change;
-  const kept = (why: string): Published => ({ outcome: `${changed} ${why} The commit is on the local branch.`, ready: false, description: '' });
+  const kept = (why: string, failure?: string): Published => ({ outcome: `${changed} ${why} The commit is on the local branch.`, ready: false, description: '', failure });
   // The project's checks run between the local commit and the push; a change that fails them is not published.
-  const verdict: { block?: string; failed?: CheckStep } = agent.tools.includes('run') ? await verifyChange(context, spec, agent, checkout) : {};
+  const verdict: { block?: string; failure?: string; failed?: CheckStep } = agent.tools.includes('run') ? await verifyChange(context, spec, agent, checkout) : {};
   if (verdict.failed) return { failed: verdict.failed };
-  if (verdict.block) return kept(verdict.block);
+  if (verdict.block) return kept(verdict.block, verdict.failure);
   // The one check between the local commit and the push; a blocked change keeps its local branch.
   const reasons = agent.tools.includes('publish') ? checkGuardrails(await checkout.changes(), effectiveGuardrails(store.flow.guardrails)) : [];
   const blocked = publishBlock(context, agent, reasons);
@@ -114,6 +126,7 @@ export async function checkAndPublish(
     context.progress?.('publish-branch');
     await tracedPart(context.trace, 'publish-branch', onBranch, () => checkout.push());
     commands.push('git push');
+    noteChange(context, 'pushed the branch to GitHub');
     context.progress?.('open-pull-request');
     const description = [
       spec.issue === undefined ? `This spec (${spec.id}) has no GitHub issue yet.` : `Closes #${spec.issue}.`,
@@ -136,6 +149,7 @@ export async function checkAndPublish(
       (opened) => ({ output: opened.url, metadata: stepMetadata({ pull_request: /\/pull\/(\d+)/.exec(opened.url)?.[1] }) }),
     );
     commands.push('gh pr create');
+    noteChange(context, 'opened a pull request');
     return { outcome: `${changed} Pull request: ${pullRequest.url}`, ready: true, description };
   } catch (error) {
     return kept(`Publishing failed (${errorMessage(error)}).`);
@@ -157,6 +171,8 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
   let asked: Pick<AgentOutcome, 'ask' | 'questions'>;
   // Whether there is a pull request on GitHub for the reviewer to read.
   let ready = false;
+  // The public message of a failure that the outcome holds: then it is the reason of the step, whole.
+  let failure: string | undefined;
   let denied: string[] = [];
   const commands: string[] = [];
   // What the critics of the column read: the diff of the branch and the description of the pull request.
@@ -200,7 +216,10 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
         () => checkout.commit(`${spec.title}\n\n${reference}Written by the agent-mut agent "${agent.name}".\n`),
         (files) => ({ metadata: stepMetadata({ files: files.length }) }),
       );
-      if (committed.length > 0) commands.push('git commit');
+      if (committed.length > 0) {
+        commands.push('git commit');
+        noteChange(context, 'committed changes on a local branch');
+      }
       // An earlier run may have left commits on the branch that were never published.
       const { files, published } = await checkout.ahead();
       if (files.length === 0) {
@@ -234,7 +253,7 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
           store.setHumanNeeded(spec.id, `the check \`${command}\` failed${reached ? ` and ${reached}` : ''}`);
           outcome = `${changed} The check \`${command}\` failed${reached ? ` and the limit was reached (${reached})` : ''}, so nothing was pushed. The commit is on the local branch.`;
         } else {
-          ({ outcome, ready, description } = sent);
+          ({ outcome, ready, description, failure } = sent);
         }
       }
       break;
@@ -253,5 +272,5 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
   store.saveSpec({ ...latest, dirty: true, updatedAt: now(), pendingComments: [...latest.pendingComments, `**${agent.name}** (agent-mut agent): ${note}`] });
   logStep(context, agent.name, `worked on "${latest.title}": ${note}`, context.traceId);
   const output = [`<pull_request_description>`, description || note, `</pull_request_description>`, '', '<diff>', diff || '(no changes)', '</diff>'].join('\n');
-  return { ok: ready, reason: ready ? undefined : outcome, output, ...asked, denied, commands };
+  return { ok: ready, reason: ready ? undefined : (failure ?? outcome), ...(failure ? { publicFailure: true } : {}), output, ...asked, denied, commands };
 }

@@ -5,6 +5,7 @@ import type { FailureKind, ProgramLookup } from '../src/agents/harness.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
 import { configOf } from '../src/cli/config.ts';
+import { modelUnavailable } from '../src/core/failures.ts';
 import { Store } from '../src/core/store.ts';
 import { parseAgentIssue, renderAgentIssue } from '../src/github/agent-issue.ts';
 import { syncAll } from '../src/github/sync.ts';
@@ -136,12 +137,16 @@ async function step(llm: FakeLlm, lookup: ProgramLookup = anyProgram, single = f
   return { store: space.store, line: appended[0]! };
 }
 
-test('a list runs on agy when claude is not installed, without the model, and the step says so', async () => {
+test('a list runs on agy when claude is not installed, without the model, and the step says so', async (t) => {
+  const written = t.mock.method(process.stderr, 'write', () => true);
   const llm = new Failing({});
   const { line, store } = await step(llm, only('agy'));
   assert.deepEqual([llm.requests.length, llm.requests[0]!.harness, llm.requests[0]!.model], [1, 'agy', undefined]);
   assert.deepEqual([line.harness, line.model, line.outcome], ['agy', undefined, 'done']);
-  assert.match(activity(store), /Claude Code is not available .*; trying Google Antigravity/);
+  assert.match(activity(store), /Claude Code is not available; trying Google Antigravity/);
+  // The text of the harness's error is in the server log only.
+  assert.doesNotMatch(activity(store), /was not found on the PATH/);
+  assert.match(written.mock.calls.map((call) => String(call.arguments[0])).join(''), /Claude Code is not installed: the `claude` program was not found on the PATH\./);
 });
 
 test('a list moves on when a harness is out of credit; only the first entry gets the model', async () => {
@@ -158,11 +163,14 @@ test('any other failure does not fall back', async () => {
   assert.deepEqual([line.harness, line.model, line.outcome], ['claude', 'm1', 'failed']);
 });
 
-test('when no harness of the list can run, the step fails and names each one', async () => {
+test('when no harness of the list can run, the step fails and the server log names each one', async (t) => {
+  const written = t.mock.method(process.stderr, 'write', () => true);
   const llm = new Failing({ claude: new HarnessError('not logged in', 'not-signed-in'), agy: new HarnessError('quota exceeded', 'out-of-credit') });
   const { line } = await step(llm);
   assert.equal(line.outcome, 'failed');
-  assert.match(line.reason!, /No harness of the list can run\. Claude Code: not logged in; Google Antigravity: quota exceeded/);
+  assert.equal(line.reason, modelUnavailable({ outcome: 'nothing' }).text);
+  const serverLog = written.mock.calls.map((call) => String(call.arguments[0])).join('');
+  assert.match(serverLog, /No harness of the list can run\. Claude Code: not logged in; Google Antigravity: quota exceeded/);
 });
 
 test('long errors are shortened, so that the reason of a step keeps every harness name', async () => {
@@ -183,5 +191,5 @@ test('a single harness fails as before', async () => {
   const { line } = await step(llm, anyProgram, true);
   assert.equal(llm.requests.length, 1);
   assert.deepEqual([line.harness, line.outcome], ['claude', 'failed']);
-  assert.match(line.reason!, /^writer failed: not logged in$/);
+  assert.equal(line.reason, modelUnavailable({ outcome: 'nothing' }).text);
 });

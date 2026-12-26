@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { promptStatus, pushPrompts } from '../src/agents/prompts.ts';
 import { noopStepRecorder, recordStep, requireAdminStep, stepRecorder } from '../src/agents/step-trace.ts';
 import { SYNC_FAILED, syncAll } from '../src/github/sync.ts';
+import { unexpectedFailure } from '../src/core/failures.ts';
 import { readBudgets, readRules } from '../src/core/flow.ts';
 import { checkPrompt } from '../src/agents/instructions.ts';
 import { guarded, langfuseConfig, MAX_TRACE_TEXT, noopLangfuse, scrubSecrets, traceValue, truncateText } from '../src/langfuse.ts';
@@ -186,7 +187,7 @@ test('a failed step is traced with an error, and the model call is too', async (
   const trace = tracesNamed(fake, 'planner')[0]!;
   assert.equal(trace.end?.outcome, 'failed');
   assert.equal(trace.end?.level, 'ERROR');
-  assert.match(trace.end?.error ?? '', /no answer queued/);
+  assert.equal(trace.end?.error, unexpectedFailure({ outcome: 'nothing' }).text);
   assert.match(trace.generations[0]!.end?.error ?? '', /no answer queued/);
 });
 

@@ -2,6 +2,7 @@
 // and agent-mut saves it with the agent's comment for the team.
 
 import { markedSince } from '../../core/conflict.ts';
+import { FailureError, unreadableAnswer } from '../../core/failures.ts';
 import type { Column } from '../../core/flow.ts';
 import type { AgentDef, Spec } from '../../core/store.ts';
 import { dropTrailingBlock } from '../../github/spec-block.ts';
@@ -9,7 +10,7 @@ import { logStep } from '../step-trace.ts';
 import { Checkout } from '../repo.ts';
 import type { AgentOutcome, AgentRun } from '../run.ts';
 import type { Context } from '../runtime.ts';
-import { NO_SHELL, QUESTION, QUESTIONS, SPEC_IS_DATA, askOf, failed, isRecord, now, reportDenied, specPrompt, startPoint } from './shared.ts';
+import { NO_SHELL, QUESTION, QUESTIONS, SPEC_IS_DATA, askOf, failed, isRecord, noteChange, now, reportDenied,specPrompt, startPoint } from './shared.ts';
 
 const REWRITE_SCHEMA = {
   type: 'object',
@@ -60,7 +61,7 @@ export async function rewriteSpec(context: Context, spec: Spec, column: Column, 
   // A marked comment at the end would be taken for the hidden block of the issue.
   const body = isRecord(answer) && typeof answer.body === 'string' ? dropTrailingBlock(answer.body.trim()) : '';
   const comment = isRecord(answer) && typeof answer.comment === 'string' ? answer.comment.trim() : '';
-  if (!body) throw new Error('the agent returned an empty spec');
+  if (!body) throw new FailureError(unreadableAnswer({ outcome: 'nothing' }), 'the agent returned an empty spec');
   const latest = store.getSpec(spec.id);
   if (!latest) return failed('the spec no longer exists');
   // A spec marked "conflict" meanwhile keeps its text, also when the conflict is resolved by now.
@@ -72,6 +73,7 @@ export async function rewriteSpec(context: Context, spec: Spec, column: Column, 
     dirty: true,
     pendingComments: [...latest.pendingComments, `**${agent.name}** (agent-mut agent): ${note}`],
   });
-  logStep(context, agent.name, discarded ? `discarded its rewrite of "${latest.title}": the spec was in conflict` : `updated "${latest.title}": ${comment}`, context.traceId);
+  if (!discarded) noteChange(context, 'saved the new text of the spec');
+  logStep(context, agent.name, discarded ?`discarded its rewrite of "${latest.title}": the spec was in conflict` : `updated "${latest.title}": ${comment}`, context.traceId);
   return { ok: true, output: body, ...askOf(answer), ...(discarded ? { discarded } : {}), denied, commands: [] };
 }
