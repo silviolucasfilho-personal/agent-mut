@@ -138,6 +138,22 @@ export function langfuseRateLimited(changed: Changed, seconds: number): Failure 
   return failure('Langfuse could not be read.', 'Langfuse is limiting reads (30 per minute for this key).', changed, `Try again in ${seconds} second${seconds === 1 ? '' : 's'}.`);
 }
 
+/** A read of Langfuse that gave nothing: nothing was refused. `reason` is the sentence of the read, `next` the one step. */
+export function langfuseUnreadable(changed: Changed, reason: string, next = 'Check that Langfuse is set up and reachable, then try again.'): Failure {
+  return failure('Langfuse could not be read.', reason, changed, next);
+}
+
+/** A write that Langfuse did not answer or take; `reasons` are the sentences that say which. */
+export function langfuseUnreachable(changed: Changed, reasons: string): Failure {
+  return failure('Langfuse could not be reached.', reasons, changed, 'Check your network connection and try again.');
+}
+
+/** The same failure with one more sentence of agent-mut's own after its reason. */
+export function alsoBecause({ what, why, changed, next }: Failure, sentence: string): Failure {
+  const reasons = `${why} ${sentence}`;
+  return { what, why: reasons, changed, next, text: [what, reasons, changed, next].join(' ') };
+}
+
 export function unreadableAnswer(changed: Changed): Failure {
   return failure('The model gave no usable answer.', 'Its answer was empty or could not be read.', changed, 'Try again, or ask in other words.');
 }

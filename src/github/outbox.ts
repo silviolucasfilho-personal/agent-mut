@@ -29,6 +29,8 @@ export interface FlushResult {
   posted: number;
   /** Why records stay unposted. */
   problem?: string;
+  /** What was thrown, behind `problem`; absent when nothing was, as for `OUTBOX_BUSY`. */
+  error?: unknown;
   /** With the `history` option: what of the old records was posted now, and how many have no issue to go on. */
   history?: { runs: number; steps: number; skipped: number };
 }
@@ -153,6 +155,10 @@ export async function flushOutbox(store: Store, github: GitHub, options: { waitM
   const result: FlushResult = { posted: 0, ...(history ? { history } : {}) };
   const path = join(store.dir, LOCK_FILE);
   let token: string | undefined;
+  const failed = (error: unknown): void => {
+    result.error = error;
+    result.problem = error instanceof Error ? error.message : String(error);
+  };
   try {
     if (!options.closeDead && !history && pending(store).length === 0 && pendingRuns(store).length === 0) return result;
     mkdirSync(store.dir, { recursive: true });
@@ -164,10 +170,12 @@ export async function flushOutbox(store: Store, github: GitHub, options: { waitM
     const trusted = async (login: string): Promise<boolean> => login === (me ??= await github.currentLogin()) || (await isWriter(login));
     const held = token;
     // Runs first: a step of a spec with no issue goes on the issue of its run.
-    result.problem = await postRuns(store, github, () => holds(path, held), history);
+    const unsent = await postRuns(store, github, () => holds(path, held), history);
+    if (unsent !== undefined) failed(unsent);
     if (options.closeDead) {
-      const problem = await closeDeadRuns(store, github, () => holds(path, held));
-      result.problem ??= problem;
+      const unclosed = await closeDeadRuns(store, github, () => holds(path, held));
+      // The first problem is the one that is kept.
+      if (unclosed !== undefined && unsent === undefined) failed(unclosed);
     }
     const byIssue = new Map<number, Unposted[]>();
     // Read again under the lock: the holder before us may have posted some.
@@ -196,13 +204,13 @@ export async function flushOutbox(store: Store, github: GitHub, options: { waitM
           if (old && history) history.steps++;
         }
       } catch (error) {
-        result.problem = error instanceof Error ? error.message : String(error);
+        failed(error);
         // The other issues would fail the same way; any other failure is that of this issue alone.
         if (error instanceof GitHubUnreachableError || error instanceof GitHubRateLimitError) break;
       }
     }
   } catch (error) {
-    result.problem = error instanceof Error ? error.message : String(error);
+    failed(error);
   } finally {
     if (token !== undefined && holds(path, token)) {
       try {

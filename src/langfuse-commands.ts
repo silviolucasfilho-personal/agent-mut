@@ -8,8 +8,8 @@ import { RateLimited, TRACE_READ_TIMEOUT_MS, costOf, readTraceCosts, readerFailu
 import type { LangfuseReader, Observation, RootQuery } from './langfuse-read.ts';
 import { runUrl, sessionUrl, traceUrl, tracesUrl } from './langfuse-links.ts';
 import { traceSession } from './trace-step.ts';
-import { langfuseRateLimited, logDetail, unexpectedFailure } from './core/failures.ts';
-import type { Failure } from './core/failures.ts';
+import { langfuseRateLimited, langfuseUnreadable, logDetail, unexpectedFailure, withChanged } from './core/failures.ts';
+import type { Changed, Failure } from './core/failures.ts';
 import { DEFAULT_CONTENT_MODE } from './trace-content.ts';
 import type { ContentMode } from './trace-content.ts';
 
@@ -392,8 +392,10 @@ export function rateLimitMessage(seconds: number): string {
   return rateLimitFailure(seconds).text;
 }
 
+const TOO_SLOW = 'Langfuse is slow to answer (20 seconds).';
+
 /** What every place that reads traces says when the time ran out before Langfuse answered: the keys are fine. */
-export const TRACES_SLOW = 'Langfuse is slow to answer (20 seconds). Try again.';
+export const TRACES_SLOW = `${TOO_SLOW} Try again.`;
 
 /**
  * The sentence of a failed read: the rate-limit message for `RateLimited` (only its number is used), `TRACES_SLOW` for
@@ -407,6 +409,15 @@ export const traceReadError = (error: unknown): string =>
  * already; otherwise it is one sentence.
  */
 export type QuietRead<T> = { ok: true; value: T } | { ok: false; message: string; failure?: Failure };
+
+/**
+ * The message (docs/errors.md) of a failed read for a panel row or action: the rate-limit message as it is, otherwise
+ * the sentence of the read as its reason. The "Try again." of `TRACES_SLOW` is the message's next step.
+ */
+export function panelReadFailure(read: { message: string; failure?: Failure }, changed: Changed = { outcome: 'nothing' }): Failure {
+  if (read.failure) return withChanged(read.failure, changed);
+  return read.message === TRACES_SLOW ? langfuseUnreadable(changed, TOO_SLOW, 'Try again.') : langfuseUnreadable(changed, read.message);
+}
 
 /**
  * Runs `work` with the reader and waits at most `timeoutMs` (20 seconds, retry waits included). No reader and a reader

@@ -7,7 +7,7 @@ import { hostname } from 'node:os';
 import { HeldError } from '../bus/bus.ts';
 import type { Bus, Delegation } from '../bus/bus.ts';
 import { BudgetStop, runLimitReached, specLimitReached } from '../core/budget.ts';
-import { FailureError, logDetail, modelFailure, modelUnavailable, refusalError, refusedRequest, reportFailure } from '../core/failures.ts';
+import { FailureError, alsoBecause, logDetail, modelFailure, modelUnavailable, refusalError, refusedRequest, reportFailure, unexpectedFailure } from '../core/failures.ts';
 import type { Changed, Failure } from '../core/failures.ts';
 import { effectiveBudgets } from '../core/flow.ts';
 import type { Critique } from '../core/critic.ts';
@@ -254,15 +254,17 @@ export class RunController {
   /** Posts the run records as issues. A failure never stops the run: the record stays and is posted later. */
   private async publish(closeDead: boolean): Promise<void> {
     const { store, github } = this.context;
-    const { problem, posted } = await flushOutbox(store, github!, { closeDead });
+    const { problem, error, posted } = await flushOutbox(store, github!, { closeDead });
     if (!problem) return;
-    // The outbox gives the text of GitHub's error, not the error.
-    const error = new Error(problem);
+    const changed = changedOnGitHub(error, posted > 0 ? [`posted ${posted} step record${posted === 1 ? '' : 's'} on GitHub`] : []);
+    // An error of this machine, such as of a file, is no failure of GitHub.
     const failure =
       problem === OUTBOX_BUSY
         ? refusedRequest({ outcome: 'nothing' }, { reason: 'Another process is posting steps.' })
-        : githubFailure(error, changedOnGitHub(error, posted > 0 ? [`posted ${posted} step record${posted === 1 ? '' : 's'} on GitHub`] : []));
-    reportFailure(store, 'run', failure, problem);
+        : isGitHubError(error)
+          ? githubFailure(error, changed)
+          : unexpectedFailure(changed);
+    reportFailure(store, 'run', alsoBecause(failure, 'The run is not recorded on GitHub yet and is tried again at the next sync.'), error ?? problem);
   }
 
   // The trace of the run

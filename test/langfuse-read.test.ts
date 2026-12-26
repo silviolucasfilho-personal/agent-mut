@@ -473,7 +473,10 @@ test('"Show the tree" opens the trace panel: the tree with the root and first le
   assert.match(selected, /^ {2}- \*\*orphan · span\*\* \(selected\)$/m);
   assert.match(selected, /cut, 1000 more characters/);
   await act('spec.tree', { trace: 'nope' });
-  assert.equal((app.surfaces.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text, 'There is no trace nope in Langfuse.');
+  assert.equal(
+    (app.surfaces.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text,
+    'The request was refused. There is no trace nope in Langfuse. Nothing was changed. Check what you asked for and try again.',
+  );
   await act('surface.close', { surfaceId: TRACE_TREE_SURFACE });
   assert.equal(app.surfaces.has(TRACE_TREE_SURFACE), false);
 });
@@ -484,14 +487,19 @@ test('a Langfuse that fails shows one sentence in the Traces section, without th
   const { store, spec, app, traces, shown, act } = await tracesPanel(reader);
   app.runtime.context.dashboard.openSpec(spec.id);
   await settle();
-  assert.deepEqual(traces(), { state: TRACES_UNREADABLE, rows: [] });
+  const unreadable =
+    'Langfuse could not be read. The traces could not be read: Langfuse is off, cannot be reached, or refused the keys. Nothing was changed. Check that Langfuse is set up and reachable, then try again.';
+  assert.deepEqual(traces(), { state: unreadable, rows: [] });
+  // A row that only fails to load adds no Activity entry.
+  await act('spec.traces', { id: spec.id });
+  assert.equal(store.activity().filter((entry) => entry.message.includes('could not be read')).length, 0);
   const markdown = shown();
-  assert.ok(markdown.includes(TRACES_UNREADABLE), markdown);
+  assert.ok(markdown.includes(unreadable), markdown);
   assert.doesNotMatch(markdown, new RegExp(SECRET));
   assert.match(markdown, /\*\*Title:\*\* Login/);
   assert.match(markdown, /Discussion on GitHub/);
   await act('spec.tree', { trace: 't1' });
-  assert.equal((app.surfaces.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text, TRACES_UNREADABLE);
+  assert.equal((app.surfaces.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text, unreadable);
   // The panel still saves.
   await act('spec.save', { id: spec.id, title: 'Login page', body: 'text', column: [spec.column] });
   assert.equal(store.getSpec(spec.id)!.title, 'Login page');
@@ -507,7 +515,7 @@ test('a Langfuse that never answers leaves the panel usable and shows the senten
   assert.ok(surfaces.has(EDITOR_SURFACE));
   assert.equal(traces().state, READING_LANGFUSE);
   await new Promise((resolve) => setTimeout(resolve, 80));
-  assert.equal(traces().state, TRACES_SLOW);
+  assert.equal(traces().state, 'Langfuse could not be read. Langfuse is slow to answer (20 seconds). Nothing was changed. Try again.');
 });
 
 test('no Traces section and no read for a spec without an issue, or while Langfuse is off', async () => {

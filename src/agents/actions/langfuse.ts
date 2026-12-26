@@ -3,15 +3,15 @@
 // traces only on *Search*. Every read goes through the reads of the Spec panel (`Dashboard.readLangfuse`): it waits at
 // most 20 seconds, a failure is one fixed sentence, and an answer for a panel closed or searched again since is dropped.
 // Refusals and failures read as docs/errors.md says, with that sentence as the reason; a row that only fails to load
-// adds no line of its own to the Activity log.
+// adds no line of its own to the Activity log, but prompts that Langfuse does not give are logged once (`panelLangfuse`).
 
 import type { JsonObject } from '../../a2ui/protocol.ts';
-import { FailureError, logDetail, partialRequest, refusedRequest, withChanged } from '../../core/failures.ts';
-import type { Changed, Failure } from '../../core/failures.ts';
+import { FailureError, langfuseUnreachable, langfuseUnreadable, logDetail, partialRequest, refusedRequest, reportFailure } from '../../core/failures.ts';
+import type { Failure } from '../../core/failures.ts';
 import { Refusal } from '../../core/refusal.ts';
 import { guarded, noopLangfuse } from '../../langfuse.ts';
 import type { Langfuse } from '../../langfuse.ts';
-import { LANGFUSE_OFF } from '../../langfuse-commands.ts';
+import { LANGFUSE_OFF, panelReadFailure } from '../../langfuse-commands.ts';
 import type { TraceFilters } from '../../langfuse-commands.ts';
 import { LANGFUSE_SURFACE, READING_LANGFUSE } from '../dashboard.ts';
 import { promptStatus, pushPrompts } from '../prompts.ts';
@@ -24,24 +24,39 @@ import type { LangfusePanel } from '../views/data.ts';
 /** What the Traces section says of an Issue that is not a number; nothing is read. */
 export const ISSUE_NOT_A_NUMBER = 'The issue must be a whole number, such as 121.';
 
-/** The message of a read or a request of the panel that failed; `reason` is its sentence. */
-const panelFailure = (reason: string, changed: Changed = { outcome: 'nothing' }): Failure => refusedRequest(changed, { reason });
+/** The message of a refused Search; `reason` is its sentence. */
+const refusedSearch = (reason: string): Failure => refusedRequest({ outcome: 'nothing' }, { reason });
 
-/** The message of a read that failed: its own when it has one (the rate limit), else a refusal with its sentence. */
-const readFailure = (read: { message: string; failure?: Failure }, changed: Changed = { outcome: 'nothing' }): Failure =>
-  read.failure ? withChanged(read.failure, changed) : panelFailure(read.message, changed);
+/** The message of prompts that Langfuse did not give. */
+const unreached = (): Failure => langfuseUnreadable({ outcome: 'nothing' }, 'Langfuse could not be reached.');
 
 /** The state line of the Prompts rows: a status that could not reach Langfuse for an agent still has its rows. */
-const promptsState = (status: string): string => (status.includes('(Langfuse could not be reached)') ? panelFailure('Langfuse could not be reached.').text : '');
+const promptsState = (status: string): string => (status.includes('(Langfuse could not be reached)') ? unreached().text : '');
+
+const panelClients = new WeakMap<Langfuse, Langfuse>();
+
+/**
+ * The client of the panel's reads. It is not the one of the agent steps, whose Activity line holds the raw error: its
+ * one line holds the text of the Prompts rows, and the error goes to the server log.
+ */
+function panelLangfuse(context: Context): Langfuse {
+  const raw = context.langfuse ?? noopLangfuse;
+  let safe = panelClients.get(raw);
+  if (!safe) {
+    safe = guarded(raw, (detail) => reportFailure(context.store, 'langfuse', unreached(), detail));
+    panelClients.set(raw, safe);
+  }
+  return safe;
+}
 
 /** Reads `agent-mut langfuse status` into the Prompts rows. */
-async function readPrompts(context: Context, langfuse: Langfuse = langfuseOf(context)): Promise<void> {
+async function readPrompts(context: Context, langfuse: Langfuse = panelLangfuse(context)): Promise<void> {
   const { dashboard, store } = context;
   dashboard.setLangfuseData('/prompts/state', READING_LANGFUSE);
   await dashboard.readLangfuse(
     'prompts',
     (reads) => reads.call(() => promptStatus(store, langfuse)),
-    (read) => dashboard.setLangfuseData('/prompts', read.ok ? { state: promptsState(read.value), rows: promptRows(read.value) } : { state: readFailure(read).text, rows: [] }),
+    (read) => dashboard.setLangfuseData('/prompts', read.ok ? { state: promptsState(read.value), rows: promptRows(read.value) } : { state: panelReadFailure(read).text, rows: [] }),
   );
 }
 
@@ -55,7 +70,7 @@ function pushFailure(lines: string[]): Failure | undefined {
   const reason = left.map((line) => `${line}.`).join(' ');
   const created = lines.filter((line) => line.endsWith(': created')).map((line) => `created the prompt ${line.slice(0, -': created'.length)}`);
   if (created.length > 0) return partialRequest({ outcome: 'done', changes: created }, reason);
-  return panelFailure(reason, { outcome: left.some((line) => line.includes(': not created, ')) ? 'unknown' : 'nothing' });
+  return langfuseUnreachable({ outcome: left.some((line) => line.includes(': not created, ')) ? 'unknown' : 'nothing' }, reason);
 }
 
 /** Reads the pages of the Links section: the traces page, and the run's and the issue's session when given. */
@@ -65,7 +80,7 @@ async function readLinks(context: Context, options: { issue?: number; run?: stri
   await dashboard.readLangfuse(
     'links',
     (reads) => reads.links(options),
-    (read) => dashboard.setLangfuseData('/links', read.ok ? { state: '', text: linksText(read.value) } : { state: readFailure(read).text, text: '' }),
+    (read) => dashboard.setLangfuseData('/links', read.ok ? { state: '', text: linksText(read.value) } : { state: panelReadFailure(read).text, text: '' }),
   );
 }
 
@@ -121,7 +136,7 @@ export const langfuseAgent: Agent = {
       // Not the client of the agent steps: it would add a line of its own to the Activity log, with the raw error.
       const langfuse = guarded(context.langfuse ?? noopLangfuse, (raw) => logDetail('langfuse', raw));
       // A request that ran out of time may still be creating prompts.
-      const unread = (result: { message: string; failure?: Failure }): Failure => readFailure(result, { outcome: 'unknown' });
+      const unread = (result: { message: string; failure?: Failure }): Failure => panelReadFailure(result, { outcome: 'unknown' });
       dashboard.setLangfuseData('/push', READING_LANGFUSE);
       const read = await dashboard.readLangfuse(
         'push',
@@ -147,7 +162,7 @@ export const langfuseAgent: Agent = {
       if ('error' in search) {
         // A search still on its way is dropped: its rows would not match the fields.
         dashboard.dropLangfuseRead('traces');
-        dashboard.setLangfuseData('/traces', { state: panelFailure(search.error).text, rows: [] });
+        dashboard.setLangfuseData('/traces', { state: refusedSearch(search.error).text, rows: [] });
         throw new Refusal(search.error);
       }
       const { filters } = search;
@@ -159,12 +174,12 @@ export const langfuseAgent: Agent = {
           (result) =>
             dashboard.setLangfuseData(
               '/traces',
-              result.ok ? tracesData(langfuseTracesState(result.value.rows.length), result.value.rows.map(langfuseTraceRow), result.value, 'panel') : { state: readFailure(result).text, rows: [] },
+              result.ok ? tracesData(langfuseTracesState(result.value.rows.length), result.value.rows.map(langfuseTraceRow), result.value, 'panel') : { state: panelReadFailure(result).text, rows: [] },
             ),
         ),
         readLinks(context, { issue: filters.issue, run: filters.run }),
       ]);
-      if (!read.ok) throw new FailureError(readFailure(read));
+      if (!read.ok) throw new FailureError(panelReadFailure(read));
       // The answer of the action: `agent-mut act langfuse.traces` prints this line.
       dashboard.status(langfuseTracesState(read.value.rows.length));
     },

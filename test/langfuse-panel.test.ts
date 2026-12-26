@@ -13,7 +13,7 @@ import { appComponents } from '../src/agents/views/app.ts';
 import { refusedRequest } from '../src/core/failures.ts';
 import { LANGFUSE_SEARCH_FIRST, NO_TRACES, promptRows } from '../src/agents/views/data.ts';
 import { langfuseComponents } from '../src/agents/views/panels.ts';
-import { LANGFUSE_OFF, TRACES_SLOW, TRACES_UNREADABLE, panelReads, webCommand } from '../src/langfuse-commands.ts';
+import { LANGFUSE_OFF, panelReads, webCommand } from '../src/langfuse-commands.ts';
 import type { WebOptions } from '../src/langfuse-commands.ts';
 import type { Observation, RootQuery } from '../src/langfuse-read.ts';
 import { runAndReport } from '../src/server.ts';
@@ -77,6 +77,10 @@ const statusOf = (surfaces: Surfaces): string => (surfaces.data(APP_SURFACE) as 
 const refused = (reason: string): string => refusedRequest({ outcome: 'nothing' }, { reason }).text;
 /** Who wrote each Activity line with exactly this text. */
 const entriesOf = (store: ReturnType<typeof workspace>['store'], text: string): string[] => store.activity().filter((e) => e.message === text).map((e) => e.agent);
+const UNREADABLE =
+  'Langfuse could not be read. The traces could not be read: Langfuse is off, cannot be reached, or refused the keys. Nothing was changed. Check that Langfuse is set up and reachable, then try again.';
+const SLOW = 'Langfuse could not be read. Langfuse is slow to answer (20 seconds). Nothing was changed. Try again.';
+const UNREACHED = 'Langfuse could not be read. Langfuse could not be reached. Nothing was changed. Check that Langfuse is set up and reachable, then try again.';
 
 /** A workspace with Langfuse on (a recording client) and the Spec panel's reads over `reader`. */
 function space(reader: FakeLangfuseReader = new FakeLangfuseReader(), options: { github?: FakeGitHub; timeoutMs?: number } = {}) {
@@ -218,6 +222,35 @@ test('a non-numeric Issue shows a message and reads nothing; empty fields and "A
   assert.deepEqual(searchFilters({ issue: '#12' }), { fields: { issue: '#12', step: '', outcome: [''], run: '' }, filters: { issue: 12 } });
 });
 
+test('loading and refreshing prompts that Langfuse does not give adds one standard Activity line, and the error goes to the server log only', async (t) => {
+  const serverLog: string[] = [];
+  t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
+  const s = space();
+  s.fake.failing = 'HTTP 500 marker-7f3a';
+  await s.act('langfuse.open');
+  await s.act('langfuse.open');
+  assert.equal(s.panel().prompts.state, UNREACHED);
+  assert.deepEqual(entriesOf(s.store, UNREACHED), ['langfuse']);
+  assert.ok(s.store.activity().every((e) => !e.message.includes('marker-7f3a')));
+  assert.ok(serverLog.some((line) => line.includes('marker-7f3a')));
+});
+
+test('a push that creates one prompt and not another is one partial failure that names the prompt created', async () => {
+  const s = space();
+  await s.act('langfuse.open');
+  const create = s.fake.createPrompt.bind(s.fake);
+  s.fake.createPrompt = async (name, text) => {
+    if (name === 'agent-mut/planner') throw new Error('HTTP 500 marker-7f3a');
+    return create(name, text);
+  };
+  await s.act('langfuse.push');
+  const failed =
+    'Part of the request was not made. agent-mut/planner: not created, Langfuse did not take it. This change was made: created the prompt agent-mut/spec-writer. Ask again for the rest.';
+  assert.equal(statusOf(s.surfaces), `⚠ ${failed}`);
+  assert.deepEqual(entriesOf(s.store, failed), ['langfuse']);
+  assert.ok(s.store.activity().every((e) => !e.message.includes('marker-7f3a')));
+});
+
 test('a reader that fails with a key in its error shows TRACES_UNREADABLE, and no key reaches the data or the render', async (t) => {
   const serverLog: string[] = [];
   t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
@@ -226,7 +259,7 @@ test('a reader that fails with a key in its error shows TRACES_UNREADABLE, and n
   const s = space(failing);
   s.fake.failing = `HTTP 401 for ${PUBLIC}:${SECRET}`;
   await s.act('langfuse.open');
-  const failed = refused(TRACES_UNREADABLE);
+  const failed = UNREADABLE;
   // Loading and loading again add no line of the panel: only a failed action does.
   await s.act('langfuse.open');
   assert.deepEqual(entriesOf(s.store, failed), []);
@@ -247,11 +280,12 @@ test('a reader that fails with a key in its error shows TRACES_UNREADABLE, and n
 test('a reader slower than the time limit shows TRACES_SLOW, not TRACES_UNREADABLE', async () => {
   const s = space(new HangingReader(), { timeoutMs: 30 });
   await s.act('langfuse.open');
-  assert.deepEqual(s.panel().links, { state: refused(TRACES_SLOW), text: '' });
+  assert.deepEqual(s.panel().links, { state: SLOW, text: '' });
+  assert.deepEqual(entriesOf(s.store, SLOW), []);
   await s.act('langfuse.traces', { issue: '7', showCost: true });
-  assert.deepEqual(s.panel().traces, { state: refused(TRACES_SLOW), rows: [] });
-  assert.equal(statusOf(s.surfaces), `⚠ ${refused(TRACES_SLOW)}`);
-  assert.deepEqual(entriesOf(s.store, refused(TRACES_SLOW)), ['langfuse']);
+  assert.deepEqual(s.panel().traces, { state: SLOW, rows: [] });
+  assert.equal(statusOf(s.surfaces), `⚠ ${SLOW}`);
+  assert.deepEqual(entriesOf(s.store, SLOW), ['langfuse']);
 });
 
 test('a push that Langfuse does not take is one failure, shown and logged once', async () => {
@@ -259,12 +293,13 @@ test('a push that Langfuse does not take is one failure, shown and logged once',
   await s.act('langfuse.open');
   s.fake.failing = 'HTTP 500 marker-7f3a';
   await s.act('langfuse.push');
-  const failed = refused(
-    'agent-mut/planner: skipped, Langfuse could not be reached, so it is not known whether the prompt exists. agent-mut/spec-writer: skipped, Langfuse could not be reached, so it is not known whether the prompt exists.',
-  );
+  const failed =
+    'Langfuse could not be reached. agent-mut/planner: skipped, Langfuse could not be reached, so it is not known whether the prompt exists. agent-mut/spec-writer: skipped, Langfuse could not be reached, so it is not known whether the prompt exists. Nothing was changed. Check your network connection and try again.';
   assert.equal(statusOf(s.surfaces), `⚠ ${failed}`);
   assert.deepEqual(entriesOf(s.store, failed), ['langfuse']);
-  assert.equal(s.panel().prompts.state, refused('Langfuse could not be reached.'));
+  assert.equal(s.panel().prompts.state, UNREACHED);
+  // The read after the push uses the push's client: it adds no line of its own.
+  assert.deepEqual(entriesOf(s.store, UNREACHED), []);
   assert.ok(s.store.activity().every((e) => !e.message.includes('marker-7f3a')));
 });
 
