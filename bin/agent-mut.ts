@@ -167,12 +167,21 @@ async function main(): Promise<number> {
   }
 }
 
+/** What `parseArgs` says about a wrong option, in agent-mut's words; any other message is kept. */
+function optionReason(message: string): string {
+  const unknown = /^Unknown option '([^']*)'/.exec(message)?.[1];
+  if (unknown !== undefined) return `Unknown option ${unknown}.`;
+  const [, name, problem] = /^Option '(?:-\w, )?(--[\w-]+)(?: <value>)?' (argument missing|does not take an argument)/.exec(message) ?? [];
+  if (name === undefined) return message;
+  return problem === 'argument missing' ? `The option ${name} needs a value.` : `The option ${name} takes no value.`;
+}
+
 /** An error that nothing caught: wrong options are a refused request, anything else an unexpected failure. */
 function uncaught(error: unknown): void {
   const code = (error as { code?: unknown } | null)?.code;
   const exit =
     typeof code === 'string' && code.startsWith('ERR_PARSE_ARGS')
-      ? refuse((error as Error).message, { help: 'agent-mut --help lists the commands and their options.' })
+      ? refuse(optionReason((error as Error).message),{ help: 'agent-mut --help lists the commands and their options.' })
       : failError(error);
   void closeLangfuse().finally(() => process.exit(exit));
 }

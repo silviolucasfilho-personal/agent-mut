@@ -351,3 +351,14 @@ test('a wrong option and an unknown command are refused requests with exit 1', a
     assert.match(result.stderr, /^The request was refused\. /, args.join(' '));
   }
 });
+
+test('an unknown option and a missing value read as full sentences', async () => {
+  const stderr = (why: string): string => `${refusedRequest({ outcome: 'nothing' }, { reason: why }).text}\nagent-mut --help lists the commands and their options.\n`;
+  const unknown = await cli(tempProject(), 1, ['status', '--nope']);
+  assert.deepEqual(unknown, { code: 1, stdout: '', stderr: stderr('Unknown option --nope.') });
+  // Without `cli`, which puts its own options after these: the option with no value has to be the last one.
+  const missing = await new Promise<{ code: unknown; stderr: string }>((resolve) => {
+    execFile('node', [bin, 'act', 'spec.create', '--surface'], { cwd: tempProject(), env: { ...process.env, AGENT_MUT_DEBUG: '' } }, (error, _stdout, text) => resolve({ code: error?.code, stderr: text }));
+  });
+  assert.deepEqual(missing, { code: 1, stderr: stderr('The option --surface needs a value.') });
+});
