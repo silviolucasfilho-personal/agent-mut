@@ -15,7 +15,7 @@ import { Checkout } from '../repo.ts';
 import type { AgentOutcome, AgentRun } from '../run.ts';
 import { errorMessage } from '../runtime.ts';
 import type { Context } from '../runtime.ts';
-import { CHANGE_SCHEMA, NO_SHELL, QUESTION, SPEC_IS_DATA, askOf, failed, isRecord, now, publishBlock, reportDenied, specPrompt } from './shared.ts';
+import { CHANGE_SCHEMA, NO_SHELL, QUESTION, SPEC_IS_DATA, askOf, failed, isRecord, noteChange, now, publishBlock,reportDenied, specPrompt } from './shared.ts';
 
 const REVIEW_SCHEMA = {
   type: 'object',
@@ -150,7 +150,7 @@ async function mergeBaseIntoBranch(
     }
     if (run.signal?.aborted) throw new Error('stopped before publishing the merge');
     await checkout.push();
-    context.changes?.push("merged the base branch into the pull request's branch and pushed it");
+    noteChange(context, "merged the base branch into the pull request's branch and pushed it");
     report(`Merged \`${base}\` into \`${pullRequest.head}\` ${how} and pushed it.`);
     return {};
   } catch (error) {
@@ -280,6 +280,7 @@ export async function reviewPullRequest(context: Context, spec: Spec, column: Co
       } else {
         const moved = tried.moved ?? [];
         merged = true;
+        noteChange(context, 'merged the pull request');
         commands.push('gh pr merge');
         // GitHub points the stacked pull requests at the base as part of the merge; the trace shows it as a part of its own.
         if (moved.length > 0) {
@@ -299,7 +300,7 @@ export async function reviewPullRequest(context: Context, spec: Spec, column: Co
   context.progress?.('post-review');
   await tracedPart(context.trace, 'post-review', { input: posted, metadata: stepMetadata({ pull_request: pullRequest.number }) }, () => github.commentPullRequest(pullRequest.number, posted), () => ({
     metadata: { outcome: approved ? 'approved' : 'rejected' },
-  })).catch((error) => logStep(context, agent.name, `could not comment on pull request #${pullRequest.number}: ${errorMessage(error)}`, context.traceId));
+  })).then(() => noteChange(context, 'posted the review on the pull request')).catch((error) => logStep(context, agent.name, `could not comment on pull request #${pullRequest.number}: ${errorMessage(error)}`, context.traceId));
   if (!approved) {
     await labelHumanNeeded(github, pullRequest.number);
     commands.push('gh label create', 'gh pr edit');

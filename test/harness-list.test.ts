@@ -137,12 +137,16 @@ async function step(llm: FakeLlm, lookup: ProgramLookup = anyProgram, single = f
   return { store: space.store, line: appended[0]! };
 }
 
-test('a list runs on agy when claude is not installed, without the model, and the step says so', async () => {
+test('a list runs on agy when claude is not installed, without the model, and the step says so', async (t) => {
+  const written = t.mock.method(process.stderr, 'write', () => true);
   const llm = new Failing({});
   const { line, store } = await step(llm, only('agy'));
   assert.deepEqual([llm.requests.length, llm.requests[0]!.harness, llm.requests[0]!.model], [1, 'agy', undefined]);
   assert.deepEqual([line.harness, line.model, line.outcome], ['agy', undefined, 'done']);
-  assert.match(activity(store), /Claude Code is not available .*; trying Google Antigravity/);
+  assert.match(activity(store), /Claude Code is not available; trying Google Antigravity/);
+  // The text of the harness's error is in the server log only.
+  assert.doesNotMatch(activity(store), /was not found on the PATH/);
+  assert.match(written.mock.calls.map((call) => String(call.arguments[0])).join(''), /Claude Code is not installed: the `claude` program was not found on the PATH\./);
 });
 
 test('a list moves on when a harness is out of credit; only the first entry gets the model', async () => {

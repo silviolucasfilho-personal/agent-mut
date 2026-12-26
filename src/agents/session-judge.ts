@@ -25,7 +25,7 @@ import type { Context } from './runtime.ts';
 import type { Judge, Judgement, Submission } from './session-work.ts';
 import { logStep } from './step-trace.ts';
 import { checkAndPublish } from './steps/build.ts';
-import { now } from './steps/shared.ts';
+import { noteChange, now } from './steps/shared.ts';
 
 /** What a session says with its work: the comment for the team, posted as the summary of agent-mut's own agent is. */
 export interface Report extends Reported {
@@ -42,6 +42,7 @@ function applyRewrite(context: Context, spec: Spec, agent: AgentDef, text: strin
   const body = rewritten(text);
   if (!body) throw new Error('The rewritten spec is empty.');
   context.store.saveSpec({ ...spec, body, dirty: true, updatedAt: now(), pendingComments: [...spec.pendingComments, comment(agent, summary)] });
+  noteChange(context, 'saved the new text of the spec');
   logStep(context, agent.name, `updated "${spec.title}": ${summary}`, undefined);
   return { ok: true, output: body, denied: [], commands: [] };
 }
@@ -65,7 +66,7 @@ async function publishWork(context: Context, spec: Spec, agent: AgentDef, branch
   logStep(context, agent.name, `worked on "${latest.title}": ${note}`, undefined);
   const diff = await checkout.diff();
   const output = ['<pull_request_description>', sent.description || note, '</pull_request_description>', '', '<diff>', diff || '(no changes)', '</diff>'].join('\n');
-  return { ok: sent.ready, reason: sent.ready ? undefined : sent.outcome, output, denied: [], commands };
+  return { ok: sent.ready, reason: sent.ready ? undefined : (sent.failure ?? sent.outcome), ...(sent.failure ? { publicFailure: true } : {}), output, denied: [], commands };
 }
 
 /**
@@ -123,7 +124,8 @@ export function pipelineJudge(context: Context, claim: string, report: Report, s
       lost ||= !(await bus.claimRecord(issue, claim))?.live;
       if (lost) throw new Error(`The claim of #${issue} was lost, so nothing more is written.`);
     };
-    const judged: Context = { ...context, holding, lost: () => lost };
+    // What the hand-in saves, for the message of a critic that fails later.
+    const judged: Context = { ...context, holding, lost: () => lost, changes: [] };
 
     // Before the rewrite is applied: what changed on GitHub comes first, so that it is not taken for a conflict later.
     await publish();

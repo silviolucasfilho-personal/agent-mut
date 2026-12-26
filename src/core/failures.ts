@@ -34,7 +34,10 @@ export type Changed =
   | { outcome: 'rest shown' }
   | { outcome: 'unknown' };
 
-const leftOutWords = (count: number): string => `${count} ${count === 1 ? 'change was' : 'changes were'} left out`;
+/** What was changed, for a caller that keeps the list of what it saved. */
+export const changedBy = (changes: readonly string[]): Changed => (changes.length > 0 ? { outcome: 'done', changes } : { outcome: 'nothing' });
+
+const leftOutWords =(count: number): string => `${count} ${count === 1 ? 'change was' : 'changes were'} left out`;
 
 const changedSentence = (changed: Changed): string => {
   switch (changed.outcome) {
@@ -302,18 +305,19 @@ export function translateReason(reason: string): { sentence: string; raw?: strin
   return found ? { sentence: found[1] } : { sentence: GENERAL_REASON, raw: reason };
 }
 
-/**
- * Writes the public text to the Activity log, as `agent`, and the raw detail (an error or a text) to the server log
- * only, which is the process's stderr.
- */
+/** Writes the raw detail (an error or a text) of `agent` to the server log only, which is the process's stderr. */
+export function logDetail(agent: string, detail: unknown, serverLog: (line: string) => void = (line) => void process.stderr.write(`${line}\n`)): void {
+  serverLog(`agent-mut: ${agent}: ${detail instanceof Error ? (detail.stack ?? detail.message) : String(detail)}`);
+}
+
+/** Writes the public text to the Activity log, as `agent`, and the raw detail to the server log only. */
 export function reportFailure(
   store: Pick<Store, 'log'>,
   agent: string,
   message: Failure,
   detail?: unknown,
-  serverLog: (line: string) => void = (line) => void process.stderr.write(`${line}\n`),
+  serverLog?: (line: string) => void,
 ): void {
   store.log(agent, message.text);
-  if (detail === undefined) return;
-  serverLog(`agent-mut: ${agent}: ${detail instanceof Error ? (detail.stack ?? detail.message) : String(detail)}`);
+  if (detail !== undefined) logDetail(agent, detail, serverLog);
 }

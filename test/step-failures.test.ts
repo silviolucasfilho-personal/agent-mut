@@ -2,14 +2,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { agentSurfaceId } from '../src/agents/dashboard.ts';
 import { runColumnAgentOutcome, runController } from '../src/agents/builtin.ts';
-import { modelTimeout, modelUnavailable, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
-import type { Failure } from '../src/core/failures.ts';
+import { missingItem, modelTimeout, modelUnavailable, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
+import type { Changed, Failure } from '../src/core/failures.ts';
 import type { Store } from '../src/core/store.ts';
 import { FakeLlm, workspace } from './helpers.ts';
 
 // A failure of an agent step, of a critic step and of an action on an agent's screen: its wording and its one Activity line.
 
 const nothing = { outcome: 'nothing' } as const;
+/** What a critic's failure, or a failed rerun, names: the rewrite of the column's agent is saved by then. */
+const rewritten = { outcome: 'done', changes: ['saved the new text of the spec'] } as const;
 const plan = { body: 'Plan v1.', comment: 'Planned.' };
 const TIMEOUT = 'claude was stopped (SIGTERM) after 300000 ms';
 
@@ -43,14 +45,15 @@ test('each failure of an agent step and of a critic step has the same message, a
     serverLog += String(chunk);
     return true;
   });
-  const cases: Array<[unknown, Failure]> = [
-    [new Error(TIMEOUT), modelTimeout(nothing, 300_000)],
-    [new Error('The language model failed: overloaded_error'), modelUnavailable(nothing)],
-    [new Error('The language model gave no readable answer: <html>'), unreadableAnswer(nothing)],
-    [new Error('boom in s12'), unexpectedFailure(nothing)],
+  const cases: Array<[unknown, (changed: Changed) => Failure]> = [
+    [new Error(TIMEOUT), (changed) => modelTimeout(changed, 300_000)],
+    [new Error('The language model failed: overloaded_error'), modelUnavailable],
+    [new Error('The language model gave no readable answer: <html>'), unreadableAnswer],
+    [new Error('boom in s12'), unexpectedFailure],
   ];
-  for (const [error, message] of cases) {
+  for (const [error, build] of cases) {
     for (const critic of [false, true]) {
+      const message = build(critic ? rewritten : nothing);
       serverLog = '';
       const w = planned(critic ? [plan, error] : [error], critic);
       const outcome = await runColumnAgentOutcome(w.runtime.context, w.spec.id);
@@ -63,17 +66,45 @@ test('each failure of an agent step and of a critic step has the same message, a
 });
 
 test('an empty answer of an agent and an answer of a critic in the wrong format are unusable answers', async () => {
-  const message = unreadableAnswer(nothing);
-  for (const w of [planned([{ body: '', comment: 'c' }]), planned([plan, { verdict: 'maybe' }], true)]) {
+  const cases = [
+    [planned([{ body: '', comment: 'c' }]), unreadableAnswer(nothing)],
+    [planned([plan, { verdict: 'maybe' }], true), unreadableAnswer(rewritten)],
+  ] as const;
+  for (const [w, message] of cases) {
     assert.equal((await runColumnAgentOutcome(w.runtime.context, w.spec.id)).reason, message.text);
     assert.equal(lines(w.store, message).length, 1);
   }
 });
 
+test('a rerun for a critic that fails after a saved first run names what was saved', async (t) => {
+  t.mock.method(process.stderr, 'write', () => true);
+  const changes = { verdict: 'changes', findings: [{ problem: 'vague', where: 'body' }], summary: 'Fix it.' };
+  const cases: Array<[unknown, Failure]> = [
+    [new Error(TIMEOUT), modelTimeout(rewritten, 300_000)],
+    // This failure carries its own message, which says nothing of the first run.
+    [{ body: '', comment: 'c' }, unreadableAnswer(rewritten)],
+  ];
+  for (const [rerun, message] of cases) {
+    const w = planned([plan, changes, rerun], true);
+    assert.equal((await runColumnAgentOutcome(w.runtime.context, w.spec.id)).reason, message.text);
+    assert.equal(w.store.getSpec(w.spec.id)!.body, 'Plan v1.');
+    assert.equal(lines(w.store, message).length, 1);
+  }
+});
+
+test('a critic that cannot be started holds the card with a failure message, written once', async () => {
+  const w = planned([plan], true);
+  w.store.setFlow({ ...w.store.flow, columns: w.store.flow.columns.map((c) => (c.id === 'plan' ? { ...c, critics: ['gone'] } : c)) }, { dirty: true });
+  const message = missingItem(rewritten, 'agent', 'gone');
+  assert.equal((await runColumnAgentOutcome(w.runtime.context, w.spec.id)).reason, message.text);
+  assert.equal(w.store.getSpec(w.spec.id)!.humanNeeded, message.text);
+  assert.equal(lines(w.store, message).length, 1);
+});
+
 test('a failed step of a run reads the same on the card, in the Activity log and in the issue comment', async (t) => {
   t.mock.method(process.stderr, 'write', () => true);
   for (const critic of [false, true]) {
-    const message = modelTimeout(nothing, 300_000);
+    const message = modelTimeout(critic ? rewritten : nothing, 300_000);
     const w = planned(critic ? [plan, new Error(TIMEOUT)] : [new Error(TIMEOUT)], critic);
     const controller = runController(w.runtime.context);
     controller.start();

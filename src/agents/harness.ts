@@ -206,11 +206,12 @@ export function harnessNames(agent: HarnessChoice): string {
 export class HarnessChain {
   private readonly ids: string[];
   private readonly lookup: ProgramLookup;
-  private readonly moved: (next: string, why: string) => void;
+  private readonly moved: (next: string, why: string, detail: string) => void;
   private at = 0;
   private readonly failures: Array<[name: string, said: string]> = [];
 
-  constructor(ids: string[], lookup: ProgramLookup = onPath, moved: (next: string, why: string) => void = () => {}) {
+  /** `moved` gets `why`, which may be shown, and `detail`, the error's text, for the server log only. */
+  constructor(ids: string[], lookup: ProgramLookup = onPath, moved: (next: string, why: string, detail: string) => void = () => {}) {
     this.ids = ids;
     this.lookup = lookup;
     this.moved = moved;
@@ -259,8 +260,8 @@ export class HarnessChain {
       const each = this.failures.map(([name, said]) => `${name}: ${said.length > room ? `${cutText(said, room - 1)}…` : said}`);
       throw new Error(`No harness of the list can run. ${each.join('; ')}`);
     }
-    const why = `${nameOf(this.current)} is not available (${error.message}); trying ${nameOf(this.ids[this.at + 1]!)}`;
+    const why = `${nameOf(this.current)} is not available; trying ${nameOf(this.ids[this.at + 1]!)}`;
     this.at++;
-    this.moved(this.current, why);
+    this.moved(this.current, why, error.message);
   }
 }

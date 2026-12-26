@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runColumnAgentOutcome, runController } from '../src/agents/builtin.ts';
 import { CRITIC_SCHEMA, criticPrompt, outputLabel, parseCritique } from '../src/core/critic.ts';
-import { unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
+import { refusedRequest, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
 import { readBudgets } from '../src/core/flow.ts';
 import { specHistory } from '../src/core/specHistory.ts';
 import { buildStepsView } from '../src/core/stepsView.ts';
@@ -11,6 +11,8 @@ import { FakeLlm, settle, workspace } from './helpers.ts';
 const plan = { body: 'Plan v1.', comment: 'Planned.' };
 const plan2 = { body: 'Plan v2.', comment: 'Planned again.' };
 const pass = { verdict: 'pass', findings: [], summary: 'Fine.' };
+/** What the message of a critic that fails names: the rewrite is saved by then. */
+const rewritten = { outcome: 'done', changes: ['saved the new text of the spec'] } as const;
 const changes = (n = 1) => ({
   verdict: 'changes',
   findings: Array.from({ length: n }, (_, i) => ({ problem: `problem ${i + 1}`, where: `place ${i + 1}` })),
@@ -145,12 +147,12 @@ test('a critic step that fails or answers in a wrong format holds the card', asy
   const bad = gated([plan, { verdict: 'maybe' }]);
   const outcome = await runColumnAgentOutcome(bad.runtime.context, bad.spec.id);
   assert.equal(outcome.ok, false);
-  assert.equal(bad.store.getSpec(bad.spec.id)!.humanNeeded, unreadableAnswer({ outcome: 'nothing' }).text);
+  assert.equal(bad.store.getSpec(bad.spec.id)!.humanNeeded, unreadableAnswer(rewritten).text);
 
   // No answer is queued for the critic: the harness fails.
   const broken = gated([plan]);
   assert.equal((await runColumnAgentOutcome(broken.runtime.context, broken.spec.id)).ok, false);
-  assert.equal(broken.store.getSpec(broken.spec.id)!.humanNeeded, unexpectedFailure({ outcome: 'nothing' }).text);
+  assert.equal(broken.store.getSpec(broken.spec.id)!.humanNeeded, unexpectedFailure(rewritten).text);
 });
 
 test('a listed critic that is external holds the card, and no critic is started', async () => {
@@ -161,7 +163,7 @@ test('a listed critic that is external holds the card, and no critic is started'
   assert.equal(outcome.ok, false);
   // Only the planner ran: not even the critic listed before the external one.
   assert.equal(w.llm.requests.length, 1);
-  assert.match(w.store.getSpec(w.spec.id)!.humanNeeded ?? '', /configuration error: the critic "critic-b" is external/);
+  assert.equal(w.store.getSpec(w.spec.id)!.humanNeeded, refusedRequest(rewritten, { reason: 'The critic "critic-b" is external, and agent-mut starts the critics itself.' }).text);
 });
 
 test('a step that failed or asked a person is not criticized', async () => {

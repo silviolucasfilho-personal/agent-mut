@@ -10,7 +10,7 @@ import { logStep } from '../step-trace.ts';
 import { Checkout } from '../repo.ts';
 import type { AgentOutcome, AgentRun } from '../run.ts';
 import type { Context } from '../runtime.ts';
-import { NO_SHELL, QUESTION, QUESTIONS, SPEC_IS_DATA, askOf, failed, isRecord, now, reportDenied, specPrompt, startPoint } from './shared.ts';
+import { NO_SHELL, QUESTION, QUESTIONS, SPEC_IS_DATA, askOf, failed, isRecord, noteChange, now, reportDenied,specPrompt, startPoint } from './shared.ts';
 
 const REWRITE_SCHEMA = {
   type: 'object',
@@ -73,6 +73,7 @@ export async function rewriteSpec(context: Context, spec: Spec, column: Column, 
     dirty: true,
     pendingComments: [...latest.pendingComments, `**${agent.name}** (agent-mut agent): ${note}`],
   });
-  logStep(context, agent.name, discarded ? `discarded its rewrite of "${latest.title}": the spec was in conflict` : `updated "${latest.title}": ${comment}`, context.traceId);
+  if (!discarded) noteChange(context, 'saved the new text of the spec');
+  logStep(context, agent.name, discarded ?`discarded its rewrite of "${latest.title}": the spec was in conflict` : `updated "${latest.title}": ${comment}`, context.traceId);
   return { ok: true, output: body, ...askOf(answer), ...(discarded ? { discarded } : {}), denied, commands: [] };
 }

@@ -573,7 +573,7 @@ test('a step that fails after its commit says what was saved, not that nothing c
     return first(request);
   };
   await w.run();
-  const { text } = unexpectedFailure({ outcome: 'done', changes: ['committed changes on a local branch'] });
+  const { text } = unexpectedFailure({ outcome: 'done', changes: ['committed changes on a local branch', 'wrote the check results into the spec'] });
   assert.ok(w.store.activity().some((entry) => entry.message.includes(text)), w.log());
 });
 

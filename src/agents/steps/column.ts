@@ -6,8 +6,8 @@ import { flushOutbox } from '../../github/outbox.ts';
 import { refreshSteps } from '../../github/step-cache.ts';
 import type { StepEntry } from '../../core/ledger.ts';
 import { BudgetStop, runLimitReached, specLimitReached } from '../../core/budget.ts';
-import { FailureError, modelFailure, refusalError, reportFailure, unreadableAnswer } from '../../core/failures.ts';
-import type { Changed } from '../../core/failures.ts';
+import { FailureError, changedBy, logDetail, missingItem, modelFailure, refusalError, refusedRequest, reportFailure, unreadableAnswer, withChanged } from '../../core/failures.ts';
+import type { Failure } from '../../core/failures.ts';
 import { Refusal } from '../../core/refusal.ts';
 import { isGitHubError } from '../../github/gh.ts';
 import { CRITIC_SCHEMA, CRITIC_SYSTEM, criticChangesLine, criticComment, criticFeedback, criticLimitLine, criticPassedLine, criticPrompt, describeFindings, outputLabel, parseCritique } from '../../core/critic.ts';
@@ -88,8 +88,9 @@ async function stepWithCritics(context: Context, specId: string, run: AgentRun):
   const issue = spec?.issue;
   let read: ReturnType<NonNullable<typeof bus>['agentMail']> | undefined;
   const deliver = bus && agent && issue !== undefined ? () => (read ??= bus.agentMail(agent, issue)) : undefined;
+  // One list for the step, its critics and its reruns: what was saved so far, for the message of a later failure.
   // The messages are kept, not the block: each prompt gets a delimiter of its own.
-  const inStep = deliver ? { ...context, mail: async () => messageBlock((await deliver()).messages) } : context;
+  const inStep: Context = { ...context, changes: [], ...(deliver ? { mail: async () => messageBlock((await deliver()).messages) } : {}) };
   let outcome = await runAgentStep(inStep, specId, run);
   if (movesOn(outcome) && !run.signal?.aborted) outcome = await criticize(inStep, specId, run, outcome);
   if (read && outcome.ok && !outcome.ask && !outcome.discarded && !context.lost?.()) {
@@ -110,13 +111,13 @@ async function claimLost(context: Context): Promise<boolean> {
 }
 
 /** Marks the spec "human needed" for a critic's hold (unless a budget stop already did) and returns the outcome that says why. */
-async function hold(context: Context, specId: string, reason: string, step?: AgentOutcome): Promise<AgentOutcome> {
+async function hold(context: Context, specId: string, reason: string, step?: AgentOutcome, publicFailure = step?.publicFailure): Promise<AgentOutcome> {
   const { store } = context;
   if (context.holding && (await claimLost(context))) return failed(reason);
   if (store.getSpec(specId)?.humanNeeded === undefined) store.setHumanNeeded(specId, reason);
   // A failure of the critic's step is in the Activity log already: one failure, one entry.
   if (!step?.publicFailure) store.log('critic', `holds "${store.getSpec(specId)?.title ?? specId}": ${reason}`);
-  return { ...failed(reason), ...(step?.budget ? { budget: step.budget } : {}), ...(step?.publicFailure ? { publicFailure: true } : {}) };
+  return { ...failed(reason), ...(step?.budget ? { budget: step.budget } : {}), ...(publicFailure ? { publicFailure: true } : {}) };
 }
 
 /** Queues a comment for the spec's issue; the next sync posts it, and the spec panel shows it until then. */
@@ -155,12 +156,14 @@ export async function criticRound(context: Context, setup: CriticSetup, run: Age
   const { spec, column, producer } = setup;
   const limit = column.criticRounds ?? DEFAULT_CRITIC_ROUNDS;
   const held = async (reason: string, step?: AgentOutcome): Promise<CriticVerdict> => ({ kind: 'held', outcome: await hold(context, spec.id, reason, step) });
+  // A critic that cannot be started holds the card with a failure message.
+  const unstarted = async (failure: Failure): Promise<CriticVerdict> => ({ kind: 'held', outcome: await hold(context, spec.id, failure.text, undefined, true) });
   // A sync can make a listed critic external, which saving an agent refuses: no critic of the round is started.
   const outside = (column.critics ?? []).find((name) => store.getAgent(name)?.external);
-  if (outside) return await held(`configuration error: the critic "${outside}" is external, and agent-mut starts the critics itself`);
+  if (outside) return await unstarted(refusedRequest(changedBy(context.changes ?? []), { reason: `The critic "${outside}" is external, and agent-mut starts the critics itself.` }));
   for (const name of column.critics ?? []) {
     const critic = store.getAgent(name);
-    if (!critic) return await held(`the critic "${name}" does not exist`);
+    if (!critic) return await unstarted(missingItem(changedBy(context.changes ?? []), 'agent', name));
     const step = await runAgentStep(context, spec.id, run, { critic, output: produced.output ?? '', producer });
     if (!step.ok || !step.critique) return await held(step.reason ?? `the critic "${name}" could not finish`, step);
     // The one place a verdict is reported: the issue comment and the Activity line, once per critic step.
@@ -284,15 +287,16 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
   const inner = { ...run, signal: stop.signal };
   // What the harness reports about each model call of the step, summed for the ledger whether or not Langfuse is on.
   const usage = new UsageSum();
-  const chain = new HarnessChain(harnessList(agent), context.lookup, (next, why) => {
+  const chain = new HarnessChain(harnessList(agent), context.lookup, (next, why, detail) => {
     store.log(agent.name, why);
+    logDetail(agent.name, detail);
     // A step that is cut off is recorded with the harness that was running. Only the first one gets the agent's model.
     store.noteStep(specId, { harness: next, model: undefined });
   });
   const attempt = async(recorder: TraceRecorder, traceId: string | undefined): Promise<AgentOutcome> => {
     // The lines the agent writes in the activity log during its step end with the step's trace id.
-    // What the step has saved so far, for the message of a failure that comes later.
-    const changes: string[] = [];
+    // What the column step has saved so far, for the message of a failure that comes later.
+    const changes = context.changes ?? [];
     const metered = { ...context, changes, llm: meteredLlm(context, specId, run.runId, agent, chain, usage, { recorder, prompt }, progress), trace: recorder, traceId, progress };
     try {
       // Once per run; nothing deeper checks again.
@@ -321,9 +325,10 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
         context.dashboard.status(`⚠ ${agent.name} failed: ${errorMessage(error)}`);
         return failed(`${agent.name} failed: ${errorMessage(error)}`);
       }
-      const changed: Changed = changes.length > 0 ? { outcome: 'done', changes } : { outcome: 'nothing' };
+      const changed = changedBy(changes);
       const known = error instanceof Refusal ? refusalError(error, changed) : error;
-      const message = known instanceof FailureError ? known.failure : modelFailure(changed, error);
+      // An error that carries its message keeps it; what it says was changed is brought up to what the step saved.
+      const message = !(known instanceof FailureError) ? modelFailure(changed, error) : changes.length > 0 ? withChanged(known.failure, changed) : known.failure;
       const activity = { log: (name: string, text: string) => logStep(context, name, `failed on "${spec.title}": ${text}`, traceId) };
       reportFailure(activity, agent.name, message, known instanceof FailureError ? known.detail : error);
       context.dashboard.status(`⚠ ${message.text}`);
