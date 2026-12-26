@@ -172,13 +172,18 @@ export function classifyAnswer(said: string): FailureKind {
   return FAILURES.find(([, pattern]) => starts.some((start) => pattern.exec(start)?.index === 0))?.[0] ?? 'other';
 }
 
+/** What went wrong with a call, where only the code that throws the error can tell: its text does not. */
+export type FailureMark = 'unusable-answer' | 'request-failed' | 'timeout';
+
 /** An error of a harness that knows its kind. */
 export class HarnessError extends Error {
   readonly kind: FailureKind;
+  readonly mark: FailureMark | undefined;
 
-  constructor(message: string, kind: FailureKind) {
+  constructor(message: string, kind: FailureKind, mark?: FailureMark) {
     super(message);
     this.kind = kind;
+    this.mark = mark;
   }
 }
 

@@ -1,0 +1,218 @@
+// The one builder of failure messages; the standard it follows is docs/errors.md. A message has four parts: what
+// happened, why, what was or was not changed, and what to do next. No constructor takes an error or its text: raw
+// detail goes to `reportFailure`, which writes it to the server log only.
+
+import { HarnessError } from '../agents/harness.ts';
+import type { FailureMark } from '../agents/harness.ts';
+import { MAX_LIMIT, MAX_SORT_FIELDS } from './dataview.ts';
+import type { Store } from './store.ts';
+
+/** A failure message: its four parts, and `text`, the four joined by spaces. */
+export interface Failure {
+  what: string;
+  why: string;
+  changed: string;
+  next: string;
+  text: string;
+}
+
+/** What was changed. A partial failure says how many changes were left out. */
+export type Changed = { outcome: 'nothing' } | { outcome: 'applied' } | { outcome: 'partial'; leftOut: number } | { outcome: 'unknown' };
+
+const changedSentence = (changed: Changed): string => {
+  switch (changed.outcome) {
+    case 'nothing':
+      return 'Nothing was changed.';
+    case 'applied':
+      return 'The changes were made.';
+    case 'partial':
+      return `Some changes were made and ${changed.leftOut} ${changed.leftOut === 1 ? 'change was' : 'changes were'} left out.`;
+    case 'unknown':
+      return 'It is not known whether anything changed.';
+  }
+};
+
+/** Not exported: a caller cannot put the text of an error into a message through it. */
+const failure = (what: string, why: string, changed: Changed, next: string): Failure => {
+  const sentence = changedSentence(changed);
+  return { what, why, changed: sentence, next, text: [what, why, sentence, next].join(' ') };
+};
+
+/** `reason` is a sentence of `translateReason`. */
+export function refusedRequest(changed: Changed, { reason, unknownAction }: { reason?: string; unknownAction?: boolean } = {}): Failure {
+  const why = unknownAction ? 'The app does not know this action.' : (reason ?? 'The app does not accept the request as it was sent.');
+  return failure('The request was refused.', why, changed, 'Check what you asked for and try again.');
+}
+
+/** `name` is the name a person gave the screen, `reason` a sentence of `translateReason`. */
+export function invalidScreen(changed: Changed, { name, reason }: { name?: string; reason?: string } = {}): Failure {
+  const what = name ? `The screen "${name}" could not be built.` : 'The screen could not be built.';
+  return failure(what, reason ?? 'The screen did not pass the checks.', changed, 'Try again, or ask for the screen in other words.');
+}
+
+/** `name` is a name a person chose, never an internal id. */
+export function missingItem(changed: Changed, item: 'screen' | 'flow column' | 'preview', name?: string): Failure {
+  const what = name ? `The ${item} "${name}" was not found.` : `The ${item} was not found.`;
+  return failure(what, 'It may have been removed or renamed, or it was never there.', changed, 'Look at what is there now and try again.');
+}
+
+/** A whole number of minutes is said in minutes, any other limit in seconds, never below one. */
+const duration = (ms: number): string => {
+  const minutes = ms >= 60_000 && ms % 60_000 === 0;
+  const count = minutes ? ms / 60_000 : Math.max(1, Math.round(ms / 1000));
+  return `${count} ${minutes ? 'minute' : 'second'}${count === 1 ? '' : 's'}`;
+};
+
+/** `limitMs` is the configured time limit, when the caller knows it. */
+export function modelTimeout(changed: Changed, limitMs?: number): Failure {
+  const why = limitMs === undefined ? 'The request took too long.' : `The request took longer than ${duration(limitMs)}.`;
+  return failure('The model did not answer in time.', why, changed, 'Try again, or ask for less at once.');
+}
+
+export function modelUnavailable(changed: Changed): Failure {
+  return failure('The model request failed.', 'The model was not available or did not accept the request.', changed, 'Run agent-mut doctor to check that the model is set up, then try again.');
+}
+
+export function unreadableAnswer(changed: Changed): Failure {
+  return failure('The model gave no usable answer.', 'Its answer was empty or could not be read.', changed, 'Try again, or ask in other words.');
+}
+
+export function noPermission(changed: Changed): Failure {
+  return failure('The action was not allowed.', 'The app does not permit you to do this.', changed, 'Ask an admin of the project to do it.');
+}
+
+export function githubUnreachable(changed: Changed): Failure {
+  return failure('GitHub could not be reached.', 'The connection failed or GitHub did not respond.', changed, 'Check your network connection and try again.');
+}
+
+export function unexpectedFailure(changed: Changed, { cause }: { cause?: 'lost connection' } = {}): Failure {
+  const why = cause === 'lost connection' ? 'The connection to the app was lost.' : 'An unexpected error occurred.';
+  return failure('Something went wrong.', why, changed, 'Try again, and check the server log if it happens again.');
+}
+
+/** The kinds that the error of a model call can be. */
+export type ModelFailureKind = 'model-timeout' | 'model-unavailable' | 'unreadable-answer' | 'unexpected';
+
+// The messages of `llm.ts`, `anthropic-api.ts`, `chat.ts`, `harness.ts` and `run` (`github/gh.ts`).
+const TIMEOUT = [
+  /^(The language model is not available: )?(claude|pi|agy) was stopped \(SIG[A-Z0-9]+\) after \d+ ms$/,
+  /^The step took longer than \d+ minutes and was stopped\.$/,
+];
+const UNREADABLE = [
+  /^The language model gave no readable answer:/,
+  /^The language model failed: no structured answer$/,
+  /^(The language model failed: )?Pi gave (no answer|no JSON answer|an answer that is not valid JSON)\./,
+  /^The model gave (no reply|an answer that is not valid JSON)\.$/,
+  /^The model stopped without an answer \(/,
+  /^The answer was cut off because /,
+  /^The model asked for tools but made no call\.$/,
+  /^The Anthropic API returned invalid JSON for /,
+];
+const UNAVAILABLE = [
+  /^The language model (failed|is not available):/,
+  /^(The )?Anthropic API /,
+  /^The model declined:/,
+  /^Pi failed:/,
+  /^No harness of the list can run\./,
+  / is not installed: the `/,
+];
+
+const MARKED: Record<FailureMark, ModelFailureKind> = {
+  'unusable-answer': 'unreadable-answer',
+  'request-failed': 'model-unavailable',
+  timeout: 'model-timeout',
+};
+
+/** The kind of the error that a model call threw: by its mark when it has one, else by its text. */
+export function classifyModelError(error: unknown): ModelFailureKind {
+  if (!(error instanceof Error)) return 'unexpected';
+  if (error instanceof HarnessError && error.mark) return MARKED[error.mark];
+  const { message } = error;
+  const any = (patterns: RegExp[]): boolean => patterns.some((pattern) => pattern.test(message));
+  if (any(TIMEOUT)) return 'model-timeout';
+  // Not installed, not signed in or out of credit, whatever else the text says.
+  if (error instanceof HarnessError && error.kind !== 'other') return 'model-unavailable';
+  if (any(UNREADABLE)) return 'unreadable-answer';
+  return any(UNAVAILABLE) ? 'model-unavailable' : 'unexpected';
+}
+
+/** What an unrecognised validator reason reads. */
+export const GENERAL_REASON = 'The request did not pass the checks.';
+
+// The reasons of `a2ui/catalog.ts`, `core/screen-check.ts`, `agents/actions/screen.ts`, `core/dataview.ts` and
+// `core/customize.ts`. The ids in them are matched and left out of the sentence.
+const REASONS: Array<[RegExp, string]> = [
+  [/^components must be a non-empty array$/, 'The screen has no parts.'],
+  [/^every component needs a string /, 'A part of the screen lacks a name or a type.'],
+  [/^invalid id "/, 'A part of the screen has a name that is not allowed.'],
+  [/^duplicate id "/, 'Two parts of the screen share one name.'],
+  [/^"[\s\S]*": a view works on /, 'Only a list of specs can be filtered or sorted on this screen.'],
+  [/^"[\s\S]*": unknown component "/, 'The screen uses a kind of part that does not exist.'],
+  [/^"[\s\S]*": \S+ requires `/, 'A part of the screen lacks a setting it needs.'],
+  [/^"[\s\S]*": \S+ has no property `/, 'A part of the screen has a setting it cannot have.'],
+  [/^"[\s\S]*": \S+ must be one of /, 'A part of the screen has a value that is not allowed.'],
+  [/^"[\s\S]*" refers to missing component "/, 'A part of the screen points to a part that does not exist.'],
+  [/^one component must have the id "root"$/, 'The screen has no starting part.'],
+  [/^too large$/, 'The screen is too large.'],
+  [/^"[\s\S]*" uses an id that is reserved /, "A part of the screen uses a name that is kept for agent-mut's own controls."],
+  [/^"[\s\S]*" sets `hiddenText`/, 'A part of the screen has a setting that only agent-mut may set.'],
+  [/^"[\s\S]*" sends the action "/, 'A part of the screen does something that a screen is not allowed to do.'],
+  [/^"[\s\S]*" binds to "/, 'A part of the screen shows information that the screen does not have.'],
+  [/^view must be an object$/, 'The way to show the list could not be read.'],
+  [/^view has an unknown part "/, 'The way to show the list asks for something that is not supported.'],
+  [/^limit must be a whole number /, `The limit of a list must be a whole number from 0 to ${MAX_LIMIT}.`],
+  [/^withNeighbors must be true or false$/, 'The choice to include neighbouring items must be yes or no.'],
+  [/^sort must be a list of at most /, `A list can be sorted by at most ${MAX_SORT_FIELDS} values.`],
+  [/^each sort needs a field$/, 'Each sort needs a value to sort by.'],
+  [/^a sort direction must be asc or desc$/, 'A sort must be either ascending or descending.'],
+  [/^unknown field "/, 'The list has no value of that name to filter or sort by.'],
+  [/^a filter must be an object$/, 'A filter could not be read.'],
+  [/^the filter is nested deeper than /, 'The filter has too many levels of conditions.'],
+  [/^"(all|any)" must be a non-empty list of conditions$/, 'A group of filter conditions is empty or could not be read.'],
+  [/^"not" takes one condition$/, 'A reversed filter must have exactly one condition.'],
+  [/^the filter has more than \d+ conditions$/, 'The filter has too many conditions.'],
+  [/^unknown operator "/, 'The filter uses a comparison that does not exist.'],
+  [/^a condition needs a field$/, 'A filter condition does not say which value to check.'],
+  [/^"contains" works on text fields/, 'Searching for a part of a text works only on text.'],
+  [/^"(gt|gte|lt|lte)" works on number and date fields/, 'Comparing by size works only on numbers and dates.'],
+  [/^"in" on [\s\S]* needs a list of /, 'A filter that matches several values needs a list of suitable values.'],
+  [/^the value for [\s\S]* must be a \S+ value$/, 'A filter compares with a value of the wrong type.'],
+  [/^the changes must be a list$/, 'The changes could not be read.'],
+  [/^there are more than \d+ changes$/, 'There are too many changes at once.'],
+  [/^the operation must be one of /, 'A change asks for something that is not supported.'],
+  [/^(target|parent) must be a component id$/, 'A change does not say which part of the screen it is for.'],
+  [/^the controls "[\s\S]*" cannot be changed$/, 'The controls of agent-mut cannot be changed.'],
+  [/^index must be a whole number/, 'A change does not say a valid position.'],
+  [/^a component cannot be moved into itself$/, 'A part cannot be moved into itself.'],
+  [/^props must say what to set$/, 'A change does not say what to set.'],
+  [/^"[\s\S]*" cannot be set \(/, 'Only texts, labels and style can be set.'],
+  [/^"[\s\S]*" must be plain text, /, 'A new value must be plain text, a number, or yes or no.'],
+  [/^the added component "[\s\S]*" must have an id starting with /, 'An added part has a name that is not allowed.'],
+  [/^"[\s\S]*" shows its data through "/, 'A change to how a list is shown names the wrong part of that list.'],
+  [/^"[\s\S]*" cannot show a data view /, 'That part of the screen cannot be filtered or sorted.'],
+  [/^the moves of "[\s\S]*" make a cycle$/, 'The moves would put parts of the screen inside each other.'],
+];
+
+/** A validator reason in plain words. An unrecognised one gives the general sentence, and itself as `raw` for the server log. */
+export function translateReason(reason: string): { sentence: string; raw?: string } {
+  // `change 2: ` of the customizations and `"list": view: ` of a component's view only say where the problem is.
+  const problem = reason.replace(/^change \d+: /, '').replace(/^"[\s\S]*?": view: /, '');
+  const found = REASONS.find(([pattern]) => pattern.test(problem));
+  return found ? { sentence: found[1] } : { sentence: GENERAL_REASON, raw: reason };
+}
+
+/**
+ * Writes the public text to the Activity log, as `agent`, and the raw detail (an error or a text) to the server log
+ * only, which is the process's stderr.
+ */
+export function reportFailure(
+  store: Pick<Store, 'log'>,
+  agent: string,
+  message: Failure,
+  detail?: unknown,
+  serverLog: (line: string) => void = (line) => void process.stderr.write(`${line}\n`),
+): void {
+  store.log(agent, message.text);
+  if (detail === undefined) return;
+  serverLog(`agent-mut: ${agent}: ${detail instanceof Error ? (detail.stack ?? detail.message) : String(detail)}`);
+}
