@@ -397,6 +397,34 @@ test('the Ask box gets the saved screen names and opens one by name without gene
   assert.equal(statusOf(surfaces), 'Done. Opened the saved screen "Specs table".');
 });
 
+test('an unknown screen name from the Ask box is one failure, the same in the answer, the status line and Activity; next to a change it says what was made', async () => {
+  const openNope = { op: 'openScreen', name: 'Nope' };
+  const llm = new FakeLlm([
+    { reply: 'Done.', operations: [openNope] },
+    { reply: 'Done.', operations: [openNope, { op: 'createSpec', title: 'Login' }] },
+  ]);
+  const { store, surfaces, runtime } = workspace({ llm });
+  const ask = async (): Promise<Array<[boolean, string | undefined]>> => {
+    const answers: Array<[boolean, string | undefined]> = [];
+    await runtime.dispatch({ name: 'assistant.prompt', context: { prompt: 'show the screen Nope' } }, (applied, failure) => answers.push([applied, failure]));
+    return answers;
+  };
+  const entries = (text: string): number => store.activity().filter((entry) => entry.message.includes(text)).length;
+
+  const alone = missingItem({ outcome: 'nothing' }, 'screen', 'Nope').text;
+  assert.deepEqual(await ask(), [[false, alone]]);
+  assert.equal(statusOf(surfaces), `⚠ ${alone}`);
+  assert.equal(entries(alone), 1);
+
+  const partial = missingItem({ outcome: 'done', changes: ['created the spec "Login"'] }, 'screen', 'Nope').text;
+  assert.deepEqual(await ask(), [[true, partial]]);
+  assert.equal(statusOf(surfaces), `⚠ ${partial}`);
+  assert.equal(entries(partial), 1);
+  // No second entry for the same failure.
+  assert.equal(entries('The screen "Nope" was not found.'), 2);
+  assert.deepEqual(store.specs().map((spec) => spec.title), ['Login']);
+});
+
 test('Rename and Delete in the Screens tab work and survive a restart; Delete asks first and closes an open copy', async () => {
   const { dir, ids } = projectWith({ name: 'Specs table', components: table }, { name: 'Columns', components: columnsScreen, source: 'ask' });
   const [kept, gone] = ids as [string, string];

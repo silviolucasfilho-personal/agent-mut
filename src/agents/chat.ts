@@ -15,6 +15,7 @@ import { cutText } from '../core/local-paths.ts';
 import { specProgress } from '../core/progress.ts';
 import { pullRequestToShow, waitingFor } from '../core/select.ts';
 import type { ChatAbout, ChatMessage, ChatProposal, ChatScreen, Spec, Store } from '../core/store.ts';
+import { noSavedScreen } from '../core/views.ts';
 import { AGENTS_RULE } from './actions/agents.ts';
 import { ASSISTANT_SCHEMA, applyByHand, applyOperation, screenRules } from './actions/assistant.ts';
 import { customize } from './actions/screens.ts';
@@ -56,7 +57,6 @@ export const CHAT_QUEUE_FULL = 'Five messages are already waiting for the chat.'
 export const SCREEN_TITLE = 80;
 export { SCREEN_SIZE };
 export const SCREEN_DEFAULT_TITLE = 'Generated screen';
-export const NO_SCREEN = 'That message has no screen to open.';
 /** What the status line says when an answer was stopped, and what a stopped answer is called in text. */
 export const CHAT_STOPPED = 'Stopped.';
 /** The status line while an answer is prepared. */
@@ -848,7 +848,7 @@ export const chatAgent: Agent = {
     saveScreen: (input, { store, dashboard }) => {
       const { message } = input;
       const found = typeof message === 'number' && Number.isInteger(message) ? store.chatMessages()[message]?.screen : undefined;
-      if (!found) throw new Error(NO_SCREEN);
+      if (!found) throw noSavedScreen();
       if (input.name === undefined) {
         dashboard.askChatScreenName(message as number);
         dashboard.status(`Name the screen "${found.title}" and press Save.`);
@@ -911,7 +911,7 @@ export const chatAgent: Agent = {
     screen: (input, { store, dashboard, answer }) => {
       const { message } = input;
       const found = typeof message === 'number' && Number.isInteger(message) ? store.chatMessages()[message]?.screen : undefined;
-      if (!found) throw new Error(NO_SCREEN);
+      if (!found) throw noSavedScreen();
       try {
         dashboard.showGenerated(found.components, undefined, { source: 'chat' });
       } catch (error) {

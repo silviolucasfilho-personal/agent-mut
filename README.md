@@ -603,7 +603,7 @@ that agent.
 
 The screen is kept with the answer, also after a restart, and an *Open screen: …* button (with its title)
 under the answer opens it again (`chat.screen` with the message's index). For a message
-without a screen it answers "That message has no screen to open.". At most one screen per answer;
+without a screen it answers "The screen was not found." with why and what to do next. At most one screen per answer;
 its title is cut to 80 characters ("Generated screen" when empty). An answer that names lookups
 is read on, and its screen is ignored like its reply.
 
@@ -688,7 +688,10 @@ agent-mut render --screen "Specs table"         # the saved screen with the curr
 agent-mut act screens.open '{"id":"<id>"}'      # also screens.rename {"id","name"}, screens.delete {"id","confirm":true}
 ```
 
-`render --screen` with a name that is not saved prints "There is no saved screen "…". `agent-mut screens` lists them." and exits with 1.
+`render --screen` with a name that is not saved prints "The screen "…" was not found. It may have been removed or
+renamed, or it was never there. Nothing was changed. Look at what is there now and try again." and exits with 1.
+When the Ask box cannot open a screen, the status line shows that failure instead of the reply, and it names what the
+rest of the request changed.
 
 ## Customizations
 

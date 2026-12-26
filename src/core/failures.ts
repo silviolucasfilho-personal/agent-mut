@@ -64,6 +64,9 @@ const failure = (what: string, why: string, changed: Changed, next: string): Fai
   return { what, why, changed: sentence, next, text: [what, why, sentence, next].join(' ') };
 };
 
+/** The same failure with another "what was changed" part, for a caller that learns it only later. */
+export const withChanged = ({ what, why, next }: Failure, changed: Changed): Failure => failure(what, why, changed, next);
+
 /**
  * An error that carries its public message, which is also its own message: whoever catches it shows that text, and
  * `detail` goes to the server log only.
