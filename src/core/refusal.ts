@@ -2,6 +2,12 @@
 // a run, a sync and the command line's own paths read; `refusalError` of `failures.ts` words it for the person who
 // asked. A leaf module, so that the validators can throw it without importing the failure builder.
 
+/**
+ * A deliberate refusal that keeps its own words wherever it is shown. `agent-mut bus` and `project connect` word it as a
+ * refused request; any other error they meet is a failure whose raw text is not printed.
+ */
+export class PlainRefusal extends Error {}
+
 export interface RefusalOptions {
   /** The reason of the public message, when the plain one holds an id or raw detail. */
   reason?: string;

@@ -8,6 +8,7 @@ import { RateLimited, TRACE_READ_TIMEOUT_MS, costOf, readTraceCosts, readerFailu
 import type { LangfuseReader, Observation, RootQuery } from './langfuse-read.ts';
 import { runUrl, sessionUrl, traceUrl, tracesUrl } from './langfuse-links.ts';
 import { traceSession } from './trace-step.ts';
+import { logDetail, unexpectedFailure } from './core/failures.ts';
 import { DEFAULT_CONTENT_MODE } from './trace-content.ts';
 import type { ContentMode } from './trace-content.ts';
 
@@ -76,7 +77,9 @@ async function withReader(reader: LangfuseReader | undefined, work: (reader: Lan
   } catch (error) {
     if (error instanceof RateLimited) return { code: 1, text: rateLimitMessage(error.retryAfterSeconds) };
     if (error instanceof TimedOut) return { code: 1, text: TRACES_SLOW };
-    return { code: 1, text: `Langfuse could not be reached (${readerFailure(reader, error)}).` };
+    // The library's text goes to the log only. A read changes nothing.
+    logDetail('langfuse', readerFailure(reader, error));
+    return { code: 1, text: unexpectedFailure({ outcome: 'nothing' }).text };
   }
 }
 

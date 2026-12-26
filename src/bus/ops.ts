@@ -4,6 +4,7 @@
 import type { JsonObject } from '../a2ui/protocol.ts';
 import { refusalMessage, validate } from '../agents/action-registry.ts';
 import type { ActionDef, Schema } from '../agents/action-registry.ts';
+import { PlainRefusal } from '../core/refusal.ts';
 import { LEASE_MINUTES, MAX_BODY, MAX_LEASE_MINUTES, MAX_WAIT_MS } from './bus.ts';
 import type { Bus } from './bus.ts';
 
@@ -147,7 +148,7 @@ export const BUS_OPS: Record<string, BusOp> = {
 export async function runBusOp(bus: Bus | undefined, name: string, args: JsonObject): Promise<{ text: string; data: Record<string, unknown> }> {
   const op = BUS_OPS[name]!;
   const problems = validate(op.def.input, args);
-  if (problems.length > 0) throw new Error(refusalMessage(`agent_mut_${name}`, problems));
-  if (!bus) throw new Error(NO_BUS);
+  if (problems.length > 0) throw new PlainRefusal(refusalMessage(`agent_mut_${name}`, problems));
+  if (!bus) throw new PlainRefusal(NO_BUS);
   return await op.run(bus, args);
 }

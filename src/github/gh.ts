@@ -2,6 +2,7 @@
 
 import { spawn } from 'node:child_process';
 import { useProjectPaths } from '../core/local-paths.ts';
+import { PlainRefusal } from '../core/refusal.ts';
 import { withoutLocalPaths } from './pathless.ts';
 
 /** A comment or review on an issue or pull request, with its link. */
@@ -590,8 +591,8 @@ class GhCli implements GitHub {
       { owner: this.owner, number },
     );
     const project = data?.repositoryOwner?.projectV2;
-    if (!project) throw new Error(`${this.owner} has no project #${number}`);
-    if (!project.field?.id) throw new Error(`project #${number} has no single-select Status field`);
+    if (!project) throw new PlainRefusal(`${this.owner} has no project #${number}`);
+    if (!project.field?.id) throw new PlainRefusal(`project #${number} has no single-select Status field`);
     return { id: project.id, title: project.title, status: project.field };
   }
 

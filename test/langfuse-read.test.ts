@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import { APP_SURFACE, EDITOR_SURFACE, READING_LANGFUSE, TRACE_TREE_SURFACE } from '../src/agents/dashboard.ts';
 import { recordStep } from '../src/agents/step-trace.ts';
+import { unexpectedFailure } from '../src/core/failures.ts';
 import { Store } from '../src/core/store.ts';
 import {
   LANGFUSE_OFF,
@@ -150,7 +151,9 @@ test('langfuse web prints the page of a trace, an issue, a run, or every trace',
   assert.equal((await webCommand(reader, REPO, {})).text, 'https://langfuse.test/project/p1/traces');
 });
 
-test('each command exits 1 with one sentence when Langfuse is off or cannot be reached', async () => {
+test('each command exits 1 with a public message when Langfuse is off or cannot be reached', async (t) => {
+  const logged: string[] = [];
+  t.mock.method(process.stderr, 'write', (text: string) => logged.push(text) > 0);
   const failing = new FakeLangfuseReader();
   failing.failing = `HTTP 503 for ${SECRET}`;
   const commands = [
@@ -162,7 +165,9 @@ test('each command exits 1 with one sentence when Langfuse is off or cannot be r
     assert.deepEqual(await command(undefined), { code: 1, text: LANGFUSE_OFF });
     const down = await command(failing);
     assert.equal(down.code, 1);
-    assert.equal(down.text, 'Langfuse could not be reached (HTTP 503 for [hidden]).');
+    assert.equal(down.text, unexpectedFailure({ outcome: 'nothing' }).text);
+    // The library's text is in the log, without the key.
+    assert.equal(logged.splice(0).join(''), 'agent-mut: langfuse: HTTP 503 for [hidden]\n');
   }
   assert.doesNotMatch(LANGFUSE_OFF, /\n|\.\s/);
 });

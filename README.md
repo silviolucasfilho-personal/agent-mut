@@ -784,7 +784,7 @@ A failure (a refused change, a resulting screen that does not pass the checks, a
 usable answer) says what happened, why, what was changed and what to do next (see [docs/errors.md](docs/errors.md)). It
 is shown directly under the field, not in the status line, and stays until you use Customize on that screen again or
 cancel it. When only some changes can be made, the preview or save goes ahead and the message says what was left out.
-`agent-mut act` prints a failure to stderr, and exits 1 only when nothing was applied.
+The command line prints a failure to stderr, and exits 1 only when nothing was applied.
 
 The answer may also say what cannot be done (`cannotDo`): a part the screen does not have ("The Flow tab has no
 guardrails section"), one that cannot be changed ("The rows of the screens list cannot be changed"), or an empty list

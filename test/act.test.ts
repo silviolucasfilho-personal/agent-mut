@@ -10,12 +10,15 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { Json } from '../src/a2ui/protocol.ts';
-import { agentSurfaceId } from '../src/agents/dashboard.ts';
-import { modelTimeout, unexpectedFailure } from '../src/core/failures.ts';
+import { APP_SURFACE, agentSurfaceId } from '../src/agents/dashboard.ts';
+import { bus, project } from '../src/cli/commands.ts';
+import type { CommandContext } from '../src/cli/commands.ts';
+import { postAction } from '../src/cli/live.ts';
+import { modelTimeout, refusedRequest, unexpectedFailure } from '../src/core/failures.ts';
 import { Store } from '../src/core/store.ts';
 import { LANGFUSE_OFF } from '../src/langfuse-commands.ts';
 import { createApp } from '../src/server.ts';
-import { anyProgram, FakeLlm, tempProject } from './helpers.ts';
+import { anyProgram, FakeGitHub, FakeLlm, tempProject } from './helpers.ts';
 
 const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
 
@@ -182,6 +185,77 @@ test('an uncaught exception prints the unexpected failure, and the raw detail on
   assert.equal(loud.code, 1);
   assert.ok(loud.stderr.startsWith(message), loud.stderr);
   assert.match(loud.stderr, /EISDIR/);
+});
+
+test('a harness that does not exist is a refused request, with the valid ids after it', async () => {
+  const { text } = refusedRequest({ outcome: 'nothing' }, { reason: 'There is no harness "x".' });
+  for (const args of [['skill', 'install'], ['mcp', 'install'], ['mcp', 'uninstall']]) {
+    const result = await cli(tempProject(), 1, [...args, '--harness', 'x']);
+    assert.equal(result.code, 1, args.join(' '));
+    assert.ok(result.stderr.startsWith(`${text}\nValid ids: claude, `), result.stderr);
+  }
+});
+
+test('an error of a bus command that is not a refusal is an unexpected failure, without its raw text', async (t) => {
+  const logged: string[] = [];
+  t.mock.method(process.stderr, 'write', (text: string) => logged.push(text) > 0);
+  const github = new FakeGitHub();
+  github.listIssues = async () => {
+    throw new TypeError('cannot read what a bug left');
+  };
+  const printed: string[] = [];
+  const ctx = { values: {} as never, positionals: ['bus', 'peers'], store: new Store(tempProject()), github };
+  const code = await bus(ctx, { AGENT_MUT_PEER: 'p-me' }, () => {}, (text) => void printed.push(text));
+  assert.equal(code, 1);
+  assert.deepEqual(printed, [line(unexpectedFailure({ outcome: 'unknown' }).text)]);
+  assert.match(logged.join(''), /cannot read what a bug left/);
+});
+
+test('an error of project connect that is not a refusal is an unexpected failure, without its raw text', async (t) => {
+  const written: string[] = [];
+  t.mock.method(process.stderr, 'write', (text: string) => written.push(text) > 0);
+  const github = new FakeGitHub();
+  github.projectAccess = async () => {
+    throw new TypeError('cannot read what a bug left');
+  };
+  const ctx = { values: {}, positionals: ['project', 'connect'], store: new Store(tempProject()), github } as unknown as CommandContext;
+  assert.equal(await project(ctx), 1);
+  const printed = written.filter((text) => !text.startsWith('agent-mut: '));
+  assert.deepEqual(printed, [line(unexpectedFailure({ outcome: 'unknown' }).text)]);
+});
+
+test('a partial failure exits 0 from the other commands too, with the message on stderr', async (t) => {
+  const dir = tempProject();
+  const partial = report({ status: 'Added one.', failure: 'Part was left out.', applied: true });
+  const port = await fake(t, dir, (_id, _stream, response) => void response.end(partial));
+  const commands: Array<[string[], string]> = [
+    [['spec', 'new', 'Login'], 'Added one.\n'],
+    [['sync'], 'Added one.\n'],
+    [['run', 'stop'], 'Added one.\n'],
+    [['iteration', 'start', 'One'], 'Added one.\n'],
+    [['config', 'set', 'budgets', '{"spec":{"modelRuns":30}}'], 'Added one. (through the running workspace; run `agent-mut sync` to share it)\n'],
+  ];
+  for (const [args, stdout] of commands) {
+    const result = await cli(dir, port, args);
+    assert.deepEqual(result, { code: 0, stdout, stderr: 'Part was left out.\n' }, args.join(' '));
+  }
+});
+
+test('a failure with nothing applied exits 1 from the other commands', async (t) => {
+  const dir = tempProject();
+  const port = await fake(t, dir, (_id, _stream, response) => void response.end(report({ status: '⚠ Refused.', failure: 'Refused.', applied: false })));
+  assert.deepEqual(await cli(dir, port, ['sync']), { code: 1, stdout: '', stderr: 'Refused.\n' });
+});
+
+test('a non-2xx answer shows the message of the server, from act and from postAction', async (t) => {
+  t.mock.method(process.stderr, 'write', () => true);
+  const dir = tempProject();
+  const port = await fake(t, dir, (_id, _stream, response) => {
+    response.writeHead(500, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ error: 'The workspace is closing.' }));
+  });
+  assert.deepEqual(await cli(dir, port, ['act', 'spec.create', '{"title":"Login"}']), { code: 1, stdout: '', stderr: 'The workspace is closing.\n' });
+  assert.deepEqual(await postAction(port, APP_SURFACE, 'sync.run', {}), { error: 'The workspace is closing.' });
 });
 
 test('a wrong option and an unknown command are refused requests with exit 1', async () => {

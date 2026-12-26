@@ -23,11 +23,11 @@ import { insightsText } from '../agents/views/insights.ts';
 import type { Store } from '../core/store.ts';
 import { stripLocalPaths, useProjectPaths } from '../core/local-paths.ts';
 import { ViewStore, savedAtLabel, sourceLabel, viewsDir } from '../core/views.ts';
-import { GitHubRateLimitError, isGitHubError } from '../github/gh.ts';
+import { GitHubRateLimitError } from '../github/gh.ts';
 import type { GitHub } from '../github/gh.ts';
-import { githubRefused } from '../github/failure.ts';
+import { PlainRefusal } from '../core/refusal.ts';
 import { connectProject, describeReport, syncAll } from '../github/sync.ts';
-import { legacyText } from '../github/roles.ts';
+import { PermissionError, legacyText } from '../github/roles.ts';
 import { flushOutbox } from '../github/outbox.ts';
 import { createApp, runAndReport } from '../server.ts';
 import type { ActionReport, App } from '../server.ts';
@@ -169,7 +169,7 @@ export async function bus(
   }
   if (args === null || typeof args !== 'object' || Array.isArray(args)) return refuse('The input must be a JSON object.', { help, err });
   try {
-    if (env.AGENT_MUT_AGENT && !isAgentName(env.AGENT_MUT_AGENT)) throw new Error(BAD_AGENT);
+    if (env.AGENT_MUT_AGENT && !isAgentName(env.AGENT_MUT_AGENT)) throw new PlainRefusal(BAD_AGENT);
     const peer = github && busFor(store, github, { id: cliPeerId(store.dir, env), harness: 'cli', agent: env.AGENT_MUT_AGENT });
     let { text, data } = await runBusOp(peer, name, args as JsonObject);
     // A move made while a workspace runs is claimed by the workspace: it is asked to release the claim of its peer.
@@ -188,10 +188,9 @@ export async function bus(
     out(`${values.json ? JSON.stringify(data, null, 2) : text}\n`);
     return 0;
   } catch (error) {
-    // The bus words its own refusals, and that of GitHub's rate limit, itself; a failure of GitHub or of a file
-    // (it has a code) follows the standard.
-    if (!(error instanceof Error) || (!(error instanceof GitHubRateLimitError) && (isGitHubError(error) || 'code' in error))) return failError(error, { err });
-    return refuse(error.message, { err });
+    // The bus words its own refusals, and that of GitHub's rate limit, itself; anything else follows the standard.
+    if (error instanceof PlainRefusal || error instanceof GitHubRateLimitError) return refuse(error.message, { err });
+    return failError(error, { err });
   }
 }
 
@@ -228,8 +227,14 @@ export async function config(ctx: CommandContext): Promise<number> {
   const { name, input } = planned.plan;
   if (values['dry-run']) return await dryRunCommand(ctx, name, input as JsonObject);
   const outcome = await applyChange({ store, github, llm: newLlm(values.model), port }, name, input as JsonObject);
-  if (outcome.code === 0) process.stdout.write(`${outcome.text} (through ${outcome.route}; run \`agent-mut sync\` to share it)\n`);
-  else {
+  if (outcome.code === 0) {
+    // A partial failure: its message on stderr, the change that was made on stdout.
+    if (outcome.failure !== undefined) {
+      process.stderr.write(`${outcome.failure}\n`);
+      showDetail();
+    }
+    process.stdout.write(`${outcome.text} (through ${outcome.route}; run \`agent-mut sync\` to share it)\n`);
+  } else {
     const text = outcome.text.replace(/^⚠\s*/, '');
     process.stderr.write(`${text}${text.includes('Nothing was changed') ? '' : '\nNothing was changed.'}\n`);
     showDetail();
@@ -246,7 +251,7 @@ export async function sync(ctx: CommandContext): Promise<number> {
       process.stderr.write(`${error}\n`);
       return 1;
     }
-    return printStatus(report.status);
+    return printStatus(report);
   }
   if (!github) return refuse(NO_REPOSITORY);
   return await syncHere(ctx, github);
@@ -317,9 +322,9 @@ export async function project(ctx: CommandContext): Promise<number> {
     process.stdout.write(`${await connectProject(store, github, number)}\n`);
     return 0;
   } catch (error) {
-    // A GitHub that did not answer follows the standard; a refusal says what to do in its own words.
-    if (isGitHubError(error) && !githubRefused(error)) return failError(error);
-    return refuse(legacyText(error));
+    // A refusal of agent-mut says what to do in its own words; anything else follows the standard.
+    if (error instanceof PlainRefusal || error instanceof PermissionError) return refuse(legacyText(error));
+    return failError(error);
   }
 }
 
@@ -336,7 +341,7 @@ export async function specNew(ctx: CommandContext): Promise<number> {
       process.stderr.write(`${error}\n`);
       return 1;
     }
-    return printStatus(report.status);
+    return printStatus(report);
   }
   const spec = store.createSpec({ title, body });
   process.stdout.write(`Created ${spec.id} "${spec.title}" in ${store.flow.columns[0]!.title}.\n`);
@@ -512,7 +517,12 @@ export async function act(ctx: CommandContext): Promise<number> {
     }
     if (sent.end === 'refused') {
       if (sent.status === 404 && sent.error?.startsWith('unknown action')) return unknownAction();
-      logDetail('cli', sent.error ?? `the workspace answered ${sent.status}`);
+      // The server's message when the answer has one.
+      if (sent.error) {
+        process.stderr.write(`${sent.error}\n`);
+        return 1;
+      }
+      logDetail('cli', sent.detail ?? `the workspace answered ${sent.status}`);
       return fail(unexpectedFailure({ outcome: 'unknown' }));
     }
     if (sent.end === 'no answer') return fail(unexpectedFailure({ outcome: 'unknown' }));
@@ -580,7 +590,7 @@ export async function run(ctx: CommandContext): Promise<number> {
       process.stderr.write(`${error}\n`);
       return 1;
     }
-    const code = printStatus(report.status);
+    const code = printStatus(report);
     // What each working agent is doing now, from the board as the workspace shows it: only it knows.
     if (verb === 'status') for (const line of workingLines(liveBoard(live))) process.stdout.write(`${line}\n`);
     return code;
@@ -589,7 +599,7 @@ export async function run(ctx: CommandContext): Promise<number> {
   const peer = verb === 'start' && github ? busFor(store, github, { id: newPeerId(), harness: 'run', agent: process.env.AGENT_MUT_AGENT }) : undefined;
   const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined, bus: peer });
   const report = await store.withOrigin('cli', () => runAndReport(app.runtime, { name: `run.${verb}`, context }));
-  if (printStatus(report.status) !== 0) return 1;
+  if (printStatus(report) !== 0) return 1;
   if (verb === 'start') {
     // Nobody else owns the run: this process works until it ends, and Ctrl-C stops it cleanly.
     const controller = runController(app.runtime.context);
@@ -683,7 +693,7 @@ export async function iteration(ctx: CommandContext): Promise<number> {
       process.stderr.write(`${error}\n`);
       return 1;
     }
-    return printStatus(report.status);
+    return printStatus(report);
   }
   // No workspace runs: the files are the state.
   const result = verb === 'start' ? await startIteration(store, github, title) : await endIteration(store, github, values.outcome);

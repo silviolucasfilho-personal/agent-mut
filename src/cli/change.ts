@@ -15,6 +15,7 @@ import { inputReason } from './report.ts';
 import { Store } from '../core/store.ts';
 import type { GitHub } from '../github/gh.ts';
 import { createApp, runAndReport } from '../server.ts';
+import type { ActionReport } from '../server.ts';
 import { configOf, describeDifferences, diffConfig, diffLines } from './config.ts';
 import { liveSnapshot, postAction } from './live.ts';
 
@@ -22,6 +23,17 @@ import { liveSnapshot, postAction } from './live.ts';
 export interface Outcome {
   code: number;
   text: string;
+  /** The message of a partial failure: the change was made in part, so `code` is 0. */
+  failure?: string;
+}
+
+/** What an action that ran reported. */
+function outcomeOf({ status, failure, applied }: ActionReport): Outcome {
+  if (failure !== undefined) {
+    if (!applied) return { code: 1, text: failure };
+    return { code: 0, text: status && !status.startsWith('⚠') ? status : 'Done.', failure };
+  }
+  return { code: status?.startsWith('⚠') ? 1 : 0, text: status ?? 'Done.' };
 }
 
 /**
@@ -89,9 +101,9 @@ export async function applyChange(
   if (await liveSnapshot(port, store.projectDir)) {
     const { report, error } = await postAction(port, APP_SURFACE, name, input as Json);
     if (!report) return { code: 1, text: error ?? 'The workspace did not answer.', route: 'the running workspace' };
-    return { code: report.status?.startsWith('⚠') ? 1 : 0, text: report.status ?? 'Done.', route: 'the running workspace' };
+    return { ...outcomeOf(report), route: 'the running workspace' };
   }
   const app = createApp({ store, llm: options.llm, github: options.github });
   const report = await store.withOrigin('cli', () => runAndReport(app.runtime, { name, context: input as never }));
-  return { code: report.status?.startsWith('⚠') ? 1 : 0, text: report.status ?? 'Done.', route: 'the files' };
+  return { ...outcomeOf(report), route: 'the files' };
 }

@@ -3,6 +3,7 @@
 // are comments there too. Nothing here reads a cache: every read is from GitHub.
 
 import { createHash } from 'node:crypto';
+import { PlainRefusal } from '../core/refusal.ts';
 import { GitHubNotFoundError } from '../github/gh.ts';
 import type { GitHub, IssueComment } from '../github/gh.ts';
 import { joinDamagedBody, joinIssueBody, splitIssueBody } from '../github/spec-block.ts';
@@ -107,11 +108,11 @@ export async function taskIssues({ github, isWriter }: Pick<SplitContext, 'githu
 export async function splitTasks(context: SplitContext, issue: number, titles: string[], requestId?: string): Promise<{ batch: string; tasks: SplitTask[] }> {
   const { github, isWriter, from, agent } = context;
   const list = titles.map((title) => title.trim());
-  if (list.length === 0) throw new Error('Name at least one task.');
+  if (list.length === 0) throw new PlainRefusal('Name at least one task.');
   for (const title of list) {
-    if (!title || title.length > MAX_TITLE || /[\r\n]|<!--|-->/.test(title)) throw new Error(`A task is one line of 1 to ${MAX_TITLE} characters without "<!--" or "-->".`);
+    if (!title || title.length > MAX_TITLE || /[\r\n]|<!--|-->/.test(title)) throw new PlainRefusal(`A task is one line of 1 to ${MAX_TITLE} characters without "<!--" or "-->".`);
   }
-  if (requestId !== undefined && !REQUEST_ID.test(requestId)) throw new Error('request_id is at most 60 letters, digits, "_", "." or "-".');
+  if (requestId !== undefined && !REQUEST_ID.test(requestId)) throw new PlainRefusal('request_id is at most 60 letters, digits, "_", "." or "-".');
   const hash = createHash('sha256').update(JSON.stringify(list)).digest('hex').slice(0, 16);
   const batch = requestId === undefined ? `h-${hash}` : `r-${requestId}`;
   const keys = list.map((_title, at) => `${issue}/${batch}/${at + 1}`);
@@ -122,7 +123,7 @@ export async function splitTasks(context: SplitContext, issue: number, titles: s
   const made = await taskIssues(context);
   const lines = taskLines(body);
   const refuseOtherList = (hashes: unknown[]): void => {
-    if (hashes.some((other) => other !== hash)) throw new Error(`request_id "${requestId}" was used on #${issue} for another list of tasks; pass a new one.`);
+    if (hashes.some((other) => other !== hash)) throw new PlainRefusal(`request_id "${requestId}" was used on #${issue} for another list of tasks; pass a new one.`);
   };
   const commitHashes = (from: Marked): unknown[] => from.filter(({ marker }) => marker.type === 'split' && marker.id === batch).map(({ marker }) => marker.hash);
   refuseOtherList([...commitHashes(markers), ...[...made, ...lines].filter(([key]) => key.startsWith(prefix)).map(([, task]) => task.hash)]);
@@ -170,7 +171,7 @@ export async function splitTasks(context: SplitContext, issue: number, titles: s
     // Somebody may have edited the text at the same moment.
     const written = taskLines((await github.getIssue(issue)).body);
     refuseOtherList(keys.flatMap((key) => written.get(key)?.hash ?? []));
-    if (keys.some((key) => !written.has(key))) throw new Error(`The text of #${issue} changed while the tasks were written; run the split again.`);
+    if (keys.some((key) => !written.has(key))) throw new PlainRefusal(`The text of #${issue} changed while the tasks were written; run the split again.`);
   }
 
   // A split of another list may have committed meanwhile, and its lines been written over.

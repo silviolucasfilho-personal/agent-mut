@@ -150,8 +150,8 @@ recognised reads "The request did not pass the checks.", and the original goes t
 - A **partial failure** means a request applied some changes and left others out. It answers as a success that carries
   the result **and** a failure message. The browser shows that message next to the control that caused it, or in the
   status line when there is none.
-- From the command line, `act` prints the message to stderr and exits 0 for a partial failure. It exits 1 only when
-  nothing was applied.
+- The command line prints the message to stderr and exits 0 for a partial failure, in `act` and every other command.
+  It exits 1 only when nothing was applied.
 - `act` waits for `actionResult` and has no time limit of its own. A connection that drops before it reads "The
   connection to the app was lost." with "It is not known whether anything changed."; a run that ends without a result,
   and an action that was not applied and has no message, read as an unexpected failure.

@@ -50,7 +50,7 @@ export type ActEnd =
   /** The connection dropped before the result; `sent` is false when the action never left. */
   | { end: 'lost'; sent: boolean; detail: unknown }
   /** The workspace did not take the request. */
-  | { end: 'refused'; status: number; error?: string };
+  | { end: 'refused'; status: number; error?: string; detail?: string };
 
 /** A request without a time limit of its own (`fetch` has one), so that a long action is not taken for a lost one. */
 function exchange(port: number, path: string, body?: string, signal?: AbortSignal): Promise<IncomingMessage> {
@@ -116,7 +116,8 @@ export async function sendAction(port: number, surfaceId: string, name: string, 
     try {
       report = JSON.parse(response.text) as typeof report;
     } catch {
-      return { end: 'refused', status: response.status, error: response.text.slice(0, 500) };
+      // Not a message of the server: for the log only.
+      return { end: 'refused', status: response.status, detail: response.text.slice(0, 500) };
     }
     if (response.status < 200 || response.status >= 300) return { end: 'refused', status: response.status, error: report.error };
     if (!report.answered) return { end: 'no answer' };
@@ -146,7 +147,9 @@ export async function postAction(port: number, surfaceId: string, name: string, 
   if (!response.ok) {
     logDetail('cli', answer.error ?? `the workspace answered ${response.status}`);
     const unknown = response.status === 404 && answer.error?.startsWith('unknown action');
-    return { error: (unknown ? refusedRequest({ outcome: 'nothing' }, { unknownAction: true }) : unexpectedFailure({ outcome: 'unknown' })).text };
+    if (unknown) return { error: refusedRequest({ outcome: 'nothing' }, { unknownAction: true }).text };
+    // The server's message when the answer has one.
+    return { error: answer.error || unexpectedFailure({ outcome: 'unknown' }).text };
   }
   return { report: answer };
 }

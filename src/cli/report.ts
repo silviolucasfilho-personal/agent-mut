@@ -7,6 +7,7 @@ import type { Changed, Failure } from '../core/failures.ts';
 import { Refusal } from '../core/refusal.ts';
 import { githubFailure } from '../github/failure.ts';
 import { isGitHubError } from '../github/gh.ts';
+import type { ActionReport } from '../server.ts';
 
 export type Write = (text: string) => void;
 
@@ -61,16 +62,19 @@ export function inputReason(refusal: string): string {
 export const failedStatus = (status: string | null | undefined): string | undefined => (status?.startsWith('⚠') ? status.replace(/^⚠\s*/, '') : undefined);
 
 /**
- * Prints the status line that an action left: a failure (`⚠ …`, already the public text) on stderr with exit code 1,
- * anything else on stdout with 0.
+ * Prints what an action reported: a failure (its message, or a `⚠ …` status line, already the public text) on stderr,
+ * anything else on stdout. A partial failure (a message and something applied) exits 0, any other failure 1.
  */
-export function printStatus(status: string | null | undefined): number {
-  const failed = failedStatus(status);
+export function printStatus({ status, failure, applied }: Pick<ActionReport, 'status' | 'failure' | 'applied'>): number {
+  const failed = failure ?? failedStatus(status);
   if (failed === undefined) {
     process.stdout.write(`${status ?? 'Done.'}\n`);
     return 0;
   }
+  const partial = failure !== undefined && applied === true;
   process.stderr.write(`${failed}\n`);
+  // What was done is still a result, unless the status line is itself a failure.
+  if (partial && status && failedStatus(status) === undefined) process.stdout.write(`${status}\n`);
   showDetail();
-  return 1;
+  return partial ? 0 : 1;
 }

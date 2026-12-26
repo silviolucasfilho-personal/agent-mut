@@ -6,6 +6,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSy
 import { dirname, join, resolve } from 'node:path';
 import { HARNESSES, onPath } from '../agents/harness.ts';
 import type { ProgramLookup } from '../agents/harness.ts';
+import { refusedRequest } from '../core/failures.ts';
 import { describeForm, entryFor } from '../mcp/entry.ts';
 import { MCP_HARNESSES, targetOf } from '../mcp/harnesses.ts';
 import type { Edit, Launch, McpHarness } from '../mcp/harnesses.ts';
@@ -80,7 +81,8 @@ const WOULD = { add: 'would be added to', replace: 'would be replaced in', remov
 export function mcpInstall(action: 'install' | 'uninstall', options: McpInstallOptions): { code: number; stdout: string; stderr: string } {
   const { harness, has = onPath } = options;
   if (harness !== undefined && !HARNESSES.some((known) => known.id === harness)) {
-    return { code: 1, stdout: '', stderr: `unknown harness: ${harness}\nValid ids: ${HARNESSES.map((known) => known.id).join(', ')}\n` };
+    const { text } = refusedRequest({ outcome: 'nothing' }, { reason: `There is no harness "${harness}".` });
+    return { code: 1, stdout: '', stderr: `${text}\nValid ids: ${HARNESSES.map((known) => known.id).join(', ')}\n` };
   }
   // `uninstall` looks at every harness, so that the entry of a harness that was removed goes too.
   const selected = HARNESSES.filter((known) => (harness !== undefined ? known.id === harness : action === 'uninstall' || (known.kind === 'cli' && has(known.program))));

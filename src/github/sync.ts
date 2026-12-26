@@ -19,7 +19,8 @@ import { RUN_LABEL, refreshRuns } from './run-issue.ts';
 import { VIEWS_LABEL, syncViews } from './views-issue.ts';
 import { compare, judge, mark, pulledOver, pushedAs, sameAsStamp, seenAs, stamp, textHash } from '../core/conflict.ts';
 import { encodeJson, keepLocal, stripLocalPaths } from '../core/local-paths.ts';
-import { Refusal } from '../core/refusal.ts';
+import { PlainRefusal, Refusal } from '../core/refusal.ts';
+import { isGitHubError, lacksProjectScope } from './gh.ts';
 import type { Mark, Text, Verdict } from '../core/conflict.ts';
 import { MARKED_ON_GITHUB, applyFields, emptyFields, localFields, mergeBlock, sameField, sameFields, withField, writtenBase } from './block-merge.ts';
 import { joinDamagedBody, joinIssueBody, splitIssueBody } from './spec-block.ts';
@@ -971,7 +972,10 @@ export function connectProject(store: Store, github: GitHub, number?: number): P
     try {
       await github.projectAccess(true);
     } catch (error) {
-      throw new Error(`Nothing was changed: ${projectProblem(error)}.`);
+      const message = `Nothing was changed: ${projectProblem(error)}.`;
+      if (lacksProjectScope(error)) throw new PlainRefusal(message);
+      // A failure of GitHub keeps its own class, so that it is worded as one; any other is not a refusal.
+      throw isGitHubError(error) ? error : new Error(message);
     }
     const report: SyncReport = { pulled: 0, pushed: 0, comments: 0, notes: [] };
     await github.ensureLabels([{ name: FLOW_ISSUE_LABEL, color: '5319e7', description: 'The agent-mut flow definition' }]);
