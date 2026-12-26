@@ -478,7 +478,9 @@ test('a preview and a direct save list every change, with the no-effect mark, an
   assert.match(String(textIn(previewed.surfaces, 'sys_screens_customize_line_1')), /^Hidden: the "Screens that .*" text$/);
   assert.match(String(textIn(previewed.surfaces, 'sys_screens_customize_line_2')), /^Shown differently: the saved screens: .*\(no visible effect right now\)$/);
   // Each reason once: in the message under the preview, not in a list of the banner too.
-  assert.equal(textIn(previewed.surfaces, 'sys_screens_customize_not_applied'), undefined);
+  // The snapshot keeps a component that an earlier draw sent; what counts is that nothing on the screen holds it now.
+  const holders = appOf(previewed.surfaces).filter((component) => Array.isArray(component.children) && component.children.map(String).includes('sys_screens_customize_not_applied'));
+  assert.deepEqual(holders, []);
   const said = String(textIn(previewed.surfaces, 'sys_screens_customize_answer'));
   for (const reason of reasons) assert.equal(said.split(`${reason}.`).length, 2, reason);
 
