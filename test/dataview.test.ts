@@ -332,7 +332,7 @@ test('a refused data change previews nothing, and a stored view with a gone fiel
   const stored = workspace({ dir, llm: new NoModelLlm() });
   assert.deepEqual(shownNodes(stored.surfaces), [a!.id, b!.id]);
   const mark = appOf(stored.surfaces).find((component) => component.id === 'sys_dependencies_mark_text');
-  assert.equal(mark?.text, customizedText(1));
+  assert.equal(mark?.text, customizedText(0, 1));
 });
 
 // Part 3: the line in words, Show all and the preview banner.

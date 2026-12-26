@@ -238,12 +238,78 @@ test('with a Board customization, a new column still appears and the iteration r
   storeOf(dir).saveCustomization('board', [...hideIteration, { op: 'hide', target: 'gone_row' }]);
   const { store, surfaces, act } = workspace({ dir });
   assert.equal(byId(appOf(surfaces), 'sys_board_mark_text')!.text, customizedText(1));
-  assert.equal(customizedText(1), 'Customized · 1 change could not be applied');
+  assert.equal(customizedText(1), 'Customized · 1 customized part is not on the screen right now');
   await act('flow.add', { columns: store.flow.columns.map((c) => ({ id: c.id, title: c.title, agentSel: ['none'], wip: '', closes: false })), title: 'QA' });
   await settle();
   const components = appOf(surfaces);
   assert.ok(childrenOf(components, 'board_row').includes('board_column_qa'));
   assert.ok(!childrenOf(components, 'board_tab').includes('iteration_row'));
+});
+
+test('a missing component and an old counter id are reported and stay stored through a save; empty lists and filtered-out parts are not', async () => {
+  const dir = tempProject();
+  const gone: Change[] = [
+    { op: 'hide', target: 'gone_row' },
+    { op: 'set', target: 'board_text_9999', props: { variant: 'h1' } },
+  ];
+  storeOf(dir).saveCustomization('board', gone);
+  // The Screens list is empty, and the stored filter leaves nothing of it.
+  storeOf(dir).saveCustomization('screens', [
+    { op: 'data', target: 'screens_rows', prop: 'children', view: { filter: { field: 'name', op: 'eq', value: 'none such' } } },
+    { op: 'hide', target: 'screens_rows' },
+  ]);
+  const { surfaces, act } = workspace({ dir });
+  const textOfMark = (screen: string): unknown => byId(appOf(surfaces), `sys_${screen}_mark_text`)!.text;
+  assert.equal(textOfMark('board'), customizedText(2));
+  assert.ok(byId(appOf(surfaces), 'sys_board_reset'));
+  assert.equal(textOfMark('screens'), customizedText(0));
+
+  await act('screens.apply', { screen: 'board', changes: hideIteration });
+  assert.deepEqual(storeOf(dir).customization('board').changes, [...gone, ...hideIteration]);
+  assert.equal(textOfMark('board'), customizedText(2));
+  assert.ok(!childrenOf(appOf(surfaces), 'board_tab').includes('iteration_row'));
+
+  await act('screens.reset', { screen: 'board', confirm: true });
+  assert.equal(byId(appOf(surfaces), 'sys_board_mark'), undefined);
+});
+
+test('a part absent only in the current state is reported and applies again; a saved hide of a list records its name and is not', () => {
+  const dir = tempProject();
+  const seed = workspace({ dir });
+  const one = seed.store.createSpec({ title: 'Login' });
+  const two = seed.store.createSpec({ title: 'Logout' });
+  const editor = () => {
+    const space = workspace({ dir });
+    space.dashboard.openEditor(one.id);
+    return space;
+  };
+  const textOfMark = (surfaces: Surfaces): unknown => byId(viewOf(surfaces, EDITOR_SURFACE), 'sys_spec_editor_mark_text')!.text;
+  const blocks = (on: boolean): void => workspace({ dir }).store.saveSpec({ ...two, dependencies: on ? [one.id] : [] });
+
+  // Written by hand, with no list name: the list of blocked specs is not built while there is none.
+  storeOf(dir).saveCustomization('spec-editor', [{ op: 'hide', target: 'deps_blocks' }]);
+  assert.equal(textOfMark(editor().surfaces), customizedText(1));
+  blocks(true);
+  const back = editor().surfaces;
+  assert.equal(textOfMark(back), customizedText(0));
+  assert.ok(!viewOf(back, EDITOR_SURFACE).some((component) => (component.children as unknown[] | undefined)?.includes?.('deps_blocks')));
+});
+
+test('a hide saved on a list records the list name, and emptying the list shows no notice', async () => {
+  const dir = tempProject();
+  const seed = workspace({ dir });
+  const one = seed.store.createSpec({ title: 'Login' });
+  const two = seed.store.createSpec({ title: 'Logout' });
+  seed.store.saveSpec({ ...two, dependencies: [one.id] });
+  const first = workspace({ dir });
+  first.dashboard.openEditor(one.id);
+  await first.act('screens.apply', { screen: 'spec-editor', changes: [{ op: 'hide', target: 'deps_blocks', list: 'anything' }] });
+  assert.deepEqual(storeOf(dir).customization('spec-editor').changes, [{ op: 'hide', target: 'deps_blocks', list: 'blocked specs' }]);
+
+  workspace({ dir }).store.saveSpec({ ...two, dependencies: [] });
+  const again = workspace({ dir });
+  again.dashboard.openEditor(one.id);
+  assert.equal(byId(viewOf(again.surfaces, EDITOR_SURFACE), 'sys_spec_editor_mark_text')!.text, customizedText(0));
 });
 
 test('a customization the checks refuse is ignored: the default tab, a one-line note and one log line; the app starts', () => {
@@ -663,7 +729,8 @@ test('a data change works where its list is: on a tab it is previewed, on a moda
   for (const screen of ['board', 'spec-editor', `saved-${entry.id}`]) {
     await space.act('screens.customize', { screen });
     await space.act('screens.preview', { screen, request: 'only with a dependency' });
-    assert.match(status(), /Nothing was changed\. This screen does not have the list to filter, sort or limit\./, screen);
+    const reason = screen.startsWith('saved-') ? /To filter this list, ask the chat for a new screen with that filter\./ : /This screen does not have the list to filter, sort or limit\./;
+    assert.match(status(), reason, screen);
     await space.act('screens.apply', { screen });
     assert.match(status(), /no preview to save/, screen);
     await space.act('screens.discard');

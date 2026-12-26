@@ -1568,7 +1568,14 @@ export class Dashboard {
     const where = target.kind === 'saved' ? `The screen "${target.title}"` : `The ${target.title} ${target.kind === 'tab' ? 'tab' : 'panel'}`;
     const reasons = cannotDoReasons(result.lists, where, cannotDo);
     if (!result.save) return { refused: nothingChanged(result, reasons) };
-    const changes = result.accepted.map((one) => one.change);
+    // Only these are saved. A hide or set of a list records the list's name, never one the answer gave; a column of the
+    // Board is a part of its own, not a list that may be missing.
+    const changes = result.accepted.map(({ change }): Change => {
+      if (change.op !== 'hide' && change.op !== 'set') return change;
+      const { list: _given, ...rest } = change;
+      const name = change.target.startsWith(BOARD_COLUMN_PREFIX) ? undefined : result.lists.find((list) => list.id === change.target)?.name;
+      return name === undefined ? rest : { ...rest, list: name };
+    });
     const outcome = outcomeOf(result, reasons);
     this.forgetShowAll(target.id);
     this.showSession({ screen: target.id, stage: 'preview', changes, ...outcome, skipped: 0 });
@@ -1589,6 +1596,7 @@ export class Dashboard {
           ? appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: stepsOptions(this.store.steps(), this.stepsFilter.run) })
           : (this.baseOf.get(target.surface) ?? []),
       root: target.root,
+      savedScreen: target.kind === 'saved',
       // A list that shows all is seen without its view.
       saved: !stored || stored.note ? [] : stored.changes.filter((change) => change.op !== 'data' || !this.showingAll.has(change.target)),
       data: (changes) => {

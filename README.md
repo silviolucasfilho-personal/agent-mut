@@ -719,8 +719,11 @@ from the file instead. Because the changes sit on top of the built-in tab, a new
   kept in memory only, stores nothing, and the line then says "Showing all 31 (not applied: …)" with *Back to the
   view*. A new preview, Save or Reset on the tab, or a restart of agent-mut, shows the view again. The preview banner
   lists each change in words, data changes included.
-- **The mark.** A customized tab starts with *Customized*, and says how many changes found no target (a component that
-  agent-mut no longer has) and were skipped.
+- **The mark.** A customized tab starts with *Customized*, and says how many customized parts are not on the screen
+  right now (a component that agent-mut no longer has, or one that the current data does not build). They are matched
+  against the screen without its customization, so a part that your own hide or filter removes is not counted; neither
+  is a hide or set of a list that is not built because it is empty. They stay stored and apply again when the part
+  returns; only **Reset to default** removes them.
 - **Reset to default.** The mark's *Reset to default* asks first, then deletes the file and brings the built-in tab
   back. Deleting the file by hand does the same.
 - **A file is checked each time it is read.** A file that is not JSON, or whose changes are refused (an action change, a
@@ -791,8 +794,9 @@ specs. A view with an unknown field or operator rejects the screen with the reas
 it after a restart without the model.
 
 The screen of a user-built agent cannot carry a view: it is rejected with the reason. A filter, sort or limit asked through
-**Customize** works where its list is: on a tab, a modal or a saved screen that does not have that list, the change is refused
-with the reason.
+**Customize** works where its list is: on a tab or a modal that does not have that list, the change is refused
+with the reason. A filter on a saved screen is always refused: ask the chat for a new screen with that filter. The other
+changes of the same request are still previewed.
 
 Changes that are refused (an action or binding change, the Customize or Reset controls, a button with an action a screen
 may not send) are never previewed or saved; when no other change is visible, a message says why. To go back to the built-in tab, use **Reset to default** in the

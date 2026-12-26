@@ -13,11 +13,12 @@ import type { DataChange } from './dataview.ts';
 
 export type Change =
   | DataChange
-  | { op: 'hide'; target: string }
+  /** `list` (also of a `set`) is the name of the data list that `target` is, when it is one (see `unmatchedChanges`). */
+  | { op: 'hide'; target: string; list?: string }
   /** Takes back the hides of `target` before it; it is never stored (`resolveShows`). */
   | { op: 'show'; target: string }
   | { op: 'move';target: string; parent: string; index: number }
-  | { op: 'set'; target: string; props: Record<string, string | number | boolean> }
+  | { op: 'set'; target: string; props: Record<string, string | number | boolean>; list?: string }
   | { op: 'add'; parent: string; index: number; components: Component[] };
 
 /** The prefix of the ids that agent-mut reserves for the Customize and Reset controls; no change may touch them. */
@@ -245,6 +246,21 @@ export function applyChanges(input: Component[], changes: Change[], root: string
     if (!applyOne(components, byId, within(byId, root), root, change)) skipped++;
   }
   return { components, skipped };
+}
+
+/**
+ * The changes that find no target in `components`, the screen built from the current data without any customization. A
+ * hide takes nothing out here, and a data view removes no component: a part that the customization itself keeps off the
+ * screen still matches. A hide or set of a list (`list`) is not counted: a list that is not built has nothing to show.
+ */
+export function unmatchedChanges(components: Component[], changes: Change[], root: string): Change[] {
+  let tree = components;
+  return resolveShows(changes).filter((change) => {
+    const next = applyChanges(tree, [change], root);
+    if (next.skipped > 0) return !((change.op === 'hide' || change.op === 'set') && change.list !== undefined);
+    if (change.op !== 'hide') tree = next.components;
+    return false;
+  });
 }
 
 const listOf = (component: Component | undefined): Json[] | undefined => (component !== undefined && Array.isArray(component.children) ? component.children : undefined);
