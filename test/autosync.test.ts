@@ -5,7 +5,8 @@ import { AutoSync } from '../src/github/autosync.ts';
 import type { AutoSyncOptions } from '../src/github/autosync.ts';
 import { syncAll, syncOnce } from '../src/github/sync.ts';
 import { Store } from '../src/core/store.ts';
-import { refusedRequest } from '../src/core/failures.ts';
+import { githubUnreachable, refusedRequest } from '../src/core/failures.ts';
+import { ghError } from '../src/github/gh.ts';
 import { createApp } from '../src/server.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { anyProgram, FakeGitHub, FakeLlm, tempProject, until } from './helpers.ts';
@@ -162,6 +163,30 @@ test('while GitHub fails the wait grows, the failure is reported once, and a cha
   await tick(t, auto, 50);
   assert.equal(auto.failing, false);
   assert.equal(specIssues(github).length, 1);
+});
+
+test('a failure of GitHub in an automatic sync is one standard entry, with the raw output in the server log only', async (t) => {
+  const serverLog: string[] = [];
+  t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
+  const unknown = { outcome: 'unknown' } as const;
+  for (const [printed, expected] of [
+    ['HTTP 422: Validation Failed', refusedRequest(unknown, { reason: 'GitHub did not accept the request.' }).text],
+    ['error connecting to api.github.com', githubUnreachable(unknown).text],
+  ] as const) {
+    const { store, auto, github, state } = setup(t);
+    github.ensureLabels = async () => {
+      throw ghError('gh label create', printed, 1);
+    };
+    auto.start();
+    await tick(t, auto, 1);
+    const problem = `Automatic sync did not finish. ${expected}`;
+    assert.deepEqual(state.problems, [problem]);
+    assert.equal(store.activity().filter((entry) => entry.message === problem).length, 1);
+    assert.ok(store.activity().every((entry) => !entry.message.includes(printed)));
+    assert.ok(serverLog.some((line) => line.includes(printed)));
+    auto.stop();
+    t.mock.timers.reset();
+  }
 });
 
 test('a manual sync that works ends the backoff', async (t) => {

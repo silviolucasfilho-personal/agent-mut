@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import { readRules } from '../src/core/flow.ts';
 import { normalizeTools } from '../src/core/store.ts';
 import type { Tool } from '../src/core/store.ts';
-import { closesIssue } from '../src/github/gh.ts';
+import { githubUnreachable, refusedRequest } from '../src/core/failures.ts';
+import { closesIssue, ghError } from '../src/github/gh.ts';
 import type { WorkRequest } from '../src/agents/llm.ts';
 import type { Langfuse } from '../src/langfuse.ts';
 import { FakeLlm, RecordingLangfuse, ReviewGitHub, contentIn, tempProject, tracesNamed, workspace } from './helpers.ts';
@@ -593,6 +594,36 @@ test('a failed merge is reported and the spec stays in Review', async () => {
   await t.run();
   assert.equal(t.spec().column, 'review');
   assert.match(t.github.reviews[0]!.body, /Merging failed \(branch protection\)\./);
+});
+
+test('a failure of GitHub while merging or commenting reads as the standard, with the raw output in the server log only', async (context) => {
+  const serverLog: string[] = [];
+  context.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
+  for (const [printed, expected] of [
+    ['HTTP 422: Validation Failed', refusedRequest({ outcome: 'nothing' }, { reason: 'GitHub did not accept the request.' }).text],
+    ['error connecting to api.github.com', githubUnreachable({ outcome: 'unknown' }).text],
+  ] as const) {
+    const fail = async (): Promise<never> => {
+      throw ghError('gh pr', printed, 1);
+    };
+    const merging = reviewing(['review', 'merge']);
+    merging.github.mergePullRequest = fail;
+    await merging.run();
+    assert.ok(merging.github.reviews[0]!.body.endsWith(`Merging failed. ${expected}`));
+    const commenting = reviewing(['review']);
+    commenting.github.commentPullRequest = fail;
+    await commenting.run();
+
+    for (const [t, text] of [
+      [merging, `Merging failed. ${expected}`],
+      [commenting, `could not comment on pull request #7: ${expected}`],
+    ] as const) {
+      const activity = t.store.activity();
+      assert.equal(activity.filter((entry) => entry.message.includes(text)).length, 1, t.log());
+      assert.ok(activity.every((entry) => !entry.message.includes(printed)), t.log());
+    }
+    assert.ok(serverLog.some((line) => line.includes(printed)));
+  }
 });
 
 /** Connects a critic to the Review column; its answers come from the queue of `llm.json`, the reviewer's from the worker. */

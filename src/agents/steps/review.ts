@@ -7,7 +7,7 @@ import type { Column } from '../../core/flow.ts';
 import { checkGuardrails, effectiveGuardrails } from '../../guardrails/check.ts';
 import type { AgentDef, Spec } from '../../core/store.ts';
 import { githubText } from '../../github/failure.ts';
-import { GitHubNotFoundError } from '../../github/gh.ts';
+import { GitHubNotFoundError, isGitHubError } from '../../github/gh.ts';
 import type { GitHub, PullRequest } from '../../github/gh.ts';
 import { HUMAN_NEEDED_LABEL, unlabelHumanNeeded } from '../../github/labels.ts';
 import { agentActor, outcomeLevel, stepMetadata, tracedPart } from '../../trace-step.ts';
@@ -294,7 +294,8 @@ export async function reviewPullRequest(context: Context, spec: Spec, column: Co
       }
     } catch (error) {
       // The merge may have been made with only its reply lost.
-      outcome = `Merging failed (${githubText(agent.name, error)}).`;
+      // A public message is whole sentences; the text of any other error goes in parentheses.
+      outcome = isGitHubError(error) ? `Merging failed. ${githubText(agent.name, error)}` : `Merging failed (${errorMessage(error)}).`;
     }
   }
   const review = `${approved ? 'Approved' : 'Changes requested'} at \`${oid.slice(0, 7)}\`. ${comment}`;
