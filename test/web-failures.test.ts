@@ -30,6 +30,19 @@ test('a status line failure is kept through later progress and success messages'
   assert.equal(at(failures, STATUS), 'It broke.');
 });
 
+test('a failure of Save stays next to its button after a later unrelated action succeeds', () => {
+  const failures = sent('screens.save', 'save');
+  failures.answer('a', ok);
+  failures.result({ id: 'a', applied: false, failure: 'The name is taken.' });
+  failures.status('⚠ The name is taken.');
+  failures.act('other');
+  failures.send('b', 'other', 'spec.create');
+  failures.answer('b', ok);
+  failures.result({ id: 'b', applied: true });
+  failures.status('Created the spec.');
+  assert.deepEqual(failures.list(), [{ place: 'save', text: 'The name is taken.' }]);
+});
+
 test('a newer failure replaces an older one in the same place only', () => {
   const failures = createFailures();
   failures.report('one', 'first');

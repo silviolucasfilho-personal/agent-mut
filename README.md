@@ -652,8 +652,8 @@ agent-mut act chat.delete '{"id":"20261219-101500","confirm":true}'
 Use the model to design a screen once, then keep it. Under every screen that the Ask box or the chat generates there is
 a field *Save as* and a **Save screen** button: type a name and press it. The name is trimmed, required, at most 60
 characters, and unique with case ignored ("specs table" and "Specs table" are the same name); an empty, too long or
-taken name is refused with one line under the button and in the status line, and nothing is stored. A screen is saved
-only when you press the button: a screen you close without saving leaves nothing behind.
+taken name is refused with a message next to the button (see [`docs/errors.md`](docs/errors.md)), and nothing is stored.
+A screen is saved only when you press the button: a screen you close without saving leaves nothing behind.
 
 The **Screens** tab, after the other tabs, lists the saved screens, the oldest first: the name, when it was saved and
 where it came from (the Ask box or the chat), with **Open**, **Rename** (type the new name in *New name*, then press

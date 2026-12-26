@@ -64,7 +64,22 @@ const failure = (what: string, why: string, changed: Changed, next: string): Fai
   return { what, why, changed: sentence, next, text: [what, why, sentence, next].join(' ') };
 };
 
-/** `reason` is a sentence of `translateReason`. */
+/**
+ * An error that carries its public message, which is also its own message: whoever catches it shows that text, and
+ * `detail` goes to the server log only.
+ */
+export class FailureError extends Error {
+  readonly failure: Failure;
+  readonly detail: string | undefined;
+
+  constructor(failure: Failure, detail?: string) {
+    super(failure.text);
+    this.failure = failure;
+    this.detail = detail;
+  }
+}
+
+/** `reason` is a sentence of `translateReason`, or one of agent-mut's own with no ids or raw detail. */
 export function refusedRequest(changed: Changed, { reason, unknownAction }: { reason?: string; unknownAction?: boolean } = {}): Failure {
   const why = unknownAction ? 'The app does not know this action.' : (reason ?? 'The app does not accept the request as it was sent.');
   return failure('The request was refused.', why, changed, 'Check what you asked for and try again.');

@@ -9,6 +9,7 @@ import type { Component, ServerMessage } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, NO_SCREENS, SAVE_SCREEN_BUTTON, generatedComponents } from '../src/agents/dashboard.ts';
 import type { Runtime } from '../src/agents/runtime.ts';
+import { invalidScreen, missingItem, refusedRequest } from '../src/core/failures.ts';
 import { SCREEN_NAME_EMPTY, SCREEN_NAME_LONG, ViewStore, screenNameTaken, viewsDir } from '../src/core/views.ts';
 import type { Store } from '../src/core/store.ts';
 import { FakeLlm, NoModelLlm, settle, tempProject, workspace } from './helpers.ts';
@@ -41,6 +42,8 @@ const columnsScreen: Component[] = [
 const chatShowing = { reply: 'The table lists the specs.', lookups: [], proposals: [], screen: { title: 'Specs', components: table } };
 
 type ScreensData = { rows: Array<{ id: string; name: string; detail: string; note: string; open: Array<{ id: string }> }>; empty: string; confirm: Array<{ id: string; text: string }> };
+/** The message of a refused name. */
+const refusedName = (reason: string): string => refusedRequest({ outcome: 'nothing' }, { reason }).text;
 const statusOf = (surfaces: Surfaces): string => (surfaces.data(APP_SURFACE) as { status: string }).status;
 const screensOf = (surfaces: Surfaces): ScreensData => (surfaces.data(APP_SURFACE) as { screens: ScreensData }).screens;
 const generatedOf = (surfaces: Surfaces): string[] => surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
@@ -93,15 +96,15 @@ test('a name is required, at most 60 characters and unique with case ignored, fo
     ['specs table', screenNameTaken('Specs table')],
     [' SPECS TABLE ', screenNameTaken('Specs table')],
   ];
-  for (const [name, message] of refused) assert.throws(() => views.save({ name, source: 'chat', components: table }), { message }, String(name));
+  for (const [name, reason] of refused) assert.throws(() => views.save({ name, source: 'chat', components: table }), { message: refusedName(reason) }, String(name));
   assert.deepEqual(files(), [`${first.id}.json`]);
   assert.equal(SCREEN_NAME_LONG, 'A screen name has at most 60 characters.');
 
   const second = views.save({ name: ` ${'x'.repeat(60)} `, source: 'chat', components: table });
   assert.equal(second.name, 'x'.repeat(60));
-  assert.throws(() => views.rename(second.id, 'SPECS table'), { message: screenNameTaken('Specs table') });
-  assert.throws(() => views.rename(second.id, ''), { message: SCREEN_NAME_EMPTY });
-  assert.throws(() => views.rename(second.id, 'y'.repeat(61)), { message: SCREEN_NAME_LONG });
+  assert.throws(() => views.rename(second.id, 'SPECS table'), { message: refusedName(screenNameTaken('Specs table')) });
+  assert.throws(() => views.rename(second.id, ''), { message: refusedName(SCREEN_NAME_EMPTY) });
+  assert.throws(() => views.rename(second.id, 'y'.repeat(61)), { message: refusedName(SCREEN_NAME_LONG) });
   // Its own name in another case is no clash.
   assert.equal(views.rename(first.id, 'SPECS TABLE').name, 'SPECS TABLE');
   assert.deepEqual(views.list().map((entry) => entry.name).sort(), ['SPECS TABLE', 'x'.repeat(60)]);
@@ -143,7 +146,8 @@ test('a hand-edited file with a disallowed action, broken JSON or a rejected com
   ]);
 
   await act('screens.open', { id: 'bad-action' });
-  assert.equal(statusOf(surfaces), '⚠ The screen "Mover" cannot be opened: "go" sends the action "spec.move", which a screen may not send.');
+  const refused = invalidScreen({ outcome: 'nothing' }, { name: 'Mover', reason: 'A part of the screen does something that a screen is not allowed to do.' }).text;
+  assert.equal(statusOf(surfaces), `⚠ ${refused}`);
   assert.deepEqual(generatedOf(surfaces), []);
   // Read again, and not logged again.
   assert.equal(refusals().length, 3);
@@ -317,13 +321,37 @@ test('Save screen refuses an empty, a 61-character and a duplicate name with a o
   await act('chat.send', { text: 'Show the specs' });
   const surfaceId = generatedOf(surfaces)[0]!;
   await save(runtime, surfaceId, 'Specs table');
-  for (const [name, message] of [['', SCREEN_NAME_EMPTY], ['x'.repeat(61), SCREEN_NAME_LONG], ['specs table', screenNameTaken('Specs table')]] as const) {
+  for (const [name, reason] of [['', SCREEN_NAME_EMPTY], ['x'.repeat(61), SCREEN_NAME_LONG], ['specs table', screenNameTaken('Specs table')]] as const) {
     await save(runtime, surfaceId, name);
-    assert.equal(statusOf(surfaces), `⚠ ${message}`, name);
-    assert.equal(saveNote(surfaces, surfaceId), message, name);
+    assert.equal(statusOf(surfaces), `⚠ ${refusedName(reason)}`, name);
+    // The message is shown next to the button by the page, so the note under the bar does not say it too.
+    assert.equal(saveNote(surfaces, surfaceId), '', name);
   }
   assert.equal(readdirSync(folderOf(store)).length, 1);
   assert.deepEqual(screensOf(surfaces).rows.map((row) => row.name), ['Specs table']);
+});
+
+test('a missing screen reads the same from lookup by id, lookup by name and the save bar, with one Activity entry each', async () => {
+  const { store, surfaces, dashboard, runtime, act } = workspace({ llm: new FakeLlm([chatShowing]) });
+  const unnamed = missingItem({ outcome: 'nothing' }, 'screen').text;
+  const entries = (text: string): number => store.activity().filter((entry) => entry.message === text).length;
+
+  await act('screens.open', { id: 'gone' });
+  assert.equal(statusOf(surfaces), `⚠ ${unnamed}`);
+  assert.equal(entries(unnamed), 1);
+
+  // By name, the same message with the name that was asked for.
+  assert.throws(() => dashboard.openScreenNamed('Nope'), { message: missingItem({ outcome: 'nothing' }, 'screen', 'Nope').text });
+
+  // The save bar of a screen that was closed meanwhile.
+  await act('chat.send', { text: 'Show the specs' });
+  const surfaceId = generatedOf(surfaces)[0]!;
+  await act('surface.close', { surfaceId });
+  const answers: Array<[boolean, string | undefined]> = [];
+  await runtime.dispatch({ name: 'screens.save', context: { surfaceId, name: 'Late' } }, (applied, failure) => answers.push([applied, failure]));
+  assert.deepEqual(answers, [[false, unnamed]]);
+  assert.equal(statusOf(surfaces), `⚠ ${unnamed}`);
+  assert.equal(entries(unnamed), 2);
 });
 
 test('asked to show the specs table while "Specs table" exists, the chat opens the saved screen, names it, and generates nothing', async () => {
@@ -353,7 +381,7 @@ test('without saved screens the chat prompt has no saved-screens block; an unkno
   const opened = generatedOf(surfaces);
   assert.equal(opened.length, 1);
   assert.deepEqual(generatedComponents(componentsOf(surfaces, opened[0]!)), table);
-  assert.equal(store.chatMessages()[1]!.text, 'The table lists the specs.\n\nThere is no saved screen "Nope".');
+  assert.equal(store.chatMessages()[1]!.text, `The table lists the specs.\n\n${missingItem({ outcome: 'nothing' }, 'screen', 'Nope').text}`);
 });
 
 test('the Ask box gets the saved screen names and opens one by name without generating; the status line names it', async () => {
@@ -377,7 +405,7 @@ test('Rename and Delete in the Screens tab work and survive a restart; Delete as
   assert.deepEqual(names(), ['Columns', 'Specs table']);
 
   await act('screens.rename', { id: kept, name: 'columns' });
-  assert.equal(statusOf(surfaces), `⚠ ${screenNameTaken('Columns')}`);
+  assert.equal(statusOf(surfaces), `⚠ ${refusedName(screenNameTaken('Columns'))}`);
   surfaces.setData(APP_SURFACE, '/screensForm/name', 'All specs');
   await act('screens.rename', { id: kept, name: 'All specs' });
   assert.equal(statusOf(surfaces), 'Renamed the screen to "All specs".');
@@ -483,7 +511,7 @@ test('agent-mut screens lists the saved screens, and render --screen shows one b
 
   const unknown = await cli(dir, ['render', '--screen', 'Nope']);
   assert.equal(unknown.code, 1);
-  assert.equal(unknown.stderr, 'There is no saved screen "Nope". `agent-mut screens` lists them.\n');
+  assert.equal(unknown.stderr, `${missingItem({ outcome: 'nothing' }, 'screen', 'Nope').text}\n`);
   assert.equal(unknown.stdout, '');
   assert.equal(views.list().length, 1);
 });

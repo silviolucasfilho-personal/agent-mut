@@ -114,10 +114,11 @@ test('the chat, the Ask box, Save screen and reopening take 60,000 characters an
     let applied: boolean | undefined;
     await runtime.dispatch({ name: 'chat.saveScreen', context: { message: store.chatMessages().length - 1, name: 'Big' } }, (result) => (applied = result));
     assert.equal(applied, problem === '');
-    if (problem) assert.equal(statusOf(surfaces), `⚠ ${message}`);
+    const tooLarge = { reason: 'The screen is too large.' };
+    if (problem) assert.equal(statusOf(surfaces), `⚠ ${invalidScreen({ outcome: 'nothing' }, tooLarge).text}`);
 
     await act('screens.open', { id: 'by-hand' });
-    if (problem) assert.equal(statusOf(surfaces), `⚠ The screen "By hand" cannot be opened: ${problem}.`);
+    if (problem) assert.equal(statusOf(surfaces), `⚠ ${invalidScreen({ outcome: 'nothing' }, { name: 'By hand', ...tooLarge }).text}`);
     else assert.equal(statusOf(surfaces), 'Opened the screen "By hand".');
     // The saved screen is as it was.
     assert.equal(readFileSync(join(folder, 'by-hand.json'), 'utf8'), file);
@@ -128,7 +129,8 @@ test('reopening a saved screen whose binding is missing shows the message and ke
   const { surfaces, dashboard, act } = workspace();
   const entry = dashboard.views.save({ name: 'Old', source: 'ask', components: text({ '@path': '/nothing' }) as never });
   await act('screens.open', { id: entry.id });
-  assert.equal(statusOf(surfaces), '⚠ The screen "Old" cannot be opened: "root" binds to "/nothing", which is not in the data of the screen.');
+  const refused = invalidScreen({ outcome: 'nothing' }, { name: 'Old', reason: 'A part of the screen shows information that the screen does not have.' }).text;
+  assert.equal(statusOf(surfaces), `⚠ ${refused}`);
   assert.deepEqual(generatedOf(surfaces), []);
   assert.ok(dashboard.views.get(entry.id));
 });

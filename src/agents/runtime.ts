@@ -8,7 +8,7 @@ import type { Bus } from '../bus/bus.ts';
 import type { DoctorDeps } from '../cli/doctor.ts';
 import type { Git } from '../core/iteration.ts';
 import { UsageSum, roundSeconds } from '../core/ledger.ts';
-import { refusedRequest, reportFailure, unexpectedFailure, unreadableAnswer, missingItem } from '../core/failures.ts';
+import { FailureError, refusedRequest, reportFailure, unexpectedFailure, unreadableAnswer, missingItem } from '../core/failures.ts';
 import type { Failure } from '../core/failures.ts';
 import { cutText } from '../core/local-paths.ts';
 import type { Store } from '../core/store.ts';
@@ -325,6 +325,11 @@ export class Runtime {
     } catch (error) {
       // After a change, or with an error that says nothing, the unexpected failure names what was changed.
       const applied = request.changes.length > 0;
+      if (!applied && error instanceof FailureError) {
+        dashboard.redrawBoard();
+        failAction(request, entry.agent.name, error.failure, { detail: error.detail });
+        return false;
+      }
       if (applied || !errorMessage(error)) {
         dashboard.redrawBoard();
         failAction(request, entry.agent.name, unexpectedFailure(applied ? { outcome: 'done', changes: request.changes } : { outcome: 'nothing' }), { applied, detail: error });
