@@ -178,6 +178,23 @@ test('Search with an issue and a run shows the newest 20 traces, newest first, a
   assert.deepEqual(s.panel().links.text, [links[0], `[Open the session of issue #121](${await urlOf(s.reader, { issue: 121 })})`].join(' · '));
 });
 
+test('a refused Search is answered as not applied, so the page keeps what was typed', async () => {
+  const answered = async (runtime: ReturnType<typeof workspace>['runtime'], issue: string): Promise<boolean | undefined> => {
+    let applied: boolean | undefined;
+    await runtime.dispatch({ name: 'langfuse.traces', context: { issue } }, (result) => (applied = result));
+    return applied;
+  };
+  // Langfuse off.
+  assert.equal(await answered(workspace().runtime, '7'), false);
+
+  const s = space();
+  await s.act('langfuse.open');
+  assert.equal(await answered(s.runtime, '7'), true);
+  assert.equal(await answered(s.runtime, 'abc'), false);
+  s.reader.failing = 'unreachable';
+  assert.equal(await answered(s.runtime, '8'), false);
+});
+
 test('a non-numeric Issue shows a message and reads nothing; empty fields and "All" are no filter', async () => {
   const s = space();
   await s.act('langfuse.open');

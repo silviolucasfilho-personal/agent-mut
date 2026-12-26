@@ -21,6 +21,7 @@ async function report(context: Context, work: () => Promise<IterationResult>): P
     result = { ok: false, message: errorMessage(error) };
   }
   context.dashboard.status(result.ok ? result.message : `⚠ ${result.message}`);
+  if (!result.ok) context.answer?.(false);
   return result.ok;
 }
 
@@ -31,7 +32,10 @@ export const iterationAgent: Agent = {
     // The field is emptied only when the iteration started; after a failure it keeps what was typed.
     start: async (input, context) => {
       const title = textOf(input, 'title', 256);
-      if (!title) return context.dashboard.status(`⚠ ${ITERATION_TITLE_MISSING}`);
+      if (!title) {
+        context.answer?.(false);
+        return context.dashboard.status(`⚠ ${ITERATION_TITLE_MISSING}`);
+      }
       const { store, github, git } = context;
       if (await report(context, () => startIteration(store, github, title, git))) context.dashboard.setAppData('/iteration/title', '');
     },

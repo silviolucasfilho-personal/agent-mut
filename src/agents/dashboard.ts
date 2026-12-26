@@ -1529,7 +1529,16 @@ export class Dashboard {
   private refreshScreen(screen: string, replace = false): void {
     const target = this.findScreen(screen);
     if (!target) return;
-    // The viewed graph is data: it is set first, so that the graph never points at data that is not there.
+    const draw = (): void => {
+      if (target.kind !== 'tab') this.surfaces.replaceComponents(target.surface, this.baseOf.get(target.surface) ?? []);
+      else if (replace) this.surfaces.replaceComponents(APP_SURFACE, this.appComponents());
+      else this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
+    };
+    // Into a preview the components go first: the renderer must see the banner before the viewed data, or it takes a
+    // frame between the two for a normal render and drops what was typed in the rows that the preview hides.
+    const previewed = this.customizing?.screen === target.id && this.customizing.stage === 'preview';
+    if (previewed) draw();
+    // Otherwise the viewed data is set first, so that the graph never points at data that is not there.
     if (target.id === 'dependencies') this.surfaces.setData(APP_SURFACE, '/graph', this.graphModel());
     // The same for the lists that a view changes in place.
     if (target.id === 'board') {
@@ -1546,9 +1555,7 @@ export class Dashboard {
     if (target.id === 'insights') this.surfaces.setData(APP_SURFACE, '/insights', this.insightsView());
     if (target.id === 'spec-editor') this.refreshEditorViews();
     if (Object.values(VIEW_LINE_SCREENS).includes(target.id)) this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
-    if (target.kind !== 'tab') this.surfaces.replaceComponents(target.surface, this.baseOf.get(target.surface) ?? []);
-    else if (replace) this.surfaces.replaceComponents(APP_SURFACE, this.appComponents());
-    else this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
+    if (!previewed) draw();
   }
 
   /** Whether `componentId` is a control that agent-mut added to the saved screen `surfaceId`; the model's components never are (they are checked as saved). */
