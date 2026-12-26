@@ -10,6 +10,8 @@ import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import { MAX_CHANGES, SET_PROPS, SYSTEM_PREFIX, applyChanges, childIds, describeChange, resolveShows, screenOf, validateChanges } from '../core/customize.ts';
 import type { CannotDo, Change } from '../core/customize.ts';
 import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, dataTarget, validateView } from '../core/dataview.ts';
+import { invalidScreen, partialRequest, refusedRequest, translateReason } from '../core/failures.ts';
+import type { Failure } from '../core/failures.ts';
 import { bindViews as rebindViews } from './views/custom.ts';
 import { bindViews as bindRows } from './views/data.ts';
 
@@ -50,9 +52,11 @@ export interface ScreenDescription {
 }
 
 export type Cause =
-  | { kind: 'cannot' | 'missing' | 'missingList' | 'notList' | 'hidden' | 'add' | 'invalid' | 'unreadable' | 'tooMany' | 'savedFilter' }
+  | { kind: 'cannot' | 'missing' | 'missingList' | 'notList' | 'hidden' | 'unreadable' | 'tooMany' | 'savedFilter' }
+  /** `check`: the reason of the screen check, when the resulting screen failed it. */
+  | { kind: 'add' | 'invalid'; check?: string }
   | { kind: 'filtered' | 'emptyList'; list: string }
-  | { kind: 'property'; name: string }
+  | { kind: 'property'; name: string; check?: string }
   | { kind: 'view'; detail: string };
 
 export interface Accepted {
@@ -470,16 +474,17 @@ function judge(screen: EvalScreen, render: ReturnType<typeof renderer>, before: 
     const component = byId.get(change.target)!;
     for (const [name, value] of Object.entries(change.props)) {
       const plain = typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
-      if (!SET_PROPS.has(name) || !plain || isObject(component[name]) || screen.problem(current.map((one) => (one.id === change.target ? { ...one, [name]: value } : one)))) {
-        return refuse({ kind: 'property', name: SET_PROPS.has(name) ? name : 'that property' });
-      }
+      const allowed = SET_PROPS.has(name) && plain && !isObject(component[name]);
+      const check = allowed ? screen.problem(current.map((one) => (one.id === change.target ? { ...one, [name]: value } : one))) : undefined;
+      if (!allowed || check) return refuse({ kind: 'property', name: SET_PROPS.has(name) ? name : 'that property', ...(check ? { check } : {}) });
     }
   }
   if (validateChanges([change]).length > 0) return refuse({ kind: change.op === 'add' ? 'add' : 'unreadable' });
   if (change.op === 'hide' && !reachable.has(change.target)) return { subject };
   const next = applyChanges(current, [change], screen.root);
   if (next.skipped > 0) return refuse({ kind: change.op === 'add' ? 'add' : 'cannot' });
-  if (screen.problem(next.components)) return refuse({ kind: change.op === 'add' ? 'add' : 'invalid' });
+  const check = screen.problem(next.components);
+  if (check) return refuse({ kind: change.op === 'add' ? 'add' : 'invalid', check });
   return { subject };
 }
 
@@ -491,7 +496,8 @@ const emptyListReason = (name: string): string => `The list of ${name} is empty,
 function reasonOf({ subject, cause }: Refused): string {
   switch (cause.kind) {
     case 'cannot':
-      return `${capital(subject)} cannot be changed`;
+      // The same words as the reason of a stored customization (`core/failures.ts`).
+      return subject === 'a control of agent-mut' ? 'The controls of agent-mut cannot be changed' : `${capital(subject)} cannot be changed`;
     case 'missing':
       return 'A part that the request names is not on this screen';
     case 'missingList':
@@ -558,21 +564,47 @@ export function outcomeText({ lines, notApplied }: Outcome): string {
 }
 
 /** What became of a hand-off to the chat, as its row says it. */
-export type HandOffOutcome = { kind: 'proposed' } | { kind: 'failed'; reason: string } | { kind: 'nothing' };
+export type HandOffOutcome = { kind: 'proposed' } | { kind: 'cancelled' } | { kind: 'nothing' };
 
 export function handOffText(outcome: HandOffOutcome): string {
   switch (outcome.kind) {
     case 'proposed':
       return 'The chat proposed it: see the chat.';
-    case 'failed':
-      return `Failed: ${outcome.reason.replace(/[.\s]+$/, '')}.`;
+    case 'cancelled':
+      return 'Failed: cancelled.';
     case 'nothing':
       return 'There was nothing to propose.';
   }
 }
 
-/** The answer when there is nothing to save: a reason for every operation and `cannotDo` entry. */
-export function nothingChanged({ accepted, refused }: Evaluation, cannotDo: string[] = []): string {
-  const reasons = [...accepted.map((one) => `${capital(one.subject)}: ${one.emptyList ? 'nothing to show yet' : 'already looks as requested'}`), ...refused.map(reasonOf), ...cannotDo];
+/** A reason for every operation and `cannotDo` entry of an answer that saves nothing. */
+const allReasons = ({ accepted, refused }: Evaluation, cannotDo: string[]): string[] => [
+  ...accepted.map((one) => `${capital(one.subject)}: ${one.emptyList ? 'nothing to show yet' : 'already looks as requested'}`),
+  ...refused.map(reasonOf),
+  ...cannotDo,
+];
+
+/** The answer when there is nothing to save. */
+export function nothingChanged(evaluation: Evaluation, cannotDo: string[] = []): string {
+  const reasons = allReasons(evaluation, cannotDo);
   return reasons.length === 0 ? NOTHING_WORKED_OUT : `Nothing was changed. ${sentences(reasons)}`;
+}
+
+/**
+ * The failure of an answer that saves nothing; undefined when nothing was refused (the screen already looks as
+ * requested). An invalid screen when the screen check is all that stood against it. `name` is the screen's title.
+ */
+export function refusalOf(evaluation: Evaluation, cannotDo: string[], name: string): Failure | undefined {
+  const { accepted, refused } = evaluation;
+  if (refused.length + cannotDo.length === 0) return undefined;
+  const checks = refused.flatMap(({ cause }) => ('check' in cause && cause.check ? [cause.check] : []));
+  if (checks.length === refused.length && accepted.length + cannotDo.length === 0) return invalidScreen({ outcome: 'nothing' }, { name, reason: translateReason(checks[0]!).sentence });
+  return refusedRequest({ outcome: 'nothing' }, { reason: sentences(allReasons(evaluation, cannotDo)) });
+}
+
+/** The failure of an answer that applies some changes and leaves others out; `saved` false for a preview. */
+export function leftOutOf({ refused }: Evaluation, cannotDo: string[], saved: boolean): Failure | undefined {
+  const leftOut = refused.length + cannotDo.length;
+  if (leftOut === 0) return undefined;
+  return partialRequest({ outcome: saved ? 'partial' : 'previewed', leftOut }, sentences([...refused.map(reasonOf), ...cannotDo]));
 }

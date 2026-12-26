@@ -1,6 +1,7 @@
 // The one builder of failure messages; the standard it follows is docs/errors.md. A message has four parts: what
-// happened, why, what was or was not changed, and what to do next. No constructor takes an error or its text: raw
-// detail goes to `reportFailure`, which writes it to the server log only.
+// happened, why, what was or was not changed, and what to do next. No constructor puts an error or its text in a
+// message (`modelFailure` only reads its kind and time limit): raw detail goes to `reportFailure`, which writes it to
+// the server log only.
 
 import { HarnessError } from '../agents/harness.ts';
 import type { FailureMark } from '../agents/harness.ts';
@@ -17,7 +18,18 @@ export interface Failure {
 }
 
 /** What was changed. A partial failure says how many changes were left out. */
-export type Changed = { outcome: 'nothing' } | { outcome: 'applied' } | { outcome: 'partial'; leftOut: number } | { outcome: 'unknown' };
+export type Changed =
+  | { outcome: 'nothing' }
+  | { outcome: 'applied' }
+  | { outcome: 'partial'; leftOut: number }
+  /** A preview that holds some of the changes: nothing is saved yet. */
+  | { outcome: 'previewed'; leftOut: number }
+  /** A stored customization: all of it, or part of it, is not on the screen. */
+  | { outcome: 'not shown' }
+  | { outcome: 'rest shown' }
+  | { outcome: 'unknown' };
+
+const leftOutWords = (count: number): string => `${count} ${count === 1 ? 'change was' : 'changes were'} left out`;
 
 const changedSentence = (changed: Changed): string => {
   switch (changed.outcome) {
@@ -26,7 +38,13 @@ const changedSentence = (changed: Changed): string => {
     case 'applied':
       return 'The changes were made.';
     case 'partial':
-      return `Some changes were made and ${changed.leftOut} ${changed.leftOut === 1 ? 'change was' : 'changes were'} left out.`;
+      return `Some changes were made and ${leftOutWords(changed.leftOut)}.`;
+    case 'previewed':
+      return `The other changes are previewed and not saved, and ${leftOutWords(changed.leftOut)}.`;
+    case 'not shown':
+      return 'Nothing was changed, and the screen is shown without its customization.';
+    case 'rest shown':
+      return 'The rest of the customization is shown.';
     case 'unknown':
       return 'It is not known whether anything changed.';
   }
@@ -88,6 +106,48 @@ export function githubUnreachable(changed: Changed): Failure {
 export function unexpectedFailure(changed: Changed, { cause }: { cause?: 'lost connection' } = {}): Failure {
   const why = cause === 'lost connection' ? 'The connection to the app was lost.' : 'An unexpected error occurred.';
   return failure('Something went wrong.', why, changed, 'Try again, and check the server log if it happens again.');
+}
+
+/** A request that made some changes and left others out; `reasons` are the sentences that say why. */
+export function partialRequest(changed: Changed, reasons: string): Failure {
+  return failure('Part of the request was not made.', reasons, changed, 'Ask again for the rest.');
+}
+
+/** A stored customization that cannot be applied at all: `message` says what and why, as on the other paths. */
+export function storedFailure({ what, why }: Failure): Failure {
+  return failure(what, why, { outcome: 'not shown' }, 'Correct or delete the file of the customization, then open the screen again.');
+}
+
+/** The parts of a stored customization that found nothing to change (`missing`) or could not be applied (`failed`). */
+export function unappliedCustomization(missing: number, failed: number): Failure {
+  const why = [
+    ...(missing === 0 ? [] : [`${missing} customized ${missing === 1 ? 'part is' : 'parts are'} not on the screen right now.`]),
+    ...(failed === 0 ? [] : [`${failed} ${failed === 1 ? 'change' : 'changes'} could not be applied.`]),
+  ].join(' ');
+  return failure('Part of the customization of this screen was not applied.', why, { outcome: 'rest shown' }, 'Open the screen again once it has what is missing, or reset it to the default.');
+}
+
+/** The time limit that the error of a model call names, in milliseconds. */
+const timeLimitOf = (error: unknown): number | undefined => {
+  const message = error instanceof Error ? error.message : '';
+  const ms = /after (\d+) ms/.exec(message)?.[1];
+  if (ms !== undefined) return Number(ms);
+  const minutes = /longer than (\d+) minutes/.exec(message)?.[1];
+  return minutes === undefined ? undefined : Number(minutes) * 60_000;
+};
+
+/** The message for the error that a model call threw, by its kind. */
+export function modelFailure(changed: Changed, error: unknown): Failure {
+  switch (classifyModelError(error)) {
+    case 'model-timeout':
+      return modelTimeout(changed, timeLimitOf(error));
+    case 'model-unavailable':
+      return modelUnavailable(changed);
+    case 'unreadable-answer':
+      return unreadableAnswer(changed);
+    case 'unexpected':
+      return unexpectedFailure(changed);
+  }
 }
 
 /** The kinds that the error of a model call can be. */

@@ -1,8 +1,8 @@
 # Errors
 
 How agent-mut words a failure, and where it shows and logs it. The messages are built by `src/core/failures.ts`.
-The module and this standard come first: the screens, the chat and the command line still use their own messages
-until they are changed to follow them.
+Customize follows this standard; the other screens, the chat and the command line still use their own messages until
+they are changed to follow it.
 
 ## The four parts
 
@@ -36,6 +36,13 @@ in seconds ("30 seconds", "90 seconds"), rounded to the nearest whole second and
 | The changes were made | The changes were made. |
 | Some changes were made and others left out | Some changes were made and 2 changes were left out. ("1 change was left out" for one) |
 | It is not known | It is not known whether anything changed. |
+| Some changes are previewed and others left out | The other changes are previewed and not saved, and 1 change was left out. |
+| A stored customization is not applied | Nothing was changed, and the screen is shown without its customization. |
+| A stored customization is applied in part | The rest of the customization is shown. |
+
+A request that makes only some changes reads "Part of the request was not made.", then the reasons, the outcome and
+"Ask again for the rest." A stored customization that is applied in part reads "Part of the customization of this screen
+was not applied.", then how many parts are missing or changes could not be applied.
 
 ## The kinds of failure
 

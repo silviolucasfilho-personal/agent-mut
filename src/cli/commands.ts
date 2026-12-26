@@ -585,7 +585,11 @@ export async function act(ctx: CommandContext): Promise<number> {
     if (name !== 'sync.run' && !report.status?.startsWith('⚠')) shared = await shareNow();
   }
   const working = report.running > 0 ? ` An agent is still working on ${report.running} spec${report.running === 1 ? '' : 's'}; render again to see the result.` : '';
-  process.stdout.write(`${report.status ?? 'Done.'}${working}${shared ? `\n${shared}` : ''}\n`);
+  // A failure message goes to stderr; the exit code is 1 only when nothing was applied.
+  if (report.failure) process.stderr.write(`${report.failure}\n`);
+  const onlyFailure = report.failure !== undefined && report.status === `⚠ ${report.failure}`;
+  if (!onlyFailure) process.stdout.write(`${report.status ?? 'Done.'}${working}${shared ? `\n${shared}` : ''}\n`);
+  if (report.failure) return report.applied ? 0 : 1;
   return report.status?.startsWith('⚠') ? 1 : 0;
 }
 

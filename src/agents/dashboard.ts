@@ -20,7 +20,8 @@ import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customiz
 import type { CustomScreen, CustomizeReply, CustomizeSession } from './views/custom.ts';
 import { applyChanges, resolveShows } from '../core/customize.ts';
 import { screenMessage, screenProblems } from '../core/screen-check.ts';
-import { cannotDoReasons, describeScreen, evaluate, nothingChanged, outcomeOf } from './customize-eval.ts';
+import { cannotDoReasons, describeScreen, evaluate, leftOutOf, nothingChanged, outcomeOf, refusalOf } from './customize-eval.ts';
+import type { Failure } from '../core/failures.ts';
 import type { EvalScreen, Outcome, ScreenDescription } from './customize-eval.ts';
 import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyView } from '../core/dataview.ts';
 import type { CannotDo, Change } from '../core/customize.ts';
@@ -1366,29 +1367,42 @@ export class Dashboard {
     return () => this.customizeRequests.get(screen)?.get(windowId) === request;
   }
 
-  /** Shows `reply` under the field of the screen; nothing when the screen is not open. */
-  answerCustomize(screen: string, reply: CustomizeReply): void {
-    if (!this.findScreen(screen)) return;
+  /** Shows `reply` under the field of the screen; false, and nothing shown, when the screen is not open. */
+  answerCustomize(screen: string, reply: CustomizeReply): boolean {
+    if (!this.findScreen(screen)) return false;
     this.customizeReplies.set(screen, reply);
     this.refreshScreen(screen);
+    return true;
+  }
+
+  /** Whether the screen, and so its Customize control, is there now. */
+  hasScreen(screen: string): boolean {
+    return this.findScreen(screen) !== undefined;
+  }
+
+  /** The control of the screen is used again: a failure that it showed goes. True when there was one. */
+  private dropCustomizeFailure(screen: string): boolean {
+    return this.customizeReplies.get(screen)?.failed === true && this.customizeReplies.delete(screen);
   }
 
   /**
    * Replaces the answer of the screen that speaks of the hand-off `handOff` with `text`. Dropped when another answer
    * took its place or it was forgotten.
    */
-  endCustomizeHandOff(screen: string, handOff: symbol, text: string): void {
+  endCustomizeHandOff(screen: string, handOff: symbol, text: string, failed = false): void {
     const reply = this.customizeReplies.get(screen);
-    if (reply?.handOff === handOff) this.answerCustomize(screen, { ...reply, text });
+    if (reply?.handOff === handOff) this.answerCustomize(screen, { ...reply, text, ...(failed ? { failed } : {}) });
   }
 
   /**
    * One window moves on: its request on the screen is abandoned, and the answer it got (or one that belongs to no
-   * window) is forgotten. True when an answer was forgotten: the caller rebuilds the screen.
+   * window) is forgotten; a failure stays. True when an answer was forgotten: the caller rebuilds the screen.
    */
   leaveCustomize(screen: string, windowId = ''): boolean {
     this.customizeRequests.get(screen)?.delete(windowId);
-    const owner = this.customizeReplies.get(screen)?.windowId;
+    const reply = this.customizeReplies.get(screen);
+    if (reply?.failed) return false;
+    const owner = reply?.windowId;
     return (owner === undefined || owner === windowId) && this.customizeReplies.delete(screen);
   }
 
@@ -1423,6 +1437,7 @@ export class Dashboard {
   openCustomize(screen: string): string {
     const target = this.customScreen(screen);
     this.surfaces.setData(target.surface, '/customize/request', '');
+    this.dropCustomizeFailure(target.id);
     this.showSession({ screen: target.id, stage: 'ask', changes: [], lines: [], notApplied: [], skipped: 0 });
     return target.title;
   }
@@ -1598,12 +1613,15 @@ export class Dashboard {
    * was not applied (refused operations and `cannotDo` entries). Without a visible change nothing is previewed, and the
    * result is the answer that says why. `direct` is for operations written by the caller, not by the model.
    */
-  showCustomizePreview(screen: string, operations: unknown, cannotDo: CannotDo[] = [], options: { direct?: boolean } = {}): { refused: string } | Outcome {
+  showCustomizePreview(screen: string, operations: unknown, cannotDo: CannotDo[] = [], options: { direct?: boolean } = {}): { refused: string; failure?: Failure } | (Outcome & { failure?: Failure }) {
     const target = this.customScreen(screen);
     const result = evaluate(this.evalScreen(target), operations, options);
     const where = target.kind === 'saved' ? `The screen "${target.title}"` : `The ${target.title} ${target.kind === 'tab' ? 'tab' : 'panel'}`;
     const reasons = cannotDoReasons(result.lists, where, cannotDo);
-    if (!result.save) return { refused: nothingChanged(result, reasons) };
+    if (!result.save) {
+      const failure = refusalOf(result, reasons, target.title);
+      return { refused: nothingChanged(result, reasons), ...(failure ? { failure } : {}) };
+    }
     // Only these are saved. A hide or set of a list records the list's name, never one the answer gave; a column of the
     // Board is a part of its own, not a list that may be missing.
     const changes = result.accepted.map(({ change }): Change => {
@@ -1615,7 +1633,8 @@ export class Dashboard {
     const outcome = outcomeOf(result, reasons);
     this.forgetShowAll(target.id);
     this.showSession({ screen: target.id, stage: 'preview', changes, ...outcome, skipped: 0 });
-    return outcome;
+    const failure = leftOutOf(result, reasons, options.direct === true);
+    return failure ? { ...outcome, failure } : outcome;
   }
 
   /** What a screen holds: its changeable parts and its data lists. */
@@ -1679,6 +1698,7 @@ export class Dashboard {
   retryCustomize(): void {
     const session = this.customizing;
     if (!session) throw new Error('There is no preview to change.');
+    this.dropCustomizeFailure(session.screen);
     this.showSession({ ...session, stage: 'ask', changes: [], lines: [], notApplied: [], skipped: 0 });
   }
 
@@ -1713,6 +1733,7 @@ export class Dashboard {
     }
     this.surfaces.setData(target.surface, '/customize/request', '');
     this.forgetShowAll(target.id);
+    this.dropCustomizeFailure(target.id);
     this.showSession(undefined, true);
     return target.title;
   }

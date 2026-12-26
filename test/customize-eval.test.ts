@@ -285,7 +285,8 @@ test('a filter on the empty Screens tab says "nothing to show yet" on both paths
   for (const changes of answers) {
     model.answer = { changes };
     await act('screens.preview', { screen: 'screens', request: 'change it' });
-    const previewed = statusOf(surfaces).replace(/^⚠ /, '');
+    // A failure is said under the field, not in the status line.
+    const previewed = String(textIn(surfaces, 'sys_screens_customize_answer'));
     assert.equal(appOf(surfaces).some((component) => component.id === 'sys_screens_customize_save'), false);
     await act('screens.apply', { screen: 'screens', changes });
     assert.ok(statusOf(surfaces).endsWith(previewed), `${statusOf(surfaces)} / ${previewed}`);
@@ -364,7 +365,7 @@ test('a filter on a saved screen is refused with what to do; the other operation
   model.answer = { changes: [filtering] };
   await act('screens.customize', { screen: id });
   await act('screens.preview', { screen: id, request: 'only x' });
-  assert.equal(shownText(`${key}_answer`), `Nothing was changed. ${reason}`);
+  assert.equal(shownText(`${key}_answer`), `The request was refused. ${reason} Nothing was changed. Check what you asked for and try again.`);
   assert.equal(shownText(`${key}_save_label`), undefined);
 
   model.answer = { changes: [filtering, { op: 'hide', target: 'note' }] };
@@ -411,7 +412,7 @@ test('a wrong-shaped filter written directly on an empty list names the field', 
   const { surfaces, act } = workspace();
   const changes = [{ op: 'data', target: 'screens_rows', prop: 'children', view: { filter: [{ field: 'name' }] } }];
   await act('screens.apply', { screen: 'screens', changes });
-  assert.match(statusOf(surfaces), /Nothing was changed\. .*a filter must be an object/);
+  assert.match(statusOf(surfaces), /The request was refused\. .*a filter must be an object.*Nothing was changed\./);
   assert.doesNotMatch(statusOf(surfaces), /is empty/);
 });
 
@@ -457,7 +458,7 @@ test('with nothing accepted every reason is given, with no Save and not the fixe
     model.answer = { changes: [], cannotDo: [entry] };
     await act('screens.customize', { screen });
     await act('screens.preview', { screen, request: 'change it' });
-    assert.equal(textIn(surfaces, `sys_${screen}_customize_answer`), `Nothing was changed. ${reason}`);
+    assert.equal(textIn(surfaces, `sys_${screen}_customize_answer`), `The request was refused. ${reason} Nothing was changed. Check what you asked for and try again.`);
     assert.equal(appOf(surfaces).some((component) => component.id === `sys_${screen}_customize_save`), false, screen);
     if (screen === 'flow') assert.ok(appOf(surfaces).some((component) => component.id === 'flow_rules_list'));
   }
@@ -466,7 +467,7 @@ test('with nothing accepted every reason is given, with no Save and not the fixe
 test('a preview and a direct save list every change, with the no-effect mark, and everything that was not applied', async () => {
   const changes = [{ op: 'hide', target: 'screens_intro' }, onEmptyList, { op: 'hide', target: 'nowhere' }, { op: 'hide', target: 'sys_screens_mark' }];
   const cannotDo = [{ name: 'the weather panel', why: 'notOnScreen' }];
-  const reasons = ['A part that the request names is not on this screen', 'A control of agent-mut cannot be changed', 'The Screens tab has no weather panel'];
+  const reasons = ['A part that the request names is not on this screen', 'The controls of agent-mut cannot be changed', 'The Screens tab has no weather panel'];
 
   const model = new AnswerLlm();
   model.answer = { changes, cannotDo };
@@ -481,7 +482,7 @@ test('a preview and a direct save list every change, with the no-effect mark, an
   const direct = workspace({ dir });
   await direct.act('screens.apply', { screen: 'screens', changes, cannotDo });
   const status = statusOf(direct.surfaces);
-  assert.match(status, /^The Screens screen is customized\. Changes: Hidden: .*\(no visible effect right now\)\. Not applied: /);
+  assert.match(status, /^The Screens screen is customized\. Changes: Hidden: .*\(no visible effect right now\)\. Part of the request was not made\. /);
   for (const reason of reasons) assert.ok(status.includes(`${reason}.`), reason);
   assert.doesNotMatch(status, /screens_|nowhere|sys_/);
   assert.doesNotMatch(readFileSync(join(dir, '.agent-mut', 'views', 'custom', 'screens.json'), 'utf8'), /weather|cannotDo/);
@@ -523,7 +524,7 @@ test('every path that saves stores the visible and the no-effect operation of a 
         await act('screens.apply', { screen });
       } else {
         await act('screens.apply', { screen, changes, cannotDo });
-        assert.match(statusOf(surfaces), /\(no visible effect right now\)\. Not applied: /, at);
+        assert.match(statusOf(surfaces), /\(no visible effect right now\)\. Part of the request was not made\. /, at);
       }
 
       const views = new ViewStore(viewsDir(join(dir, '.agent-mut')));

@@ -9,6 +9,7 @@ import type { Component, Json } from '../../a2ui/protocol.ts';
 import { applyChanges, screenOf, unmatchedChanges } from '../../core/customize.ts';
 import type { Change } from '../../core/customize.ts';
 import { BOARD_COLUMN_PREFIX, activeViews, dataTarget, describeView, skippedViewParts } from '../../core/dataview.ts';
+import { invalidScreen, translateReason, unappliedCustomization } from '../../core/failures.ts';
 import type { ViewStore } from '../../core/views.ts';
 
 /**
@@ -36,15 +37,10 @@ const keyOf = (screen: { id: string }): string => screen.id.replace(/-/g, '_');
 export const SAVED_CONTROL_PREFIX = `sys_${keyOf({ id: SAVED_PREFIX })}`;
 
 /**
- * The text of the Customized mark, the one notice of a screen: how many customized parts are not on the screen
- * (`missing`), and how many changes of a data view could not be applied (`failed`), when there are some.
+ * The text of the Customized mark, the one notice of a screen: when customized parts are not on the screen
+ * (`missing`), or changes of a data view could not be applied (`failed`), the failure message that says so.
  */
-export const customizedText = (missing: number, failed = 0): string =>
-  [
-    'Customized',
-    ...(missing === 0 ? [] : [`${missing} customized ${missing === 1 ? 'part is' : 'parts are'} not on the screen right now`]),
-    ...(failed === 0 ? [] : [`${failed} ${failed === 1 ? 'change' : 'changes'} could not be applied`]),
-  ].join(' · ');
+export const customizedText = (missing: number, failed = 0): string => (missing === 0 && failed === 0 ? 'Customized' : `Customized · ${unappliedCustomization(missing, failed).text}`);
 export const RESET_ASK = 'Reset this screen to the default? Its customization is deleted.';
 
 /** The note row, or the Customized mark with Reset (and its confirmation, when `confirming`), as components to put first in a tab. */
@@ -90,6 +86,8 @@ export interface CustomizeReply {
   windowId?: string;
   /** The hand-off to the chat that the text speaks of: its outcome replaces only the answer that still holds it. */
   handOff?: symbol;
+  /** It holds a failure message: it stays until the control is used again or cancelled. */
+  failed?: boolean;
 }
 
 export const OPEN_CHAT_LABEL = 'Open the chat';
@@ -250,13 +248,14 @@ export function customizeScreen(
   if (!note && kept.length > 0) {
     const next = applyChanges(result, kept, screen.root);
     const problem = validateComponents(next.components, { requireRoot: true })[0];
-    if (problem) note = views.refuseCustomization(screen.id, problem);
+    if (problem) note = views.refuseCustomization(screen.id, invalidScreen({ outcome: 'nothing' }, { name: screen.title, reason: translateReason(problem).sentence }), problem);
     else {
       result = next.components;
       // Matched against the screen as built, not as customized; the entries stay stored.
       missing = unmatchedChanges(components, kept, screen.root).length;
       // A data view that names a field that is gone is skipped for that part: it counts as one change that could not be applied.
       failed = skippedViewParts(kept);
+      if (missing > 0 || failed > 0) views.reportOnce(screen.id, unappliedCustomization(missing, failed));
       applied = true;
       shownChanges.push(...kept);
     }

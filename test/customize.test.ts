@@ -238,7 +238,10 @@ test('with a Board customization, a new column still appears and the iteration r
   storeOf(dir).saveCustomization('board', [...hideIteration, { op: 'hide', target: 'gone_row' }]);
   const { store, surfaces, act } = workspace({ dir });
   assert.equal(byId(appOf(surfaces), 'sys_board_mark_text')!.text, customizedText(1));
-  assert.equal(customizedText(1), 'Customized · 1 customized part is not on the screen right now');
+  assert.equal(
+    customizedText(1),
+    'Customized · Part of the customization of this screen was not applied. 1 customized part is not on the screen right now. The rest of the customization is shown. Open the screen again once it has what is missing, or reset it to the default.',
+  );
   await act('flow.add', { columns: store.flow.columns.map((c) => ({ id: c.id, title: c.title, agentSel: ['none'], wip: '', closes: false })), title: 'QA' });
   await settle();
   const components = appOf(surfaces);
@@ -344,12 +347,14 @@ test('a customization the checks refuse is ignored: the default tab, a one-line 
   const { store, surfaces } = workspace({ dir });
   const components = appOf(surfaces);
   for (const tab of ['board', 'flow', 'agents', 'activity']) {
-    assert.match(String(byId(components, `sys_${tab}_note`)?.text), /^The customization of this screen was not applied: /, tab);
+    const note = String(byId(components, `sys_${tab}_note`)?.text);
+    assert.match(note, /^(The request was refused\.|The screen ".*" could not be built\.) .* Nothing was changed, and the screen is shown without its customization\. /, tab);
     assert.equal(byId(components, `sys_${tab}_mark`), undefined);
+    assert.ok(store.activity().some((entry) => entry.message === note), tab);
   }
   assert.ok(childrenOf(components, 'board_tab').includes('iteration_row'));
   assert.equal(byId(components, 'user_b'), undefined);
-  assert.equal(JSON.stringify(store.activity()).match(/refused the customization/g)?.length, 4);
+  assert.equal(store.activity().filter((entry) => entry.agent === 'views').length, 4);
 });
 
 test('screens.apply with a list of changes saves it without the model, with the checks of a model-written one', async () => {
@@ -428,7 +433,7 @@ test('a failed model call and refused changes store nothing', async () => {
   model.failure = 'model down';
   await act('screens.preview', { screen: 'board', request: 'hide it' });
   assert.equal(model.calls, 1);
-  assert.match(status(), /^⚠ .*model down/);
+  assert.match(String(byId(appOf(surfaces), 'sys_board_customize_answer')?.text), /^Something went wrong\. /);
   assert.equal(byId(appOf(surfaces), 'sys_board_customize_banner'), undefined);
   assert.equal(existsSync(customFile(dir, 'board')), false);
 
@@ -437,7 +442,7 @@ test('a failed model call and refused changes store nothing', async () => {
   model.answer = { changes: sneaky };
   await act('screens.preview', { screen: 'board', request: 'add a run button' });
   assert.equal(model.calls, 2);
-  assert.match(status(), /^⚠ Nothing was changed\. A new part cannot be added/);
+  assert.match(String(byId(appOf(surfaces), 'sys_board_customize_answer')?.text), /^The request was refused\. A new part cannot be added/);
   assert.equal(byId(appOf(surfaces), 'user_b'), undefined);
   assert.equal(existsSync(customFile(dir, 'board')), false);
   await act('screens.apply', { screen: 'board' });
@@ -470,10 +475,10 @@ test('an empty answer is not a preview: the field keeps its text, the status nam
   assert.match(status(), /^⚠ There is no preview to save/);
   assert.equal(existsSync(customFile(dir, 'dependencies')), false);
 
-  // An answer that cannot be read gets the same message.
+  // An answer that cannot be read is a failure.
   model.answer = 'nope';
   await act('screens.preview', { screen: 'dependencies', request: 'show only issues with dependency' });
-  assert.ok(status().endsWith(NOTHING_WORKED_OUT), status());
+  assert.match(String(byId(appOf(surfaces), 'sys_dependencies_customize_answer')?.text), /^The model gave no usable answer\. /);
   assert.equal(byId(appOf(surfaces), 'sys_dependencies_customize_banner'), undefined);
   assert.throws(() => storeOf(dir).saveCustomization('dependencies', []), /cannot be saved/);
   assert.equal(existsSync(customFile(dir, 'dependencies')), false);
@@ -487,7 +492,9 @@ test('a preview banner lists each change in words, first in the tab', async () =
   await act('screens.customize', { screen: 'board' });
   await act('screens.preview', { screen: 'board', request: 'hide the iteration row' });
   const components = appOf(surfaces);
-  assert.equal(childrenOf(components, 'board_tab')[0], 'sys_board_customize');
+  // A part was left out, so the failure message stands directly under the card, in one box with it.
+  assert.equal(childrenOf(components, 'board_tab')[0], 'sys_board_customize_box');
+  assert.deepEqual(childrenOf(components, 'sys_board_customize_box'), ['sys_board_customize', 'sys_board_customize_answer']);
   assert.equal(byId(components, 'sys_board_customize')!.component, 'Card');
   assert.equal(byId(components, 'sys_board_customize_line_1')!.text, 'Hidden: a row without a title');
   assert.equal(byId(components, 'sys_board_customize_line_2')!.text, 'Set: the "New spec" field, label to "Work"');

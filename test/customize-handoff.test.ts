@@ -10,6 +10,7 @@ import { NOTHING_WORKED_OUT } from '../src/agents/customize-eval.ts';
 import { APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { CHAT_OPERATIONS, areaWords } from '../src/core/chatOperations.ts';
 import { parseAnswer, screenOf } from '../src/core/customize.ts';
+import { invalidScreen, modelTimeout, unexpectedFailure } from '../src/core/failures.ts';
 import { windowIdOf } from '../web/window-id.js';
 import { NoModelLlm, settle, tempProject, until, workspace } from './helpers.ts';
 
@@ -209,8 +210,8 @@ test('a failed Customize call is shown in the row', async () => {
   const s = space();
   s.llm.failure.customize = 'model down';
   await s.ask('flow', 'add a new column');
-  assert.equal(answerOn(s.surfaces, 'flow'), 'model down');
-  assert.match(s.status(), /^⚠ model down/);
+  assert.equal(answerOn(s.surfaces, 'flow'), unexpectedFailure({ outcome: 'nothing' }).text);
+  assert.equal(s.status(), '');
 });
 
 test('a chat call that fails after the message was accepted shows in the chat and in the row', async () => {
@@ -218,7 +219,7 @@ test('a chat call that fails after the message was accepted shows in the chat an
   s.llm.customize = workspacePart(['flow']);
   s.llm.failure.chat = 'chat down';
   await s.ask('flow', 'add a new column');
-  assert.equal(answerOn(s.surfaces, 'flow'), 'This changes the flow, not the screen. Failed: The model failed: chat down.');
+  assert.equal(answerOn(s.surfaces, 'flow'), `This changes the flow, not the screen. ${unexpectedFailure({ outcome: 'nothing' }).text}`);
   assert.equal(s.store.chatRun?.state, 'failed');
   assert.match(s.status(), /^⚠ .*chat down/);
 });
@@ -227,7 +228,7 @@ test('the row says when the chat proposed nothing, or only what was refused', as
   const cases: Array<[unknown, string]> = [
     [reply(), 'There was nothing to propose.'],
     [{ ...reply(), reply: 'Which column do you mean?' }, 'There was nothing to propose.'],
-    [{ ...reply(), screen: { title: 'T', components: [{ id: 'root', component: 'Html' }] } }, 'Failed: The screen could not be built: "root": unknown component "Html".'],
+    [{ ...reply(), screen: { title: 'T', components: [{ id: 'root', component: 'Html' }] } }, invalidScreen({ outcome: 'nothing' }, { reason: 'The screen uses a kind of part that does not exist.' }).text],
   ];
   for (const [answer, outcome] of cases) {
     const s = space();
@@ -254,7 +255,7 @@ test('the row says when the hand-off was stopped or got no answer in time', asyn
   late.llm.customize = workspacePart(['flow']);
   late.llm.failure.chat = 'claude was stopped (SIGTERM) after 300000 ms';
   await late.ask('flow', 'add a new column');
-  assert.equal(answerOn(late.surfaces, 'flow'), 'This changes the flow, not the screen. Failed: no answer in time.');
+  assert.equal(answerOn(late.surfaces, 'flow'), `This changes the flow, not the screen. ${modelTimeout({ outcome: 'nothing' }, 300_000).text}`);
 });
 
 test('the outcome of a hand-off that the row has moved on from is dropped', async () => {
@@ -301,7 +302,7 @@ test('from the command line the answer has the same words and the id of the chat
 
   s.llm.failure.chat = 'chat down';
   await fromCli();
-  assert.match(s.status(), /^⚠ .*chat down\. The request is chat message 4; there is no proposal\.$/);
+  assert.equal(s.status(), `⚠ ${unexpectedFailure({ outcome: 'nothing' }).text} The request is chat message 4; there is no proposal.`);
   assert.equal(s.surfaces.has(CHAT_SURFACE), false);
 });
 
