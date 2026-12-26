@@ -19,6 +19,8 @@ export interface EvalScreen {
   components: Component[];
   /** The id of the screen's top component. */
   root: string;
+  /** A saved screen: every filter on it is refused. */
+  savedScreen?: boolean;
   /** The saved customization. */
   saved: Change[];
   /** The data of the surface as it is drawn with the `data` changes among `changes`. */
@@ -48,7 +50,7 @@ export interface ScreenDescription {
 }
 
 export type Cause =
-  | { kind: 'cannot' | 'missing' | 'missingList' | 'notList' | 'hidden' | 'add' | 'invalid' | 'unreadable' | 'tooMany' }
+  | { kind: 'cannot' | 'missing' | 'missingList' | 'notList' | 'hidden' | 'add' | 'invalid' | 'unreadable' | 'tooMany' | 'savedFilter' }
   | { kind: 'filtered' | 'emptyList'; list: string }
   | { kind: 'property'; name: string }
   | { kind: 'view'; detail: string };
@@ -374,7 +376,7 @@ export function evaluate(screen: EvalScreen, operations: unknown, { direct = fal
     if (judged.cause) {
       // Whatever is wrong with the model's view of an empty list, there is nothing to view yet for who typed the request.
       // A caller that wrote the operation needs the reason itself, to correct it.
-      const empty = !direct && isObject(operation) && operation.op === 'data' ? description.lists.find((list) => list.id === operation.target && list.count === 0) : undefined;
+      const empty = !direct && judged.cause.kind !== 'savedFilter' && isObject(operation) && operation.op === 'data' ? description.lists.find((list) => list.id === operation.target && list.count === 0) : undefined;
       refused.push({ operation, subject: judged.subject, cause: empty ? { kind: 'emptyList', list: empty.name } : judged.cause });
     } else {
       const change = operation as Change;
@@ -430,6 +432,8 @@ function judge(screen: EvalScreen, render: ReturnType<typeof renderer>, before: 
   const known = new Set(tree.map((component) => component.id));
   const fixed = fixedIds(tree);
 
+  // Before anything about its target: whatever the filter names, the way to get it is a new screen.
+  if (screen.savedScreen && change.op === 'data' && (change.view as { filter?: unknown } | undefined)?.filter != null) return refuse({ kind: 'savedFilter' });
   for (const id of targets as string[]) {
     if (id.startsWith(SYSTEM_PREFIX)) return refuse({ kind: 'cannot' }, 'a control of agent-mut');
     if (!known.has(id)) return refuse({ kind: change.op === 'data' ? 'missingList' : 'missing' });
@@ -510,6 +514,8 @@ function reasonOf({ subject, cause }: Refused): string {
       return `${capital(subject)} was left as it is: there are more than ${MAX_CHANGES} changes`;
     case 'unreadable':
       return 'One change could not be read';
+    case 'savedFilter':
+      return 'To filter this list, ask the chat for a new screen with that filter';
   }
 }
 

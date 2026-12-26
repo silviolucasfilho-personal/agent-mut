@@ -6,7 +6,7 @@
 import { validateComponents } from '../../a2ui/catalog.ts';
 import { Builder, bind, event } from '../../a2ui/protocol.ts';
 import type { Component, Json } from '../../a2ui/protocol.ts';
-import { applyChanges, screenOf } from '../../core/customize.ts';
+import { applyChanges, screenOf, unmatchedChanges } from '../../core/customize.ts';
 import type { Change } from '../../core/customize.ts';
 import { BOARD_COLUMN_PREFIX, activeViews, dataTarget, describeView, skippedViewParts } from '../../core/dataview.ts';
 import type { ViewStore } from '../../core/views.ts';
@@ -35,9 +35,16 @@ const keyOf = (screen: { id: string }): string => screen.id.replace(/-/g, '_');
 /** The ids of the controls of a saved screen start with this; only they may send the Customize actions from a saved screen. */
 export const SAVED_CONTROL_PREFIX = `sys_${keyOf({ id: SAVED_PREFIX })}`;
 
-/** The text of the Customized mark: how many changes found no target, when some did not. */
-export const customizedText = (skipped: number): string =>
-  skipped === 0 ? 'Customized' : `Customized · ${skipped} ${skipped === 1 ? 'change' : 'changes'} could not be applied`;
+/**
+ * The text of the Customized mark, the one notice of a screen: how many customized parts are not on the screen
+ * (`missing`), and how many changes of a data view could not be applied (`failed`), when there are some.
+ */
+export const customizedText = (missing: number, failed = 0): string =>
+  [
+    'Customized',
+    ...(missing === 0 ? [] : [`${missing} customized ${missing === 1 ? 'part is' : 'parts are'} not on the screen right now`]),
+    ...(failed === 0 ? [] : [`${failed} ${failed === 1 ? 'change' : 'changes'} could not be applied`]),
+  ].join(' · ');
 export const RESET_ASK = 'Reset this screen to the default? Its customization is deleted.';
 
 /** The note row, or the Customized mark with Reset (and its confirmation, when `confirming`), as components to put first in a tab. */
@@ -230,7 +237,8 @@ export function customizeScreen(
   let result = components;
   const stored: { changes: Change[]; note?: string } = screen.kind === 'saved' ? { changes: [] } : views.customization(screen.id);
   let note = stored.note;
-  let skipped = 0;
+  let missing = 0;
+  let failed = 0;
   let applied = false;
   const shownChanges: Change[] = [];
   const preview = session?.screen === screen.id && session.stage === 'preview' ? session.changes : [];
@@ -243,8 +251,10 @@ export function customizeScreen(
     if (problem) note = views.refuseCustomization(screen.id, problem);
     else {
       result = next.components;
+      // Matched against the screen as built, not as customized; the entries stay stored.
+      missing = unmatchedChanges(components, kept, screen.root).length;
       // A data view that names a field that is gone is skipped for that part: it counts as one change that could not be applied.
-      skipped = next.skipped + skippedViewParts(kept);
+      failed = skippedViewParts(kept);
       applied = true;
       shownChanges.push(...kept);
     }
@@ -269,7 +279,7 @@ export function customizeScreen(
   const rows: Component[] = [];
   const ids: string[] = [];
   if (note || applied) {
-    const mark = topRow(screen, note ?? customizedText(skipped), applied, applied && confirming === screen.id);
+    const mark = topRow(screen, note ?? customizedText(missing, failed), applied, applied && confirming === screen.id);
     rows.push(...mark);
     ids.push(mark[mark.length - 1]!.id);
   }

@@ -9,7 +9,7 @@ import { NOTHING_WORKED_OUT, cannotDoReasons, describeScreen, draw, evaluate, no
 import type { EvalScreen, Evaluation } from '../src/agents/customize-eval.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
-import { CUSTOM_TABS } from '../src/agents/views/custom.ts';
+import { CUSTOM_TABS, customizedText } from '../src/agents/views/custom.ts';
 import { DEFAULT_DEP_PICKER } from '../src/agents/views/data.ts';
 import { answerComponents, chatComponents, editorComponents, healthComponents, langfuseComponents, treeComponents } from '../src/agents/views/panels.ts';
 import { parseAnswer } from '../src/core/customize.ts';
@@ -329,7 +329,7 @@ test('the prompt holds the screen only: its components, its lists with counts, e
 
   await act('screens.open', { id: entry.id });
   await act('screens.preview', { screen: `saved-${entry.id}`, request: 'only the newest' });
-  assert.match(model.request!.system, /This is a saved screen: a request to filter, sort or limit what it shows is a "data" operation on one of its lists\. It has no list now/);
+  assert.match(model.request!.system, /This is a saved screen: write a request to filter, sort or limit what it shows as a \{"op":"data".*never as a "cannotDo" entry.*when the screen has no list/);
   assert.doesNotMatch(model.request!.system, /Only these components can|the listed components/);
   assert.deepEqual(told(model).lists, []);
 
@@ -344,9 +344,33 @@ test('the prompt holds the screen only: its components, its lists with counts, e
   });
   await act('screens.open', { id: listed.id });
   await act('screens.preview', { screen: `saved-${listed.id}`, request: 'only the newest' });
-  assert.match(model.request!.system, /This is a saved screen: write a request to filter, sort or limit what it shows as a "data" operation on the list/);
+  assert.match(model.request!.system, /This is a saved screen: write a request to filter.*never as a "cannotDo" entry/);
   assert.match(model.request!.system, /Component "spec_list", prop "children"/);
   assert.deepEqual(told(model).lists, [{ id: 'spec_list', name: 'specs', count: 0, empty: true }]);
+});
+
+test('a filter on a saved screen is refused with what to do; the other operations of the answer still preview', async () => {
+  const reason = 'To filter this list, ask the chat for a new screen with that filter.';
+  const model = new AnswerLlm();
+  const { surfaces, dashboard, act } = workspace({ llm: model });
+  const entry = dashboard.views.save({ name: 'Notes', source: 'ask', components: [{ id: 'root', component: 'Column', children: ['note', 'other'] }, { id: 'note', component: 'Text', text: 'Old' }, { id: 'other', component: 'Text', text: 'Stays' }] });
+  await act('screens.open', { id: entry.id });
+  const id = `saved-${entry.id}`;
+  const key = `sys_saved_${entry.id.replace(/-/g, '_')}_customize`;
+  const shownText = (component: string): unknown =>
+    surfacesOf(surfaces.snapshot()).flatMap((view) => view.components).find((one) => one.id === component)?.text;
+  const filtering = { op: 'data', target: 'root', prop: 'children', view: { filter: { field: 'title', op: 'eq', value: 'x' } } };
+
+  model.answer = { changes: [filtering] };
+  await act('screens.customize', { screen: id });
+  await act('screens.preview', { screen: id, request: 'only x' });
+  assert.equal(shownText(`${key}_answer`), `Nothing was changed. ${reason}`);
+  assert.equal(shownText(`${key}_save_label`), undefined);
+
+  model.answer = { changes: [filtering, { op: 'hide', target: 'note' }] };
+  await act('screens.preview', { screen: id, request: 'only x, and hide the note' });
+  assert.equal(shownText(`${key}_not_applied_1`), reason.slice(0, -1));
+  assert.equal(shownText(`${key}_save_label`), 'Save');
 });
 
 test('the prompt of a panel has its own lists only', async () => {
@@ -461,6 +485,61 @@ test('a preview and a direct save list every change, with the no-effect mark, an
   for (const reason of reasons) assert.ok(status.includes(`${reason}.`), reason);
   assert.doesNotMatch(status, /screens_|nowhere|sys_/);
   assert.doesNotMatch(readFileSync(join(dir, '.agent-mut', 'views', 'custom', 'screens.json'), 'utf8'), /weather|cannotDo/);
+});
+
+test('every path that saves stores the visible and the no-effect operation of a mixed preview, and nothing else', async () => {
+  const note: Component = { id: 'note', component: 'Text', text: 'Old' };
+  const other: Component = { id: 'other', component: 'Text', text: 'Stays' };
+  const gone = hide('nowhere');
+  const cannotDo = [{ name: 'the weather panel', why: 'notOnScreen' }];
+  const filtering = { op: 'data', target: 'root', prop: 'children', view: { filter: { field: 'title', op: 'eq', value: 'x' } } };
+  const tab = [{ op: 'hide', target: 'screens_intro' }, onEmptyList];
+  const modal = [hide('history_section'), set('spec_actions', { justify: 'start' })];
+  const saved = [hide('note'), set('root', { justify: 'start' })];
+  // The Save button after a preview of the model's answer, and a list of changes written directly.
+  for (const path of ['button', 'direct'] as const) {
+    for (const kind of ['tab', 'modal', 'saved'] as const) {
+      const at = `${kind}, ${path}`;
+      const dir = tempProject();
+      const model = new AnswerLlm();
+      const { store, dashboard, surfaces, act } = workspace({ dir, llm: model });
+      let screen = 'screens';
+      let specId = '';
+      let savedId = '';
+      if (kind === 'modal') {
+        screen = 'spec-editor';
+        specId = store.createSpec({ title: 'Login' }).id;
+        dashboard.openEditor(specId);
+      } else if (kind === 'saved') {
+        savedId = dashboard.views.save({ name: 'Notes', source: 'ask', components: [{ id: 'root', component: 'Column', children: ['note', 'other'] }, note, other] }).id;
+        screen = `saved-${savedId}`;
+        await act('screens.open', { id: savedId });
+      }
+      const accepted = { tab, modal, saved }[kind];
+      const changes = [...accepted, gone, ...(kind === 'saved' ? [filtering] : [])];
+      if (path === 'button') {
+        model.answer = { changes, cannotDo };
+        await act('screens.preview', { screen, request: 'change it' });
+        await act('screens.apply', { screen });
+      } else {
+        await act('screens.apply', { screen, changes, cannotDo });
+        assert.match(statusOf(surfaces), /\(no visible effect right now\)\. Not applied: /, at);
+      }
+
+      const views = new ViewStore(viewsDir(join(dir, '.agent-mut')));
+      if (kind === 'saved') {
+        assert.deepEqual(views.get(savedId)!.components, [{ id: 'root', component: 'Column', children: ['other'], justify: 'start' }, note, other], at);
+        continue;
+      }
+      assert.deepEqual(views.customization(screen).changes, accepted, at);
+      const again = workspace({ dir });
+      if (kind === 'modal') again.dashboard.openEditor(specId);
+      const mark = surfacesOf(again.surfaces.snapshot())
+        .flatMap((view) => view.components)
+        .find((component) => component.id === `sys_${screen.replace('-', '_')}_mark_text`);
+      assert.equal(mark?.text, customizedText(0), at);
+    }
+  }
 });
 
 test('a mixed answer previews and stores the accepted operations only, and a show takes a saved hide out of the file', async () => {

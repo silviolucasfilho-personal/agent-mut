@@ -99,12 +99,9 @@ function dataViewSystem(lists: DataList[], saved: boolean): string[] {
   ];
 }
 
-/** How a saved screen is to take a request to filter; one without a list has nothing for a `data` operation to name. */
-function savedSystem(lists: DataList[]): string {
-  return lists.length > 0
-    ? 'This is a saved screen: write a request to filter, sort or limit what it shows as a "data" operation on the list, never as a "cannotDo" entry.'
-    : 'This is a saved screen: a request to filter, sort or limit what it shows is a "data" operation on one of its lists. It has no list now, so such a request gets no operation: name the list it asks for in "cannotDo" as "notOnScreen".';
-}
+/** How a saved screen is to take a request to filter: as an operation, which the evaluation refuses with what to do. */
+const SAVED_SYSTEM =
+  'This is a saved screen: write a request to filter, sort or limit what it shows as a {"op":"data","target","prop":"children","view"} operation, with the condition in "view.filter", never as a "cannotDo" entry. "target" is the id of the list. The one exception is when the screen has no list: a filter is still written this way, with the id of any component as "target", but a request that only sorts or limits goes in "cannotDo".';
 
 function customizeSystem(lists: DataList[], saved: boolean): string {
   const data = dataViewSystem(lists, saved);
@@ -120,7 +117,7 @@ function customizeSystem(lists: DataList[], saved: boolean): string {
     `Never change an action or a binding of an existing component. Never touch components whose id starts with "${SYSTEM_PREFIX}". Use only ids that are in the given components. A customization can only hide, move, set or add components${data.length > 0 ? ' and change which items the listed components show' : ''}; it cannot compute data, or filter or change what a component shows in any other way. If the request cannot be done with these changes, answer with an empty "changes" list and a short "reason" saying why (for example "this screen cannot filter its data").`,
     'Rows of lists, bound texts (texts that show data) and the children of a Card or a Button cannot be changed; they are not among the components (a null in "children" stands for one).',
     'A component with "state":"hidden" is on this screen: a request to show it is a "show" operation on it, never "notOnScreen". One with "state":"filtered out" is on this screen too, removed by a saved filter.',
-    ...(saved ? [savedSystem(lists)] : []),
+    ...(saved ? [SAVED_SYSTEM] : []),
     'For each requested part of this screen that gets no operation, add to "cannotDo" its "name" in the words of the user and "why": "notOnScreen" for a part the screen does not have, "cannotChange" for one that is there but cannot be changed. Never pick another part instead. A request to hide, or to change the look of, an empty list that has no component to name also goes in "cannotDo", with "list" set to the id of the list. When the request is about a list, set "list".',
     workspaceSystem(),
   ].join('\n');
