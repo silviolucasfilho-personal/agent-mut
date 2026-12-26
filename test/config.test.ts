@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -158,6 +158,9 @@ test('--dry-run says what would change, in words and as a diff, and leaves every
 
 test('every example of `agent-mut actions` is accepted with --dry-run and changes nothing', async () => {
   const dir = tempProject();
+  // The agent that the examples of `agent.save` and `agent.delete` name: deleting one that is not there is a failure.
+  mkdirSync(join(dir, '.agent-mut', 'agents'), { recursive: true });
+  writeFileSync(join(dir, '.agent-mut', 'agents', 'a11y-checker.md'), '---\ndescription: "Checks the accessibility of a spec."\nrole: "critic"\ntools: ["read"]\n---\nRead the spec and list the accessibility risks.\n');
   const store = new Store(dir);
   const before = snapshot(dir);
   for (const name of actionNames()) {
