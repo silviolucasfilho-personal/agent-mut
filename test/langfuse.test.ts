@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { promptStatus, pushPrompts } from '../src/agents/prompts.ts';
 import { noopStepRecorder, recordStep, requireAdminStep, stepRecorder } from '../src/agents/step-trace.ts';
 import { SYNC_FAILED, syncAll } from '../src/github/sync.ts';
-import { unexpectedFailure } from '../src/core/failures.ts';
+import { langfuseFailed, unexpectedFailure } from '../src/core/failures.ts';
 import { readBudgets, readRules } from '../src/core/flow.ts';
 import { checkPrompt } from '../src/agents/instructions.ts';
 import { guarded, langfuseConfig, MAX_TRACE_TEXT, noopLangfuse, scrubSecrets, traceValue, truncateText } from '../src/langfuse.ts';
@@ -222,6 +222,22 @@ test('a step succeeds when Langfuse cannot be reached, and the failure is logged
   assert.equal(lines.length, 1);
   assert.doesNotMatch(lines[0]!.message, new RegExp(SECRET));
   assert.doesNotMatch(JSON.stringify(store.activity()), new RegExp(SECRET));
+});
+
+test('a Langfuse failure of the agent steps keeps its raw text out of the activity log', async (t) => {
+  const logged: string[] = [];
+  t.mock.method(process.stderr, 'write', (text: string) => logged.push(text) > 0);
+  const fake = new RecordingLangfuse();
+  fake.failing = `marker-7f3a in /home/someone ${SECRET}`;
+  const { store, act } = workspace({ llm: new FakeLlm([{ body: 'One.', comment: 'c' }]), langfuse: fake });
+  const spec = store.createSpec({ title: 'Login' });
+  await act('spec.move', { card: spec.id, column: 'spec' });
+  await settle();
+
+  assert.deepEqual(store.activity().filter((entry) => entry.agent === 'langfuse').map((entry) => entry.message), [langfuseFailed().text]);
+  assert.doesNotMatch(JSON.stringify(store.activity()), /marker-7f3a/);
+  assert.match(logged.join(''), /agent-mut: langfuse: Langfuse failed \(marker-7f3a in \/home\/someone \[hidden\]\)/);
+  assert.doesNotMatch(logged.join(''), new RegExp(SECRET));
 });
 
 test('the assistant and an agent draft are root generations with fixed names', async () => {

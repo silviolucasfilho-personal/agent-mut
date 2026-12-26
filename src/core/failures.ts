@@ -149,6 +149,16 @@ export function langfuseUnreachable(changed: Changed, reasons: string): Failure 
   return failure('Langfuse could not be reached.', reasons, changed, 'Check your network connection and try again.');
 }
 
+/** The client of the agent steps failed; it is reported once, and the steps go on. */
+export function langfuseFailed(): Failure {
+  return failure(
+    'Langfuse failed.',
+    'The error is in the server log.',
+    { outcome: 'unknown' },
+    'Agents go on with their local instructions and without traces, and this is reported once; check that Langfuse is set up and reachable.',
+  );
+}
+
 /** The same failure with one more sentence of agent-mut's own after its reason. */
 export function alsoBecause({ what, why, changed, next }: Failure, sentence: string): Failure {
   const reasons = `${why} ${sentence}`;
