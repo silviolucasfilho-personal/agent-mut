@@ -62,17 +62,21 @@ test('traces is a tool of its own, off unless named, and it brings reading with 
   assert.deepEqual(normalizeTools([]), []);
 });
 
-test('traces is available on the Anthropic API only: Claude Code and Pi are refused with the reason', () => {
+test('traces is available on the Anthropic API and Claude Code: Pi and Google Antigravity are refused with the reason', () => {
   assert.equal(toolUnavailable('anthropic-api', 'traces'), undefined);
-  assert.match(toolUnavailable('claude', 'traces')!, /^not available on Claude Code: agent-mut provides the tools only on the Anthropic API$/);
+  assert.equal(toolUnavailable('claude', 'traces'), undefined);
   assert.match(toolUnavailable('pi', 'traces')!, /^not available on Pi: /);
-  for (const tool of ['read', 'edit', 'run', 'publish', 'review', 'merge'] as Tool[]) assert.equal(toolUnavailable('claude', tool), undefined, tool);
+  assert.match(toolUnavailable('agy', 'traces')!, /^not available on Google Antigravity: /);
 
   assert.doesNotThrow(() => checkAgentSave({ harness: 'anthropic-api', tools: ['read', 'traces'] }, anyProgram));
-  assert.throws(() => checkAgentSave({ harness: 'claude', tools: ['read', 'traces'] }, anyProgram), /Claude Code cannot have the traces tool: agent-mut provides the tools only on the Anthropic API\./);
+  assert.doesNotThrow(() => checkAgentSave({ harness: 'claude', fallbacks: ['anthropic-api'], tools: ['read', 'traces'] }, anyProgram));
+  assert.throws(() => checkAgentSave({ harness: 'claude', fallbacks: ['agy'], tools: ['read', 'traces'] }, anyProgram), /Google Antigravity cannot have the traces tool: it is not confirmed/);
   // Pi has no tools at all, which is said first.
   assert.throws(() => checkAgentSave({ harness: 'pi', tools: ['read', 'traces'] }, anyProgram), /Pi cannot have tools/);
-  assert.equal(tracesChoiceLabel(), 'Read Langfuse traces (not available on Claude Code, Pi and Google Antigravity: agent-mut provides the tools only on the Anthropic API)');
+  assert.equal(
+    tracesChoiceLabel(),
+    'Read Langfuse traces (not available on Pi: agent-mut starts it without tools and MCP servers; Google Antigravity: it is not confirmed that it can be given only the trace server)',
+  );
 });
 
 test('the Agents tab offers traces, off by default, and agent.save stores it only when it is sent', async () => {
@@ -86,9 +90,12 @@ test('the Agents tab offers traces, off by default, and agent.save stores it onl
   assert.deepEqual(space.store.getAgent('tracer')!.tools, ['read']);
   await space.act('agent.save', { ...form, tools: ['traces'] });
   assert.deepEqual(space.store.getAgent('tracer')!.tools, ['read', 'traces']);
-  await space.act('agent.save', { ...form, harness: ['claude'], tools: ['traces'] });
-  assert.match(space.store.activity().map((e) => e.message).join('\n'), /Claude Code cannot have the traces tool/);
+  await space.act('agent.save', { ...form, harness: ['agy'], tools: ['traces'] });
+  assert.match(space.store.activity().map((e) => e.message).join('\n'), /Google Antigravity cannot have the traces tool/);
   assert.equal(space.store.getAgent('tracer')!.harness, 'anthropic-api');
+  // Claude Code is stored as no harness at all.
+  await space.act('agent.save', { ...form, harness: ['claude'], tools: ['traces'] });
+  assert.deepEqual([space.store.getAgent('tracer')!.harness, space.store.getAgent('tracer')!.tools], [undefined, ['read', 'traces']]);
 });
 
 // The two tools
@@ -284,13 +291,13 @@ async function step(harness: string | undefined, tools: Tool[], content?: Conten
   return { llm, reader, langfuse, request: llm.workRequests[0]! };
 }
 
-test('a column agent gets the trace tools only with traces on the Anthropic API; without them its request is as before', async () => {
+test('a column agent gets the trace tools only with traces on a harness that offers it; without them its request is as before', async () => {
   const without = await step('anthropic-api', ['read']);
   assert.equal('traceTools' in without.request, false);
   assert.equal(without.request.tools, 'read');
 
   const onClaude = await step(undefined, ['read', 'traces']);
-  assert.equal('traceTools' in onClaude.request, false);
+  assert.deepEqual(onClaude.request.traceTools!.tools.map((tool) => tool.name), ['list_traces', 'get_trace']);
 
   const granted = await step('anthropic-api', ['read', 'traces']);
   assert.deepEqual(granted.request.traceTools!.tools.map((tool) => tool.name), ['list_traces', 'get_trace']);

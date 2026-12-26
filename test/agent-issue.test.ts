@@ -279,9 +279,9 @@ test('a pull of an old-format issue keeps the local tools, role and interface', 
 
 for (const [what, settings, reason] of [
   ['tools on a harness without tools', { id: 'writer', harness: 'pi', tools: ['read'] }, /the tool "read" is not possible on/],
-  ['traces outside the Anthropic API', { id: 'writer', harness: 'claude', tools: ['read', 'traces'] }, /the tool "traces" is not possible on/],
+  ['traces on a harness that does not offer it', { id: 'writer', harness: 'agy', tools: ['read', 'traces'] }, /the tool "traces" is not possible on/],
   ['tools a later harness of the list cannot have', { id: 'writer', harness: ['claude', 'pi'], tools: ['read'] }, /the tool "read" is not possible on Pi/],
-  ['traces a later harness of the list cannot have', { id: 'writer', harness: ['anthropic-api', 'claude'], tools: ['read', 'traces'] }, /the tool "traces" is not possible on Claude Code/],
+  ['traces a later harness of the list cannot have', { id: 'writer', harness: ['anthropic-api', 'agy'], tools: ['read', 'traces'] }, /the tool "traces" is not possible on Google Antigravity/],
 ] as const) {
   test(`a block that grants ${what} is refused: nothing changes here, nothing is created elsewhere`, async () => {
     const { github, store, issue, agent } = await shared();
@@ -299,10 +299,10 @@ for (const [what, settings, reason] of [
   });
 }
 
-test('an old-format issue that moves an agent to Claude Code drops traces, and the migrated issue is accepted', async () => {
-  const { github, store, issue, agent } = await old({ harness: 'anthropic-api', tools: ['read', 'traces'] }, { instructions: 'Edited on GitHub.' });
+test('an old-format issue that moves an agent to Google Antigravity drops traces, and the migrated issue is accepted', async () => {
+  const { github, store, issue, agent } = await old({ harness: 'anthropic-api', tools: ['read', 'traces'] }, { harness: 'agy', instructions: 'Edited on GitHub.' });
   const report = await syncAll(store, github);
-  assert.deepEqual([agent().harness, agent().tools], [undefined, ['read']]);
+  assert.deepEqual([agent().harness, agent().tools], ['agy', ['read']]);
   assert.match(report.notes.join('\n'), /cannot have "traces", so it was dropped/);
   assert.deepEqual(valid(issue.body).tools, ['read']);
 
@@ -365,7 +365,7 @@ test('a list with an unknown or refused entry keeps the local list', async () =>
 test('a later entry of an old-format list drops the tools it cannot have', async () => {
   const cases = [
     [{ tools: ['read'] }, ['claude', 'pi'], [], /runs on Pi, which has no tools, so its tools were dropped/],
-    [{ harness: 'anthropic-api', tools: ['read', 'traces'] }, ['anthropic-api', 'claude'], ['read'], /runs on Claude Code, which cannot have "traces", so it was dropped/],
+    [{ harness: 'anthropic-api', tools: ['read', 'traces'] }, ['anthropic-api', 'agy'], ['read'], /runs on Google Antigravity, which cannot have "traces", so it was dropped/],
   ] as const;
   for (const [local, harness, kept, note] of cases) {
     const { github, store, agent } = await old({ ...local, tools: [...local.tools] }, { harness });

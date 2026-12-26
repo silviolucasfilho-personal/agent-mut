@@ -46,13 +46,19 @@ export function harnessById(id: string): Harness | undefined {
   return HARNESSES.find((harness) => harness.id === id);
 }
 
-/** Why the `traces` tool exists only on an `api` harness. */
-export const TRACES_API_ONLY = 'agent-mut provides the tools only on the Anthropic API';
+/** The CLI harnesses that agent-mut can give its trace server, and nothing else of MCP, for one call. */
+const TRACE_SERVER_HARNESSES = ['claude'];
 
-/** Why `tool` cannot be used on the harness `harnessId`, or undefined when it can. `traces` needs a harness of kind `api`. */
+/** Why each other harness that is offered cannot have the `traces` tool. */
+export const TRACES_UNAVAILABLE: Record<string, string> = {
+  pi: 'agent-mut starts it without tools and MCP servers',
+  agy: 'it is not confirmed that it can be given only the trace server',
+};
+
+/** Why `tool` cannot be used on the harness `harnessId`, or undefined when it can. `traces` needs an `api` harness or a trace server. */
 export function toolUnavailable(harnessId: string, tool: Tool): string | undefined {
-  if (tool !== 'traces' || harnessById(harnessId)?.kind === 'api') return undefined;
-  return `not available on ${harnessById(harnessId)?.name ?? harnessId}: ${TRACES_API_ONLY}`;
+  if (tool !== 'traces' || harnessById(harnessId)?.kind === 'api' || TRACE_SERVER_HARNESSES.includes(harnessId)) return undefined;
+  return `not available on ${harnessById(harnessId)?.name ?? harnessId}: ${TRACES_UNAVAILABLE[harnessId] ?? 'agent-mut cannot provide the tools there'}`;
 }
 
 /** Looks a program up on the PATH. Injected in tests, so they do not need the real programs. */
@@ -129,8 +135,8 @@ export function checkAgentSave(agent: HarnessChoice & { tools: Tool[]; external?
     if (!TOOL_HARNESSES.includes(harness.id) && agent.tools.length > 0) {
       throw new Refusal(`${harness.name} cannot have tools: tools are only for Claude Code, Google Antigravity and Anthropic API.`);
     }
-    const apiOnly = agent.tools.find((tool) => toolUnavailable(harness.id, tool) !== undefined);
-    if (apiOnly) throw new Refusal(`${harness.name} cannot have the ${apiOnly} tool: ${TRACES_API_ONLY}.`);
+    const unfit = agent.tools.find((tool) => toolUnavailable(harness.id, tool) !== undefined);
+    if (unfit) throw new Refusal(`${harness.name} cannot have the ${unfit} tool: ${TRACES_UNAVAILABLE[harness.id]}.`);
   }
   // The sessions of an external agent may run on other machines.
   if (agent.external) return;

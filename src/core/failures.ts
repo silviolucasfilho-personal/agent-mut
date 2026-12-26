@@ -159,6 +159,11 @@ export function langfuseFailed(): Failure {
   );
 }
 
+/** The MCP server that gives a harness CLI the trace tools did not start or was not reached: the step fails. */
+export function traceServerFailed(changed: Changed): Failure {
+  return failure('The trace server did not work.', 'The harness could not use the tools that read Langfuse traces.', changed, 'Try again, and check the server log if it happens again.');
+}
+
 /** The same failure with one more sentence of agent-mut's own after its reason. */
 export function alsoBecause({ what, why, changed, next }: Failure, sentence: string): Failure {
   const reasons = `${why} ${sentence}`;
