@@ -28,6 +28,7 @@ import { DEFAULT_HARNESS, HarnessChain, harnessList, toolUnavailable } from '../
 import { createTraceTools } from '../trace-tools.ts';
 import { withClaim } from '../claimed.ts';
 import type { AgentOutcome, AgentRun } from '../run.ts';
+import { problemMessage } from '../problems.ts';
 import { errorMessage, langfuseOf, messagesOf } from '../runtime.ts';
 import type { Context } from '../runtime.ts';
 import { failed, messageBlock, now } from './shared.ts';
@@ -97,7 +98,7 @@ async function stepWithCritics(context: Context, specId: string, run: AgentRun):
     try {
       (await read).markRead();
     } catch (error) {
-      store.log(agent!, `could not mark its messages read, so they are delivered again: ${errorMessage(error)}`);
+      reportFailure(store, agent!, problemMessage('The messages of the agent could not be marked read; they are delivered again.', error), error);
     }
   }
   return outcome;
@@ -264,7 +265,7 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
     if (state.kind === 'same') prompt = state.handle;
     notePrompt(store, agent.name, state);
   } catch (error) {
-    store.log(agent.name, `could not read its Langfuse prompt: ${errorMessage(error)}`);
+    reportFailure(store, agent.name, problemMessage('The Langfuse prompt of the agent could not be read.', error), error);
   }
   // The attempt has its own signal, so that the time budget can end it as well as a person's stop.
   const stop = new AbortController();

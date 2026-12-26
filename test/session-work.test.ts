@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import type { TestContext } from 'node:test';
 import { Checkout, branchName } from '../src/agents/repo.ts';
 import { pipelineJudge } from '../src/agents/session-judge.ts';
 import type { Report } from '../src/agents/session-judge.ts';
@@ -18,7 +19,7 @@ import { Store } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { noopLangfuse } from '../src/langfuse.ts';
 import { createTools } from '../src/mcp/tools.ts';
-import { FakeGitHub, FakeLlm, tempProject, workspace } from './helpers.ts';
+import { FakeGitHub, FakeLlm, settle, tempProject, workspace } from './helpers.ts';
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
@@ -659,6 +660,69 @@ test('a hand-in that reaches the round limit of the column marks the spec "human
   assert.ok((await s.github.getIssue(s.issue)).labels.includes(HUMAN_LABEL));
   assert.equal((await s.one.bus.claimRecord(s.issue, s.claim))!.released, 'handed_in');
   assert.equal(await s.one.bus.stepBaseline(s.issue, 'plan'), undefined);
+});
+
+const MARKER = 'marker-4b7d';
+const boom = async (): Promise<never> => {
+  throw new Error(MARKER);
+};
+
+/** The server log, from here on. */
+function serverLogOf(t: TestContext): string[] {
+  const lines: string[] = [];
+  t.mock.method(process.stderr, 'write', (line: unknown) => lines.push(String(line)) > 0);
+  return lines;
+}
+
+/** `what` starts `entries` Activity entries, and the raw error is in the server log only. */
+function assertHidden(store: Store, serverLog: string[], what: string, entries = 1): void {
+  assert.equal(store.activity().filter((entry) => entry.message.startsWith(what)).length, entries, what);
+  assert.ok(store.activity().every((entry) => !entry.message.includes(MARKER)), what);
+  assert.ok(serverLog.some((line) => line.includes(MARKER)), what);
+}
+
+for (const [method, kind, what] of [
+  ['releaseClaim', 'moved', (issue: number) => `The claim of #${issue} could not be released.`],
+  ['judgeStep', 'changes', (issue: number) => `The step record of #${issue} could not be updated.`],
+  ['endHandIn', 'moved', (issue: number) => `The hand-in record of #${issue} could not be ended; it lapses.`],
+] as const) {
+  test(`a failed ${method} of a hand-in leaves its raw error in the server log only`, async (t) => {
+    const serverLog = serverLogOf(t);
+    const s = await taken('plan');
+    s.one.bus[method] = boom;
+    await s.hand(judgeOf(kind).judge, 'New.');
+    assertHidden(s.store, serverLog, what(s.issue));
+  });
+}
+
+test('a failed renewal during a hand-in leaves its raw error in the server log only', async (t) => {
+  const serverLog = serverLogOf(t);
+  const s = await taken('plan');
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  await s.hand(async () => {
+    s.one.bus.renewClaim = boom;
+    t.mock.timers.tick(10 * 60_000);
+    await settle();
+    return { kind: 'changes', message: 'more' };
+  }, 'New.');
+  assertHidden(s.store, serverLog, `The claim of #${s.issue} could not be renewed.`);
+});
+
+test('failed writes of the judge of a hand-in leave their raw errors in the server log only', async (t) => {
+  const serverLog = serverLogOf(t);
+  const s = await gated('plan');
+  s.answers.push(PASS);
+  s.one.bus.judgeStep = boom;
+  s.one.bus.clearStep = boom;
+  const create = s.github.createComment.bind(s.github);
+  s.github.createComment = async (number, body) => (body.startsWith('<!-- agent-mut:step ') ? boom() : create(number, body));
+  await handInWork(s.one, `#${s.issue}`, s.claim, 'New.', pipelineJudge(s.one, s.claim, { summary: 'Did it.' }, boom));
+
+  // Shared before and after the judging.
+  assertHidden(s.store, serverLog, `The hand-in of #${s.issue} could not be shared.`, 2);
+  assertHidden(s.store, serverLog, `The step record of #${s.issue} could not be updated.`);
+  assertHidden(s.store, serverLog, `The step record of #${s.issue} could not be cleared.`);
+  assertHidden(s.store, serverLog, 'a step is not posted yet');
 });
 
 test('committed work: checks that cannot run give a failure message, with the raw error in the server log only', async (t) => {

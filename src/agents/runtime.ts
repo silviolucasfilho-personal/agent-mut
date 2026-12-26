@@ -8,7 +8,7 @@ import type { Bus } from '../bus/bus.ts';
 import type { DoctorDeps } from '../cli/doctor.ts';
 import type { Git } from '../core/iteration.ts';
 import { UsageSum, roundSeconds } from '../core/ledger.ts';
-import { FailureError, refusalError, refusedRequest, reportFailure, unexpectedFailure, unreadableAnswer, missingItem, modelFailure } from '../core/failures.ts';
+import { FailureError, refusalError, refusedRequest, reportFailure, unexpectedFailure, unreadableAnswer, missingItem, modelFailure, langfuseFailed } from '../core/failures.ts';
 import type { Changed, Failure } from '../core/failures.ts';
 import { githubFailure, githubRefused } from '../github/failure.ts';
 import { isGitHubError } from '../github/gh.ts';
@@ -109,7 +109,7 @@ export function langfuseOf(context: Pick<Context, 'langfuse' | 'store'>): Langfu
   const raw = context.langfuse ?? noopLangfuse;
   let safe = guards.get(raw);
   if (!safe) {
-    safe = guarded(raw, (message) => context.store.log('langfuse', message));
+    safe = guarded(raw, (detail) => reportFailure(context.store, 'langfuse', langfuseFailed(), detail));
     guards.set(raw, safe);
   }
   return safe;

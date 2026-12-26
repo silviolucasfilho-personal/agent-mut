@@ -267,6 +267,44 @@ test('a lease that cannot be renewed in time, or that lost its claim, stops the 
   assert.match(second.reason!, /was lost/);
 });
 
+const MARKER = 'marker-2e8a';
+const boom = async (): Promise<never> => {
+  throw new Error(MARKER);
+};
+
+/** One Activity entry starts with `what` and ends as a failure message does; the raw error is in the server log only. */
+function assertHidden(w: Awaited<ReturnType<typeof building>>, serverLog: string[], what: string): void {
+  const entries = w.store.activity().filter((entry) => entry.message.startsWith(what));
+  assert.equal(entries.length, 1, what);
+  assert.ok(entries[0]!.message.endsWith('It is tried again on its own; check the server log if it keeps failing.'), what);
+  assert.ok(w.store.activity().every((entry) => !entry.message.includes(MARKER)), what);
+  assert.ok(serverLog.some((line) => line.includes(MARKER)), what);
+}
+
+test('a failed renewal of a lease leaves its raw error in the server log only', async (t) => {
+  const serverLog: string[] = [];
+  t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
+  const w = await building();
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  await w.step(async () => {
+    w.bus.renewLease = boom;
+    await pass(t, w.github, 10);
+  });
+  assertHidden(w, serverLog, `The lease of files for #${w.store.getSpec(w.id)!.issue} could not be renewed.`);
+});
+
+test('a failed end of a lease and of a claim leave their raw errors in the server log only', async (t) => {
+  const serverLog: string[] = [];
+  t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
+  const w = await building();
+  w.bus.endLease = boom;
+  w.bus.release = boom;
+  await w.step();
+  const issue = w.store.getSpec(w.id)!.issue;
+  assertHidden(w, serverLog, `The lease of files for #${issue} could not be ended.`);
+  assertHidden(w, serverLog, `The claim of #${issue} could not be released.`);
+});
+
 test('a failed unlease and release at the end of a step are retried', async () => {
   const w = await building();
   await w.step(async () => void (w.github.unreachable = true));
