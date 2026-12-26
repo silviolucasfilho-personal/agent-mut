@@ -3,12 +3,11 @@
 // Status of items. A move is told from the column each spec was last seen with (`spec.seenStatus`, of this machine).
 // Its "Human needed" field only shows the label of the issue: `syncHumanNeeded` writes it, and nothing reads it back.
 
-import { changedBy, logDetail } from '../core/failures.ts';
-import type { Changed } from '../core/failures.ts';
+import { logDetail } from '../core/failures.ts';
 import { HUMAN_LABEL, SPEC_LABEL, checkMove } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
 import type { Spec, Store } from '../core/store.ts';
-import { githubText } from './failure.ts';
+import { syncText } from './failure.ts';
 import { lacksProjectScope } from './gh.ts';
 import type { GitHub, Project, ProjectItem, StatusOption } from './gh.ts';
 
@@ -79,7 +78,7 @@ export async function ensureHumanNeeded(github: GitHub, projectId: string): Prom
 
 /** Why the "Human needed" field could not be used, for a report. The field or its option may have been written before. */
 export const humanNeededProblem = (error: unknown): string =>
-  `the "${HUMAN_FIELD}" field: ${lacksProjectScope(error) ? scopeProblem(error) : githubText('sync', error, { outcome: 'unknown' })}`;
+  `the "${HUMAN_FIELD}" field: ${lacksProjectScope(error) ? scopeProblem(error) : syncText(error)}`;
 
 /**
  * Sets "Human needed" to "yes" on the items whose spec issue has the label, and empties it on the other spec issues, as
@@ -99,7 +98,7 @@ export async function syncHumanNeeded(github: GitHub, projectId: string, items: 
         else await github.clearItemValue(projectId, item.id, fieldId);
       } catch (error) {
         if (lacksProjectScope(error)) throw error;
-        problems.push(`"${HUMAN_FIELD}" of #${item.issue}: ${githubText('sync', error, { outcome: 'unknown' })}`);
+        problems.push(`"${HUMAN_FIELD}" of #${item.issue}: ${syncText(error)}`);
       }
     }
   } catch (error) {
@@ -137,14 +136,14 @@ export async function syncProject(store: Store, github: GitHub, number: number, 
   const title = (id: string): string => store.flow.columns.find((c) => c.id === id)?.title ?? id;
   const setStatus = (itemId: string, column: string): Promise<void> => github.setItemOption(project.id, itemId, project.status.id, ids[column]!);
   /** One failed item does not stop the others; a token without the scope stops them all. */
-  const attempt = async (what: string, work: (made: string[]) => Promise<void>, otherwise?: Changed): Promise<void> => {
+  const attempt = async (what: string, work: (made: string[]) => Promise<void>): Promise<void> => {
     // What `work` has written so far, for the message of a later failure.
     const made: string[] = [];
     try {
       await work(made);
     } catch (error) {
       if (lacksProjectScope(error)) throw error;
-      result.problems.push(`${what}: ${githubText('sync', error, made.length > 0 ? changedBy(made) : otherwise)}`);
+      result.problems.push(`${what}: ${syncText(error, made)}`);
     }
   };
   const byIssue = new Map(items.flatMap((item) => (item.issue === undefined ? [] : [[item.issue, item] as const])));
@@ -216,14 +215,9 @@ export async function syncProject(store: Store, github: GitHub, number: number, 
   }
   // The options that only kept values alive are dropped once no item uses them.
   if (extras.length > 0) {
-    // Options and Statuses may have been written above, and are not listed.
-    await attempt(
-      'the old Status options',
-      async () => {
-        await alignOptions(store, github, number, await github.getProject(number), await github.listProjectItems(project.id));
-      },
-      { outcome: 'unknown' },
-    );
+    await attempt('the old Status options', async () => {
+      await alignOptions(store, github, number, await github.getProject(number), await github.listProjectItems(project.id));
+    });
   }
   return result;
 }

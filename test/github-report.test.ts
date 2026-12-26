@@ -57,8 +57,9 @@ test('a step that could not be posted by a sync reads as the standard', async (t
     store.appendStep({ kind: 'step', time: at, ended: at, seconds: 5, spec: id, title: 'Login', column: 'plan', agent: 'planner', harness: 'claude', attempt: 1, outcome: 'done', modelCalls: 1, id: 'id-1', outbox: true, issue });
     github.createComment = failWith(printed);
     const report = await syncAll(store, github);
-    assert.deepEqual(report.notes, [`Steps or runs were not posted: ${standard(printed)}`]);
-    assertReported(store, serverLog, printed, standard(printed), 0);
+    const text = standard(printed, { outcome: 'unknown' });
+    assert.deepEqual(report.notes, [`Steps or runs were not posted: ${text}`]);
+    assertReported(store, serverLog, printed, text, 0);
   }
 });
 
@@ -85,7 +86,7 @@ test('a step that could not be posted after it ran has one Activity entry with t
     await syncAll(space.store, github);
     github.createComment = failWith(printed);
     await runColumnAgentOutcome(space.runtime.context, spec.id);
-    const text = `a step or a run is not posted yet and is tried again at the next sync: ${standard(printed)}`;
+    const text = `a step or a run is not posted yet and is tried again at the next sync: ${standard(printed, { outcome: 'unknown' })}`;
     assertReported(space.store, serverLog, printed, text, 1);
   }
 });
@@ -153,6 +154,18 @@ test('a push whose labels were written before the text failed does not claim tha
     assert.deepEqual(report.notes, [`Spec "Sign in" was not shared: ${text}`]);
     assertReported(store, serverLog, printed, text, 0);
   }
+});
+
+test('a refusal after a comment was posted does not claim that nothing changed', async (t) => {
+  const serverLog = captureServerLog(t);
+  const { store, github, id, issue } = await shared();
+  store.saveSpec({ ...store.getSpec(id)!, pendingComments: ['Hello.'], dirty: true, updatedAt: 'later' });
+  github.listComments = failWith(REFUSAL);
+  const report = await syncAll(store, github);
+  assert.equal(report.comments, 1);
+  const text = standard(REFUSAL, { outcome: 'unknown' });
+  assert.deepEqual(report.notes, [`Comments of issue #${issue} were not pulled: ${text}`]);
+  assertReported(store, serverLog, REFUSAL, text, 0);
 });
 
 test('a flow that was taken before a write failed names that change', async (t) => {

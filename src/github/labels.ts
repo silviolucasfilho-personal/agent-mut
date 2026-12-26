@@ -2,7 +2,7 @@
 // (`labelHumanNeeded` in `agents/steps/review.ts`); it is taken off once the pull request is approved,
 // merged or closed. Only the GitHub type is imported, so that the agents and the sync can both use it.
 
-import { githubText } from './failure.ts';
+import { syncText } from './failure.ts';
 import type { GitHub } from './gh.ts';
 
 /** The one name of the label, for adding and removing it alike. */
@@ -17,6 +17,6 @@ export async function unlabelHumanNeeded(github: GitHub, pullRequest: number, lo
     await github.removePullRequestLabel(pullRequest, HUMAN_NEEDED_LABEL);
   } catch (error) {
     // A review or a sync may have written to GitHub before this, so a refusal does not say that nothing changed.
-    log(`could not remove the label "${HUMAN_NEEDED_LABEL}" from pull request #${pullRequest}: ${githubText('sync', error, { outcome: 'unknown' })}`);
+    log(`could not remove the label "${HUMAN_NEEDED_LABEL}" from pull request #${pullRequest}: ${syncText(error)}`);
   }
 }

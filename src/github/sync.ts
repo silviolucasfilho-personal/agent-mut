@@ -20,8 +20,7 @@ import { VIEWS_LABEL, syncViews } from './views-issue.ts';
 import { compare, judge, mark, pulledOver, pushedAs, sameAsStamp, seenAs, stamp, textHash } from '../core/conflict.ts';
 import { encodeJson, keepLocal, stripLocalPaths } from '../core/local-paths.ts';
 import { PlainRefusal, Refusal, UnsettledRefusal } from '../core/refusal.ts';
-import { changedBy } from '../core/failures.ts';
-import { githubText, sentence } from './failure.ts';
+import { sentence, syncText } from './failure.ts';
 import { isGitHubError, lacksProjectScope } from './gh.ts';
 import type { Mark, Text, Verdict } from '../core/conflict.ts';
 import { MARKED_ON_GITHUB, applyFields, emptyFields, localFields, mergeBlock, sameField, sameFields, withField, writtenBase } from './block-merge.ts';
@@ -265,9 +264,10 @@ async function editRefusal(store: Store, github: GitHub, issue: Issue, kind: 'fl
     editor = await github.lastEditor(issue.number);
     if (editor !== undefined && roleOfPermission(await github.permissionOf(editor)) === 'admin') return undefined;
   } catch (error) {
-    problem = githubText('sync', error);
+    problem = syncText(error);
   }
-  const why = problem ? `its editor could not be checked (${problem})` : `${editor ?? 'its editor'} is not an admin`;
+  // A public message is whole sentences, so it follows as its own.
+  const why = problem ? `its editor could not be checked. ${problem}` : `${editor ?? 'its editor'} is not an admin`;
   const key = `${issue.number}@${issue.updatedAt}`;
   const seen = noted.get(store) ?? new Set<string>();
   noted.set(store, seen);
@@ -351,7 +351,7 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
     // Default limits that nobody stored stay "never stored", so that limits added on GitHub later are simply taken.
     if (!neverStored || own) store.setBudgetBase(merged);
   } catch (error) {
-    report.notes.push(`The flow in issue #${remote.number} was ignored: ${githubText('sync', error, taken.length > 0 ? changedBy(taken) : undefined)}`);
+    report.notes.push(`The flow in issue #${remote.number} was ignored: ${syncText(error, taken)}`);
   }
 }
 
@@ -361,7 +361,7 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
     try {
       await github.setState(issue, 'closed');
     } catch (error) {
-      report.notes.push(`Could not close agent issue #${issue}: ${githubText('sync', error)}`);
+      report.notes.push(`Could not close agent issue #${issue}: ${syncText(error)}`);
     }
   }
 
@@ -541,7 +541,7 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
       store.setRefusedAgent(agent.name, undefined);
       report.pushed++;
     } catch (error) {
-      report.notes.push(`Agent ${agent.name} was not shared: ${githubText('sync', error)}`);
+      report.notes.push(`Agent ${agent.name} was not shared: ${syncText(error)}`);
     }
   }
 }
@@ -556,7 +556,7 @@ async function copyAgentInstructions(store: Store, github: GitHub, report: SyncR
   try {
     listed = await github.listIssues(AGENT_ISSUE_LABEL, 'open');
   } catch (error) {
-    report.notes.push(`Instructions were not copied to Langfuse: ${githubText('sync', error)}`);
+    report.notes.push(`Instructions were not copied to Langfuse: ${syncText(error)}`);
     return;
   }
   for (const agent of store.agents()) {
@@ -591,7 +591,7 @@ async function copyAgentInstructions(store: Store, github: GitHub, report: SyncR
       const after = store.getAgent(agent.name);
       if (after) store.saveAgent({ ...after, langfuseShared: hash });
     } catch (error) {
-      report.notes.push(`The instructions of ${agent.name} were not recorded as copied to Langfuse: ${githubText('sync', error, copied.length > 0 ? changedBy(copied) : undefined)}`);
+      report.notes.push(`The instructions of ${agent.name} were not recorded as copied to Langfuse: ${syncText(error, copied)}`);
     }
   }
 }
@@ -700,8 +700,8 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
 
 /** Notes a push that failed, with one text for the report and the trace. */
 function notShared(spec: Spec, error: unknown, report: SyncReport, changes: SpecChanges): void {
-  const written = changes.written.has(spec.id) ? changedBy([`updated the issue of "${spec.title}"`]) : undefined;
-  const why = githubText('sync', error, changes.unsettled.has(spec.id) ? { outcome: 'unknown' } : written);
+  const named = changes.written.has(spec.id) && !changes.unsettled.has(spec.id);
+  const why = syncText(error, named ? [`updated the issue of "${spec.title}"`] : []);
   report.notes.push(`Spec "${spec.title}" was not shared: ${why}`);
   changes.fail(spec.id, why);
 }
@@ -908,7 +908,7 @@ async function syncComments(store: Store, github: GitHub, report: SyncReport, ch
       );
       changes.note(spec.id, changedFields({ comments: before }, { comments: store.comments(spec.id).map(commentKey) }));
     } catch (error) {
-      report.notes.push(`Comments of issue #${spec.issue} were not pulled: ${githubText('sync', error)}`);
+      report.notes.push(`Comments of issue #${spec.issue} were not pulled: ${syncText(error)}`);
     }
   }
 }
@@ -922,7 +922,7 @@ async function unlabelFinished(store: Store, github: GitHub, number: number): Pr
   try {
     state = await github.pullRequestState(number);
   } catch (error) {
-    store.log('sync', `could not read the state of pull request #${number}, so its label "${HUMAN_NEEDED_LABEL}" stays: ${githubText('sync', error)}`);
+    store.log('sync', `could not read the state of pull request #${number}, so its label "${HUMAN_NEEDED_LABEL}" stays: ${syncText(error)}`);
     return;
   }
   if (state === 'open') return;
@@ -945,7 +945,7 @@ async function syncPullRequests(store: Store, github: GitHub, report: SyncReport
       const current = store.getSpec(spec.id);
       if (current) store.saveSpec({ ...current, pullRequests });
     } catch (error) {
-      report.notes.push(`Pull requests of issue #${spec.issue} were not pulled: ${githubText('sync', error)}`);
+      report.notes.push(`Pull requests of issue #${spec.issue} were not pulled: ${syncText(error)}`);
     }
   }
 }
@@ -961,7 +961,7 @@ async function syncBoard(store: Store, github: GitHub, report: SyncReport, optio
   try {
     result = await syncProject(store, github, number, options);
   } catch (error) {
-    const why = lacksProjectScope(error) ? scopeProblem(error) : isGitHubError(error) ? githubText('sync', error) : projectProblem(error);
+    const why = lacksProjectScope(error) ? scopeProblem(error) : isGitHubError(error) ? syncText(error) : projectProblem(error);
     report.project = `The GitHub Project #${number} was not synced: ${sentence(why)}`;
     return;
   }
@@ -1214,7 +1214,7 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
       report.notes.push(...views.problems);
     } catch (error) {
       // Views may have been pulled before the failure.
-      report.notes.push(`The views were not synced: ${githubText('sync', error, { outcome: 'unknown' })}`);
+      report.notes.push(`The views were not synced: ${syncText(error)}`);
     }
     await syncSpecs(store, github, report, options.keep ?? (() => false), changes);
     // After the specs: a step of a spec shared just now has its issue.
@@ -1222,9 +1222,9 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     const unposted = outboxProblem('sync', outbox);
     if (unposted) report.notes.push(`Steps or runs were not posted: ${unposted}`);
     const steps = await refreshSteps(store, github);
-    if (steps.problem) report.notes.push(`Steps of other workspaces were not read: ${githubText('sync', steps.error)}`);
+    if (steps.problem) report.notes.push(`Steps of other workspaces were not read: ${syncText(steps.error)}`);
     const runs = await refreshRuns(store, github, { restore: options.restore === true || first || recreate });
-    if (runs.problem) report.notes.push(`Runs of other workspaces were not read: ${githubText('sync', runs.error)}`);
+    if (runs.problem) report.notes.push(`Runs of other workspaces were not read: ${syncText(runs.error)}`);
     await syncBoard(store, github, report, options, changes);
     await syncComments(store, github, report, changes);
     await syncPullRequests(store, github, report);

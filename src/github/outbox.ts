@@ -8,11 +8,10 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { encodeStepComment, stepsOf, writerCheck } from '../bus/marker.ts';
-import { changedBy } from '../core/failures.ts';
 import { recordIds } from '../core/ledger.ts';
 import type { StepEntry, UsageEntry } from '../core/ledger.ts';
 import type { Store } from '../core/store.ts';
-import { githubText } from './failure.ts';
+import { syncText } from './failure.ts';
 import { GitHubRateLimitError, GitHubUnreachableError } from './gh.ts';
 import type { GitHub } from './gh.ts';
 import { closeDeadRuns, pendingRuns, postRuns, postedRuns } from './run-issue.ts';
@@ -33,17 +32,14 @@ export interface FlushResult {
   problem?: string;
   /** What was thrown, behind `problem`; absent when nothing was, as for `OUTBOX_BUSY`. */
   error?: unknown;
-  /** Run issues may have been created, edited or closed, which `posted` does not count. */
-  untracked?: boolean;
   /** With the `history` option: what of the old records was posted now, and how many have no issue to go on. */
   history?: { runs: number; steps: number; skipped: number };
 }
 
 /** The text to show for the `problem` of a flush, as `agent`; undefined when everything was posted. */
-export function outboxProblem(agent: string, { posted, problem, error, untracked }: FlushResult): string | undefined {
+export function outboxProblem(agent: string, { posted, problem, error }: FlushResult): string | undefined {
   if (error === undefined) return problem;
-  const changed = posted > 0 ? changedBy(['posted some of the steps']) : undefined;
-  return githubText(agent, error, changed ?? (untracked ? { outcome: 'unknown' } : undefined));
+  return syncText(error, posted > 0 ? ['posted some of the steps'] : [], agent);
 }
 
 function postedIds(path: string): Set<string> {
@@ -180,7 +176,6 @@ export async function flushOutbox(store: Store, github: GitHub, options: { waitM
     let me: string | undefined;
     const trusted = async (login: string): Promise<boolean> => login === (me ??= await github.currentLogin()) || (await isWriter(login));
     const held = token;
-    if (options.closeDead || history || pendingRuns(store).length > 0) result.untracked = true;
     // Runs first: a step of a spec with no issue goes on the issue of its run.
     const unsent = await postRuns(store, github, () => holds(path, held), history);
     if (unsent !== undefined) failed(unsent);

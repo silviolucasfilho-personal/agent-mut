@@ -401,7 +401,7 @@ test('a project that cannot be reached does not make the sync fail', async (t) =
   // A refusal of GitHub reads as one.
   github.projectFails = 'gh api graphql failed: HTTP 422';
   const refused = await syncAll(store, github);
-  assert.equal(refused.project, `The GitHub Project #1 was not synced: ${refusedRequest({ outcome: 'nothing' }, { reason: 'GitHub did not accept the request.' }).text}`);
+  assert.equal(refused.project, `The GitHub Project #1 was not synced: ${refusedRequest({ outcome: 'unknown' }, { reason: 'GitHub did not accept the request.' }).text}`);
   assert.deepEqual([report.notes, github.issues.find((i) => i.number === issueOf(store, id))!.body.startsWith('edited'), store.getSpec(id)!.dirty], [[], true, false]);
 });
 

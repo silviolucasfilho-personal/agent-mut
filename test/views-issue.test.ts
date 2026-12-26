@@ -127,8 +127,8 @@ test('while the last edit is refused or cannot be checked, the issue and every v
     await syncAll(one.store, view);
 
     const notes = report.notes.join(' ');
-    const refusedByGitHub = refusedRequest({ outcome: 'nothing' }, { reason: 'GitHub did not accept the request.' }).text;
-    assert.ok(notes.includes(failing ? `its editor could not be checked (${refusedByGitHub})` : 'bob is not an admin'), notes);
+    const refusedByGitHub = refusedRequest({ outcome: 'unknown' }, { reason: 'GitHub did not accept the request.' }).text;
+    assert.ok(notes.includes(failing ? `its editor could not be checked. ${refusedByGitHub} No view was changed` : 'bob is not an admin. No view was changed'), notes);
     assert.doesNotMatch(notes, /HTTP 403/);
     assert.match(notes, /An admin can get past this by editing or re-saving the issue/);
     assert.equal(viewIssues(github)[0]!.body, before);

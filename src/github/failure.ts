@@ -1,7 +1,7 @@
 // The public message of a failure of GitHub, as docs/errors.md words it. The thrown error keeps its own text, which the
 // command line and the sync's notes read; an action shows this message and sends the error to the server log.
 
-import { githubUnreachable, logDetail, refusedRequest } from '../core/failures.ts';
+import { changedBy, githubUnreachable, logDetail, refusedRequest } from '../core/failures.ts';
 import type { Changed, Failure } from '../core/failures.ts';
 import { GitHubNotFoundError, GitHubRateLimitError, GitHubUnreachableError, isGitHubError } from './gh.ts';
 
@@ -30,6 +30,13 @@ export function githubText(agent: string, error: unknown, changed?: Changed): st
   logDetail(agent, error);
   return githubFailure(error, changed ?? { outcome: githubRefused(error) ? 'nothing' : 'unknown' }).text;
 }
+
+/**
+ * `githubText` for what a sync reports, the outbox, the GitHub Project and the labels included. These write as they go,
+ * so it never says that nothing was changed: it names the tracked writes of `written`, else the outcome is not known.
+ */
+export const syncText = (error: unknown, written: readonly string[] = [], agent = 'sync'): string =>
+  githubText(agent, error, written.length > 0 ? changedBy(written) : { outcome: 'unknown' });
 
 /** `text` as the end of a sentence: a public message has its full stop already. */
 export const sentence = (text: string): string => (text.endsWith('.') ? text : `${text}.`);

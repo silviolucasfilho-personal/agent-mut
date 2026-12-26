@@ -3,7 +3,7 @@
 // When GitHub cannot be asked, the user is a member: a failure never grants more.
 
 import { FailureError, logDetail, noPermission } from '../core/failures.ts';
-import { githubFailure, githubRefused } from './failure.ts';
+import { githubFailure } from './failure.ts';
 import type { GitHub } from './gh.ts';
 
 export type Role = 'admin' | 'member';
@@ -23,10 +23,13 @@ export const roleOfPermission = (permission: string): Role => (permission === 'a
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** The public message of a failed question to GitHub, whatever was thrown; the error goes to the server log only. */
+/**
+ * The public message of a failed question to GitHub, whatever was thrown; the error goes to the server log only. A sync
+ * reports it after it has written, so it never says that nothing was changed.
+ */
 const unanswered = (error: unknown): string => {
   logDetail('roles', error);
-  return githubFailure(error, { outcome: githubRefused(error) ? 'nothing' : 'unknown' }).text;
+  return githubFailure(error, { outcome: 'unknown' }).text;
 };
 
 /** The role of any login; a member when GitHub cannot say. */

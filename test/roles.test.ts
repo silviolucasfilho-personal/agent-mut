@@ -49,7 +49,7 @@ test('when GitHub cannot be asked the user is a member and the reason is given, 
   const standing = await readStanding(github);
   assert.equal(standing.role, 'member');
   assert.deepEqual(standing.admins, []);
-  const expected = `Could not read your role from GitHub, so you count as a member. ${refusedRequest({ outcome: 'nothing' }, { reason: 'GitHub did not accept the request.' }).text}`;
+  const expected = `Could not read your role from GitHub, so you count as a member. ${refusedRequest({ outcome: 'unknown' },{ reason: 'GitHub did not accept the request.' }).text}`;
   assert.equal(standing.problem, expected);
   assert.ok(describeStanding(standing).endsWith(expected));
   assert.doesNotMatch(describeStanding(standing), /HTTP 403/);

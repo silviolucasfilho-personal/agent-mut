@@ -7,7 +7,7 @@ import { hostname } from 'node:os';
 import { HeldError } from '../bus/bus.ts';
 import type { Bus, Delegation } from '../bus/bus.ts';
 import { BudgetStop, runLimitReached, specLimitReached } from '../core/budget.ts';
-import { FailureError, alsoBecause, logDetail, modelFailure, modelUnavailable, refusalError, refusedRequest, reportFailure, unexpectedFailure } from '../core/failures.ts';
+import { FailureError, alsoBecause, changedBy, logDetail, modelFailure, modelUnavailable, refusalError, refusedRequest, reportFailure, unexpectedFailure } from '../core/failures.ts';
 import type { Changed, Failure } from '../core/failures.ts';
 import { effectiveBudgets } from '../core/flow.ts';
 import type { Critique } from '../core/critic.ts';
@@ -256,7 +256,8 @@ export class RunController {
     const { store, github } = this.context;
     const { problem, error, posted } = await flushOutbox(store, github!, { closeDead });
     if (!problem) return;
-    const changed = changedOnGitHub(error, posted > 0 ? [`posted ${posted} step record${posted === 1 ? '' : 's'} on GitHub`] : []);
+    // The outbox writes as it goes, and run issues are not counted: a refusal does not say that nothing changed.
+    const changed: Changed = posted > 0 ? changedBy([`posted ${posted} step record${posted === 1 ? '' : 's'} on GitHub`]) : { outcome: 'unknown' };
     // An error of this machine, such as of a file, is no failure of GitHub.
     const failure =
       problem === OUTBOX_BUSY

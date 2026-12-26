@@ -156,7 +156,7 @@ test('a failing state read keeps the label and is logged once; a failing removal
 test('a failure of GitHub in a sync and in posting a comment reads as the standard, with the raw output in the server log only', async (t) => {
   const serverLog: string[] = [];
   t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
-  const refused = refusedRequest({ outcome: 'nothing' }, { reason: 'GitHub did not accept the request.' }).text;
+  const refused = refusedRequest({ outcome: 'unknown' }, { reason: 'GitHub did not accept the request.' }).text;
   for (const [printed, expected] of [
     ['HTTP 422: Validation Failed', refused],
     ['error connecting to api.github.com', githubUnreachable({ outcome: 'unknown' }).text],
