@@ -11,8 +11,8 @@ import { AREAS, CHAT_OPERATIONS, areaWords } from '../../core/chatOperations.ts'
 import { CANNOT_WHY, KINDS, SET_PROPS, SYSTEM_PREFIX, USER_PREFIX, childIds, parseAnswer, parseCannotDo } from '../../core/customize.ts';
 import { NOTHING_WORKED_OUT, handOffText, outcomeText } from '../customize-eval.ts';
 import type { DataList, HandOffOutcome } from '../customize-eval.ts';
-import { modelFailure, refusalError, refusedRequest, reportFailure, unreadableAnswer } from '../../core/failures.ts';
-import type { Failure } from '../../core/failures.ts';
+import { FailureError, HAND_OFF, modelFailure, refusalError, refusedRequest, reportFailure, unexpectedFailure, unreadableAnswer, unsentHandOff } from '../../core/failures.ts';
+import type { Changed, Failure } from '../../core/failures.ts';
 import { Refusal } from '../../core/refusal.ts';
 import { SAVED_PREFIX } from '../views/custom.ts';
 import type { CustomizeReply } from '../views/custom.ts';
@@ -175,15 +175,21 @@ function handOffFailure(reason: string, cause?: unknown): Failure {
 
 const causeOf = (error: unknown): unknown => (error instanceof Error ? error.cause : undefined);
 
+/** The message of an error that was thrown, and what of it goes to the server log; anything not known is unexpected. */
+function thrownFailure(error: unknown, changed: Changed): { failure: Failure; detail: unknown } {
+  const known = error instanceof Refusal ? refusalError(error) : error;
+  return known instanceof FailureError ? { failure: known.failure, detail: known.detail } : { failure: unexpectedFailure(changed), detail: error };
+}
+
 /**
  * Reports a failure of a request of the field or the command line once, and shows it in one place: under the field,
  * or in the status line when there is no field (the command line, or a screen that was closed). `text` is what is
  * shown when more than the failure is said; `detail` goes to the server log only.
  */
-function showFailure(context: Context, screen: string, from: CustomizeFrom, failure: Failure, { text = failure.text, detail, chat = false, handOff }: { text?: string; detail?: unknown; chat?: boolean; handOff?: symbol } = {}): void {
+function showFailure(context: Context, screen: string, from: CustomizeFrom, failure: Failure, { text = failure.text, detail, leftOut }: { text?: string; detail?: unknown; leftOut?: boolean } = {}): void {
   const { dashboard, store, windowId = '' } = context;
   reportFailure(store, 'screens', failure, detail);
-  const shown = from === 'field' && dashboard.answerCustomize(screen, { text, chat, windowId, failed: true, ...(handOff ? { handOff } : {}) });
+  const shown = from === 'field' && dashboard.answerCustomize(screen, { text, chat: false, windowId, failed: true, ...(leftOut ? { leftOut } : {}) });
   if (!shown) dashboard.status(`⚠ ${text}`);
 }
 
@@ -196,9 +202,9 @@ export async function customize(context: Context, screen: string, request: strin
   // Only a request of the field can be abandoned (a new one, Cancel, leaving the screen), and only by its own window.
   const current = from === 'field' ? dashboard.startCustomizeRequest(screen, windowId) : () => true;
   if (from === 'chat') dashboard.leaveCustomize(screen, windowId);
-  const say = (text: string, chat = false, held: Pick<CustomizeReply, 'failed' | 'leftOut'> = {}): void => {
+  const say = (text: string): void => {
     // The answer to a chat message belongs to no window: leaving the tab in any of them drops it.
-    if (from !== 'command') dashboard.answerCustomize(screen, { text, chat, ...(from === 'field' ? { windowId } : {}), ...held });
+    if (from !== 'command') dashboard.answerCustomize(screen, { text, chat: false, ...(from === 'field' ? { windowId } : {}) });
   };
   try {
     if (!request) throw new Refusal('Say what should change on this screen.');
@@ -256,6 +262,8 @@ export async function customize(context: Context, screen: string, request: strin
     let changesOnly = '';
     // What was refused or left out.
     let failure: Failure | undefined;
+    // Set when `failure` also says that the workspace part could not be told apart.
+    let saysUnsent = false;
     if (layout) {
       const shown = dashboard.showCustomizePreview(screen, changes, cannotDo);
       failure = shown.failure;
@@ -265,6 +273,11 @@ export async function customize(context: Context, screen: string, request: strin
         outcome = outcomeText(shown);
         changesOnly = outcomeText({ lines: shown.lines, notApplied: [] });
         notApplied = outcomeText({ lines: [], notApplied: shown.notApplied });
+        // One message with one count: the workspace part is one more change that was left out.
+        if (failure && workspace && workspace.request === undefined) {
+          failure = unsentHandOff({ outcome: 'previewed', leftOut: shown.notApplied.length + 1 }, areaWords(workspace.areas), failure.why);
+          saysUnsent = true;
+        }
       }
     }
     // Applied when a preview came of it: the failure then says what was left out. A chat message is answered already.
@@ -289,9 +302,9 @@ export async function customize(context: Context, screen: string, request: strin
     if (failure && from !== 'chat') reportFailure(store, 'screens', failure);
     // A pure workspace request is sent in the user's own words; of a mixed one, only the workspace part.
     const sent = layout ? workspace.request : request;
-    const unsent = `Part of the request changes ${areaWords(workspace.areas)}, but it could not be told apart from the rest, so nothing was sent to the chat. Send that part on its own.`;
+    const unsent = unsentHandOff(previewed ? { outcome: 'previewed', leftOut: 1 } : { outcome: 'nothing' }, areaWords(workspace.areas));
     if (from === 'chat') {
-      const notes = [failure ? '' : notApplied, failure ? '' : problem, ...(sent === undefined ? [unsent] : []), ...undone].filter(Boolean);
+      const notes = [failure ? '' : notApplied, failure ? '' : problem, ...(sent === undefined && !saysUnsent ? [unsent.text] : []), ...undone].filter(Boolean);
       return { ...(sent === undefined ? {} : { workspace: sent }), ...(failure ? { failure } : {}), notes };
     }
     // A preview that left something out: the failure message says it, so the banner does not list it too.
@@ -299,27 +312,27 @@ export async function customize(context: Context, screen: string, request: strin
     const held: Pick<CustomizeReply, 'failed' | 'leftOut'> = partial ? { failed: true, leftOut: true } : {};
     // The command line has that message on stderr already.
     const before = [previewed ? `Previewed on this screen: ${previewed}.` : '', partial ? (from === 'command' ? '' : partial.text) : notApplied, problem].filter(Boolean);
-    // A failure that the row holds is not said in the status line too.
-    const inRow = partial !== undefined && from === 'field';
     // A mixed answer that does not say which part is the workspace's: the layout part must not reach the chat.
     if (sent === undefined) {
-      const text = [...before, unsent, ...undone].join(' ');
-      say(text, false, held);
-      if (!inRow) dashboard.status(`⚠ ${text}`);
-      return { notes: [unsent, ...undone] };
+      // A failure that says it already is in `before` (the command line has it on stderr), answered and logged above.
+      const own = saysUnsent ? [] : [unsent.text];
+      const text = [...before, ...own, ...undone].join(' ');
+      if (!saysUnsent) context.answer?.(previewed !== '', unsent.text);
+      // Under the field, else in the status line; on its own it is not an entry of the Activity log.
+      if (!(from === 'field' && dashboard.answerCustomize(screen, { text, chat: false, windowId, failed: true, ...held }))) dashboard.status(saysUnsent && from === 'command' ? text : `⚠ ${text}`);
+      return { notes: [...own, ...undone] };
     }
-    const changed = `${layout ? `"${sent}"` : 'This'} changes ${areaWords(workspace.areas)}, not the screen`;
+    const changed = HAND_OFF.changes(areaWords(workspace.areas), layout ? sent : undefined);
     let handed: Awaited<ReturnType<typeof handToChat>>;
     try {
       handed = await handToChat(context, sent, dashboard.customizeAbout(screen), from === 'command');
     } catch (error) {
-      const text = [...before, `${changed}, but it could not be sent to the chat: ${errorMessage(error)}`, ...undone].join(' ');
-      say(text, false, held);
-      if (!inRow) dashboard.status(`⚠ ${text}`);
-      store.log('screens', `failed: ${errorMessage(error)}`);
+      const { failure: unaccepted, detail } = thrownFailure(error, { outcome: 'nothing' });
+      context.answer?.(previewed !== '', unaccepted.text);
+      showFailure(context, screen, from, unaccepted, { text: [...before, `${changed}.`, unaccepted.text, ...undone].join(' '), detail, ...(held.leftOut ? { leftOut: true } : {}) });
       return {};
     }
-    const text = [...before, `${changed}. I asked the chat to propose it: see the chat.`, ...undone].join(' ');
+    const text = [...before, `${changed}. ${HAND_OFF.asked}`, ...undone].join(' ');
     if (from === 'field') {
       const handOff = Symbol(screen);
       dashboard.answerCustomize(screen, { text, chat: true, windowId, handOff, ...(failure ? { failed: true } : {}), ...held });
@@ -360,7 +373,7 @@ export async function customize(context: Context, screen: string, request: strin
     // The command line has no chat to look at: it waits for the answer to its own message and names it.
     try {
       const { message, proposal } = await handed.reply;
-      dashboard.status(`${text} ${proposal ? `The proposal is in chat message ${message}.` : `The chat answered in message ${message}, which holds no proposal.`}`);
+      dashboard.status(`${text} ${proposal ? HAND_OFF.proposal(message) : HAND_OFF.noProposal(message)}`);
     } catch (error) {
       // Stopped, as under the field: what the person asked for, not a failure.
       if (errorMessage(error) === CHAT_STOPPED) {
@@ -371,18 +384,19 @@ export async function customize(context: Context, screen: string, request: strin
       const failure = handOffFailure(errorMessage(error), causeOf(error));
       reportFailure(store, 'screens', failure, causeOf(error) ?? error);
       context.answer?.(false, failure.text);
-      dashboard.status(`⚠ ${failure.text} ${own === undefined ? 'The request' : `The request is chat message ${own}`}; there is no proposal.`);
+      dashboard.status(`⚠ ${failure.text} ${HAND_OFF.unanswered(own)}`);
     }
     return {};
   } catch (error) {
     // The chat words and shows the failure of its own message.
     if (from === 'chat') throw error;
-    if (!current()) {
-      store.log('screens', `failed: ${errorMessage(error)}`);
-      return {};
-    }
-    say(error instanceof Refusal ? refusalError(error).message : errorMessage(error));
-    throw error;
+    // Not thrown on: the runtime would say it in the status line too.
+    const { failure, detail } = thrownFailure(error, { outcome: 'nothing' });
+    context.answer?.(false, failure.text);
+    // As for the model call above: an abandoned request shows nothing, unless its screen is gone.
+    if (current() || !dashboard.hasScreen(screen)) showFailure(context, screen, from, failure, { detail });
+    else reportFailure(store, 'screens', failure, detail);
+    return {};
   }
 }
 
@@ -419,7 +433,18 @@ export const screensAgent: Agent = {
         }
         outcome = failure ? [outcomeText({ lines: shown.lines, notApplied: [] }), failure.text].filter(Boolean).join(' ') : outcomeText(shown);
       }
-      const title = dashboard.saveCustomize(screen);
+      let title: string;
+      try {
+        title = dashboard.saveCustomize(screen);
+      } catch (error) {
+        // A preview that could not be saved: the page shows the answer next to its Save button (`web/failures.js`), so
+        // the status line says it only when nobody waits for the answer, or the changes came with the action.
+        const { failure: unsaved, detail } = thrownFailure(error, { outcome: 'unknown' });
+        reportFailure(store, 'screens', unsaved, detail);
+        answer?.(false, unsaved.text);
+        if (!answer || input.changes !== undefined || cannotDo.length > 0) dashboard.status(`⚠ ${unsaved.text}`);
+        return;
+      }
       changes?.push(`customized the ${title} screen`);
       store.log('screens', `customized the ${title} screen`);
       if (failure) {

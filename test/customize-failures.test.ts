@@ -7,7 +7,7 @@ import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { screenOf } from '../src/core/customize.ts';
-import { invalidScreen, modelTimeout, modelUnavailable, partialRequest, refusedRequest, storedFailure, unappliedCustomization, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
+import { invalidScreen, missingItem, modelTimeout, modelUnavailable, partialRequest, refusedRequest, storedFailure, unappliedCustomization, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
 import type { Failure } from '../src/core/failures.ts';
 import type { Store } from '../src/core/store.ts';
 import { NoModelLlm, tempProject, workspace } from './helpers.ts';
@@ -68,12 +68,45 @@ test('a refused change shows the refused-request message under the field and sta
   assert.equal(answerOn(s.surfaces), undefined);
 });
 
-test('an empty request shows the refused-request message under the field, with one Activity line', async () => {
+test('an empty request shows the refused-request message under the field, with one Activity line', async (t) => {
   const s = await asked();
+  const calls = t.mock.method(s.model, 'json');
   const message = refusedRequest(nothing, { reason: 'Say what should change on this screen.' });
-  await s.act('screens.preview', { screen: 'board', request: '' });
+  const answers: unknown[][] = [];
+  await s.runtime.dispatch({ name: 'screens.preview', context: { screen: 'board', request: '' } }, (applied, failure) => answers.push([applied, failure]));
   assert.equal(answerOn(s.surfaces), message.text);
+  assert.equal(statusOf(s.surfaces), READY);
+  // No model call is started.
+  assert.equal(calls.mock.callCount(), 0);
+  assert.deepEqual(answers, [[false, message.text]]);
   assert.deepEqual([logged(s.store, message), s.added()], [1, 1]);
+});
+
+test('a preview that cannot be saved is answered to its Save button, not said in the status line, and logged once', async () => {
+  const s = await asked();
+  const message = missingItem(nothing, 'preview');
+  const answers: unknown[][] = [];
+  await s.runtime.dispatch({ name: 'screens.apply', context: { screen: 'board' } }, (applied, failure) => answers.push([applied, failure]));
+  assert.deepEqual(answers, [[false, message.text]]);
+  assert.equal(statusOf(s.surfaces), READY);
+  assert.deepEqual([logged(s.store, message), s.added()], [1, 1]);
+});
+
+test('an error of writing a preview gives the unexpected failure, without its text', async (t) => {
+  const s = await asked();
+  s.model.answer = { changes: [iteration] };
+  await s.ask();
+  t.mock.method(s.dashboard, 'saveCustomize', () => {
+    throw new Error('EACCES: boom');
+  });
+  t.mock.method(process.stderr, 'write', () => true);
+  const message = unexpectedFailure({ outcome: 'unknown' });
+  const answers: unknown[][] = [];
+  await s.runtime.dispatch({ name: 'screens.apply', context: { screen: 'board' } }, (applied, failure) => answers.push([applied, failure]));
+  assert.deepEqual(answers, [[false, message.text]]);
+  assert.doesNotMatch(statusOf(s.surfaces), /went wrong|EACCES/);
+  assert.equal(logged(s.store, message), 1);
+  assert.doesNotMatch(JSON.stringify(s.store.activity()), /EACCES|boom/);
 });
 
 test('screens.apply with changes gives the same words in the status line and answers that nothing was applied', async () => {

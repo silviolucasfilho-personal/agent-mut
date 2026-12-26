@@ -127,23 +127,29 @@ test('a hand-edited file with a disallowed action, broken JSON or a rejected com
   const { store, surfaces, dashboard, act } = workspace({ dir, llm });
 
   // The list keeps each one with its note and without Open; the broken file is named by its file.
+  const noteOf = (name: string, reason: string): string => invalidScreen({ outcome: 'nothing' }, { name, reason }).text;
+  const notes = [
+    noteOf('broken', 'Its file could not be read.'),
+    noteOf('Mover', 'A part of the screen does something that a screen is not allowed to do.'),
+    noteOf('Html', 'The screen uses a kind of part that does not exist.'),
+  ];
+  assert.equal(notes[0], 'The screen "broken" could not be built. Its file could not be read. Nothing was changed. Try again, or ask for the screen in other words.');
   assert.deepEqual(
     screensOf(surfaces).rows.map((row) => [row.name, row.note, row.open]),
     [
-      ['broken', 'This screen cannot be opened: the file is not valid JSON.', []],
-      ['Mover', 'This screen cannot be opened: "go" sends the action "spec.move", which a screen may not send.', []],
-      ['Html', 'This screen cannot be opened: "root": unknown component "Html".', []],
+      ['broken', notes[0], []],
+      ['Mover', notes[1], []],
+      ['Html', notes[2], []],
     ],
   );
+  assert.doesNotMatch(JSON.stringify(screensOf(surfaces).rows.map((row) => row.note)), /JSON|spec\.move|unknown component/);
   assert.equal(screensOf(surfaces).empty, '');
   // None of them is offered to the model.
   assert.deepEqual(dashboard.savedScreenNames(), []);
   const refusals = (): string[] => store.activity().filter((line) => line.agent === 'views').map((line) => line.message).sort();
-  assert.deepEqual(refusals(), [
-    'refused the saved screen bad-action.json: "go" sends the action "spec.move", which a screen may not send',
-    'refused the saved screen broken.json: the file is not valid JSON',
-    'refused the saved screen html.json: "root": unknown component "Html"',
-  ]);
+  // One entry each, with the text of the note.
+  assert.deepEqual(refusals(), [...notes].sort());
+  assert.doesNotMatch(JSON.stringify(store.activity()), /JSON|spec\.move|unknown component/);
 
   await act('screens.open', { id: 'bad-action' });
   const refused = invalidScreen({ outcome: 'nothing' }, { name: 'Mover', reason: 'A part of the screen does something that a screen is not allowed to do.' }).text;

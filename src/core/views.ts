@@ -32,10 +32,15 @@ const nameRefused = (reason: string): FailureError => new FailureError(refusedRe
 /** A saved screen that is not there; `name` is the one a person asked for. */
 export const noSavedScreen = (name?: string): FailureError => new FailureError(missingItem({ outcome: 'nothing' }, 'screen', name));
 
-/** A saved screen that cannot be opened; `refusal` is the note or `cannot be opened: …`, for the server log. */
-export function unopenableScreen(name: string, refusal: string): FailureError {
+/** The message of a saved screen that cannot be opened; `refusal` is its note or `cannot be opened: …`. */
+export function unopenableFailure(name: string, refusal: string): Failure {
   const first = refusal.replace(/^cannot be opened: /, '').split('; ')[0]!.replace(/[.\s]+$/, '');
-  return new FailureError(invalidScreen({ outcome: 'nothing' }, { name, reason: translateReason(first).sentence }), `the saved screen "${name}" ${refusal}`);
+  return invalidScreen({ outcome: 'nothing' }, { name, reason: translateReason(first).sentence });
+}
+
+/** The error of opening such a screen; `refusal` itself goes to the server log. */
+export function unopenableScreen(name: string, refusal: string): FailureError {
+  return new FailureError(unopenableFailure(name, refusal), `the saved screen "${name}" ${refusal}`);
 }
 
 /** The folder of the views of a workspace whose state is in `stateDir` (`.agent-mut`). */
@@ -248,13 +253,15 @@ export class ViewStore {
     return { ...entry, components: fields.components as Component[] };
   }
 
+  /** Logs the message that the Screens tab shows, once; the file and the problem go to the server log. */
   private refuse(entry: ScreenEntry, problem: string): ScreenEntry {
+    const note = `cannot be opened: ${problem}.`;
     const key = `${entry.id}\n${problem}`;
     if (!this.logged.has(key)) {
       this.logged.add(key);
-      this.log(`refused the saved screen ${entry.id}.json: ${problem}`);
+      reportFailure({ log: (_agent, text) => void this.log(text) }, 'screens', unopenableFailure(entry.name, note), `refused the saved screen ${entry.id}.json: ${problem}`);
     }
-    return { ...entry, note: `cannot be opened: ${problem}.` };
+    return { ...entry, note };
   }
 
   // Customizations of the built-in screens: `custom/<screen-id>.json` holds `{screenId, changes}`.

@@ -554,7 +554,7 @@ export async function act(ctx: CommandContext): Promise<number> {
     if (!result) return fail(unexpectedFailure({ outcome: 'unknown' }));
     ({ applied, failure } = result);
     // A running workspace would share the change on its own; here it is done at once.
-    if (name !== 'sync.run' && (report.applied || !report.status?.startsWith('⚠'))) shared = await shareNow();
+    if (name !== 'sync.run' && (report.applied || (report.failure === undefined && !report.status?.startsWith('⚠')))) shared = await shareNow();
   }
   const working = report.running > 0 ? ` An agent is still working on ${report.running} spec${report.running === 1 ? '' : 's'}; render again to see the result.` : '';
   // An action that says it failed in the status line only.

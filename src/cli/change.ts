@@ -77,6 +77,8 @@ export async function dryRun(options: { store: Store; github: GitHub | undefined
     const app = createApp({ store: copy, llm: options.llm, github: options.github });
     const report = await runAndReport(app.runtime, { name, context: input as never });
     if (report.status?.startsWith('⚠')) return { code: 1, text: `${report.status.replace(/^⚠\s*/, '')}\nNothing was changed.` };
+    // A failure that is shown elsewhere (next to a button) leaves no status line.
+    if (report.failure !== undefined && !report.applied) return { code: 1, text: `${report.failure}\nNothing was changed.` };
     const differences = diffConfig(before, configOf(copy));
     if (differences.length === 0) return { code: 0, text: `Dry run: ${name} was accepted and would change nothing. Nothing was changed.` };
     const words = describeDifferences(differences).map((line) => `  ${line}`);

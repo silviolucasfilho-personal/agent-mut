@@ -82,6 +82,8 @@ const REASONS: Array<[string, string]> = [
   ['change 1: target must be a component id', 'A change does not say which part of the screen it is for.'],
   ['change 1: parent must be a component id', 'A change does not say which part of the screen it is for.'],
   ['change 1: the controls "sys_reset" cannot be changed', 'The controls of agent-mut cannot be changed.'],
+  ['the file is not valid JSON', 'Its file could not be read.'],
+  ['the file holds no screen', 'Its file holds no screen.'],
   ['change 1: index must be a whole number, 0 or more', 'A change does not say a valid position.'],
   ['change 1: a component cannot be moved into itself', 'A part cannot be moved into itself.'],
   ['change 1: props must say what to set', 'A change does not say what to set.'],

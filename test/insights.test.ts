@@ -250,7 +250,9 @@ test('the tab opens on "7 days", and another period changes the figures', async 
   await space.act('insights.period', { period: ['24h'] });
   assert.equal(stepsLine(space), 'Steps: 1');
   await space.act('insights.period', { period: ['year'] });
-  assert.match((space.surfaces.data(APP_SURFACE) as unknown as { status: string }).status, /Pick a period/);
+  const refused = 'The request was refused. Pick a period: 24h, 7d, 30d, all. Nothing was changed. Check what you asked for and try again.';
+  assert.equal((space.surfaces.data(APP_SURFACE) as unknown as { status: string }).status, `⚠ ${refused}`);
+  assert.equal(space.store.activity().filter((entry) => entry.message === refused).length, 1);
   assert.deepEqual(view(space).period, ['24h']);
 });
 
