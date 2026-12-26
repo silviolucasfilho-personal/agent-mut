@@ -3,14 +3,14 @@
 // was saved, with the live data model of a generated screen.
 
 import { assistantRequest } from '../assistant-setting.ts';
-import { handToChat } from '../chat.ts';
+import { CHAT_STOPPED, handToChat } from '../chat.ts';
 import { errorMessage, textOf, tracedGeneration } from '../runtime.ts';
 import type { Agent, Context } from '../runtime.ts';
 import { SCREEN_ACTIONS } from './screen.ts';
 import { AREAS, CHAT_OPERATIONS, areaWords } from '../../core/chatOperations.ts';
 import { CANNOT_WHY, KINDS, SET_PROPS, SYSTEM_PREFIX, USER_PREFIX, childIds, parseAnswer, parseCannotDo } from '../../core/customize.ts';
-import { NOTHING_WORKED_OUT, outcomeText } from '../customize-eval.ts';
-import type { DataList } from '../customize-eval.ts';
+import { NOTHING_WORKED_OUT, handOffText, outcomeText } from '../customize-eval.ts';
+import type { DataList, HandOffOutcome } from '../customize-eval.ts';
 import { SAVED_PREFIX } from '../views/custom.ts';
 import { FIELDS, MAX_LIMIT, OPERATORS, dataTarget } from '../../core/dataview.ts';
 
@@ -158,6 +158,9 @@ export interface CustomizeResult {
   notes?: string[];
 }
 
+/** Why a hand-off failed, as its row says it: a stopped answer and one that came too late are named as such. */
+const failedHandOff = (message: string): string => (message === CHAT_STOPPED ? 'cancelled' : message.startsWith('The model timed out') ? 'no answer in time' : message);
+
 /**
  * One model call says what the request is; a change of the screen is shown as a preview (nothing is stored) and a
  * change of the workspace is handed to the chat. The words the user gets are built here, for every caller.
@@ -242,9 +245,17 @@ export async function customize(context: Context, screen: string, request: strin
     }
     const text = [...before, `${changed}. I asked the chat to propose it: see the chat.`, ...undone].join(' ');
     if (from === 'field') {
-      say(text, true);
+      const handOff = Symbol(screen);
+      dashboard.answerCustomize(screen, { text, chat: true, windowId, handOff });
       dashboard.openChat();
       dashboard.status(text);
+      // What became of it takes the place of "I asked", unless the row has moved on by then. The chat's own limit on
+      // a model call ends one that gives no answer.
+      const end = (outcome: HandOffOutcome): void => dashboard.endCustomizeHandOff(screen, handOff, [...before, `${changed}.`, handOffText(outcome), ...undone].join(' '));
+      void handed.reply.then(
+        ({ proposal, screen: shown, problem }) => end(proposal || shown ? { kind: 'proposed' } : problem ? { kind: 'failed', reason: problem } : { kind: 'nothing' }),
+        (error: unknown) => end({ kind: 'failed', reason: failedHandOff(errorMessage(error)) }),
+      );
       return {};
     }
     // The command line has no chat to look at: it waits for the answer to its own message and names it.

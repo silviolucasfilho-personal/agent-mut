@@ -591,9 +591,17 @@ The screen is kept with the answer, also after a restart, and an *Open screen: â
 under the answer opens it again (`chat.screen` with the message's index). For a message
 without a screen it answers "That message has no screen to open.". At most one screen per answer;
 its title is cut to 80 characters ("Generated screen" when empty). An answer that names lookups
-is read on, and its screen is ignored like its reply. A screen whose components fail the catalog
-check, or are longer than 60,000 characters as JSON, is dropped: the reply is kept with one more
-line, such as "The screen could not be built: too large.".
+is read on, and its screen is ignored like its reply.
+
+**One check for every generated screen.** The chat, the Ask box (also `assistant.prompt`), *Save screen* and reopening a
+saved screen check the same things: the catalog (component names, properties, references and `root`), at most 60,000
+characters of components as JSON, no id that starts with `sys_`, only the actions above, and that every binding's path is
+in the data the screen gets (an empty value is fine, and so is a new path that an input of the screen writes; inside a
+list row the path must be in at least one row, and is not checked without rows). A screen that fails is not shown or saved, and one message names every problem, such as "The
+screen could not be built: too large.". In the chat the reply is kept with that message as one more line.
+
+A flow change that the chat or the Ask box proposes keeps the critics and critic rounds that it leaves out (or gives as
+null) for each column; `"critics":[]` removes them. A column that the change leaves without an agent loses its critics.
 
 Under an answer with a generated screen there are **Open screen** and **Save screen**. *Save screen* asks for a name
 in the panel (at most 60 characters, as in the Screens tab) and saves the screen without opening it; it then shows in
@@ -651,10 +659,13 @@ screen that is open closes it).
   (`{id, name, source, savedAt, components}`; the file is named by an id, not by the name). They survive a restart, are
   the same in every browser tab (a tab sees a change the next time the list is drawn) and are shared by sync (see
   [Shared views](#shared-views)).
-- **A file is checked each time it is read**, with the catalog check and the action limit of a generated screen. A file
+- **A file is checked each time it is read**, with the check of a generated screen (see *Screens in the chat*). A file
   that is not JSON, or whose components fail, stays in the list with a one-line note ("This screen cannot be opened:
   â€¦") and without *Open*, and the refusal is written once to the activity log (agent `views`); the workspace starts
-  and works as usual. *Delete* removes such a file; so does deleting the file by hand.
+  and works as usual. *Delete* removes such a file; so does deleting the file by hand. Bindings need the data, so
+  they are checked on *Open*: a screen with a missing path shows the message instead, and is kept.
+- **A view that hides everything says so**, on the Screens tab and on a list of a generated screen: "The view hides all
+  3 items.".
 
 ```sh
 agent-mut screens                               # name, saved at, source; one line each
@@ -769,7 +780,8 @@ A request to change the workspace itself, for example "add a new column", is **h
 chat may propose (the columns of the flow, their limits and agents, specs, agents, the assistant's settings; not the flow
 rules or budgets). It goes to the chat as your message, with the screen as context, the chat opens, and it answers with a
 proposal with **Apply** and **Dismiss**; nothing changes until Apply. The text under the field says so and has a button
-that opens the chat. It costs two model calls: one to say what the request is, one for the chat. A mixed request ("add a
+that opens the chat. Once the chat has answered, the text says what became of it: proposed, failed with the reason
+(also "cancelled" after Stop and "no answer in time"), or nothing to propose. It costs two model calls: one to say what the request is, one for the chat. A mixed request ("add a
 column QA and hide the rules") is previewed for the layout part and handed over for the rest, and a part that neither can
 do is named with its reason. `agent-mut act screens.preview` answers with the same words, waits for the chat and names the
 chat message that holds the proposal; it opens nothing in the browser. An empty customization is never stored, and a

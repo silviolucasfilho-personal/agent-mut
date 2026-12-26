@@ -364,6 +364,30 @@ export function normalizeFlow(input: unknown): Flow {
   return { name, columns, ...(budgets ? { budgets } : {}), ...(hasRules ? { rules } : {}), ...(guardrails ? { guardrails } : {}), ...(checks ? { checks } : {}), ...(project ? { project } : {}) };
 }
 
+/**
+ * The columns of a proposed flow with the critics and critic rounds of `current` where the proposal leaves them out
+ * (absent or null): a column is the one with its `id`, or, without an id, the one with its exact title. `critics: []`
+ * removes them. A column proposed without an agent cannot have critics, so those it leaves out are not kept.
+ */
+export function keepCritics(proposed: unknown[], current: readonly Column[]): unknown[] {
+  const ids = new Set(proposed.map((column) => record(column)?.id));
+  return proposed.map((raw) => {
+    const item = record(raw);
+    if (!item) return raw;
+    const source = item.id
+      ? current.find((column) => column.id === item.id)
+      : current.find((column) => !ids.has(column.id) && column.title === String(item.title).trim());
+    const merged = { ...item };
+    const hasAgent = typeof item.agent === 'string' && item.agent.trim() !== '' && item.agent !== 'none';
+    for (const key of ['critics', 'criticRounds'] as const) {
+      if (merged[key] !== undefined && merged[key] !== null) continue;
+      if (source?.[key] === undefined || (key === 'critics' && !hasAgent)) delete merged[key];
+      else merged[key] = source[key];
+    }
+    return merged;
+  });
+}
+
 /** The column a spec belongs to when its own column no longer exists. */
 export function fallbackColumn(flow: Flow): string {
   return flow.columns[0]!.id;

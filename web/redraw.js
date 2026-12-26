@@ -17,6 +17,9 @@ const segmentsOf = (pointer) =>
 
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+/** A path as written in a component, seen from the data scope of a list row: one without a leading slash is relative. */
+export const absolutePointer = (pointer, scope) => (pointer.startsWith('/') ? pointer : `${scope}/${pointer}`);
+
 export function getPointer(data, pointer) {
   let node = data;
   for (const segment of segmentsOf(pointer)) {

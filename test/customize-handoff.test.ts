@@ -37,6 +37,8 @@ const workspacePart = (areas: string[], request = 'add a new column') => ({ kind
 const mixed = { kind: 'both', changes: [{ op: 'hide', target: 'iteration_row' }], workspace: { areas: ['flow'], request: 'add a column QA' } };
 const reply = (operations: unknown[] = []) => ({ reply: 'Here it is.', lookups: [], proposals: [], screen: { title: '', components: [] }, openScreen: '', operations });
 const ASKED = 'I asked the chat to propose it: see the chat.';
+/** What takes its place in the row once the chat has proposed it. */
+const PROPOSED = 'The chat proposed it: see the chat.';
 
 function space(llm = new HandOffLlm()) {
   const dir = tempProject();
@@ -74,7 +76,7 @@ test('"add a new column" on the Flow tab proposes it in the chat: one call each,
   const before = s.titles();
   await s.ask('flow', 'add a new column');
   assert.deepEqual([s.llm.customizeRequests.length, s.llm.chatRequests.length], [1, 1]);
-  assert.equal(answerOn(s.surfaces, 'flow'), `This changes the flow, not the screen. ${ASKED}`);
+  assert.equal(answerOn(s.surfaces, 'flow'), `This changes the flow, not the screen. ${PROPOSED}`);
   assert.deepEqual(chatButtonOn(s.surfaces, 'flow')!.action, { event: { name: 'chat.open', context: {} } });
   assert.ok(s.surfaces.has(CHAT_SURFACE));
   assert.deepEqual(s.titles(), before);
@@ -185,7 +187,7 @@ test('a mixed request gives a preview and a proposal; the chat gets the workspac
   const s = space();
   s.llm.customize = { ...mixed, impossible: [{ part: 'play music', reason: 'nothing can play it' }] };
   await s.ask('board', 'add a column QA, hide the iteration row and play music');
-  assert.equal(answerOn(s.surfaces, 'board'), `Previewed on this screen: Hidden: a row without a title. "add a column QA" changes the flow, not the screen. ${ASKED} Not done: "play music": nothing can play it`);
+  assert.equal(answerOn(s.surfaces, 'board'), `Previewed on this screen: Hidden: a row without a title. "add a column QA" changes the flow, not the screen. ${PROPOSED} Not done: "play music": nothing can play it`);
   assert.ok(shownOn(s.surfaces, APP_SURFACE, 'board_tab').some((component) => component.id === 'sys_board_customize_save'));
   assert.equal(s.store.chatMessages()[0]!.text, 'add a column QA');
   assert.equal(s.store.chatMessages()[1]!.proposals!.length, 1);
@@ -211,14 +213,61 @@ test('a failed Customize call is shown in the row', async () => {
   assert.match(s.status(), /^⚠ model down/);
 });
 
-test('a chat call that fails after the message was accepted shows in the chat and leaves the row as it was', async () => {
+test('a chat call that fails after the message was accepted shows in the chat and in the row', async () => {
   const s = space();
   s.llm.customize = workspacePart(['flow']);
   s.llm.failure.chat = 'chat down';
   await s.ask('flow', 'add a new column');
-  assert.equal(answerOn(s.surfaces, 'flow'), `This changes the flow, not the screen. ${ASKED}`);
+  assert.equal(answerOn(s.surfaces, 'flow'), 'This changes the flow, not the screen. Failed: The model failed: chat down.');
   assert.equal(s.store.chatRun?.state, 'failed');
   assert.match(s.status(), /^⚠ .*chat down/);
+});
+
+test('the row says when the chat proposed nothing, or only what was refused', async () => {
+  const cases: Array<[unknown, string]> = [
+    [reply(), 'There was nothing to propose.'],
+    [{ ...reply(), reply: 'Which column do you mean?' }, 'There was nothing to propose.'],
+    [{ ...reply(), screen: { title: 'T', components: [{ id: 'root', component: 'Html' }] } }, 'Failed: The screen could not be built: "root": unknown component "Html".'],
+  ];
+  for (const [answer, outcome] of cases) {
+    const s = space();
+    s.llm.customize = workspacePart(['flow']);
+    s.llm.chat = answer;
+    await s.ask('flow', 'add a new column');
+    assert.equal(answerOn(s.surfaces, 'flow'), `This changes the flow, not the screen. ${outcome}`);
+  }
+});
+
+test('the row says when the hand-off was stopped or got no answer in time', async () => {
+  const stopped = space();
+  const held = gate();
+  stopped.llm.hold.chat = held.wait;
+  stopped.llm.customize = workspacePart(['flow']);
+  await stopped.ask('flow', 'add a new column');
+  assert.equal(answerOn(stopped.surfaces, 'flow'), `This changes the flow, not the screen. ${ASKED}`);
+  await stopped.act('chat.stop');
+  await settle();
+  assert.equal(answerOn(stopped.surfaces, 'flow'), 'This changes the flow, not the screen. Failed: cancelled.');
+  held.open();
+
+  const late = space();
+  late.llm.customize = workspacePart(['flow']);
+  late.llm.failure.chat = 'claude was stopped (SIGTERM) after 300000 ms';
+  await late.ask('flow', 'add a new column');
+  assert.equal(answerOn(late.surfaces, 'flow'), 'This changes the flow, not the screen. Failed: no answer in time.');
+});
+
+test('the outcome of a hand-off that the row has moved on from is dropped', async () => {
+  const s = space();
+  const held = gate();
+  s.llm.hold.chat = held.wait;
+  s.llm.customize = workspacePart(['flow']);
+  await s.ask('flow', 'add a new column');
+  s.llm.customize = { kind: 'neither', changes: [] };
+  await s.ask('flow', 'play music');
+  held.open();
+  await settle();
+  assert.equal(answerOn(s.surfaces, 'flow'), NOTHING_WORKED_OUT);
 });
 
 test('a message handed to a busy chat waits its turn and keeps the screen as its context', async () => {
@@ -272,9 +321,9 @@ test('switching tabs or loading in another window abandons no request and drops 
   await running;
   await settle();
   assert.equal(s.llm.chatRequests.length, 1);
-  assert.match(answerOn(s.surfaces, 'flow')!, /I asked the chat/);
+  assert.match(answerOn(s.surfaces, 'flow')!, /The chat proposed it/);
   for (const tab of ['Flow', 'Board']) await from('b', 'chat.context', { tab });
-  assert.match(answerOn(s.surfaces, 'flow')!, /I asked the chat/);
+  assert.match(answerOn(s.surfaces, 'flow')!, /The chat proposed it/);
   await from('a', 'chat.context', { tab: 'Board' });
   assert.equal(answerOn(s.surfaces, 'flow'), undefined);
 });
@@ -373,7 +422,7 @@ test('a saved screen shows the answer with a button that may open the chat; its 
   await from('screens.preview', `${key}_send`, { screen, request: 'add a new column' });
   await settle();
   const shown = (id: string): Component | undefined => shownOn(s.surfaces, surfaceId).find((component) => component.id === id);
-  assert.equal(shown(`${key}_answer`)?.text, `This changes the flow, not the screen. ${ASKED}`);
+  assert.equal(shown(`${key}_answer`)?.text, `This changes the flow, not the screen. ${PROPOSED}`);
   assert.ok(shown(`${key}_chat`));
 
   await s.act('surface.close', { surfaceId: CHAT_SURFACE });

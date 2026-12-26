@@ -19,6 +19,7 @@ import { appComponents } from './views/app.ts';
 import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customizeScreen } from './views/custom.ts';
 import type { CustomScreen, CustomizeReply, CustomizeSession } from './views/custom.ts';
 import { applyChanges, resolveShows } from '../core/customize.ts';
+import { screenMessage, screenProblems } from '../core/screen-check.ts';
 import { cannotDoReasons, describeScreen, evaluate, nothingChanged, outcomeOf } from './customize-eval.ts';
 import type { EvalScreen, Outcome, ScreenDescription } from './customize-eval.ts';
 import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyView } from '../core/dataview.ts';
@@ -847,6 +848,7 @@ export class Dashboard {
 
   /** Saves the components of an answer's screen under `name`, without opening it; a refused name keeps the prompt. */
   saveChatScreen(components: Component[], name: unknown): ScreenEntry {
+    this.checkScreen(components, this.generatedData());
     const saved = this.views.save({ name, source: 'chat', components });
     this.savingScreen = undefined;
     if (this.surfaces.has(CHAT_SURFACE)) this.surfaces.setData(CHAT_SURFACE, '/saveName', '');
@@ -972,21 +974,24 @@ export class Dashboard {
    * Save screen bar, or a saved screen (`saved`, its id), which is shown as it was saved, without the bar.
    */
   showGenerated(components: Component[], owner?: string, from: { source: ScreenSource } | { saved: string } = { source: 'ask' }): string {
-    const problems = validateComponents(components, { requireRoot: true });
-    if (problems.length > 0) throw new Error(`the generated interface was rejected: ${problems.slice(0, 3).join('; ')}`);
     if (owner !== undefined) {
+      const problems = validateComponents(components, { requireRoot: true });
+      if (problems.length > 0) throw new Error(`the generated interface was rejected: ${problems.slice(0, 3).join('; ')}`);
       if (components.some((component) => component.view !== undefined)) throw new Error('the generated interface was rejected: a view works on the screens of the Ask box, the chat and the saved screens');
+      if (components.some((component) => component.hiddenText !== undefined)) throw new Error('the generated interface was rejected: only agent-mut sets `hiddenText`');
       const surfaceId = agentSurfaceId(owner);
       this.surfaces.create(surfaceId, components, this.generatedData(), owner);
       return surfaceId;
     }
+    this.checkScreen(components, this.generatedData());
     const surfaceId = `${GENERATED_PREFIX}${Date.now().toString(36)}`;
     const savable = 'source' in from;
-    // A saved screen is bound to its views when its surface decorates it; the others here.
-    const shown = savable ? bindViews(withSaveBar(components, surfaceId)) : components;
+    // A saved screen is bound to its views when its surface decorates it; the others here, before the bar renames
+    // `root`: the rows under `/views` are kept by the model's ids.
+    const shown = savable ? withSaveBar(bindViews(components), surfaceId) : components;
     // A screen that uses an id of the bar is a duplicate here, and is rejected.
     const wrapped = savable ? validateComponents(shown, { requireRoot: true }) : [];
-    if (wrapped.length > 0) throw new Error(`the generated interface was rejected: ${wrapped.slice(0, 3).join('; ')}`);
+    if (wrapped.length > 0) throw new Error(screenMessage(wrapped));
     const existing = this.surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
     for (const id of existing.slice(0, Math.max(0, existing.length - 2))) {
       const closing = this.screenOfSurface(id);
@@ -999,6 +1004,19 @@ export class Dashboard {
     const data = { ...this.generatedData(), views: this.viewsData(surfaceId, components) };
     this.surfaces.create(surfaceId, shown, savable ? { ...data, saveScreen: { name: '', note: '' } } : data);
     return surfaceId;
+  }
+
+  /** Throws the one message that names every problem of a generated screen with this data. */
+  private checkScreen(components: Component[], data: unknown): void {
+    const problems = screenProblems(components, data);
+    if (problems.length > 0) throw new Error(screenMessage(problems));
+  }
+
+  /** Why a saved screen cannot be opened now, as a sentence after its name; undefined when it can. */
+  openRefusal(entry: ScreenEntry): string | undefined {
+    if (!entry.components) return entry.note;
+    const problems = screenProblems(entry.components, this.generatedData());
+    return problems.length > 0 ? `cannot be opened: ${problems.join('; ')}.` : undefined;
   }
 
   // Saved screens: `.agent-mut/views/screens/`, through `views`. Opening one makes no model call and shows no
@@ -1020,6 +1038,7 @@ export class Dashboard {
     if (!shown || !('source' in shown) || !this.surfaces.has(surfaceId)) throw new Error('That screen is no longer open.');
     let saved: ScreenEntry;
     try {
+      this.checkScreen(shown.components, this.surfaces.data(surfaceId));
       saved = this.views.save({ name, source: shown.source, components: shown.components });
     } catch (error) {
       this.surfaces.setData(surfaceId, '/saveScreen/note', error instanceof Error ? error.message : String(error));
@@ -1046,7 +1065,8 @@ export class Dashboard {
   }
 
   private openEntry(entry: ScreenEntry): ScreenEntry & { surfaceId: string } {
-    if (!entry.components) throw new Error(`The screen "${entry.name}" ${entry.note}`);
+    const refusal = this.openRefusal(entry);
+    if (refusal !== undefined || !entry.components) throw new Error(`The screen "${entry.name}" ${refusal}`);
     const surfaceId = this.showGenerated(entry.components, undefined, { saved: entry.id });
     this.markUsed(entry.id);
     this.refreshChatPanel();
@@ -1351,6 +1371,15 @@ export class Dashboard {
     if (!this.findScreen(screen)) return;
     this.customizeReplies.set(screen, reply);
     this.refreshScreen(screen);
+  }
+
+  /**
+   * Replaces the answer of the screen that speaks of the hand-off `handOff` with `text`. Dropped when another answer
+   * took its place or it was forgotten.
+   */
+  endCustomizeHandOff(screen: string, handOff: symbol, text: string): void {
+    const reply = this.customizeReplies.get(screen);
+    if (reply?.handOff === handOff) this.answerCustomize(screen, { ...reply, text });
   }
 
   /**

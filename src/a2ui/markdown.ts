@@ -152,6 +152,9 @@ class Renderer {
   inline(id: string, scope: string, depth = 0): string {
     const component = this.byId.get(id);
     if (!component || depth > MAX_DEPTH) return '';
+    const hidden = this.text(component.hiddenText, scope);
+    // A KanbanColumn keeps its header: `block` puts the text in place of its cards.
+    if (hidden && component.component !== 'KanbanColumn' && this.children(component, scope).length === 0) return `_${oneLine(hidden)}_`;
     switch (component.component) {
       case 'Text': {
         const plain = component.plain === true;
@@ -212,6 +215,9 @@ class Renderer {
     const component = this.byId.get(id);
     if (!component || depth > MAX_DEPTH) return [];
     const nested = (child: string, childScope: string): string[] => this.block(child, childScope, depth + 1);
+    // Set by agent-mut on a list with a view: not empty while the view hides every row.
+    const hidden = this.text(component.hiddenText, scope);
+    if (hidden && component.component !== 'KanbanColumn' && this.children(component, scope).length === 0) return [`_${oneLine(hidden)}_`];
     switch (component.component) {
       case 'Text': {
         const raw = this.text(component.text, scope).trim();
@@ -253,7 +259,7 @@ class Renderer {
         const cards = this.children(component, scope).map(([child, childScope]) => `- ${this.inline(child, childScope, depth + 1)}`);
         return [
           `### ${oneLine(this.text(component.title, scope))}${count ? ` (${count})` : ''}${drop ? ` — move a card here${drop}` : ''}`,
-          cards.length > 0 ? cards.join('\n') : '_empty_',
+          cards.length > 0 ? cards.join('\n') : `_${oneLine(hidden) || 'empty'}_`,
         ];
       }
       case 'MarkdownDocument': {

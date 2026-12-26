@@ -1,5 +1,6 @@
 export function deepEqual(a: unknown, b: unknown): boolean;
 export function getPointer(data: unknown, pointer: string): unknown;
+export function absolutePointer(pointer: string, scope: string): string;
 export function setPointer(data: unknown, pointer: string, value: unknown): unknown;
 
 export interface SurfaceState {
