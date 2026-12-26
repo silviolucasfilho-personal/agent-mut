@@ -10,7 +10,10 @@ import { createSpec } from '../src/agents/actions/spec.ts';
 import { APP_SURFACE, agentSurfaceId } from '../src/agents/dashboard.ts';
 import { Runtime } from '../src/agents/runtime.ts';
 import type { Agent } from '../src/agents/runtime.ts';
+import { act as actCommand } from '../src/cli/commands.ts';
+import type { CommandContext } from '../src/cli/commands.ts';
 import { Store } from '../src/core/store.ts';
+import { noopLangfuse } from '../src/langfuse.ts';
 import { panelReads } from '../src/langfuse-commands.ts';
 import { createApp, runAndReport } from '../src/server.ts';
 import { FakeLangfuseReader, FakeLlm, anyProgram, tempProject, workspace } from './helpers.ts';
@@ -182,6 +185,23 @@ test('act prints a failure to stderr: exit 0 when something was applied, 1 when 
   const full = await act();
   assert.equal(full.code, 1);
   assert.ok(full.stderr.includes(unreadable()), full.stderr);
+});
+
+test('act without a running workspace shares the changes of a partial failure, and nothing when nothing was applied', async (t) => {
+  serverLog(t);
+  const store = new Store(tempProject());
+  const llm = new FakeLlm([{ operations: [{ op: 'createSpec', title: 'Export' }] }, null]);
+  const shared: string[][] = [];
+  const shareNow = async (): Promise<undefined> => {
+    shared.push(store.specs().map((spec) => spec.title));
+  };
+  // No web app listens on port 1.
+  const ctx = { values: {}, positionals: ['act', 'assistant.prompt', '{"prompt":"go"}'], port: 1, store, github: undefined, langfuse: noopLangfuse, newLlm: () => llm, shareNow } as unknown as CommandContext;
+
+  assert.equal(await actCommand(ctx), 0);
+  assert.deepEqual(shared, [['Export']]);
+  assert.equal(await actCommand(ctx), 1);
+  assert.equal(shared.length, 1);
 });
 
 const columnsOf = (space: Space): object[] =>

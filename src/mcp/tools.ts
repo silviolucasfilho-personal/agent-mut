@@ -75,6 +75,15 @@ const result = (text: string, structuredContent: Record<string, unknown>): ToolR
 const refused = (message: string): ToolResult => ({ ...result(message, { error: message }), isError: true });
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+/**
+ * Why nothing was applied, or undefined for a success. A partial failure is a success: its changes are shared and the
+ * caller must not send the request again. Without a failure message, a refusal is a status line with ⚠.
+ */
+function refusalOf({ failure, applied, status }: ActionReport): string | undefined {
+  if (failure !== undefined) return applied ? undefined : failure;
+  return status?.startsWith('⚠') ? status.replace(/^⚠\s*/, '') : undefined;
+}
+
 export interface ToolOptions {
   projectDir: string;
   /** Where the running workspace would listen. */
@@ -164,12 +173,16 @@ export function createTools(options: ToolOptions): Tools {
       // A run is going: the answer does not wait for it. What it and the agents started during it change is shared
       // once all of them have ended; a failure to share must not end the server.
       if (runInProgress(context)) void settled().then(() => enqueue(() => share(store))).catch(() => {});
-      else if (action !== 'sync.run' && !report.status?.startsWith('⚠')) shared = await share(store);
+      else if (action !== 'sync.run' && refusalOf(report) === undefined) shared = await share(store);
     }
-    if (report.status?.startsWith('⚠')) return refused(report.status.replace(/^⚠\s*/, ''));
-    const status = report.status ?? 'Done.';
+    const refusal = refusalOf(report);
+    if (refusal !== undefined) return refused(refusal);
+    const { failure } = report;
+    // The status line of a failure is its message with ⚠; another one (a column agent's) may have taken its place.
+    const status = failure !== undefined && report.status === `⚠ ${failure}` ? failure : (report.status ?? 'Done.');
+    const said = failure !== undefined && !status.includes(failure) ? `${failure}\n${status}` : status;
     const route = live ? 'the running workspace' : 'the files';
-    return result(shared ? `${status}\n${shared}` : status, { action, status, route, running: report.running, ...(shared ? { shared } : {}) });
+    return result(shared ? `${said}\n${shared}` : said, { action, status, route, running: report.running, ...(failure !== undefined ? { failure } : {}), ...(shared ? { shared } : {}) });
   }
 
   /** `args` with every `{"@path": …}` filled in from the interface, as `act` does. */

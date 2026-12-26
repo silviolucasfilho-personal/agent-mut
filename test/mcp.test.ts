@@ -319,6 +319,24 @@ test('spec_save and spec_move change the files, and each successful change is sh
   assert.deepEqual([t.spec('Sign in').column, t.shared.length], ['build', 3]);
 });
 
+test('a partial failure is a success that carries the message and is shared; with nothing applied it is an error', async (context) => {
+  context.mock.method(process.stderr, 'write', () => true);
+  const t = offline({ llm: new FakeLlm([{ operations: [{ op: 'createSpec', title: 'Export' }] }, null]) });
+  const unreadable = (changed: string): string => `The model gave no usable answer. Its answer was empty or could not be read. ${changed} Try again, or ask in other words.`;
+
+  const partial = await t.call('act', { action: 'assistant.prompt', args: { prompt: 'go' } });
+  const message = unreadable('This change was made: created the spec "Export".');
+  assert.equal(partial.isError, undefined, partial.content[0]!.text);
+  assert.equal(partial.content[0]!.text, message);
+  assert.equal(partial.structuredContent.failure, message);
+  assert.deepEqual(t.shared, [['Export']]);
+
+  const full = await t.call('act', { action: 'assistant.prompt', args: { prompt: 'go' } });
+  assert.equal(full.isError, true);
+  assert.equal(full.content[0]!.text, unreadable('Nothing was changed.'));
+  assert.equal(t.shared.length, 1);
+});
+
 test('sync sends the specs to GitHub', async () => {
   const github = new FakeGitHub();
   const t = offline({ github });
