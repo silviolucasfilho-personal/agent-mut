@@ -86,7 +86,8 @@ function clientOf(transport: ChatTransport): ChatClient {
         await transport.act('chat.send', { text });
       } catch (error) {
         const last = transport.messages().at(-1);
-        throw last?.failed && last.text === reasonOf(error) ? new FailedAnswer(last.text) : error;
+        // The reason is the last failure of the stored message, which may hold an earlier one (a refused Customize change).
+        throw last?.failed && last.text.endsWith(reasonOf(error)) ? new FailedAnswer(last.text) : error;
       } finally {
         unwatch?.();
       }

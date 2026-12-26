@@ -476,6 +476,8 @@ export interface ChatReply {
   proposal: boolean;
   screen: boolean;
   problem?: string;
+  /** The failure messages that the answer shows, already in the Activity log. */
+  failure?: string;
 }
 
 /**
@@ -542,6 +544,10 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
   const logFailures = (): void => {
     for (const { failure, detail } of failures.splice(0)) reportFailure(store, 'chat', failure, detail);
   };
+  // How many of `failures` are not of the model's answer (a refused Customize change): a rejected answer keeps them.
+  let carried = 0;
+  // Whether the action is answered already: for `chat.send`, "applied" says that the message was accepted.
+  let taken = false;
   try {
     const digest = workspaceDigest(store);
     // Try again resends the request that is already the last message: it is not added a second time.
@@ -574,8 +580,10 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
         dashboard.setAppData('/prompt', '');
         dashboard.openChat();
       } else dashboard.clearChatInput(text);
-      // The message is taken: the field it came from is free now, not only when the answer ends.
+      // The message is taken: the field it came from is free now, not only when the answer ends. Only the first
+      // answer of an action counts, so what fails after this is the chat's answer and not a refused action.
       context.answer?.(true);
+      taken = true;
     }
     dashboard.status(CHAT_ANSWERING);
     // What the model is asked, and what the answer starts with; both differ after a mixed Customize request.
@@ -597,6 +605,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
           const previewed = dashboard.isCustomizePreview(target);
           const preview = previewed ? `Here is a preview on the ${title} screen. Save, Try again or Discard it there; nothing is saved until you press Save.` : '';
           if (result.failure) failures.push({ failure: result.failure });
+          carried = failures.length;
           workspace = result.workspace;
           if (workspace === undefined) answer = [preview, ...(result.notes ?? [])].filter(Boolean).join(' ');
           else {
@@ -708,11 +717,10 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
       // The message shows Open "<name>" and says it is a saved screen.
       ...(opens ? { opened: { id: opens.id, name: opens.name } } : {}),
     });
-    // A handed message whose answer brought nothing but a problem is reported, and logged, by Customize.
-    if (handOff && problem && proposals.length === 0 && !screen) failures.length = 0;
+    const failed = failures.map(({ failure }) => failure.text).join(' ');
     logFailures();
     if (handOff) handOff.replied = true;
-    handOff?.answered({ message: store.chatMessages().length - 1, proposal: proposals.length > 0, screen: screen !== undefined, ...(problem ? { problem } : {}) });
+    handOff?.answered({ message: store.chatMessages().length - 1, proposal: proposals.length > 0, screen: screen !== undefined, ...(problem ? { problem } : {}), ...(failed ? { failure: failed } : {}) });
     // The screen opens at once, as the Ask box's does; the panel's answering line was its progress, so no
     // `trackGeneration`. Through `showGenerated` it is checked again and gets the generated panels' data model.
     stage = 'screen';
@@ -740,13 +748,15 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
           ? modelFailure({ outcome: 'nothing' }, error)
           : unexpectedFailure({ outcome: 'unknown' });
     // The failure is the chat's answer. What had failed before it (a refused Customize change) is shown with it.
+    // What was found in an answer that is rejected here is not: nothing of that answer was kept or proposed.
+    if (stage === 'model') failures.length = carried;
     failures.push({ failure, detail: error });
     store.addChatMessage({ role: 'assistant', text: failures.map((one) => one.failure.text).join('\n\n'), time: new Date().toISOString(), failed: true });
     // Of a handed message that has no answer yet, Customize writes the Activity line.
     if (!handOff || handOff.replied) logFailures();
     store.failChatRun(failure.text);
     // Of a handed message the context is that of Customize's action, which answers for itself.
-    if (!handOff) context.answer?.(false, failure.text);
+    if (!handOff && !taken) context.answer?.(false, failure.text);
     // The command line reads a failure from the status line; in the browser only the progress is taken away.
     if (store.origin && !handOff) dashboard.status(`⚠ ${failure.text}`);
     else dashboard.clearStatus(CHAT_ANSWERING);

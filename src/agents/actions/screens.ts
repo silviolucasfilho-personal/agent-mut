@@ -11,7 +11,7 @@ import { AREAS, CHAT_OPERATIONS, areaWords } from '../../core/chatOperations.ts'
 import { CANNOT_WHY, KINDS, SET_PROPS, SYSTEM_PREFIX, USER_PREFIX, childIds, parseAnswer, parseCannotDo } from '../../core/customize.ts';
 import { NOTHING_WORKED_OUT, handOffText, outcomeText } from '../customize-eval.ts';
 import type { DataList, HandOffOutcome } from '../customize-eval.ts';
-import { invalidScreen, modelFailure, refusedRequest, reportFailure, translateReason, unreadableAnswer } from '../../core/failures.ts';
+import { modelFailure, refusedRequest, reportFailure, unreadableAnswer } from '../../core/failures.ts';
 import type { Failure } from '../../core/failures.ts';
 import { SAVED_PREFIX } from '../views/custom.ts';
 import type { CustomizeReply } from '../views/custom.ts';
@@ -164,13 +164,11 @@ export interface CustomizeResult {
 }
 
 /**
- * The message for why a hand-off failed. `reason` is what the chat says of it (its failure message, the screen note
- * or `UNREADABLE_PROPOSAL`); `cause` is the error of the answer, when there was one, which says its kind.
+ * The message for why a hand-off failed, when the chat's answer shows none. `reason` is what the chat says of it (its
+ * failure message or `UNREADABLE_PROPOSAL`); `cause` is the error of the answer, when there was one, which says its kind.
  */
 function handOffFailure(reason: string, cause?: unknown): Failure {
   if (reason === UNREADABLE_PROPOSAL) return unreadableAnswer({ outcome: 'nothing' });
-  const rejected = /^The screen could not be built: /;
-  if (rejected.test(reason)) return invalidScreen({ outcome: 'nothing' }, { reason: translateReason(reason.replace(rejected, '').replace(/[.\s]+$/, '')).sentence });
   return modelFailure({ outcome: 'nothing' }, cause ?? new Error(reason));
 }
 
@@ -268,8 +266,8 @@ export async function customize(context: Context, screen: string, request: strin
         notApplied = outcomeText({ lines: [], notApplied: shown.notApplied });
       }
     }
-    // Applied when a preview came of it: the failure then says what was left out.
-    if (failure) context.answer?.(previewed !== '', failure.text);
+    // Applied when a preview came of it: the failure then says what was left out. A chat message is answered already.
+    if (failure && from !== 'chat') context.answer?.(previewed !== '', failure.text);
     if (!workspace) {
       // The chat's answer is the one place of a failure of its message.
       if (from === 'chat' && (failure || problem)) return { ...(failure ? { failure } : {}), notes: [failure ? '' : problem, ...undone].filter(Boolean) };
@@ -331,17 +329,22 @@ export async function customize(context: Context, screen: string, request: strin
       // a model call ends one that gives no answer.
       const row = (outcome: string): string => [...before, `${changed}.`, outcome, ...undone].join(' ');
       const end = (outcome: HandOffOutcome): void => void dashboard.endCustomizeHandOff(screen, handOff, row(handOffText(outcome)));
-      const failed = (reason: string, cause?: unknown): void => {
-        const failure = handOffFailure(reason, cause);
-        reportFailure(store, 'screens', failure, cause ?? reason);
+      const showFailed = (message: string): void => {
         // Under the field while it still waits for this hand-off; else (the screen is gone, or the row moved on) in the status line.
-        if (!dashboard.endCustomizeHandOff(screen, handOff, row(failure.text), true)) dashboard.status(`⚠ ${failure.text}`);
+        if (!dashboard.endCustomizeHandOff(screen, handOff, row(message), true)) dashboard.status(`⚠ ${message}`);
         // The progress of an answer that will not come is not left in the status line.
         else if (!store.chatBusy) dashboard.clearStatus(CHAT_ANSWERING, text);
       };
+      const failed = (reason: string, cause?: unknown): void => {
+        const failure = handOffFailure(reason, cause);
+        reportFailure(store, 'screens', failure, cause ?? reason);
+        showFailed(failure.text);
+      };
       void handed.reply.then(
-        ({ proposal, screen: shown, problem }) => {
+        ({ proposal, screen: shown, problem, failure }) => {
           if (proposal || shown) end({ kind: 'proposed' });
+          // The chat has logged its own failure: the row shows the same text.
+          else if (failure) showFailed(failure);
           else if (problem) failed(problem);
           else end({ kind: 'nothing' });
         },

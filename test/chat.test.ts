@@ -272,6 +272,27 @@ test('an answer with no usable operation says how many were left out and that no
   assert.deepEqual(logged(store), [failure]);
 });
 
+test('an answer without a reply is rejected as a whole: only the model failure is shown and logged, and nothing is proposed', async () => {
+  const operations = [{ op: 'createSpec', title: 'Export', body: 'Export it.' }, { op: 'showSurface' }];
+  const screen = { title: 'T', components: [{ id: 'root', component: 'Html' }] };
+  const { store, act } = workspace({ llm: new FakeLlm([{ reply: '', operations, screen }]) });
+  await act('chat.send', { text: 'add it' });
+  const failure = unreadableAnswer(NOTHING).text;
+  assert.deepEqual(store.chatMessages().map((m) => m.text), ['add it', failure]);
+  assert.equal(store.chatMessages()[1]!.proposals, undefined);
+  assert.deepEqual(logged(store), [failure]);
+});
+
+test('a saved screen that a chat answer names but that cannot be opened answers with the invalid-screen message and logs it once', async () => {
+  const { store, dashboard, act } = workspace({ llm: new FakeLlm([{ reply: 'Here.', openScreen: 'Old' }]) });
+  dashboard.views.save({ name: 'Old', source: 'ask', components: [{ id: 'root', component: 'Text', text: { '@path': '/nothing' } }] as never });
+  await act('chat.send', { text: 'Open Old' });
+  const failure = invalidScreen(NOTHING, { name: 'Old', reason: 'A part of the screen shows information that the screen does not have.' }).text;
+  assert.equal(store.chatMessages()[1]!.text, `Here.\n\n${failure}`);
+  assert.equal(store.chatMessages()[1]!.opened, undefined);
+  assert.deepEqual(logged(store), [failure]);
+});
+
 test('a screen that cannot be opened again answers with the invalid-screen message and logs it once', async () => {
   const { store, surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'A screen.', screen: { title: 'T', components: [{ id: 'root', component: 'Text', text: 'Hi' }] } }]) });
   await act('chat.send', { text: 'Show a screen' });

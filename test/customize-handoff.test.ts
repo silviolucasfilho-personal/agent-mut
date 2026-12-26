@@ -251,7 +251,7 @@ test('a chat call that fails after the message was accepted shows in the chat an
 test('a hand-off has the wording of its kind: an unreadable proposal, and a timeout that only its mark tells', async () => {
   const unreadable = space();
   unreadable.llm.customize = workspacePart(['flow']);
-  unreadable.llm.chat = reply([{ op: 'unknown' }]);
+  unreadable.llm.chat = { ...reply(), proposals: [{}] };
 
   const late = space();
   late.llm.customize = workspacePart(['flow']);
@@ -298,7 +298,7 @@ test('the row says when the chat proposed nothing, or only what was refused', as
   const cases: Array<[unknown, string]> = [
     [reply(), 'There was nothing to propose.'],
     [{ ...reply(), reply: 'Which column do you mean?' }, 'There was nothing to propose.'],
-    [{ ...reply(), screen: { title: 'T', components: [{ id: 'root', component: 'Html' }] } }, invalidScreen({ outcome: 'nothing' }, { reason: 'The screen uses a kind of part that does not exist.' }).text],
+    [{ ...reply(), screen: { title: 'T', components: [{ id: 'root', component: 'Html' }] } }, invalidScreen({ outcome: 'nothing' }, { name: 'T', reason: 'The screen uses a kind of part that does not exist.' }).text],
   ];
   for (const [answer, outcome] of cases) {
     const s = space();
@@ -306,6 +306,37 @@ test('the row says when the chat proposed nothing, or only what was refused', as
     s.llm.chat = answer;
     await s.ask('flow', 'add a new column');
     assert.equal(answerOn(s.surfaces, 'flow'), `This changes the flow, not the screen. ${outcome}`);
+  }
+});
+
+test('a failure of the chat’s answer to a hand-off is logged once, with the text that the chat and the row show', async () => {
+  const cases: Array<[unknown, string]> = [
+    [
+      { ...reply(), screen: { title: 'T', components: [{ id: 'root', component: 'Html' }] } },
+      invalidScreen({ outcome: 'nothing' }, { name: 'T', reason: 'The screen uses a kind of part that does not exist.' }).text,
+    ],
+    [
+      reply([{ op: 'unknown' }, { op: 'createSpec' }]),
+      'The request was refused. Left out: 2 changes. A change asked for something that the chat cannot propose, or lacked a detail it needs. Nothing was changed. Check what you asked for and try again.',
+    ],
+  ];
+  const failures = (s: ReturnType<typeof space>): string[] => s.store.activity().map((entry) => entry.message).filter((line) => /refused|could not be|usable answer/.test(line));
+  for (const [answer, failure] of cases) {
+    const field = space();
+    field.llm.customize = workspacePart(['flow']);
+    field.llm.chat = answer;
+    await field.ask('flow', 'add a new column');
+    assert.equal(field.store.chatMessages()[1]!.text, `Here it is.\n\n${failure}`);
+    assert.equal(answerOn(field.surfaces, 'flow'), `This changes the flow, not the screen. ${failure}`);
+    assert.deepEqual(failures(field), [failure]);
+
+    const command = space();
+    command.llm.customize = workspacePart(['flow']);
+    command.llm.chat = answer;
+    await command.store.withOrigin('cli', () => command.act('screens.preview', { screen: 'flow', request: 'add a new column' }));
+    await settle();
+    assert.equal(command.store.chatMessages()[1]!.text, `Here it is.\n\n${failure}`);
+    assert.deepEqual(failures(command), [failure]);
   }
 });
 
