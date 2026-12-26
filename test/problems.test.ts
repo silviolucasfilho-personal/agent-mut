@@ -40,7 +40,8 @@ test('GitHub refused and GitHub not reachable read differently, with or without 
   fourParts(refused);
   fourParts(unreachable);
   assert.equal(refused.why, 'The request was refused. GitHub did not accept the request.');
-  assert.equal(refused.changed, 'Nothing was changed.');
+  // A write can have happened before the refused call.
+  assert.equal(refused.changed, 'It is not known whether anything changed.');
   assert.equal(unreachable.why, 'GitHub could not be reached. The connection failed or GitHub did not respond.');
   assert.equal(unreachable.changed, 'It is not known whether anything changed.');
   assert.equal(`${refused.text}${unreachable.text}`.includes('marker-51d0'), false);

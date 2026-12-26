@@ -105,6 +105,29 @@ test('of two sessions that both write a claim before either reads, one wins', as
   assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
 });
 
+test('failed writes of a hand-in of a task leave their raw errors in the server log only', async (t) => {
+  const serverLog: string[] = [];
+  t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
+  const s = await setup();
+  const { task } = await delegate(s.asker, { request: 'Do.', harness: 'codex' });
+  const one = s.session('p-one');
+  const { claim } = await takeTask(one, task);
+  const boom = async (): Promise<never> => {
+    throw new Error('marker-8a5f');
+  };
+  one.bus.releaseClaim = boom;
+  one.bus.endHandIn = boom;
+  const create = s.github.createComment.bind(s.github);
+  s.github.createComment = async (number, body) => (body.startsWith('<!-- agent-mut:step ') ? boom() : create(number, body));
+  await handInTask(one, task, claim, 'Two risks.', report);
+
+  for (const what of ['The claim of a delegated task could not be released.', 'The hand-in record of a delegated task could not be ended; it lapses.', 'a step is not posted yet']) {
+    assert.equal(s.store.activity().filter((entry) => entry.message.startsWith(what)).length, 1, what);
+  }
+  assert.ok(s.store.activity().every((entry) => !entry.message.includes('marker-8a5f')));
+  assert.ok(serverLog.some((line) => line.includes('marker-8a5f')));
+});
+
 test('a result reaches the asker once, and the step is recorded without unreported numbers', async () => {
   const s = await setup();
   const { task } = await delegate(s.asker, { request: 'List the risks.', harness: 'codex', spec: `#${s.issue}` });

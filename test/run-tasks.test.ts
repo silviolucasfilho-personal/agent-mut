@@ -360,10 +360,51 @@ test('a task stopped with its run keeps its own words, and the error goes to the
   const run = s.controller.start();
   await started;
   await s.controller.stop();
-  assert.deepEqual(runLines(s, 'was stopped'), [`${run.id}: the delegated task ${task} was stopped and can be taken again`]);
+  const shown = 'The delegated task was not finished. The run was stopped. It is not known whether anything changed. The task can be taken again.';
+  // One text in the step record and in Activity, without the id of the task.
+  assert.deepEqual(runLines(s, 'was stopped'), [`${run.id}: ${shown}`]);
+  assert.equal(shown.includes(task), false);
+  assert.deepEqual(s.steps().map((entry) => [entry.outcome, entry.reason]), [['failed', shown]]);
   assert.ok(s.store.activity().every((entry) => !entry.message.includes('marker-7f3a')));
   assert.ok(serverLog.some((line) => line.includes('marker-7f3a')));
   assert.deepEqual((await s.tasks()).map((one) => [one.done, one.holder]), [[false, undefined]]);
+});
+
+test('a claim that a renewal finds lost is the reason of the failed step, not the error of the abort', async (t: TestContext) => {
+  t.mock.method(process.stderr, 'write', () => true);
+  const s = await setup();
+  await delegate(s.asker, { request: 'Do.', agent: 'helper' });
+  s.runner.bus.renewClaim = async () => {
+    throw new LeaseLostError('the claim of #2 was lost: it lapsed or was released');
+  };
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  s.llm.work = (request) =>
+    new Promise((_resolve, reject) => {
+      request.signal!.addEventListener('abort', () => reject(new Error('aborted')));
+      t.mock.timers.tick(RENEW_MS);
+    });
+  const run = await s.run();
+  const shown = 'A delegated task failed. The claim of #2 was lost: it lapsed or was released. It is not known whether anything changed. Try again, and check the server log if it happens again.';
+  assert.deepEqual(s.steps().map((entry) => [entry.outcome, entry.reason]), [['failed', shown]]);
+  assert.deepEqual(run.steps.filter((entry) => entry.message.startsWith('A delegated task failed.')).map((entry) => entry.message), [shown]);
+});
+
+test('a step of a task that cannot be posted leaves its raw error in the server log only', async (t: TestContext) => {
+  const serverLog: string[] = [];
+  t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
+  const s = await setup();
+  await delegate(s.asker, { request: 'Do.', agent: 'helper' });
+  const create = s.github.createComment.bind(s.github);
+  s.github.createComment = async (number, body) => {
+    if (body.startsWith('<!-- agent-mut:step ')) throw new Error(MARKER);
+    return create(number, body);
+  };
+  await s.run();
+
+  assert.equal(s.store.activity().filter((entry) => entry.message.startsWith('a step is not posted yet')).length, 1);
+  assert.ok(s.store.activity().every((entry) => !entry.message.includes(MARKER)));
+  assert.equal(JSON.stringify(s.store.runs()).includes(MARKER), false);
+  assert.ok(serverLog.some((line) => line.includes(MARKER)));
 });
 
 test('the claim is renewed while the agent works', async (t: TestContext) => {

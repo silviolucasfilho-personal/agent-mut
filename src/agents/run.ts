@@ -7,7 +7,7 @@ import { hostname } from 'node:os';
 import { HeldError } from '../bus/bus.ts';
 import type { Bus, Delegation } from '../bus/bus.ts';
 import { BudgetStop, runLimitReached, specLimitReached } from '../core/budget.ts';
-import { FailureError, alsoBecause, changedBy, logDetail, modelFailure, modelUnavailable, refusalError, refusedRequest, reportFailure, unexpectedFailure } from '../core/failures.ts';
+import { FailureError, alsoBecause, changedBy, delegatedStopped, logDetail, modelFailure, modelUnavailable, refusalError, refusedRequest, reportFailure, unexpectedFailure } from '../core/failures.ts';
 import type { Changed, Failure } from '../core/failures.ts';
 import { effectiveBudgets } from '../core/flow.ts';
 import type { Critique } from '../core/critic.ts';
@@ -467,7 +467,8 @@ export class RunController {
       if (error instanceof BudgetStop) this.step(runId, `the delegated task ${task.id} failed and can be taken again: ${error.message}`, specId);
       else if (signal.aborted) {
         logDetail('run', error instanceof FailureError ? (error.detail ?? error.message) : error);
-        this.step(runId, `the delegated task ${task.id} was stopped and can be taken again`, specId);
+        // The same text as the step record holds.
+        this.step(runId, (error instanceof FailureError ? error.failure : delegatedStopped()).text, specId);
       } else this.step(runId, runFailure(error).text, specId);
     } finally {
       release();

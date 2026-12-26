@@ -4,7 +4,7 @@
 import { HeldError, LEASE_MINUTES, LeaseError, LeaseLostError, startHeartbeat } from '../bus/bus.ts';
 import type { Bus, Lease } from '../bus/bus.ts';
 import { planFiles } from '../bus/paths.ts';
-import { logDetail, reportFailure } from '../core/failures.ts';
+import { reportFailure } from '../core/failures.ts';
 import { Refusal } from '../core/refusal.ts';
 import { problemMessage } from './problems.ts';
 import type { AgentOutcome } from './run.ts';
@@ -20,7 +20,7 @@ const RENEW_AFTER = 10;
  * Renews a lease every 10 minutes, and every minute after a failure. `lose` is called when it cannot be kept. The
  * returned function stops it and waits for a renewal in progress, so that no edit follows the end of the lease.
  */
-function keepLease(bus: Bus, lease: Lease, lose: (why: string) => void, problem: (message: string) => void): () => Promise<void> {
+function keepLease(bus: Bus, lease: Lease, lose: (why: string) => void, report: (what: string, error: unknown) => void): () => Promise<void> {
   let ticks = 0;
   let renewing: Promise<void> | undefined;
   const timer = setInterval(() => {
@@ -33,10 +33,7 @@ function keepLease(bus: Bus, lease: Lease, lose: (why: string) => void, problem:
         () => void (ticks = 0),
         (error: unknown) => {
           if (error instanceof LeaseLostError) lose(error.message);
-          else {
-            problem(problemMessage(`The lease of files for #${lease.issue} could not be renewed; it is tried again.`, error).text);
-            logDetail('spec', error);
-          }
+          else report(`The lease of files for #${lease.issue} could not be renewed.`, error);
         },
       )
       .finally(() => (renewing = undefined));
@@ -67,6 +64,12 @@ export async function withClaim(context: Context, specId: string, step: (context
   const problem = (message: string): void => {
     store.log(agent, `${message} ("${spec.title}")`);
     dashboard.status(`⚠ ${message}`);
+  };
+  // A failure message has its own form, so no title follows it; the issue's number says which spec it is.
+  const report = (what: string, error: unknown): void => {
+    const message = problemMessage(what, error, { retried: true });
+    reportFailure(store, agent, message, error);
+    dashboard.status(`⚠ ${message.text}`);
   };
   let files: string[] = [];
   /** Why the plan's files cannot be leased. The step then ends below, where a claim handed to it is released. */
@@ -124,7 +127,7 @@ export async function withClaim(context: Context, specId: string, step: (context
           problem(`did not start: ${errorMessage(error)}`);
           return { ...failed(errorMessage(error)), ...(error instanceof HeldError ? { held: true } : {}), ...(error instanceof LeaseError ? { leased: true } : {}) };
         }
-        stopRenewing = keepLease(bus, lease, lose, problem);
+        stopRenewing = keepLease(bus, lease, lose, report);
       }
       // `step` marks the spec running itself, before anything it waits for.
       store.setRunning(specId, false);
@@ -134,15 +137,11 @@ export async function withClaim(context: Context, specId: string, step: (context
       store.setRunning(specId, true);
       await stopRenewing?.();
       // A lost lease is over already, and after a lost claim nothing is written.
-      const notEnded = (what: string, error: unknown): void => {
-        problem(problemMessage(what, error).text);
-        logDetail(agent, error);
-      };
-      if (lease && !lost) await bus.endLease(lease).catch((error: unknown) => notEnded(`The lease of files for #${issue} could not be ended; it is tried again.`, error));
+      if (lease && !lost) await bus.endLease(lease).catch((error: unknown) => report(`The lease of files for #${issue} could not be ended.`, error));
       try {
         if (bus.isStepClaim(issue)) await bus.release(issue);
       } catch (error) {
-        notEnded(`The claim of #${issue} could not be released; it is tried again.`, error);
+        report(`The claim of #${issue} could not be released.`, error);
       }
     }
   } finally {
@@ -162,6 +161,10 @@ export function byHand<T>(context: Context, id: string, column: string | undefin
   return claimedMove(context, bus, id, spec.issue, column!, change);
 }
 
+/** Reports a claim of a move by hand that could not be released. */
+const notReleased = (context: Context, issue: number) => (error: unknown): void =>
+  reportFailure(context.store, 'spec', problemMessage(`The claim of #${issue} could not be released.`, error, { retried: true }), error);
+
 async function claimedMove<T>(context: Context, bus: Bus, id: string, issue: number, column: string, change: () => T): Promise<T> {
   // An assignee without a claim marker is left as it was before claims: the card moves and nothing is claimed.
   if ((await bus.assignedOnly(issue)).length > 0) return change();
@@ -177,13 +180,12 @@ async function claimedMove<T>(context: Context, bus: Bus, id: string, issue: num
   try {
     const result = change();
     bus.setStepClaim(issue, startsStep);
-    const notReleased = (failure: unknown): void => reportFailure(context.store, 'spec', problemMessage(`The claim of #${issue} could not be released; it is tried again.`, failure), failure);
-    if (waits && created) await bus.release(issue).catch(notReleased);
+    if (waits && created) await bus.release(issue).catch(notReleased(context, issue));
     return result;
   } catch (error) {
     // The card did not move: only a claim that this move made is ended.
     if (created && context.store.getSpec(id)?.column !== column) {
-      await bus.release(issue).catch((failure: unknown) => reportFailure(context.store, 'spec', problemMessage(`The claim of #${issue} could not be released; it is tried again.`, failure), failure));
+      await bus.release(issue).catch(notReleased(context, issue));
     }
     throw error;
   }

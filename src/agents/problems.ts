@@ -3,17 +3,19 @@
 
 import { delegatedFailure, unfinishedWork } from '../core/failures.ts';
 import type { Changed, DelegatedPart, Failure } from '../core/failures.ts';
-import { githubFailure, githubRefused } from '../github/failure.ts';
+import { githubFailure } from '../github/failure.ts';
 import { isGitHubError } from '../github/gh.ts';
 
 /** An error as the server log holds it. */
 export const rawDetail = (error: unknown): string => (error instanceof Error ? (error.stack ?? error.message) : String(error));
 
-/** Nothing was recorded here: only a refusal of GitHub says that nothing was changed. */
+/**
+ * No write is tracked here, and one can have happened before a refused call (a peer's heartbeat, the comment of a claim
+ * before its assignee): as `syncText`, it never says that nothing was changed.
+ */
 const wordingOf = (error: unknown): { changed: Changed; github?: Failure } => {
-  if (!isGitHubError(error)) return { changed: { outcome: 'unknown' } };
-  const changed: Changed = { outcome: githubRefused(error) ? 'nothing' : 'unknown' };
-  return { changed, github: githubFailure(error, changed) };
+  const changed: Changed = { outcome: 'unknown' };
+  return { changed, github: isGitHubError(error) ? githubFailure(error, changed) : undefined };
 };
 
 export function delegatedMessage(part: DelegatedPart, error: unknown): Failure {
@@ -21,8 +23,8 @@ export function delegatedMessage(part: DelegatedPart, error: unknown): Failure {
   return delegatedFailure(part, changed, error, github);
 }
 
-/** `what` is a sentence of agent-mut's own that says what failed. */
-export function problemMessage(what: string, error: unknown): Failure {
+/** `what` is a sentence of agent-mut's own that says what failed; `retried` when agent-mut tries it again by itself. */
+export function problemMessage(what: string, error: unknown, { retried = false }: { retried?: boolean } = {}): Failure {
   const { changed, github } = wordingOf(error);
-  return unfinishedWork(what, changed, error, github);
+  return unfinishedWork(what, changed, error, github, retried);
 }

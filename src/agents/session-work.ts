@@ -260,7 +260,7 @@ async function checkHandIn(context: Context, ref: string, claim: string, text: s
 export async function handInWork(context: Context, ref: string, claim: string, text: string | undefined, judge: Judge): Promise<Judgement> {
   const { bus } = connected(context);
   const { issue } = await checkHandIn(context, ref, claim, text, true);
-  const problem = (what: string) => (error: unknown): void => reportFailure(context.store, 'spec', problemMessage(what, error), error);
+  const problem = (what: string, retried = false) => (error: unknown): void => reportFailure(context.store, 'spec', problemMessage(what, error, { retried }), error);
   const started = await bus.startHandIn(issue, claim);
   if (!started) throw new Error(IN_PROGRESS);
   // One renewal at a time, and none after the record is ended: a late edit would open it again.
@@ -290,7 +290,7 @@ export async function handInWork(context: Context, ref: string, claim: string, t
       const rounds = judgement.rounds === undefined ? {} : { rounds: judgement.rounds };
       await bus.judgeStep(issue, submission.column.id, { ...judged, ...written, ...rounds }).catch(problem(`The step record of #${issue} could not be updated.`));
     } else {
-      await bus.releaseClaim(issue, claim, 'handed_in').catch(problem(`The claim of #${issue} could not be released; it is tried again.`));
+      await bus.releaseClaim(issue, claim, 'handed_in').catch(problem(`The claim of #${issue} could not be released.`, true));
     }
     return judgement;
   } finally {

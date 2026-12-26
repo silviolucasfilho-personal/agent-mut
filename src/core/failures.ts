@@ -233,12 +233,14 @@ const ownReason = (error: unknown): string | undefined => {
 
 /**
  * Work that failed; `what` is a sentence of agent-mut's own with no ids. `github` is the message of `githubFailure`
- * when the error is one of GitHub: its wording then says why and what to do.
+ * when the error is one of GitHub: its wording then says why and what to do. Work that agent-mut tries again by itself
+ * (`retried`) asks nobody to try again.
  */
-export function unfinishedWork(what: string, changed: Changed, error: unknown, github?: Failure): Failure {
+export function unfinishedWork(what: string, changed: Changed, error: unknown, github?: Failure, retried = false): Failure {
   if (error instanceof FailureError) return error.failure;
   const why = github ? `${github.what} ${github.why}` : (ownReason(error) ?? 'An unexpected error occurred, and its details are in the server log.');
-  return failure(what, why, changed, github?.next ?? 'Try again, and check the server log if it happens again.');
+  const next = retried ? 'It is tried again on its own; check the server log if it keeps failing.' : (github?.next ?? 'Try again, and check the server log if it happens again.');
+  return failure(what, why, changed, next);
 }
 
 /** What can fail of a delegated task that a run does; `step` is the work of its agent. */
@@ -259,8 +261,7 @@ export function delegatedFailure(part: DelegatedPart, changed: Changed, error: u
     if (error instanceof NoHarnessError) return modelUnavailable(changed, error.reason);
     if (ownReason(error) === undefined && !(error instanceof FailureError) && classifyModelError(error) !== 'unexpected') return modelFailure(changed, error);
   }
-  const message = unfinishedWork(DELEGATED[part], changed, error, github);
-  return part === 'release' ? alsoBecause(message, 'The release is tried again.') : message;
+  return unfinishedWork(DELEGATED[part], changed, error, github, part === 'release');
 }
 
 /** The step of a delegated task whose run was stopped. */

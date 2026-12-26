@@ -113,12 +113,12 @@ export function pipelineJudge(context: Context, claim: string, report: Report, s
     const { column, agent, worker } = submission;
     const id = submission.spec.id;
     const issue = submission.spec.issue!;
-    const problem = (what: string) => (error: unknown): void => reportFailure(store, 'spec', problemMessage(what, error), error);
+    const problem = (what: string, retried = false) => (error: unknown): void => reportFailure(store, 'spec', problemMessage(what, error, { retried }), error);
     // `share` tells that GitHub was not reached in the text it returns; it does not throw then.
     const publish = (): Promise<unknown> =>
       share().then((told) => {
         if (typeof told === 'string') store.log('spec', `shared the hand-in of #${issue}: ${told}`);
-      }, problem(`The hand-in of #${issue} could not be shared; it is tried at the next sync.`));
+      }, problem(`The hand-in of #${issue} could not be shared.`, true));
 
     let lost = false;
     const holding = async (): Promise<void> => {

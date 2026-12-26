@@ -18,8 +18,9 @@ import { Store } from '../src/core/store.ts';
 import type { Tool } from '../src/core/store.ts';
 import { GitHubRateLimitError, GitHubUnreachableError } from '../src/github/gh.ts';
 import { isAgentComment, syncAll } from '../src/github/sync.ts';
+import { promptName } from '../src/langfuse.ts';
 import { createApp } from '../src/server.ts';
-import { FakeGitHub, FakeLlm, ReviewGitHub, settle, tempProject, until, workspace } from './helpers.ts';
+import { FakeGitHub, FakeLlm, RecordingLangfuse, ReviewGitHub, settle, tempProject, until, workspace } from './helpers.ts';
 
 /** A peer with a workspace of its own on `github`. */
 function peer(github: FakeGitHub, id: string, options: Partial<BusOptions> = {}): Bus {
@@ -228,6 +229,71 @@ test('a refused or unreachable move leaves the card and no claim', async () => {
   await w.act('spec.move', { card: w.id, column: 'spec' });
   assert.match(w.status(), /could not be reached/);
   assert.deepEqual([w.column(), claims(w.github).length], ['backlog', 1]);
+});
+
+const MARKER = 'marker-6d3b';
+const boom = async (): Promise<never> => {
+  throw new Error(MARKER);
+};
+
+/** `what` starts one Activity entry, and the raw error is in the server log only. */
+function assertHidden(store: Store, serverLog: string[], what: string): void {
+  assert.equal(store.activity().filter((entry) => entry.message.startsWith(what)).length, 1, what);
+  assert.ok(store.activity().every((entry) => !entry.message.includes(MARKER)), what);
+  assert.ok(serverLog.some((line) => line.includes(MARKER)), what);
+}
+
+for (const [how, column, prepare] of [
+  ['into an external column', 'plan', externalPlan],
+  [
+    'that is refused',
+    'build',
+    (w: Awaited<ReturnType<typeof claiming>>) => w.store.setFlow({ ...w.store.flow, rules: { allowedMoves: { backlog: ['spec'] }, requiredConditions: {} } }, { dirty: true }),
+  ],
+] as const) {
+  test(`a claim of a move ${how} that cannot be released leaves its raw error in the server log only`, async (t) => {
+    const serverLog: string[] = [];
+    t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
+    const w = await claiming();
+    prepare(w);
+    w.bus.release = boom;
+    await w.act('spec.move', { card: w.id, column });
+    await w.idle();
+    await settle();
+    assertHidden(w.store, serverLog, `The claim of #${w.issue} could not be released.`);
+  });
+}
+
+test('messages that cannot be marked read leave their raw error in the server log only', async (t) => {
+  const serverLog: string[] = [];
+  t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
+  const w = await claiming(new FakeLlm([{ body: 'v2', comment: 'done' }]));
+  w.store.saveSpec({ ...w.store.getSpec(w.id)!, column: 'spec' });
+  w.bus.agentMail = async () => ({
+    messages: [],
+    markRead: () => {
+      throw new Error(MARKER);
+    },
+  });
+  await runColumnAgentOutcome(w.runtime.context, w.id);
+  assertHidden(w.store, serverLog, 'The messages of the agent could not be marked read; they are delivered again.');
+});
+
+test('a Langfuse prompt that cannot be read leaves its raw error in the server log only', async (t) => {
+  const serverLog: string[] = [];
+  t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
+  const w = await claiming(new FakeLlm([{ body: 'v2', comment: 'done' }]));
+  w.store.saveSpec({ ...w.store.getSpec(w.id)!, column: 'spec' });
+  // A prompt that differs is noted on the agent; that write fails.
+  const agent = w.store.flow.columns.find((c) => c.id === 'spec')!.agent!;
+  const langfuse = new RecordingLangfuse();
+  langfuse.prompts.set(promptName(agent), { text: 'Other instructions.', version: 1, type: 'text' });
+  w.runtime.context.langfuse = langfuse;
+  w.store.saveAgent = () => {
+    throw new Error(MARKER);
+  };
+  await runColumnAgentOutcome(w.runtime.context, w.id);
+  assertHidden(w.store, serverLog, 'The Langfuse prompt of the agent could not be read.');
 });
 
 test('a move that starts a step holds one claim during the step and none after it', async () => {
