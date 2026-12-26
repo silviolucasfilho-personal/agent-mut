@@ -21,6 +21,8 @@ export interface Failure {
 export type Changed =
   | { outcome: 'nothing' }
   | { outcome: 'applied' }
+  /** The request failed after these changes, each said in words a person can read; at least one. */
+  | { outcome: 'done'; changes: readonly string[] }
   | { outcome: 'partial'; leftOut: number }
   /** A preview that holds some of the changes: nothing is saved yet. */
   | { outcome: 'previewed'; leftOut: number }
@@ -39,6 +41,8 @@ const changedSentence = (changed: Changed): string => {
       return 'Nothing was changed.';
     case 'applied':
       return 'The changes were made.';
+    case 'done':
+      return `${changed.changes.length === 1 ? 'This change was made' : 'These changes were made'}: ${changed.changes.join('; ')}.`;
     case 'partial':
       return `Some changes were made and ${leftOutWords(changed.leftOut)}.`;
     case 'previewed':
@@ -72,9 +76,10 @@ export function invalidScreen(changed: Changed, { name, reason }: { name?: strin
   return failure(what, reason ?? 'The screen did not pass the checks.', changed, 'Try again, or ask for the screen in other words.');
 }
 
-/** `name` is a name a person chose, never an internal id. */
-export function missingItem(changed: Changed, item: 'screen' | 'flow column' | 'preview', name?: string): Failure {
-  const what = name ? `The ${item} "${name}" was not found.` : `The ${item} was not found.`;
+/** `name` is a name a person chose, never an internal id. A column without a name is "that column". */
+export function missingItem(changed: Changed, item: 'screen' | 'flow column' | 'preview' | 'agent', name?: string): Failure {
+  const unnamed = item === 'flow column' ? 'That column' : `The ${item}`;
+  const what = name ? `The ${item} "${name}" was not found.` : `${unnamed} was not found.`;
   return failure(what, 'It may have been removed or renamed, or it was never there.', changed, 'Look at what is there now and try again.');
 }
 

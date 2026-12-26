@@ -2,11 +2,12 @@
 // All of them are part of the flow, so they are shared; only an admin changes them.
 
 import type { JsonObject } from '../../a2ui/protocol.ts';
+import { missingItem } from '../../core/failures.ts';
 import { effectiveBudgets, emptyRules, normalizeFlow, readBudgets, readChecks, readRules } from '../../core/flow.ts';
 import type { Column, FlowRules } from '../../core/flow.ts';
 import { effectiveGuardrails, readGuardrails } from '../../guardrails/check.ts';
 import { requireAdminStep } from '../step-trace.ts';
-import { textOf } from '../runtime.ts';
+import { failAction, textOf } from '../runtime.ts';
 import type { Agent, Context, Handler } from '../runtime.ts';
 import { isRecord } from '../steps/shared.ts';
 
@@ -71,6 +72,7 @@ export function applyFlow(context: Context, columns: unknown[], note: string): v
   }
   checkCritics(context, columns, flow.columns);
   store.setFlow(flow, { dirty: true });
+  context.changes?.push(note);
   store.log('flow', note);
   dashboard.status(`Flow saved: ${flow.columns.map((c) => c.title).join(' → ')}. Sync to share it.`);
 }
@@ -91,10 +93,18 @@ export function movedColumns<T extends { id?: unknown }>(columns: T[], id: unkno
   return result;
 }
 
+/** The refusal for a column that the request does not hold, by its title when the flow still has it. */
+function missingColumn(input: JsonObject, context: Context): void {
+  const title = context.store.flow.columns.find((c) => c.id === input.id)?.title;
+  failAction(context, 'flow', missingItem({ outcome: 'nothing' }, 'flow column', title));
+}
+
 function reorder(input: JsonObject, context: Context, step: -1 | 1): void {
   const shown = Array.isArray(input.shown) ? new Set<unknown>(input.shown) : undefined;
   const columns = columnsFromUi(input);
+  if (!columns.some((c) => c.id === input.id)) return missingColumn(input, context);
   const moved = movedColumns(columns, input.id, step, shown);
+  // Already the first or the last one shown: the column is as far as it goes.
   if (!moved) return;
   applyFlow(context, moved, `moved the column "${String(columns.find((c) => c.id === input.id)!.title)}"`);
 }
@@ -118,7 +128,7 @@ export const flowAgent: Agent = {
     remove: adminOnly((input, context) => {
       const columns = columnsFromUi(input);
       const removed = columns.find((c) => c.id === input.id);
-      if (!removed) return;
+      if (!removed) return missingColumn(input, context);
       applyFlow(context, columns.filter((c) => c !== removed), `removed the column "${String(removed.title)}"`);
     }),
     up: adminOnly((input, context) => reorder(input, context, -1)),
@@ -139,6 +149,7 @@ export const budgetAgent: Agent = {
       // Figures that are left out keep their value; every figure must be a positive whole number.
       const budgets = readBudgets(input, effectiveBudgets(store.flow));
       store.setFlow({ ...store.flow, budgets }, { dirty: true });
+      context.changes?.push('changed the budgets');
       const { spec, run } = budgets;
       store.log('flow', `changed the budgets: per spec ${spec.modelRuns} model runs, ${spec.minutes} minutes, ${spec.attempts} attempts; per run ${run.modelRuns} model runs, ${run.hours} hours`);
       dashboard.status('Budgets saved. Sync to share them.');
@@ -177,6 +188,7 @@ export const rulesAgent: Agent = {
       // Every column id must belong to this flow; nothing is saved otherwise.
       const rules = readRules(rulesFromInput(input, store.flow.rules), store.flow.columns);
       store.setFlow({ ...store.flow, rules }, { dirty: true });
+      context.changes?.push('changed the flow rules');
       store.log('flow', 'changed the flow rules');
       dashboard.status('Flow rules saved. Sync to share them.');
     },
@@ -197,6 +209,7 @@ export const guardrailsAgent: Agent = {
       // Parts that are left out keep their value.
       const guardrails = effectiveGuardrails(readGuardrails(input, effectiveGuardrails(store.flow.guardrails)));
       store.setFlow({ ...store.flow, guardrails }, { dirty: true });
+      context.changes?.push('changed the guardrails');
       const { maxFiles, maxLines } = guardrails.sizeLimits;
       store.log('flow', `changed the guardrails: protected paths ${guardrails.protectedPaths.join(', ')}; size limit ${maxFiles} files, ${maxLines} lines`);
       dashboard.status('Guardrails saved. Sync to share them.');
@@ -218,6 +231,7 @@ export const checksAgent: Agent = {
       // Parts that are left out keep their value.
       const checks = readChecks(input, store.flow.checks);
       store.setFlow({ ...store.flow, checks }, { dirty: true });
+      context.changes?.push('changed the checks');
       store.log('flow', `changed the checks: ${checks.install.length} install and ${checks.commands.length} check commands, ${checks.timeoutSeconds} seconds each`);
       dashboard.status('Checks saved. Sync to share them.');
     },

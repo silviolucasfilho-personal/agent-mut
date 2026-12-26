@@ -2,11 +2,12 @@
 // on the flow, specs, agents and settings, and into generated interfaces.
 
 import type { Component } from '../../a2ui/protocol.ts';
+import { classifyModelError, unreadableAnswer } from '../../core/failures.ts';
 import { keepCritics } from '../../core/flow.ts';
 import { cutText } from '../../core/local-paths.ts';
 import { assistantRequest } from '../assistant-setting.ts';
 import { recordStep, requireAdminStep } from '../step-trace.ts';
-import { errorMessage, textOf, tracedGeneration } from '../runtime.ts';
+import { errorMessage, failAction, textOf, tracedGeneration } from '../runtime.ts';
 import type { Agent, Context } from '../runtime.ts';
 import { isRecord } from '../steps/shared.ts';
 import { applyFlow } from './flow.ts';
@@ -136,6 +137,7 @@ export function applyOperation(context: Context, operation: Record<string, unkno
       const long = text('body');
       const body = long === undefined ? undefined : cutText(long, 60_000);
       const spec = store.createSpec({ title, body, column });
+      context.changes?.push(`created the spec "${title}"`);
       void recordStep(context, spec, 'create-spec', { outcome: 'done', input: { title, text: body } });
       return `created the spec "${title}"`;
     }
@@ -178,20 +180,30 @@ export const assistant: Agent = {
       dashboard.status('The assistant is working…');
       store.log('assistant', `was asked: ${request}`);
       // The loader shows while the model writes the answer, which can hold a generated screen.
-      const answer = await dashboard.trackGeneration(() =>
-        tracedGeneration(
-          context,
-          'assistant',
-          assistantRequest(context, {
-            system: assistantSystem(),
-            prompt: `<workspace>\n${workspaceState(context)}\n</workspace>\n\n<request>\n${request}\n</request>`,
-            schema: ASSISTANT_SCHEMA,
-          }),
-          (call) => llm.json(call),
-        ),
-      );
-      const operations = isRecord(answer) && Array.isArray(answer.operations) ? answer.operations : [];
-      const reply = isRecord(answer) && typeof answer.reply === 'string' ? answer.reply.trim() : '';
+      let answer: unknown;
+      try {
+        answer = await dashboard.trackGeneration(() =>
+          tracedGeneration(
+            context,
+            'assistant',
+            assistantRequest(context, {
+              system: assistantSystem(),
+              prompt: `<workspace>\n${workspaceState(context)}\n</workspace>\n\n<request>\n${request}\n</request>`,
+              schema: ASSISTANT_SCHEMA,
+            }),
+            (call) => llm.json(call),
+          ),
+        );
+      } catch (error) {
+        // An answer that cannot be read; every other error of the call is the runtime's to show.
+        if (classifyModelError(error) !== 'unreadable-answer') throw error;
+        return failAction(context, 'assistant', unreadableAnswer({ outcome: 'nothing' }), { detail: error });
+      }
+      const raw = (): string => `the answer cannot be used: ${JSON.stringify(answer)?.slice(0, 500)}`;
+      // Without the list of operations the answer lacks its shape; an empty list is a valid answer that changes nothing.
+      if (!isRecord(answer) || !Array.isArray(answer.operations)) return failAction(context, 'assistant', unreadableAnswer({ outcome: 'nothing' }), { detail: raw() });
+      const operations: unknown[] = answer.operations;
+      const reply = typeof answer.reply === 'string' ? answer.reply.trim() : '';
       const failures: string[] = [];
       // The saved screens that were opened: the status line names each one the reply does not name.
       const opened: string[] = [];
@@ -206,6 +218,14 @@ export const assistant: Agent = {
           failures.push(errorMessage(error));
           store.log('assistant', `could not apply an operation: ${errorMessage(error)}`);
         }
+      }
+      // An answer without a reply is a failure, also when its operations ran: it names what they changed.
+      if (!reply) {
+        const changes = context.changes ?? [];
+        const applied = changes.length > 0;
+        // The request stays in the field when nothing was changed, to be sent again.
+        if (applied) dashboard.setAppData('/prompt', '');
+        return failAction(context, 'assistant', unreadableAnswer(applied ? { outcome: 'done', changes } : { outcome: 'nothing' }), { applied, detail: raw() });
       }
       dashboard.setAppData('/prompt', '');
       const named = opened.filter((name) => !reply.toLowerCase().includes(name.slice(1, -1).toLowerCase())).map((name) => `Opened the saved screen ${name}.`);

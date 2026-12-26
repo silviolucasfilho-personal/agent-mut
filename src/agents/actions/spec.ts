@@ -2,6 +2,7 @@
 // records a person's answers, and applies the rules of the flow when a spec changes.
 
 import { conflictRefusal, markOlderSave, rawTextHash } from '../../core/conflict.ts';
+import { refusedRequest } from '../../core/failures.ts';
 import { cutText } from '../../core/local-paths.ts';
 import type { Text } from '../../core/conflict.ts';
 import { DONE_MODES } from '../../core/doneFilter.ts';
@@ -16,9 +17,9 @@ import { replacesDamaged } from '../../github/block-merge.ts';
 import { dropTrailingBlock } from '../../github/spec-block.ts';
 import { keepMine, syncOnce, takeTheirs } from '../../github/sync.ts';
 import { byHand } from '../claimed.ts';
-import { ANSWER_SURFACE, ARCHIVE_SURFACE } from '../dashboard.ts';
+import { ANSWER_SURFACE, ARCHIVE_SURFACE, PANEL_NOT_OPEN } from '../dashboard.ts';
 import { recordStep, signedInLogin, stepRecorder } from '../step-trace.ts';
-import { errorMessage, textOf } from '../runtime.ts';
+import { errorMessage, failAction, textOf } from '../runtime.ts';
 import type { Agent, Context } from '../runtime.ts';
 import { isRecord, now } from '../steps/shared.ts';
 import { runColumnAgent } from '../steps/column.ts';
@@ -85,6 +86,7 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
   // While in conflict the text is not shared, so an edit of it does not make the local column win over GitHub's.
   const next: Spec = { ...spec, title, body, column, dependencies: dependencies.length > 0 ? dependencies : undefined, dirty: spec.theirs ? spec.dirty : true, updatedAt: now(),...(moved ? { humanNeeded: undefined, humanQuestions: undefined } : {}) };
   store.saveSpec({ ...next, ...replacesDamaged(spec, next) });
+  context.changes?.push(moved ? `moved "${title}" to ${target.title}` : `changed the spec "${title}"`);
   // Each step is traced once it is done, with the spec as it was at the start.
   if (moved) void recordStep(context, spec, 'move-card', { outcome: 'done', metadata: { to_column: column }, log: { agent: 'spec', message: `moved "${title}" to ${target.title}` } });
   const changed = [title !== spec.title && 'title', body !== spec.body && 'body', depsChanged && 'dependencies'].filter((field): field is string => typeof field === 'string');
@@ -92,7 +94,8 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
   // does, so that what a harness changed can be seen there.
   const editLog = store.origin ? { log: { agent: 'spec', message: `edited "${title}" (${changed.join(', ')})` } } : {};
   if (changed.length > 0) void recordStep(context, spec, 'edit-spec', { outcome: 'done', metadata: { changed: changed.join(',') }, input: { title, text: body }, ...editLog });
-  if (moved && target.agent) void runColumnAgent(context, id);
+  // What the column's agent changes later is not a change of this request.
+  if (moved && target.agent) void runColumnAgent({ ...context, changes: undefined }, id);
   return next;
 }
 
@@ -100,6 +103,7 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
 export function createSpec(context: Context, title: string, text: string | undefined): Spec {
   const body = text === undefined ? undefined : dropTrailingBlock(text);
   const spec = context.store.createSpec({ title, body });
+  context.changes?.push(`created the spec "${title}"`);
   void recordStep(context, spec, 'create-spec', { outcome: 'done', input: { title, text: body }, log: { agent: 'spec', message: `created "${title}"` } });
   return spec;
 }
@@ -156,6 +160,23 @@ async function shareNow(context: Context, github: GitHub | undefined): Promise<s
   }
 }
 
+/** Refuses a request of the Spec panel; `reason` is a full sentence without an id. */
+function refusePanel(context: Context, reason: string): void {
+  failAction(context, 'spec', refusedRequest({ outcome: 'nothing' }, { reason }));
+}
+
+/** A change of the dependency picker: only the open panel of the spec has one. */
+function onOpenPanel(context: Context, id: string, change: () => void): void {
+  if (context.dashboard.editingSpec !== id) return refusePanel(context, PANEL_NOT_OPEN);
+  change();
+}
+
+/** Refresh and *Show costs* of the Traces section. */
+async function readTraces(context: Context, id: string, cost: boolean): Promise<void> {
+  const refused = await context.dashboard.readTraces(id, cost);
+  if (refused) refusePanel(context, refused);
+}
+
 /** What a person answered to one question, as text; empty when nothing was answered. Only the options that were offered count. */
 function answerTo(question: HumanQuestion, given: unknown): string {
   const entry: Record<string, unknown> = isRecord(given) ? given : { text: given };
@@ -185,9 +206,9 @@ export const specAgent: Agent = {
     // The plain editor, also for a spec that waits for a person ("Open the full spec" in the answer form).
     edit: (input, { store, dashboard }) => dashboard.openEditor(specIdOf(store, input)),
     // The Traces section of the Spec panel: Refresh reads the issue's steps again; "Show the tree" opens one step's tree.
-    traces: (input, { store, dashboard }) => dashboard.readTraces(specIdOf(store, input)),
+    traces: (input, context) => readTraces(context, specIdOf(context.store, input), false),
     // *Show costs*: the same rows with their costs, within the budget of the cost reads.
-    traceCosts: (input, { store, dashboard }) => dashboard.readTraces(specIdOf(store, input), true),
+    traceCosts: (input, context) => readTraces(context, specIdOf(context.store, input), true),
     tree: (input, { dashboard }) => dashboard.showTraceTree(textOf(input, 'trace', 100)),
     // A node selected in that tree: its detail is shown beside the tree.
     treeSelect: (input, { dashboard }) => dashboard.selectTraceNode(textOf(input, 'id', 200)),
@@ -217,6 +238,7 @@ export const specAgent: Agent = {
         updatedAt: now(),
       };
       store.saveSpec({ ...answered, ...replacesDamaged(spec, answered) });
+      context.changes?.push(`recorded the answers to "${spec.title}"`);
       if (store.usage(spec.id).stoppedBy) store.resetUsage(spec.id);
       void recordStep(context, spec, 'answer-questions', {
         outcome: 'done',
@@ -278,10 +300,22 @@ export const specAgent: Agent = {
     keepMine: (input, context) => resolveConflict(context, input, keepMine, 'Keep mine'),
     takeTheirs: (input, context) => resolveConflict(context, input, takeTheirs, 'Take theirs'),
     // The Dependencies section of the Spec panel: these change `/spec/depSel` and the picker only; Save persists them.
-    depToggle: (input, { store, dashboard }) => dashboard.toggleDepPicker(specIdOf(store, input)),
-    depFilter: (input, { store, dashboard }) => dashboard.applyDepFilter(specIdOf(store, input), textOf(input, 'filter', 200), input.showDone === true),
-    depAdd: (input, { store, dashboard }) => dashboard.addDep(specIdOf(store, input), dependencyRef(store, textOf(input, 'dep', 60))),
-    depRemove: (input, { store, dashboard }) => dashboard.removeDep(specIdOf(store, input), dependencyRef(store, textOf(input, 'dep', 60))),
+    depToggle: (input, context) => {
+      const id = specIdOf(context.store, input);
+      onOpenPanel(context, id, () => context.dashboard.toggleDepPicker(id));
+    },
+    depFilter: (input, context) => {
+      const id = specIdOf(context.store, input);
+      onOpenPanel(context, id, () => context.dashboard.applyDepFilter(id, textOf(input, 'filter', 200), input.showDone === true));
+    },
+    depAdd: (input, context) => {
+      const id = specIdOf(context.store, input);
+      onOpenPanel(context, id, () => context.dashboard.addDep(id, dependencyRef(context.store, textOf(input, 'dep', 60))));
+    },
+    depRemove: (input, context) => {
+      const id = specIdOf(context.store, input);
+      onOpenPanel(context, id, () => context.dashboard.removeDep(id, dependencyRef(context.store, textOf(input, 'dep', 60))));
+    },
     run: async (input, context) => {
       const spec = context.store.getSpec(specIdOf(context.store, input));
       const column = context.store.flow.columns.find((c) => c.id === spec?.column);
@@ -291,6 +325,8 @@ export const specAgent: Agent = {
       if (spec.humanNeeded !== undefined) throw new Error(`"${spec.title}" is marked "human needed" (${spec.humanNeeded}). Clear the mark first.`);
       if (spec.theirs) throw new Error(conflictRefusal(spec));
       if (context.store.externalAgent(column.id)) throw new Error(`"${spec.title}" is waiting for a worker: ${column.agent} is external, so a session takes it with agent_mut_take.`);
+      // The step would refuse it too, without saying so.
+      if (context.store.running.has(spec.id)) return failAction(context, 'spec', refusedRequest({ outcome: 'nothing' }, { reason: `An agent is already working on "${spec.title}".` }));
       context.dashboard.status(`${column.agent} is working on "${spec.title}"…`);
       void runColumnAgent(context, spec.id);
     },
@@ -315,6 +351,7 @@ export const specAgent: Agent = {
     archiveConfirm: async (input, context) => {
       const { store, dashboard, github } = context;
       const spec = store.archiveSpec(specIdOf(store, input));
+      context.changes?.push(`archived "${spec.title}"`);
       dashboard.closeSurface(ARCHIVE_SURFACE);
       void recordStep(context, spec, 'archive-spec', { outcome: 'done', log: { agent: 'spec', message: `archived "${spec.title}"` } });
       dashboard.status(`Archived "${spec.title}".${await shareNow(context, github)}`);
@@ -324,6 +361,7 @@ export const specAgent: Agent = {
       const spec = store.getSpec(specIdOf(store, input));
       if (!spec?.archived) throw new Error('That spec is not archived.');
       const restored = store.restoreSpec(spec.id);
+      context.changes?.push(`restored "${restored.title}"`);
       const first = store.flow.columns.find((c) => c.id === restored.column);
       store.log('spec', `restored "${restored.title}" to ${first?.title ?? restored.column}`);
       dashboard.status(`Restored "${restored.title}" to ${first?.title ?? restored.column}.${await shareNow(context, github)}`);
@@ -335,6 +373,7 @@ export const specAgent: Agent = {
       if (!spec) throw new Error('That spec no longer exists.');
       if (spec.humanNeeded === undefined) return dashboard.status(`"${spec.title}" is not marked "human needed".`);
       store.setHumanNeeded(spec.id, undefined);
+      context.changes?.push(`cleared the "human needed" mark of "${spec.title}"`);
       const cleared = store.getSpec(spec.id)!;
       store.saveSpec({ ...cleared, ...replacesDamaged(spec, cleared) });
       // A person resuming a spec that a limit stopped starts its count again.

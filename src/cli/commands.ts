@@ -582,7 +582,7 @@ export async function act(ctx: CommandContext): Promise<number> {
     while (store.running.size > 0 || runInProgress(app.runtime.context)) await new Promise((resolve) => setTimeout(resolve, 200));
     report.running = 0;
     // A running workspace would share the change on its own; here it is done at once.
-    if (name !== 'sync.run' && !report.status?.startsWith('⚠')) shared = await shareNow();
+    if (name !== 'sync.run' && (report.applied || !report.status?.startsWith('⚠'))) shared = await shareNow();
   }
   const working = report.running > 0 ? ` An agent is still working on ${report.running} spec${report.running === 1 ? '' : 's'}; render again to see the result.` : '';
   // A failure message goes to stderr; the exit code is 1 only when nothing was applied.

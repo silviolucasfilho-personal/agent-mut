@@ -1,9 +1,10 @@
 // The built-in agents of this machine's settings and panels: the provider and model of the Ask box,
 // agent drafts and agent screens, and the closing of panels.
 
+import { refusedRequest } from '../../core/failures.ts';
 import { describeAssistant, effectiveAssistant, readAssistantChoice } from '../assistant-setting.ts';
 import { SETTINGS_SURFACE } from '../dashboard.ts';
-import { textOf } from '../runtime.ts';
+import { failAction, textOf } from '../runtime.ts';
 import type { Agent, Context } from '../runtime.ts';
 
 // ---------------------------------------------------------------------------
@@ -21,6 +22,7 @@ export function saveAssistant(context: Context, input: Record<string, unknown>):
   const choice = readAssistantChoice(input);
   context.store.setAssistant(choice);
   const described = describeAssistant(context.llm, choice.harness, choice.model);
+  context.changes?.push(`chose ${described} for the Ask box, agent drafts and agent screens`);
   context.store.log('settings', `the Ask box, agent drafts and agent screens now use ${described}`);
   return described;
 }
@@ -45,6 +47,12 @@ export const surfaceAgent: Agent = {
   name: 'surface',
   description: 'Closes panels.',
   actions: {
-    close: (input, { dashboard }) => dashboard.closeSurface(textOf(input, 'surfaceId', 80)),
+    close: (input, context) => {
+      const { dashboard, surfaces } = context;
+      const id = textOf(input, 'surfaceId', 80);
+      dashboard.closeSurface(id);
+      // A surface that is still there is one that cannot be closed; one that was never there is closed already.
+      if (surfaces.has(id)) failAction(context, 'surface', refusedRequest({ outcome: 'nothing' }, { reason: 'This part of the app cannot be closed.' }));
+    },
   },
 };

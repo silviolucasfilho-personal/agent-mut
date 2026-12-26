@@ -52,6 +52,8 @@ export { ARCHIVE_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE, SETTINGS_SURFACE, TR
 export const APP_SURFACE = 'app';
 export const EDITOR_SURFACE = 'spec_editor';
 export const ANSWER_SURFACE = 'spec_answers';
+/** Why a request of the Spec panel is refused when the panel of that spec is not the open one. */
+export const PANEL_NOT_OPEN = 'The panel of that spec is not open.';
 export const CHAT_SURFACE = 'chat';
 export const RUN_REPORT_SURFACE = 'run_report';
 /** The line under the last message of the chat panel while the chat answers. */
@@ -363,12 +365,16 @@ export class Dashboard {
    * comes, and a failure is one sentence (`TRACES_UNREADABLE`, `TRACES_SLOW` or the rate-limit message), inside the
    * section only.
    */
-  async readTraces(id: string, cost = false): Promise<void> {
+  async readTraces(id: string, cost = false): Promise<string | undefined> {
     const spec = this.store.getSpec(id);
     if (!spec) throw new Error('That spec no longer exists.');
-    if (!this.traceReads) return this.status(TRACES_UNREADABLE);
-    // Only the open panel has a section to fill.
-    if (this.editingSpec !== id || spec.issue === undefined) return;
+    if (!this.traceReads) {
+      this.status(TRACES_UNREADABLE);
+      return undefined;
+    }
+    // Only the open panel has a section to fill. What is returned says why nothing was read.
+    if (this.editingSpec !== id) return PANEL_NOT_OPEN;
+    if (spec.issue === undefined) return 'The spec has no GitHub issue, so it has no traces.';
     const count = ++this.traceReadCount;
     // The rows stay while their costs are read.
     if (cost) this.surfaces.setData(EDITOR_SURFACE, '/traces/state', READING_LANGFUSE);
@@ -379,8 +385,12 @@ export class Dashboard {
       this.refreshPanelLines('spec-editor', EDITOR_SURFACE);
     }
     const read = await this.traceReads.rows(spec.issue, cost);
-    if (count !== this.traceReadCount || this.editingSpec !== id) return;
-    if (!read.ok) return this.surfaces.setData(EDITOR_SURFACE, '/traces', { state: read.message, rows: [] });
+    // A newer read, or a panel that was closed since: the person moved on.
+    if (count !== this.traceReadCount || this.editingSpec !== id) return undefined;
+    if (!read.ok) {
+      this.surfaces.setData(EDITOR_SURFACE, '/traces', { state: read.message, rows: [] });
+      return undefined;
+    }
     const { rows } = read.value;
     const shownRows = rows.map(traceRowData);
     const data = tracesData(tracesState(rows.length), shownRows, read.value, 'section');
@@ -388,6 +398,7 @@ export class Dashboard {
     this.readTraceRows = { id, rows: shownRows };
     this.surfaces.setData(EDITOR_SURFACE, '/traces', { ...data, rows: viewTraceRows(this.readTraceRows.rows, this.viewChanges('spec-editor')), showCosts: rows.length > 0 ? [{ id }] : [] });
     this.refreshPanelLines('spec-editor', EDITOR_SURFACE);
+    return undefined;
   }
 
   /**
