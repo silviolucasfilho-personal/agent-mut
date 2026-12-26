@@ -1,8 +1,8 @@
 // The built-in agent behind the Ask box: it turns a request in plain language into operations
 // on the flow, specs, agents and settings, and into generated interfaces.
 
-import { validateComponents } from '../../a2ui/catalog.ts';
 import type { Component } from '../../a2ui/protocol.ts';
+import { keepCritics } from '../../core/flow.ts';
 import { cutText } from '../../core/local-paths.ts';
 import { assistantRequest } from '../assistant-setting.ts';
 import { recordStep, requireAdminStep } from '../step-trace.ts';
@@ -39,8 +39,9 @@ export const ASSISTANT_SCHEMA = {
                 agent: { type: 'string' },
                 wipLimit: { type: 'integer' },
                 closes: { type: 'boolean' },
-                critics: { type: 'array', items: { type: 'string' } },
-                criticRounds: { type: 'integer' },
+                // Null is allowed: a provider that requires every field must be able to leave these as they are.
+                critics: { anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'null' }], description: 'Null keeps the column\'s critics; [] removes them all.' },
+                criticRounds: { anyOf: [{ type: 'integer' }, { type: 'null' }], description: 'Null keeps the column\'s critic rounds.' },
               },
               required: ['title'],
             },
@@ -75,7 +76,7 @@ export function assistantSystem(): string {
     'Turn the request into operations. Use as few as the request needs; use none when it only asks a question you can answer in `reply`.',
     '',
     'Operations:',
-    '- {"op":"setFlow","columns":[{"id","title","agent","wipLimit","closes","critics","criticRounds"}]} replaces all columns. Keep the `id` of each column that stays so its specs stay in it; leave `id` out for new columns. `agent` must name an existing agent or one you create in an earlier saveAgent. At most one column should have "closes": true (it closes the GitHub issue). `critics` lists the names of existing critic agents for a column that has an agent; keep the `critics` of the columns you keep.',
+    '- {"op":"setFlow","columns":[{"id","title","agent","wipLimit","closes","critics","criticRounds"}]} replaces all columns. Keep the `id` of each column that stays so its specs stay in it; leave `id` out for new columns. `agent` must name an existing agent or one you create in an earlier saveAgent. At most one column should have "closes": true (it closes the GitHub issue). `critics` lists the names of existing critic agents for a column that has an agent, and `criticRounds` how many times they may send the work back. Leave both out (or null) to keep what a column has; `"critics":[]` removes its critics.',
     '- {"op":"createSpec","title","body","column"} creates a spec; `column` is a column id and defaults to the first column.',
     '- {"op":"updateSpec","id","title","body","column"} changes a spec; give only what changes. Changing `column` moves the card.',
     '- {"op":"saveAgent","name","description","instructions"} creates or replaces an agent that receives a spec and returns the rewritten spec. You cannot give an agent tools; only the user can, in the Agents tab, and an agent you save has none.',
@@ -123,7 +124,7 @@ export function applyOperation(context: Context, operation: Record<string, unkno
   switch (operation.op) {
     case 'setFlow': {
       if (!Array.isArray(operation.columns)) throw new Error('setFlow needs columns');
-      applyFlow(context, operation.columns, 'changed the flow at the assistant\'s request');
+      applyFlow(context, keepCritics(operation.columns, store.flow.columns), 'changed the flow at the assistant\'s request');
       return `set the flow to ${store.flow.columns.map((c) => c.title).join(' → ')}`;
     }
     case 'createSpec': {
@@ -154,12 +155,10 @@ export function applyOperation(context: Context, operation: Record<string, unkno
       return 'opened the settings';
     case 'setAssistant':
       return `chose ${saveAssistant(context, { harness: operation.harness, model: operation.model })} for the Ask box`;
-    case 'showSurface': {
-      const problems = validateComponents(operation.components, { requireRoot: true });
-      if (problems.length > 0) throw new Error(`the generated interface was rejected: ${problems.slice(0, 3).join('; ')}`);
+    case 'showSurface':
+      // Checked there, as every generated screen is.
       dashboard.showGenerated(operation.components as Component[], undefined, { source: 'ask' });
       return 'opened a generated panel';
-    }
     case 'openScreen':
       // A saved screen, as it was saved: no generation.
       return `opened the saved screen "${dashboard.openScreenNamed(text('name') ?? '').name}"`;

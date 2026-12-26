@@ -212,6 +212,9 @@ class Renderer {
     const component = this.byId.get(id);
     if (!component || depth > MAX_DEPTH) return [];
     const nested = (child: string, childScope: string): string[] => this.block(child, childScope, depth + 1);
+    // Set by agent-mut on a list with a view: not empty while the view hides every row.
+    const hidden = this.text(component.hiddenText, scope);
+    if (hidden && this.children(component, scope).length === 0) return [`_${oneLine(hidden)}_`];
     switch (component.component) {
       case 'Text': {
         const raw = this.text(component.text, scope).trim();

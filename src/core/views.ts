@@ -2,19 +2,18 @@
 // screen is a generated screen (the Ask box's `showSurface`, the chat's `screen`) stored under a name, one JSON file
 // per screen in `.agent-mut/views/screens/`. Sync shares the views through one issue (see `github/views-issue.ts`).
 //
-// A stored view is not trusted: every read checks it again with the catalog validator and the action limit of a
-// generated screen. A file that fails gives a one-line note instead of the screen, and is written to the log once;
+// A stored view is not trusted: every read checks it again with the check of a generated screen (`screen-check.ts`).
+// A file that fails gives a one-line note instead of the screen, and is written to the log once;
 // a bad file never throws past this store.
 
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component } from '../a2ui/protocol.ts';
-import { screenActionProblems } from '../agents/actions/screen.ts';
-import { SYSTEM_PREFIX, validateChanges } from './customize.ts';
+import { validateChanges } from './customize.ts';
 import type { Change } from './customize.ts';
 import { cutText } from './local-paths.ts';
+import { screenMessage, screenProblems } from './screen-check.ts';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -57,14 +56,12 @@ export function savedAtLabel(savedAt: string): string {
   return Number.isNaN(time) ? '' : `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 }
 
-/** The first problem of a screen's components, or undefined when they may be shown: the catalog check, then the action limit. */
+/**
+ * Every problem of a screen's components in one text, or undefined when they may be stored: the check of a generated
+ * screen without its bindings, which need the data and are checked when the screen is saved or opened.
+ */
 export function screenProblem(components: unknown): string | undefined {
-  const problems = validateComponents(components, { requireRoot: true });
-  if (problems.length > 0) return problems[0];
-  // The ids that start with `sys_` are agent-mut's own controls (Customize, Reset): a stored screen cannot use them.
-  const reserved = (components as Component[]).find((component) => component.id.startsWith(SYSTEM_PREFIX));
-  if (reserved) return `"${reserved.id}" uses an id that is reserved for agent-mut's controls`;
-  return screenActionProblems(components)[0];
+  return screenProblems(components).join('; ') || undefined;
 }
 
 export class ViewStore {
@@ -131,7 +128,7 @@ export class ViewStore {
   save(input: { name: unknown; source: ScreenSource; components: Component[] }): ScreenEntry {
     const name = this.checkName(input.name);
     const problem = screenProblem(input.components);
-    if (problem) throw new Error(`The screen cannot be saved: ${problem}.`);
+    if (problem) throw new Error(screenMessage([problem]));
     const entry: ScreenEntry = { id: randomUUID().slice(0, 13).toLowerCase(), name, source: input.source, savedAt: new Date().toISOString(), components: input.components };
     this.write(entry);
     return entry;
@@ -142,7 +139,7 @@ export class ViewStore {
     const entry = this.get(id);
     if (!entry) throw new Error(NO_SAVED_SCREEN);
     const problem = screenProblem(components);
-    if (problem) throw new Error(`The screen cannot be saved: ${problem}.`);
+    if (problem) throw new Error(screenMessage([problem]));
     const updated = { ...entry, components };
     this.write(updated);
     return updated;

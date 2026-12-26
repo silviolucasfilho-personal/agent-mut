@@ -133,7 +133,7 @@ test('the assistant applies operations and shows only valid generated interfaces
   assert.deepEqual((generated[0]!.dataModel as { specs: Array<{ title: string }> }).specs.map((s) => s.title), ['Search']);
   const log = store.activity().map((e) => e.message).join('\n');
   assert.match(log, /there is no column "nowhere"/);
-  assert.match(log, /generated interface was rejected: "root": unknown component "Html"/);
+  assert.match(log, /The screen could not be built: "root": unknown component "Html"/);
 });
 
 test('the generating count goes 0 → 1 → 2 → 1 → 0 and also drops when a generation fails', async () => {

@@ -128,7 +128,8 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
 };
 
 // `view` is checked apart (`viewProblems`): it is allowed only on a list bound to the specs of a generated screen.
-const COMMON_PROPS = new Set(['id', 'component', 'weight', 'view']);
+// `hiddenText` is set by agent-mut on a list with a view (`bindViews`), and is not described to the model.
+const COMMON_PROPS = new Set(['id', 'component', 'weight', 'view', 'hiddenText']);
 /** The path of the data a `view` of a generated component works on. */
 export const VIEWED_PATH = '/specs';
 // UAX #31 identifier, as the A2UI specification requires for component ids.

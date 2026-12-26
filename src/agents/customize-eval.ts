@@ -93,7 +93,7 @@ const mapOf = (components: Component[]): Map<string, Component> => new Map(compo
 
 /** The properties that are not looked at as they are: ids, what a press sends, and what is handled apart. */
 const NOT_DRAWN = new Set([
-  ...['id', 'child', 'children', 'tabs', 'action', 'dropAction', 'dragData', 'view', 'disabledFor', '@accessibility', 'emptyText'],
+  ...['id', 'child', 'children', 'tabs', 'action', 'dropAction', 'dragData', 'view', 'disabledFor', '@accessibility', 'emptyText', 'hiddenText'],
   // The style, read by `lookOf`.
   ...['weight', 'variant', 'plain', 'justify', 'align', 'direction', 'axis', 'tone', 'displayStyle'],
   // The words, read as the renderer writes them.
@@ -138,6 +138,8 @@ export function draw(components: Component[], root: string, data: Json): { conte
     } else if (typeof component.child === 'string') at.push([component.child, scope]);
     const children = at.map(([child, childScope]) => walk(child, childScope, depth + 1)).filter((child): child is Json => child !== undefined);
     if (children.length > 0) node.children = children;
+    const hidden = children.length === 0 ? textOf(read(component.hiddenText as Json | undefined)) : '';
+    if (hidden) node.hiddenText = hidden;
     if (Array.isArray(component.tabs)) {
       node.tabs = component.tabs.filter(isObject).map((tab) => ({ title: read(tab.title), child: walk(String(tab.child), scope, depth + 1) ?? null }));
     }
@@ -152,7 +154,7 @@ export function draw(components: Component[], root: string, data: Json): { conte
       case 'Row':
       case 'Column':
       case 'Card':
-        if (children.length === 0) return undefined;
+        if (children.length === 0 && !hidden) return undefined;
         break;
       case 'List':
         if (children.length === 0) empty('List');
@@ -553,6 +555,20 @@ export function outcomeOf({ accepted, refused }: Evaluation, cannotDo: string[])
 /** The outcome in one text, for the answers that have no banner. */
 export function outcomeText({ lines, notApplied }: Outcome): string {
   return [lines.length > 0 ? `Changes: ${lines.join('; ')}.` : '', notApplied.length > 0 ? `Not applied: ${sentences(notApplied)}` : ''].filter(Boolean).join(' ');
+}
+
+/** What became of a hand-off to the chat, as its row says it. */
+export type HandOffOutcome = { kind: 'proposed' } | { kind: 'failed'; reason: string } | { kind: 'nothing' };
+
+export function handOffText(outcome: HandOffOutcome): string {
+  switch (outcome.kind) {
+    case 'proposed':
+      return 'The chat proposed it: see the chat.';
+    case 'failed':
+      return `Failed: ${outcome.reason.replace(/[.\s]+$/, '')}.`;
+    case 'nothing':
+      return 'There was nothing to propose.';
+  }
 }
 
 /** The answer when there is nothing to save: a reason for every operation and `cannotDo` entry. */

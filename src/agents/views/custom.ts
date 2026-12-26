@@ -88,6 +88,8 @@ export interface CustomizeReply {
   chat: boolean;
   /** The browser window that asked; absent for the answer to a chat message. */
   windowId?: string;
+  /** The hand-off to the chat that the text speaks of: its outcome replaces only the answer that still holds it. */
+  handOff?: symbol;
 }
 
 export const OPEN_CHAT_LABEL = 'Open the chat';

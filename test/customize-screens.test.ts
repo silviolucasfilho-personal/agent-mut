@@ -58,7 +58,7 @@ async function fixture() {
     source: 'ask',
     components: [
       { id: 'root', component: 'Column', children: ['note', 'list'] },
-      { id: 'note', component: 'TextField', label: 'Note', value: { '@path': '/note' } },
+      { id: 'note', component: 'TextField', label: 'Note', value: { '@path': '/settings/model' } },
       { id: 'list', component: 'List', children: { path: '/specs', componentId: 'row' } },
       { id: 'row', component: 'Text', text: { '@path': 'title' } },
     ],

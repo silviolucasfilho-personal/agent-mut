@@ -24,7 +24,7 @@ import {
 } from './chat-input.js';
 import { fieldValue, forget, forgetSent, keptSpec, leaveTab, listFields, merge, readPage, sentValues } from './fields.js';
 import { EMPTY_TEXT, lookOf } from './look.js';
-import { applyUpdate, createRedrawQueue, deepEqual, getPointer, keep, setPointer } from './redraw.js';
+import { absolutePointer as absolute, applyUpdate, createRedrawQueue, deepEqual, getPointer, keep, setPointer } from './redraw.js';
 import { createRequestStack } from './requests.js';
 import { startStream } from './stream.js';
 import { toggleExpanded, treeKey, visibleRows } from './tree.js';
@@ -125,8 +125,6 @@ document.addEventListener('keydown', (event) => {
 
 
 // --- JSON Pointer -----------------------------------------------------------
-
-const absolute = (pointer, scope) => (pointer.startsWith('/') ? pointer : `${scope}/${pointer}`);
 
 /** Replaces data bindings and function calls in a value with what they stand for. */
 function resolve(value, scope, surface) {
@@ -273,6 +271,9 @@ function flexContainer(className, component, scope, surface, depth) {
   if (look.justify) node.style.justifyContent = look.justify;
   if (look.align) node.style.alignItems = look.align;
   node.append(...renderChildren(component.children, scope, surface, depth));
+  // Set by agent-mut on a list with a view: not empty while the view hides every row.
+  const hidden = node.childElementCount === 0 ? textOf(resolve(component.hiddenText, scope, surface)) : '';
+  if (hidden) node.append(el('p', { class: 'empty' }, hidden));
   return node;
 }
 

@@ -71,6 +71,8 @@ const viewedLists = (components: Component[]): Array<{ id: string; view: DataVie
 
 /** The path where the rows of the component `id` with a view are kept in a generated surface. */
 const viewedPath = (id: string): string => `/views/${id}`;
+/** The key under `/views` of the text that says a view hides every row; no component id holds a `:`. */
+const hiddenKey = (id: string): string => `${id}:empty`;
 
 /**
  * The components as the renderer gets them: a component with a `view` lists `/views/<id>` instead of `/specs`, and has
@@ -80,7 +82,7 @@ export function bindViews(components: Component[]): Component[] {
   return components.map((component) => {
     if (viewedLists([component]).length === 0 || !component.children || typeof component.children !== 'object' || Array.isArray(component.children)) return component;
     const { view: _view, ...rest } = component;
-    return { ...rest, children: { ...component.children, path: viewedPath(component.id) } };
+    return { ...rest, children: { ...component.children, path: viewedPath(component.id) }, hiddenText: { '@path': viewedPath(hiddenKey(component.id)) } };
   });
 }
 
@@ -99,6 +101,8 @@ export function viewedRows(store: Store, apiKeySet: boolean, components: Compone
   for (const { id, view } of lists) {
     const kept = applyView(specs.map((spec) => ({ ...fieldsOf(spec), id: spec.id })), view, FIELDS.spec).items;
     rows[id] = kept.map((item) => byId.get(item.id as string)).filter((row): row is JsonObject => row !== undefined);
+    // Without any spec the list is empty by itself, and says what it always did.
+    rows[hiddenKey(id)] = kept.length === 0 && specs.length > 0 ? `The view hides all ${specs.length} items.` : '';
   }
   return rows;
 }

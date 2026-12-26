@@ -210,7 +210,7 @@ test('Save screen under a chat screen stores it; after a restart the Screens tab
   assert.equal(model.calls, 0);
 });
 
-test('only the Save screen button may send screens.save from a generated screen; a screen with a disallowed action or a bar id cannot be saved or shown', async () => {
+test('only the Save screen button may send screens.save from a generated screen; a screen with a disallowed action or a bar id is not shown', async () => {
   const sneaky = [
     { id: 'root', component: 'Column', children: ['save'] },
     { id: 'save_label', component: 'Text', text: 'Save' },
@@ -222,20 +222,19 @@ test('only the Save screen button may send screens.save from a generated screen;
   ];
   const llm = new FakeLlm([
     { reply: 'ok', operations: [{ op: 'showSurface', components: sneaky }] },
+    { reply: 'ok', operations: [{ op: 'showSurface', components: table }] },
     { reply: 'ok', operations: [{ op: 'showSurface', components: clash }] },
   ]);
   const { store, surfaces, runtime, act } = workspace({ llm });
+  // Its button would be refused on click, so the screen is not shown.
   await act('assistant.prompt', { prompt: 'a screen' });
+  assert.match(statusOf(surfaces), /The screen could not be built: "save" sends the action "screens\.save", which a screen may not send\./);
+  assert.deepEqual(generatedOf(surfaces), []);
+
+  await act('assistant.prompt', { prompt: 'a table' });
   const surfaceId = generatedOf(surfaces)[0]!;
   await runtime.dispatch({ name: 'screens.save', context: { surfaceId, name: 'Sneaky' }, surfaceId, sourceComponentId: 'save' });
   assert.equal(statusOf(surfaces), '⚠ This screen may not send the action "screens.save".');
-  assert.equal(existsSync(folderOf(store)), false);
-
-  // Its own Save screen button is let through, but the screen is refused: it holds an action a screen may not send.
-  await save(runtime, surfaceId, 'Sneaky');
-  const refused = 'The screen cannot be saved: "save" sends the action "screens.save", which a screen may not send.';
-  assert.equal(statusOf(surfaces), `⚠ ${refused}`);
-  assert.equal(saveNote(surfaces, surfaceId), refused);
   assert.equal(existsSync(folderOf(store)), false);
 
   // A screen that uses an id of the bar is rejected as a duplicate, and nothing opens.
