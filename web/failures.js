@@ -19,6 +19,24 @@ const isQuiet = (name) => name.startsWith('chat.') || CUSTOMIZE.includes(name);
 
 const textIn = (value) => (typeof value === 'string' && value.trim() !== '' ? value : undefined);
 
+/**
+ * Keeps one element per failure: `notes` is a Map of place -> { text, node } that stays between draws, so that an
+ * unchanged failure keeps its node (and with it the focus and a press in progress). Removes the nodes of what is gone
+ * or says something else, and returns `{ place, node }` for each failure of `list`, for the caller to put in place.
+ */
+export function keepNotes(notes, list, create) {
+  const texts = new Map(list.map((failure) => [failure.place, failure.text]));
+  for (const [place, note] of notes) {
+    if (texts.get(place) === note.text) continue;
+    note.node.remove();
+    notes.delete(place);
+  }
+  return list.map((failure) => {
+    if (!notes.has(failure.place)) notes.set(failure.place, { text: failure.text, node: create(failure) });
+    return { place: failure.place, node: notes.get(failure.place).node };
+  });
+}
+
 export function createFailures() {
   /** place -> { text, seq, stream?, under? } */
   const places = new Map();
@@ -26,6 +44,11 @@ export function createFailures() {
   const actions = new Map();
   let seq = 0;
   let outage = false;
+  /** During an outage: another tab has the stream, and it is the one that logs the lost connection. */
+  let loggedElsewhere = false;
+  /** The last write of the status line, and the last one that was a failure. */
+  let lastLine;
+  let lastFailureLine;
   /** Identical reports merge within one window; each handover closes it. */
   let mergeWindow = 0;
   let waiting = [];
@@ -37,6 +60,7 @@ export function createFailures() {
   };
 
   const queue = (text) => {
+    if (loggedElsewhere && text === CONNECTION_LOST) return;
     if (!waiting.some((report) => report.text === text && report.window === mergeWindow)) waiting.push({ text, window: mergeWindow });
   };
 
@@ -88,9 +112,19 @@ export function createFailures() {
     /** A request that is not an action and could not reach the server. */
     unreachable,
 
-    /** A write of the status line by the server: only a text that starts with ⚠ is a failure. */
-    status(line) {
-      if (typeof line !== 'string' || !line.startsWith('⚠')) return;
+    /**
+     * The status line of the server, from a write or (`written` false) from a snapshot: only a text that starts with
+     * ⚠ is a failure. The same failure is not reported again when it comes back after an empty line, which is how
+     * `agent-mut act` restores it, or when a snapshot repeats it.
+     */
+    status(line, written = true) {
+      if (typeof line !== 'string') return;
+      const previous = lastLine;
+      lastLine = line;
+      if (!line.startsWith('⚠')) return;
+      const again = line === lastFailureLine && (previous === '' || (!written && previous === line));
+      lastFailureLine = line;
+      if (again) return;
       const text = line.replace(/^⚠\s*/, '');
       // Shown already, next to a control or in the status line.
       if ([...places.values()].some((entry) => entry.text === text)) return;
@@ -156,16 +190,28 @@ export function createFailures() {
       prune(id, action);
     },
 
-    /** The stream has an error: said once per outage. */
-    streamError() {
-      if (outage) return;
-      outage = true;
-      unreachable(STATUS);
+    /**
+     * The stream has an error: said once per outage. `own`: this tab has the stream. The tabs that share the stream of
+     * another one show the message and leave the Activity log to that tab, so that one outage makes one entry. A tab
+     * that takes over the stream during the outage logs it, as the tab that had it may be gone.
+     */
+    streamError(own = true) {
+      if (!outage) {
+        outage = true;
+        loggedElsewhere = !own;
+        // An action that failed just before the stream did is the same loss.
+        if (!own) waiting = waiting.filter((report) => report.text !== CONNECTION_LOST || report.window !== mergeWindow);
+        unreachable(STATUS);
+      } else if (own && loggedElsewhere) {
+        loggedElsewhere = false;
+        queue(CONNECTION_LOST);
+      }
     },
 
     /** The stream is open: ends the outage and returns the waiting reports. */
     streamOpen() {
       outage = false;
+      loggedElsewhere = false;
       return take();
     },
 

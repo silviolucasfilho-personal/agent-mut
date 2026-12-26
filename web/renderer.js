@@ -22,7 +22,7 @@ import {
   shouldReopen,
   startingText,
 } from './chat-input.js';
-import { STATUS, createFailures } from './failures.js';
+import { STATUS, createFailures, keepNotes } from './failures.js';
 import { fieldValue, forget, forgetSent, keptSpec, leaveTab, listFields, merge, readPage, sentValues } from './fields.js';
 import { EMPTY_TEXT, lookOf } from './look.js';
 import { absolutePointer as absolute, applyUpdate, createRedrawQueue, deepEqual, getPointer, keep, setPointer } from './redraw.js';
@@ -43,7 +43,6 @@ const MAX_DEPTH = 40;
 const surfaces = new Map();
 const appHost = document.getElementById('app');
 const panelsHost = document.getElementById('panels');
-const connection = document.getElementById('connection');
 const generating = document.getElementById('generating');
 /** The pills of the actions that run 300 ms or more (see requests.js). */
 const requests = createRequestStack(document, document.getElementById('request-stack'));
@@ -177,8 +176,13 @@ function failureElement({ place, text }) {
       class: 'failure-close',
       'aria-label': 'Close message',
       title: 'Close message',
+      // render() puts the focus back by this key.
+      dataset: { key: `failure|${place}` },
+      // A control around it (a card) takes neither the keys that press this button nor the click.
+      onkeydown: (event) => {
+        if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+      },
       onclick: (event) => {
-        // A control around it (a card) is not pressed.
         event.stopPropagation();
         failures.close(place);
         drawFailures();
@@ -189,14 +193,18 @@ function failureElement({ place, text }) {
   return el('div', { class: 'failure-note', role: 'status' }, el('span', {}, text), close);
 }
 
+/** place -> the element on screen for its failure (see keepNotes). */
+const failureNotes = new Map();
+
 /** Puts each failure next to its control, or in the status line. Called after a render and after each change. */
 function drawFailures() {
-  for (const node of document.querySelectorAll('.failure-note')) node.remove();
   failures.fallback((place) => nodeOf(place) !== undefined);
-  for (const failure of failures.list()) {
-    const node = nodeOf(failure.place === STATUS ? STATUS_TEXT : failure.place);
-    if (node) node.after(failureElement(failure));
-    else failureHost.append(failureElement(failure));
+  for (const { place, node } of keepNotes(failureNotes, failures.list(), failureElement)) {
+    const anchor = nodeOf(place === STATUS ? STATUS_TEXT : place);
+    // A node that is in its place is not touched: moving it would drop the focus and be read out again.
+    if (anchor) {
+      if (anchor.nextSibling !== node) anchor.after(node);
+    } else if (node.parentNode !== failureHost) failureHost.append(node);
   }
 }
 
@@ -924,6 +932,8 @@ function render(surface) {
   // The chat field that is on screen stays the same node when the panel is drawn again (a refresh of the data).
   if (oldField) keepField(oldField, root.querySelector?.('[data-key^="chat_input|"]'), getPointer(surface.data, '/input'));
   surface.body.replaceChildren(root);
+  // Before the focus is put back, which may be on the close control of a failure.
+  drawFailures();
 
   const find = (key) => surface.body.querySelector(`[data-key="${CSS.escape(key)}"]`);
   for (const [key, top] of scrolls) {
@@ -952,7 +962,6 @@ function render(surface) {
       }
     }
   }
-  drawFailures();
 }
 
 function createSurface({ surfaceId, catalogId, components = [], dataModel = {} }) {
@@ -1016,11 +1025,8 @@ function closeSurface(surfaceId) {
 // Escape closes the topmost modal only; with no modal open it does nothing.
 document.addEventListener('keydown', (event) => closeTopmostOnEscape(document, event, closeSurface));
 
-/** The status line of the last snapshot or write: a snapshot that repeats it brings back no closed failure. */
-let lastStatus;
 function noteStatus(line, written) {
-  if (written || line !== lastStatus) failures.status(line);
-  lastStatus = line;
+  failures.status(line, written);
   drawFailures();
 }
 
@@ -1088,10 +1094,9 @@ startStream({
       console.error('agent-mut: could not apply a message', error);
     }
   },
-  onStatus: (status) => {
-    connection.hidden = status === 'open';
+  onStatus: (status, own) => {
     if (status === 'open') writeReports(failures.streamOpen());
-    else failures.streamError();
+    else failures.streamError(own);
     drawFailures();
   },
   getSnapshot,

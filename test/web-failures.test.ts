@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { unexpectedFailure } from '../src/core/failures.ts';
 import { Store } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
-import { CONNECTION_LOST, STATUS, UNEXPECTED, createFailures } from '../web/failures.js';
+import { CONNECTION_LOST, STATUS, UNEXPECTED, createFailures, keepNotes } from '../web/failures.js';
 import type { Answer, Failures } from '../web/failures.js';
 import { NoModelLlm, anyProgram, tempProject } from './helpers.ts';
 
@@ -79,6 +80,72 @@ test('one outage gives one message, and an error after a reconnect a new one', (
   failures.streamOpen();
   failures.streamError();
   assert.equal(at(failures, STATUS), CONNECTION_LOST);
+});
+
+test('one outage in several tabs is logged by the tab that has the stream only', () => {
+  const leader = createFailures();
+  const follower = createFailures();
+  leader.streamError(true);
+  follower.send('early', 'one', 'spec.create');
+  follower.answer('early', gone);
+  follower.streamError(false);
+  follower.send('late', 'two', 'spec.create');
+  follower.answer('late', gone);
+  assert.equal(at(follower, STATUS), CONNECTION_LOST);
+  assert.equal(at(follower, 'two'), CONNECTION_LOST);
+  assert.equal(leader.streamOpen().length, 1);
+  assert.deepEqual(follower.streamOpen(), []);
+});
+
+test('a tab that takes over the stream during an outage logs it', () => {
+  const failures = createFailures();
+  failures.streamError(false);
+  failures.close(STATUS);
+  failures.streamError(true);
+  failures.streamError(true);
+  assert.equal(shown(failures), 0);
+  assert.equal(failures.streamOpen().length, 1);
+});
+
+test('a status line that comes back after an empty one, as agent-mut act restores it, is not reported again', () => {
+  const failures = createFailures();
+  failures.status('⚠ X');
+  failures.close(STATUS);
+  failures.status('');
+  failures.status('⚠ X');
+  assert.equal(shown(failures), 0);
+  failures.report(STATUS, 'newer');
+  failures.status('');
+  failures.status('⚠ X');
+  failures.status('⚠ X', false);
+  assert.equal(at(failures, STATUS), 'newer');
+  // The same failure after progress, or another one after an empty line, is a new failure.
+  failures.status('Working…');
+  failures.status('⚠ X');
+  assert.equal(at(failures, STATUS), 'X');
+  failures.status('');
+  failures.status('⚠ Y');
+  assert.equal(at(failures, STATUS), 'Y');
+});
+
+test('a failure that did not change keeps its element; only what differs is removed or made', () => {
+  const removed: string[] = [];
+  const notes = new Map<string, { text: string; node: { remove(): void } }>();
+  const draw = (list: Array<{ place: string; text: string }>) =>
+    keepNotes(notes, list, ({ place, text }) => ({ remove: () => void removed.push(`${place}:${text}`) })).map((note) => note.node);
+  const [one, two] = draw([{ place: 'one', text: 'a' }, { place: 'two', text: 'b' }]);
+  const again = draw([{ place: 'one', text: 'a' }, { place: 'two', text: 'c' }]);
+  assert.equal(again[0], one);
+  assert.notEqual(again[1], two);
+  assert.deepEqual(removed, ['two:b']);
+  draw([]);
+  assert.deepEqual(removed, ['two:b', 'one:a', 'two:c']);
+});
+
+test('the close control keeps Enter and Space from the control around it', async () => {
+  const renderer = await readFile(new URL('../web/renderer.js', import.meta.url), 'utf8');
+  const element = renderer.slice(renderer.indexOf('function failureElement('), renderer.indexOf('function drawFailures('));
+  assert.match(element, /onkeydown: \(event\) => \{\s*if \(event\.key === 'Enter' \|\| event\.key === ' '\) event\.stopPropagation\(\);/);
 });
 
 test('each action that cannot reach the server shows the connection-lost message', () => {

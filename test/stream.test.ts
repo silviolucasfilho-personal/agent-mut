@@ -123,13 +123,17 @@ function browser() {
     const target = new EventTarget();
     const messages: string[] = [];
     const statuses: string[] = [];
+    const owns: boolean[] = [];
     const stream = startStream({
       EventSource: FakeEventSource,
       BroadcastChannel: options.channel === false ? undefined : FakeChannel,
       locks: options.locks === false ? undefined : locks,
       target,
       onMessage: (data) => void messages.push(data),
-      onStatus: (status) => void statuses.push(status),
+      onStatus: (status, own) => {
+        statuses.push(status);
+        owns.push(own);
+      },
       getSnapshot: () => options.surfaces ?? [],
     });
     const fire = (type: string, persisted?: boolean) => {
@@ -137,7 +141,7 @@ function browser() {
       if (persisted !== undefined) Object.defineProperty(event, 'persisted', { value: persisted });
       target.dispatchEvent(event);
     };
-    return { messages, statuses, stream, fire };
+    return { messages, statuses, owns, stream, fire };
   }
 
   const ofType = (type: ChannelMessage['type']) => posts.filter((post) => post.type === type);
@@ -336,6 +340,17 @@ test('a page restored from the back/forward cache starts its stream again; a pla
   assert.equal(page.sources.length, 4);
   assert.equal(page.sources[2]!.closed, true);
   assert.equal(page.sources[3]!.closed, false);
+});
+
+test('a status change says whether the stream is the tab\'s own or passed on by the leader', async () => {
+  const page = browser();
+  const leader = page.tab();
+  await settle();
+  const follower = page.tab();
+  await settle();
+  page.sources[0]!.fail();
+  await settle();
+  assert.deepEqual([leader.owns, follower.owns], [[true], [false]]);
 });
 
 test('the renderer starts the shared stream, opens no EventSource itself, and replaces a surface it gets again', async () => {

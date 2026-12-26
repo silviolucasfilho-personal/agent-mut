@@ -16,9 +16,10 @@ export const CHANNEL_NAME = 'agent-mut-stream';
 /**
  * Starts the stream of this tab and keeps it until the tab unloads. `deps` holds `EventSource`, `BroadcastChannel`
  * and `locks` (`navigator.locks`; either of the last two may be missing), `target` (the window, for `pagehide`,
- * `beforeunload` and `pageshow`), `onMessage(data)` with the text of each message, `onStatus('open' | 'error')` and
- * `getSnapshot()`, the messages that rebuild the surfaces of this tab. Returns `{ stop }`, which `pagehide` and
- * `beforeunload` call too; a page restored from the back/forward cache starts again.
+ * `beforeunload` and `pageshow`), `onMessage(data)` with the text of each message, `onStatus('open' | 'error', own)`
+ * (`own`: the stream is this tab's, not passed on by the leader) and `getSnapshot()`, the messages that rebuild the
+ * surfaces of this tab. Returns `{ stop }`, which `pagehide` and `beforeunload` call too; a page restored from the
+ * back/forward cache starts again.
  */
 export function startStream(deps) {
   const { EventSource: Source, BroadcastChannel: Channel, locks, target, onMessage, onStatus, getSnapshot } = deps;
@@ -37,7 +38,7 @@ export function startStream(deps) {
     const status = (value) => {
       if (current.stopped) return;
       if (leader) send(current, { type: 'status', status: value });
-      onStatus(value);
+      onStatus(value, true);
     };
     source.onopen = () => status('open');
     source.onerror = () => status('error');
@@ -57,7 +58,7 @@ export function startStream(deps) {
       return;
     }
     if (message.type === 'message' && typeof message.data === 'string') onMessage(message.data);
-    else if (message.type === 'status' && (message.status === 'open' || message.status === 'error')) onStatus(message.status);
+    else if (message.type === 'status' && (message.status === 'open' || message.status === 'error')) onStatus(message.status, false);
     else if (message.type === 'snapshot' && !current.synced && Array.isArray(message.messages)) {
       // Only the first snapshot: the later ones answer other new tabs, and this one is already in step.
       current.synced = true;
