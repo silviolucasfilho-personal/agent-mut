@@ -22,8 +22,9 @@ import {
   shouldReopen,
   startingText,
 } from './chat-input.js';
+import { fieldValue, forget, keptSpec, leaveTab, listFields, markSent, merge, readPage, submittedPaths, written } from './fields.js';
 import { EMPTY_TEXT, lookOf } from './look.js';
-import { applyUpdate, createRedrawQueue, getPointer, keep, setPointer } from './redraw.js';
+import { applyUpdate, createRedrawQueue, deepEqual, getPointer, keep, setPointer } from './redraw.js';
 import { createRequestStack } from './requests.js';
 import { startStream } from './stream.js';
 import { toggleExpanded, treeKey, visibleRows } from './tree.js';
@@ -33,7 +34,11 @@ const APP_SURFACE = 'app';
 const DRAG_TYPE = 'application/x-agent-mut-card';
 const MAX_DEPTH = 40;
 
-/** surfaceId -> { id, catalogId, components: Map, data, host, body, ui: Map } */
+/**
+ * surfaceId -> { id, catalogId, components: Map, data, server, record, page, fieldKeys: Map, host, body, ui: Map }.
+ * `data` is what is drawn and sent, typed values included; `server` is the data as the agents sent it. `record`,
+ * `page` (what each field holds, by key) and `fieldKeys` (by component and scope) are for typed text (see fields.js).
+ */
 const surfaces = new Map();
 const appHost = document.getElementById('app');
 const panelsHost = document.getElementById('panels');
@@ -174,6 +179,9 @@ function reportTab(surface, title) {
 function fire(action, component, scope, surface, extra = {}) {
   const eventSpec = action?.event;
   if (!eventSpec || typeof eventSpec.name !== 'string') return;
+  surface.record = markSent(readPage(surface.record, surface.page), submittedPaths(action, scope));
+  // Cancel and Discard of Customize also discard the request that was typed.
+  if (eventSpec.name === 'screens.discard') forgetFields(surface, Object.keys(surface.record).filter((key) => surface.record[key].pointer === '/customize/request'));
   sendAction(surface, component.id, eventSpec.name, { ...(resolve(eventSpec.context ?? {}, scope, surface) ?? {}), ...extra });
 }
 
@@ -249,7 +257,31 @@ function writeBinding(component, scope, surface, value, rerender = false) {
   const binding = component.value;
   if (!binding || typeof binding['@path'] !== 'string') return;
   surface.data = setPointer(surface.data, absolute(binding['@path'], scope), value);
+  const key = surface.fieldKeys.get(keyOf(component, scope));
+  if (key !== undefined) surface.page[key] = fieldValue(component.component, value);
   if (rerender) render(surface);
+}
+
+/** Drops what was typed in the fields `keys`: they show the server's value again. */
+function forgetFields(surface, keys) {
+  const { values, record } = forget(surface.record, keys);
+  surface.record = record;
+  Object.assign(surface.page, values);
+}
+
+/** Before a redraw: puts into the data model the value each field on screen is to show, typed text included. */
+function restoreFields(surface) {
+  const { fields, preview } = listFields(surface.components, surface.server, surface.id, (at) => surface.ui.get(at) ?? 0);
+  // The chat's message field keeps its own text (see chat-input.js).
+  const own = fields.filter((field) => !(surface.id === CHAT_SURFACE && field.at.startsWith('chat_input|')));
+  const { values, record } = merge(surface.record, surface.page, own, { temporary: preview });
+  surface.record = record;
+  surface.page = values;
+  surface.fieldKeys = new Map(own.map((field) => [field.at, field.key]));
+  for (const field of own) {
+    if (deepEqual(fieldValue(field.kind, getPointer(surface.data, field.pointer)), values[field.key])) continue;
+    surface.data = setPointer(surface.data, field.pointer, structuredClone(values[field.key]));
+  }
 }
 
 // --- Mermaid ----------------------------------------------------------------
@@ -357,6 +389,8 @@ const renderers = {
     // The chat is sent the tab that is open: told once per change, so that "here" in a message means this tab.
     if (surface.id === APP_SURFACE && component.id === 'main_tabs' && tabs[active]) reportTab(surface, textOf(resolve(tabs[active].title, scope, surface)));
     const select = (index, focus) => {
+      // Leaving a tab discards what was typed in it.
+      if (index !== active) surface.record = leaveTab(surface.record, tabs[index].child);
       surface.ui.set(key, index);
       // At once, not through a batch: the new tab shows within the frame, and a later batch keeps it (it reads `ui`).
       redraws.now(surface);
@@ -783,6 +817,7 @@ function render(surface) {
   // Measured before the update: whether each list with `stickToEnd` was at (or within a few pixels of) its end.
   const atEnd = new Map([...surface.body.querySelectorAll('[data-stick-end]')].map((n) => [n.dataset.key, { end: isAtEnd(n), left: n.scrollLeft }]));
 
+  restoreFields(surface);
   const root = surface.components.has('root') ? renderComponent('root', '', surface) : el('p', { class: 'empty' }, 'Waiting for the agents…');
   // The chat field that is on screen stays the same node when the panel is drawn again (a refresh of the data).
   if (oldField) keepField(oldField, root.querySelector?.('[data-key^="chat_input|"]'), getPointer(surface.data, '/input'));
@@ -836,7 +871,8 @@ function createSurface({ surfaceId, catalogId, components = [], dataModel = {} }
     const close = el('button', { type: 'button', class: 'panel-close', 'aria-label': 'Close panel', title: 'Close panel' }, '✕');
     host = placeSurface(document, panelsHost, surfaceId, el('aside', { class: 'panel' }, close, body), () => closeSurface(surfaceId));
   }
-  const surface = { id: surfaceId, catalogId, components: new Map(components.map((c) => [c.id, c])), data: dataModel ?? {}, host, body, ui: new Map() };
+  const data = dataModel ?? {};
+  const surface = { id: surfaceId, catalogId, components: new Map(components.map((c) => [c.id, c])), data, server: structuredClone(data), record: {}, page: {}, fieldKeys: new Map(), host, body, ui: new Map() };
   host.querySelector('.panel-close')?.addEventListener('click', () => closeSurface(surfaceId));
   surfaces.set(surfaceId, surface);
   document.body.classList.toggle('has-panels', panelsHost.childElementCount > 0);
@@ -884,9 +920,27 @@ function handle(message) {
   const update = message.updateComponents ?? message.updateDataModel;
   const surface = update && surfaces.get(update.surfaceId);
   if (!surface) return;
+  // Copied first: the page writes typed values into the objects of `data`.
+  const sent = message.updateDataModel && structuredClone(message.updateDataModel);
   // A message that changes nothing marks nothing: no redraw.
-  if (applyUpdate(surface, message)) redraws.mark(surface);
+  const changed = applyUpdate(surface, message);
+  if (sent) applyToServer(surface, sent, changed && sent.path === '/spec' && sent.value !== null && getPointer(surface.data, '/spec') !== message.updateDataModel.value);
+  if (changed) redraws.mark(surface);
   syncLoader();
+}
+
+/**
+ * Keeps the server's copy of the data. A write of a submitted field's value means the submit worked: what was typed
+ * in it is dropped. `kept`: the Spec panel kept a typed title or text over this write.
+ */
+function applyToServer(surface, update, kept) {
+  const path = update.path ?? '/';
+  const copy = { components: new Map(), data: surface.server };
+  applyUpdate(copy, { updateDataModel: kept ? { ...update, value: keptSpec(getPointer(surface.server, '/spec'), update.value) } : update });
+  surface.server = copy.data;
+  surface.record = readPage(surface.record, surface.page);
+  const stays = kept ? ['/spec/title', '/spec/body'] : [];
+  forgetFields(surface, written(surface.record, path).filter((key) => !stays.includes(surface.record[key].pointer)));
 }
 
 /**

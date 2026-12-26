@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { forget, keptSpec, leaveTab, listFields, markSent, merge, readPage, submittedPaths, written } from '../web/fields.js';
+import type { FieldRecord, FieldValue, FieldValues } from '../web/fields.js';
+
+// Which typed values a redraw keeps (web/fields.js), with plain objects and no page. Each redraw is fed the values
+// that the previous merge showed, unless a test simulates an edit.
+
+const field = (key: string, value: FieldValue) => ({ key, value, pointer: `/${key}` });
+type Page = { record: FieldRecord; values: FieldValues };
+const first = (fields: ReturnType<typeof field>[]): Page => merge({}, {}, fields);
+const redraw = (page: Page, fields: ReturnType<typeof field>[], temporary = false): Page => merge(page.record, page.values, fields, { temporary });
+const type = (page: Page, key: string, value: FieldValue): Page => ({ record: page.record, values: { ...page.values, [key]: value } });
+
+test('a typed value is kept over two redraws, and an untouched field takes the new value', () => {
+  let page = type(first([field('a', ''), field('b', 'old')]), 'a', 'typed');
+  for (let count = 0; count < 2; count++) page = redraw(page, [field('a', ''), field('b', 'new')]);
+  assert.deepEqual(page.values, { a: 'typed', b: 'new' });
+});
+
+test('a typed field whose server value changed takes the server value', () => {
+  let page = type(first([field('a', 'one')]), 'a', 'typed');
+  page = redraw(page, [field('a', 'two')]);
+  assert.deepEqual(page.values, { a: 'two' });
+  assert.deepEqual(redraw(page, [field('a', 'two')]).values, { a: 'two' });
+});
+
+test('a value typed back to the drawn one counts as untouched', () => {
+  let page = redraw(type(first([field('a', 'one')]), 'a', 'typed'), [field('a', 'one')]);
+  page = redraw(type(page, 'a', 'one'), [field('a', 'two')]);
+  assert.deepEqual(page.values, { a: 'two' });
+});
+
+test('a field that disappears on a normal render is dropped, and does not come back with its text', () => {
+  const page = redraw(type(first([field('a', '')]), 'a', 'typed'), []);
+  assert.deepEqual(page.record, {});
+  assert.deepEqual(redraw(page, [field('a', '')]).values, { a: '' });
+});
+
+test('checkboxes and pickers are kept as their values', () => {
+  let page = first([field('box', false), field('pick', [])]);
+  page = redraw(type(type(page, 'box', true), 'pick', ['x']), [field('box', false), field('pick', [])]);
+  assert.deepEqual(page.values, { box: true, pick: ['x'] });
+});
+
+test('a preview with a new value, then cancelled, shows the original of an untouched field and the text of a typed one', () => {
+  const drawn = [field('a', 'original'), field('b', 'original')];
+  let page = type(first(drawn), 'b', 'typed');
+  page = redraw(page, [field('a', 'previewed'), field('b', 'previewed')], true);
+  assert.deepEqual(page.values, { a: 'previewed', b: 'previewed' });
+  page = redraw(page, drawn);
+  assert.deepEqual(page.values, { a: 'original', b: 'typed' });
+});
+
+test('typed text is kept across open, preview and cancel, and what is typed during a preview is kept on cancel', () => {
+  const drawn = [field('a', ''), field('b', '')];
+  let page = redraw(type(first(drawn), 'a', 'before'), drawn);
+  page = redraw(redraw(page, drawn, true), drawn, true);
+  assert.equal(page.values.a, 'before');
+  page = redraw(type(page, 'b', 'during'), drawn, true);
+  assert.deepEqual(redraw(page, drawn).values, { a: 'before', b: 'during' });
+});
+
+test('a field that a preview hides keeps its text when the preview is cancelled, and loses it when it is applied', () => {
+  const drawn = [field('a', '')];
+  const hidden = redraw(type(first(drawn), 'a', 'typed'), [], true);
+  assert.deepEqual(redraw(hidden, drawn).values, { a: 'typed' });
+  const applied = redraw(hidden, []);
+  assert.deepEqual(applied.record, {});
+  assert.deepEqual(redraw(applied, drawn).values, { a: '' });
+});
+
+test('a submitted field comes back empty, and text typed in it afterwards is kept', () => {
+  const drawn = [field('a', '')];
+  let page = redraw(type(first(drawn), 'a', 'sent'), drawn);
+  const forgotten = forget(page.record, ['a']);
+  assert.deepEqual(forgotten.values, { a: '' });
+  page = redraw({ record: forgotten.record, values: { ...page.values, ...forgotten.values } }, drawn);
+  assert.deepEqual(page.values, { a: '' });
+  assert.deepEqual(redraw(type(page, 'a', 'next'), drawn).values, { a: 'next' });
+});
+
+test('a sent field is forgotten only once the server writes it, and typing again takes the mark off', () => {
+  const page = type(first([{ key: 'a', value: '', pointer: '/draft/title' }]), 'a', 'typed');
+  const action = { event: { name: 'spec.create', context: { title: { '@path': '/draft/title' } } } };
+  const record = markSent(readPage(page.record, page.values), submittedPaths(action, ''));
+  assert.deepEqual(written(record, '/status'), []);
+  assert.deepEqual(written(record, '/draft/title'), ['a']);
+  assert.deepEqual(written(record, '/draft'), ['a']);
+  assert.deepEqual(written(readPage(record, { a: 'typed more' }), '/draft'), []);
+});
+
+test('the paths of an action are its bindings in their scope, and the form that Edit fills', () => {
+  const rows = { event: { name: 'flow.remove', context: { id: { '@path': 'id' }, columns: { '@path': '/flow/columns' } } } };
+  assert.deepEqual(submittedPaths(rows, '/flow/columns/0'), ['/flow/columns/0/id', '/flow/columns']);
+  assert.deepEqual(submittedPaths({ event: { name: 'agent.edit', context: {} } }, ''), ['/agentDraft']);
+});
+
+test('leaving a tab forgets its fields only', () => {
+  const page = merge({}, {}, [{ ...field('a', ''), tab: 'one' }, { ...field('b', ''), tab: 'two' }, field('c', '')]);
+  assert.deepEqual(Object.keys(leaveTab(page.record, 'two')), ['b', 'c']);
+});
+
+test('a kept title and text of the Spec panel keep what was loaded in the server copy', () => {
+  assert.deepEqual(keptSpec({ title: 'A', body: 'B', loaded: 'L', taken: 1 }, { title: 'C', body: 'D', loaded: 'M', taken: 2 }), { title: 'A', body: 'B', loaded: 'L', taken: 2 });
+});
+
+test('two fields never share a key, also in repeated rows, and a row keeps its key when rows move or are relabelled', () => {
+  const components = new Map(
+    [
+      { id: 'root', component: 'Column', children: ['list', 'same', 'same'] },
+      { id: 'list', component: 'List', children: { path: '/rows', componentId: 'title', order: '/order' } },
+      { id: 'title', component: 'TextField', label: { '@path': 'name' }, value: { '@path': 'title' } },
+      { id: 'same', component: 'TextField', label: 'Twice', value: { '@path': '/x' } },
+    ].map((component) => [component.id, component]),
+  );
+  const keys = (data: unknown): string[] => listFields(components, data, 's').fields.map((one) => one.key);
+  const rows = [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }, { id: 'b', title: 'B again' }];
+  const before = keys({ rows, order: [0, 1, 2], x: '' });
+  assert.equal(new Set(before).size, 5);
+  const moved = keys({ rows: [{ id: 'b', title: 'Renamed' }, { id: 'b', title: 'B again' }, { id: 'a', title: 'A' }], order: [2, 0, 1], x: '' });
+  assert.deepEqual(moved, before);
+});

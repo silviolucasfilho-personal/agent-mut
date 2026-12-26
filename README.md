@@ -781,6 +781,10 @@ stored one with no changes is ignored and removed:
 - **Try again** reopens the field with the same request.
 - **Discard** closes the preview. Nothing is stored.
 
+Text that you typed in a field and did not save stays while you open, preview or cancel Customize, on tabs, panels and
+saved screens. It is dropped when the value of that field changes for another reason (the new value is shown), when
+you save or submit it, and when you close the panel or leave the tab. It is not kept across a reload of the page.
+
 From a shell or a coding harness the list of changes can be written directly, with no model call:
 `agent-mut act screens.apply '{"screen":"board","changes":[{"op":"hide","target":"iteration_row"}]}'`. It goes through the
 same evaluation as a model-written one: only the accepted changes are stored, and a list that would change nothing you
@@ -1935,6 +1939,7 @@ src/a2ui/                          protocol types, the catalog and its validator
 src/a2ui/markdown.ts               the Markdown renderer behind `agent-mut render`
 src/core/files.ts                  the Markdown files of the Files tab: which may be read, the list and one file
 web/markdown-view.js               the renderer of a Markdown file, to HTML and to safe Markdown
+web/fields.js                      which typed, unsaved values a redraw keeps
 src/core/                          the flow model and the local store
 src/github/                        `gh` wrapper, the issue sync and its automatic schedule
 ```
