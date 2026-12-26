@@ -5,6 +5,7 @@ import type { FailureKind, ProgramLookup } from '../src/agents/harness.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
 import { configOf } from '../src/cli/config.ts';
+import { modelUnavailable } from '../src/core/failures.ts';
 import { Store } from '../src/core/store.ts';
 import { parseAgentIssue, renderAgentIssue } from '../src/github/agent-issue.ts';
 import { syncAll } from '../src/github/sync.ts';
@@ -158,11 +159,14 @@ test('any other failure does not fall back', async () => {
   assert.deepEqual([line.harness, line.model, line.outcome], ['claude', 'm1', 'failed']);
 });
 
-test('when no harness of the list can run, the step fails and names each one', async () => {
+test('when no harness of the list can run, the step fails and the server log names each one', async (t) => {
+  const written = t.mock.method(process.stderr, 'write', () => true);
   const llm = new Failing({ claude: new HarnessError('not logged in', 'not-signed-in'), agy: new HarnessError('quota exceeded', 'out-of-credit') });
   const { line } = await step(llm);
   assert.equal(line.outcome, 'failed');
-  assert.match(line.reason!, /No harness of the list can run\. Claude Code: not logged in; Google Antigravity: quota exceeded/);
+  assert.equal(line.reason, modelUnavailable({ outcome: 'nothing' }).text);
+  const serverLog = written.mock.calls.map((call) => String(call.arguments[0])).join('');
+  assert.match(serverLog, /No harness of the list can run\. Claude Code: not logged in; Google Antigravity: quota exceeded/);
 });
 
 test('long errors are shortened, so that the reason of a step keeps every harness name', async () => {
@@ -183,5 +187,5 @@ test('a single harness fails as before', async () => {
   const { line } = await step(llm, anyProgram, true);
   assert.equal(llm.requests.length, 1);
   assert.deepEqual([line.harness, line.outcome], ['claude', 'failed']);
-  assert.match(line.reason!, /^writer failed: not logged in$/);
+  assert.equal(line.reason, modelUnavailable({ outcome: 'nothing' }).text);
 });

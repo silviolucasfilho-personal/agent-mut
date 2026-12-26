@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { runColumnAgentOutcome } from '../src/agents/builtin.ts';
 import type { LlmMeta, LlmRequest, WorkRequest, WorkResult } from '../src/agents/llm.ts';
 import { DEFAULT_LIMITS } from '../src/agents/run.ts';
+import { unexpectedFailure } from '../src/core/failures.ts';
 import { UsageSum, appendLedgerLine, filterEntries, formatEntries, ledgerPath, parseLedger, readLedgerFile, roundSeconds, cutReason } from '../src/core/ledger.ts';
 import type { CallEntry, LedgerEntry, StepEntry } from '../src/core/ledger.ts';
 import { Store } from '../src/core/store.ts';
@@ -235,7 +236,7 @@ test('a failed step, one that asks a person and one stopped by the budget each w
   await runColumnAgentOutcome(failing.runtime.context, failing.spec.id);
   const [failed] = steps(failing.store.steps());
   assert.equal(failed!.outcome, 'failed');
-  assert.match(failed!.reason ?? '', /no answer queued/);
+  assert.equal(failed!.reason, unexpectedFailure({ outcome: 'nothing' }).text);
   assert.equal(failed!.modelCalls, 1);
 
   const asking = planned(new FakeLlm([{ body: 'B.', comment: 'c', questions: [{ text: 'Which one?', kind: 'text' }] }]));

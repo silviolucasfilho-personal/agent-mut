@@ -200,7 +200,11 @@ export async function changeRepository(context: Context, spec: Spec, column: Col
         () => checkout.commit(`${spec.title}\n\n${reference}Written by the agent-mut agent "${agent.name}".\n`),
         (files) => ({ metadata: stepMetadata({ files: files.length }) }),
       );
-      if (committed.length > 0) commands.push('git commit');
+      if (committed.length > 0) {
+        commands.push('git commit');
+        const made = 'committed changes on a local branch';
+        if (!context.changes?.includes(made)) context.changes?.push(made);
+      }
       // An earlier run may have left commits on the branch that were never published.
       const { files, published } = await checkout.ahead();
       if (files.length === 0) {

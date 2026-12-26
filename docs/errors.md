@@ -4,8 +4,12 @@ How agent-mut words a failure, and where it shows and logs it. The messages are 
 Customize, the chat and the requests that would otherwise fail silently (an unusable answer of a model, an unknown
 action, a missing item, a failure after some changes) follow this standard, and so do saving a screen, saving a preview
 and opening a saved screen, and the refusals of the `spec`, `flow` (with budgets, rules, guardrails and checks),
-`agents`, `assistant`, `chat` and settings actions; other failures still show their own messages until they are changed
-to follow it.
+`agents`, `assistant`, `chat` and settings actions, and so do a failed step of a column's agent or of a critic and a
+failed action on an agent's screen; other failures still show their own messages until they are changed to follow it.
+
+A failed step shows the same message on the card, in the Activity log (after the spec's name) and in the issue comment.
+"What was changed" names what the step had saved when it failed. Failures of GitHub, and a step that was stopped on
+purpose or lost its claim, keep their own words for now.
 
 A validator says why it refuses by throwing a `Refusal` (`src/core/refusal.ts`) with a plain sentence. A model, a run
 and a sync read that sentence as it is; an action's caller gets it as the reason of a refused request, or as a missing

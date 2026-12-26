@@ -16,6 +16,7 @@ import { Bus } from '../src/bus/bus.ts';
 import { encodeComment, encodeStepComment, parseComment } from '../src/bus/marker.ts';
 import { localPaths } from '../src/cli/commands.ts';
 import { connect } from '../src/cli/connect.ts';
+import { unexpectedFailure } from '../src/core/failures.ts';
 import { cutReason } from '../src/core/ledger.ts';
 import { cutText, localRoots, replaceLocalPaths, stripLocalPaths, useProjectPaths } from '../src/core/local-paths.ts';
 import { Store } from '../src/core/store.ts';
@@ -217,11 +218,13 @@ test('a failed step, a failed check and a critic comment reach GitHub without lo
   const all = sent.map((call) => call.args).join('\n');
   for (const call of sent) clean(call.args);
   assert.match(all, /\(agent-mut critic\)/);
-  assert.match(all, /writer failed: Error in src\/a\.ts:3/);
+  // The raw error of the failed step is not sent at all.
+  assert.match(all, /Something went wrong\. An unexpected error occurred\./);
   assert.match(all, /The end of its output/);
-  // The local records keep the full paths, the one of the failed step too.
-  assert.ok(store.steps().some((step) => step.kind === 'step' && step.spec === failing &&step.reason?.includes(`${repo}/src/a.ts:3`)));
-  assert.ok(store.getSpec(failing)!.humanNeeded!.includes(`${repo}/src/a.ts:3`));
+  // The failed step has the public message only; the local record of the check keeps the full paths.
+  const failure = unexpectedFailure({ outcome: 'nothing' }).text;
+  assert.ok(store.steps().some((step) => step.kind === 'step' && step.spec === failing && step.reason === failure));
+  assert.equal(store.getSpec(failing)!.humanNeeded, failure);
   assert.ok(store.getSpec(built)!.body.includes(`${repo}/src/a.ts:3`));
 });
 

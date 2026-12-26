@@ -6,6 +6,10 @@ import { flushOutbox } from '../../github/outbox.ts';
 import { refreshSteps } from '../../github/step-cache.ts';
 import type { StepEntry } from '../../core/ledger.ts';
 import { BudgetStop, runLimitReached, specLimitReached } from '../../core/budget.ts';
+import { FailureError, modelFailure, refusalError, reportFailure, unreadableAnswer } from '../../core/failures.ts';
+import type { Changed } from '../../core/failures.ts';
+import { Refusal } from '../../core/refusal.ts';
+import { isGitHubError } from '../../github/gh.ts';
 import { CRITIC_SCHEMA, CRITIC_SYSTEM, criticChangesLine, criticComment, criticFeedback, criticLimitLine, criticPassedLine, criticPrompt, describeFindings, outputLabel, parseCritique } from '../../core/critic.ts';
 import type { CriticRound, Critique } from '../../core/critic.ts';
 import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets } from '../../core/flow.ts';
@@ -110,8 +114,9 @@ async function hold(context: Context, specId: string, reason: string, step?: Age
   const { store } = context;
   if (context.holding && (await claimLost(context))) return failed(reason);
   if (store.getSpec(specId)?.humanNeeded === undefined) store.setHumanNeeded(specId, reason);
-  store.log('critic', `holds "${store.getSpec(specId)?.title ?? specId}": ${reason}`);
-  return { ...failed(reason), ...(step?.budget ? { budget: step.budget } : {}) };
+  // A failure of the critic's step is in the Activity log already: one failure, one entry.
+  if (!step?.publicFailure) store.log('critic', `holds "${store.getSpec(specId)?.title ?? specId}": ${reason}`);
+  return { ...failed(reason), ...(step?.budget ? { budget: step.budget } : {}), ...(step?.publicFailure ? { publicFailure: true } : {}) };
 }
 
 /** Queues a comment for the spec's issue; the next sync posts it, and the spec panel shows it until then. */
@@ -201,7 +206,12 @@ async function judge(context: Context, spec: Spec, column: Column, job: CriticJo
     schema: CRITIC_SCHEMA,
     signal: run.signal,
   });
-  const critique = parseCritique(answer);
+  let critique: Critique;
+  try {
+    critique = parseCritique(answer);
+  } catch (error) {
+    throw new FailureError(unreadableAnswer({ outcome: 'nothing' }), errorMessage(error));
+  }
   logStep(context, critic.name, `${critique.verdict} on "${spec.title}" in ${column.title}, ${critique.findings.length} finding${critique.findings.length === 1 ? '' : 's'}: ${critique.summary}`, context.traceId);
   return { ok: true, critique, denied: [], commands: [] };
 }
@@ -281,7 +291,9 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
   });
   const attempt = async(recorder: TraceRecorder, traceId: string | undefined): Promise<AgentOutcome> => {
     // The lines the agent writes in the activity log during its step end with the step's trace id.
-    const metered = { ...context, llm: meteredLlm(context, specId, run.runId, agent, chain, usage, { recorder, prompt }, progress), trace: recorder, traceId, progress };
+    // What the step has saved so far, for the message of a failure that comes later.
+    const changes: string[] = [];
+    const metered = { ...context, changes, llm: meteredLlm(context, specId, run.runId, agent, chain, usage, { recorder, prompt }, progress), trace: recorder, traceId, progress };
     try {
       // Once per run; nothing deeper checks again.
       chain.ready();
@@ -303,9 +315,19 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
         logStep(context, agent.name, `stopped on "${spec.title}": ${error.message}`, traceId);
         return { ...failed(error.message), budget: { scope: 'run', limit: error.limit } };
       }
-      logStep(context, agent.name, `failed on "${spec.title}": ${errorMessage(error)}`, traceId);
-      context.dashboard.status(`⚠ ${agent.name} failed: ${errorMessage(error)}`);
-      return failed(`${agent.name} failed: ${errorMessage(error)}`);
+      // A step stopped on purpose, a lost claim and a failure of GitHub keep their own words.
+      if (run.signal?.aborted || context.lost?.() || isGitHubError(error)) {
+        logStep(context, agent.name, `failed on "${spec.title}": ${errorMessage(error)}`, traceId);
+        context.dashboard.status(`⚠ ${agent.name} failed: ${errorMessage(error)}`);
+        return failed(`${agent.name} failed: ${errorMessage(error)}`);
+      }
+      const changed: Changed = changes.length > 0 ? { outcome: 'done', changes } : { outcome: 'nothing' };
+      const known = error instanceof Refusal ? refusalError(error, changed) : error;
+      const message = known instanceof FailureError ? known.failure : modelFailure(changed, error);
+      const activity = { log: (name: string, text: string) => logStep(context, name, `failed on "${spec.title}": ${text}`, traceId) };
+      reportFailure(activity, agent.name, message, known instanceof FailureError ? known.detail : error);
+      context.dashboard.status(`⚠ ${message.text}`);
+      return { ...failed(message.text), publicFailure: true };
     }
   };
   // What the ledger records when the step ends, however it ends.
@@ -436,7 +458,8 @@ export async function readUsage(context: Context, specId: string): Promise<void>
 
 /** The outcome of a step for its trace, in the one vocabulary; `reason` is set for a step that failed or that a budget stopped. */
 function describeOutcome(outcome: AgentOutcome): { outcome: Outcome; reason?: string } {
-  const reason = cutText(outcome.reason ?? 'the agent could not finish', 300);
+  // A public failure message is kept whole, so that it reads the same wherever it is shown.
+  const reason = outcome.publicFailure ? cutReason(outcome.reason!) : cutText(outcome.reason ?? 'the agent could not finish', 300);
   if (!outcome.ok && outcome.budget) return { outcome: 'budget-stopped', reason };
   if (!outcome.ok) return { outcome: 'failed', reason };
   if (outcome.merged) return { outcome: 'merged' };

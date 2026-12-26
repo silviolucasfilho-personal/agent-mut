@@ -84,7 +84,8 @@ async function follow(context: Context, specId: string, step: FinishedStep): Pro
   }
 
   if (outcome) {
-    if (!outcome.ok) return human(short(outcome.reason ?? 'the agent could not finish'));
+    // A public failure message is not cut: the card shows what the Activity log says.
+    if (!outcome.ok) return human(outcome.publicFailure ? outcome.reason! : short(outcome.reason ?? 'the agent could not finish'));
     if (outcome.discarded) return { kind: 'stays', message: `the rewrite was discarded because of a conflict; the spec stays in ${column.title}`, rounds };
     // A merged spec is done: a question asked alongside the merge does not mark it again.
     if (outcome.ask && !outcome.merged) {

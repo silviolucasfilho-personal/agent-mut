@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runColumnAgentOutcome, runController } from '../src/agents/builtin.ts';
 import { CRITIC_SCHEMA, criticPrompt, outputLabel, parseCritique } from '../src/core/critic.ts';
+import { unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
 import { readBudgets } from '../src/core/flow.ts';
 import { specHistory } from '../src/core/specHistory.ts';
 import { buildStepsView } from '../src/core/stepsView.ts';
@@ -144,12 +145,12 @@ test('a critic step that fails or answers in a wrong format holds the card', asy
   const bad = gated([plan, { verdict: 'maybe' }]);
   const outcome = await runColumnAgentOutcome(bad.runtime.context, bad.spec.id);
   assert.equal(outcome.ok, false);
-  assert.match(bad.store.getSpec(bad.spec.id)!.humanNeeded ?? '', /critic-a failed: .*did not answer in the format/);
+  assert.equal(bad.store.getSpec(bad.spec.id)!.humanNeeded, unreadableAnswer({ outcome: 'nothing' }).text);
 
   // No answer is queued for the critic: the harness fails.
   const broken = gated([plan]);
   assert.equal((await runColumnAgentOutcome(broken.runtime.context, broken.spec.id)).ok, false);
-  assert.match(broken.store.getSpec(broken.spec.id)!.humanNeeded ?? '', /critic-a failed/);
+  assert.equal(broken.store.getSpec(broken.spec.id)!.humanNeeded, unexpectedFailure({ outcome: 'nothing' }).text);
 });
 
 test('a listed critic that is external holds the card, and no critic is started', async () => {

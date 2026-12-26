@@ -2,6 +2,7 @@
 // and agent-mut saves it with the agent's comment for the team.
 
 import { markedSince } from '../../core/conflict.ts';
+import { FailureError, unreadableAnswer } from '../../core/failures.ts';
 import type { Column } from '../../core/flow.ts';
 import type { AgentDef, Spec } from '../../core/store.ts';
 import { dropTrailingBlock } from '../../github/spec-block.ts';
@@ -60,7 +61,7 @@ export async function rewriteSpec(context: Context, spec: Spec, column: Column, 
   // A marked comment at the end would be taken for the hidden block of the issue.
   const body = isRecord(answer) && typeof answer.body === 'string' ? dropTrailingBlock(answer.body.trim()) : '';
   const comment = isRecord(answer) && typeof answer.comment === 'string' ? answer.comment.trim() : '';
-  if (!body) throw new Error('the agent returned an empty spec');
+  if (!body) throw new FailureError(unreadableAnswer({ outcome: 'nothing' }), 'the agent returned an empty spec');
   const latest = store.getSpec(spec.id);
   if (!latest) return failed('the spec no longer exists');
   // A spec marked "conflict" meanwhile keeps its text, also when the conflict is resolved by now.

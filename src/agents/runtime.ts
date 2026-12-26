@@ -8,7 +8,7 @@ import type { Bus } from '../bus/bus.ts';
 import type { DoctorDeps } from '../cli/doctor.ts';
 import type { Git } from '../core/iteration.ts';
 import { UsageSum, roundSeconds } from '../core/ledger.ts';
-import { FailureError, refusalError, refusedRequest, reportFailure, unexpectedFailure, unreadableAnswer, missingItem } from '../core/failures.ts';
+import { FailureError, refusalError, refusedRequest, reportFailure, unexpectedFailure, unreadableAnswer, missingItem, modelFailure } from '../core/failures.ts';
 import type { Failure } from '../core/failures.ts';
 import { cutText } from '../core/local-paths.ts';
 import { Refusal } from '../core/refusal.ts';
@@ -221,7 +221,7 @@ export class Runtime {
    * The provider is the Ask box setting, not the agent's own harness: that one is for its column steps.
    */
   private async runOwner(owner: string, action: Pick<UserAction, 'name' | 'context'>, context: Context): Promise<boolean> {
-    const { store, dashboard, llm } = context;
+    const { store, llm } = context;
     const agent = store.getAgent(owner);
     if (!agent) {
       failAction(context, 'runtime', missingItem({ outcome: 'nothing' }, 'agent', owner));
@@ -247,9 +247,10 @@ export class Runtime {
       store.log(owner, reply.trim().slice(0, 500));
       return true;
     } catch (error) {
-      context.answer?.(false, undefined, errorMessage(error));
-      dashboard.status(`⚠ ${errorMessage(error)}`);
-      store.log(owner, `failed: ${errorMessage(error)}`);
+      // The owner of a surface changes nothing by its answer.
+      const known = error instanceof Refusal ? refusalError(error) : error;
+      if (known instanceof FailureError) failAction(context, owner, known.failure, { detail: known.detail });
+      else failAction(context, owner, modelFailure({ outcome: 'nothing' }, error), { detail: error });
       return false;
     }
   }
