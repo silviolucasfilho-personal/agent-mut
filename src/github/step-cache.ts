@@ -25,7 +25,7 @@ function recordOf(marker: StepMarker): StepEntry | UsageEntry | undefined {
 }
 
 /** Brings the cache up to date. Never throws: after a failure the cache stays as it was, and the next read tries again. */
-export async function refreshSteps(store: Store, github: GitHub): Promise<{ problem?: string }> {
+export async function refreshSteps(store: Store, github: GitHub): Promise<{ problem?: string; error?: unknown }> {
   try {
     const saved = store.remoteSteps();
     const cache: RemoteSteps = saved.repo === github.repo ? saved : { repo: github.repo, records: {} };
@@ -47,6 +47,6 @@ export async function refreshSteps(store: Store, github: GitHub): Promise<{ prob
     store.saveRemoteSteps(next > (cache.since ?? '') ? { repo: github.repo, since: next, records } : { repo: github.repo, since: cache.since, etag: read.etag, records });
     return {};
   } catch (error) {
-    return { problem: error instanceof Error ? error.message : String(error) };
+    return { problem: error instanceof Error ? error.message : String(error), error };
   }
 }

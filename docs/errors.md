@@ -14,6 +14,11 @@ reachable otherwise, including when `gh` is missing or not signed in. When an ac
 this way and no change was recorded, a refusal reads "Nothing was changed." (except for `sync.run`, which writes as it goes), and GitHub not
 reachable reads "It is not known whether anything changed.": a write may have arrived and only its reply been lost.
 
+A sync, the GitHub Project, the posting of comments and the role line word a failure of GitHub the same way, after the
+words that say what failed (`githubText` in `src/github/failure.ts`). "What was changed" names what had been written by
+then when that is known; with nothing recorded, a refusal reads "Nothing was changed." and GitHub not reachable reads
+"It is not known whether anything changed."
+
 A failed step shows the same message on the card, in the Activity log (after the spec's name) and in the issue comment.
 "What was changed" names what the step had saved when it failed. Failures of GitHub, and a step that was stopped on
 purpose or lost its claim, keep their own words for now.

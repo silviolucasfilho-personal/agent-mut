@@ -326,7 +326,8 @@ test('a failure to remove the label is logged once and the review and the merge 
   assert.deepEqual(t.github.merged, [{ number: 7, headOid: t.headOid }]);
   assert.equal(t.spec().column, 'done');
   assert.match(t.github.reviews[0]!.body, /Approved .*agent-mut merged it into `main`\./s);
-  assert.equal(t.log().match(/could not remove the label "human needed" from pull request #7: gh api failed: HTTP 502/g)?.length, 1);
+  assert.equal(t.log().match(/could not remove the label "human needed" from pull request #7: GitHub could not be reached\. The connection failed or GitHub did not respond\. It is not known whether anything changed\./g)?.length, 1);
+  assert.doesNotMatch(t.log(), /HTTP 502/);
 });
 
 test('the label of the pull request and the card\'s mark are apart: a rejection only adds the label, an approval leaves the mark', async () => {

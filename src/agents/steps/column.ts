@@ -2,7 +2,7 @@
 // counts it against the budgets and records the outcome in the step's trace and in the step ledger.
 
 import { randomUUID } from 'node:crypto';
-import { flushOutbox } from '../../github/outbox.ts';
+import { flushOutbox, outboxProblem } from '../../github/outbox.ts';
 import { refreshSteps } from '../../github/step-cache.ts';
 import type { StepEntry } from '../../core/ledger.ts';
 import { BudgetStop, runLimitReached, specLimitReached } from '../../core/budget.ts';
@@ -72,7 +72,7 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
 /** Posts the finished steps on their issues, after the claim has ended. A failure never fails the step: the next sync tries again. */
 async function postSteps(context: Context): Promise<void> {
   if (!context.github) return;
-  const { problem } = await flushOutbox(context.store, context.github);
+  const problem = outboxProblem('ledger', await flushOutbox(context.store, context.github));
   if (problem) context.store.log('ledger', `a step or a run is not posted yet and is tried again at the next sync: ${problem}`);
 }
 

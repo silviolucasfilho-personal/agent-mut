@@ -317,7 +317,7 @@ function recordOfBlock(block: RunBlock, store: Store): RunRecord | undefined {
  * Keeps the open run issues for the views. With `restore` (a rebuild, or a first sync), each closed one that has no file
  * here becomes a run record; a local record is never replaced. Never throws: after a failure what was read before stays.
  */
-export async function refreshRuns(store: Store, github: GitHub, options: { restore?: boolean } = {}): Promise<{ problem?: string }> {
+export async function refreshRuns(store: Store, github: GitHub, options: { restore?: boolean } = {}): Promise<{ problem?: string; error?: unknown }> {
   try {
     const listed = await runIssues(github);
     const runs = listed
@@ -334,6 +334,6 @@ export async function refreshRuns(store: Store, github: GitHub, options: { resto
     }
     return {};
   } catch (error) {
-    return { problem: error instanceof Error ? error.message : String(error) };
+    return { problem: error instanceof Error ? error.message : String(error), error };
   }
 }

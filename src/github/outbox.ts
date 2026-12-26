@@ -8,9 +8,11 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { encodeStepComment, stepsOf, writerCheck } from '../bus/marker.ts';
+import { changedBy } from '../core/failures.ts';
 import { recordIds } from '../core/ledger.ts';
 import type { StepEntry, UsageEntry } from '../core/ledger.ts';
 import type { Store } from '../core/store.ts';
+import { githubText } from './failure.ts';
 import { GitHubRateLimitError, GitHubUnreachableError } from './gh.ts';
 import type { GitHub } from './gh.ts';
 import { closeDeadRuns, pendingRuns, postRuns, postedRuns } from './run-issue.ts';
@@ -33,6 +35,12 @@ export interface FlushResult {
   error?: unknown;
   /** With the `history` option: what of the old records was posted now, and how many have no issue to go on. */
   history?: { runs: number; steps: number; skipped: number };
+}
+
+/** The text to show for the `problem` of a flush, as `agent`; undefined when everything was posted. */
+export function outboxProblem(agent: string, { posted, problem, error }: FlushResult): string | undefined {
+  if (error === undefined) return problem;
+  return githubText(agent, error, posted > 0 ? changedBy(['posted some of the steps']) : undefined);
 }
 
 function postedIds(path: string): Set<string> {

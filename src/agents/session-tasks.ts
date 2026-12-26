@@ -8,7 +8,7 @@ import type { ClaimRecord, Delegation } from '../bus/bus.ts';
 import { roundSeconds } from '../core/ledger.ts';
 import type { StepEntry } from '../core/ledger.ts';
 import { externalUse } from '../core/usage.ts';
-import { flushOutbox } from '../github/outbox.ts';
+import { flushOutbox, outboxProblem } from '../github/outbox.ts';
 import { splitIssueBody } from '../github/spec-block.ts';
 import { harnessById } from './harness.ts';
 import { errorMessage } from './runtime.ts';
@@ -164,7 +164,7 @@ export async function recordTask(context: Context, issue: number, task: Delegati
     delegated: task.id,
     ...work,
   });
-  const { problem } = await flushOutbox(store, github);
+  const problem = outboxProblem('ledger', await flushOutbox(store, github));
   if (problem) store.log('ledger', `a step is not posted yet and is tried again at the next sync: ${problem}`);
 }
 

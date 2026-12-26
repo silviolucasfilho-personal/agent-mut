@@ -1,9 +1,9 @@
 // The public message of a failure of GitHub, as docs/errors.md words it. The thrown error keeps its own text, which the
 // command line and the sync's notes read; an action shows this message and sends the error to the server log.
 
-import { githubUnreachable, refusedRequest } from '../core/failures.ts';
+import { githubUnreachable, logDetail, refusedRequest } from '../core/failures.ts';
 import type { Changed, Failure } from '../core/failures.ts';
-import { GitHubNotFoundError, GitHubRateLimitError, GitHubUnreachableError } from './gh.ts';
+import { GitHubNotFoundError, GitHubRateLimitError, GitHubUnreachableError, isGitHubError } from './gh.ts';
 
 // What gh and git print when GitHub answered and refused. 401 is left out: gh is then not signed in. A `GraphQL:` error
 // is an answer of GitHub, except its "Something went wrong", which is a server error.
@@ -20,3 +20,16 @@ export function githubRefused(error: unknown): boolean {
 export function githubFailure(error: unknown, changed: Changed): Failure {
   return githubRefused(error) ? refusedRequest(changed, { reason: 'GitHub did not accept the request.' }) : githubUnreachable(changed);
 }
+
+/**
+ * The text to show for a caught error: the public message for a failure of GitHub, whose own text goes to the server
+ * log only, as `agent`; any other error keeps its text. Without `changed`, nothing was recorded.
+ */
+export function githubText(agent: string, error: unknown, changed?: Changed): string {
+  if (!isGitHubError(error)) return error instanceof Error ? error.message : String(error);
+  logDetail(agent, error);
+  return githubFailure(error, changed ?? { outcome: githubRefused(error) ? 'nothing' : 'unknown' }).text;
+}
+
+/** `text` as the end of a sentence: a public message has its full stop already. */
+export const sentence = (text: string): string => (text.endsWith('.') ? text : `${text}.`);

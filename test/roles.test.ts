@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Store } from '../src/core/store.ts';
-import { noPermission } from '../src/core/failures.ts';
+import { githubUnreachable, noPermission, refusedRequest } from '../src/core/failures.ts';
 import { PermissionError, currentStanding, describeStanding, legacyText, readStanding, refreshStanding, requireAdmin, roleOfPermission } from '../src/github/roles.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, FakeLlm, tempProject, workspace } from './helpers.ts';
@@ -41,16 +41,24 @@ test('without a GitHub repository the local user is the admin', async () => {
   assert.equal((await currentStanding(undefined)).role, 'admin');
 });
 
-test('when GitHub cannot be asked the user is a member and the reason is given', async () => {
+test('when GitHub cannot be asked the user is a member and the reason is given, without the raw output', async (t) => {
+  const serverLog: string[] = [];
+  t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
   const github = team('alice');
   github.rolesFail = true;
   const standing = await readStanding(github);
   assert.equal(standing.role, 'member');
   assert.deepEqual(standing.admins, []);
-  assert.match(standing.problem ?? '', /HTTP 403/);
+  const expected = `Could not read your role from GitHub, so you count as a member. ${refusedRequest({ outcome: 'nothing' }, { reason: 'GitHub did not accept the request.' }).text}`;
+  assert.equal(standing.problem, expected);
+  assert.ok(describeStanding(standing).endsWith(expected));
+  assert.doesNotMatch(describeStanding(standing), /HTTP 403/);
+  assert.ok(serverLog.some((line) => line.includes('gh api failed: HTTP 403')));
 });
 
-test('a failing admin list keeps the role and gives the reason', async () => {
+test('a failing admin list keeps the role and gives the reason', async (t) => {
+  const serverLog: string[] = [];
+  t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
   const github = team('alice');
   github.listAdmins = async () => {
     throw new Error('needs push access');
@@ -58,7 +66,8 @@ test('a failing admin list keeps the role and gives the reason', async () => {
   const standing = await readStanding(github);
   assert.equal(standing.role, 'admin');
   assert.deepEqual(standing.admins, ['alice']);
-  assert.match(standing.problem ?? '', /needs push access/);
+  assert.equal(standing.problem, `Could not list the admins. ${githubUnreachable({ outcome: 'unknown' }).text}`);
+  assert.ok(serverLog.some((line) => line.includes('needs push access')));
 });
 
 test('the role is kept for the session and read again when refreshed', async () => {

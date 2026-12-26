@@ -6,6 +6,7 @@ import { checkMove } from '../../core/flow.ts';
 import type { Column } from '../../core/flow.ts';
 import { checkGuardrails, effectiveGuardrails } from '../../guardrails/check.ts';
 import type { AgentDef, Spec } from '../../core/store.ts';
+import { githubText } from '../../github/failure.ts';
 import { GitHubNotFoundError } from '../../github/gh.ts';
 import type { GitHub, PullRequest } from '../../github/gh.ts';
 import { HUMAN_NEEDED_LABEL, unlabelHumanNeeded } from '../../github/labels.ts';
@@ -292,7 +293,8 @@ export async function reviewPullRequest(context: Context, spec: Spec, column: Co
         outcome = `agent-mut merged it into \`${pullRequest.base}\`.${stacked}`;
       }
     } catch (error) {
-      outcome = `Merging failed (${errorMessage(error)}).`;
+      // The merge may have been made with only its reply lost.
+      outcome = `Merging failed (${githubText(agent.name, error)}).`;
     }
   }
   const review = `${approved ? 'Approved' : 'Changes requested'} at \`${oid.slice(0, 7)}\`. ${comment}`;
@@ -300,7 +302,7 @@ export async function reviewPullRequest(context: Context, spec: Spec, column: Co
   context.progress?.('post-review');
   await tracedPart(context.trace, 'post-review', { input: posted, metadata: stepMetadata({ pull_request: pullRequest.number }) }, () => github.commentPullRequest(pullRequest.number, posted), () => ({
     metadata: { outcome: approved ? 'approved' : 'rejected' },
-  })).then(() => noteChange(context, 'posted the review on the pull request')).catch((error) => logStep(context, agent.name, `could not comment on pull request #${pullRequest.number}: ${errorMessage(error)}`, context.traceId));
+  })).then(() => noteChange(context, 'posted the review on the pull request')).catch((error) => logStep(context, agent.name, `could not comment on pull request #${pullRequest.number}: ${githubText(agent.name, error)}`, context.traceId));
   if (!approved) {
     await labelHumanNeeded(github, pullRequest.number);
     commands.push('gh label create', 'gh pr edit');

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { checkProject } from '../src/cli/doctor.ts';
+import { githubUnreachable, refusedRequest } from '../src/core/failures.ts';
 import type { Column, Flow } from '../src/core/flow.ts';
 import { Store } from '../src/core/store.ts';
 import { allPages, lacksProjectScope, parseProjectItem } from '../src/github/gh.ts';
@@ -136,7 +137,9 @@ test('a "Human needed" field of another type, or one that cannot be used, is rep
     store.saveSpec({ ...store.getSpec(spec.id)!, column: call === 'createSelectField' ? 'build' : 'review', dirty: true });
     const failed = await syncAll(store, github);
     github[call] = real as any;
-    assert.match(failed.project!, /Human needed.*HTTP 502/, call);
+    assert.match(failed.project!, /Human needed/, call);
+    assert.ok(failed.project!.includes(githubUnreachable({ outcome: 'unknown' }).text), call);
+    assert.doesNotMatch(failed.project!, /HTTP 502/, call);
     assert.equal(statusOf(github, issueOf(store, spec.id)), call === 'createSelectField' ? 'Build' : 'Review', call);
   }
   await syncAll(store, github);
@@ -385,12 +388,20 @@ test('a move on the project into a column that holds its limit is put back with 
   assert.match(github.comments[0]!.body, /already holds its limit of 1 specs/);
 });
 
-test('a project that cannot be reached does not make the sync fail', async () => {
+test('a project that cannot be reached does not make the sync fail', async (t) => {
+  const serverLog: string[] = [];
+  t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
   const { github, store, id } = await connected();
   github.projectFails = 'gh api graphql failed: HTTP 502';
   store.saveSpec({ ...store.getSpec(id)!, body: 'edited', dirty: true, updatedAt: 'later' });
   const report = await syncAll(store, github);
-  assert.match(report.project!, /was not synced: it cannot be reached: .*HTTP 502/);
+  assert.equal(report.project, `The GitHub Project #1 was not synced: ${githubUnreachable({ outcome: 'unknown' }).text}`);
+  assert.ok(serverLog.some((line) => line.includes('HTTP 502')));
+  assert.ok(store.activity().every((entry) => !entry.message.includes('HTTP 502')));
+  // A refusal of GitHub reads as one.
+  github.projectFails = 'gh api graphql failed: HTTP 422';
+  const refused = await syncAll(store, github);
+  assert.equal(refused.project, `The GitHub Project #1 was not synced: ${refusedRequest({ outcome: 'nothing' }, { reason: 'GitHub did not accept the request.' }).text}`);
   assert.deepEqual([report.notes, github.issues.find((i) => i.number === issueOf(store, id))!.body.startsWith('edited'), store.getSpec(id)!.dirty], [[], true, false]);
 });
 
