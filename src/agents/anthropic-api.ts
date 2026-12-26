@@ -8,6 +8,7 @@ import { toolDetail } from '../core/progress.ts';
 import { createFileTools } from './api-tools.ts';
 import { HarnessError, classifyFailure } from './harness.ts';
 import type { Llm, LlmMeta, LlmRequest, WorkRequest, WorkResult } from './llm.ts';
+import { callTraceTool } from './trace-bridge.ts';
 
 type Body = Record<string, unknown>;
 type Message = Anthropic.Beta.BetaMessage;
@@ -196,9 +197,13 @@ export class AnthropicApi implements Llm {
         const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
         for (const block of response.content) {
           if (block.type !== 'tool_use') continue;
-          // Only the tool's name and its `path` or `pattern`: never file content or the text of the model.
-          request.onProgress?.(toolDetail(sent + 1, block.name, block.input));
-          const result = traces?.has(block.name) ? await traces.execute(block.name, block.input) : files.execute(block.name, block.input);
+          let result;
+          if (traces?.has(block.name)) result = await callTraceTool(traces, block.name, block.input, sent + 1, request.onProgress);
+          else {
+            // Only the tool's name and its `path` or `pattern`: never file content or the text of the model.
+            request.onProgress?.(toolDetail(sent + 1, block.name, block.input));
+            result = files.execute(block.name, block.input);
+          }
           if (result.denied) denied.push(result.denied);
           results.push({ type: 'tool_result', tool_use_id: block.id, content: result.text, ...(result.isError ? { is_error: true } : {}) });
         }

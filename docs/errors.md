@@ -137,6 +137,11 @@ long."
 > The model gave no usable answer. Its answer was empty or could not be read. Nothing was changed. Try again, or ask in
 > other words.
 
+**Trace server failed** (a harness CLI could not use the trace tools of an agent granted `traces`)
+
+> The trace server did not work. The harness could not use the tools that read Langfuse traces. Nothing was changed. Try
+> again, and check the server log if it happens again.
+
 **No permission** (what the app itself does not allow)
 
 > The action was not allowed. The app does not permit you to do this. Nothing was changed. Ask an admin of the project

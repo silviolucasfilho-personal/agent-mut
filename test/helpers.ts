@@ -1,7 +1,11 @@
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { TRACE_SOCKET_ENV, TRACE_TOKEN_ENV } from '../src/agents/trace-definitions.ts';
 import { Surfaces } from '../src/a2ui/surfaces.ts';
 import { builtinAgents } from '../src/agents/builtin.ts';
 import { Dashboard } from '../src/agents/dashboard.ts';
@@ -727,6 +731,27 @@ export function contentIn(trace: RecordingLangfuse['traces'][number]): string[] 
 
 /** Finds every program, so that tests do not depend on the real `claude` or `pi`. */
 export const anyProgram = (): boolean => true;
+
+const TRACE_SERVER_FILE = fileURLToPath(new URL('../src/agents/trace-server.ts', import.meta.url));
+
+/** A process of the trace server, spoken to as an MCP client would; `base` is the environment it inherits. */
+export function traceServer(socketPath: string, token: string, base: NodeJS.ProcessEnv = process.env) {
+  const child = spawn(process.execPath, [TRACE_SERVER_FILE], { env: { ...base, [TRACE_SOCKET_ENV]: socketPath, [TRACE_TOKEN_ENV]: token }, stdio: ['pipe', 'pipe', 'pipe'] });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const exited = new Promise<number | null>((resolve) => child.on('close', resolve));
+  let calls = 0;
+  return {
+    async request(method: string, params: Record<string, unknown> = {}): Promise<any> {
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: ++calls, method, params })}\n`);
+      return JSON.parse((await lines.next()).value!).result;
+    },
+    end(): Promise<number | null> {
+      child.stdin.end();
+      return exited;
+    },
+    exited,
+  };
+}
 
 export function workspace(options: { llm?: Llm; github?: GitHub; dir?: string; lookup?: ProgramLookup; checks?: ChecksOptions; langfuse?: Langfuse; reader?: LangfuseReader; apiKeySet?: boolean } = {}) {
   const store = new Store(options.dir ?? tempProject());

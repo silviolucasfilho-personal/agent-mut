@@ -7,10 +7,15 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { FailureError, traceServerFailed } from '../core/failures.ts';
 import { cutText } from '../core/local-paths.ts';
 import { run } from '../github/gh.ts';
 import { DEFAULT_API_MODEL } from './anthropic-api.ts';
 import { API_KEY_MISSING, HarnessError, classifyAnswer, classifyFailure, harnessById } from './harness.ts';
+import { callTraceTool, openTraceBridge } from './trace-bridge.ts';
+import type { TraceBridge } from './trace-bridge.ts';
+import { TRACE_SERVER, TRACE_SOCKET_ENV, TRACE_TOKEN_ENV } from './trace-definitions.ts';
 import type { TraceTools } from './trace-tools.ts';
 
 export interface LlmRequest {
@@ -47,11 +52,11 @@ export interface WorkRequest extends LlmRequest {
   cwd: string;
   /** `read`: read and search files. `edit`: also create and change files. */
   tools: 'read' | 'edit';
-  /** The Langfuse tools of an agent granted `traces`. Only the Anthropic API offers them; the CLIs ignore them. */
+  /** The Langfuse tools of an agent granted `traces`. The Anthropic API and Claude Code offer them; the others ignore them. */
   traceTools?: TraceTools;
   /**
    * Called with what the tool loop is doing: `request N` at each request, `request N · tool path` at each tool call
-   * (see `toolDetail`). Only the Anthropic API reports; the CLIs ignore it.
+   * (see `toolDetail`). The Anthropic API reports all of it; Claude Code only the trace reads, numbered in order.
    */
   onProgress?: (detail: string) => void;
 }
@@ -96,7 +101,41 @@ export function metaOf(output: CliOutput): LlmMeta {
   return { ...(model ? { model } : {}), ...(Object.keys(known).length > 0 ? { usage: known } : {}), ...(cost !== undefined ? { cost } : {}) };
 }
 
-type Spawn = (command: string, args: string[], options: { input?: string; cwd?: string; timeoutMs?: number; signal?: AbortSignal }) => Promise<{ code: number; stdout: string; stderr: string }>;
+type Spawn = (
+  command: string,
+  args: string[],
+  options: { input?: string; cwd?: string; timeoutMs?: number; signal?: AbortSignal; env?: Record<string, string>; cleanEnv?: boolean },
+) => Promise<{ code: number; stdout: string; stderr: string }>;
+
+/**
+ * `env` without the Langfuse keys, which never enter a harness's process tree: their variables, and any other that
+ * holds one of them, plain or as the Basic credential of a header. Undefined when there is nothing to remove.
+ */
+function withoutLangfuseKeys(env: NodeJS.ProcessEnv): Record<string, string> | undefined {
+  const names = ['LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY'];
+  const [publicKey, secretKey] = names.map((name) => env[name]?.trim() ?? '');
+  const secrets = [publicKey!, secretKey!, ...(publicKey && secretKey ? [Buffer.from(`${publicKey}:${secretKey}`).toString('base64')] : [])]
+    // A value this short is no key, and would be found in unrelated variables.
+    .filter((secret) => secret.length >= 8);
+  const all = Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined);
+  const kept = all.filter(([name, value]) => !names.includes(name) && !secrets.some((secret) => value.includes(secret)));
+  return kept.length === all.length ? undefined : Object.fromEntries(kept);
+}
+
+/** The arguments that give `claude` the trace server of this step and allow its tools, by their exact names. */
+function traceArgs(bridge: TraceBridge, traces: TraceTools): string[] {
+  const config = {
+    mcpServers: {
+      [TRACE_SERVER]: {
+        type: 'stdio',
+        command: process.execPath,
+        args: [fileURLToPath(new URL('./trace-server.ts', import.meta.url))],
+        env: { [TRACE_SOCKET_ENV]: bridge.socketPath, [TRACE_TOKEN_ENV]: bridge.token },
+      },
+    },
+  };
+  return ['--allowedTools', traces.tools.map((tool) => `mcp__${TRACE_SERVER}__${tool.name}`).join(','), '--mcp-config', JSON.stringify(config)];
+}
 
 /** The arguments of Pi: exactly these, plus `--model` when the agent names one. */
 export function piArgs(prompt: string, model?: string): string[] {
@@ -315,12 +354,29 @@ export class ClaudeCli implements Llm {
       request.tools === 'edit'
         ? ['--tools', 'Read,Glob,Grep,Edit,Write', '--permission-mode', 'acceptEdits']
         : ['--tools', 'Read,Glob,Grep'];
-    const output = await this.invoke(request, args, request.cwd, 1_800_000);
+    const output = await this.invoke(request, args, request.cwd, 1_800_000, request.traceTools, request.onProgress);
     const denied = (output.permission_denials ?? []).map((d) => `${d.tool_name ?? 'tool'} ${d.tool_input?.file_path ?? ''}`.trim());
     return { answer: output.structured_output, denied };
   }
 
-  private async invoke(request: LlmRequest, toolArgs: string[], cwd: string, timeoutMs: number): Promise<CliOutput> {
+  /** Runs `claude`; with `traces`, the trace bridge is open for as long as it runs, however it ends. */
+  private async invoke(request: LlmRequest, toolArgs: string[], cwd: string, timeoutMs: number, traces?: TraceTools, onProgress?: (detail: string) => void): Promise<CliOutput> {
+    if (!traces) return this.claude(request, toolArgs, cwd, timeoutMs);
+    let calls = 0;
+    let bridge: TraceBridge;
+    try {
+      bridge = await openTraceBridge((name, input) => callTraceTool(traces, name, input, ++calls, onProgress));
+    } catch (error) {
+      throw new FailureError(traceServerFailed({ outcome: 'nothing' }), `the trace socket could not be opened: ${(error as Error).message}`);
+    }
+    try {
+      return await this.claude(request, [...toolArgs, ...traceArgs(bridge, traces)], cwd, timeoutMs, bridge);
+    } finally {
+      await bridge.close();
+    }
+  }
+
+  private async claude(request: LlmRequest, toolArgs: string[], cwd: string, timeoutMs: number, bridge?: TraceBridge): Promise<CliOutput> {
     const args = [
       '-p',
       '--output-format', 'json',
@@ -334,7 +390,8 @@ export class ClaudeCli implements Llm {
     let result;
     try {
       // The prompt goes through stdin.
-      result = await this.spawnProgram('claude', args, { input: request.prompt, cwd, timeoutMs, signal: request.signal });
+      const env = withoutLangfuseKeys(process.env);
+      result = await this.spawnProgram('claude', args, { input: request.prompt, cwd, timeoutMs, signal: request.signal, ...(env ? { env, cleanEnv: true } : {}) });
     } catch (error) {
       const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
       const reason = missing ? 'the `claude` CLI is not installed' : (error as Error).message;
@@ -353,6 +410,13 @@ export class ClaudeCli implements Llm {
       throw new HarnessError(`The language model failed: ${said}`, output.is_error ? classifyFailure(said) : 'other', output.is_error ? 'request-failed' : 'unusable-answer');
     }
     request.onMeta?.(metaOf(output));
+    // The CLI goes on without a server that failed; an agent never silently runs without a tool it was granted.
+    if (bridge && !bridge.ready()) {
+      const said = cutText(result.stderr.trim(), 300);
+      throw new FailureError(traceServerFailed({ outcome: 'nothing' }), `claude ran without asking the trace server for its tools${said ? `: ${said}` : ''}`);
+    }
+    const lost = bridge?.lost();
+    if (lost) throw new FailureError(traceServerFailed({ outcome: 'nothing' }), `the connection to the trace server was dropped: ${lost}`);
     return output;
   }
 }
