@@ -6,7 +6,7 @@
 // adds no line of its own to the Activity log.
 
 import type { JsonObject } from '../../a2ui/protocol.ts';
-import { FailureError, logDetail, partialRequest, refusedRequest } from '../../core/failures.ts';
+import { FailureError, logDetail, partialRequest, refusedRequest, withChanged } from '../../core/failures.ts';
 import type { Changed, Failure } from '../../core/failures.ts';
 import { Refusal } from '../../core/refusal.ts';
 import { guarded, noopLangfuse } from '../../langfuse.ts';
@@ -27,6 +27,10 @@ export const ISSUE_NOT_A_NUMBER = 'The issue must be a whole number, such as 121
 /** The message of a read or a request of the panel that failed; `reason` is its sentence. */
 const panelFailure = (reason: string, changed: Changed = { outcome: 'nothing' }): Failure => refusedRequest(changed, { reason });
 
+/** The message of a read that failed: its own when it has one (the rate limit), else a refusal with its sentence. */
+const readFailure = (read: { message: string; failure?: Failure }, changed: Changed = { outcome: 'nothing' }): Failure =>
+  read.failure ? withChanged(read.failure, changed) : panelFailure(read.message, changed);
+
 /** The state line of the Prompts rows: a status that could not reach Langfuse for an agent still has its rows. */
 const promptsState = (status: string): string => (status.includes('(Langfuse could not be reached)') ? panelFailure('Langfuse could not be reached.').text : '');
 
@@ -37,7 +41,7 @@ async function readPrompts(context: Context, langfuse: Langfuse = langfuseOf(con
   await dashboard.readLangfuse(
     'prompts',
     (reads) => reads.call(() => promptStatus(store, langfuse)),
-    (read) => dashboard.setLangfuseData('/prompts', read.ok ? { state: promptsState(read.value), rows: promptRows(read.value) } : { state: panelFailure(read.message).text, rows: [] }),
+    (read) => dashboard.setLangfuseData('/prompts', read.ok ? { state: promptsState(read.value), rows: promptRows(read.value) } : { state: readFailure(read).text, rows: [] }),
   );
 }
 
@@ -61,7 +65,7 @@ async function readLinks(context: Context, options: { issue?: number; run?: stri
   await dashboard.readLangfuse(
     'links',
     (reads) => reads.links(options),
-    (read) => dashboard.setLangfuseData('/links', read.ok ? { state: '', text: linksText(read.value) } : { state: panelFailure(read.message).text, text: '' }),
+    (read) => dashboard.setLangfuseData('/links', read.ok ? { state: '', text: linksText(read.value) } : { state: readFailure(read).text, text: '' }),
   );
 }
 
@@ -117,15 +121,15 @@ export const langfuseAgent: Agent = {
       // Not the client of the agent steps: it would add a line of its own to the Activity log, with the raw error.
       const langfuse = guarded(context.langfuse ?? noopLangfuse, (raw) => logDetail('langfuse', raw));
       // A request that ran out of time may still be creating prompts.
-      const unread = (message: string): Failure => panelFailure(message, { outcome: 'unknown' });
+      const unread = (result: { message: string; failure?: Failure }): Failure => readFailure(result, { outcome: 'unknown' });
       dashboard.setLangfuseData('/push', READING_LANGFUSE);
       const read = await dashboard.readLangfuse(
         'push',
         (reads) => reads.call(() => pushPrompts(store, langfuse)),
-        (result) => dashboard.setLangfuseData('/push', result.ok ? result.value : unread(result.message).text),
+        (result) => dashboard.setLangfuseData('/push', result.ok ? result.value : unread(result).text),
       );
       const lines = read.ok ? read.value.split('\n') : [];
-      const failure = read.ok ? pushFailure(lines) : unread(read.message);
+      const failure = read.ok ? pushFailure(lines) : unread(read);
       const created = lines.filter((line) => line.endsWith(': created')).length;
       if (failure) failAction(context, 'langfuse', failure, { applied: created > 0 });
       else dashboard.status(`Created ${created} missing prompt${created === 1 ? '' : 's'}; the prompts that exist were left as they are.`);
@@ -155,12 +159,12 @@ export const langfuseAgent: Agent = {
           (result) =>
             dashboard.setLangfuseData(
               '/traces',
-              result.ok ? tracesData(langfuseTracesState(result.value.rows.length), result.value.rows.map(langfuseTraceRow), result.value, 'panel') : { state: panelFailure(result.message).text, rows: [] },
+              result.ok ? tracesData(langfuseTracesState(result.value.rows.length), result.value.rows.map(langfuseTraceRow), result.value, 'panel') : { state: readFailure(result).text, rows: [] },
             ),
         ),
         readLinks(context, { issue: filters.issue, run: filters.run }),
       ]);
-      if (!read.ok) throw new FailureError(panelFailure(read.message));
+      if (!read.ok) throw new FailureError(readFailure(read));
       // The answer of the action: `agent-mut act langfuse.traces` prints this line.
       dashboard.status(langfuseTracesState(read.value.rows.length));
     },

@@ -8,7 +8,8 @@ import { RateLimited, TRACE_READ_TIMEOUT_MS, costOf, readTraceCosts, readerFailu
 import type { LangfuseReader, Observation, RootQuery } from './langfuse-read.ts';
 import { runUrl, sessionUrl, traceUrl, tracesUrl } from './langfuse-links.ts';
 import { traceSession } from './trace-step.ts';
-import { logDetail, unexpectedFailure } from './core/failures.ts';
+import { langfuseRateLimited, logDetail, unexpectedFailure } from './core/failures.ts';
+import type { Failure } from './core/failures.ts';
 import { DEFAULT_CONTENT_MODE } from './trace-content.ts';
 import type { ContentMode } from './trace-content.ts';
 
@@ -382,10 +383,13 @@ export async function traceTreeNodes(reader: LangfuseReader, traceId: string, co
  */
 export const TRACES_UNREADABLE = 'The traces could not be read: Langfuse is off, cannot be reached, or refused the keys.';
 
-/** What every place that reads traces says when Langfuse refuses for its rate limit; N is kept between 1 and 120. */
+/** The failure of a read that Langfuse refused for its rate limit; the seconds to wait are kept between 1 and 120. */
+const rateLimitFailure = (seconds: number): Failure =>
+  langfuseRateLimited({ outcome: 'nothing' }, Number.isFinite(seconds) ? Math.min(120, Math.max(1, Math.ceil(seconds))) : 60);
+
+/** What every place that reads traces says when Langfuse refuses for its rate limit. */
 export function rateLimitMessage(seconds: number): string {
-  const n = Number.isFinite(seconds) ? Math.min(120, Math.max(1, Math.ceil(seconds))) : 60;
-  return `Langfuse is limiting reads (30 per minute for this key). Try again in ${n} second${n === 1 ? '' : 's'}.`;
+  return rateLimitFailure(seconds).text;
 }
 
 /** What every place that reads traces says when the time ran out before Langfuse answered: the keys are fine. */
@@ -398,8 +402,11 @@ export const TRACES_SLOW = 'Langfuse is slow to answer (20 seconds). Try again.'
 export const traceReadError = (error: unknown): string =>
   error instanceof RateLimited ? rateLimitMessage(error.retryAfterSeconds) : error instanceof TimedOut ? TRACES_SLOW : TRACES_UNREADABLE;
 
-/** A read for the screen: the value, or the one sentence to show instead. */
-export type QuietRead<T> = { ok: true; value: T } | { ok: false; message: string };
+/**
+ * A read for the screen: the value, or what to show instead. `failure` is set when `message` is a whole failure message
+ * already; otherwise it is one sentence.
+ */
+export type QuietRead<T> = { ok: true; value: T } | { ok: false; message: string; failure?: Failure };
 
 /**
  * Runs `work` with the reader and waits at most `timeoutMs` (20 seconds, retry waits included). No reader and a reader
@@ -418,7 +425,7 @@ async function quietly<T>(reader: LangfuseReader | undefined, work: (reader: Lan
   } catch (error) {
     // The library's text goes to the server log only; a time or rate limit has no more to say.
     if (!(error instanceof RateLimited) && !(error instanceof TimedOut)) logDetail('langfuse', readerFailure(reader, error));
-    return { ok: false, message: traceReadError(error) };
+    return { ok: false, message: traceReadError(error), ...(error instanceof RateLimited ? { failure: rateLimitFailure(error.retryAfterSeconds) } : {}) };
   }
 }
 

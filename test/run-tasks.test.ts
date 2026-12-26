@@ -223,6 +223,10 @@ test('a task that no harness of the list can run is recorded as a failed step', 
   const [step] = s.steps();
   assert.deepEqual([step!.delegated, step!.outcome, step!.harness, step!.used?.modelRuns], [task, 'failed', 'agy', 0]);
   assert.ok(run.steps.some((entry) => /No harness of the list can run\. Claude Code.*Google Antigravity/.test(entry.message)));
+  const shown =
+    'The model request failed. No harness of the list can run. Claude Code is not installed: the `claude` program was not found on the PATH. Google Antigravity is not installed: the `agy` program was not found on the PATH. It is not known whether anything changed. Run agent-mut doctor to check that the model is set up, then try again.';
+  assert.deepEqual(run.steps.filter((entry) => entry.message.includes('No harness')).map((entry) => entry.message), [shown]);
+  assert.equal(s.store.activity().filter((entry) => entry.message.endsWith(shown)).length, 1);
   assert.equal(run.use.agentRuns, 0);
 });
 

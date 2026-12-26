@@ -7,12 +7,12 @@ import { hostname } from 'node:os';
 import { HeldError } from '../bus/bus.ts';
 import type { Bus, Delegation } from '../bus/bus.ts';
 import { BudgetStop, runLimitReached, specLimitReached } from '../core/budget.ts';
-import { FailureError, logDetail, modelFailure, refusalError, refusedRequest, reportFailure } from '../core/failures.ts';
+import { FailureError, logDetail, modelFailure, modelUnavailable, refusalError, refusedRequest, reportFailure } from '../core/failures.ts';
 import type { Changed, Failure } from '../core/failures.ts';
 import { effectiveBudgets } from '../core/flow.ts';
 import type { Critique } from '../core/critic.ts';
 import type { HumanQuestion } from '../core/questions.ts';
-import { Refusal } from '../core/refusal.ts';
+import { PlainRefusal, Refusal, UnsettledRefusal } from '../core/refusal.ts';
 import { CLAIM_HOURS, claimActivity, dependencyCycles, isStale, nextSpec, skipReason, waitingFor } from '../core/select.ts';
 import type { Selection } from '../core/select.ts';
 import type { RunLimits, RunRecord, RunSkip, Spec, Store } from '../core/store.ts';
@@ -24,6 +24,7 @@ import type { TraceRecorder } from '../langfuse.ts';
 import { RUN_STEP, runTrace, seedTraceId, stepMetadata } from '../trace-step.ts';
 import type { Outcome, RunDecision } from '../trace-step.ts';
 import { claimsSeen, leaseOn } from './eligibility.ts';
+import { NoHarnessError } from './harness.ts';
 import { followStep } from './pipeline.ts';
 import { branchLastCommit, branchName, pruneStaleWorktrees } from './repo.ts';
 import type { Context } from './runtime.ts';
@@ -100,6 +101,12 @@ function runFailure(error: unknown, { changes = [], otherwise = { outcome: 'unkn
   if (error instanceof FailureError) return error.failure;
   const changed: Changed = changes.length > 0 ? { outcome: 'done', changes } : otherwise;
   if (error instanceof Refusal) return refusalError(error, changed).failure;
+  // A refusal of the bus, such as a lost claim: its own sentence says why.
+  if (error instanceof PlainRefusal) {
+    const reason = `${error.message.charAt(0).toUpperCase()}${error.message.slice(1).replace(/\.?$/, '.')}`;
+    return refusedRequest(error instanceof UnsettledRefusal ? { outcome: 'unknown' } : changed, { reason });
+  }
+  if (error instanceof NoHarnessError) return modelUnavailable(changed, error.reason);
   if (isGitHubError(error)) return githubFailure(error, changedOnGitHub(error, changes));
   return modelFailure(changed, error);
 }

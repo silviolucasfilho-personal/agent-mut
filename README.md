@@ -1597,8 +1597,8 @@ section, "Run it again" on the command line); the list is still shown, and when 
 When the list itself does not arrive within 20 seconds, the read ends with "Langfuse is slow to answer (20 seconds).
 Try again."; "The traces could not be read: …" means Langfuse is off, cannot be reached, or refused the keys. When Langfuse answers "too many
 requests" (429) asking to wait at most 10 seconds, agent-mut waits and asks once more; a longer wait, or a second
-refusal, ends the read with "Langfuse is limiting reads (30 per minute for this key). Try again in N seconds.", where
-N is what Langfuse asked for (60 when it did not say, at most 120). It means the keys are fine: wait N seconds and
+refusal, ends the read with "Langfuse could not be read. Langfuse is limiting reads (30 per minute for this key).
+Nothing was changed. Try again in N seconds.", where N is what Langfuse asked for (60 when it did not say, at most 120). It means the keys are fine: wait N seconds and
 search again. A read of traces waits at most 20 seconds in total, that wait included; the prompts read before each
 step keep their 5 seconds.
 

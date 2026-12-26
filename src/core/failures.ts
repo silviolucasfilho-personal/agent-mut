@@ -128,8 +128,14 @@ export function modelTimeout(changed: Changed, limitMs?: number): Failure {
   return failure('The model did not answer in time.', why, changed, 'Try again, or ask for less at once.');
 }
 
-export function modelUnavailable(changed: Changed): Failure {
-  return failure('The model request failed.', 'The model was not available or did not accept the request.', changed, 'Run agent-mut doctor to check that the model is set up, then try again.');
+/** `reason` is agent-mut's own plain sentence on why no model could be asked, when it has one. */
+export function modelUnavailable(changed: Changed, reason = 'The model was not available or did not accept the request.'): Failure {
+  return failure('The model request failed.', reason, changed, 'Run agent-mut doctor to check that the model is set up, then try again.');
+}
+
+/** Langfuse refused a read for its rate limit: nothing is wrong with what was asked, so the only next step is to wait. */
+export function langfuseRateLimited(changed: Changed, seconds: number): Failure {
+  return failure('Langfuse could not be read.', 'Langfuse is limiting reads (30 per minute for this key).', changed, `Try again in ${seconds} second${seconds === 1 ? '' : 's'}.`);
 }
 
 export function unreadableAnswer(changed: Changed): Failure {
