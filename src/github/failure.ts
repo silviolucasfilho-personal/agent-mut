@@ -5,8 +5,10 @@ import { githubUnreachable, refusedRequest } from '../core/failures.ts';
 import type { Changed, Failure } from '../core/failures.ts';
 import { GitHubNotFoundError, GitHubRateLimitError, GitHubUnreachableError } from './gh.ts';
 
-// What gh and git print when GitHub answered and refused. 401 is left out: gh is then not signed in.
-const REFUSED = /HTTP 4(?!01)\d\d|could not resolve to an? |INSUFFICIENT_SCOPES|already (exists|been taken)|\[(remote )?rejected\]/i;
+// What gh and git print when GitHub answered and refused. 401 is left out: gh is then not signed in. A `GraphQL:` error
+// is an answer of GitHub, except its "Something went wrong", which is a server error.
+const REFUSED =
+  /HTTP 4(?!01)\d\d|GraphQL: (?!Something went wrong)|Resource not accessible by |does not have the correct permissions|could not resolve to an? |INSUFFICIENT_SCOPES|already (exists|been taken)|\[(remote )?rejected\]/i;
 
 /** Whether GitHub answered and refused; otherwise it counts as not reachable, and a write may still have arrived. */
 export function githubRefused(error: unknown): boolean {

@@ -10,8 +10,8 @@ in a step of the Ask box, the `iteration` actions, the refusals of `sync` withou
 generated screen may not send. Other failures still show their own messages until they are changed to follow it.
 
 A failure of GitHub is a refused request when GitHub answered and refused (`src/github/failure.ts`), and GitHub not
-reachable otherwise, including when `gh` is missing or not signed in. When an action fails this way and recorded no
-change, a refusal reads "Nothing was changed." (except for `sync.run`, which writes as it goes), and GitHub not
+reachable otherwise, including when `gh` is missing or not signed in. When an action or a step of the Ask box fails
+this way and no change was recorded, a refusal reads "Nothing was changed." (except for `sync.run`, which writes as it goes), and GitHub not
 reachable reads "It is not known whether anything changed.": a write may have arrived and only its reply been lost.
 
 A failed step shows the same message on the card, in the Activity log (after the spec's name) and in the issue comment.

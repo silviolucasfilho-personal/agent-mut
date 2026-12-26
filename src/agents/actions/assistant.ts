@@ -3,8 +3,9 @@
 
 import type { Component } from '../../a2ui/protocol.ts';
 import { FailureError, classifyModelError, invalidScreen, refusalError, reportFailure, translateReason, unexpectedFailure, unreadableAnswer, withChanged } from '../../core/failures.ts';
-import { githubFailure } from '../../github/failure.ts';
+import { githubFailure, githubRefused } from '../../github/failure.ts';
 import { isGitHubError } from '../../github/gh.ts';
+import { PermissionError } from '../../github/roles.ts';
 import type { Changed } from '../../core/failures.ts';
 import { keepCritics } from '../../core/flow.ts';
 import { cutText } from '../../core/local-paths.ts';
@@ -233,7 +234,8 @@ export const assistant: Agent = {
           if (isRecord(operation) && operation.op === 'openScreen') opened.push(done.replace(/^opened the saved screen /, ''));
         } catch (error) {
           const known = error instanceof Refusal ? refusalError(error) : error;
-          if (known instanceof FailureError) {
+          // A lack of permission is a failed step: it is said in the note after the reply, not in place of the reply.
+          if (known instanceof FailureError && !(known instanceof PermissionError)) {
             unopened.push(known);
             continue;
           }
@@ -245,8 +247,14 @@ export const assistant: Agent = {
       const report = ({ failure, detail }: FailureError): void => reportFailure(store, 'assistant', withChanged(failure, changed), detail);
       // One Activity entry each, with the public message; the error itself goes to the server log.
       const stepFailures = failures.map((error) => {
-        const failure = isGitHubError(error) ? githubFailure(error, changed) : unexpectedFailure(changed);
-        reportFailure(store, 'assistant', failure, error);
+        // With no recorded change, a GitHub that did not answer may still have received a write.
+        const failure =
+          error instanceof PermissionError
+            ? withChanged(error.failure, changed)
+            : isGitHubError(error)
+              ? githubFailure(error, changed.outcome === 'nothing' && !githubRefused(error) ? { outcome: 'unknown' } : changed)
+              : unexpectedFailure(changed);
+        reportFailure(store, 'assistant', failure, error instanceof PermissionError ? error.detail : error);
         return failure.text;
       });
       // An answer without a reply is a failure, also when its operations ran: it names what they changed.

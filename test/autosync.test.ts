@@ -5,6 +5,7 @@ import { AutoSync } from '../src/github/autosync.ts';
 import type { AutoSyncOptions } from '../src/github/autosync.ts';
 import { syncAll, syncOnce } from '../src/github/sync.ts';
 import { Store } from '../src/core/store.ts';
+import { refusedRequest } from '../src/core/failures.ts';
 import { createApp } from '../src/server.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { anyProgram, FakeGitHub, FakeLlm, tempProject, until } from './helpers.ts';
@@ -291,5 +292,6 @@ test('the workspace shows the state and the button switches it', async (t) => {
   const local = createApp({ store: new Store(tempProject()), llm: new FakeLlm(), github: undefined, lookup: anyProgram });
   assert.equal(local.autoSync, undefined);
   await local.runtime.dispatch({ name: 'sync.auto', context: {} });
-  assert.match(String((local.surfaces.data(APP_SURFACE) as { status: string }).status), /No GitHub repository/);
+  const refused = refusedRequest({ outcome: 'nothing' }, { reason: 'No GitHub repository was found, so there is nothing to sync with.' });
+  assert.equal((local.surfaces.data(APP_SURFACE) as { status: string }).status, `⚠ ${refused.text}`);
 });

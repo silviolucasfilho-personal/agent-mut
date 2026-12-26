@@ -92,6 +92,20 @@ test('a member refused from an action and from an agent step gets the no-permiss
   }
 });
 
+test('a member refused in steps of the Ask box keeps the reply, with the no-permission message in the failed-step note', async () => {
+  const text = noPermission({ outcome: 'nothing' }).text;
+  const operations = [
+    { op: 'setFlow', columns: [{ title: 'Only' }] },
+    { op: 'saveAgent', name: 'helper', description: 'Helps.', instructions: 'Help.' },
+  ];
+  const { store, surfaces, runtime } = workspace({ github: team('carol'), llm: new FakeLlm([{ reply: 'Tried.', operations }]) });
+  const answers: unknown[][] = [];
+  await runtime.dispatch({ name: 'assistant.prompt', context: { prompt: 'one column and a helper' } }, (applied, failure) => answers.push([applied, failure]));
+  assert.deepEqual(answers, [[false, text]]);
+  assert.equal((surfaces.data('app') as { status: string }).status, `⚠ Tried. (2 step failed: ${text})`);
+  assert.equal(store.activity().filter((entry) => entry.message === text).length, 2);
+});
+
 test('a member cannot change the columns, and is told why', async () => {
   const { store, act } = workspace({ github: team('carol') });
   const before = JSON.stringify(store.flow);
