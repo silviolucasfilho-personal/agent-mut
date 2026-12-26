@@ -282,9 +282,9 @@ test('a view with an unknown field or operator rejects the generated screen with
   ]);
   const { surfaces, act } = workspace({ llm });
   await act('assistant.prompt', { prompt: 'a screen' });
-  assert.match(statusOf(surfaces), /view: unknown field "colour"/);
+  assert.match(statusOf(surfaces), /^⚠ The screen could not be built\. The list has no value of that name to filter or sort by\. Nothing was changed\. /);
   await act('assistant.prompt', { prompt: 'another screen' });
-  assert.match(statusOf(surfaces), /view: unknown operator "matches"/);
+  assert.match(statusOf(surfaces), /^⚠ The screen could not be built\. The filter uses a comparison that does not exist\. Nothing was changed\. /);
   assert.deepEqual(generatedOf(surfaces), []);
 });
 

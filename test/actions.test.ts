@@ -173,8 +173,8 @@ test('the server checks the shape and leaves the values to the handler, which ke
   const w = workspace();
   const status = (): string => (w.surfaces.data('app') as { status: string }).status;
   await w.act('chat.send', { text: '   ' });
-  assert.doesNotMatch(status(), /was refused/);
-  assert.match(status(), /^⚠ /);
+  assert.doesNotMatch(status(), /chat\.send was refused|field text/);
+  assert.equal(status(), '⚠ The request was refused. Type a message. Nothing was changed. Check what you asked for and try again.');
 });
 
 test('every example reaches its handler: the server does not refuse the shape of any', () => {
