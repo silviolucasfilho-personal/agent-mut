@@ -813,7 +813,9 @@ test('a failed publish keeps what git and gh printed in the server log only', as
       };
     }
     w.store.saveSpec({ ...w.spec(), column: 'build' });
-    await runController(w.runtime.context).idle();
+    const controller = runController(w.runtime.context);
+    controller.start();
+    await controller.idle();
 
     const { text } = publishFailure(stage, { refused: true });
     assert.equal(w.spec().column, 'build');
