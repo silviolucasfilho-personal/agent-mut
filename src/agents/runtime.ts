@@ -8,6 +8,8 @@ import type { Bus } from '../bus/bus.ts';
 import type { DoctorDeps } from '../cli/doctor.ts';
 import type { Git } from '../core/iteration.ts';
 import { UsageSum, roundSeconds } from '../core/ledger.ts';
+import { refusedRequest, reportFailure, unexpectedFailure, unreadableAnswer, missingItem } from '../core/failures.ts';
+import type { Failure } from '../core/failures.ts';
 import { cutText } from '../core/local-paths.ts';
 import type { Store } from '../core/store.ts';
 import type { AutoSync } from '../github/autosync.ts';
@@ -33,6 +35,11 @@ export interface Context {
    * work that takes long; otherwise the runtime answers when the handler ends (`true`) or throws (`false`).
    */
   answer?: (applied: boolean, failure?: string) => void;
+  /**
+   * The changes that the action being run has made so far, in words a person can read. `Runtime.run` starts it empty;
+   * whoever changes the workspace adds to it, so that a failure that comes later names what was changed.
+   */
+  changes?: string[];
   /** Langfuse, built by the entry point; without it nothing is traced. Read it through `langfuseOf`. */
   langfuse?: Langfuse;
   /** Reads traces back from Langfuse for the tools of an agent granted `traces`; undefined when Langfuse is off. */
@@ -80,6 +87,17 @@ export interface Agent {
 }
 
 export const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/**
+ * Reports a failure of the action being run: one Activity line, the status line and the answer, all with the same
+ * text. `applied` says that some changes were made before it; `detail` goes to the server log only. Nothing is to be
+ * written to the status line after it.
+ */
+export function failAction(context: Context, agent: string, failure: Failure, { applied = false, detail }: { applied?: boolean; detail?: unknown } = {}): void {
+  context.answer?.(applied, failure.text);
+  context.dashboard.status(`⚠ ${failure.text}`);
+  reportFailure(context.store, agent, failure, detail);
+}
 
 const guards = new WeakMap<Langfuse, Langfuse>();
 
@@ -201,15 +219,18 @@ export class Runtime {
    * Runs the model with the owning agent's instructions and the action as input. No other agent runs.
    * The provider is the Ask box setting, not the agent's own harness: that one is for its column steps.
    */
-  private async runOwner(owner: string, action: Pick<UserAction, 'name' | 'context'>): Promise<boolean> {
-    const { store, dashboard, llm } = this.context;
+  private async runOwner(owner: string, action: Pick<UserAction, 'name' | 'context'>, context: Context): Promise<boolean> {
+    const { store, dashboard, llm } = context;
     const agent = store.getAgent(owner);
-    if (!agent) return false;
+    if (!agent) {
+      failAction(context, 'runtime', missingItem({ outcome: 'nothing' }, 'agent', owner));
+      return false;
+    }
     try {
       const answer = await tracedGeneration(
-        this.context,
+        context,
         'agent-action',
-        assistantRequest(this.context, {
+        assistantRequest(context, {
           system: agent.instructions,
           prompt: `The user triggered the action "${action.name.slice(0, 80)}" on your interface.\nContext (JSON): ${JSON.stringify(action.context).slice(0, 20_000)}`,
           schema: { type: 'object', properties: { reply: { type: 'string' } }, required: ['reply'] },
@@ -217,7 +238,12 @@ export class Runtime {
         (request) => llm.json(request),
       );
       const reply = (answer as { reply?: unknown } | null)?.reply;
-      if (typeof reply === 'string' && reply.trim()) store.log(owner, reply.trim().slice(0, 500));
+      if (typeof reply !== 'string' || !reply.trim()) {
+        // The owner of a surface changes nothing by its answer.
+        failAction(context, owner, unreadableAnswer({ outcome: 'nothing' }), { detail: `the answer has no reply: ${JSON.stringify(answer)?.slice(0, 500)}` });
+        return false;
+      }
+      store.log(owner, reply.trim().slice(0, 500));
       return true;
     } catch (error) {
       dashboard.status(`⚠ ${errorMessage(error)}`);
@@ -259,12 +285,18 @@ export class Runtime {
     answer: Context['answer'],
   ): Promise<boolean> {
     const { store, dashboard, surfaces } = this.context;
+    const request: Context & { changes: string[] } = { ...this.context, ...(action.windowId ? { windowId: action.windowId } : {}), ...(answer ? { answer } : {}), changes: [] };
     const owner = action.surfaceId === undefined ? undefined : surfaces.ownerOf(action.surfaceId);
     if (owner !== undefined) {
-      store.log(owner, `received the action \`${action.name.slice(0, 80)}\` from its interface`);
-      const received = { name: action.name, context: action.context ?? {} };
-      for (const listener of this.agentListeners) listener(owner, received);
-      return this.runOwner(owner, received);
+      try {
+        store.log(owner, `received the action \`${action.name.slice(0, 80)}\` from its interface`);
+        const received = { name: action.name, context: action.context ?? {} };
+        for (const listener of this.agentListeners) listener(owner, received);
+        return await this.runOwner(owner, received, request);
+      } catch (error) {
+        failAction(request, owner, unexpectedFailure({ outcome: 'nothing' }), { detail: error });
+        return false;
+      }
     }
     // A generated screen without an owner (the Ask box's or the chat's) may only send the actions its rules name, and
     // its Save screen button `screens.save`: agent-mut adds that button under the screen, with an id the model cannot use.
@@ -277,7 +309,7 @@ export class Runtime {
     }
     const entry = this.handlers.get(action.name);
     if (!entry) {
-      store.log('runtime', `ignored the unknown action \`${action.name}\``);
+      failAction(request, 'runtime', refusedRequest({ outcome: 'nothing' }, { unknownAction: true }), { detail: `unknown action \`${action.name.slice(0, 80)}\`` });
       return false;
     }
     try {
@@ -285,10 +317,16 @@ export class Runtime {
       // wrong shape never reaches the handler; the handler keeps its own messages for values (an empty text, an unknown option).
       const refusal = shapeRefusal(action.name, action.context ?? {});
       if (refusal) throw new Error(refusal);
-      const own = { ...(action.windowId ? { windowId: action.windowId } : {}), ...(answer ? { answer } : {}) };
-      await entry.handler(action.context ?? {}, Object.keys(own).length > 0 ? { ...this.context, ...own } : this.context);
+      await entry.handler(action.context ?? {}, request);
       return true;
     } catch (error) {
+      // After a change, or with an error that says nothing, the unexpected failure names what was changed.
+      const applied = request.changes.length > 0;
+      if (applied || !errorMessage(error)) {
+        dashboard.redrawBoard();
+        failAction(request, entry.agent.name, unexpectedFailure(applied ? { outcome: 'done', changes: request.changes } : { outcome: 'nothing' }), { applied, detail: error });
+        return applied;
+      }
       dashboard.status(`⚠ ${errorMessage(error)}`);
       dashboard.redrawBoard();
       store.log(entry.agent.name, `failed: ${errorMessage(error)}`);

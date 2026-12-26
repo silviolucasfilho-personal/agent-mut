@@ -399,7 +399,7 @@ export const screensAgent: Agent = {
     },
     // With `changes` the list is written directly, without the model: it is evaluated as a model-written one, so a list
     // that would change nothing visible is refused with the same words, and only the accepted changes are stored.
-    apply: (input, { store, dashboard, answer }) => {
+    apply: (input, { store, dashboard, answer, changes }) => {
       const screen = textOf(input, 'screen', 40);
       // `cannotDo` entries are only told back, never saved.
       const cannotDo = parseCannotDo(input.cannotDo);
@@ -419,6 +419,7 @@ export const screensAgent: Agent = {
         outcome = failure ? [outcomeText({ lines: shown.lines, notApplied: [] }), failure.text].filter(Boolean).join(' ') : outcomeText(shown);
       }
       const title = dashboard.saveCustomize(screen);
+      changes?.push(`customized the ${title} screen`);
       store.log('screens', `customized the ${title} screen`);
       if (failure) {
         reportFailure(store, 'screens', failure);

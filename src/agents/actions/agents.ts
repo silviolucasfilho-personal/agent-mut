@@ -2,6 +2,7 @@
 // Agents are shared, so only an admin changes them; a member may change only the tools, which others apply only once an admin edits the agent's issue.
 
 import type { Component } from '../../a2ui/protocol.ts';
+import { missingItem } from '../../core/failures.ts';
 import { cutText } from '../../core/local-paths.ts';
 import { AGENT_NAME, normalizeTools } from '../../core/store.ts';
 import type { Tool } from '../../core/store.ts';
@@ -11,7 +12,7 @@ import { checkPrompt, copyInstructions, instructionsHash, notePrompt } from '../
 import { requireAdminStep } from '../step-trace.ts';
 import { DEFAULT_HARNESS, checkAgentSave, harnessChoice, harnessList, readHarness } from '../harness.ts';
 import type { HarnessChoice } from '../harness.ts';
-import { errorMessage, langfuseOf, textOf, tracedGeneration } from '../runtime.ts';
+import { errorMessage, failAction, langfuseOf, textOf, tracedGeneration } from '../runtime.ts';
 import type { Agent, Context } from '../runtime.ts';
 import { isRecord } from '../steps/shared.ts';
 
@@ -102,6 +103,7 @@ export function saveAgent(context: Context, input: unknown, tools: Tool[] = []):
     ...(existing?.langfusePrompt ? { langfusePrompt: existing.langfusePrompt } : {}),
   };
   context.store.saveAgent({ ...agent, ...copy, tools, ...(role ? { role } : {}), ...(external ? { external } : {}), harness, ...(fallbacks ? { fallbacks } : {}), model, interface: screen, issue: existing?.issue, dirty: true });
+  context.changes?.push(`saved the agent "${agent.name}"`);
   const granted = tools.length > 0 ? ` with the tools ${tools.join(', ')}` : '';
   context.store.log('agent', `${existing ? 'updated' : 'built'} the agent "${agent.name}"${granted}${screen ? ' and its screen' : ''}`);
   return agent.name;
@@ -196,7 +198,7 @@ export const agentBuilder: Agent = {
     delete: async (input, context) => {
       const { store, dashboard } = context;
       const name = textOf(input, 'name', 60);
-      if (!store.getAgent(name)) return;
+      if (!store.getAgent(name)) return failAction(context, 'agent', missingItem({ outcome: 'nothing' }, 'agent', name || undefined));
       await requireAdminStep(context, 'delete-agent', AGENTS_RULE);
       const used = columnsOfCritic(context, name);
       if (used.length > 0) throw new Error(`"${name}" is a critic of ${used.join(', ')}. Disconnect it in the Flow tab before deleting it.`);
@@ -204,8 +206,10 @@ export const agentBuilder: Agent = {
         // A column without an agent cannot have critics, so they go with it.
         const columns = store.flow.columns.map((c) => (c.agent === name ? { ...c, agent: undefined, critics: undefined, criticRounds: undefined } : c));
         store.setFlow({ ...store.flow, columns }, { dirty: true });
+        context.changes?.push(`removed the agent "${name}" from its columns`);
       }
       store.deleteAgent(name);
+      context.changes?.push(`deleted the agent "${name}"`);
       dashboard.closeSurface(agentSurfaceId(name));
       store.log('agent', `deleted the agent "${name}"`);
       dashboard.status(`Deleted the agent "${name}".`);

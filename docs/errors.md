@@ -1,8 +1,9 @@
 # Errors
 
 How agent-mut words a failure, and where it shows and logs it. The messages are built by `src/core/failures.ts`.
-Customize follows this standard; the other screens, the chat and the command line still use their own messages until
-they are changed to follow it.
+Customize, the chat and the requests that would otherwise fail silently (an unusable answer of a model, an unknown
+action, a missing item, a failure after some changes) follow this standard; other failures still show their own messages
+until they are changed to follow it.
 
 ## The four parts
 
@@ -34,6 +35,7 @@ in seconds ("30 seconds", "90 seconds"), rounded to the nearest whole second and
 | --- | --- |
 | Nothing was changed | Nothing was changed. |
 | The changes were made | The changes were made. |
+| A request failed after some changes, which are named | This change was made: created the spec "Login". ("These changes were made: …; …." for several) |
 | Some changes were made and others left out | Some changes were made and 2 changes were left out. ("1 change was left out" for one) |
 | It is not known | It is not known whether anything changed. |
 | Some changes are previewed and others left out | The other changes are previewed and not saved, and 1 change was left out. |
@@ -64,13 +66,14 @@ this action."
 Without a name the first sentence is "The screen could not be built." Without a reason the second is "The screen did
 not pass the checks."
 
-**Missing item** (screen, flow column or preview)
+**Missing item** (screen, flow column, preview or agent)
 
 > The flow column "Review" was not found. It may have been removed or renamed, or it was never there. Nothing was
 > changed. Look at what is there now and try again.
 
-The first sentence is "The screen …", "The flow column …" or "The preview …", with the name in quotes, or without one:
-"The screen was not found.", "The flow column was not found.", "The preview was not found."
+The first sentence is "The screen …", "The flow column …", "The preview …" or "The agent …", with the name in quotes, or
+without one: "The screen was not found.", "That column was not found.", "The preview was not found.", "The agent was not
+found."
 
 **Model timeout**
 

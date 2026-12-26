@@ -130,6 +130,11 @@ agent-mut act flow.add '{"title": "QA", "columns": {"@path": "/flow/columns"}}'
 refuse. `{"@path": "/pointer"}` in a context is replaced by the current value at
 that place of the interface's data, as a button does.
 
+A request is never dropped without a word: an empty or unreadable answer of a model, an unknown action, a column or
+agent that is not there, or a request of a panel that is not open says what happened and what was changed (see
+[docs/errors.md](docs/errors.md)). When some changes were made before the failure, `act` prints it to stderr and exits
+with 0; when nothing was, with 1.
+
 **Naming a spec.** The issue number is the identity of a shared spec: it is the same on every machine. Every action
 that takes a spec id (`spec.open`, `spec.move`, `spec.save` and its dependencies, …), `render --spec`, the MCP tool
 `agent_mut_spec` and the chat take `#12` or `12`. The card id (`s3`) keeps working on the machine that made it, and is
