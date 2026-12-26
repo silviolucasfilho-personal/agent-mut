@@ -97,7 +97,7 @@ test('act through a running workspace changes its state and reports refusals', a
 
   const refused = await cli(dir, port, ['act', 'spec.move', '{"card":"s9","column":"build"}']);
   assert.equal(refused.code, 1);
-  assert.match(refused.stdout, /^⚠ That spec no longer exists/);
+  assert.match(refused.stderr, /^The request was refused\. That spec no longer exists\./m);
 
   const unknown = await cli(dir, port, ['act', 'nope.run']);
   assert.equal(unknown.code, 1);

@@ -208,7 +208,7 @@ test('sending with every answer empty is refused with a message', async () => {
   space.surfaces.on('message', (m: ServerMessage) => messages.push(m));
   await space.act('spec.answer', { id: spec.id, answers: { q1: { text: '  ' }, q2: { pick: ['Nope'] }, q3: {} } });
   const status = messages.flatMap((m) => ('updateDataModel' in m && m.updateDataModel.path === '/status' ? [m.updateDataModel.value] : []));
-  assert.match(String(status.at(-1)), /^⚠ Answer at least one question/);
+  assert.match(String(status.at(-1)), /^⚠ The request was refused\. Answer at least one question/);
   const same = space.store.getSpec(spec.id)!;
   assert.equal(same.body, 'Take payments.');
   assert.ok(same.humanNeeded);

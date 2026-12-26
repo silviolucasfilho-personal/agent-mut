@@ -2,10 +2,11 @@
 // on the flow, specs, agents and settings, and into generated interfaces.
 
 import type { Component } from '../../a2ui/protocol.ts';
-import { FailureError, classifyModelError, reportFailure, unreadableAnswer, withChanged } from '../../core/failures.ts';
+import { FailureError, classifyModelError, invalidScreen, refusalError, reportFailure, translateReason, unreadableAnswer, withChanged } from '../../core/failures.ts';
 import type { Changed } from '../../core/failures.ts';
 import { keepCritics } from '../../core/flow.ts';
 import { cutText } from '../../core/local-paths.ts';
+import { Refusal } from '../../core/refusal.ts';
 import { assistantRequest } from '../assistant-setting.ts';
 import { recordStep, requireAdminStep } from '../step-trace.ts';
 import { errorMessage, failAction, textOf, tracedGeneration } from '../runtime.ts';
@@ -125,16 +126,16 @@ export function applyOperation(context: Context, operation: Record<string, unkno
   const text = (key: string): string | undefined => (typeof operation[key] === 'string' ? (operation[key] as string) : undefined);
   switch (operation.op) {
     case 'setFlow': {
-      if (!Array.isArray(operation.columns)) throw new Error('setFlow needs columns');
+      if (!Array.isArray(operation.columns)) throw new Refusal('setFlow needs columns', { reason: 'The change of the flow needs columns.' });
       applyFlow(context, keepCritics(operation.columns, store.flow.columns), 'changed the flow at the assistant\'s request');
       return `set the flow to ${store.flow.columns.map((c) => c.title).join(' → ')}`;
     }
     case 'createSpec': {
       const title = cutText(text('title')?.trim() ?? '', 200);
-      if (!title) throw new Error('createSpec needs a title');
+      if (!title) throw new Refusal('createSpec needs a title', { reason: 'A new spec needs a title.' });
       // Through the API every field is present, so an empty column means none.
       const column = text('column') || undefined;
-      if (column && !store.flow.columns.some((c) => c.id === column)) throw new Error(`there is no column "${column}"`);
+      if (column && !store.flow.columns.some((c) => c.id === column)) throw new Refusal(`there is no column "${column}"`, { missing: { item: 'flow column' } });
       const long = text('body');
       const body = long === undefined ? undefined : cutText(long, 60_000);
       const spec = store.createSpec({ title, body, column });
@@ -160,13 +161,20 @@ export function applyOperation(context: Context, operation: Record<string, unkno
       return `chose ${saveAssistant(context, { harness: operation.harness, model: operation.model })} for the Ask box`;
     case 'showSurface':
       // Checked there, as every generated screen is.
-      dashboard.showGenerated(operation.components as Component[], undefined, { source: 'ask' });
+      try {
+        dashboard.showGenerated(operation.components as Component[], undefined, { source: 'ask' });
+      } catch (error) {
+        const problems = /^The screen could not be built: ([\s\S]*)\.$/.exec(errorMessage(error))?.[1];
+        if (problems === undefined) throw error;
+        // The first problem in plain words; all of them, with their ids, go to the server log.
+        throw new FailureError(invalidScreen({ outcome: 'nothing' }, { reason: translateReason(problems.split('; ')[0]!).sentence }), problems);
+      }
       return 'opened a generated panel';
     case 'openScreen':
       // A saved screen, as it was saved: no generation.
       return `opened the saved screen "${dashboard.openScreenNamed(text('name') ?? '').name}"`;
     default:
-      throw new Error(`unknown operation "${String(operation.op)}"`);
+      throw new Refusal(`unknown operation "${String(operation.op)}"`, { reason: 'The app does not know this operation.' });
   }
 }
 
@@ -177,7 +185,7 @@ export const assistant: Agent = {
     prompt: async (input, context) => {
       const { store, dashboard, llm } = context;
       const request = textOf(input, 'prompt', 4000);
-      if (!request) throw new Error('Type what you want the agents to do.');
+      if (!request) throw new Refusal('Type what you want the agents to do.');
       dashboard.status('The assistant is working…');
       store.log('assistant', `was asked: ${request}`);
       // The loader shows while the model writes the answer, which can hold a generated screen.
@@ -208,8 +216,8 @@ export const assistant: Agent = {
       const failures: string[] = [];
       // The saved screens that were opened: the status line names each one the reply does not name.
       const opened: string[] = [];
-      // Failures that carry their own message (a screen that cannot be opened): reported once every operation has run,
-      // so that they say what the others changed.
+      // Failures that carry their own message (a refused operation, a screen that cannot be opened): reported once every
+      // operation has run, so that they say what the others changed.
       const unopened: FailureError[] = [];
       let succeeded = 0;
       for (const operation of operations.slice(0, 20)) {
@@ -221,8 +229,9 @@ export const assistant: Agent = {
           succeeded += 1;
           if (isRecord(operation) && operation.op === 'openScreen') opened.push(done.replace(/^opened the saved screen /, ''));
         } catch (error) {
-          if (error instanceof FailureError) {
-            unopened.push(error);
+          const known = error instanceof Refusal ? refusalError(error) : error;
+          if (known instanceof FailureError) {
+            unopened.push(known);
             continue;
           }
           failures.push(errorMessage(error));

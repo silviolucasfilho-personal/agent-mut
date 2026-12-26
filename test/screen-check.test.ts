@@ -81,10 +81,12 @@ test('a path of a row is there when one row has it, and is not checked without r
   assert.ok(!ok(nested('name'), { groups: [{ items: [{}] }] }));
 });
 
-test('a generated screen with a missing binding and a refused action is not shown, and both are named', async () => {
+test('a generated screen with a missing binding and a refused action is not shown, and the first problem is said in plain words', async () => {
   const { surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'ok', operations: [{ op: 'showSurface', components: faulty }] }]) });
   await act('assistant.prompt', { prompt: 'a screen' });
-  assert.ok(statusOf(surfaces).includes(BOTH), statusOf(surfaces));
+  // The Ask box says the first problem as a sentence, without the ids of components; the full list goes to the server log.
+  assert.equal(statusOf(surfaces), '⚠ The screen could not be built. A part of the screen does something that a screen is not allowed to do. Nothing was changed. Try again, or ask for the screen in other words.');
+  assert.doesNotMatch(statusOf(surfaces), /"go"|"name"|spec\.move/);
   assert.deepEqual(generatedOf(surfaces), []);
 });
 
@@ -101,7 +103,7 @@ test('the chat, the Ask box, Save screen and reopening take 60,000 characters an
       { reply: 'ok', operations: [{ op: 'showSurface', components }] },
     ]);
     const { store, surfaces, runtime, act } = workspace({ dir, llm });
-    const message = problem ? screenMessage([problem]) : '';
+    const message = problem ? invalidScreen({ outcome: 'nothing' }, { reason: 'The screen is too large.' }).text : '';
 
     await act('chat.send', { text: 'Show a screen' });
     const inChat = problem ? invalidScreen({ outcome: 'nothing' }, { name: 'Big', reason: 'The screen is too large.' }).text : '';
@@ -161,7 +163,8 @@ test('a screen may not set hiddenText itself', async () => {
   assert.deepEqual(screenProblems(components), [problem]);
   const { surfaces, dashboard, act } = workspace({ llm: new FakeLlm([{ reply: 'ok', operations: [{ op: 'showSurface', components }] }]) });
   await act('assistant.prompt', { prompt: 'a screen' });
-  assert.ok(statusOf(surfaces).includes(screenMessage([problem])), statusOf(surfaces));
+  const shown = invalidScreen({ outcome: 'nothing' }, { reason: 'A part of the screen has a setting that only agent-mut may set.' }).text;
+  assert.ok(statusOf(surfaces).includes(shown), statusOf(surfaces));
   assert.deepEqual(generatedOf(surfaces), []);
   assert.throws(() => dashboard.views.save({ name: 'Hidden', source: 'ask', components: components as never }), /only agent-mut sets/);
 });

@@ -4,6 +4,7 @@
 import { readGuardrails } from '../guardrails/check.ts';
 import type { Guardrails } from '../guardrails/check.ts';
 import { cutText } from './local-paths.ts';
+import { Refusal } from './refusal.ts';
 
 export interface Column {
   id: string;
@@ -80,15 +81,15 @@ function commandList(raw: unknown, name: string): string[][] {
         try {
           return JSON.parse(line) as unknown;
         } catch {
-          throw new Error(`The ${name} command ${line} is not a valid list of arguments.`);
+          throw new Refusal(`The ${name} command ${line} is not a valid list of arguments.`);
         }
       });
   } else if (Array.isArray(raw)) list = raw;
-  else throw new Error(`The ${name} commands must be a list.`);
-  if (list.length > MAX_COMMANDS) throw new Error(`There can be at most ${MAX_COMMANDS} ${name} commands.`);
+  else throw new Refusal(`The ${name} commands must be a list.`);
+  if (list.length > MAX_COMMANDS) throw new Refusal(`There can be at most ${MAX_COMMANDS} ${name} commands.`);
   return list.map((command) => {
     if (!Array.isArray(command) || command.length === 0 || command.some((arg) => typeof arg !== 'string' || arg === '')) {
-      throw new Error(`Every ${name} command must be a non-empty list of non-empty arguments.`);
+      throw new Refusal(`Every ${name} command must be a non-empty list of non-empty arguments.`);
     }
     return command as string[];
   });
@@ -104,7 +105,7 @@ export function readChecks(input: unknown, base?: Checks): Checks {
   if (source.timeoutSeconds !== undefined && source.timeoutSeconds !== '') {
     const value = typeof source.timeoutSeconds === 'string' ? Number(source.timeoutSeconds) : source.timeoutSeconds;
     if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 86_400) {
-      throw new Error('The time limit of a check must be a positive whole number of seconds.');
+      throw new Refusal('The time limit of a check must be a positive whole number of seconds.');
     }
     timeoutSeconds = value;
   }
@@ -143,20 +144,20 @@ export function readRules(input: unknown, columns: Column[], lenient = false): F
   const known = (id: string, where: string): boolean => {
     if (ids.has(id)) return true;
     if (lenient) return false;
-    throw new Error(`The rules name "${id}" in ${where}, which is not a column of this flow.`);
+    throw new Refusal(`The rules name "${id}" in ${where}, which is not a column of this flow.`, { missing: { item: 'flow column' } });
   };
   for (const [from, targets] of Object.entries(record(source.allowedMoves) ?? {})) {
     if (!known(from, 'allowed moves')) continue;
-    if (!Array.isArray(targets)) throw new Error(`The allowed moves of "${from}" must be a list of columns.`);
+    if (!Array.isArray(targets)) throw new Refusal(`The allowed moves of "${from}" must be a list of columns.`, { reason: 'The allowed moves of a column must be a list of columns.' });
     const list = targets.filter((t): t is string => typeof t === 'string' && known(t, 'allowed moves'));
-    if (list.length !== targets.length && !lenient) throw new Error(`The allowed moves of "${from}" must be a list of column ids.`);
+    if (list.length !== targets.length && !lenient) throw new Refusal(`The allowed moves of "${from}" must be a list of column ids.`, { reason: 'The allowed moves of a column must be a list of column ids.' });
     rules.allowedMoves[from] = [...new Set(list)];
   }
   for (const [to, conditions] of Object.entries(record(source.requiredConditions) ?? {})) {
     if (!known(to, 'required conditions')) continue;
-    if (!Array.isArray(conditions)) throw new Error(`The required conditions of "${to}" must be a list.`);
+    if (!Array.isArray(conditions)) throw new Refusal(`The required conditions of "${to}" must be a list.`, { reason: 'The required conditions of a column must be a list.' });
     const list = conditions.filter((c): c is Condition => CONDITIONS.includes(c as Condition));
-    if (list.length !== conditions.length && !lenient) throw new Error(`The only supported condition is "${CONDITIONS[0]}".`);
+    if (list.length !== conditions.length && !lenient) throw new Refusal(`The only supported condition is "${CONDITIONS[0]}".`);
     if (list.length > 0) rules.requiredConditions[to] = [...new Set(list)];
   }
   return rules;
@@ -227,7 +228,7 @@ export function readBudgets(input: unknown, base: Budgets = DEFAULT_BUDGETS): Bu
     if (raw === undefined) return fallback;
     const value = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : raw;
     if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 1_000_000) {
-      throw new Error(`The budget ${scope} ${key} must be a positive whole number.`);
+      throw new Refusal(`The budget ${scope} ${key} must be a positive whole number.`);
     }
     return value;
   };
@@ -290,15 +291,15 @@ function record(value: unknown): Record<string, unknown> | undefined {
 export function normalizeFlow(input: unknown): Flow {
   const source = record(input);
   const rawColumns = source?.columns;
-  if (!Array.isArray(rawColumns) || rawColumns.length === 0) throw new Error('A flow needs at least one column.');
-  if (rawColumns.length > MAX_COLUMNS) throw new Error(`A flow can have at most ${MAX_COLUMNS} columns.`);
+  if (!Array.isArray(rawColumns) || rawColumns.length === 0) throw new Refusal('A flow needs at least one column.');
+  if (rawColumns.length > MAX_COLUMNS) throw new Refusal(`A flow can have at most ${MAX_COLUMNS} columns.`);
 
   // Ids that the input already carries are reserved first, so a new column never takes one.
   const taken = new Set<string>();
   for (const raw of rawColumns) {
     const id = record(raw)?.id;
     if (typeof id === 'string' && COLUMN_ID.test(id)) {
-      if (taken.has(id)) throw new Error(`Two columns share the id "${id}".`);
+      if (taken.has(id)) throw new Refusal(`Two columns share the id "${id}".`, { reason: 'Two columns share one id.' });
       taken.add(id);
     }
   }
@@ -306,8 +307,8 @@ export function normalizeFlow(input: unknown): Flow {
   const columns = rawColumns.map((raw): Column => {
     const item = record(raw);
     const title = typeof item?.title === 'string' ? item.title.trim() : '';
-    if (!title) throw new Error('Every column needs a title.');
-    if (title.length > MAX_TITLE) throw new Error(`Column title "${title.slice(0, 20)}…" is longer than ${MAX_TITLE} characters.`);
+    if (!title) throw new Refusal('Every column needs a title.');
+    if (title.length > MAX_TITLE) throw new Refusal(`Column title "${title.slice(0, 20)}…" is longer than ${MAX_TITLE} characters.`);
     let id = typeof item?.id === 'string' && COLUMN_ID.test(item.id) ? item.id : '';
     if (!id) {
       id = slug(title, taken);

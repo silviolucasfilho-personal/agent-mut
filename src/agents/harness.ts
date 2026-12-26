@@ -6,6 +6,7 @@
 import { accessSync, constants } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { cutText } from '../core/local-paths.ts';
+import { Refusal } from '../core/refusal.ts';
 import type { Tool } from '../core/store.ts';
 
 export interface Harness {
@@ -109,7 +110,7 @@ export function readHarness(value: unknown): string[] {
   const entries: unknown[] = Array.isArray(value) ? value : [value];
   const ids = entries.map((entry) => (typeof entry === 'string' ? entry.trim() : undefined));
   if (ids.length === 1 && ids[0] === '') return [DEFAULT_HARNESS];
-  if (ids.length === 0 || !ids.every((id): id is string => !!id)) throw new Error('The harness must be the id of a harness or a non-empty list of ids.');
+  if (ids.length === 0 || !ids.every((id): id is string => !!id)) throw new Refusal('The harness must be the id of a harness or a non-empty list of ids.');
   return [...new Set(ids)];
 }
 
@@ -122,14 +123,14 @@ export function checkAgentSave(agent: HarnessChoice & { tools: Tool[]; external?
   const ids = harnessList(agent);
   for (const id of ids) {
     const harness = harnessById(id);
-    if (!harness) throw new Error(`Unknown harness "${id}".`);
+    if (!harness) throw new Refusal(`Unknown harness "${id}".`);
     if (agent.external) continue;
-    if (harness.unavailable) throw new Error(`${harness.name} is ${harness.unavailable}.`);
+    if (harness.unavailable) throw new Refusal(`${harness.name} is ${harness.unavailable}.`);
     if (!TOOL_HARNESSES.includes(harness.id) && agent.tools.length > 0) {
-      throw new Error(`${harness.name} cannot have tools: tools are only for Claude Code, Google Antigravity and Anthropic API.`);
+      throw new Refusal(`${harness.name} cannot have tools: tools are only for Claude Code, Google Antigravity and Anthropic API.`);
     }
     const apiOnly = agent.tools.find((tool) => toolUnavailable(harness.id, tool) !== undefined);
-    if (apiOnly) throw new Error(`${harness.name} cannot have the ${apiOnly} tool: ${TRACES_API_ONLY}.`);
+    if (apiOnly) throw new Refusal(`${harness.name} cannot have the ${apiOnly} tool: ${TRACES_API_ONLY}.`);
   }
   // The sessions of an external agent may run on other machines.
   if (agent.external) return;
@@ -142,7 +143,7 @@ export function checkAgentSave(agent: HarnessChoice & { tools: Tool[]; external?
       missing.push((error as Error).message);
     }
   }
-  throw new Error(missing.join(' '));
+  throw new Refusal(missing.join(' '));
 }
 
 /** Why a harness could not run: the first three say it is not available, so the next one of a list is tried. */

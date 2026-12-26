@@ -177,7 +177,7 @@ test('a dry run that the checks refuse says why and changes nothing', async () =
   const before = snapshot(store.projectDir);
   const refused = await dryRun({ store, github: undefined, llm: new FakeLlm() }, 'flow.save', { columns: [{ title: 'A', agentSel: ['no-such-agent'] }] });
   assert.equal(refused.code, 1);
-  assert.match(refused.text, /There is no agent named "no-such-agent"/);
+  assert.match(refused.text, /The agent "no-such-agent" was not found\./);
   assert.deepEqual(snapshot(store.projectDir), before);
 });
 

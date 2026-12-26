@@ -3,7 +3,13 @@
 How agent-mut words a failure, and where it shows and logs it. The messages are built by `src/core/failures.ts`.
 Customize, the chat and the requests that would otherwise fail silently (an unusable answer of a model, an unknown
 action, a missing item, a failure after some changes) follow this standard, and so do saving a screen, saving a preview
-and opening a saved screen; other failures still show their own messages until they are changed to follow it.
+and opening a saved screen, and the refusals of the `spec`, `flow` (with budgets, rules, guardrails and checks),
+`agents`, `assistant`, `chat` and settings actions; other failures still show their own messages until they are changed
+to follow it.
+
+A validator says why it refuses by throwing a `Refusal` (`src/core/refusal.ts`) with a plain sentence. A model, a run
+and a sync read that sentence as it is; an action's caller gets it as the reason of a refused request, or as a missing
+item.
 
 ## The four parts
 

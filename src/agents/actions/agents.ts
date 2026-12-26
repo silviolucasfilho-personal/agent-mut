@@ -4,6 +4,7 @@
 import type { Component } from '../../a2ui/protocol.ts';
 import { missingItem } from '../../core/failures.ts';
 import { cutText } from '../../core/local-paths.ts';
+import { Refusal } from '../../core/refusal.ts';
 import { AGENT_NAME, normalizeTools } from '../../core/store.ts';
 import type { Tool } from '../../core/store.ts';
 import { assistantRequest } from '../assistant-setting.ts';
@@ -44,8 +45,8 @@ function agentFromInput(input: unknown): { name: string; description: string; in
   const name = typeof item.name === 'string' ? item.name.trim().toLowerCase().replace(/[\s_]+/g, '-') : '';
   const description = typeof item.description === 'string' ? cutText(item.description.trim(), 300) : '';
   const instructions = typeof item.instructions === 'string' ? cutText(item.instructions.trim(), 20_000) : '';
-  if (!AGENT_NAME.test(name)) throw new Error('An agent name is 2 to 40 lowercase letters, digits or hyphens, starting with a letter.');
-  if (!instructions) throw new Error('An agent needs instructions.');
+  if (!AGENT_NAME.test(name)) throw new Refusal('An agent name is 2 to 40 lowercase letters, digits or hyphens, starting with a letter.');
+  if (!instructions) throw new Refusal('An agent needs instructions.');
   return { name, description, instructions };
 }
 
@@ -81,17 +82,17 @@ export function saveAgent(context: Context, input: unknown, tools: Tool[] = []):
   // An input without a role keeps the one the agent has. A critic only reads.
   const role = roleOf(input, existing?.role);
   const external = externalOf(input, existing?.external);
-  if (external && role === 'critic') throw new Error('A critic cannot be external: agent-mut starts the critics itself.');
-  if (external && tools.includes('review')) throw new Error('An agent that reviews only gives a verdict, so it cannot be external: a session hands in a spec or commits.');
+  if (external && role === 'critic') throw new Refusal('A critic cannot be external: agent-mut starts the critics itself.');
+  if (external && tools.includes('review')) throw new Refusal('An agent that reviews only gives a verdict, so it cannot be external: a session hands in a spec or commits.');
   // Refused before anything else happens, and checked once per save.
   checkAgentSave({ harness, fallbacks, tools, external }, context.lookup);
   if (role === 'critic') {
     const writing = tools.filter((tool) => tool !== 'read');
-    if (writing.length > 0) throw new Error(`A critic only reads, so it cannot have the tools ${writing.join(', ')}. Remove them or save the agent without the critic role.`);
+    if (writing.length > 0) throw new Refusal(`A critic only reads, so it cannot have the tools ${writing.join(', ')}. Remove them or save the agent without the critic role.`);
   }
   if (existing?.role === 'critic' && role !== 'critic') {
     const used = columnsOfCritic(context, agent.name);
-    if (used.length > 0) throw new Error(`"${agent.name}" is a critic of ${used.join(', ')}. Disconnect it in the Flow tab before it stops being a critic.`);
+    if (used.length > 0) throw new Refusal(`"${agent.name}" is a critic of ${used.join(', ')}. Disconnect it in the Flow tab before it stops being a critic.`);
   }
   // An input without an interface keeps the one the agent has.
   const declared = isRecord(input) && 'interface' in input ? input.interface : existing?.interface;
@@ -140,7 +141,7 @@ export const agentBuilder: Agent = {
     draft: async (input, context) => {
       const { llm, dashboard } = context;
       const description = textOf(input, 'description', 2000);
-      if (!description) throw new Error('Describe what the agent should do first.');
+      if (!description) throw new Refusal('Describe what the agent should do first.');
       dashboard.status('Drafting the agent…');
       const answer = await tracedGeneration(
         context,
@@ -190,8 +191,9 @@ export const agentBuilder: Agent = {
       context.dashboard.status(`Saved the agent "${name}". Assign it to a column in the Flow tab.`);
     },
     edit: (input, { store, dashboard }) => {
-      const agent = store.getAgent(textOf(input, 'name', 60));
-      if (!agent) throw new Error('That agent no longer exists.');
+      const asked = textOf(input, 'name', 60);
+      const agent = store.getAgent(asked);
+      if (!agent) throw new Refusal('That agent no longer exists.', { missing: { item: 'agent', name: asked || undefined } });
       dashboard.setAppData('/agentDraft', { name: agent.name, description: agent.description, instructions: agent.instructions, tools: agent.tools, critic: agent.role === 'critic', harness: harnessList(agent), model: agent.model ?? '' });
       dashboard.status(`Editing "${agent.name}" in the form below.`);
     },
@@ -201,7 +203,7 @@ export const agentBuilder: Agent = {
       if (!store.getAgent(name)) return failAction(context, 'agent', missingItem({ outcome: 'nothing' }, 'agent', name || undefined));
       await requireAdminStep(context, 'delete-agent', AGENTS_RULE);
       const used = columnsOfCritic(context, name);
-      if (used.length > 0) throw new Error(`"${name}" is a critic of ${used.join(', ')}. Disconnect it in the Flow tab before deleting it.`);
+      if (used.length > 0) throw new Refusal(`"${name}" is a critic of ${used.join(', ')}. Disconnect it in the Flow tab before deleting it.`);
       if (store.flow.columns.some((c) => c.agent === name)) {
         // A column without an agent cannot have critics, so they go with it.
         const columns = store.flow.columns.map((c) => (c.agent === name ? { ...c, agent: undefined, critics: undefined, criticRounds: undefined } : c));

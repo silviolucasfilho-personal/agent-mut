@@ -14,6 +14,7 @@ import { BLOCK_FIELDS } from '../github/block-merge.ts';
 import type { BlockBase } from '../github/block-merge.ts';
 import { readBlockFields } from '../github/spec-block.ts';
 import { defaultFlow, fallbackColumn, normalizeFlow } from './flow.ts';
+import { Refusal } from './refusal.ts';
 import type { Flow } from './flow.ts';
 import { parseActivity } from './activity.ts';
 import { LEDGER_FILE, REMOTE_FILE, appendLedgerLine, mergeSteps, readLedgerFile, recordIds } from './ledger.ts';
@@ -912,7 +913,7 @@ export class Store extends EventEmitter {
   /** Archives a spec: its issue is closed as "not planned" on the next sync. */
   archiveSpec(id: string): Spec {
     const spec = this.getSpec(id);
-    if (!spec) throw new Error('That spec no longer exists.');
+    if (!spec) throw new Refusal('That spec no longer exists.');
     const next: Spec = { ...spec, archived: true, humanNeeded: undefined, humanQuestions: undefined, dirty: true, updatedAt: new Date().toISOString() };
     this.saveSpec(next);
     return next;
@@ -921,7 +922,7 @@ export class Store extends EventEmitter {
   /** Restores an archived spec to the first column, replacing whatever column it had; its issue is reopened on the next sync. */
   restoreSpec(id: string): Spec {
     const spec = this.getSpec(id);
-    if (!spec) throw new Error('That spec no longer exists.');
+    if (!spec) throw new Refusal('That spec no longer exists.');
     const next: Spec = { ...spec, archived: undefined, column: fallbackColumn(this.flowValue), dirty: true, updatedAt: new Date().toISOString() };
     this.saveSpec(next);
     return next;
@@ -1309,7 +1310,7 @@ export class Store extends EventEmitter {
   setChatProposal(message: number, proposal: number, state: ChatProposal['state'], card?: string, applied?: Pick<ChatProposal, 'result' | 'link'>): void {
     const found = this.chatLog[message];
     const proposals = found?.proposals;
-    if (!found || !proposals?.[proposal]) throw new Error('That proposal does not exist.');
+    if (!found || !proposals?.[proposal]) throw new Refusal('That proposal does not exist.');
     const changed = proposals.map((p, index) =>
       index === proposal ? { title: p.title, body: p.body, state, ...(p.operation ? { operation: p.operation } : {}), ...(card ? { card } : {}), ...(applied ?? {}) } : p,
     );
@@ -1342,7 +1343,7 @@ export class Store extends EventEmitter {
   /** Makes a stored conversation the current one, so that it can be continued. The file of the old one is kept. */
   openChat(id: string): void {
     const path = join(this.dir, 'chats', `${id}.json`);
-    if (!SAFE_ID.test(id) || !existsSync(path)) throw new Error('That conversation no longer exists.');
+    if (!SAFE_ID.test(id) || !existsSync(path)) throw new Refusal('That conversation no longer exists.');
     this.meta.currentChat = id;
     this.chatLog = readChat(readJson(path));
     this.writeMeta();
@@ -1352,7 +1353,7 @@ export class Store extends EventEmitter {
   /** Deletes a stored conversation's file; when it is the current one, the chat is empty and the next message starts a new one. */
   deleteChat(id: string): void {
     const path = join(this.dir, 'chats', `${id}.json`);
-    if (!SAFE_ID.test(id) || !existsSync(path)) throw new Error('That conversation no longer exists.');
+    if (!SAFE_ID.test(id) || !existsSync(path)) throw new Refusal('That conversation no longer exists.');
     rmSync(path);
     if (id === this.meta.currentChat) {
       delete this.meta.currentChat;

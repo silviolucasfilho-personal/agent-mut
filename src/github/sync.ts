@@ -19,6 +19,7 @@ import { RUN_LABEL, refreshRuns } from './run-issue.ts';
 import { VIEWS_LABEL, syncViews } from './views-issue.ts';
 import { compare, judge, mark, pulledOver, pushedAs, sameAsStamp, seenAs, stamp, textHash } from '../core/conflict.ts';
 import { encodeJson, keepLocal, stripLocalPaths } from '../core/local-paths.ts';
+import { Refusal } from '../core/refusal.ts';
 import type { Mark, Text, Verdict } from '../core/conflict.ts';
 import { MARKED_ON_GITHUB, applyFields, emptyFields, localFields, mergeBlock, sameField, sameFields, withField, writtenBase } from './block-merge.ts';
 import { joinDamagedBody, joinIssueBody, splitIssueBody } from './spec-block.ts';
@@ -1054,8 +1055,8 @@ export function syncOnce(store: Store, github: GitHub, options: SyncOptions = {}
 /** A spec with something to choose: marked "conflict", or, for "Keep mine", "damaged block". Anything else is refused. */
 function marked(store: Store, id: string, damagedToo: boolean): Spec & { issue: number } {
   const spec = store.getSpec(id);
-  if (!spec) throw new Error('That spec no longer exists.');
-  if (!(spec.theirs || (damagedToo && spec.damaged)) || spec.issue === undefined) throw new Error(`"${spec.title}" has no conflict to resolve.`);
+  if (!spec) throw new Refusal('That spec no longer exists.');
+  if (!(spec.theirs || (damagedToo && spec.damaged)) || spec.issue === undefined) throw new Refusal(`"${spec.title}" has no conflict to resolve.`);
   return spec as Spec & { issue: number };
 }
 
@@ -1065,7 +1066,7 @@ async function reread(store: Store, github: GitHub, id: string, damagedToo = fal
   const spec = marked(store, id, damagedToo);
   const { block } = splitIssueBody(remote.body);
   const theirs = textOfIssue(remote);
-  const again = (what: string): Error => new Error(`The issue of "${spec.title}" changed again. Nothing was written: look at its new ${what} and choose again.`);
+  const again = (what: string): Refusal => new Refusal(`The issue of "${spec.title}" changed again. Nothing was written: look at its new ${what} and choose again.`);
   if (!spec.theirs) {
     if (block.state !== 'damaged') {
       store.saveSpec({ ...spec, damaged: undefined, replaceBlock: undefined });
