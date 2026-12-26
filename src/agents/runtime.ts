@@ -246,7 +246,11 @@ export class Runtime {
           onResult(applied);
         }
       : undefined;
-    return this.context.dashboard.trackAction(action.name.slice(0, 80), async () => answer?.(await this.run(action, answer)));
+    return this.context.dashboard.trackAction(action.name.slice(0, 80), async () => {
+      // Run first: `answer?.(await …)` would skip the run itself when nobody waits for a result.
+      const applied = await this.run(action, answer);
+      answer?.(applied);
+    });
   }
 
   /** Whether the action was applied: false for a refused, failed or unknown one. */
