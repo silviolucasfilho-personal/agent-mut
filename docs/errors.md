@@ -136,6 +136,9 @@ recognised reads "The request did not pass the checks.", and the original goes t
   in the status line, a newer failure replaces it. Progress and success messages never replace it, and the same code
   never overwrites it.
 - Every failure is written to the Activity log with the same text. Raw technical detail goes to the server log only.
+- A failure of a stored customization is logged once per occurrence, not once per opening of the screen: redrawing or
+  opening the screen again adds no line while the message stays the same. After the customization applies cleanly, is
+  saved or is reset, a failure that comes back is logged again. A restart of the app logs it again too.
 - No failure is silent. An empty or malformed model answer is a failure, never "Done."; so is an agent answer without
   `reply`, even if it made changes. A non-2xx answer to an action shows the server's message if it has one, otherwise
   the unexpected-failure message. A stream error says the connection was lost and what to do.

@@ -267,6 +267,8 @@ export function customizeScreen(
       shownChanges.push(...kept);
     }
   }
+  // The stored customization applies cleanly, all of it (no previewed `show` left a hide out): a failure that comes back is new.
+  if (screen.kind !== 'saved' && !note && missing === 0 && failed === 0 && kept.length === stored.changes.length) views.forgetReported(screen.id);
   // The previewed changes were checked when they were made; if they no longer fit, the screen stays as it is.
   if (!note && preview.length > 0) {
     const next = applyChanges(result, preview, screen.root);

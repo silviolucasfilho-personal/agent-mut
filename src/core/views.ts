@@ -283,6 +283,7 @@ export class ViewStore {
     mkdirSync(this.customDir, { recursive: true });
     writeFileSync(`${path}.tmp`, JSON.stringify({ screenId, changes }, null, 2) + '\n');
     renameSync(`${path}.tmp`, path);
+    this.forgetReported(screenId);
   }
 
   /** The stored changes of every customized built-in screen, by screen id; the screens without a customization are left out. */
@@ -307,6 +308,7 @@ export class ViewStore {
     const path = this.customPath(screenId);
     if (!path || !existsSync(path)) return false;
     rmSync(path, { force: true });
+    this.forgetReported(screenId);
     return true;
   }
 
@@ -320,7 +322,12 @@ export class ViewStore {
     return stored.text;
   }
 
-  /** Reports a failure of a stored customization, once for each different message of a screen. */
+  /** Forgets what was reported of a screen's customization, so that a failure that comes back is logged again. */
+  forgetReported(screenId: string): void {
+    for (const key of this.logged) if (key.startsWith(`custom/${screenId}\n`)) this.logged.delete(key);
+  }
+
+  /** Reports a failure of a stored customization: once for each different message of a screen, until it is forgotten. */
   reportOnce(screenId: string, message: Failure, detail?: string): void {
     const key = `custom/${screenId}\n${message.text}`;
     if (this.logged.has(key)) return;

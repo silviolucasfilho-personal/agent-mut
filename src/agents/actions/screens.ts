@@ -3,7 +3,7 @@
 // was saved, with the live data model of a generated screen.
 
 import { assistantRequest } from '../assistant-setting.ts';
-import { CHAT_STOPPED, handToChat } from '../chat.ts';
+import { CHAT_ANSWERING, CHAT_STOPPED, UNREADABLE_PROPOSAL, handToChat } from '../chat.ts';
 import { errorMessage, textOf, tracedGeneration } from '../runtime.ts';
 import type { Agent, Context } from '../runtime.ts';
 import { SCREEN_ACTIONS } from './screen.ts';
@@ -161,12 +161,18 @@ export interface CustomizeResult {
   notes?: string[];
 }
 
-/** The message for why a hand-off failed, from the line the chat gives for it (`failureReason` and the screen note). */
-function handOffFailure(reason: string): Failure {
+/**
+ * The message for why a hand-off failed. `reason` is the line the chat gives for it (`failureReason`, the screen note
+ * or `UNREADABLE_PROPOSAL`); `cause` is the error of the answer, when there was one, which says its kind.
+ */
+function handOffFailure(reason: string, cause?: unknown): Failure {
+  if (reason === UNREADABLE_PROPOSAL) return unreadableAnswer({ outcome: 'nothing' });
   const rejected = /^(?:The screen was rejected|The screen could not be built): /;
   if (rejected.test(reason)) return invalidScreen({ outcome: 'nothing' }, { reason: translateReason(reason.replace(rejected, '').replace(/[.\s]+$/, '')).sentence });
-  return modelFailure({ outcome: 'nothing' }, new Error(reason.replace(/^The model (?:failed|timed out): /, '')));
+  return modelFailure({ outcome: 'nothing' }, cause ?? new Error(reason));
 }
+
+const causeOf = (error: unknown): unknown => (error instanceof Error ? error.cause : undefined);
 
 /**
  * Reports a failure of a request of the field or the command line once, and shows it in one place: under the field,
@@ -271,7 +277,8 @@ export async function customize(context: Context, screen: string, request: strin
         reportFailure(store, 'screens', failure);
         if (from === 'field') dashboard.answerCustomize(screen, { text: [failure.text, ...undone].join(' '), chat: false, windowId, failed: true, leftOut: true });
       } else if (notes.length > 0) say(notes.join(' '));
-      dashboard.status(problem ? `⚠ ${notes.join(' ')}` : ['Preview, not saved. Save, Try again or Discard.', failure && from === 'field' ? changesOnly : outcome, ...notes].filter(Boolean).join(' '));
+      // The failure message says what was not applied: under the field, or on stderr for the command line.
+      dashboard.status(problem ? `⚠ ${notes.join(' ')}` : ['Preview, not saved. Save, Try again or Discard.', failure ? changesOnly : outcome, ...notes].filter(Boolean).join(' '));
       return {};
     }
     if (failure) reportFailure(store, 'screens', failure);
@@ -280,7 +287,8 @@ export async function customize(context: Context, screen: string, request: strin
     // A preview that left something out: the failure message says it, so the banner does not list it too.
     const partial = failure && !problem ? failure : undefined;
     const held: Pick<CustomizeReply, 'failed' | 'leftOut'> = partial ? { failed: true, leftOut: true } : {};
-    const before = [previewed ? `Previewed on this screen: ${previewed}.` : '', partial ? partial.text : notApplied, problem].filter(Boolean);
+    // The command line has that message on stderr already.
+    const before = [previewed ? `Previewed on this screen: ${previewed}.` : '', partial ? (from === 'command' ? '' : partial.text) : notApplied, problem].filter(Boolean);
     // A failure that the row holds is not said in the status line too.
     const inRow = partial !== undefined && from === 'field';
     // A mixed answer that does not say which part is the workspace's: the layout part must not reach the chat.
@@ -314,11 +322,13 @@ export async function customize(context: Context, screen: string, request: strin
       // a model call ends one that gives no answer.
       const row = (outcome: string): string => [...before, `${changed}.`, outcome, ...undone].join(' ');
       const end = (outcome: HandOffOutcome): void => void dashboard.endCustomizeHandOff(screen, handOff, row(handOffText(outcome)));
-      const failed = (reason: string): void => {
-        const failure = handOffFailure(reason);
-        reportFailure(store, 'screens', failure, reason);
+      const failed = (reason: string, cause?: unknown): void => {
+        const failure = handOffFailure(reason, cause);
+        reportFailure(store, 'screens', failure, cause ?? reason);
         // Under the field while it still waits for this hand-off; else (the screen is gone, or the row moved on) in the status line.
         if (!dashboard.endCustomizeHandOff(screen, handOff, row(failure.text), true)) dashboard.status(`⚠ ${failure.text}`);
+        // The progress of an answer that will not come is not left in the status line.
+        else if (!store.chatBusy) dashboard.clearStatus(CHAT_ANSWERING, text);
       };
       void handed.reply.then(
         ({ proposal, screen: shown, problem }) => {
@@ -329,7 +339,7 @@ export async function customize(context: Context, screen: string, request: strin
         (error: unknown) => {
           // A stopped answer is what the person asked for, not a failure.
           if (errorMessage(error) === CHAT_STOPPED) end({ kind: 'cancelled' });
-          else failed(errorMessage(error));
+          else failed(errorMessage(error), causeOf(error));
         },
       );
       return {};
@@ -339,9 +349,14 @@ export async function customize(context: Context, screen: string, request: strin
       const { message, proposal } = await handed.reply;
       dashboard.status(`${text} ${proposal ? `The proposal is in chat message ${message}.` : `The chat answered in message ${message}, which holds no proposal.`}`);
     } catch (error) {
+      // Stopped, as under the field: what the person asked for, not a failure.
+      if (errorMessage(error) === CHAT_STOPPED) {
+        dashboard.status([...before, `${changed}.`, handOffText({ kind: 'cancelled' }), ...undone].join(' '));
+        return {};
+      }
       const own = handed.message();
-      const failure = handOffFailure(errorMessage(error));
-      reportFailure(store, 'screens', failure, error);
+      const failure = handOffFailure(errorMessage(error), causeOf(error));
+      reportFailure(store, 'screens', failure, causeOf(error) ?? error);
       context.answer?.(false, failure.text);
       dashboard.status(`⚠ ${failure.text} ${own === undefined ? 'The request' : `The request is chat message ${own}`}; there is no proposal.`);
     }

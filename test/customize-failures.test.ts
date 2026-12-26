@@ -99,7 +99,66 @@ test('a change that fails the screen check is an invalid screen; stored, it has 
   assert.equal(statusOf(stored.surfaces), READY);
 });
 
-test('each failure of the model call has its own message, without the raw detail', async () => {
+test('a refused stored customization has the same what and why as the refused change on the model path', async () => {
+  const s = await asked();
+  s.model.answer = { changes: [{ op: 'hide', target: 'sys_board_customize_open' }] };
+  const message = refusedRequest(nothing, { reason: 'The controls of agent-mut cannot be changed.' });
+  await s.ask();
+  assert.equal(answerOn(s.surfaces), message.text);
+
+  const dir = tempProject();
+  mkdirSync(join(dir, '.agent-mut', 'views', 'custom'), { recursive: true });
+  writeFileSync(join(dir, '.agent-mut', 'views', 'custom', 'board.json'), JSON.stringify({ screenId: 'board', changes: [{ op: 'hide', target: 'sys_board_customize_open' }] }));
+  const stored = workspace({ dir });
+  const note = storedFailure(message);
+  assert.equal(textOn(stored.surfaces, 'sys_board_note'), note.text);
+  assert.deepEqual([note.what, note.why], [message.what, message.why]);
+  assert.equal(logged(stored.store, note), 1);
+});
+
+test('a stored failure that comes back after a reset or a clean apply is logged again', async () => {
+  const dir = tempProject();
+  const file = join(dir, '.agent-mut', 'views', 'custom', 'board.json');
+  mkdirSync(join(dir, '.agent-mut', 'views', 'custom'), { recursive: true });
+  const write = (changes: unknown[]) => writeFileSync(file, JSON.stringify({ screenId: 'board', changes }));
+  write([gone]);
+  const { store, act } = workspace({ dir });
+  const redraw = () => act('screens.customize', { screen: 'board' });
+  const message = unappliedCustomization(1, 0);
+  await redraw();
+  assert.equal(logged(store, message), 1);
+
+  await act('screens.reset', { screen: 'board', confirm: true });
+  write([gone]);
+  await redraw();
+  assert.equal(logged(store, message), 2);
+
+  write([iteration]);
+  await redraw();
+  write([gone]);
+  await redraw();
+  assert.equal(logged(store, message), 3);
+});
+
+test('a partly refused preview from the command line says each reason once', async () => {
+  const model = new FailingLlm();
+  model.answer = { changes: [iteration, gone] };
+  const { store, surfaces, runtime } = workspace({ llm: model });
+  const answers: unknown[][] = [];
+  await store.withOrigin('cli', () => runtime.dispatch({ name: 'screens.preview', context: { screen: 'board', request: 'change it' } }, (applied, failure) => answers.push([applied, failure])));
+  // `act` prints this message to stderr and the status line to stdout.
+  assert.deepEqual(answers, [[true, partialRequest({ outcome: 'previewed', leftOut: 1 }, MISSING).text]]);
+  assert.match(statusOf(surfaces), /^Preview, not saved\./);
+  assert.doesNotMatch(statusOf(surfaces), /Not applied|not on this screen/);
+});
+
+test('each failure of the model call has its own message, without the raw detail', async (t) => {
+  // The server log is the process's stderr.
+  let serverLog = '';
+  t.mock.method(process.stderr, 'write', (chunk: unknown) => {
+    serverLog += String(chunk);
+    return true;
+  });
   const cases: Array<[string, Failure]> = [
     ['claude was stopped (SIGTERM) after 420000 ms', modelTimeout(nothing, 420_000)],
     ['The language model failed: overloaded_error', modelUnavailable(nothing)],
@@ -111,7 +170,9 @@ test('each failure of the model call has its own message, without the raw detail
   for (const [raw, message] of cases) {
     const s = await asked();
     s.model.failure = raw;
+    serverLog = '';
     await s.ask();
+    assert.ok(serverLog.includes(raw), raw);
     assert.equal(answerOn(s.surfaces), message.text, raw);
     assert.deepEqual([statusOf(s.surfaces), logged(s.store, message), s.added()], [READY, 1, 1], raw);
     assert.doesNotMatch(JSON.stringify(s.store.activity()), /SIGTERM|420000|overloaded|<html>|boom/, raw);

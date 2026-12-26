@@ -317,6 +317,12 @@ export class Dashboard {
     this.surfaces.setData(APP_SURFACE, '/status', text);
   }
 
+  /** Empties the status line when it still holds one of `texts`: progress that no longer holds. */
+  clearStatus(...texts: string[]): void {
+    const { status } = (this.surfaces.data(APP_SURFACE) ?? {}) as { status?: string };
+    if (status !== undefined && texts.includes(status)) this.status('');
+  }
+
   /** The page of a spec's Langfuse session; set once Langfuse is connected and the project id is known. */
   private traceLink: ((spec: Spec) => string | undefined) | undefined;
 

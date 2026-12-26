@@ -57,6 +57,10 @@ export const SCREEN_DEFAULT_TITLE = 'Generated screen';
 export const NO_SCREEN = 'That message has no screen to open.';
 /** What the status line says when an answer was stopped, and what a stopped answer is called in text. */
 export const CHAT_STOPPED = 'Stopped.';
+/** The status line while an answer is prepared. */
+export const CHAT_ANSWERING = 'The chat is answering…';
+/** The `problem` of a handed message whose answer named a proposal that could not be read. */
+export const UNREADABLE_PROPOSAL = 'The proposal of the chat could not be read';
 /** What `chat.send` is sent with by Try again: the request is resent, and the user message is not added again. */
 export const FROM_RETRY = 'retry';
 export const NOTHING_TO_STOP = 'There is no answer to stop.';
@@ -537,7 +541,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
       // The message is taken: the field it came from is free now, not only when the answer ends.
       context.answer?.(true);
     }
-    dashboard.status('The chat is answering…');
+    dashboard.status(CHAT_ANSWERING);
     // What the model is asked, and what the answer starts with; both differ after a mixed Customize request.
     let asked = text;
     let lead: string[] = [];
@@ -614,7 +618,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
         const built = screenOf(answer, dashboard.generatedData());
         if (built && 'screen' in built) screen = built.screen;
         if (built && 'note' in built) note = problem = built.note;
-        if (!problem && proposals.length === 0 && namesProposal(answer)) problem = 'The proposal of the chat could not be read';
+        if (!problem && proposals.length === 0 && namesProposal(answer)) problem = UNREADABLE_PROPOSAL;
         openName = openScreenOf(answer);
         break;
       }
@@ -677,7 +681,8 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
     // The status line and the command line say the same one line as the panel.
     const reason = failureReason(error, stage);
     store.failChatRun(reason);
-    handOff?.failed(new Error(reason));
+    // With the error itself, so that Customize words it by its kind.
+    handOff?.failed(new Error(reason, { cause: error }));
     throw new Error(reason);
   } finally {
     store.endChatRun();
