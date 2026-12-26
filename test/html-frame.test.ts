@@ -229,7 +229,8 @@ test('the web app lets no frame load an address', async () => {
   assert.ok(address && typeof address === 'object');
   try {
     for (const path of ['/', '/index.html', '/renderer.js', '/html-frame.js', '/a2ui/snapshot']) {
-      const response = await fetch(`http://127.0.0.1:${address.port}${path}`);
+      // Annotated: the assertions below make the type circular inside the loop (TS7022).
+      const response: Response = await fetch(`http://127.0.0.1:${address.port}${path}`);
       assert.equal(response.status, 200, path);
       assert.equal(response.headers.get('content-security-policy'), "frame-src 'none'", path);
       await response.arrayBuffer();
