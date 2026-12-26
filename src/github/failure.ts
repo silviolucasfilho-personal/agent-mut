@@ -2,7 +2,7 @@
 // command line and the sync's notes read; an action shows this message and sends the error to the server log.
 
 import { changedBy, githubUnreachable, logDetail, refusedRequest } from '../core/failures.ts';
-import type { Changed, Failure } from '../core/failures.ts';
+import type { Changed, Failure, PublishStage, PushCause } from '../core/failures.ts';
 import { GitHubNotFoundError, GitHubRateLimitError, GitHubUnreachableError, isGitHubError } from './gh.ts';
 
 // What gh and git print when GitHub answered and refused. 401 is left out: gh is then not signed in. A `GraphQL:` error
@@ -14,6 +14,21 @@ const REFUSED =
 export function githubRefused(error: unknown): boolean {
   if (error instanceof GitHubUnreachableError) return false;
   return error instanceof GitHubRateLimitError || error instanceof GitHubNotFoundError || (error instanceof Error && REFUSED.test(error.message));
+}
+
+// What git and GitHub print for a push that they refuse for a cause agent-mut names. A rejection that matches none of
+// these has no named cause.
+const PUSH_REFUSALS: Array<[PushCause, RegExp]> = [
+  ['behind', /\[rejected\][^\n]*\((fetch first|non-fast-forward)\)/],
+  ['protected path', /refusing to allow .+ to create or update workflow|GH013:[\s\S]*file ?paths?\b[^\n]*restricted/i],
+  ['no permission', /Permission to \S+ denied|Write access to repository not granted|key you are authenticating with has been marked as read.only/i],
+];
+
+/** What can be told about a failed publish from its error, in fixed values only: none of its text is returned. */
+export function publishProblem(error: unknown, stage: PublishStage): { refused: boolean; cause?: PushCause } {
+  const printed = error instanceof Error ? error.message : String(error);
+  const cause = stage === 'push' ? PUSH_REFUSALS.find(([, pattern]) => pattern.test(printed))?.[0] : undefined;
+  return cause === undefined ? { refused: githubRefused(error) } : { refused: true, cause };
 }
 
 /** A refused request when GitHub answered and refused; GitHub not reachable for everything else. */
