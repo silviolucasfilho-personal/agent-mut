@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { RunController } from '../src/agents/run.ts';
 import type { AgentOutcome, AgentRun } from '../src/agents/run.ts';
+import { githubUnreachable } from '../src/core/failures.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, workspace } from './helpers.ts';
 
@@ -143,7 +144,11 @@ test('when GitHub cannot be asked, the spec is not worked on and the reason is l
   const run = await s.b.run();
   assert.deepEqual(s.b.calls, []);
   assert.equal(run.status, 'finished');
-  assert.ok(s.b.logged('not worked on: GitHub could not be asked'));
+  // One entry per spec that could not be claimed, with the public message only.
+  const failed = githubUnreachable({ outcome: 'unknown' }).text;
+  const lines = s.b.store.activity().filter((e) => e.agent === 'run' && e.message.includes(failed));
+  assert.deepEqual(lines.map((e) => e.message).sort(), [`${run.id} "One": ${failed}`, `${run.id} "Two": ${failed}`]);
+  assert.ok(s.b.store.activity().every((e) => !e.message.includes('HTTP 502')));
   assert.deepEqual(s.assignees('One'), []);
 });
 

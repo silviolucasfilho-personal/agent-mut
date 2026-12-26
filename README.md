@@ -1578,7 +1578,9 @@ off the panel holds only the sentence that says so. Otherwise it has three secti
   that issue's session, as `agent-mut langfuse web` builds them.
 
 Every read of the panel goes through the reads of the Spec panel's Traces section: it waits at most 20 seconds, a
-failure is one fixed sentence, and an answer for a panel closed or searched again since is dropped. `agent-mut render
+failure is one fixed sentence, and an answer for a panel closed or searched again since is dropped. The panel shows that
+sentence as the reason of a message worded as in [docs/errors.md](docs/errors.md). A refused or failed *Search* or
+*Create missing prompts* also writes that message once to the Activity log. `agent-mut render
 --surface langfuse` prints the panel, and `agent-mut act langfuse.traces '{"issue":"121"}'` searches and prints the
 line above the rows.
 

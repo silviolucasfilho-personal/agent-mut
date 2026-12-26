@@ -416,6 +416,8 @@ async function quietly<T>(reader: LangfuseReader | undefined, work: (reader: Lan
   try {
     return { ok: true, value: await work(reader) };
   } catch (error) {
+    // The library's text goes to the server log only; a time or rate limit has no more to say.
+    if (!(error instanceof RateLimited) && !(error instanceof TimedOut)) logDetail('langfuse', readerFailure(reader, error));
     return { ok: false, message: traceReadError(error) };
   }
 }

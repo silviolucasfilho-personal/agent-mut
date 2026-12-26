@@ -21,6 +21,8 @@ export const LOCK_FILE = 'outbox.lock';
 const STALE_MS = 10 * 60_000;
 const WAIT_MS = 30_000;
 const RETRY_MS = 25;
+/** The `problem` of a flush that left the records to the process that holds the lock. */
+export const OUTBOX_BUSY = 'another process is posting steps';
 
 export interface FlushResult {
   /** Records that GitHub now has, posted by this flush or found there. */
@@ -155,7 +157,7 @@ export async function flushOutbox(store: Store, github: GitHub, options: { waitM
     if (!options.closeDead && !history && pending(store).length === 0 && pendingRuns(store).length === 0) return result;
     mkdirSync(store.dir, { recursive: true });
     token = await lock(path, options.waitMs ?? WAIT_MS);
-    if (token === undefined) return { ...result, problem: 'another process is posting steps' };
+    if (token === undefined) return { ...result, problem: OUTBOX_BUSY };
     const isWriter = writerCheck(github, Date.now);
     // A comment of the signed-in user counts for the check also without write access: it is our own post.
     let me: string | undefined;
