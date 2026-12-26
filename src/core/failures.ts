@@ -177,6 +177,44 @@ export function githubUnreachable(changed: Changed): Failure {
   return failure('GitHub could not be reached.', 'The connection failed or GitHub did not respond.', changed, 'Check your network connection and try again.');
 }
 
+/** The part of publishing a branch that failed. */
+export type PublishStage = 'push' | 'pull request';
+
+/** A cause of a refused push that agent-mut can tell from what git printed. */
+export type PushCause = 'behind' | 'protected path' | 'no permission';
+
+const PUSH_CAUSES: Record<PushCause, { why: string; next: string }> = {
+  behind: {
+    why: 'The branch on GitHub has commits that the local branch lacks.',
+    next: 'Bring those commits into the local branch, then run the step again.',
+  },
+  'protected path': {
+    why: 'The change touches a protected path that GitHub does not let this push change.',
+    next: 'Push the local branch yourself, or take that path out of its commits and run the step again.',
+  },
+  'no permission': {
+    why: 'There is no permission to push to the repository.',
+    next: 'Get permission to push to the repository, then run the step again.',
+  },
+};
+
+/**
+ * A change that could not be published. `refused` says that GitHub answered and refused; otherwise it was not reachable.
+ * "What was changed" says what is kept. A later run opens no pull request without a new commit, so after the push a
+ * person is asked to open it.
+ */
+export function publishFailure(stage: PublishStage, { refused, cause }: { refused: boolean; cause?: PushCause }): Failure {
+  const push = stage === 'push';
+  const reached = push ? 'The push of the branch failed: GitHub could not be reached.' : 'The pull request could not be opened: GitHub could not be reached.';
+  const what = !refused ? reached : push ? 'The push of the branch was refused.' : 'The request to open the pull request was refused.';
+  const known = cause === undefined ? undefined : PUSH_CAUSES[cause];
+  const why = known?.why ?? (refused ? 'GitHub did not accept the request.' : 'The connection failed or GitHub did not respond.');
+  const changed = push ? 'The commit is kept on the local branch and is published at the next attempt.' : 'The branch is on GitHub and the pull request is not.';
+  const look = refused ? 'Read the server log for what GitHub answered' : 'Check your network connection and the server log';
+  const next = known?.next ?? `${look}, then ${push ? 'run the step again' : 'open the pull request for the branch on GitHub'}.`;
+  return { what, why, changed, next, text: [what, why, changed, next].join(' ') };
+}
+
 export function unexpectedFailure(changed: Changed, { cause }: { cause?: 'lost connection' } = {}): Failure {
   const why = cause === 'lost connection' ? 'The connection to the app was lost.' : 'An unexpected error occurred.';
   return failure('Something went wrong.', why, changed, 'Try again, and check the server log if it happens again.');

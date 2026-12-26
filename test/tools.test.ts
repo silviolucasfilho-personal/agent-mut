@@ -5,13 +5,15 @@ import { join } from 'node:path';
 import { encodeStepComment } from '../src/bus/marker.ts';
 import { test } from 'node:test';
 import type { ChecksOptions } from '../src/agents/checks.ts';
+import { runController } from '../src/agents/builtin.ts';
 import { HarnessError } from '../src/agents/harness.ts';
 import { Checkout, branchName, pruneStaleWorktrees } from '../src/agents/repo.ts';
 import { boardData } from '../src/agents/views/data.ts';
 import { Bus } from '../src/bus/bus.ts';
-import { unexpectedFailure } from '../src/core/failures.ts';
+import { publishFailure, unexpectedFailure } from '../src/core/failures.ts';
 import { Store, normalizeTools } from '../src/core/store.ts';
 import type { Tool } from '../src/core/store.ts';
+import { ghError } from '../src/github/gh.ts';
 import { syncAll } from '../src/github/sync.ts';
 import type { Langfuse } from '../src/langfuse.ts';
 import { FakeGitHub, FakeLlm, RecordingLangfuse, contentIn, settle, tempProject, tracesNamed, workspace } from './helpers.ts';
@@ -773,8 +775,113 @@ test('a build whose pull request cannot be opened ends failed with level ERROR',
   await w.run();
   const trace = tracesNamed(fake, 'builder')[0]!;
   const open = trace.observations.find((o) => o.name === 'open-pull-request')!;
-  assert.deepEqual([open.level, open.statusMessage, open.metadata.outcome], ['ERROR', 'HTTP 502', 'failed']);
+  assert.deepEqual([open.level, open.statusMessage, open.metadata.outcome], ['ERROR', publishFailure('pull request', { refused: false }).text, 'failed']);
   assert.deepEqual([trace.end?.outcome, trace.end?.level], ['failed', 'ERROR']);
+});
+
+/** A remote that refuses every push and prints `printed`; the returned function lets pushes through again. */
+function refusingPushes(origin: string, printed: string): () => void {
+  const hook = join(origin, 'hooks', 'pre-receive');
+  writeFileSync(hook, `#!/bin/sh\ncat >&2 <<'END'\n${printed}\nEND\nexit 1\n`, { mode: 0o755 });
+  return () => rmSync(hook);
+}
+
+const greeting = (w: ReturnType<typeof building>): void => {
+  let round = 0;
+  w.llm.worker = (request) => {
+    writeFileSync(join(request.cwd, 'greeting.txt'), `hello ${++round}\n`);
+    return { answer: { comment: 'Added the greeting.' }, denied: [] };
+  };
+};
+
+test('a failed publish keeps what git and gh printed in the server log only', async (t) => {
+  let serverLog = '';
+  t.mock.method(process.stderr, 'write', (chunk: unknown) => {
+    serverLog += String(chunk);
+    return true;
+  });
+  const marker = 'marker-7f3a';
+  for (const stage of ['push', 'pull request'] as const) {
+    serverLog = '';
+    const fake = new RecordingLangfuse();
+    const w = building(['edit', 'publish'], { langfuse: fake });
+    greeting(w);
+    if (stage === 'push') refusingPushes(w.origin, marker);
+    else {
+      w.github.createPullRequest = async () => {
+        throw ghError('gh pr create', `HTTP 422: ${marker}`, 1);
+      };
+    }
+    w.store.saveSpec({ ...w.spec(), column: 'build' });
+    const controller = runController(w.runtime.context);
+    controller.start();
+    await controller.idle();
+
+    const { text } = publishFailure(stage, { refused: true });
+    assert.equal(w.spec().column, 'build');
+    assert.equal(w.spec().humanNeeded, text);
+    assert.equal(w.store.activity().filter((entry) => entry.message.includes(text)).length, 1, w.log());
+    const comments = [...w.spec().pendingComments, ...w.github.comments.map((c) => c.body)];
+    assert.ok(comments.some((comment) => comment.includes(text)), comments.join('\n'));
+    assert.ok(tracesNamed(fake, 'builder').length > 0);
+    assert.ok(!JSON.stringify([w.spec(), w.store.activity(), w.github.comments, w.github.issues, fake.traces]).includes(marker));
+    assert.ok(serverLog.includes(marker));
+  }
+});
+
+test('a refused push names the cause that agent-mut can tell, and a later run publishes the change', async (t) => {
+  t.mock.method(process.stderr, 'write', () => true);
+  const cases = [
+    ['Permission to owner/project.git denied to someone.', 'no permission'],
+    ['refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope', 'protected path'],
+    ['something else', undefined],
+  ] as const;
+  for (const [printed, cause] of cases) {
+    const w = building(['edit', 'publish'], { issue: 7 });
+    greeting(w);
+    const allow = refusingPushes(w.origin, printed);
+    await w.run();
+    const { text } = publishFailure('push', { refused: true, ...(cause ? { cause } : {}) });
+    assert.ok(w.spec().pendingComments[0]!.endsWith(text), w.spec().pendingComments[0]);
+    assert.equal(w.spec().column, 'build');
+
+    allow();
+    await w.act('spec.run', { id: w.spec().id });
+    for (let i = 0; i < 400 && (w.store.running.size > 0 || i < 2); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(git(w.origin, 'show', `${branchName(w.spec())}:greeting.txt`), 'hello 2');
+    assert.equal(w.github.pullRequests.length, 1);
+  }
+});
+
+test('a push that lacks commits of the branch on GitHub says so', async (t) => {
+  t.mock.method(process.stderr, 'write', () => true);
+  const w = building(['edit', 'publish'], { issue: 7 });
+  greeting(w);
+  // The branch on GitHub holds a commit that the new local branch does not.
+  git(w.dir, 'commit', '-q', '--allow-empty', '-m', 'elsewhere');
+  git(w.dir, 'push', '-q', 'origin', 'HEAD:refs/heads/agent-mut/7-add-a-greeting');
+  git(w.dir, 'reset', '-q', '--hard', 'HEAD~1');
+  await w.run();
+  assert.ok(w.spec().pendingComments[0]!.endsWith(publishFailure('push', { refused: true, cause: 'behind' }).text), w.spec().pendingComments[0]);
+});
+
+test('after a pull request that could not be opened, the branch is on GitHub and a later run with a new commit opens it', async (t) => {
+  t.mock.method(process.stderr, 'write', () => true);
+  const w = building(['edit', 'publish'], { issue: 7 });
+  greeting(w);
+  const create = w.github.createPullRequest.bind(w.github);
+  w.github.createPullRequest = async () => {
+    throw ghError('gh pr create', 'error connecting to api.github.com', 1);
+  };
+  await w.run();
+  const branch = branchName(w.spec());
+  assert.equal(git(w.origin, 'show', `${branch}:greeting.txt`), 'hello 1');
+  assert.ok(w.spec().pendingComments[0]!.endsWith(publishFailure('pull request', { refused: false }).text));
+
+  w.github.createPullRequest = create;
+  await w.act('spec.run', { id: w.spec().id });
+  for (let i = 0; i < 400 && (w.store.running.size > 0 || i < 2); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(w.github.pullRequests.length, 1);
 });
 
 test('with content mode metadata a build trace keeps its parts and carries no content', async () => {

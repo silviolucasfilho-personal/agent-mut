@@ -19,6 +19,7 @@ import {
   modelUnavailable,
   noPermission,
   partialRequest,
+  publishFailure,
   refusedRequest,
   reportFailure,
   translateReason,
@@ -28,7 +29,42 @@ import {
 import type { Changed, Failure, ModelFailureKind } from '../src/core/failures.ts';
 import { screenProblems } from '../src/core/screen-check.ts';
 import { Store } from '../src/core/store.ts';
+import { publishProblem } from '../src/github/failure.ts';
+import { ghError } from '../src/github/gh.ts';
 import { tempProject } from './helpers.ts';
+
+test('a failed publish is told apart as refused or not reachable, with a cause of a push only when it is sure', () => {
+  const rejected = (reason: string): Error => new Error(`git push failed: To github.com:o/r.git\n ! [rejected]        a -> a (${reason})\nerror: failed to push some refs`);
+  const push = (printed: string) => publishProblem(new Error(`git push failed: ${printed}`), 'push');
+  for (const reason of ['fetch first', 'non-fast-forward']) {
+    assert.deepEqual(publishProblem(rejected(reason), 'push'), { refused: true, cause: 'behind' });
+  }
+  assert.deepEqual(push("remote: Permission to o/r.git denied to someone.\nfatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403"), { refused: true, cause: 'no permission' });
+  assert.deepEqual(push('! [remote rejected] a -> a (refusing to allow a Personal Access Token to create or update workflow `.github/workflows/ci.yml` without `workflow` scope)'), { refused: true, cause: 'protected path' });
+  assert.deepEqual(push('remote: error: GH013: Repository rule violations found for refs/heads/a.\nremote: - File path is restricted'), { refused: true, cause: 'protected path' });
+  // A rejection that matches no cause is still a refusal.
+  assert.deepEqual(push('! [remote rejected] a -> a (pre-receive hook declined)'), { refused: true });
+  assert.deepEqual(push("fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com"), { refused: false });
+  assert.deepEqual(push('something new'), { refused: false });
+  assert.deepEqual(publishProblem(ghError('gh pr create', 'HTTP 422: Validation Failed', 1), 'pull request'), { refused: true });
+  assert.deepEqual(publishProblem(ghError('gh pr create', 'error connecting to api.github.com', 1), 'pull request'), { refused: false });
+});
+
+test('the message of a failed publish names the stage, what is kept, and the server log when no cause is known', () => {
+  for (const stage of ['push', 'pull request'] as const) {
+    for (const refused of [true, false]) {
+      const { what, why, changed, next, text } = publishFailure(stage, { refused });
+      assert.equal(text, [what, why, changed, next].join(' '));
+      assert.match(what, stage === 'push' ? /push of the branch/ : /open(ed)? the pull request|pull request could not be opened/);
+      assert.match(changed, stage === 'push' ? /kept on the local branch/ : /branch is on GitHub and the pull request is not/);
+      assert.match(next, /server log/);
+    }
+    assert.notEqual(publishFailure(stage, { refused: true }).text, publishFailure(stage, { refused: false }).text);
+  }
+  assert.match(publishFailure('push', { refused: true, cause: 'behind' }).why, /commits that the local branch lacks/);
+  assert.match(publishFailure('push', { refused: true, cause: 'protected path' }).why, /protected path/);
+  assert.match(publishFailure('push', { refused: true, cause: 'no permission' }).why, /no permission to push/);
+});
 
 const NOTHING: Changed = { outcome: 'nothing' };
 const OUTCOMES: Changed[] = [NOTHING, { outcome: 'applied' }, { outcome: 'partial', leftOut: 1 }, { outcome: 'partial', leftOut: 3 }, { outcome: 'unknown' }];

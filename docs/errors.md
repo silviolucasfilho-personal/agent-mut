@@ -22,8 +22,17 @@ refusal too (`syncText`). The role line, which a sync reports as well, reads the
 and the review comment after an approval that did not merge.
 
 A failed step shows the same message on the card, in the Activity log (after the spec's name) and in the issue comment.
-"What was changed" names what the step had saved when it failed. Failures of GitHub, and a step that was stopped on
-purpose or lost its claim, keep their own words for now.
+"What was changed" names what the step had saved when it failed. A failure of GitHub that ends a step (a fetch, the
+push of the reviewer's merge of the base, a `gh` call outside the publish and the merge), and a step that was stopped
+on purpose or lost its claim, keep their own words for now.
+
+A failed publish of the build step, also of work handed in by a session, follows the standard (`publishFailure`). It
+names the push of the branch or the opening of the pull request, and reads as refused or as GitHub not reachable. "What
+was changed" says what is kept: "The commit is kept on the local branch and is published at the next attempt." after a
+failed push, "The branch is on GitHub and the pull request is not." after that. A refused push names its cause when
+agent-mut can tell it (commits on GitHub that the local branch lacks, a protected path, no permission to push);
+otherwise it names none and points to the server log. What `git` and `gh` printed goes to the server log only, not to
+the outcome or the trace.
 
 What the step saved includes what its critics and reruns follow: the new text of the spec, the check results, commits, a
 push, a pull request, a posted review and a merge. These failures of a step follow the standard too:

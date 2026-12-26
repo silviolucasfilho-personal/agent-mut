@@ -3,7 +3,9 @@
 
 import { specLimitReached } from '../../core/budget.ts';
 import { markedSince } from '../../core/conflict.ts';
-import { changedBy, logDetail, unexpectedFailure } from '../../core/failures.ts';
+import { FailureError, changedBy, logDetail, publishFailure, unexpectedFailure } from '../../core/failures.ts';
+import type { PublishStage } from '../../core/failures.ts';
+import { publishProblem } from '../../github/failure.ts';
 import { effectiveBudgets } from '../../core/flow.ts';
 import type { Column } from '../../core/flow.ts';
 import { checkGuardrails, effectiveGuardrails } from '../../guardrails/check.ts';
@@ -85,6 +87,19 @@ async function verifyChange(context: Context, spec: Spec, agent: AgentDef, check
 }
 
 /**
+ * Runs a command of the publish. What git or gh printed goes to the server log only; the error that is thrown, which
+ * the trace of the step reads too, holds the public message.
+ */
+async function publishing<T>(agent: string, stage: PublishStage, command: () => Promise<T>): Promise<T> {
+  try {
+    return await command();
+  } catch (error) {
+    logDetail(agent, error);
+    throw new FailureError(publishFailure(stage, publishProblem(error, stage)));
+  }
+}
+
+/**
  * What became of committed work: a failed check, or what happened to it and whether a pull request holds it.
  * `failure` is the public message of a failure that `outcome` holds.
  */
@@ -124,7 +139,7 @@ export async function checkAndPublish(
   await context.holding?.();
   try {
     context.progress?.('publish-branch');
-    await tracedPart(context.trace, 'publish-branch', onBranch, () => checkout.push());
+    await tracedPart(context.trace, 'publish-branch', onBranch, () => publishing(agent.name, 'push', () => checkout.push()));
     commands.push('git push');
     noteChange(context, 'pushed the branch to GitHub');
     context.progress?.('open-pull-request');
@@ -139,20 +154,25 @@ export async function checkAndPublish(
       context.trace,
       'open-pull-request',
       onBranch,
-      async () =>
-        github.createPullRequest({
-          head: branch,
-          base: run.fromDefault ? await github.defaultBranch() : await baseBranch(store.projectDir, () => github.defaultBranch()),
-          title: spec.title,
-          body: description,
-        }),
+      () =>
+        publishing(agent.name, 'pull request', async () =>
+          github.createPullRequest({
+            head: branch,
+            base: run.fromDefault ? await github.defaultBranch() : await baseBranch(store.projectDir, () => github.defaultBranch()),
+            title: spec.title,
+            body: description,
+          }),
+        ),
       (opened) => ({ output: opened.url, metadata: stepMetadata({ pull_request: /\/pull\/(\d+)/.exec(opened.url)?.[1] }) }),
     );
     commands.push('gh pr create');
     noteChange(context, 'opened a pull request');
     return { outcome: `${changed} Pull request: ${pullRequest.url}`, ready: true, description };
   } catch (error) {
-    return kept(`Publishing failed (${errorMessage(error)}).`);
+    // A failed command has its message already; anything else is unexpected, and its text is for the server log.
+    if (!(error instanceof FailureError)) logDetail(agent.name, error);
+    const { text } = error instanceof FailureError ? error.failure : unexpectedFailure(changedBy(context.changes ?? []));
+    return { outcome: `${changed} ${text}`, ready: false, description: '', failure: text };
   }
 }
 
