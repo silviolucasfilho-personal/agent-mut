@@ -730,8 +730,10 @@ from the file instead. Because the changes sit on top of the built-in tab, a new
   kept in memory only, stores nothing, and the line then says "Showing all 31 (not applied: …)" with *Back to the
   view*. A new preview, Save or Reset on the tab, or a restart of agent-mut, shows the view again. The preview banner
   lists each change in words, data changes included.
-- **The mark.** A customized tab starts with *Customized*, and says how many customized parts are not on the screen
-  right now (a component that agent-mut no longer has, or one that the current data does not build). They are matched
+- **The mark.** A customized tab starts with *Customized*, and says in a failure message how many customized parts are
+  not on the screen right now (a component that agent-mut no longer has, or one that the current data does not build), naming those
+  that have a name. It is written to the activity log once per run of agent-mut for each different message, not on every
+  opening. They are matched
   against the screen without its customization, so a part that your own hide or filter removes is not counted; neither
   is a hide or set of a list that is not built because it is empty. They stay stored and apply again when the part
   returns; only **Reset to default** removes them.
@@ -739,8 +741,8 @@ from the file instead. Because the changes sit on top of the built-in tab, a new
   back. Deleting the file by hand does the same.
 - **A file is checked each time it is read.** A file that is not JSON, or whose changes are refused (an action change, a
   binding change, a change to the Customize or Reset controls, a button with an action a screen may not send), is
-  ignored: the built-in tab is shown with a one-line note, and the refusal is written once to the activity log (agent
-  `views`). The workspace starts as usual.
+  ignored: the built-in tab is shown with a note that says what happened and why, and the same text is written once to
+  the activity log (agent `views`); the technical reason goes to the server log. The workspace starts as usual.
 
 Every tab and every panel (spec editor, answers, chat, trace tree, Health, Settings, run report, archive confirmation,
 Langfuse) gives its buttons, fields and pickers ids made of the screen and a role (`spec_save`, `answers_send`), never a
@@ -756,13 +758,19 @@ stored as `.agent-mut/views/custom/spec-editor.json` (also `answers`, `chat`, `t
 `run-report`, `archive`, `langfuse`) and applies to every spec opened in the editor. It opens a field, "What should
 change on this screen?" (for example "hide the iteration row"). Sending it calls the model once, with that screen only:
 its changeable parts with their ids and titles (hidden and filtered-out ones marked) and its data lists with their item
-counts (empty ones marked). The call shows in the usual pill, and if it fails the pill shows the error and nothing is
-stored.
+counts (empty ones marked). The call shows in the usual pill, and if it fails nothing is stored.
+
+A failure (a refused change, a resulting screen that does not pass the checks, a model call that fails or gives no
+usable answer) says what happened, why, what was changed and what to do next (see [docs/errors.md](docs/errors.md)). It
+is shown directly under the field, not in the status line, and stays until you use Customize on that screen again or
+cancel it. When only some changes can be made, the preview or save goes ahead and the message says what was left out.
+`agent-mut act` prints a failure to stderr, and exits 1 only when nothing was applied.
 
 The answer may also say what cannot be done (`cannotDo`): a part the screen does not have ("The Flow tab has no
 guardrails section"), one that cannot be changed ("The rows of the screens list cannot be changed"), or an empty list
 ("…is empty, so there is nothing to change yet", also the answer to a typed request whose filter or sort of an empty list is
-refused). The preview lists these, and the refused changes, under **Not applied**;
+refused). The message under the preview gives these, and the refused changes, each once (a preview that the chat asked for
+lists them in the banner under **Not applied**);
 a change that alters nothing you see now is marked "no visible effect right now".
 
 Each change of the answer is judged on its own. One is refused when its part cannot be changed (a row of a list, a text
@@ -772,16 +780,16 @@ preview of the screen then holds the accepted changes only, in a banner at the t
 saved", with one line for each change ("Hidden: a row without a title"). Otherwise there is no preview: the field stays open with
 your text, and the answer says that nothing was changed, with a reason for each change (for example "nothing to show
 yet" for a filter on an empty list, or "already looks as requested"). An answer with no changes and no `cannotDo`
-entry, or one that cannot be read, says that no change could be worked out. That answer, and a failure of the request, is shown directly under the
-field (the pill repeats it) until you send another request, press **Cancel**, or leave the tab (for a panel or a saved
-screen: close it).
+entry says that no change could be worked out. An answer that is not a failure is shown directly under the field (the
+pill repeats it) until you send another request, press **Cancel**, or leave the tab (for a panel or a saved screen:
+close it).
 
 A request to change the workspace itself, for example "add a new column", is **handed to the chat**: a change that the
 chat may propose (the columns of the flow, their limits and agents, specs, agents, the assistant's settings; not the flow
 rules or budgets). It goes to the chat as your message, with the screen as context, the chat opens, and it answers with a
 proposal with **Apply** and **Dismiss**; nothing changes until Apply. The text under the field says so and has a button
-that opens the chat. Once the chat has answered, the text says what became of it: proposed, failed with the reason
-(also "cancelled" after Stop and "no answer in time"), or nothing to propose. It costs two model calls: one to say what the request is, one for the chat. A mixed request ("add a
+that opens the chat. Once the chat has answered, the text says what became of it: proposed, a failure message
+("Failed: cancelled" after Stop), or nothing to propose. It costs two model calls: one to say what the request is, one for the chat. A mixed request ("add a
 column QA and hide the rules") is previewed for the layout part and handed over for the rest, and a part that neither can
 do is named with its reason. `agent-mut act screens.preview` answers with the same words, waits for the chat and names the
 chat message that holds the proposal; it opens nothing in the browser. An empty customization is never stored, and a

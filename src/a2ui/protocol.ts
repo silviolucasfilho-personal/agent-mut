@@ -23,7 +23,7 @@ export type ServerMessage =
  */
 export interface ActionResultMessage {
   version: '1.0';
-  actionResult: { id: string; applied: boolean };
+  actionResult: { id: string; applied: boolean; failure?: string };
 }
 
 export interface UserAction {

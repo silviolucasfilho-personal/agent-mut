@@ -9,7 +9,9 @@ import type { Component, Json } from '../../a2ui/protocol.ts';
 import { applyChanges, screenOf, unmatchedChanges } from '../../core/customize.ts';
 import type { Change } from '../../core/customize.ts';
 import { BOARD_COLUMN_PREFIX, activeViews, dataTarget, describeView, skippedViewParts } from '../../core/dataview.ts';
+import { invalidScreen, translateReason, unappliedCustomization } from '../../core/failures.ts';
 import type { ViewStore } from '../../core/views.ts';
+import { partName } from '../customize-eval.ts';
 
 /**
  * A screen that Customize can change, with the id of its top component. A `tab` or a `modal` is built in and has a
@@ -36,15 +38,11 @@ const keyOf = (screen: { id: string }): string => screen.id.replace(/-/g, '_');
 export const SAVED_CONTROL_PREFIX = `sys_${keyOf({ id: SAVED_PREFIX })}`;
 
 /**
- * The text of the Customized mark, the one notice of a screen: how many customized parts are not on the screen
- * (`missing`), and how many changes of a data view could not be applied (`failed`), when there are some.
+ * The text of the Customized mark, the one notice of a screen: when customized parts are not on the screen
+ * (`missing`), or changes of a data view could not be applied (`failed`), the failure message that says so.
  */
-export const customizedText = (missing: number, failed = 0): string =>
-  [
-    'Customized',
-    ...(missing === 0 ? [] : [`${missing} customized ${missing === 1 ? 'part is' : 'parts are'} not on the screen right now`]),
-    ...(failed === 0 ? [] : [`${failed} ${failed === 1 ? 'change' : 'changes'} could not be applied`]),
-  ].join(' · ');
+export const customizedText = (missing: number, failed = 0, names: string[] = []): string =>
+  missing === 0 && failed === 0 ? 'Customized' : `Customized · ${unappliedCustomization(missing, failed, names).text}`;
 export const RESET_ASK = 'Reset this screen to the default? Its customization is deleted.';
 
 /** The note row, or the Customized mark with Reset (and its confirmation, when `confirming`), as components to put first in a tab. */
@@ -90,6 +88,10 @@ export interface CustomizeReply {
   windowId?: string;
   /** The hand-off to the chat that the text speaks of: its outcome replaces only the answer that still holds it. */
   handOff?: symbol;
+  /** It holds a failure message: it stays until the control is used again or cancelled. */
+  failed?: boolean;
+  /** It says what the preview above it left out: the banner does not list that too. */
+  leftOut?: boolean;
 }
 
 export const OPEN_CHAT_LABEL = 'Open the chat';
@@ -241,6 +243,7 @@ export function customizeScreen(
   let note = stored.note;
   let missing = 0;
   let failed = 0;
+  let names: string[] = [];
   let applied = false;
   const shownChanges: Change[] = [];
   const preview = session?.screen === screen.id && session.stage === 'preview' ? session.changes : [];
@@ -250,17 +253,22 @@ export function customizeScreen(
   if (!note && kept.length > 0) {
     const next = applyChanges(result, kept, screen.root);
     const problem = validateComponents(next.components, { requireRoot: true })[0];
-    if (problem) note = views.refuseCustomization(screen.id, problem);
+    if (problem) note = views.refuseCustomization(screen.id, invalidScreen({ outcome: 'nothing' }, { name: screen.title, reason: translateReason(problem).sentence }), problem);
     else {
       result = next.components;
       // Matched against the screen as built, not as customized; the entries stay stored.
-      missing = unmatchedChanges(components, kept, screen.root).length;
+      const unmatched = unmatchedChanges(components, kept, screen.root);
+      missing = unmatched.length;
+      names = unmatched.flatMap((change) => partName(change) ?? []);
       // A data view that names a field that is gone is skipped for that part: it counts as one change that could not be applied.
       failed = skippedViewParts(kept);
+      if (missing > 0 || failed > 0) views.reportOnce(screen.id, unappliedCustomization(missing, failed, names));
       applied = true;
       shownChanges.push(...kept);
     }
   }
+  // The stored customization applies cleanly, all of it (no previewed `show` left a hide out): a failure that comes back is new.
+  if (screen.kind !== 'saved' && !note && missing === 0 && failed === 0 && kept.length === stored.changes.length) views.forgetReported(screen.id);
   // The previewed changes were checked when they were made; if they no longer fit, the screen stays as it is.
   if (!note && preview.length > 0) {
     const next = applyChanges(result, preview, screen.root);
@@ -281,12 +289,13 @@ export function customizeScreen(
   const rows: Component[] = [];
   const ids: string[] = [];
   if (note || applied) {
-    const mark = topRow(screen, note ?? customizedText(missing, failed), applied, applied && confirming === screen.id);
+    const mark = topRow(screen, note ?? customizedText(missing, failed, names), applied, applied && confirming === screen.id);
     rows.push(...mark);
     ids.push(mark[mark.length - 1]!.id);
   }
   const reply = replies.get(screen.id);
-  const control = reply ? withReply(screen, customizeRow(screen, session), reply) : customizeRow(screen, session);
+  const row = customizeRow(screen, reply?.leftOut && session ? { ...session, notApplied: [] } : session);
+  const control = reply ? withReply(screen, row, reply) : row;
   rows.push(...control);
   ids.push(control[control.length - 1]!.id);
   const own = children.map(String);

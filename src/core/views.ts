@@ -12,6 +12,8 @@ import { join } from 'node:path';
 import type { Component } from '../a2ui/protocol.ts';
 import { validateChanges } from './customize.ts';
 import type { Change } from './customize.ts';
+import { refusedRequest, reportFailure, storedFailure, translateReason } from './failures.ts';
+import type { Failure } from './failures.ts';
 import { cutText } from './local-paths.ts';
 import { screenMessage, screenProblems } from './screen-check.ts';
 
@@ -255,7 +257,7 @@ export class ViewStore {
     try {
       raw = JSON.parse(readFileSync(path, 'utf8'));
     } catch {
-      return { changes: [], note: this.refuseCustomization(screenId, 'the file is not valid JSON') };
+      return { changes: [], note: this.refuseCustomization(screenId, refusedRequest({ outcome: 'nothing' }, { reason: 'The saved customization could not be read.' }), 'the file is not valid JSON') };
     }
     const changes = isRecord(raw) ? raw.changes : undefined;
     // An empty customization is none: it is removed, and a file that cannot be removed does not fail the load.
@@ -268,7 +270,9 @@ export class ViewStore {
       return { changes: [] };
     }
     const problem = validateChanges(changes, true)[0];
-    return problem ? { changes: [], note: this.refuseCustomization(screenId, problem) } : { changes: changes as Change[] };
+    return problem
+      ? { changes: [], note: this.refuseCustomization(screenId, refusedRequest({ outcome: 'nothing' }, { reason: translateReason(problem).sentence }), problem) }
+      : { changes: changes as Change[] };
   }
 
   /** Stores the changes of a built-in screen, replacing the file; nothing is written when they are not valid. */
@@ -279,6 +283,7 @@ export class ViewStore {
     mkdirSync(this.customDir, { recursive: true });
     writeFileSync(`${path}.tmp`, JSON.stringify({ screenId, changes }, null, 2) + '\n');
     renameSync(`${path}.tmp`, path);
+    this.forgetReported(screenId);
   }
 
   /** The stored changes of every customized built-in screen, by screen id; the screens without a customization are left out. */
@@ -303,17 +308,31 @@ export class ViewStore {
     const path = this.customPath(screenId);
     if (!path || !existsSync(path)) return false;
     rmSync(path, { force: true });
+    this.forgetReported(screenId);
     return true;
   }
 
-  /** Logs once that a customization was not applied, and returns the one-line note for the screen. */
-  refuseCustomization(screenId: string, problem: string): string {
-    const key = `custom/${screenId}\n${problem}`;
-    if (!this.logged.has(key)) {
-      this.logged.add(key);
-      this.log(`refused the customization custom/${screenId}.json: ${problem}`);
-    }
-    return `The customization of this screen was not applied: ${problem}.`;
+  /**
+   * Reports once that a customization was not applied, and returns the note for the screen. `message` says what and
+   * why; `problem` goes to the server log.
+   */
+  refuseCustomization(screenId: string, message: Failure, problem: string): string {
+    const stored = storedFailure(message);
+    this.reportOnce(screenId, stored, `custom/${screenId}.json: ${problem}`);
+    return stored.text;
+  }
+
+  /** Forgets what was reported of a screen's customization, so that a failure that comes back is logged again. */
+  forgetReported(screenId: string): void {
+    for (const key of this.logged) if (key.startsWith(`custom/${screenId}\n`)) this.logged.delete(key);
+  }
+
+  /** Reports a failure of a stored customization: once for each different message of a screen, until it is forgotten. */
+  reportOnce(screenId: string, message: Failure, detail?: string): void {
+    const key = `custom/${screenId}\n${message.text}`;
+    if (this.logged.has(key)) return;
+    this.logged.add(key);
+    reportFailure({ log: (_agent, text) => void this.log(text) }, 'screens', message, detail);
   }
 
   private customPath(screenId: string): string | undefined {

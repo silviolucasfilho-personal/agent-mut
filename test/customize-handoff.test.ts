@@ -5,11 +5,13 @@ import { test } from 'node:test';
 import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
+import { HarnessError } from '../src/agents/harness.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
 import { NOTHING_WORKED_OUT } from '../src/agents/customize-eval.ts';
 import { APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { CHAT_OPERATIONS, areaWords } from '../src/core/chatOperations.ts';
 import { parseAnswer, screenOf } from '../src/core/customize.ts';
+import { invalidScreen, modelTimeout, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
 import { windowIdOf } from '../web/window-id.js';
 import { NoModelLlm, settle, tempProject, until, workspace } from './helpers.ts';
 
@@ -21,6 +23,8 @@ class HandOffLlm extends NoModelLlm {
   chat: unknown;
   failure: { customize?: string; chat?: string } = {};
   hold: { customize?: Promise<void>; chat?: Promise<void> } = {};
+  /** Thrown by the chat call as it is, with its class and mark. */
+  chatError: Error | undefined;
   readonly customizeRequests: LlmRequest[] = [];
   readonly chatRequests: LlmRequest[] = [];
   override async json(request: LlmRequest): Promise<unknown> {
@@ -29,6 +33,7 @@ class HandOffLlm extends NoModelLlm {
     await this.hold[kind];
     const failure = this.failure[kind];
     if (failure) throw new Error(failure);
+    if (kind === 'chat' && this.chatError) throw this.chatError;
     return this[kind];
   }
 }
@@ -209,8 +214,26 @@ test('a failed Customize call is shown in the row', async () => {
   const s = space();
   s.llm.failure.customize = 'model down';
   await s.ask('flow', 'add a new column');
-  assert.equal(answerOn(s.surfaces, 'flow'), 'model down');
-  assert.match(s.status(), /^⚠ model down/);
+  assert.equal(answerOn(s.surfaces, 'flow'), unexpectedFailure({ outcome: 'nothing' }).text);
+  // The status line of a new workspace, untouched.
+  assert.equal(s.status(), 'Ready.');
+});
+
+test('a failure of a screen that was closed meanwhile is in the status line, logged once', async () => {
+  const s = space();
+  s.dashboard.openEditor(s.store.createSpec({ title: 'Login' }).id);
+  const held = gate();
+  s.llm.hold.customize = held.wait;
+  s.llm.failure.customize = 'model down';
+  await s.act('screens.customize', { screen: 'spec-editor' });
+  const running = s.act('screens.preview', { screen: 'spec-editor', request: 'change it' });
+  await until(() => s.llm.customizeRequests.length === 1);
+  await s.act('surface.close', { surfaceId: EDITOR_SURFACE });
+  held.open();
+  await running;
+  const { text } = unexpectedFailure({ outcome: 'nothing' });
+  assert.equal(s.status(), `⚠ ${text}`);
+  assert.equal(s.store.activity().filter((entry) => entry.message === text).length, 1);
 });
 
 test('a chat call that fails after the message was accepted shows in the chat and in the row', async () => {
@@ -218,16 +241,64 @@ test('a chat call that fails after the message was accepted shows in the chat an
   s.llm.customize = workspacePart(['flow']);
   s.llm.failure.chat = 'chat down';
   await s.ask('flow', 'add a new column');
-  assert.equal(answerOn(s.surfaces, 'flow'), 'This changes the flow, not the screen. Failed: The model failed: chat down.');
+  assert.equal(answerOn(s.surfaces, 'flow'), `This changes the flow, not the screen. ${unexpectedFailure({ outcome: 'nothing' }).text}`);
   assert.equal(s.store.chatRun?.state, 'failed');
-  assert.match(s.status(), /^⚠ .*chat down/);
+  assert.doesNotMatch(s.status(), /chat down|went wrong/);
+  const failures = s.store.activity().filter((entry) => /failed|chat down|went wrong/.test(entry.message));
+  assert.deepEqual(failures.map((entry) => entry.message), [unexpectedFailure({ outcome: 'nothing' }).text]);
+});
+
+test('a hand-off has the wording of its kind: an unreadable proposal, and a timeout that only its mark tells', async () => {
+  const unreadable = space();
+  unreadable.llm.customize = workspacePart(['flow']);
+  unreadable.llm.chat = reply([{ op: 'unknown' }]);
+
+  const late = space();
+  late.llm.customize = workspacePart(['flow']);
+  late.llm.chatError = new HarnessError('Anthropic API request failed: Connection error.', 'other', 'timeout');
+
+  const nothing = { outcome: 'nothing' } as const;
+  for (const [s, { text }] of [[unreadable, unreadableAnswer(nothing)], [late, modelTimeout(nothing)]] as const) {
+    await s.ask('flow', 'add a new column');
+    assert.equal(answerOn(s.surfaces, 'flow'), `This changes the flow, not the screen. ${text}`);
+    assert.equal(s.store.activity().filter((entry) => entry.message === text).length, 1);
+  }
+});
+
+test('a failed hand-off leaves no progress in the status line', async () => {
+  const refused = { ...mixed, changes: [...mixed.changes, { op: 'hide', target: 'nowhere' }] };
+  for (const [screen, customize] of [['flow', workspacePart(['flow'])], ['board', refused]] as const) {
+    const s = space();
+    s.llm.customize = customize;
+    s.llm.failure.chat = 'chat down';
+    await s.ask(screen, 'add a column QA');
+    assert.equal(s.status(), '', screen);
+  }
+});
+
+test('Stop of a hand-off from the command line is cancelled, not a failure', async () => {
+  const s = space();
+  const held = gate();
+  s.llm.hold.chat = held.wait;
+  s.llm.customize = workspacePart(['flow']);
+  const answers: unknown[][] = [];
+  const running = s.store.withOrigin('cli', () =>
+    s.runtime.dispatch({ name: 'screens.preview', context: { screen: 'flow', request: 'add a new column' } }, (applied, failure) => answers.push([applied, failure])),
+  );
+  await until(() => s.llm.chatRequests.length === 1);
+  await s.act('chat.stop');
+  await running;
+  held.open();
+  assert.equal(s.status(), 'This changes the flow, not the screen. Failed: cancelled.');
+  assert.deepEqual(answers, [[true, undefined]]);
+  assert.doesNotMatch(JSON.stringify(s.store.activity()), /went wrong/);
 });
 
 test('the row says when the chat proposed nothing, or only what was refused', async () => {
   const cases: Array<[unknown, string]> = [
     [reply(), 'There was nothing to propose.'],
     [{ ...reply(), reply: 'Which column do you mean?' }, 'There was nothing to propose.'],
-    [{ ...reply(), screen: { title: 'T', components: [{ id: 'root', component: 'Html' }] } }, 'Failed: The screen could not be built: "root": unknown component "Html".'],
+    [{ ...reply(), screen: { title: 'T', components: [{ id: 'root', component: 'Html' }] } }, invalidScreen({ outcome: 'nothing' }, { reason: 'The screen uses a kind of part that does not exist.' }).text],
   ];
   for (const [answer, outcome] of cases) {
     const s = space();
@@ -254,7 +325,7 @@ test('the row says when the hand-off was stopped or got no answer in time', asyn
   late.llm.customize = workspacePart(['flow']);
   late.llm.failure.chat = 'claude was stopped (SIGTERM) after 300000 ms';
   await late.ask('flow', 'add a new column');
-  assert.equal(answerOn(late.surfaces, 'flow'), 'This changes the flow, not the screen. Failed: no answer in time.');
+  assert.equal(answerOn(late.surfaces, 'flow'), `This changes the flow, not the screen. ${modelTimeout({ outcome: 'nothing' }, 300_000).text}`);
 });
 
 test('the outcome of a hand-off that the row has moved on from is dropped', async () => {
@@ -301,7 +372,7 @@ test('from the command line the answer has the same words and the id of the chat
 
   s.llm.failure.chat = 'chat down';
   await fromCli();
-  assert.match(s.status(), /^⚠ .*chat down\. The request is chat message 4; there is no proposal\.$/);
+  assert.equal(s.status(), `⚠ ${unexpectedFailure({ outcome: 'nothing' }).text} The request is chat message 4; there is no proposal.`);
   assert.equal(s.surfaces.has(CHAT_SURFACE), false);
 });
 

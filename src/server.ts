@@ -76,6 +76,10 @@ export interface ActionReport {
   status: string | null;
   /** Specs that an agent is still working on. */
   running: number;
+  /** The failure message of the action, when its handler gave one. */
+  failure?: string;
+  /** Set with `failure`: false when nothing was applied. */
+  applied?: boolean;
 }
 
 /** Runs an action and tells what the agents answered. */
@@ -88,10 +92,13 @@ export async function runAndReport(runtime: Runtime, action: Pick<UserAction, 'n
   // Cleared first, so that an answer equal to the previous one still counts as an answer.
   const before = read();
   dashboard.status('');
-  await runtime.dispatch(action);
+  let failed: { failure: string; applied: boolean } | undefined;
+  await runtime.dispatch(action, (applied, failure) => {
+    if (failure) failed = { failure, applied };
+  });
   const status = read();
   if (!status) dashboard.status(before);
-  return { status: status || null, running: store.running.size };
+  return { status: status || null, running: store.running.size, ...failed };
 }
 
 export function createApp(options: {
@@ -263,9 +270,9 @@ export function createApp(options: {
         send(response, 202, '{}');
         const id = typeof action.id === 'string' ? action.id.slice(0, 120) : undefined;
         // After the next turn, so that the data the action changed (flushed with setImmediate) is on the stream first.
-        const answer = (applied: boolean): void =>
+        const answer = (applied: boolean, failure?: string): void =>
           void setImmediate(() => {
-            for (const client of clients) write(client, { version: '1.0', actionResult: { id: id!, applied } });
+            for (const client of clients) write(client, { version: '1.0', actionResult: { id: id!, applied, ...(failure ? { failure } : {}) } });
           });
         void runtime.dispatch({ name: action.name, context: context as never, surfaceId, sourceComponentId, windowId }, id === undefined ? undefined : answer);
         return;

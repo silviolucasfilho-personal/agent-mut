@@ -32,7 +32,7 @@ export interface Context {
    * handler calls it to say `false` when it refuses without throwing, or `true` once it has accepted input before
    * work that takes long; otherwise the runtime answers when the handler ends (`true`) or throws (`false`).
    */
-  answer?: (applied: boolean) => void;
+  answer?: (applied: boolean, failure?: string) => void;
   /** Langfuse, built by the entry point; without it nothing is traced. Read it through `langfuseOf`. */
   langfuse?: Langfuse;
   /** Reads traces back from Langfuse for the tools of an agent granted `traces`; undefined when Langfuse is off. */
@@ -236,14 +236,14 @@ export class Runtime {
    */
   dispatch(
     action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string; windowId?: string },
-    onResult?: (applied: boolean) => void,
+    onResult?: (applied: boolean, failure?: string) => void,
   ): Promise<void> {
     let answered = false;
     const answer = onResult
-      ? (applied: boolean): void => {
+      ? (applied: boolean, failure?: string): void => {
           if (answered) return;
           answered = true;
-          onResult(applied);
+          onResult(applied, failure);
         }
       : undefined;
     return this.context.dashboard.trackAction(action.name.slice(0, 80), async () => {

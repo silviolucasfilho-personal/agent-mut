@@ -319,7 +319,7 @@ test('every hide, set and filter on every screen ends in a visible change or a w
         const line = textOf(`sys_${key}_customize_line_1`);
         assert.ok(line !== '' && !line.endsWith('(no visible effect right now)'), `${at}: ${line}`);
       } else {
-        assert.match(textOf(`sys_${key}_customize_answer`), /^Nothing was changed[.:] \S/, at);
+        assert.match(textOf(`sys_${key}_customize_answer`), /^(Nothing was changed[.:]|The request was refused\.|The screen .*could not be built\.) \S/, at);
       }
       await act('screens.discard');
     }
