@@ -466,7 +466,7 @@ export class RunController {
       // A stop on purpose keeps its own words (docs/errors.md).
       if (error instanceof BudgetStop) this.step(runId, `the delegated task ${task.id} failed and can be taken again: ${error.message}`, specId);
       else if (signal.aborted) {
-        logDetail('run', error);
+        logDetail('run', error instanceof FailureError ? (error.detail ?? error.message) : error);
         this.step(runId, `the delegated task ${task.id} was stopped and can be taken again`, specId);
       } else this.step(runId, runFailure(error).text, specId);
     } finally {

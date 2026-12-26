@@ -4,7 +4,9 @@
 import { HeldError, LEASE_MINUTES, LeaseError, LeaseLostError, startHeartbeat } from '../bus/bus.ts';
 import type { Bus, Lease } from '../bus/bus.ts';
 import { planFiles } from '../bus/paths.ts';
+import { logDetail, reportFailure } from '../core/failures.ts';
 import { Refusal } from '../core/refusal.ts';
+import { problemMessage } from './problems.ts';
 import type { AgentOutcome } from './run.ts';
 import { errorMessage } from './runtime.ts';
 import type { Context } from './runtime.ts';
@@ -31,7 +33,10 @@ function keepLease(bus: Bus, lease: Lease, lose: (why: string) => void, problem:
         () => void (ticks = 0),
         (error: unknown) => {
           if (error instanceof LeaseLostError) lose(error.message);
-          else problem(`could not renew the lease of #${lease.issue}; it is tried again: ${errorMessage(error)}`);
+          else {
+            problem(problemMessage(`The lease of files for #${lease.issue} could not be renewed; it is tried again.`, error).text);
+            logDetail('spec', error);
+          }
         },
       )
       .finally(() => (renewing = undefined));
@@ -129,11 +134,15 @@ export async function withClaim(context: Context, specId: string, step: (context
       store.setRunning(specId, true);
       await stopRenewing?.();
       // A lost lease is over already, and after a lost claim nothing is written.
-      if (lease && !lost) await bus.endLease(lease).catch((error: unknown) => problem(`could not end the lease of #${issue}; it is tried again: ${errorMessage(error)}`));
+      const notEnded = (what: string, error: unknown): void => {
+        problem(problemMessage(what, error).text);
+        logDetail(agent, error);
+      };
+      if (lease && !lost) await bus.endLease(lease).catch((error: unknown) => notEnded(`The lease of files for #${issue} could not be ended; it is tried again.`, error));
       try {
         if (bus.isStepClaim(issue)) await bus.release(issue);
       } catch (error) {
-        problem(`could not release the claim of #${issue}; it is tried again: ${errorMessage(error)}`);
+        notEnded(`The claim of #${issue} could not be released; it is tried again.`, error);
       }
     }
   } finally {
@@ -168,12 +177,13 @@ async function claimedMove<T>(context: Context, bus: Bus, id: string, issue: num
   try {
     const result = change();
     bus.setStepClaim(issue, startsStep);
-    if (waits && created) await bus.release(issue).catch((failure: unknown) => context.store.log('spec', `could not release the claim of #${issue}; it is tried again: ${errorMessage(failure)}`));
+    const notReleased = (failure: unknown): void => reportFailure(context.store, 'spec', problemMessage(`The claim of #${issue} could not be released; it is tried again.`, failure), failure);
+    if (waits && created) await bus.release(issue).catch(notReleased);
     return result;
   } catch (error) {
     // The card did not move: only a claim that this move made is ended.
     if (created && context.store.getSpec(id)?.column !== column) {
-      await bus.release(issue).catch((failure: unknown) => context.store.log('spec', `could not release the claim of #${issue}; it is tried again: ${errorMessage(failure)}`));
+      await bus.release(issue).catch((failure: unknown) => reportFailure(context.store, 'spec', problemMessage(`The claim of #${issue} could not be released; it is tried again.`, failure), failure));
     }
     throw error;
   }

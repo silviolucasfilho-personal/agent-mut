@@ -3,6 +3,7 @@
 // The step is recorded in the ledger with the session as its worker.
 
 import { randomUUID } from 'node:crypto';
+import { reportFailure } from '../core/failures.ts';
 import { roundSeconds } from '../core/ledger.ts';
 import { externalUse } from '../core/usage.ts';
 import type { Reported } from '../core/usage.ts';
@@ -20,7 +21,7 @@ import type { FollowUp } from './pipeline.ts';
 import { Checkout } from './repo.ts';
 import { DEFAULT_LIMITS } from './run.ts';
 import type { AgentOutcome } from './run.ts';
-import { errorMessage } from './runtime.ts';
+import { problemMessage } from './problems.ts';
 import type { Context } from './runtime.ts';
 import type { Judge, Judgement, Submission } from './session-work.ts';
 import { logStep } from './step-trace.ts';
@@ -112,12 +113,12 @@ export function pipelineJudge(context: Context, claim: string, report: Report, s
     const { column, agent, worker } = submission;
     const id = submission.spec.id;
     const issue = submission.spec.issue!;
-    const problem = (what: string) => (error: unknown): void => store.log('spec', `${what} of #${issue}: ${errorMessage(error)}`);
+    const problem = (what: string) => (error: unknown): void => reportFailure(store, 'spec', problemMessage(what, error), error);
     // `share` tells that GitHub was not reached in the text it returns; it does not throw then.
     const publish = (): Promise<unknown> =>
       share().then((told) => {
         if (typeof told === 'string') store.log('spec', `shared the hand-in of #${issue}: ${told}`);
-      }, problem('could not share the hand-in, which is tried at the next sync,'));
+      }, problem(`The hand-in of #${issue} could not be shared; it is tried at the next sync.`));
 
     let lost = false;
     const holding = async (): Promise<void> => {
@@ -143,7 +144,7 @@ export function pipelineJudge(context: Context, claim: string, report: Report, s
       if (submission.handIn === 'spec') {
         // Noted before it is saved: until it is shared, a later hand-in must not take it for a person's edit.
         const written = specHash(rewritten(submission.text));
-        await bus.judgeStep(issue, column.id, { written }).catch(problem('could not update the step record'));
+        await bus.judgeStep(issue, column.id, { written }).catch(problem(`The step record of #${issue} could not be updated.`));
       }
       const made =
         submission.handIn === 'spec'

@@ -1,12 +1,13 @@
 // The one builder of failure messages; the standard it follows is docs/errors.md. A message has four parts: what
 // happened, why, what was or was not changed, and what to do next. No constructor puts an error or its text in a
 // message (`modelFailure` only reads its kind and time limit): raw detail goes to `reportFailure`, which writes it to
-// the server log only.
+// the server log only. The one exception is a sentence of agent-mut's own, told by the type of its error (`ownReason`).
 
-import { HarnessError } from '../agents/harness.ts';
+import { HarnessError, NoHarnessError } from '../agents/harness.ts';
 import type { FailureMark } from '../agents/harness.ts';
+import { BudgetStop } from './budget.ts';
 import { MAX_LIMIT, MAX_SORT_FIELDS } from './dataview.ts';
-import type { Refusal } from './refusal.ts';
+import { PlainRefusal, Refusal } from './refusal.ts';
 import type { Store } from './store.ts';
 
 /** A failure message: its four parts, and `text`, the four joined by spaces. */
@@ -214,6 +215,57 @@ export function unappliedCustomization(missing: number, failed: number, names: s
     ...(failed === 0 ? [] : [`${failed} ${failed === 1 ? 'change' : 'changes'} could not be applied.`]),
   ].join(' ');
   return failure('Part of the customization of this screen was not applied.', why, { outcome: 'rest shown' }, 'Open the screen again once it has what is missing, or reset it to the default.');
+}
+
+const asSentence = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1).replace(/\.?$/, '.')}`;
+
+/**
+ * The reason that agent-mut worded itself, told by the type of the error; undefined for any other error, whose text is
+ * raw. The id of a delegated task, which a refusal of the bus names, is left out.
+ */
+const ownReason = (error: unknown): string | undefined => {
+  if (error instanceof NoHarnessError) return error.reason;
+  if (error instanceof Refusal) return asSentence(error.reason ?? error.message);
+  if (error instanceof PlainRefusal) return asSentence(error.message.replace(/\b([Tt])ask d-[0-9a-f]{12}\b/g, (_found, t: string) => `${t === 'T' ? 'The' : 'the'} task`));
+  if (error instanceof BudgetStop) return asSentence(error.message);
+  return undefined;
+};
+
+/**
+ * Work that failed; `what` is a sentence of agent-mut's own with no ids. `github` is the message of `githubFailure`
+ * when the error is one of GitHub: its wording then says why and what to do.
+ */
+export function unfinishedWork(what: string, changed: Changed, error: unknown, github?: Failure): Failure {
+  if (error instanceof FailureError) return error.failure;
+  const why = github ? `${github.what} ${github.why}` : (ownReason(error) ?? 'An unexpected error occurred, and its details are in the server log.');
+  return failure(what, why, changed, github?.next ?? 'Try again, and check the server log if it happens again.');
+}
+
+/** What can fail of a delegated task that a run does; `step` is the work of its agent. */
+export type DelegatedPart = 'claim' | 'renewal' | 'release' | 'record' | 'send' | 'step';
+
+const DELEGATED: Record<DelegatedPart, string> = {
+  claim: 'A delegated task could not be claimed.',
+  renewal: 'The claim of a delegated task could not be renewed.',
+  release: 'The claim of a delegated task could not be released.',
+  record: 'The step of a delegated task could not be recorded.',
+  send: 'The result of a delegated task could not be sent.',
+  step: 'A delegated task failed.',
+};
+
+export function delegatedFailure(part: DelegatedPart, changed: Changed, error: unknown, github?: Failure): Failure {
+  // A failure of the model keeps the one wording of its kind (docs/errors.md).
+  if (part === 'step' && !github) {
+    if (error instanceof NoHarnessError) return modelUnavailable(changed, error.reason);
+    if (ownReason(error) === undefined && !(error instanceof FailureError) && classifyModelError(error) !== 'unexpected') return modelFailure(changed, error);
+  }
+  const message = unfinishedWork(DELEGATED[part], changed, error, github);
+  return part === 'release' ? alsoBecause(message, 'The release is tried again.') : message;
+}
+
+/** The step of a delegated task whose run was stopped. */
+export function delegatedStopped(): Failure {
+  return failure('The delegated task was not finished.', 'The run was stopped.', { outcome: 'unknown' }, 'The task can be taken again.');
 }
 
 /** The time limit that the error of a model call names, in milliseconds. */

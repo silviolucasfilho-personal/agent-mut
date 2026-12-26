@@ -5,13 +5,15 @@
 import { randomUUID } from 'node:crypto';
 import { MAX_BODY } from '../bus/bus.ts';
 import type { ClaimRecord, Delegation } from '../bus/bus.ts';
+import { reportFailure } from '../core/failures.ts';
+import type { Failure } from '../core/failures.ts';
 import { roundSeconds } from '../core/ledger.ts';
 import type { StepEntry } from '../core/ledger.ts';
 import { externalUse } from '../core/usage.ts';
 import { flushOutbox, outboxProblem } from '../github/outbox.ts';
 import { splitIssueBody } from '../github/spec-block.ts';
 import { harnessById } from './harness.ts';
-import { errorMessage } from './runtime.ts';
+import { delegatedMessage, problemMessage, rawDetail } from './problems.ts';
 import type { Context } from './runtime.ts';
 import type { Report } from './session-judge.ts';
 import { IN_PROGRESS, connected } from './session-work.ts';
@@ -117,13 +119,13 @@ export async function handInTask(context: Context, id: string, claim: string, re
   const { issue } = await check(true);
   const running = await bus.startHandIn(issue, claim);
   if (!running) throw new Error(IN_PROGRESS);
-  const problem = (what: string) => (error: unknown): void => store.log('spec', `${what} of task ${id}: ${errorMessage(error)}`);
+  const problem = (message: (error: unknown) => Failure) => (error: unknown): void => reportFailure(store, 'spec', message(error), `delegated task ${id}: ${rawDetail(error)}`);
   try {
     const { record, task } = await check(false);
     if (record.live) await bus.renewClaim(issue, claim, id);
     else await bus.take(issue, claim, id);
     const sent = await bus.finishDelegation(issue, task, message);
-    await bus.releaseClaim(issue, claim, 'handed_in', id).catch(problem('could not release the claim; it is tried again'));
+    await bus.releaseClaim(issue, claim, 'handed_in', id).catch(problem((error) => delegatedMessage('release', error)));
 
     await recordTask(context, issue, task, started, {
       agent: 'delegated',
@@ -135,7 +137,7 @@ export async function handInTask(context: Context, id: string, claim: string, re
     });
     return sent;
   } finally {
-    await bus.endHandIn(running).catch(problem('could not end the hand-in record; it lapses'));
+    await bus.endHandIn(running).catch(problem((error) => problemMessage('The hand-in record of a delegated task could not be ended; it lapses.', error)));
   }
 }
 

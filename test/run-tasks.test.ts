@@ -228,6 +228,8 @@ test('a task that no harness of the list can run is recorded as a failed step', 
   assert.deepEqual(run.steps.filter((entry) => entry.message.includes('No harness')).map((entry) => entry.message), [shown]);
   assert.equal(s.store.activity().filter((entry) => entry.message.endsWith(shown)).length, 1);
   assert.equal(run.use.agentRuns, 0);
+  // The plain reason of agent-mut stays in the step record too.
+  assert.ok(step!.reason!.startsWith('The model request failed. No harness of the list can run.'));
 });
 
 test('a failed agent releases the task, which only a later run takes again', async () => {
@@ -241,6 +243,8 @@ test('a failed agent releases the task, which only a later run takes again', asy
   assert.deepEqual((await s.tasks()).map((t) => [t.done, t.holder]), [[false, undefined]]);
   assert.deepEqual(s.steps().map((entry) => [entry.delegated, entry.outcome]), [[task, 'failed']]);
   assert.equal(s.written().includes('SECRET-FAILURE'), false);
+  assert.equal(s.steps()[0]!.reason, 'A delegated task failed. An unexpected error occurred, and its details are in the server log. It is not known whether anything changed. Try again, and check the server log if it happens again.');
+  assert.ok(s.store.activity().every((entry) => !entry.message.includes('SECRET-FAILURE')));
 
   s.llm.worker = () => ANSWER;
   await s.run();
@@ -270,10 +274,76 @@ test('a task whose claim is lost is one Activity entry with the sentence of the 
     throw new LeaseLostError('the claim of #2 was lost: it lapsed or was released');
   };
   const run = await s.run();
-  const shown = 'The request was refused. The claim of #2 was lost: it lapsed or was released. It is not known whether anything changed. Check what you asked for and try again.';
+  const shown = 'The result of a delegated task could not be sent. The claim of #2 was lost: it lapsed or was released. It is not known whether anything changed. Try again, and check the server log if it happens again.';
   assert.deepEqual(runLines(s, 'was lost'), [`${run.id}: ${shown}`]);
   assert.equal((await s.tasks())[0]!.done, false);
+  assert.deepEqual(s.steps().map((entry) => [entry.outcome, entry.reason]), [['failed', shown]]);
 });
+
+type Setup = Awaited<ReturnType<typeof setup>>;
+const MARKER = 'marker-9c1e';
+const boom = async (): Promise<never> => {
+  throw new Error(MARKER);
+};
+
+/** Each failure of a delegated task: what its Activity entry starts with, and how it is brought about. */
+const FAILING: Array<[string, string, (s: Setup, t: TestContext) => void]> = [
+  ['claim', 'A delegated task could not be claimed.', (s) => void (s.runner.bus.take = boom)],
+  [
+    'renewal',
+    'The claim of a delegated task could not be renewed.',
+    (s, t) => {
+      const renew = s.runner.bus.renewClaim.bind(s.runner.bus);
+      let failed = false;
+      s.runner.bus.renewClaim = async (...args) => {
+        if (failed) return renew(...args);
+        failed = true;
+        return boom();
+      };
+      t.mock.timers.enable({ apis: ['setInterval'] });
+      s.llm.work = async () => {
+        t.mock.timers.tick(RENEW_MS);
+        await settle();
+        return ANSWER;
+      };
+    },
+  ],
+  ['release', 'The claim of a delegated task could not be released.', (s) => void (s.runner.bus.releaseClaim = boom)],
+  [
+    'step record',
+    'The step of a delegated task could not be recorded.',
+    (s) => {
+      const append = s.store.appendStep.bind(s.store);
+      s.store.appendStep = (entry) => {
+        if ('delegated' in entry && entry.delegated) throw new Error(MARKER);
+        return append(entry);
+      };
+    },
+  ],
+  ['result sending', 'The result of a delegated task could not be sent.', (s) => void (s.runner.bus.finishDelegation = boom)],
+];
+
+for (const [name, what, breakIt] of FAILING) {
+  test(`a failed ${name} of a task is one Activity entry, and its raw error goes to the server log only`, async (t: TestContext) => {
+    const serverLog: string[] = [];
+    t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
+    const s = await setup();
+    const { task } = await delegate(s.asker, { request: 'Do.', agent: 'helper' });
+    breakIt(s, t);
+    await s.run();
+
+    const entries = s.store.activity().filter((entry) => entry.message.includes(what));
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0]!.message.includes(task), false);
+    assert.ok(s.store.activity().every((entry) => !entry.message.includes(MARKER)));
+    // The step records and the run reports.
+    assert.equal(JSON.stringify([s.store.steps(), s.store.runs()]).includes(MARKER), false);
+    assert.equal(s.written().includes(MARKER), false);
+    const logged = serverLog.filter((line) => line.includes(MARKER));
+    assert.equal(logged.length, 1);
+    assert.ok(logged[0]!.includes(task));
+  });
+}
 
 test('a task stopped with its run keeps its own words, and the error goes to the server log only', async (t: TestContext) => {
   const serverLog: string[] = [];
