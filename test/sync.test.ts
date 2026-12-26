@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { normalizeFlow } from '../src/core/flow.ts';
 import { pullRequestToShow } from '../src/core/select.ts';
+import { githubUnreachable, refusedRequest } from '../src/core/failures.ts';
 import { Store } from '../src/core/store.ts';
-import { parseComments, parsePullRequestState, parseIssues, parseRestIssue, parseTimeline } from '../src/github/gh.ts';
+import { ghError, parseComments, parsePullRequestState, parseIssues, parseRestIssue, parseTimeline } from '../src/github/gh.ts';
 import type { PullRequest } from '../src/github/gh.ts';
 import { AGENT_ISSUE_LABEL, FLOW_ISSUE_LABEL, changedFields, columnOfIssue, extractJsonBlock, isAgentComment, jsonBlock, syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, ReviewGitHub, settle, tempProject, workspace } from './helpers.ts';
@@ -144,10 +145,39 @@ test('a failing state read keeps the label and is logged once; a failing removal
   unremoved.github.removeLabelFails = 'gh api failed: HTTP 502';
   const second = await syncAll(unremoved.store, unremoved.github);
   assert.deepEqual(unremoved.labels(7), ['human needed']);
-  assert.equal(unremoved.logged(/could not remove the label "human needed" from pull request #7: gh api failed: HTTP 502/), 1);
+  const removal = `could not remove the label "human needed" from pull request #7: ${githubUnreachable({ outcome: 'unknown' }).text}`;
+  assert.equal(unremoved.store.activity().filter((e) => e.message === removal).length, 1);
+  assert.equal(unremoved.logged(/HTTP 502/), 0);
   assert.equal(second.notes.some((note) => /Pull requests of issue/.test(note)), false);
   // The board no longer shows the pull request either way.
   assert.equal(pullRequestToShow(unremoved.store.specs()[0]!.pullRequests), undefined);
+});
+
+test('a failure of GitHub in a sync and in posting a comment reads as the standard, with the raw output in the server log only', async (t) => {
+  const serverLog: string[] = [];
+  t.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
+  const refused = refusedRequest({ outcome: 'unknown' }, { reason: 'GitHub did not accept the request.' }).text;
+  for (const [printed, expected] of [
+    ['HTTP 422: Validation Failed', refused],
+    ['error connecting to api.github.com', githubUnreachable({ outcome: 'unknown' }).text],
+  ] as const) {
+    const store = new Store(tempProject());
+    const github = new FakeGitHub();
+    const spec = store.createSpec({ title: 'Login', body: 'Users sign in.' });
+    await syncAll(store, github);
+    const fail = async (): Promise<never> => {
+      throw ghError('gh issue comment', printed, 1);
+    };
+    github.comment = fail;
+    github.listComments = fail;
+    store.saveSpec({ ...store.getSpec(spec.id)!, pendingComments: ['Hello.'], dirty: true });
+    const report = await syncAll(store, github);
+    const issue = store.getSpec(spec.id)!.issue!;
+    assert.deepEqual(report.notes, [`Spec "Login" was not shared: ${expected}`, `Comments of issue #${issue} were not pulled: ${expected}`]);
+    assert.deepEqual(store.getSpec(spec.id)!.pendingComments, ['Hello.']);
+    assert.ok(store.activity().every((e) => !e.message.includes(printed)));
+    assert.ok(serverLog.some((line) => line.includes(printed)));
+  }
 });
 
 test('the state of a pull request is read from gh', () => {

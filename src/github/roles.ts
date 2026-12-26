@@ -2,7 +2,8 @@
 // Without a GitHub repository there is one local user, and that user is an admin.
 // When GitHub cannot be asked, the user is a member: a failure never grants more.
 
-import { FailureError, noPermission } from '../core/failures.ts';
+import { FailureError, logDetail, noPermission } from '../core/failures.ts';
+import { githubFailure } from './failure.ts';
 import type { GitHub } from './gh.ts';
 
 export type Role = 'admin' | 'member';
@@ -22,6 +23,15 @@ export const roleOfPermission = (permission: string): Role => (permission === 'a
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+/**
+ * The public message of a failed question to GitHub, whatever was thrown; the error goes to the server log only. A sync
+ * reports it after it has written, so it never says that nothing was changed.
+ */
+const unanswered = (error: unknown): string => {
+  logDetail('roles', error);
+  return githubFailure(error, { outcome: 'unknown' }).text;
+};
+
 /** The role of any login; a member when GitHub cannot say. */
 export async function roleOfLogin(github: GitHub, login: string): Promise<Role> {
   try {
@@ -40,12 +50,12 @@ export async function readStanding(github: GitHub | undefined): Promise<Standing
     login = await github.currentLogin();
     role = roleOfPermission(await github.permissionOf(login));
   } catch (error) {
-    return { login: undefined, role: 'member', admins: [], problem: `Could not read your role from GitHub, so you count as a member: ${message(error)}` };
+    return { login: undefined, role: 'member', admins: [], problem: `Could not read your role from GitHub, so you count as a member. ${unanswered(error)}` };
   }
   try {
     return { login, role, admins: [...(await github.listAdmins())].sort() };
   } catch (error) {
-    return { login, role, admins: role === 'admin' ? [login] : [], problem: `Could not list the admins: ${message(error)}` };
+    return { login, role, admins: role === 'admin' ? [login] : [], problem: `Could not list the admins. ${unanswered(error)}` };
   }
 }
 

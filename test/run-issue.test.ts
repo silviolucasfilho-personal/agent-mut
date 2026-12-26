@@ -75,7 +75,7 @@ test('a post of the run that fails is one Activity entry each time, with the pub
         (w.github.createIssue = async () => {
           throw new Error('gh issue create failed: HTTP 422 marker-7f3a');
         }),
-      `The request was refused. GitHub did not accept the request. ${later} Nothing was changed. Check what you asked for and try again.`,
+      `The request was refused. GitHub did not accept the request. ${later} It is not known whether anything changed. Check what you asked for and try again.`,
     ],
     [
       'an error of this machine',

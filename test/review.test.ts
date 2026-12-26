@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import { readRules } from '../src/core/flow.ts';
 import { normalizeTools } from '../src/core/store.ts';
 import type { Tool } from '../src/core/store.ts';
-import { closesIssue } from '../src/github/gh.ts';
+import { githubUnreachable, refusedRequest } from '../src/core/failures.ts';
+import { closesIssue, ghError } from '../src/github/gh.ts';
 import type { WorkRequest } from '../src/agents/llm.ts';
 import type { Langfuse } from '../src/langfuse.ts';
 import { FakeLlm, RecordingLangfuse, ReviewGitHub, contentIn, tempProject, tracesNamed, workspace } from './helpers.ts';
@@ -326,7 +327,8 @@ test('a failure to remove the label is logged once and the review and the merge 
   assert.deepEqual(t.github.merged, [{ number: 7, headOid: t.headOid }]);
   assert.equal(t.spec().column, 'done');
   assert.match(t.github.reviews[0]!.body, /Approved .*agent-mut merged it into `main`\./s);
-  assert.equal(t.log().match(/could not remove the label "human needed" from pull request #7: gh api failed: HTTP 502/g)?.length, 1);
+  assert.equal(t.log().match(/could not remove the label "human needed" from pull request #7: GitHub could not be reached\. The connection failed or GitHub did not respond\. It is not known whether anything changed\./g)?.length, 1);
+  assert.doesNotMatch(t.log(), /HTTP 502/);
 });
 
 test('the label of the pull request and the card\'s mark are apart: a rejection only adds the label, an approval leaves the mark', async () => {
@@ -592,6 +594,48 @@ test('a failed merge is reported and the spec stays in Review', async () => {
   await t.run();
   assert.equal(t.spec().column, 'review');
   assert.match(t.github.reviews[0]!.body, /Merging failed \(branch protection\)\./);
+});
+
+test('a failure of GitHub while merging or commenting reads as the standard, with the raw output in the server log only', async (context) => {
+  const serverLog: string[] = [];
+  context.mock.method(process.stderr, 'write', (line: unknown) => serverLog.push(String(line)) > 0);
+  // A refused merge or a comment after an approval follows other writes, so neither says that nothing changed.
+  for (const [printed, expected] of [
+    ['HTTP 422: Validation Failed', refusedRequest({ outcome: 'unknown' }, { reason: 'GitHub did not accept the request.' }).text],
+    ['error connecting to api.github.com', githubUnreachable({ outcome: 'unknown' }).text],
+  ] as const) {
+    const fail = async (): Promise<never> => {
+      throw ghError('gh pr', printed, 1);
+    };
+    const merging = reviewing(['review', 'merge']);
+    merging.github.mergePullRequest = fail;
+    await merging.run();
+    assert.ok(merging.github.reviews[0]!.body.endsWith(`Merging failed. ${expected}`));
+    const commenting = reviewing(['review']);
+    commenting.github.commentPullRequest = fail;
+    await commenting.run();
+
+    for (const [t, text] of [
+      [merging, `Merging failed. ${expected}`],
+      [commenting, `could not comment on pull request #7: ${expected}`],
+    ] as const) {
+      const activity = t.store.activity();
+      assert.equal(activity.filter((entry) => entry.message.includes(text)).length, 1, t.log());
+      assert.ok(activity.every((entry) => !entry.message.includes(printed)), t.log());
+    }
+    assert.ok(serverLog.some((line) => line.includes(printed)));
+  }
+});
+
+test('a review comment that is refused after the merge names the merge', async (context) => {
+  context.mock.method(process.stderr, 'write', () => true);
+  const t = reviewing(['review', 'merge']);
+  t.github.commentPullRequest = async () => {
+    throw ghError('gh pr', 'HTTP 422: Validation Failed', 1);
+  };
+  await t.run();
+  const text = refusedRequest({ outcome: 'done', changes: ['merged the pull request'] }, { reason: 'GitHub did not accept the request.' }).text;
+  assert.equal(t.store.activity().filter((entry) => entry.message.includes(`could not comment on pull request #7: ${text}`)).length, 1, t.log());
 });
 
 /** Connects a critic to the Review column; its answers come from the queue of `llm.json`, the reviewer's from the worker. */

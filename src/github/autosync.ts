@@ -4,6 +4,8 @@
 
 import type { StepRecorder } from '../agents/step-trace.ts';
 import type { Store } from '../core/store.ts';
+import { githubText } from './failure.ts';
+import { isGitHubError } from './gh.ts';
 import type { GitHub } from './gh.ts';
 import { describeReport, syncOnce } from './sync.ts';
 import type { InstructionsCopy } from './sync.ts';
@@ -160,7 +162,8 @@ export class AutoSync {
       }
     } catch (error) {
       this.failures++;
-      problem = `Automatic sync could not reach GitHub: ${message(error)}`;
+      // A sync writes as it goes, so what it changed is not known after a refusal either.
+      problem = isGitHubError(error) ? `Automatic sync did not finish. ${githubText('sync', error, { outcome: 'unknown' })}` : `Automatic sync could not reach GitHub: ${message(error)}`;
       if (this.failures === 1) this.hooks.changed();
     }
     // The same problem is reported once, not on every attempt.

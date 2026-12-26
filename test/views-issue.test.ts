@@ -8,6 +8,7 @@ import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import type { Change } from '../src/core/customize.ts';
+import { refusedRequest } from '../src/core/failures.ts';
 import { ViewStore, viewsDir } from '../src/core/views.ts';
 import type { Store } from '../src/core/store.ts';
 import { connectProject, syncAll } from '../src/github/sync.ts';
@@ -126,7 +127,9 @@ test('while the last edit is refused or cannot be checked, the issue and every v
     await syncAll(one.store, view);
 
     const notes = report.notes.join(' ');
-    assert.match(notes, failing ? /its editor could not be checked \(.*HTTP 403/ : /bob is not an admin/);
+    const refusedByGitHub = refusedRequest({ outcome: 'unknown' }, { reason: 'GitHub did not accept the request.' }).text;
+    assert.ok(notes.includes(failing ? `its editor could not be checked. ${refusedByGitHub} No view was changed` : 'bob is not an admin. No view was changed'), notes);
+    assert.doesNotMatch(notes, /HTTP 403/);
     assert.match(notes, /An admin can get past this by editing or re-saving the issue/);
     assert.equal(viewIssues(github)[0]!.body, before);
     assert.deepEqual(names(fresh.store), ['New here']);

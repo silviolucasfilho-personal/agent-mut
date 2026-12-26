@@ -3,17 +3,25 @@
 // Status of items. A move is told from the column each spec was last seen with (`spec.seenStatus`, of this machine).
 // Its "Human needed" field only shows the label of the issue: `syncHumanNeeded` writes it, and nothing reads it back.
 
+import { logDetail } from '../core/failures.ts';
 import { HUMAN_LABEL, SPEC_LABEL, checkMove } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
 import type { Spec, Store } from '../core/store.ts';
+import { syncText } from './failure.ts';
 import { lacksProjectScope } from './gh.ts';
 import type { GitHub, Project, ProjectItem, StatusOption } from './gh.ts';
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** What a sync or `doctor` says of a project it cannot use. */
+/** What `doctor` says of a project it cannot use; a sync says it only of a missing scope or a failure that is not GitHub's. */
 export const projectProblem = (error: unknown): string =>
   lacksProjectScope(error) ? 'the token lacks the project scope (run `gh auth refresh -s project`)' : `it cannot be reached: ${message(error)}`;
+
+/** `projectProblem` for a missing scope, with the raw error in the server log. */
+export const scopeProblem = (error: unknown): string => {
+  logDetail('sync', error);
+  return projectProblem(error);
+};
 
 /**
  * The Status options the flow asks for: one per column, in flow order, followed by the options that no column matches
@@ -68,9 +76,9 @@ export async function ensureHumanNeeded(github: GitHub, projectId: string): Prom
   return { fieldId: field.id, yes: options.find((o) => o.name === HUMAN_YES.name)!.id };
 }
 
-/** Why the "Human needed" field could not be used, for a report. */
+/** Why the "Human needed" field could not be used, for a report. The field or its option may have been written before. */
 export const humanNeededProblem = (error: unknown): string =>
-  `the "${HUMAN_FIELD}" field: ${lacksProjectScope(error) ? projectProblem(error) : message(error)}`;
+  `the "${HUMAN_FIELD}" field: ${lacksProjectScope(error) ? scopeProblem(error) : syncText(error)}`;
 
 /**
  * Sets "Human needed" to "yes" on the items whose spec issue has the label, and empties it on the other spec issues, as
@@ -90,7 +98,7 @@ export async function syncHumanNeeded(github: GitHub, projectId: string, items: 
         else await github.clearItemValue(projectId, item.id, fieldId);
       } catch (error) {
         if (lacksProjectScope(error)) throw error;
-        problems.push(`"${HUMAN_FIELD}" of #${item.issue}: ${message(error)}`);
+        problems.push(`"${HUMAN_FIELD}" of #${item.issue}: ${syncText(error)}`);
       }
     }
   } catch (error) {
@@ -128,21 +136,26 @@ export async function syncProject(store: Store, github: GitHub, number: number, 
   const title = (id: string): string => store.flow.columns.find((c) => c.id === id)?.title ?? id;
   const setStatus = (itemId: string, column: string): Promise<void> => github.setItemOption(project.id, itemId, project.status.id, ids[column]!);
   /** One failed item does not stop the others; a token without the scope stops them all. */
-  const attempt = async (what: string, work: () => Promise<void>): Promise<void> => {
+  const attempt = async (what: string, work: (made: string[]) => Promise<void>): Promise<void> => {
+    // What `work` has written so far, for the message of a later failure.
+    const made: string[] = [];
     try {
-      await work();
+      await work(made);
     } catch (error) {
       if (lacksProjectScope(error)) throw error;
-      result.problems.push(`${what}: ${message(error)}`);
+      result.problems.push(`${what}: ${syncText(error, made)}`);
     }
   };
   const byIssue = new Map(items.flatMap((item) => (item.issue === undefined ? [] : [[item.issue, item] as const])));
   const specs = store.specs().filter((spec) => spec.issue !== undefined);
 
   for (const { id, issue, title: name } of specs) {
-    await attempt(`"${name}" (#${issue})`, async () => {
+    await attempt(`"${name}" (#${issue})`, async (made) => {
       const item: ProjectItem = byIssue.get(issue!) ?? { id: await github.addProjectItem(project.id, issue!), issue };
-      if (!byIssue.has(issue!)) result.items.push(item);
+      if (!byIssue.has(issue!)) {
+        result.items.push(item);
+        made.push(`added "${name}" to the GitHub Project`);
+      }
       const spec = store.getSpec(id)!;
       const card = spec.column;
       const seen = spec.seenStatus;

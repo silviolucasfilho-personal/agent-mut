@@ -13,13 +13,14 @@
 
 import { createHash } from 'node:crypto';
 import { BUS_LABEL, TASK_LABEL, parseStepComment } from '../bus/marker.ts';
-import { flushOutbox } from './outbox.ts';
+import { flushOutbox, outboxProblem } from './outbox.ts';
 import { refreshSteps } from './step-cache.ts';
 import { RUN_LABEL, refreshRuns } from './run-issue.ts';
 import { VIEWS_LABEL, syncViews } from './views-issue.ts';
 import { compare, judge, mark, pulledOver, pushedAs, sameAsStamp, seenAs, stamp, textHash } from '../core/conflict.ts';
 import { encodeJson, keepLocal, stripLocalPaths } from '../core/local-paths.ts';
 import { PlainRefusal, Refusal, UnsettledRefusal } from '../core/refusal.ts';
+import { sentence, syncText } from './failure.ts';
 import { isGitHubError, lacksProjectScope } from './gh.ts';
 import type { Mark, Text, Verdict } from '../core/conflict.ts';
 import { MARKED_ON_GITHUB, applyFields, emptyFields, localFields, mergeBlock, sameField, sameFields, withField, writtenBase } from './block-merge.ts';
@@ -35,7 +36,7 @@ import { AGENT_MARKER, parseAgentIssue, renderAgentIssue, withCopiedHash } from 
 import type { StepRecorder } from '../agents/step-trace.ts';
 import type { GitHub, Issue, IssueComment } from './gh.ts';
 import { HUMAN_NEEDED_LABEL, unlabelHumanNeeded } from './labels.ts';
-import { alignOptions, ensureHumanNeeded, humanNeededProblem, projectProblem, syncHumanNeeded, syncProject } from './project.ts';
+import { alignOptions, ensureHumanNeeded, humanNeededProblem, projectProblem, scopeProblem, syncHumanNeeded, syncProject } from './project.ts';
 import type { ProjectSyncOptions } from './project.ts';
 import { refreshStanding, requireAdmin, roleOfLogin, roleOfPermission } from './roles.ts';
 import { budgetsInput, limitsOf, mergeLimits } from '../core/budget.ts';
@@ -68,7 +69,6 @@ export function extractJsonBlock(body: string): unknown {
 }
 
 const normalizeText = (text: string): string => text.replace(/\r\n/g, '\n');
-const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** What a sync can change of a spec, in the order the `changed` metadata of its `sync-spec` trace lists them. */
 export const SYNC_FIELDS = ['title', 'body', 'labels', 'column', 'comments', 'state'] as const;
@@ -130,6 +130,10 @@ function issueSyncState(issue: Issue): SyncedState {
 /** What a sync changed of each spec, and why it failed on one; recorded at its end as one `sync-spec` trace per spec. */
 class SpecChanges {
   private readonly specs = new Map<string, { fields: Set<SyncField>; failure?: string }>();
+  /** The specs whose issue this sync has written to. */
+  readonly written = new Set<string>();
+  /** The specs whose issue a failed call of this sync may have written to. */
+  readonly unsettled = new Set<string>();
 
   private entry(specId: string): { fields: Set<SyncField>; failure?: string } {
     let entry = this.specs.get(specId);
@@ -260,9 +264,10 @@ async function editRefusal(store: Store, github: GitHub, issue: Issue, kind: 'fl
     editor = await github.lastEditor(issue.number);
     if (editor !== undefined && roleOfPermission(await github.permissionOf(editor)) === 'admin') return undefined;
   } catch (error) {
-    problem = message(error);
+    problem = syncText(error);
   }
-  const why = problem ? `its editor could not be checked (${problem})` : `${editor ?? 'its editor'} is not an admin`;
+  // A public message is whole sentences, so it follows as its own.
+  const why = problem ? `its editor could not be checked. ${problem}` : `${editor ?? 'its editor'} is not an admin`;
   const key = `${issue.number}@${issue.updatedAt}`;
   const seen = noted.get(store) ?? new Set<string>();
   noted.set(store, seen);
@@ -323,6 +328,7 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
     report.pushed++;
     return;
   }
+  const taken: string[] = [];
   try {
     const remoteFlow = normalizeFlow(raw);
     const merged = merge();
@@ -333,6 +339,7 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
       if (!(await editedByAdmin(store, github, remote))) return;
       store.setFlow(keepLocal(store.flow, next), { dirty: false, issue: remote.number });
       report.pulled++;
+      taken.push('took the flow from GitHub');
     }
     say();
     // The first push of limits that only this workspace has; an edit of anybody but an admin would be refused.
@@ -344,7 +351,7 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
     // Default limits that nobody stored stay "never stored", so that limits added on GitHub later are simply taken.
     if (!neverStored || own) store.setBudgetBase(merged);
   } catch (error) {
-    report.notes.push(`The flow in issue #${remote.number} was ignored: ${message(error)}`);
+    report.notes.push(`The flow in issue #${remote.number} was ignored: ${syncText(error, taken)}`);
   }
 }
 
@@ -354,7 +361,7 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
     try {
       await github.setState(issue, 'closed');
     } catch (error) {
-      report.notes.push(`Could not close agent issue #${issue}: ${message(error)}`);
+      report.notes.push(`Could not close agent issue #${issue}: ${syncText(error)}`);
     }
   }
 
@@ -534,7 +541,7 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
       store.setRefusedAgent(agent.name, undefined);
       report.pushed++;
     } catch (error) {
-      report.notes.push(`Agent ${agent.name} was not shared: ${message(error)}`);
+      report.notes.push(`Agent ${agent.name} was not shared: ${syncText(error)}`);
     }
   }
 }
@@ -549,7 +556,7 @@ async function copyAgentInstructions(store: Store, github: GitHub, report: SyncR
   try {
     listed = await github.listIssues(AGENT_ISSUE_LABEL, 'open');
   } catch (error) {
-    report.notes.push(`Instructions were not copied to Langfuse: ${message(error)}`);
+    report.notes.push(`Instructions were not copied to Langfuse: ${syncText(error)}`);
     return;
   }
   for (const agent of store.agents()) {
@@ -569,9 +576,11 @@ async function copyAgentInstructions(store: Store, github: GitHub, report: SyncR
         const editor = await github.lastEditor(issue.number);
         return editor !== undefined && roleOfPermission(await github.permissionOf(editor)) === 'admin';
       })());
+    const copied: string[] = [];
     try {
       const hash = await copy(agent.name, mayWrite);
       if (hash === undefined) continue;
+      copied.push(`copied the instructions of ${agent.name} to Langfuse`);
       // Remembered here first: after a failed write to the issue, its older hash must not cause another copy.
       // The copy went over the network: the agent may have been deleted meanwhile, and is not written back.
       const now = store.getAgent(agent.name);
@@ -582,7 +591,7 @@ async function copyAgentInstructions(store: Store, github: GitHub, report: SyncR
       const after = store.getAgent(agent.name);
       if (after) store.saveAgent({ ...after, langfuseShared: hash });
     } catch (error) {
-      report.notes.push(`The instructions of ${agent.name} were not recorded as copied to Langfuse: ${message(error)}`);
+      report.notes.push(`The instructions of ${agent.name} were not recorded as copied to Langfuse: ${syncText(error, copied)}`);
     }
   }
 }
@@ -615,6 +624,7 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
     const created = await github.createIssue({ title: spec.title, body: joinIssueBody(spec.body, fields, false), labels });
     issue = created.number;
     url = created.url;
+    changes.written.add(spec.id);
     // Record the issue at once, so a failure below cannot lead to a second issue.
     store.saveSpec({ ...store.getSpec(spec.id)!, issue, url, seen: pushedAs(spec, textOfIssue(created)), seenBlock: { fields } });
     note(changedFields({}, { ...pushed, labels: withoutColumn(labels) }));
@@ -629,7 +639,12 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
     });
     const out = bodyToWrite(store.getSpec(spec.id)!, spec, remote!, text);
     if (text || out || addLabels.length > 0 || removeLabels.length > 0) {
-      const stored = await github.editIssue(issue, { title: text?.title, body: out?.body, addLabels, removeLabels });
+      const stored = await github.editIssue(issue, { title: text?.title, body: out?.body, addLabels, removeLabels }).catch((error: unknown) => {
+        // The labels are written first, on their own: they can be on the issue although the title or body was refused.
+        if (addLabels.length > 0 || removeLabels.length > 0) changes.unsettled.add(spec.id);
+        throw error;
+      });
+      changes.written.add(spec.id);
       // Recorded at once: a failure below must not lose what GitHub now holds.
       const latest = store.getSpec(spec.id)!;
       store.saveSpec({
@@ -643,9 +658,11 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
     if (archived && remote?.state === 'closed' && remote.stateReason !== 'not_planned') {
       // Closed as completed: reopen, then close again with the right reason.
       await github.setState(issue, 'open');
+      changes.written.add(spec.id);
       await github.setState(issue, 'closed', { notPlanned: true });
     } else if (remote?.state !== state) {
       await github.setState(issue, state, { notPlanned: archived });
+      changes.written.add(spec.id);
     }
     note(changed.filter((field) => field === 'state'));
   }
@@ -660,6 +677,7 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
       throw error;
     }
     comments.shift();
+    changes.written.add(spec.id);
     report.comments++;
     note(['comments']);
   }
@@ -678,6 +696,14 @@ async function pushSpec(store: Store, github: GitHub, spec: Spec, remote: Issue 
     pendingComments: latest.pendingComments.slice(spec.pendingComments.length),
   });
   report.pushed++;
+}
+
+/** Notes a push that failed, with one text for the report and the trace. */
+function notShared(spec: Spec, error: unknown, report: SyncReport, changes: SpecChanges): void {
+  const named = changes.written.has(spec.id) && !changes.unsettled.has(spec.id);
+  const why = syncText(error, named ? [`updated the issue of "${spec.title}"`] : []);
+  report.notes.push(`Spec "${spec.title}" was not shared: ${why}`);
+  changes.fail(spec.id, why);
 }
 
 /** An issue's title and body as a spec holds them: the body without its hidden block. */
@@ -849,8 +875,7 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
     try {
       await pushSpec(store, github, spec, spec.issue === undefined ? undefined : remotes.get(spec.issue), report, changes);
     } catch (error) {
-      report.notes.push(`Spec "${spec.title}" was not shared: ${message(error)}`);
-      changes.fail(spec.id, message(error));
+      notShared(spec, error, report, changes);
       // A first push that failed: the issue's text is what was seen, so the local text is pushed next time.
       const latest = store.getSpec(spec.id);
       const remote = latest?.issue === undefined ? undefined : remotes.get(latest.issue);
@@ -883,7 +908,7 @@ async function syncComments(store: Store, github: GitHub, report: SyncReport, ch
       );
       changes.note(spec.id, changedFields({ comments: before }, { comments: store.comments(spec.id).map(commentKey) }));
     } catch (error) {
-      report.notes.push(`Comments of issue #${spec.issue} were not pulled: ${message(error)}`);
+      report.notes.push(`Comments of issue #${spec.issue} were not pulled: ${syncText(error)}`);
     }
   }
 }
@@ -897,7 +922,7 @@ async function unlabelFinished(store: Store, github: GitHub, number: number): Pr
   try {
     state = await github.pullRequestState(number);
   } catch (error) {
-    store.log('sync', `could not read the state of pull request #${number}, so its label "${HUMAN_NEEDED_LABEL}" stays: ${message(error)}`);
+    store.log('sync', `could not read the state of pull request #${number}, so its label "${HUMAN_NEEDED_LABEL}" stays: ${syncText(error)}`);
     return;
   }
   if (state === 'open') return;
@@ -920,7 +945,7 @@ async function syncPullRequests(store: Store, github: GitHub, report: SyncReport
       const current = store.getSpec(spec.id);
       if (current) store.saveSpec({ ...current, pullRequests });
     } catch (error) {
-      report.notes.push(`Pull requests of issue #${spec.issue} were not pulled: ${message(error)}`);
+      report.notes.push(`Pull requests of issue #${spec.issue} were not pulled: ${syncText(error)}`);
     }
   }
 }
@@ -936,7 +961,8 @@ async function syncBoard(store: Store, github: GitHub, report: SyncReport, optio
   try {
     result = await syncProject(store, github, number, options);
   } catch (error) {
-    report.project = `The GitHub Project #${number} was not synced: ${projectProblem(error)}.`;
+    const why = lacksProjectScope(error) ? scopeProblem(error) : isGitHubError(error) ? syncText(error) : projectProblem(error);
+    report.project = `The GitHub Project #${number} was not synced: ${sentence(why)}`;
     return;
   }
   report.pulled += result.moved.length;
@@ -946,13 +972,12 @@ async function syncBoard(store: Store, github: GitHub, report: SyncReport, optio
     try {
       if (spec.dirty) await pushSpec(store, github, spec, undefined, report, changes);
     } catch (error) {
-      report.notes.push(`Spec "${spec.title}" was not shared: ${message(error)}`);
-      changes.fail(id, message(error));
+      notShared(spec, error, report, changes);
     }
   }
   // After the pushes above: a moved card may have lost its "human needed" label.
   const problems = [...result.problems, ...(await syncHumanNeeded(github, result.projectId, result.items))];
-  if (problems.length > 0) report.project = `The GitHub Project #${number} was not fully synced: ${problems.join('; ')}.`;
+  if (problems.length > 0) report.project = `The GitHub Project #${number} was not fully synced: ${sentence(problems.join('; '))}`;
   if (result.waiting.length > 0) {
     const waits = `Moved on the GitHub Project and waiting: ${result.waiting.join(', ')}.`;
     report.project = report.project ? `${report.project} ${waits}` : waits;
@@ -1000,7 +1025,7 @@ export function connectProject(store: Store, github: GitHub, number?: number): P
     try {
       await ensureHumanNeeded(github, project.id);
     } catch (error) {
-      field = ` Not set up, ${humanNeededProblem(error)}.`;
+      field = ` Not set up, ${sentence(humanNeededProblem(error))}`;
     }
     const kept = extras.length > 0 ? ` Kept the Status options that items use and no column has (${extras.join(', ')}); the next sync moves those items.` : '';
     store.log('sync', `connected the GitHub Project #${target} "${project.title}"`);
@@ -1188,16 +1213,18 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
       report.pushed += views.pushed;
       report.notes.push(...views.problems);
     } catch (error) {
-      report.notes.push(`The views were not synced: ${message(error)}`);
+      // Views may have been pulled before the failure.
+      report.notes.push(`The views were not synced: ${syncText(error)}`);
     }
     await syncSpecs(store, github, report, options.keep ?? (() => false), changes);
     // After the specs: a step of a spec shared just now has its issue.
     const outbox = await flushOutbox(store, github);
-    if (outbox.problem) report.notes.push(`Steps or runs were not posted: ${outbox.problem}`);
+    const unposted = outboxProblem('sync', outbox);
+    if (unposted) report.notes.push(`Steps or runs were not posted: ${unposted}`);
     const steps = await refreshSteps(store, github);
-    if (steps.problem) report.notes.push(`Steps of other workspaces were not read: ${steps.problem}`);
+    if (steps.problem) report.notes.push(`Steps of other workspaces were not read: ${syncText(steps.error)}`);
     const runs = await refreshRuns(store, github, { restore: options.restore === true || first || recreate });
-    if (runs.problem) report.notes.push(`Runs of other workspaces were not read: ${runs.problem}`);
+    if (runs.problem) report.notes.push(`Runs of other workspaces were not read: ${syncText(runs.error)}`);
     await syncBoard(store, github, report, options, changes);
     await syncComments(store, github, report, changes);
     await syncPullRequests(store, github, report);

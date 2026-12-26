@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { encodeJson, keepLocal } from '../core/local-paths.ts';
 import type { Store } from '../core/store.ts';
 import { VIEW_KEY, ViewStore, viewsDir } from '../core/views.ts';
+import { sentence } from './failure.ts';
 import type { GitHub, Issue } from './gh.ts';
 import { currentStanding } from './roles.ts';
 import { BODY_LIMIT } from './run-issue.ts';
@@ -149,7 +150,7 @@ export async function syncViews(store: Store, github: GitHub, refusal: (issue: I
   if (remote && !sameViews(theirs, base)) {
     const why = await refusal(remote);
     if (why !== undefined) {
-      return failed(`The views in issue #${remote.number} were not synced: ${why}. No view was changed here or on GitHub. An admin can get past this by editing or re-saving the issue on GitHub.`);
+      return failed(`The views in issue #${remote.number} were not synced: ${sentence(why)} No view was changed here or on GitHub. An admin can get past this by editing or re-saving the issue on GitHub.`);
     }
   }
 

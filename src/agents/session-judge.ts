@@ -9,7 +9,7 @@ import type { Reported } from '../core/usage.ts';
 import type { AgentDef, Spec, Store } from '../core/store.ts';
 import { judge as judgeText, pulledOver } from '../core/conflict.ts';
 import type { GitHub } from '../github/gh.ts';
-import { flushOutbox } from '../github/outbox.ts';
+import { flushOutbox, outboxProblem } from '../github/outbox.ts';
 import { dropTrailingBlock, splitIssueBody } from '../github/spec-block.ts';
 import { specHash } from '../bus/baseline.ts';
 import { agentActor } from '../trace-step.ts';
@@ -181,7 +181,7 @@ export function pipelineJudge(context: Context, claim: string, report: Report, s
         ...(submission.handIn === 'commits' ? { branch: submission.checkout.branch } : {}),
         ...externalUse(report),
       });
-      const { problem: unposted } = await flushOutbox(store, github);
+      const unposted = outboxProblem('ledger', await flushOutbox(store, github));
       if (unposted) store.log('ledger', `a step is not posted yet and is tried again at the next sync: ${unposted}`);
       await publish();
     }

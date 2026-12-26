@@ -13,6 +13,8 @@ import type { HumanQuestion } from '../../core/questions.ts';
 import { dependencyEntries, dependencyTarget } from '../../core/select.ts';
 import type { Spec, Store } from '../../core/store.ts';
 import type { JsonObject } from '../../a2ui/protocol.ts';
+import { githubText } from '../../github/failure.ts';
+import { isGitHubError } from '../../github/gh.ts';
 import type { GitHub } from '../../github/gh.ts';
 import { replacesDamaged } from '../../github/block-merge.ts';
 import { dropTrailingBlock } from '../../github/spec-block.ts';
@@ -142,7 +144,7 @@ async function resolveConflict(context: Context, input: Record<string, unknown>,
     dashboard.status(`${label}: resolved the conflict of "${title}".`);
   } catch (error) {
     // A refusal reads in the panel as in the status line.
-    dashboard.conflictNote(id, error instanceof Refusal ? refusalError(error).message : errorMessage(error));
+    dashboard.conflictNote(id, error instanceof Refusal ? refusalError(error).message : githubText('spec', error));
     throw error;
   }
 }
@@ -158,6 +160,8 @@ async function shareNow(context: Context, github: GitHub | undefined): Promise<s
     context.autoSync?.succeeded();
     return report.notes.length > 0 ? ` ${report.notes.join(' ')}` : ' Shared with GitHub.';
   } catch (error) {
+    // A sync writes as it goes, so what it changed is not known after a refusal either.
+    if (isGitHubError(error)) return ` It was not shared yet. ${githubText('spec', error, { outcome: 'unknown' })}`;
     return ` It was not shared yet (${errorMessage(error)}); sync to retry.`;
   }
 }
