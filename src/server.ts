@@ -6,7 +6,7 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { catalogDocument } from './a2ui/catalog.ts';
-import type { ServerMessage, UserAction } from './a2ui/protocol.ts';
+import type { ActionResultMessage, ServerMessage, UserAction } from './a2ui/protocol.ts';
 import { Surfaces } from './a2ui/surfaces.ts';
 import { builtinAgents, changeSpec } from './agents/builtin.ts';
 import type { Bus } from './bus/bus.ts';
@@ -182,7 +182,7 @@ export function createApp(options: {
   store.on('change', showRoles);
   showRoles();
 
-  const write = (response: ServerResponse, message: ServerMessage): void => {
+  const write = (response: ServerResponse, message: ServerMessage | ActionResultMessage): void => {
     response.write(`data: ${JSON.stringify(message)}\n\n`);
   };
   surfaces.on('message', (message: ServerMessage) => {
@@ -229,7 +229,7 @@ export function createApp(options: {
         if (!(request.headers['content-type'] ?? '').startsWith('application/json')) {
           return send(response, 415, '{"error":"content-type must be application/json"}');
         }
-        let message: { action?: { name?: unknown; context?: unknown; surfaceId?: unknown; sourceComponentId?: unknown; windowId?: unknown }; error?: { message?: unknown } };
+        let message: { action?: { id?: unknown; name?: unknown; context?: unknown; surfaceId?: unknown; sourceComponentId?: unknown; windowId?: unknown }; error?: { message?: unknown } };
         try {
           message = JSON.parse(await readBody(request));
         } catch {
@@ -261,7 +261,13 @@ export function createApp(options: {
         }
         // Answer at once; the agents report through the surfaces.
         send(response, 202, '{}');
-        void runtime.dispatch({ name: action.name, context: context as never, surfaceId, sourceComponentId, windowId });
+        const id = typeof action.id === 'string' ? action.id.slice(0, 120) : undefined;
+        // After the next turn, so that the data the action changed (flushed with setImmediate) is on the stream first.
+        const answer = (applied: boolean): void =>
+          void setImmediate(() => {
+            for (const client of clients) write(client, { version: '1.0', actionResult: { id: id!, applied } });
+          });
+        void runtime.dispatch({ name: action.name, context: context as never, surfaceId, sourceComponentId, windowId }, id === undefined ? undefined : answer);
         return;
       }
 

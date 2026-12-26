@@ -783,7 +783,8 @@ stored one with no changes is ignored and removed:
 
 Text that you typed in a field and did not save stays while you open, preview or cancel Customize, on tabs, panels and
 saved screens. It is dropped when the value of that field changes for another reason (the new value is shown), when
-you save or submit it, and when you close the panel or leave the tab. It is not kept across a reload of the page.
+a save or submit of it succeeds, and when you close the panel or leave the tab. A refused or failed submit keeps it.
+It is not kept across a reload of the page.
 
 From a shell or a coding harness the list of changes can be written directly, with no model call:
 `agent-mut act screens.apply '{"screen":"board","changes":[{"op":"hide","target":"iteration_row"}]}'`. It goes through the

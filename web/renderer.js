@@ -22,7 +22,7 @@ import {
   shouldReopen,
   startingText,
 } from './chat-input.js';
-import { fieldValue, forget, keptSpec, leaveTab, listFields, markSent, merge, readPage, submittedPaths, written } from './fields.js';
+import { fieldValue, forget, forgetSent, keptSpec, leaveTab, listFields, merge, readPage, sentValues } from './fields.js';
 import { EMPTY_TEXT, lookOf } from './look.js';
 import { applyUpdate, createRedrawQueue, deepEqual, getPointer, keep, setPointer } from './redraw.js';
 import { createRequestStack } from './requests.js';
@@ -156,12 +156,19 @@ function post(message) {
 
 const windowId = windowIdOf(window);
 
+/**
+ * The actions that sent typed fields and have no result yet, by action id: { surface, sent }. The server answers an
+ * action that has an id with an `actionResult` on the stream; without one the typed text stays.
+ */
+const submitted = new Map();
+let actionCount = 0;
+
 /** Posts an action; a post that takes 300 ms or more shows as a pill until it has returned or failed. */
-async function sendAction(surface, sourceComponentId, name, context) {
+async function sendAction(surface, sourceComponentId, name, context, id) {
   const key = `post:${++postCount}`;
   requests.startRequest(key, name);
   try {
-    return await post({ action: { name, surfaceId: surface.id, sourceComponentId, windowId, timestamp: new Date().toISOString(), context } });
+    return await post({ action: { name, ...(id ? { id } : {}), surfaceId: surface.id, sourceComponentId, windowId, timestamp: new Date().toISOString(), context } });
   } finally {
     requests.endRequest(key);
   }
@@ -179,10 +186,27 @@ function reportTab(surface, title) {
 function fire(action, component, scope, surface, extra = {}) {
   const eventSpec = action?.event;
   if (!eventSpec || typeof eventSpec.name !== 'string') return;
-  surface.record = markSent(readPage(surface.record, surface.page), submittedPaths(action, scope));
+  surface.record = readPage(surface.record, surface.page);
   // Cancel and Discard of Customize also discard the request that was typed.
   if (eventSpec.name === 'screens.discard') forgetFields(surface, Object.keys(surface.record).filter((key) => surface.record[key].pointer === '/customize/request'));
-  sendAction(surface, component.id, eventSpec.name, { ...(resolve(eventSpec.context ?? {}, scope, surface) ?? {}), ...extra });
+  const sent = sentValues(surface.record, action, scope);
+  // Unique across the tabs of the browser, which share the stream.
+  const id = Object.keys(sent).length > 0 ? `${windowId}:${Date.now()}:${++actionCount}` : undefined;
+  if (id) submitted.set(id, { surface, sent });
+  sendAction(surface, component.id, eventSpec.name, { ...(resolve(eventSpec.context ?? {}, scope, surface) ?? {}), ...extra }, id);
+}
+
+/** The server's answer to an action: when it was applied, the fields it sent show the server's value again. */
+function applyResult({ id, applied }) {
+  const action = submitted.get(id);
+  if (!action) return;
+  submitted.delete(id);
+  const { surface, sent } = action;
+  if (!applied || surfaces.get(surface.id) !== surface) return;
+  const { values, record } = forgetSent(readPage(surface.record, surface.page), sent);
+  surface.record = record;
+  Object.assign(surface.page, values);
+  redraws.mark(surface);
 }
 
 const reported = new Set();
@@ -917,6 +941,7 @@ function handle(message) {
     return syncLoader();
   }
   if (message.deleteSurface) return deleteSurface(message.deleteSurface.surfaceId);
+  if (message.actionResult) return applyResult(message.actionResult);
   const update = message.updateComponents ?? message.updateDataModel;
   const surface = update && surfaces.get(update.surfaceId);
   if (!surface) return;
@@ -924,23 +949,16 @@ function handle(message) {
   const sent = message.updateDataModel && structuredClone(message.updateDataModel);
   // A message that changes nothing marks nothing: no redraw.
   const changed = applyUpdate(surface, message);
-  if (sent) applyToServer(surface, sent, changed && sent.path === '/spec' && sent.value !== null && getPointer(surface.data, '/spec') !== message.updateDataModel.value);
+  if (sent) keepServerCopy(surface, sent, changed && sent.path === '/spec' && sent.value !== null && getPointer(surface.data, '/spec') !== message.updateDataModel.value);
   if (changed) redraws.mark(surface);
   syncLoader();
 }
 
-/**
- * Keeps the server's copy of the data. A write of a submitted field's value means the submit worked: what was typed
- * in it is dropped. `kept`: the Spec panel kept a typed title or text over this write.
- */
-function applyToServer(surface, update, kept) {
-  const path = update.path ?? '/';
+/** Keeps the server's copy of the data. `kept`: the Spec panel kept a typed title or text over this write. */
+function keepServerCopy(surface, update, kept) {
   const copy = { components: new Map(), data: surface.server };
   applyUpdate(copy, { updateDataModel: kept ? { ...update, value: keptSpec(getPointer(surface.server, '/spec'), update.value) } : update });
   surface.server = copy.data;
-  surface.record = readPage(surface.record, surface.page);
-  const stays = kept ? ['/spec/title', '/spec/body'] : [];
-  forgetFields(surface, written(surface.record, path).filter((key) => !stays.includes(surface.record[key].pointer)));
 }
 
 /**

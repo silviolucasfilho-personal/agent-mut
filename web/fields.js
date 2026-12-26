@@ -13,6 +13,8 @@ const PREVIEW_BANNER = /^sys_.*_customize_banner$/;
 const MAX_DEPTH = 40;
 /** Actions that write a form without being sent its values: what they write wins over what was typed in it. */
 const FILLS = { 'agent.edit': ['/agentDraft'], 'agent.draft': ['/agentDraft'] };
+/** Fields that an action reads and does not submit: the request of a preview stays for Try again, as do the Spec panel's edits. */
+const KEEPS = { 'screens.preview': ['/customize/request'], 'spec.keepMine': ['/spec/title', '/spec/body'] };
 
 const absolute = (pointer, scope) => (pointer.startsWith('/') ? pointer : `${scope}/${pointer}`);
 
@@ -89,7 +91,7 @@ export function readPage(record, current) {
   for (const [key, value] of Object.entries(current)) {
     const held = record[key];
     if (!held || deepEqual(value, held.shown)) continue;
-    const { typed: _typed, sent: _sent, ...rest } = held;
+    const { typed: _typed, ...rest } = held;
     next[key] = deepEqual(value, held.drawn) ? { ...rest, shown: value } : { ...rest, shown: value, typed: value };
   }
   return next;
@@ -107,7 +109,7 @@ export function merge(record, current, fields, { temporary = false } = {}) {
   for (const { key, value, pointer, tab } of fields) {
     const held = read[key];
     const where = { pointer, ...(tab === undefined ? {} : { tab }) };
-    const typed = held?.typed !== undefined && !deepEqual(held.typed, value) ? { typed: held.typed, ...(held.sent ? { sent: true } : {}) } : {};
+    const typed = held?.typed !== undefined && !deepEqual(held.typed, value) ? { typed: held.typed } : {};
     const same = !held || deepEqual(value, held.drawn);
     if (temporary) {
       const drawn = held ? held.drawn : value;
@@ -134,7 +136,7 @@ export function forget(record, keys) {
   for (const key of keys) {
     const held = record[key];
     if (!held) continue;
-    const { typed: _typed, sent: _sent, ...rest } = held;
+    const { typed: _typed, ...rest } = held;
     next[key] = { ...rest, shown: held.drawn };
     values[key] = held.drawn;
   }
@@ -159,18 +161,20 @@ export function submittedPaths(action, scope) {
   return paths;
 }
 
-/**
- * Marks the typed fields under `paths` as sent. The renderer gets no result for an action: the server writing the
- * value of a sent field is how a success shows (`written`). A refused or failed action writes nothing, so the text stays.
- */
-export function markSent(record, paths) {
-  return Object.fromEntries(
-    Object.entries(record).map(([key, held]) => [key, held.typed !== undefined && paths.some((path) => covers(path, held.pointer)) ? { ...held, sent: true } : held]),
-  );
+/** The typed values that an action submits, by key. They are forgotten only when the server says it was applied. */
+export function sentValues(record, action, scope) {
+  const paths = submittedPaths(action, scope);
+  const keeps = KEEPS[action?.event?.name] ?? [];
+  const sent = Object.entries(record).filter(([, held]) => held.typed !== undefined && !keeps.includes(held.pointer) && paths.some((path) => covers(path, held.pointer)));
+  return Object.fromEntries(sent.map(([key, held]) => [key, held.typed]));
 }
 
-/** The keys of the sent fields that a write of the data at `path` covers. */
-export const written = (record, path) => Object.keys(record).filter((key) => record[key].sent && covers(path, record[key].pointer));
+/** `forget` for the fields of an applied action that still hold what was sent: what was typed since then stays. */
+export const forgetSent = (record, sent) =>
+  forget(
+    record,
+    Object.keys(sent).filter((key) => deepEqual(record[key]?.typed, sent[key])),
+  );
 
 /**
  * The server's copy of `/spec` after `next` arrived, when the page kept a typed title or text over it (see

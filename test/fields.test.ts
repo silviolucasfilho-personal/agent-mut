@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { forget, keptSpec, leaveTab, listFields, markSent, merge, readPage, submittedPaths, written } from '../web/fields.js';
+import { forget, forgetSent, keptSpec, leaveTab, listFields, merge, readPage, sentValues, submittedPaths } from '../web/fields.js';
 import type { FieldRecord, FieldValue, FieldValues } from '../web/fields.js';
 
 // Which typed values a redraw keeps (web/fields.js), with plain objects and no page. Each redraw is fed the values
@@ -80,14 +80,23 @@ test('a submitted field comes back empty, and text typed in it afterwards is kep
   assert.deepEqual(redraw(type(page, 'a', 'next'), drawn).values, { a: 'next' });
 });
 
-test('a sent field is forgotten only once the server writes it, and typing again takes the mark off', () => {
-  const page = type(first([{ key: 'a', value: '', pointer: '/draft/title' }]), 'a', 'typed');
+test('an applied action forgets what it sent, and keeps what was typed after it', () => {
+  const fields = [{ key: 'a', value: '', pointer: '/draft/title' }, field('b', '')];
+  const page = type(type(first(fields), 'a', 'typed'), 'b', 'other');
   const action = { event: { name: 'spec.create', context: { title: { '@path': '/draft/title' } } } };
-  const record = markSent(readPage(page.record, page.values), submittedPaths(action, ''));
-  assert.deepEqual(written(record, '/status'), []);
-  assert.deepEqual(written(record, '/draft/title'), ['a']);
-  assert.deepEqual(written(record, '/draft'), ['a']);
-  assert.deepEqual(written(readPage(record, { a: 'typed more' }), '/draft'), []);
+  const record = readPage(page.record, page.values);
+  const sent = sentValues(record, action, '');
+  assert.deepEqual(sent, { a: 'typed' });
+  // Without a result, or with a refusal, nothing is forgotten: a redraw keeps the text.
+  assert.deepEqual(merge(record, page.values, fields).values, { a: 'typed', b: 'other' });
+  assert.deepEqual(forgetSent(record, sent).values, { a: '' });
+  assert.deepEqual(forgetSent(readPage(record, { a: 'typed more' }), sent).values, {});
+});
+
+test('the request of a preview stays typed, for Try again', () => {
+  const page = type(first([{ key: 'a', value: '', pointer: '/customize/request' }]), 'a', 'hide it');
+  const action = { event: { name: 'screens.preview', context: { request: { '@path': '/customize/request' } } } };
+  assert.deepEqual(sentValues(readPage(page.record, page.values), action, ''), {});
 });
 
 test('the paths of an action are its bindings in their scope, and the form that Edit fills', () => {

@@ -27,6 +27,12 @@ import type { Llm, LlmMeta, LlmRequest } from './llm.ts';
 export interface Context {
   /** The browser window that sent the action being run, by the id it made for itself; absent for other callers. */
   windowId?: string;
+  /**
+   * Set when the sender of the action being run waits for a result: whether it was applied. The first call counts. A
+   * handler calls it to say `false` when it refuses without throwing, or `true` once it has accepted input before
+   * work that takes long; otherwise the runtime answers when the handler ends (`true`) or throws (`false`).
+   */
+  answer?: (applied: boolean) => void;
   /** Langfuse, built by the entry point; without it nothing is traced. Read it through `langfuseOf`. */
   langfuse?: Langfuse;
   /** Reads traces back from Langfuse for the tools of an agent granted `traces`; undefined when Langfuse is off. */
@@ -195,10 +201,10 @@ export class Runtime {
    * Runs the model with the owning agent's instructions and the action as input. No other agent runs.
    * The provider is the Ask box setting, not the agent's own harness: that one is for its column steps.
    */
-  private async runOwner(owner: string, action: Pick<UserAction, 'name' | 'context'>): Promise<void> {
+  private async runOwner(owner: string, action: Pick<UserAction, 'name' | 'context'>): Promise<boolean> {
     const { store, dashboard, llm } = this.context;
     const agent = store.getAgent(owner);
-    if (!agent) return;
+    if (!agent) return false;
     try {
       const answer = await tracedGeneration(
         this.context,
@@ -212,9 +218,11 @@ export class Runtime {
       );
       const reply = (answer as { reply?: unknown } | null)?.reply;
       if (typeof reply === 'string' && reply.trim()) store.log(owner, reply.trim().slice(0, 500));
+      return true;
     } catch (error) {
       dashboard.status(`⚠ ${errorMessage(error)}`);
       store.log(owner, `failed: ${errorMessage(error)}`);
+      return false;
     }
   }
 
@@ -226,19 +234,33 @@ export class Runtime {
    * `SCREEN_ACTIONS`; any other is refused, logged and named in the status line.
    * The action shows in the app's `/pendingActions` until it has finished, so the renderer can show the slow ones.
    */
-  dispatch(action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string; windowId?: string }): Promise<void> {
-    return this.context.dashboard.trackAction(action.name.slice(0, 80), () => this.run(action));
+  dispatch(
+    action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string; windowId?: string },
+    onResult?: (applied: boolean) => void,
+  ): Promise<void> {
+    let answered = false;
+    const answer = onResult
+      ? (applied: boolean): void => {
+          if (answered) return;
+          answered = true;
+          onResult(applied);
+        }
+      : undefined;
+    return this.context.dashboard.trackAction(action.name.slice(0, 80), async () => answer?.(await this.run(action, answer)));
   }
 
-  private async run(action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string; windowId?: string }): Promise<void> {
+  /** Whether the action was applied: false for a refused, failed or unknown one. */
+  private async run(
+    action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string; windowId?: string },
+    answer: Context['answer'],
+  ): Promise<boolean> {
     const { store, dashboard, surfaces } = this.context;
     const owner = action.surfaceId === undefined ? undefined : surfaces.ownerOf(action.surfaceId);
     if (owner !== undefined) {
       store.log(owner, `received the action \`${action.name.slice(0, 80)}\` from its interface`);
       const received = { name: action.name, context: action.context ?? {} };
       for (const listener of this.agentListeners) listener(owner, received);
-      await this.runOwner(owner, received);
-      return;
+      return this.runOwner(owner, received);
     }
     // A generated screen without an owner (the Ask box's or the chat's) may only send the actions its rules name, and
     // its Save screen button `screens.save`: agent-mut adds that button under the screen, with an id the model cannot use.
@@ -247,23 +269,26 @@ export class Runtime {
     if (action.surfaceId !== undefined && dashboard.isGeneratedSurface(action.surfaceId) && !SCREEN_ACTIONS.includes(action.name) && !saveButton && !customizeControl) {
       store.log('runtime', `refused the action \`${action.name.slice(0, 80)}\` from the generated screen ${action.surfaceId.slice(0, 80)}`);
       dashboard.status(`⚠ ${screenRefused(action.name.slice(0, 80))}`);
-      return;
+      return false;
     }
     const entry = this.handlers.get(action.name);
     if (!entry) {
       store.log('runtime', `ignored the unknown action \`${action.name}\``);
-      return;
+      return false;
     }
     try {
       // One definition checks and documents the input: the registry that `agent-mut actions` prints. An input of the
       // wrong shape never reaches the handler; the handler keeps its own messages for values (an empty text, an unknown option).
       const refusal = shapeRefusal(action.name, action.context ?? {});
       if (refusal) throw new Error(refusal);
-      await entry.handler(action.context ?? {}, action.windowId ? { ...this.context, windowId: action.windowId } : this.context);
+      const own = { ...(action.windowId ? { windowId: action.windowId } : {}), ...(answer ? { answer } : {}) };
+      await entry.handler(action.context ?? {}, Object.keys(own).length > 0 ? { ...this.context, ...own } : this.context);
+      return true;
     } catch (error) {
       dashboard.status(`⚠ ${errorMessage(error)}`);
       dashboard.redrawBoard();
       store.log(entry.agent.name, `failed: ${errorMessage(error)}`);
+      return false;
     }
   }
 }

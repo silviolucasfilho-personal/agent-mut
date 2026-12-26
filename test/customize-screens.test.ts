@@ -8,8 +8,11 @@ import { CUSTOM_TABS } from '../src/agents/views/custom.ts';
 import { healthComponents, treeComponents } from '../src/agents/views/panels.ts';
 import { screenOf } from '../src/core/customize.ts';
 import { dataTarget } from '../src/core/dataview.ts';
-import { listFields } from '../web/fields.js';
-import { settle, workspace } from './helpers.ts';
+import { Store } from '../src/core/store.ts';
+import { createApp } from '../src/server.ts';
+import { forgetSent, listFields, merge, readPage, sentValues } from '../web/fields.js';
+import { getPointer } from '../web/redraw.js';
+import { anyProgram, settle, tempProject, workspace } from './helpers.ts';
 
 // Every screen with Customize, through the actions and with fixed model answers: the 10 tabs, the 9 modals and a
 // saved screen.
@@ -109,18 +112,33 @@ test('the field keys are unique and the same between two renders on every screen
     const active = screen.tab === undefined ? 0 : tabs!.findIndex((tab) => tab.title === screen.tab);
     return listFields(new Map(components.map((component) => [component.id, component])), dataModel, screen.surface.startsWith('gen_') ? 'saved' : screen.surface, () => active).fields.map((one) => one.key);
   };
+  // A field of each screen that has one of its own: a screen that lists none would pass the other checks.
+  const expected: Record<string, string[]> = {
+    board: ['board_new_title'],
+    flow: ['flow_new_title'],
+    agents: ['agents_critic'],
+    activity: ['activity_filter'],
+    steps: ['steps_agent'],
+    insights: ['insights_period'],
+    screens: ['screens_name'],
+    'spec-editor': ['spec_title'],
+    answers: ['answer_q1_pick', 'answer_q2_text'],
+    chat: ['chat_input'],
+    settings: ['settings_model'],
+    langfuse: ['langfuse_show_cost'],
+  };
   const seen = new Map<string, string[]>();
   for (const screen of screens) {
     await screen.open();
     await settle();
     const keys = keysOf(screen);
     assert.equal(new Set(keys).size, keys.length, `${screen.id}: keys are unique`);
+    // `#2` is what `listFields` appends to a key it already has: it depends on position, so no screen may need it.
+    assert.deepEqual(keys.filter((key) => /#\d+$/.test(key)), [], screen.id);
+    for (const id of expected[screen.id] ?? []) assert.ok(keys.some((key) => key.split('|')[1] === id), `${screen.id}: ${id}`);
     seen.set(screen.id, keys.sort());
   }
-  const flow = seen.get('flow')!;
-  assert.ok(flow.includes('app|flow_new_title'));
-  assert.ok(flow.includes(`app|flow_column_title|${store.flow.columns[0]!.id}`));
-  assert.ok(seen.get('spec-editor')!.includes(`${EDITOR_SURFACE}|spec_title`));
+  assert.ok(seen.get('flow')!.includes(`app|flow_column_title|${store.flow.columns[0]!.id}`));
 
   // The columns are relabelled and two of them change places: the rows keep their keys.
   const [one, two, ...rest] = store.flow.columns;
@@ -131,6 +149,93 @@ test('the field keys are unique and the same between two renders on every screen
     await settle();
     assert.deepEqual(keysOf(screen).sort(), seen.get(screen.id), screen.id);
   }
+});
+
+test('a refused submit keeps the typed text when Customize rewrites the data; an applied one shows the server value', async () => {
+  const { view, runtime, act, store } = await fixture();
+  const drawn = () => {
+    const { components, dataModel } = view(APP_SURFACE);
+    const tabs = components.find((component) => component.id === 'main_tabs')!.tabs as unknown as Array<{ title: string }>;
+    const active = tabs.findIndex((tab) => tab.title === 'Flow');
+    const byId = new Map(components.map((component) => [component.id, component]));
+    return { ...listFields(byId, dataModel, APP_SURFACE, () => active), byId, data: dataModel };
+  };
+  /** Sends the action of a button with its context as the page holds it, typed columns included, and answers its result. */
+  const press = async (button: string, columns: unknown): Promise<{ action: unknown; applied: boolean | undefined }> => {
+    const { byId, data } = drawn();
+    const action = byId.get(button)!.action as { event: { name: string; context: Record<string, unknown> } };
+    const context = Object.fromEntries(
+      Object.entries(action.event.context).map(([name, value]) => {
+        const path = (value as { '@path'?: string })?.['@path'];
+        return [name, path === '/flow/columns' ? columns : path === undefined ? value : getPointer(data, path)];
+      }),
+    );
+    let applied: boolean | undefined;
+    await runtime.dispatch({ name: action.event.name, context: context as never, surfaceId: APP_SURFACE }, (result) => (applied = result));
+    await settle();
+    return { action, applied };
+  };
+
+  const key = `app|flow_column_title|${store.flow.columns[0]!.id}`;
+  let page = merge({}, {}, drawn().fields);
+  const original = page.values[key];
+  page = { record: page.record, values: { ...page.values, [key]: '  Typed  ' } };
+  const columns = structuredClone(getPointer(drawn().data, '/flow/columns')) as Array<{ title: string }>;
+  columns[0]!.title = '  Typed  ';
+
+  const refused = await press('flow_add_button', columns);
+  assert.equal(refused.applied, false);
+  await act('screens.customize', { screen: 'flow' });
+  await settle();
+  page = merge(page.record, page.values, drawn().fields);
+  assert.equal(page.values[key], '  Typed  ');
+  assert.notEqual(original, '  Typed  ');
+
+  await act('screens.discard');
+  await settle();
+  const record = readPage(page.record, page.values);
+  const saved = await press('flow_save_button', columns);
+  assert.equal(saved.applied, true);
+  const sent = sentValues(record, saved.action, '');
+  assert.equal(sent[key], '  Typed  ');
+  page = merge(page.record, page.values, drawn().fields);
+  const after = forgetSent(page.record, sent);
+  assert.equal(merge(after.record, { ...page.values, ...after.values }, drawn().fields).values[key], store.flow.columns[0]!.title);
+  assert.equal(store.flow.columns[0]!.title, 'Typed');
+});
+
+test('the preview banner is sent before the viewed data, so no frame between them is a normal render', async () => {
+  const { surfaces, model, act } = await fixture();
+  model.answer = { changes: [{ op: 'set', target: 'flow_new_title', props: { label: 'Changed' } }] };
+  await act('screens.customize', { screen: 'flow' });
+  await settle();
+  const messages: string[] = [];
+  surfaces.on('message', (message) => messages.push(JSON.stringify(message)));
+  await act('screens.preview', { screen: 'flow', request: 'hide it' });
+  const banner = messages.findIndex((message) => message.includes('sys_flow_customize_banner'));
+  const data = messages.findIndex((message) => message.includes('"path":"/flow"'));
+  assert.ok(banner >= 0 && data > banner, `banner at ${banner}, data at ${data}`);
+});
+
+test('an action with an id is answered on the stream with whether it was applied', async (t) => {
+  const app = createApp({ store: new Store(tempProject()), llm: new AnswerLlm(), github: undefined, lookup: anyProgram });
+  await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  const address = app.server.address();
+  const base = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
+  const abort = new AbortController();
+  t.after(() => {
+    abort.abort();
+    app.server.close();
+  });
+  const reader = (await fetch(`${base}/a2ui/stream`, { signal: abort.signal })).body!.getReader();
+  for (const [id, title] of [['one', ''], ['two', 'Login']]) {
+    const action = { id, name: 'spec.create', surfaceId: 'app', context: { title, open: false } };
+    await fetch(`${base}/a2ui/message`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: '1.0', action }) });
+  }
+  let text = '';
+  while (!/"id":"two","applied":(true|false)/.test(text)) text += new TextDecoder().decode((await reader.read()).value);
+  assert.match(text, /"actionResult":\{"id":"one","applied":false\}/);
+  assert.match(text, /"actionResult":\{"id":"two","applied":true\}/);
 });
 
 test('every hide, set and filter on every screen ends in a visible change or a worded refusal', async () => {

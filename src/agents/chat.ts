@@ -484,6 +484,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
     if (input.from === FROM_HEADER) dashboard.setAppData('/prompt', '');
     else dashboard.clearChatInput(text);
     dashboard.openChat();
+    context.answer?.(true);
     return;
   }
   // Busy is set before the first await, so that a second message is queued at once.
@@ -519,6 +520,8 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
         dashboard.setAppData('/prompt', '');
         dashboard.openChat();
       } else dashboard.clearChatInput(text);
+      // The message is taken: the field it came from is free now, not only when the answer ends.
+      context.answer?.(true);
     }
     dashboard.status('The chat is answering…');
     // What the model is asked, and what the answer starts with; both differ after a mixed Customize request.

@@ -13,7 +13,6 @@ export interface Held {
   drawn: FieldValue;
   shown: FieldValue;
   typed?: FieldValue;
-  sent?: boolean;
   pointer: string;
   tab?: string;
 }
@@ -38,6 +37,6 @@ export function merge(
 export function forget(record: FieldRecord, keys: string[]): { values: FieldValues; record: FieldRecord };
 export function leaveTab(record: FieldRecord, tab: string): FieldRecord;
 export function submittedPaths(action: unknown, scope: string): string[];
-export function markSent(record: FieldRecord, paths: string[]): FieldRecord;
-export function written(record: FieldRecord, path: string): string[];
+export function sentValues(record: FieldRecord, action: unknown, scope: string): FieldValues;
+export function forgetSent(record: FieldRecord, sent: FieldValues): { values: FieldValues; record: FieldRecord };
 export function keptSpec(held: unknown, next: object): Record<string, unknown>;

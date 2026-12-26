@@ -17,6 +17,15 @@ export type ServerMessage =
   | { version: '1.0'; updateDataModel: { surfaceId: string; path?: string; value: Json } }
   | { version: '1.0'; deleteSurface: { surfaceId: string } };
 
+/**
+ * The answer to an action that carried an `id`: whether it was applied, or refused or failed. Sent on the stream and
+ * not kept: a renderer that connects later does not get it.
+ */
+export interface ActionResultMessage {
+  version: '1.0';
+  actionResult: { id: string; applied: boolean };
+}
+
 export interface UserAction {
   name: string;
   surfaceId: string;
