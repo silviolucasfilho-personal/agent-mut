@@ -1054,8 +1054,16 @@ function render(surface) {
   }
 }
 
+/** What a surface drawn again takes over from the one before: the typed text and the open tabs. */
+function carryOf(surface) {
+  return { record: readPage(surface.record, surface.page), page: surface.page, tabs: [...surface.ui].filter(([, value]) => typeof value === 'number') };
+}
+
 function createSurface({ surfaceId, catalogId, components = [], dataModel = {} }, carry) {
-  // A surface that is already open is replaced, never shown twice (a snapshot or a new stream sends it again).
+  // A surface that is already open is replaced, never shown twice (a snapshot or a new stream sends it again), and
+  // stays where the user was. The app deletes a surface first when it means to start it afresh.
+  const open = surfaces.get(surfaceId);
+  if (open) carry ??= carryOf(open);
   deleteSurface(surfaceId);
   // A panel closed here stays closed until the server has closed it.
   if (closes.has(surfaceId, identity.startId)) return void closedHere.add(surfaceId);
@@ -1224,7 +1232,7 @@ function rebuild({ startId, repo, messages }) {
   const carried = new Map(
     [...surfaces.values()]
       .filter((surface) => sameStart || surface.id === APP_SURFACE)
-      .map((surface) => [surface.id, { record: readPage(surface.record, surface.page), page: surface.page, tabs: [...surface.ui].filter(([, value]) => typeof value === 'number') }]),
+      .map((surface) => [surface.id, carryOf(surface)]),
   );
   identity = { startId, repo };
   reportedTab = '';

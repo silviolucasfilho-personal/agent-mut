@@ -47,7 +47,8 @@ test('a free HTML page in a browser', { skip, timeout: 120_000 }, async (t) => {
     return id;
   };
   const height = "document.querySelector('.html-frame iframe').style.height";
-  const message = (key: string) => browser.wait(`window.messages.find((one) => one && ${JSON.stringify(key)} in one)`);
+  // A frame may itself wait 5 seconds for its first layout, and the other browser tests run at the same time.
+  const message = (key: string) => browser.wait(`window.messages.find((one) => one && ${JSON.stringify(key)} in one)`, 30_000);
 
   try {
     await browser.navigate(url);

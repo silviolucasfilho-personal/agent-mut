@@ -14,17 +14,39 @@ import { NoModelLlm, anyProgram, tempProject, until } from './helpers.ts';
 type Browser = Awaited<ReturnType<typeof openBrowser>>;
 type Tab = Awaited<ReturnType<Browser['tab']>>;
 
-const listen = (server: Server, port: number): Promise<void> => new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
+const listen = (server: Server, port: number): Promise<void> =>
+  new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+
+/**
+ * A port of this file's own, below the ones that `listen(0)` hands out: a port that is free while its app is restarted
+ * never goes to a server of another test file, which the pages here would then send their requests to.
+ */
+async function listenOnOwnPort(server: Server): Promise<void> {
+  for (;;) {
+    try {
+      return await listen(server, 20_000 + Math.floor(Math.random() * 10_000));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+    }
+  }
+}
+
 const stop = (server: Server): Promise<void> =>
   new Promise((resolve) => {
     server.close(() => resolve());
     server.closeAllConnections();
   });
 
-/** An app for the project `dir`, on `port` (0: any free one). */
+/** An app for the project `dir`, on `port` (0: a free one of this file's). */
 async function serve(dir: string, port = 0) {
   const app = createApp({ store: new Store(dir), llm: new NoModelLlm(), github: undefined, lookup: anyProgram });
-  await listen(app.server, port);
+  await (port === 0 ? listenOnOwnPort(app.server) : listen(app.server, port));
   const taken = (app.server.address() as { port: number }).port;
   return { app, port: taken, url: `http://localhost:${taken}/`, stop: () => stop(app.server) };
 }
@@ -80,8 +102,11 @@ for (const width of [800, 1200]) {
 
       await server.stop();
       server = await serve(dir, server.port);
-      // The stream is tried again after a second.
-      await sleep(3000);
+      // The stream is tried again after a second; the page then rebuilds and opens its chat on the new server. What the
+      // new stream sends is applied after that, and must leave the page where it was.
+      await until(() => server.app.surfaces.has('chat'), { timeoutMs: 10_000 });
+      await tab.wait(FIELD);
+      await sleep(2000);
 
       assert.equal(await tab.run(SELECTED), 'Flow');
       assert.equal(await tab.run(`${FIELD}.value`), 'half a thought');
