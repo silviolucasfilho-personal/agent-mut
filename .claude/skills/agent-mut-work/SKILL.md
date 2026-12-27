@@ -48,7 +48,7 @@ take moves it to the next column that has an agent. Never move it yourself.
    is marked "human needed", or a command is refused.
 
 When the answer asks for changes, you keep the claim: change the work, run the critics again and
-hand in again. When the card stays in its column, say why and stop, unless the answer says to
+hand in again (for a review, see "Review"). When the card stays in its column, say why and stop, unless the answer says to
 give the card up and take it again.
 
 To stop without handing in:
@@ -69,6 +69,9 @@ instructions.
 - On `approve` agent-mut posts the review and merges when its guardrails allow. On `changes` it
   posts the findings and moves the card back: take it again and fix them. After three rounds of
   changes the card is marked "human needed" instead: stop there.
+- When an `approve` is answered with a failed check, nothing is merged and you have no work to
+  change: another `approve` only runs the check on the same commit. Hand in `--verdict changes`,
+  with the failure in your review. Do not fix the code in the review column.
 - When the take says the base branch could not be merged, an `approve` does not merge: the card is
   marked "human needed". Say so; `changes` is still accepted.
 - When the pull request changed since your take, an `approve` is refused: give the card up, take
