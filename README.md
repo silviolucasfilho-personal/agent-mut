@@ -324,6 +324,9 @@ an agent of agent-mut. It needs GitHub, and the specs must be shared.
     `--verdict approve|changes` and the review as `--text-file` (`verdict` and `text`). On `approve` agent-mut runs the
     checks, posts the review and merges under the rules of its own reviewer; it refuses when the pull request changed
     since the take. On `changes` it posts the findings and moves the card back to the building column.
+    Each such return counts a round, as in a run: the third marks the card "human needed" instead. When the base branch
+    could not be merged into the branch at the take (a conflict, or a change that may not be published), an `approve`
+    merges nothing and marks the card "human needed"; `changes` is accepted.
   - A run that is going still works the cards it finds free, also one that a session has just handed on.
 - **The skill** `agent-mut-work` (`.claude/skills/agent-mut-work/SKILL.md`, written by `agent-mut skill install`) tells
   a harness to work this way: ask it to "work on #12", "take the next card" or "work the board".

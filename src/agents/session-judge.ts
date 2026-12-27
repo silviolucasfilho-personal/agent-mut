@@ -89,8 +89,20 @@ async function pullText(store: Store, github: GitHub, id: string, issue: number)
 }
 
 /**
+ * The rounds that sent this card's work back in this column, by the step records, since a person was last asked or it was
+ * merged. A move ends the step record of the column, so its count does not last from one review to the next.
+ */
+function sentBack(store: Store, issue: number, column: string): number {
+  return store
+    .steps()
+    .flatMap((entry) => (entry.kind === 'step' && entry.issue === issue && entry.column === column ? [entry] : []))
+    .sort((a, b) => a.time.localeCompare(b.time))
+    .reduce((count, { outcome }) => (outcome === 'human-needed' || outcome === 'merged' ? 0 : count + (outcome === 'rejected' ? 1 : 0)), 0);
+}
+
+/**
  * The review of a session: the checks (for an approval) and the session's critics first, then what follows the verdict
- * of a reviewing agent. A rejected change goes back however many rounds the critics of the column used.
+ * of a reviewing agent. A rejected change counts a round, as in a run, so that after the limit a person is asked.
  */
 async function judgeReview(context: Context, submission: Submission & { handIn: 'review' }, report: Report, rounds: number): Promise<FollowUp> {
   const { store } = context;
@@ -100,6 +112,9 @@ async function judgeReview(context: Context, submission: Submission & { handIn: 
   const approved = submission.verdict === 'approve';
   const follow = (outcome: AgentOutcome, used: number): Promise<FollowUp> =>
     followStep(context, id, { flow: store.flow, column, outcome, rounds: used, maxRounds: DEFAULT_LIMITS.maxRounds, actor: agentActor(agent.name) });
+
+  // The base merge of the take stopped: agent-mut's own reviewer would merge nothing then, and asks a person.
+  if (approved && submission.blocked) return await follow({ ok: false, reason: submission.blocked, denied: [], commands: [] }, rounds);
 
   const review = await Checkout.openRemote(store.projectDir, `${id}-review`, pullRequest.head, pullRequest.base);
   try {
@@ -121,7 +136,7 @@ async function judgeReview(context: Context, submission: Submission & { handIn: 
   await context.holding?.();
   const comment = `${report.summary}\n\n${submission.text}`;
   const concluded = await concludeReview(context, spec, agent, {}, { pullRequest, oid: head, files: review.files, approved, comment });
-  return await follow({ ok: true, ...concluded, denied: [] }, approved ? rounds : 0);
+  return await follow({ ok: true, ...concluded, denied: [] }, approved ? rounds : sentBack(store, spec.issue!, column.id));
 }
 
 /** What the session is told, and the outcome of its step in the ledger. */

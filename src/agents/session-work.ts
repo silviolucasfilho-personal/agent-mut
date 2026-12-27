@@ -10,6 +10,7 @@ import { CRITIC_COMMENT_MARK } from '../core/critic.ts';
 import type { Critique } from '../core/critic.ts';
 import { FailureError, refusedRequest, reportFailure } from '../core/failures.ts';
 import { FLOW_LABEL_PREFIX, HUMAN_LABEL, checkMove, columnLabel } from '../core/flow.ts';
+import { cutText } from '../core/local-paths.ts';
 import type { Column } from '../core/flow.ts';
 import { Refusal } from '../core/refusal.ts';
 import { eligibility } from '../core/select.ts';
@@ -45,7 +46,7 @@ export interface ReviewTarget {
   commit: string;
   /** For `git diff` in the checkout. */
   diffRange: string;
-  /** Why the base branch could not be merged into the branch. */
+  /** Why the base branch could not be merged into the branch; an approval then does not merge. */
   note?: string;
 }
 
@@ -211,9 +212,7 @@ async function pullRequestOf(github: GitHub, issue: number): Promise<PullRequest
 async function reviewTarget(context: Context, spec: Spec, column: Column, agent: AgentDef): Promise<ReviewTarget> {
   const { store, github } = context;
   const pullRequest = await pullRequestOf(github!, spec.issue!);
-  const notes: string[] = [];
-  const { stop } = await mergeBaseIntoBranch(context, spec, column, pullRequest, {}, (note) => void notes.push(note), false);
-  if (!stop) for (const note of notes) reviewNote(context, spec, agent, note);
+  const { stop } = await mergeBaseIntoBranch(context, spec, column, pullRequest, {}, (note) => reviewNote(context, spec, agent, note), false);
   const { checkout, oid } = await Checkout.openRemote(store.projectDir, `${spec.id}-review`, pullRequest.head, pullRequest.base);
   await checkout.close();
   const { number, url, title, body, base, head } = pullRequest;
@@ -274,7 +273,7 @@ export async function takeSpec(context: Context, ref: string, { inSession, share
     // Not marked read: a message that came after this take would be marked unseen.
     const { messages } = await bus.agentMail(agent.name, issue);
     await bus.startStep(issue, column.id, { head: review?.commit ?? checkout.head, specHash: specHash(text) });
-    if (review) await bus.renewClaim(issue, claim.id, undefined, { reviewed: review.commit });
+    if (review) await bus.renewClaim(issue, claim.id, undefined, { reviewed: review.commit, ...(review.note ? { blocked: cutText(review.note, 500) } : {}) });
     const critics = inSession
       ? (column.critics ?? []).flatMap((name) => {
           const critic = store.getAgent(name);
@@ -307,7 +306,7 @@ export async function takeSpec(context: Context, ref: string, { inSession, share
 export type Submission = { spec: Spec; column: Column; agent: AgentDef; worker: Worker; verdicts?: ReadonlyMap<string, Critique> } & (
   | { handIn: 'spec'; text: string }
   | { handIn: 'commits'; head: string; checkout: { path: string; branch: string } }
-  | { handIn: 'review'; verdict: 'approve' | 'changes'; text: string; head: string; pullRequest: PullRequest }
+  | { handIn: 'review'; verdict: 'approve' | 'changes'; text: string; head: string; pullRequest: PullRequest; blocked?: string }
 );
 
 /** What a hand-in carries besides the claim and the summary. */
@@ -400,7 +399,8 @@ async function checkHandIn(context: Context, ref: string, claim: string, text: s
     if (!record.reviewed || (verdict === 'approve' && pullRequest.headOid !== record.reviewed)) {
       throw new Refusal(`The pull request of #${issue} changed since your take; give it up, take it again and review the new head.`);
     }
-    return { issue, record, submission: { spec, column, agent, worker, ...ran, handIn, verdict, text: text.trim(), head: record.reviewed, pullRequest } };
+    const blocked = record.blocked ? { blocked: record.blocked } : {};
+    return { issue, record, submission: { spec, column, agent, worker, ...ran, handIn, verdict, text: text.trim(), head: record.reviewed, pullRequest, ...blocked } };
   }
   if (handIn === 'spec') {
     if (!text?.trim()) throw new Refusal(`Hand in the whole rewritten spec of #${issue}.`);
@@ -449,7 +449,7 @@ export async function handInWork(context: Context, ref: string, claim: string, t
     // Checked again: a hand-in that ended since the first check may have moved what the work is compared with.
     const { record, submission } = await checkHandIn(context, ref, claim, text, handed, false);
     if (record.live) await bus.renewClaim(issue, claim);
-    else await bus.take(issue, claim, undefined, { inSession: record.inSession, reviewed: record.reviewed });
+    else await bus.take(issue, claim, undefined, { inSession: record.inSession, reviewed: record.reviewed, blocked: record.blocked });
     timer = setInterval(() => void keep().catch(problem(`The claim of #${issue} could not be renewed.`)), RENEW_MS);
     timer.unref?.();
     const judgement = await judge(submission, keep);

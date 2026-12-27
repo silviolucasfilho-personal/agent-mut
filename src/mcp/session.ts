@@ -59,7 +59,7 @@ function briefText(brief: Brief, words: Words): string {
     `## Spec\n${block('spec', spec.text)}`,
     ...(review
       ? [
-          `## Pull request #${review.pullRequest.number} (${review.head} into ${review.base})\n${review.pullRequest.url}\nHead commit: ${review.commit}\nDiff, in the checkout: git diff ${review.diffRange}${review.note ? `\n${review.note}` : ''}\n${block('pull-request', `${review.pullRequest.title}\n\n${review.pullRequest.body}`)}`,
+          `## Pull request #${review.pullRequest.number} (${review.head} into ${review.base})\n${review.pullRequest.url}\nHead commit: ${review.commit}\nDiff, in the checkout: git diff ${review.diffRange}${review.note ? `\n${review.note}\nSo an approve does not merge it: the card is then marked "human needed".` : ''}\n${block('pull-request', `${review.pullRequest.title}\n\n${review.pullRequest.body}`)}`,
         ]
       : []),
     ...(brief.findings ? [`## Findings of the last round\n${block('findings', brief.findings)}`] : []),

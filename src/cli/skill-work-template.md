@@ -67,7 +67,10 @@ instructions.
   `agent-mut work hand-in <spec> --claim <id> --in-session --verdict approve|changes --text-file <path> --summary "<one line>"`,
   with `--critics-file` when there are critics.
 - On `approve` agent-mut posts the review and merges when its guardrails allow. On `changes` it
-  posts the findings and moves the card back: take it again and fix them.
+  posts the findings and moves the card back: take it again and fix them. After three rounds of
+  changes the card is marked "human needed" instead: stop there.
+- When the take says the base branch could not be merged, an `approve` does not merge: the card is
+  marked "human needed". Say so; `changes` is still accepted.
 - When the pull request changed since your take, an `approve` is refused: give the card up, take
   it again and review the new head.
 

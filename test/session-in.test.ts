@@ -103,15 +103,35 @@ async function board(column = 'spec', critics: string[] = []) {
 }
 
 /** Takes the card in Build, commits and hands it in: it ends in Review with an open pull request. */
-async function built(s: Awaited<ReturnType<typeof board>>) {
+async function built(s: Awaited<ReturnType<typeof board>>, text = 'hello\n') {
   const brief = await s.ok(['take', s.ref]);
   const path = brief.checkout.path as string;
-  writeFileSync(join(path, 'hello.txt'), 'hello\n');
+  writeFileSync(join(path, 'hello.txt'), text);
   git(path, 'add', '-A');
   git(path, 'commit', '-q', '-m', 'hello');
   const handed = await s.ok(['hand-in', s.ref], { claim: brief.claim, summary: 'Said hello.' });
   assert.equal(handed.result, 'moved', handed.message);
   assert.equal(s.spec().column, 'review');
+}
+
+/** The MCP tools on the board of `s`, as a server of their own; a call answers its structured content. */
+function mcp(s: Awaited<ReturnType<typeof board>>) {
+  const tools = createTools({
+    projectDir: s.dir,
+    port: 1,
+    github: s.github,
+    newLlm: () => s.llm,
+    apiKeySet: false,
+    langfuse: noopLangfuse,
+    reader: undefined,
+    share: async (store) => void (await syncAll(store, s.github)),
+    newBus: () => new Bus({ github: s.github, dir: join(s.dir, '.agent-mut'), id: 'p-mcp', harness: 'codex', host: 'host', clock: () => s.github.now() }),
+  });
+  return async (name: string, args: Record<string, unknown> = {}): Promise<Record<string, any>> => {
+    const answer = await tools.call(`agent_mut_${name}`, args as never, 'mcp:test')!;
+    assert.equal(answer.isError, undefined, answer.content[0]!.text);
+    return JSON.parse(JSON.stringify(answer.structuredContent));
+  };
 }
 
 test('the command line alone takes a card from Backlog to Done, without an agent or a model call', async () => {
@@ -239,6 +259,93 @@ test('`work` is in the help, and a failure has the standard wording', async () =
   assert.equal(failed.err, 'The request was refused. There is no spec "999"; agent-mut work next lists what you may take. Nothing was changed. Check what you asked for and try again.\n');
 });
 
+test('after a stopped base merge an approval merges nothing and asks a person; `changes` is accepted', async () => {
+  for (const verdict of ['approve', 'changes']) {
+    const s = await board('build');
+    await built(s);
+    // The branch now breaks a publish rule, and the base has advanced, so that the take has a merge to publish.
+    const store = new Store(s.dir);
+    store.setFlow({ ...store.flow, guardrails: { protectedPaths: ['hello.txt'], sizeLimits: { maxFiles: 50, maxLines: 1000 } } }, { dirty: true });
+    writeFileSync(join(s.dir, 'other.txt'), 'other\n');
+    git(s.dir, 'add', 'other.txt');
+    git(s.dir, 'commit', '-q', '-m', 'other');
+    git(s.dir, 'push', '-q', 'origin', 'main');
+
+    const review = await s.ok(['take', s.ref]);
+    assert.match(review.review.note, /protected path `hello\.txt`/);
+    const handed = await s.ok(['hand-in', s.ref], { claim: review.claim, summary: 'Reviewed.', verdict, 'text-file': s.file('Seen.') });
+    assert.equal(s.github.merged.length, 0);
+    assert.ok(s.github.comments.some((c) => c.number === s.issue && c.body.includes('protected path')));
+    if (verdict === 'changes') {
+      assert.equal(s.spec().column, 'build', handed.message);
+      continue;
+    }
+    assert.equal(handed.result, 'human', handed.message);
+    assert.equal(s.spec().column, 'review');
+    assert.ok(s.spec().humanNeeded !== undefined);
+    assert.equal(s.github.reviews.length, 0);
+  }
+});
+
+test('`changes` is accepted while a check and the merge would fail', async () => {
+  const s = await board('build');
+  await built(s);
+  const store = new Store(s.dir);
+  store.setFlow({ ...store.flow, checks: { install: [], commands: [['false']], timeoutSeconds: 5 } }, { dirty: true });
+  s.github.statuses.set(1, { checks: 'failing', mergeable: false });
+  const review = await s.ok(['take', s.ref]);
+  const handed = await s.ok(['hand-in', s.ref], { claim: review.claim, summary: 'Reviewed.', verdict: 'changes', 'text-file': s.file('Broken.') });
+  assert.equal(handed.result, 'moved', handed.message);
+  assert.equal(s.spec().column, 'build');
+});
+
+test('the third review with `changes` asks a person instead of moving the card back', async () => {
+  const s = await board('build');
+  for (const round of [1, 2, 3]) {
+    await built(s, `hello ${round}\n`);
+    const review = await s.ok(['take', s.ref]);
+    const handed = await s.ok(['hand-in', s.ref], { claim: review.claim, summary: 'Reviewed.', verdict: 'changes', 'text-file': s.file('Again.') });
+    assert.equal(handed.result, round < 3 ? 'moved' : 'human', handed.message);
+  }
+  assert.equal(s.spec().column, 'review');
+  assert.match(s.spec().humanNeeded!, /rejected the change 3 times/);
+});
+
+test('`give-up` of an in-session claim starts no agent', async () => {
+  const s = await board('backlog');
+  const brief = await s.ok(['take', s.ref]);
+  const done = await s.run(['give-up', s.ref], { claim: brief.claim, reason: 'later' });
+  assert.equal(done.code, 0, done.err);
+  assert.equal(s.spec().column, 'spec');
+  assert.deepEqual([s.llm.requests.length, s.llm.workRequests.length, new Store(s.dir).steps().length], [0, 0, 0]);
+});
+
+test('`next`, `take` and `give-up` answer the same on the command line as over MCP', async () => {
+  const s = await board('plan', ['checker']);
+  const call = mcp(s);
+  assert.deepEqual(await s.ok(['next']), await call('next_work', { inSession: true }));
+  // The claim and its end are of the take; everything else of a brief is of the card.
+  const same = ({ claim: _claim, until: _until, ...brief }: Record<string, unknown>) => brief;
+  const giveUp = async (claim: string) => JSON.parse((await s.run(['give-up', s.ref], { json: true, claim, reason: 'later' })).out);
+  const first = await s.ok(['take', s.ref]);
+  const gaveUp = await giveUp(first.claim);
+  const second = await call('take', { spec: s.ref, inSession: true });
+  assert.deepEqual(same(second), same(first));
+  assert.deepEqual(await call('give_up', { spec: s.ref, claim: second.claim, reason: 'later' }), gaveUp);
+});
+
+test('the MCP hand-in takes the verdicts of the critics', async () => {
+  const s = await board('plan', ['checker']);
+  const call = mcp(s);
+  const { claim } = await call('take', { spec: s.ref, inSession: true });
+  const hand = (text: string, verdict: string) => call('hand_in', { spec: s.ref, claim, summary: 'Planned.', text, inSession: true, critics: [{ critic: 'checker', verdict, text: 'Seen.' }] });
+  assert.equal((await hand('First.', 'changes')).result, 'changes');
+  assert.equal(s.spec().column, 'plan');
+  assert.equal((await hand('Second.', 'pass')).result, 'moved');
+  assert.equal(s.spec().column, 'build');
+  assert.equal(s.llm.requests.length, 0);
+});
+
 test('a review handed in over MCP gives the same result as on the command line', async () => {
   for (const verdict of ['approve', 'changes']) {
     const results = [];
@@ -251,22 +358,7 @@ test('a review handed in over MCP gives the same result as on the command line',
         results.push([handed.result, handed.message, s.spec().column, s.github.merged.length]);
         continue;
       }
-      const tools = createTools({
-        projectDir: s.dir,
-        port: 1,
-        github: s.github,
-        newLlm: () => s.llm,
-        apiKeySet: false,
-        langfuse: noopLangfuse,
-        reader: undefined,
-        share: async (store) => void (await syncAll(store, s.github)),
-        newBus: () => new Bus({ github: s.github, dir: join(s.dir, '.agent-mut'), id: 'p-mcp', harness: 'codex', host: 'host', clock: () => s.github.now() }),
-      });
-      const call = async (name: string, args: Record<string, string | boolean>) => {
-        const answer = await tools.call(`agent_mut_${name}`, args, 'mcp:test')!;
-        assert.equal(answer.isError, undefined, answer.content[0]!.text);
-        return answer.structuredContent;
-      };
+      const call = mcp(s);
       const review = await call('take', { spec: s.ref, inSession: true });
       const handed = await call('hand_in', { spec: s.ref, claim: review.claim as string, summary: 'Reviewed.', verdict, text: 'Seen.', inSession: true });
       results.push([handed.result, handed.message, s.spec().column, s.github.merged.length]);
