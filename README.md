@@ -36,6 +36,13 @@ node /path/to/agent-mut/bin/agent-mut.ts
 
 Open <http://127.0.0.1:4747>.
 
+A page that stays open while the app is restarted gets back in step by itself: it keeps the open tab and the chat with
+its draft, and reloads itself only when that fails, once. When another project now runs on the port, the page reloads
+and shows that project. An action that a restarted app gets from an old page is refused, with nothing changed. A panel
+closes at once, also when the app does not answer. A running app serves the browser's files (`web/`) as they were when
+it started, so an updated checkout takes effect after a restart. After an upgrade from a version without this, reload
+pages that are already open once; the chat state saved by that version is not read.
+
 When something does not work, run `agent-mut doctor` first. It checks, without changing
 anything, what a run needs: Node 22.18 or newer and a git repository; `gh`, the repository and
 your role (a warning "working locally" without a repository or with `--no-github`); the token's scopes, never the token
@@ -498,7 +505,8 @@ On a window wider than 900 px the *Chat* button opens the conversation as a pane
 to the right of the board: the board and its tabs stay visible and usable, other dialogs
 open over both, and ✕ closes the panel. Drag its left edge to change its width. Whether
 it is open, its width and the text in the field are kept in the browser (localStorage), so
-a reload brings them back. On a narrower window the chat is a dialog over the board,
+a reload brings them back. They are kept per project (the repository, or the project's folder without one), so a port
+that another project used before does not bring its chat along. On a narrower window the chat is a dialog over the board,
 as before. In the field, **Enter** sends and **Shift+Enter** adds a line; **Arrow up** in
 an empty field brings back the last message you sent; `/` (when no field has focus) and
 **Ctrl/Cmd+K** focus the field from anywhere, opening the panel first if it is closed.

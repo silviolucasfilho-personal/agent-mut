@@ -167,6 +167,17 @@ The reasons of the validators (of a screen, a view or a list of changes) are put
 example a text component without its text reads "A part of the screen lacks a setting it needs." A reason that is not
 recognised reads "The request did not pass the checks.", and the original goes to the server log.
 
+## A page out of step with the app
+
+A page sends the id of the app's start with each action. A server with another id refuses it without acting (HTTP 409):
+
+> The request was refused. The app was restarted, or another project now runs at this address. Nothing was changed.
+> Check what you asked for and try again.
+
+This refusal is not written to the Activity log: nothing is written for it. An action that gets no answer within 10
+seconds shows the lost-connection message, and an update of a panel that the page does not have shows the unexpected
+failure. In each case the page then rebuilds itself from the server (`web/recover.js`).
+
 ## Full and partial failures
 
 - A **full failure** means nothing was applied.

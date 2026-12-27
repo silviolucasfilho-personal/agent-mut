@@ -7,6 +7,7 @@ export const MIN_WIDTH: number;
 export const MAX_WIDTH: number;
 export function isDocked(surfaceId: string, windowWidth: number): boolean;
 export function clampWidth(value: unknown): number;
+export function projectStorage(storage: Storage, repo: string): Storage;
 export function loadOpen(storage: Storage): boolean;
 export function saveOpen(storage: Storage, open: boolean): void;
 export function loadWidth(storage: Storage): number;

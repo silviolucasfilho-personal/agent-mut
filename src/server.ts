@@ -1,6 +1,8 @@
 // Local HTTP server. A2UI messages go to the renderer as server-sent events (one
 // JSON message per event); the renderer posts user actions back.
 
+import { randomUUID } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -25,6 +27,7 @@ import { stepRecorder, traceRepo } from './agents/step-trace.ts';
 import { traceSession } from './trace-step.ts';
 import { DEFAULT_CONTENT_MODE, describeContentMode } from './trace-content.ts';
 import { originOf } from './core/activity.ts';
+import { refusedRequest } from './core/failures.ts';
 import type { Store } from './core/store.ts';
 import { AutoSync } from './github/autosync.ts';
 import type { AutoSyncOptions } from './github/autosync.ts';
@@ -41,6 +44,14 @@ const TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
 };
 const MAX_BODY = 1_000_000;
+/** The answer to an action of a page that was loaded from another start of the app, or from another project. */
+export const STALE_PAGE = refusedRequest({ outcome: 'nothing' }, { reason: 'The app was restarted, or another project now runs at this address.' }).text;
+
+/** The files of `web/` as they are now: an updated checkout takes effect only after a restart. */
+function readWeb(dir: string): Map<string, string> {
+  const files = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile());
+  return new Map(files.map((entry) => [entry.name, readFileSync(join(dir, entry.name), 'utf8')]));
+}
 
 export interface App {
   /** Automatic sync; call start() once the workspace is serving. Undefined without a GitHub repository. */
@@ -125,8 +136,13 @@ export function createApp(options: {
   apiKeySet?: boolean;
   /** The peer of this process, which claims the specs it moves and works on; left out without GitHub. */
   bus?: Bus;
+  /** Replaces the directory of the browser's files; tests set it to change one under a running app. */
+  webDir?: string;
 }): App {
   const { store, llm, github } = options;
+  const web = readWeb(options.webDir ?? WEB_DIR);
+  // Which start of which project this is: a page learns both before anything else (see web/recover.js).
+  const state = { startId: randomUUID(), repo: github?.repo ?? store.projectDir };
   const surfaces = new Surfaces();
   const langfuse = options.langfuse ?? noopLangfuse;
   // The *Langfuse* button of the header opens the rest; the line keeps the content mode.
@@ -201,7 +217,7 @@ export function createApp(options: {
   store.on('change', showRoles);
   showRoles();
 
-  const write = (response: ServerResponse, message: ServerMessage | ActionResultMessage): void => {
+  const write = (response: ServerResponse, message: ServerMessage | ActionResultMessage | { version: '1.0'; appState: typeof state }): void => {
     response.write(`data: ${JSON.stringify(message)}\n\n`);
   };
   surfaces.on('message', (message: ServerMessage) => {
@@ -222,15 +238,21 @@ export function createApp(options: {
       if (request.method === 'GET' && url.pathname === '/a2ui/stream') {
         response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
         response.write('retry: 1000\n\n');
+        write(response, { version: '1.0', appState: state });
         for (const message of surfaces.snapshot()) write(response, message);
         clients.add(response);
         request.on('close', () => clients.delete(response));
         return;
       }
 
-      // The current surfaces in one answer, for renderers that draw once (`agent-mut render`).
+      // The current surfaces in one answer, for renderers that draw once (`agent-mut render`) and for a page that
+      // recovers.
       if (request.method === 'GET' && url.pathname === '/a2ui/snapshot') {
-        return send(response, 200, JSON.stringify({ project: store.projectDir, messages: surfaces.snapshot() }));
+        return send(response, 200, JSON.stringify({ project: store.projectDir, ...state, messages: surfaces.snapshot() }));
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/state') {
+        return send(response, 200, JSON.stringify(state));
       }
 
       // The step ledger, for `agent-mut steps`.
@@ -249,7 +271,7 @@ export function createApp(options: {
         if (!(request.headers['content-type'] ?? '').startsWith('application/json')) {
           return send(response, 415, '{"error":"content-type must be application/json"}');
         }
-        let message: { action?: { id?: unknown; name?: unknown; context?: unknown; surfaceId?: unknown; sourceComponentId?: unknown; windowId?: unknown }; error?: { message?: unknown } };
+        let message: { action?: { id?: unknown; name?: unknown; context?: unknown; surfaceId?: unknown; sourceComponentId?: unknown; windowId?: unknown; startId?: unknown }; error?: { message?: unknown } };
         try {
           message = JSON.parse(await readBody(request));
         } catch {
@@ -267,6 +289,11 @@ export function createApp(options: {
         }
         const action = message?.action;
         if (!action || typeof action.name !== 'string') return send(response, 400, '{"error":"expected an A2UI action"}');
+        // A page must name this start of the app, and a browser sends an Origin with every POST. The command line and
+        // MCP send neither, and are not pages that could be out of date.
+        if (action.startId !== state.startId && (action.startId !== undefined || origin !== undefined)) {
+          return send(response, 409, JSON.stringify({ error: STALE_PAGE, ...state }));
+        }
         const context = action.context !== null && typeof action.context === 'object' && !Array.isArray(action.context) ? action.context : {};
         const surfaceId = typeof action.surfaceId === 'string' ? action.surfaceId : undefined;
         // Which component sent it: the Save screen button of a generated screen is told apart from the model's buttons by it.
@@ -315,10 +342,14 @@ export function createApp(options: {
       if (request.method === 'GET') {
         // The mermaid library is served from node_modules; the renderer imports it on first use.
         const vendored = url.pathname.startsWith('/vendor/mermaid/');
-        const root = vendored ? MERMAID_DIR : WEB_DIR;
-        const relative = vendored ? url.pathname.slice('/vendor/mermaid/'.length) : url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
-        const file = normalize(join(root, relative));
-        if (!file.startsWith(root + sep)) return send(response, 404, 'Not found', 'text/plain');
+        if (!vendored) {
+          const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+          const body = web.get(name);
+          if (body === undefined) return send(response, 404, 'Not found', 'text/plain');
+          return send(response, 200, body, TYPES[extname(name)] ?? 'application/octet-stream');
+        }
+        const file = normalize(join(MERMAID_DIR, url.pathname.slice('/vendor/mermaid/'.length)));
+        if (!file.startsWith(MERMAID_DIR + sep)) return send(response, 404, 'Not found', 'text/plain');
         try {
           return send(response, 200, await readFile(file, 'utf8'), TYPES[extname(file)] ?? 'application/octet-stream');
         } catch {

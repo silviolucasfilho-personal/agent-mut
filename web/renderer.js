@@ -12,9 +12,11 @@ import {
   isFocusShortcut,
   isTyping,
   keepField,
+  loadDraft,
   loadLast,
   loadOpen,
   loadWidth,
+  projectStorage,
   saveDraft,
   saveLast,
   saveOpen,
@@ -22,10 +24,11 @@ import {
   shouldReopen,
   startingText,
 } from './chat-input.js';
-import { STATUS, createFailures, keepNotes } from './failures.js';
+import { STATUS, UNEXPECTED, createFailures, keepNotes } from './failures.js';
 import { fieldValue, forget, forgetSent, keptSpec, leaveTab, listFields, merge, readPage, sentValues } from './fields.js';
 import { DATA_TOO_LARGE, SOURCE_TOO_LARGE, buildFrameNode, dataTooLarge, frameRefusal, replaceKeepingFrames, reportedHeight, sourceTooLarge } from './html-frame.js';
 import { EMPTY_TEXT, lookOf } from './look.js';
+import { ANSWER_LIMIT_MS, RETRY_MS, createRecovery, pendingCloses, stateOf, waitForState } from './recover.js';
 import { absolutePointer as absolute, applyUpdate, createRedrawQueue, deepEqual, getPointer, keep, setPointer } from './redraw.js';
 import { createRequestStack } from './requests.js';
 import { startStream } from './stream.js';
@@ -67,15 +70,24 @@ window.addEventListener('blur', () => redraws.pressEnd());
 // --- The docked chat (see chat-input.js) -------------------------------------
 
 const CHAT_SURFACE = 'chat';
-const store = (() => {
+/** A storage of the browser, or one that keeps nothing when it is blocked. */
+function storageNamed(name) {
   try {
-    return window.localStorage;
+    return window[name];
   } catch {
     return { getItem: () => null, setItem: () => {}, removeItem: () => {} };
   }
-})();
-let lastSent = loadLast(store);
+}
+
+// The repository name and the start id of the app this page was built from (see recover.js), and what is kept under
+// that name. All are set before the stream starts, at the end of this file: until then there is no surface to act on.
+let identity;
+let store;
+let closes;
+let lastSent = '';
 let focusChatWhenOpen = false;
+/** The surfaces closed here whose messages may still come. */
+const closedHere = new Set();
 
 /** A sent message is kept for Arrow up, and the draft is gone. */
 function noteSent(text) {
@@ -143,7 +155,20 @@ const textOf = (value) => (value === undefined || value === null ? '' : typeof v
 
 // --- Talking to the agents --------------------------------------------------
 
-const postJson = (url, body) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+/** `agentMutLimits` is set by the browser tests only, to wait less. */
+const answerLimit = () => globalThis.agentMutLimits?.answerMs ?? ANSWER_LIMIT_MS;
+const retryWait = () => new Promise((resolve) => setTimeout(resolve, globalThis.agentMutLimits?.retryMs ?? RETRY_MS));
+
+const postJson = (url, body) =>
+  fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(answerLimit()) });
+
+async function getJson(url) {
+  const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(answerLimit()) });
+  if (!response.ok) throw new Error(`${url}: ${response.status}`);
+  return response.json();
+}
+
+const requestState = async () => stateOf(await getJson('/api/state'));
 
 /** Posts a message and says what came back, in the shape that failures.js reads. */
 function post(message) {
@@ -231,18 +256,54 @@ let actionCount = 0;
 /** An id that is unique across the tabs of the browser, which share the stream. */
 const newActionId = () => `${windowId}:${Date.now()}:${++actionCount}`;
 
-/** Posts an action; a post that takes 300 ms or more shows as a pill until it has returned or failed. */
-async function sendAction(surface, sourceComponentId, name, context, id = newActionId(), place = STATUS) {
+/**
+ * Posts an action; a post that takes 300 ms or more shows as a pill until it has returned or failed. An action that
+ * gets no answer or is refused starts the recovery, but for a close that is sent again (`again`).
+ */
+async function sendAction(surface, sourceComponentId, name, context, id = newActionId(), place = STATUS, again = false) {
+  // A close that the server has not taken goes first, so that it cannot close what this action opens.
+  if (name !== 'surface.close') {
+    if (name === 'chat.open') closes.remove(CHAT_SURFACE);
+    if (closes.ids(identity.startId).length > 0) await flushCloses();
+  }
   const key = `post:${++postCount}`;
   requests.startRequest(key, name);
   failures.send(id, place, name);
   try {
-    const answer = await post({ action: { name, id, surfaceId: surface.id, sourceComponentId, windowId, timestamp: new Date().toISOString(), context } });
+    const answer = await post({ action: { name, id, startId: identity.startId, surfaceId: surface.id, sourceComponentId, windowId, timestamp: new Date().toISOString(), context } });
     writeReports(failures.answer(id, answer));
     drawFailures();
+    if (answer.reached && answer.status >= 200 && answer.status < 300) {
+      if (name === 'surface.close') closes.remove(context.surfaceId);
+      return;
+    }
+    if (name === 'chat.send') restoreChatText(context.text);
+    if (!again) recover();
   } finally {
     requests.endRequest(key);
   }
+}
+
+/** A message that was not taken stays in the field, unless something else was typed since. */
+function restoreChatText(text) {
+  if (typeof text !== 'string' || !text || loadDraft(store)) return;
+  saveDraft(store, text);
+  const surface = surfaces.get(CHAT_SURFACE);
+  const field = chatField();
+  if (!field || field.value) return;
+  field.value = text;
+  surface.data = setPointer(surface.data, '/input', text);
+}
+
+let flushing;
+/** Sends the closes that the server has not taken. */
+function flushCloses() {
+  flushing ??= Promise.all(
+    closes.ids(identity.startId).map((surfaceId) => sendAction({ id: surfaceId }, 'renderer', 'surface.close', { surfaceId }, newActionId(), STATUS, true)),
+  ).finally(() => {
+    flushing = undefined;
+  });
+  return flushing;
 }
 
 let reportedTab = '';
@@ -257,6 +318,8 @@ function reportTab(surface, title) {
 function fire(action, component, scope, surface, extra = {}) {
   const eventSpec = action?.event;
   if (!eventSpec || typeof eventSpec.name !== 'string') return;
+  // The Close and Cancel buttons of a panel close it as its ✕ does, without waiting for the server.
+  if (eventSpec.name === 'surface.close') return closeSurface(resolve(eventSpec.context ?? {}, scope, surface)?.surfaceId ?? surface.id);
   surface.record = readPage(surface.record, surface.page);
   // Cancel and Discard of Customize also discard the request that was typed.
   if (eventSpec.name === 'screens.discard') forgetFields(surface, Object.keys(surface.record).filter((key) => surface.record[key].pointer === '/customize/request'));
@@ -991,9 +1054,12 @@ function render(surface) {
   }
 }
 
-function createSurface({ surfaceId, catalogId, components = [], dataModel = {} }) {
+function createSurface({ surfaceId, catalogId, components = [], dataModel = {} }, carry) {
   // A surface that is already open is replaced, never shown twice (a snapshot or a new stream sends it again).
   deleteSurface(surfaceId);
+  // A panel closed here stays closed until the server has closed it.
+  if (closes.has(surfaceId, identity.startId)) return void closedHere.add(surfaceId);
+  closedHere.delete(surfaceId);
   const body = el('div', { class: 'surface' });
   let host;
   if (surfaceId === APP_SURFACE) {
@@ -1011,7 +1077,7 @@ function createSurface({ surfaceId, catalogId, components = [], dataModel = {} }
     host = placeSurface(document, panelsHost, surfaceId, el('aside', { class: 'panel' }, close, body), () => closeSurface(surfaceId));
   }
   const data = dataModel ?? {};
-  const surface = { id: surfaceId, catalogId, components: new Map(components.map((c) => [c.id, c])), data, server: structuredClone(data), record: {}, page: {}, fieldKeys: new Map(), host, body, ui: new Map() };
+  const surface = { id: surfaceId, catalogId, components: new Map(components.map((c) => [c.id, c])), data, server: structuredClone(data), record: carry?.record ?? {}, page: carry?.page ?? {}, fieldKeys: new Map(), host, body, ui: new Map(carry?.tabs) };
   host.querySelector('.panel-close')?.addEventListener('click', () => closeSurface(surfaceId));
   surfaces.set(surfaceId, surface);
   document.body.classList.toggle('has-panels', panelsHost.childElementCount > 0);
@@ -1042,11 +1108,15 @@ function deleteSurface(surfaceId) {
   queueMicrotask(drawFailures);
 }
 
-/** Asks the agents to close a surface; they answer with deleteSurface. */
+/** Closes a surface at once, so that nobody is stuck behind a modal, and asks the agents to close theirs. */
 function closeSurface(surfaceId) {
   const surface = surfaces.get(surfaceId);
   if (surfaceId === CHAT_SURFACE) saveOpen(store, false);
-  if (surface) sendAction(surface, 'renderer', 'surface.close', { surfaceId });
+  if (!surface) return;
+  closes.add(surfaceId, identity.startId);
+  closedHere.add(surfaceId);
+  deleteSurface(surfaceId);
+  sendAction(surface, 'renderer', 'surface.close', { surfaceId });
 }
 
 // Escape closes the topmost modal only; with no modal open it does nothing.
@@ -1057,13 +1127,23 @@ function noteStatus(line, written) {
   drawFailures();
 }
 
-function handle(message) {
+/** `replayed`: the message was held during a recovery, so a surface it names may well be gone. */
+function handle(message, replayed = false) {
+  if (buffered) return void buffered.push(message);
+  // The first message of a stream and of a snapshot says which start of the app it comes from.
+  if (message.appState) {
+    if (message.appState.startId !== identity.startId) recover(message);
+    return;
+  }
   if (message.createSurface) {
     createSurface(message.createSurface);
     if (message.createSurface.surfaceId === APP_SURFACE) noteStatus(message.createSurface.dataModel?.status, false);
     return syncLoader();
   }
-  if (message.deleteSurface) return deleteSurface(message.deleteSurface.surfaceId);
+  if (message.deleteSurface) {
+    closedHere.delete(message.deleteSurface.surfaceId);
+    return deleteSurface(message.deleteSurface.surfaceId);
+  }
   if (message.actionResult) {
     failures.result(message.actionResult);
     drawFailures();
@@ -1072,7 +1152,15 @@ function handle(message) {
   if (message.updateDataModel?.surfaceId === APP_SURFACE && message.updateDataModel.path === '/status') noteStatus(message.updateDataModel.value, true);
   const update = message.updateComponents ?? message.updateDataModel;
   const surface = update && surfaces.get(update.surfaceId);
-  if (!surface) return;
+  if (!surface) {
+    // An update of a surface that this page should have: it is out of step with the server.
+    if (update && !replayed && surfaces.has(APP_SURFACE) && !closedHere.has(update.surfaceId)) {
+      failures.report(STATUS, UNEXPECTED);
+      drawFailures();
+      recover();
+    }
+    return;
+  }
   // Copied first: the page writes typed values into the objects of `data`.
   const sent = message.updateDataModel && structuredClone(message.updateDataModel);
   // A message that changes nothing marks nothing: no redraw.
@@ -1100,13 +1188,104 @@ function syncLoader() {
   requests.syncPendingActions(data?.pendingActions);
 }
 
-/** One createSurface message per open surface, from its current state, in the shape the server sends. */
+/**
+ * The app's start this page holds, then one createSurface message per open surface, from its current state, in the
+ * shape the server sends.
+ */
 function getSnapshot() {
-  return [...surfaces.values()].map((surface) => ({
-    version: '1.0',
-    createSurface: { surfaceId: surface.id, catalogId: surface.catalogId, components: [...surface.components.values()], dataModel: surface.data },
-  }));
+  return [
+    { version: '1.0', appState: identity },
+    ...[...surfaces.values()].map((surface) => ({
+      version: '1.0',
+      createSurface: { surfaceId: surface.id, catalogId: surface.catalogId, components: [...surface.components.values()], dataModel: surface.data },
+    })),
+  ];
 }
+
+// --- Recovery (see recover.js) -------------------------------------------------
+
+/** The messages that arrive while the page recovers; undefined otherwise. */
+let buffered;
+let recovery;
+
+function recover(trigger) {
+  buffered ??= trigger ? [trigger] : [];
+  recovery.start();
+}
+
+/**
+ * Draws the page again from the server's surfaces and takes over its start id, all in one go, so that nothing old can
+ * act under the new id. The open tab and the typed text of the app stay; those of the panels only within one start.
+ */
+function rebuild({ startId, repo, messages }) {
+  const held = buffered ?? [];
+  buffered = undefined;
+  const sameStart = startId === identity.startId;
+  const carried = new Map(
+    [...surfaces.values()]
+      .filter((surface) => sameStart || surface.id === APP_SURFACE)
+      .map((surface) => [surface.id, { record: readPage(surface.record, surface.page), page: surface.page, tabs: [...surface.ui].filter(([, value]) => typeof value === 'number') }]),
+  );
+  identity = { startId, repo };
+  reportedTab = '';
+  if (!sameStart) submitted.clear();
+  closedHere.clear();
+  for (const id of [...surfaces.keys()]) deleteSurface(id);
+  // The app last: a chat that the server has is there before the app asks to reopen it.
+  const created = messages.map((message) => message.createSurface).sort((a, b) => Number(a.surfaceId === APP_SURFACE) - Number(b.surfaceId === APP_SURFACE));
+  for (const surface of created) createSurface(surface, carried.get(surface.surfaceId));
+  noteStatus(surfaces.get(APP_SURFACE)?.data?.status, false);
+  syncLoader();
+  // What came during the recovery, but not what an earlier start sent.
+  let current = true;
+  for (const message of held) {
+    if (message.appState) current = message.appState.startId === startId;
+    else if (current) handle(message, true);
+  }
+  flushCloses();
+  // The last word was another start's (a tab that had not recovered yet, or one more restart): look once more.
+  if (!current) setTimeout(() => recover(), RETRY_MS);
+}
+
+// The state request comes first: before anything of the project is read, drawn or sent.
+identity = await waitForState({
+  requestState,
+  wait: retryWait,
+  unanswered: () => {
+    failures.unreachable(STATUS);
+    drawFailures();
+  },
+  answered: () => {
+    failures.close(STATUS);
+    drawFailures();
+  },
+});
+store = projectStorage(storageNamed('localStorage'), identity.repo);
+closes = pendingCloses(storageNamed('sessionStorage'), identity.repo);
+lastSent = loadLast(store);
+recovery = createRecovery({
+  identity: () => identity,
+  requestState,
+  requestSnapshot: () => getJson('/a2ui/snapshot'),
+  rebuild,
+  keepDraft: () => {
+    const field = chatField();
+    if (field) saveDraft(store, field.value);
+  },
+  reload: () => window.location.reload(),
+  guard: storageNamed('sessionStorage'),
+  wait: retryWait,
+  unanswered: () => {
+    failures.unreachable(STATUS);
+    drawFailures();
+  },
+  failed: () => {
+    buffered = undefined;
+    failures.report(STATUS, UNEXPECTED);
+    drawFailures();
+  },
+});
+flushCloses();
 
 // One stream for all the tabs of this browser (see stream.js).
 startStream({

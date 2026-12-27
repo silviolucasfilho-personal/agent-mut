@@ -1,5 +1,6 @@
 // The keyboard and storage rules of the docked chat, kept free of DOM globals so they can be tested.
-// The browser keeps only the open state, the width, the draft and the last sent message, per browser (localStorage).
+// The browser keeps only the open state, the width, the draft and the last sent message, per browser (localStorage)
+// and per project (`projectStorage`).
 
 export const NARROW_LIMIT = 900;
 export const DEFAULT_WIDTH = 380;
@@ -37,7 +38,20 @@ function write(storage, key, value) {
   }
 }
 
-export const loadOpen = (storage) => read(storage, KEYS.open) === '1';
+/**
+ * `storage` with the repository name added to each key, so that a port that another project used before does not
+ * bring its chat along. The renderer reaches every `agent-mut.chat.*` key through it.
+ */
+export function projectStorage(storage, repo) {
+  const keyed = (key) => `${key}:${repo}`;
+  return {
+    getItem: (key) => storage.getItem(keyed(key)),
+    setItem: (key, value) => storage.setItem(keyed(key), value),
+    removeItem: (key) => storage.removeItem(keyed(key)),
+  };
+}
+
+export const loadOpen =(storage) => read(storage, KEYS.open) === '1';
 export const saveOpen = (storage, open) => write(storage, KEYS.open, open ? '1' : '0');
 export const loadWidth = (storage) => clampWidth(read(storage, KEYS.width));
 export const saveWidth = (storage, width) => write(storage, KEYS.width, String(clampWidth(width)));
