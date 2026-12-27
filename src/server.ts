@@ -73,7 +73,8 @@ function readBody(request: IncomingMessage): Promise<string> {
 const PAGE_CSP = "frame-src 'none'";
 
 function send(response: ServerResponse, status: number, body: string, type = 'application/json'): void {
-  response.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': PAGE_CSP });
+  // `x-dns-prefetch-control` is best effort against the connection hints of a free HTML page, not a guarantee.
+  response.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': PAGE_CSP, 'x-dns-prefetch-control': 'off' });
   response.end(body);
 }
 

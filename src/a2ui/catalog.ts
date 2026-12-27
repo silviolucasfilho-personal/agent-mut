@@ -38,7 +38,10 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
   },
   HtmlFrame: {
     description:
-      'A free HTML page with its own layout and script, in an isolated frame without network and without actions. ' +
+      'A free HTML page with its own layout and script, in an isolated frame without actions. The page cannot read ' +
+      'the board, cookies or storage and cannot load or send requests, but the browser does not block connection ' +
+      'hints, so a page can leak its own content and the data passed to it through host names; open only free HTML ' +
+      'pages you trust. ' +
       'Use it only when the request asks for a free HTML page; never otherwise. source is the whole HTML document as ' +
       'literal text (never a data binding), at most 200 KB, with all CSS and script inline; no library can be loaded. ' +
       'title is the accessible name. height is in pixels, at most 800; without it the frame follows its content. ' +

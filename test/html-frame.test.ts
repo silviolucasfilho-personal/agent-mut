@@ -34,6 +34,30 @@ test('the document holds the policy, the data and the helper ahead of the source
   assert.ok(document.endsWith(source));
 });
 
+test('connection hint links are removed from the source; other links and the rest of the page are kept', () => {
+  const hints = [
+    '<link rel="preconnect" href="https://a.example">',
+    '<LINK HREF=https://b.example REL=DNS-Prefetch>',
+    "<link\n  href='https://c.example'\n  rel='stylesheet PreConnect' />",
+    '<link title="a > b" rel = "dns-prefetch preconnect" href="//d.example">',
+    '<link/rel=preconnect/>',
+  ];
+  const kept = [
+    '<link rel="stylesheet" href="data:text/css,">',
+    '<link href="https://preconnect.example" rel=icon>',
+    '<link data-rel="preconnect">',
+    '<a rel="preconnect" href="#x">x</a>',
+    '<!-- <link rel="preconnect"> -->',
+    `<script>const s = '<link rel="preconnect">';</script>`,
+    `<style>/* <link rel="dns-prefetch"> */</style>`,
+    `<p title='<link rel="preconnect">'>it's "text"</p>`,
+  ];
+  const cleaned = (source: string): string => frameDocument(source, null).split(`${frameDocument('', null)}`)[1]!;
+  assert.equal(cleaned(hints.join('text')), 'text'.repeat(hints.length - 1));
+  assert.equal(cleaned(kept.join('\n')), kept.join('\n'));
+  assert.equal(cleaned(kept.map((one, index) => `${hints[index % hints.length]}${one}`).join('')), kept.join(''));
+});
+
 test('data is escaped, so that it cannot end its script element', () => {
   const data = { text: '</script><script>alert(1)</script> & <!-- \u2028\u2029' };
   const block = dataBlock(frameDocument('', data));
@@ -274,6 +298,7 @@ test('the web app lets no frame load an address', async () => {
       const response: Response = await fetch(`http://127.0.0.1:${address.port}${path}`);
       assert.equal(response.status, 200, path);
       assert.equal(response.headers.get('content-security-policy'), "frame-src 'none'", path);
+      assert.equal(response.headers.get('x-dns-prefetch-control'), 'off', path);
       await response.arrayBuffer();
     }
   } finally {

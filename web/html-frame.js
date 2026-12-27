@@ -9,6 +9,9 @@ export const FRAME_SANDBOX = 'allow-scripts';
 export const FRAME_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
 /** The label outside the frame, and the accessible name of a frame without a title. */
 export const FRAME_LABEL = 'Free HTML page';
+/** The title text of the label: what the isolation does not cover. */
+export const FRAME_WARNING =
+  'This page cannot read the board, cookies or storage and cannot load or send requests, but the browser does not block connection hints, so it can leak its own content and the data passed to it through host names. Open only free HTML pages you trust.';
 export const DATA_ID = 'agent-mut-data';
 export const MIN_HEIGHT = 100;
 export const MAX_HEIGHT = 800;
@@ -29,9 +32,28 @@ export const frameRefusal = (reason) => `The screen could not be built. ${reason
 const escapedJson = (data) => jsonOf(data).replace(/[<>&\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
 /**
+ * A comment, an element whose content is text (so that a `<link` written in it stays), or a start tag with its
+ * attributes. A tag ends at `>` or at the end of the source, so that a match never has to backtrack.
+ */
+const ATTRIBUTES = String.raw`(?:[\s/]|[^\s/>][^\s/>=]*(?![^\s/>=])(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*(?![^\s>])))?)*`;
+const TOKEN = new RegExp(
+  String.raw`<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title)(?![^\s/>])${ATTRIBUTES}(?:>|$)[\s\S]*?(?:</\1(?![^\s/>])|$)|<([a-z][^\s/>]*)(${ATTRIBUTES})(?:>|$)`,
+  'gi',
+);
+const ATTRIBUTE = /([^\s/>][^\s/>=]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*)))?/g;
+const isHint = (attributes) =>
+  [...attributes.matchAll(ATTRIBUTE)].some(([, name, double, single, bare]) => name.toLowerCase() === 'rel' && /preconnect|dns-prefetch/i.test(double ?? single ?? bare ?? ''));
+
+/**
+ * `source` without its `preconnect` and `dns-prefetch` links, which the policy does not cover. Best effort, not a
+ * guarantee: a page can still add them by script, or write them so that this does not see them.
+ */
+const withoutHints = (source) => source.replace(TOKEN, (token, _text, name, attributes) => (name?.toLowerCase() === 'link' && isHint(attributes) ? '' : token));
+
+/**
  * Runs in the frame before the page: its source is put into the document, so it uses nothing from outside itself.
- * It cancels link clicks (scrolling to `#` targets), reports the height of the content and removes WebRTC, which
- * the policy does not reliably cover.
+ * It cancels link clicks (scrolling to `#` targets), reports the height of the content and removes WebRTC and
+ * connection hints, which the policy does not reliably cover.
  */
 function helper() {
   for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection', 'RTCDataChannel']) {
@@ -42,6 +64,12 @@ function helper() {
       // Best effort only.
     }
   }
+
+  // Connection hints that the page's scripts add. Best effort, not a guarantee: the observer runs after the insertion,
+  // when the browser may already have connected.
+  new MutationObserver(() => {
+    for (const link of document.querySelectorAll('link[rel*="preconnect" i], link[rel*="dns-prefetch" i]')) link.remove();
+  }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['rel'] });
 
   const XLINK = 'http://www.w3.org/1999/xlink';
   const follow = (event) => {
@@ -97,7 +125,7 @@ export function frameDocument(source, data) {
     '<meta charset="utf-8">',
     `<script type="application/json" id="${DATA_ID}">${escapedJson(data)}</script>`,
     `<script>(${helper})();</script>`,
-    source,
+    withoutHints(source),
   ].join('\n');
 }
 
@@ -118,6 +146,7 @@ export function buildFrameNode(doc, { key, source, data, title, height }) {
   const label = doc.createElement('figcaption');
   label.className = 'html-frame-label';
   label.textContent = FRAME_LABEL;
+  label.title = FRAME_WARNING;
   const frame = doc.createElement('iframe');
   // Before `srcdoc`, so that the document is never loaded without it.
   frame.setAttribute('sandbox', FRAME_SANDBOX);

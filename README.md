@@ -727,23 +727,26 @@ The page is not trusted: it may come from a model, or from issue text that other
   the page around it, to cookies or to storage, no forms, popups, downloads or dialogs, and no navigation of the tab. It
   cannot call an action or read the workspace beyond the `data` it is given. The only message read from it is the height
   of its content. The label "Free HTML page" above it is agent-mut's own, and the page cannot draw outside its frame.
-- **It loads nothing from the network** (connection hints are an exception, see below). A Content-Security-Policy ahead of your HTML, which the HTML cannot loosen, allows inline
-  script and style and `data:` images, and nothing else: no remote scripts, styles, images or fonts, no `fetch`,
-  WebSocket or frames. agent-mut ships no libraries; paste the one you need into `source`. A link to an address does
-  nothing; a link to a `#` anchor scrolls within the page.
-- **Limits of "no network".** WebRTC is not reliably covered by such a policy. agent-mut removes its constructors from
-  the page as a best effort, which a page can get around (for example through a child frame it makes), so this is no
-  guarantee. Connection hints (`<link rel="preconnect">`, `rel="dns-prefetch"`) are **not blocked** by the browser: the
-  policy does not cover them, and in headless Chrome `preconnect` opens a connection to the host it names, also when a
-  script adds it. So a page can signal out to hosts it names, and carry data in a host name. Whether agent-mut is to do
-  more about this is not decided yet. A link that you open yourself from the browser's context menu is your own request.
-  Do not give a page `data` that must never leave the machine, unless you trust where its HTML came from.
+- **It cannot load or send requests** (connection hints are an exception, see below). A Content-Security-Policy ahead
+  of your HTML, which the HTML cannot loosen, allows inline script and style and `data:` images, and nothing else: no
+  remote scripts, styles, images or fonts, no `fetch`, WebSocket or frames. agent-mut ships no libraries; paste the one
+  you need into `source`. A link to an address does nothing; a link to a `#` anchor scrolls within the page.
+- **What it can still leak.** The page cannot read the board, cookies or storage and cannot load or send requests, but
+  the browser does not block connection hints, so a page can leak its own content and the data passed to it through
+  host names. **Open only free HTML pages you trust**, and give `data` that must never leave the machine to none other.
+  Connection hints are `<link rel="preconnect">` and `rel="dns-prefetch"`: the policy does not cover them, and in
+  headless Chrome `preconnect` opens a connection to the host it names. agent-mut removes such links from `source`,
+  removes those that a script adds (which may be after the browser has connected) and sends
+  `x-dns-prefetch-control: off`. All of this is best effort, not a guarantee. The same is true of WebRTC, which such a
+  policy does not reliably cover: agent-mut removes its constructors, which a page can get around (for example through
+  a child frame it makes). A link that you open yourself from the browser's context menu is your own request.
 - The source is read after agent-mut's own part of the document, so its doctype is ignored and it renders in standards
   mode.
 
 **The web app's own policy.** So that a page cannot send data away by navigating its frame to an address, every response
 of the web app carries `Content-Security-Policy: frame-src 'none'`. It restricts frames only: the web app can load no
-`iframe`, `frame`, `object` or `embed` from an address, this machine's included. It used none before.
+`iframe`, `frame`, `object` or `embed` from an address, this machine's included. It used none before. Every response
+also carries `x-dns-prefetch-control: off`.
 
 The HTML of a saved screen is shared like the rest of it (see [Shared views](#shared-views)); all views together must
 fit in an issue body of 65,536 characters, so one large page keeps every view on this machine, which the sync says.
