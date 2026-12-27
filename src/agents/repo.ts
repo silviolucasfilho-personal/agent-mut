@@ -102,7 +102,7 @@ async function sessionEnv(projectDir: string, path: string): Promise<{ env: Reco
       }
     }
   }
-  throw new Error(`${path} is not a worktree of this project. Move it away and take the spec again.`);
+  throw new Refusal(`${path} is not a worktree of this project. Move it away and take the spec again.`);
 }
 
 /**
@@ -223,7 +223,7 @@ export class Checkout {
       if (remote !== undefined && !(await gitOk(projectDir, ['merge-base', '--is-ancestor', remote, local]))) {
         behind = await gitOk(projectDir, ['merge-base', '--is-ancestor', local, remote]);
         if (!behind) {
-          throw new Error(`The branch ${branch} here and on GitHub have diverged: each has commits that the other does not. Merge or rebase it, then take the spec again.`);
+          throw new Refusal(`The branch ${branch} here and on GitHub have diverged: each has commits that the other does not. Merge or rebase it, then take the spec again.`);
         }
       }
       if (there) {
@@ -247,9 +247,9 @@ export class Checkout {
    */
   static async sessionState(projectDir: string, name: string, branch: string, since: string): Promise<{ path: string; head: string; clean: boolean; added: boolean }> {
     const path = sessionPath(projectDir, name);
-    if (!existsSync(path)) throw new Error(`There is no checkout ${path}. Give up the spec and take it again.`);
+    if (!existsSync(path)) throw new Refusal(`There is no checkout ${path}. Give up the spec and take it again.`);
     const own = await sessionEnv(projectDir, path);
-    if ((await sessionBranch(path, branch, own)) !== branch) throw new Error(`The checkout ${path} is not on the branch ${branch}. Check that branch out there, then try again.`);
+    if ((await sessionBranch(path, branch, own)) !== branch) throw new Refusal(`The checkout ${path} is not on the branch ${branch}. Check that branch out there, then try again.`);
     const head = (await git(path, ['rev-parse', 'HEAD'], own)).trim();
     const clean = (await git(path, ['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=all'], own)).trim() === '';
     const added = (await git(path, ['rev-list', '--count', `${since}..${head}`], own)).trim() !== '0';

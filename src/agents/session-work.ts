@@ -7,20 +7,44 @@ import type { Bus, ClaimRecord, Message, Worker } from '../bus/bus.ts';
 import { writerCheck } from '../bus/marker.ts';
 import { NO_BUS } from '../bus/ops.ts';
 import { CRITIC_COMMENT_MARK } from '../core/critic.ts';
-import { reportFailure } from '../core/failures.ts';
+import type { Critique } from '../core/critic.ts';
+import { FailureError, refusedRequest, reportFailure } from '../core/failures.ts';
 import { FLOW_LABEL_PREFIX, HUMAN_LABEL, columnLabel } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
+import { Refusal } from '../core/refusal.ts';
 import type { Block } from '../core/select.ts';
 import type { AgentDef, Spec, Store } from '../core/store.ts';
-import type { GitHub, Issue } from '../github/gh.ts';
+import type { GitHub, Issue, PullRequest } from '../github/gh.ts';
 import { splitIssueBody } from '../github/spec-block.ts';
 import { boardEligibility } from './eligibility.ts';
 import { Checkout, branchName } from './repo.ts';
 import { problemMessage } from './problems.ts';
 import type { Context } from './runtime.ts';
+import { mergeBaseIntoBranch, reviewNote } from './steps/review.ts';
 
-/** What a session hands in: the whole rewritten spec, or commits on the spec's branch. */
-export type HandIn = 'spec' | 'commits';
+/** What a session hands in: the whole rewritten spec, commits on the spec's branch, or a review of its pull request. */
+export type HandIn = 'spec' | 'commits' | 'review';
+
+/**
+ * With `inSession` the session does all the work of a card: it may also take a column whose agent reviews, and it runs
+ * the column's critics itself, so that agent-mut calls no model.
+ */
+export interface Mode {
+  inSession?: boolean;
+}
+
+/** The pull request that a session reviews. */
+export interface ReviewTarget {
+  pullRequest: { number: number; url: string; title: string; body: string };
+  base: string;
+  head: string;
+  /** The head commit that is to be reviewed. */
+  commit: string;
+  /** For `git diff` in the checkout. */
+  diffRange: string;
+  /** Why the base branch could not be merged into the branch. */
+  note?: string;
+}
 
 /** A spec that a session may take. */
 export interface Offer {
@@ -46,35 +70,40 @@ export interface Brief {
   messages: Message[];
   checkout: { path: string; branch: string };
   handIn: HandIn;
+  /** With `inSession`: the column's critics, which the session runs before it hands in. */
+  critics?: Array<{ name: string; description: string; instructions: string }>;
+  /** Set when `handIn` is `review`. */
+  review?: ReviewTarget;
 }
 
 const FREE = 'nobody holds it, it waits for nothing and its budget has room';
 
 /**
- * The column and agent of a spec that a session can work for: the step ends in a rewritten spec or in commits. A column
- * whose agent only gives a verdict (a reviewer or a critic) is not offered.
+ * The column and agent of a spec that a session can work for: the step ends in a rewritten spec or in commits, and with
+ * `inSession` also in a review. A column whose agent is a critic is not offered.
  */
-function sessionStep(store: Store, spec: Spec): { column: Column; agent: AgentDef; handIn: HandIn } | undefined {
+function sessionStep(store: Store, spec: Spec, inSession?: boolean): { column: Column; agent: AgentDef; handIn: HandIn } | undefined {
   const column = store.flow.columns.find((c) => c.id === spec.column);
   const agent = column?.agent ? store.getAgent(column.agent) : undefined;
-  if (!column || column.closes || !agent || agent.role === 'critic' || agent.tools.includes('review')) return undefined;
+  if (!column || column.closes || !agent || agent.role === 'critic') return undefined;
+  if (agent.tools.includes('review')) return inSession && !agent.tools.includes('edit') ? { column, agent, handIn: 'review' } : undefined;
   return { column, agent, handIn: agent.tools.includes('edit') ? 'commits' : 'spec' };
 }
 
 export function connected(context: Context): { bus: Bus; github: GitHub } {
   const { bus, github } = context;
-  if (!bus || !github) throw new Error(NO_BUS);
+  if (!bus || !github) throw new Refusal(NO_BUS);
   return { bus, github };
 }
 
 /** The specs a session may take, the furthest along the flow first. */
-export async function nextWork(context: Context): Promise<Offer[]> {
+export async function nextWork(context: Context, { inSession }: Mode = {}): Promise<Offer[]> {
   connected(context);
   const { store } = context;
   const position = (spec: Spec): number => store.flow.columns.findIndex((c) => c.id === spec.column);
   const free = (await boardEligibility(context)).flatMap(({ spec, blocked }) => (blocked ? [] : [spec])).sort((a, b) => position(b) - position(a));
   return free.flatMap((spec) => {
-    const step = sessionStep(store, spec);
+    const step = sessionStep(store, spec, inSession);
     if (!step || spec.issue === undefined) return [];
     return [{ id: spec.id, issue: spec.issue, title: spec.title, column: step.column.title, agent: step.agent.name, handIn: step.handIn, why: FREE }];
   });
@@ -98,14 +127,14 @@ const BLOCKED: Record<Block['why'], string> = {
  */
 async function upToDate(github: GitHub, spec: Spec, issue: number): Promise<Issue> {
   const remote = await github.getIssue(issue);
-  if (remote.state !== 'open') throw new Error(`#${issue} is closed on GitHub.`);
+  if (remote.state !== 'open') throw new Refusal(`#${issue} is closed on GitHub.`);
   // The column, archived state and mark as last synced (see `seenRest`); unknown, a dirty spec counts as changed here.
   const seen = spec.seenRest === undefined ? undefined : (JSON.parse(spec.seenRest) as [string, boolean, boolean]);
   const movedHere = spec.dirty && (!seen || seen[0] !== spec.column);
   const markedHere = spec.dirty && (!seen || seen[2] !== (spec.humanNeeded !== undefined));
   const moved = !movedHere && remote.labels.some((label) => label.startsWith(FLOW_LABEL_PREFIX)) && !remote.labels.includes(columnLabel(spec.column));
   if (moved || (!markedHere && remote.labels.includes(HUMAN_LABEL))) {
-    throw new Error(`#${issue} changed on GitHub (its column or the label "${HUMAN_LABEL}"); call agent_mut_sync and try again.`);
+    throw new Refusal(`#${issue} changed on GitHub (its column or the label "${HUMAN_LABEL}"); call agent_mut_sync and try again.`);
   }
   return remote;
 }
@@ -132,39 +161,72 @@ async function lastFindings(github: GitHub, spec: Spec, issue: number, column: C
  * Claims one spec for a session and returns its brief. The filters of `nextWork` apply. The step record, with the hash of
  * the text of this brief, is written only after the claim is won; a claim whose brief cannot be made is ended.
  */
-export async function takeSpec(context: Context, ref: string): Promise<Brief> {
+/** The one open pull request of this repository that closes the spec's issue. */
+async function pullRequestOf(github: GitHub, issue: number): Promise<PullRequest> {
+  const own = (await github.pullRequestsClosing(issue)).filter((pullRequest) => !pullRequest.fork);
+  if (own.length !== 1) throw new Refusal(`#${issue} needs one open pull request of this repository that says "Closes #${issue}" to be reviewed; it has ${own.length}.`);
+  return own[0]!;
+}
+
+/**
+ * Prepares a review as the reviewing agent's step does: the base is merged into the branch and pushed, without a
+ * conflict being resolved, and the head that results is what the session reviews.
+ */
+async function reviewTarget(context: Context, spec: Spec, column: Column, agent: AgentDef): Promise<ReviewTarget> {
+  const { store, github } = context;
+  const pullRequest = await pullRequestOf(github!, spec.issue!);
+  const notes: string[] = [];
+  const { stop } = await mergeBaseIntoBranch(context, spec, column, pullRequest, {}, (note) => void notes.push(note), false);
+  if (!stop) for (const note of notes) reviewNote(context, spec, agent, note);
+  const { checkout, oid } = await Checkout.openRemote(store.projectDir, `${spec.id}-review`, pullRequest.head, pullRequest.base);
+  await checkout.close();
+  const { number, url, title, body, base, head } = pullRequest;
+  return { pullRequest: { number, url, title, body }, base, head, commit: oid, diffRange: `origin/${base}...${oid}`, ...(stop ? { note: stop } : {}) };
+}
+
+export async function takeSpec(context: Context, ref: string, { inSession }: Mode = {}): Promise<Brief> {
   const { bus, github } = connected(context);
   const { store } = context;
   const found = store.specByRef(ref);
-  if (!found) throw new Error(`There is no spec "${ref}"; agent_mut_next_work lists what you may take.`);
-  if (found.issue === undefined) throw new Error(`${found.id} has no issue yet; call agent_mut_sync first.`);
+  if (!found) throw new Refusal(`There is no spec "${ref}"; agent_mut_next_work lists what you may take.`);
+  if (found.issue === undefined) throw new Refusal(`${found.id} has no issue yet; call agent_mut_sync first.`);
   const issue = found.issue;
-  if (found.archived) throw new Error(`#${issue} cannot be taken: it is archived.`);
+  if (found.archived) throw new Refusal(`#${issue} cannot be taken: it is archived.`);
   const entry = (await boardEligibility(context)).find((candidate) => candidate.spec.id === found.id);
   // A spec that the board does not list was not checked, so it does not count as free.
-  if (!entry) throw new Error(`#${issue} cannot be taken: it is not on the board.`);
+  if (!entry) throw new Refusal(`#${issue} cannot be taken: it is not on the board.`);
   const { blocked } = entry;
   if (blocked) {
     const detail = blocked.detail ?? blocked.waitsFor?.join(', ');
-    throw new Error(`#${issue} cannot be taken: ${BLOCKED[blocked.why]}${detail ? ` (${detail})` : ''}.`);
+    throw new Refusal(`#${issue} cannot be taken: ${BLOCKED[blocked.why]}${detail ? ` (${detail})` : ''}.`);
   }
-  const step = sessionStep(store, found);
-  if (!step) throw new Error(`#${issue} cannot be taken: its column has no agent that rewrites the spec or commits.`);
+  const step = sessionStep(store, found, inSession);
+  if (!step) throw new Refusal(`#${issue} cannot be taken: its column has no agent that rewrites the spec or commits.`);
   const { column, agent, handIn } = step;
   await upToDate(github, found, issue);
-  const claim = await bus.take(issue);
+  const claim = await bus.take(issue, undefined, undefined, { inSession });
   try {
     const text = splitIssueBody((await github.getIssue(issue)).body).text;
-    const branch = branchName(found);
+    const review = handIn === 'review' ? await reviewTarget(context, found, column, agent) : undefined;
+    const branch = review?.head ?? branchName(found);
     const known = await bus.stepBaseline(issue, column.id);
     const start = await Checkout.fetchBranch(store.projectDir, await github.defaultBranch());
     // An empty branch restarts at the current code only before the first take: later, its head would look like work.
-    const checkout = await Checkout.session(store.projectDir, found.id, branch, start, !known?.head);
+    const checkout = await Checkout.session(store.projectDir, found.id, branch, start, !known?.head && !review);
     const findings = await lastFindings(github, found, issue, column, handIn);
     // Not marked read: a message that came after this take would be marked unseen.
     const { messages } = await bus.agentMail(agent.name, issue);
-    await bus.startStep(issue, column.id, { head: checkout.head, specHash: specHash(text) });
+    await bus.startStep(issue, column.id, { head: review?.commit ?? checkout.head, specHash: specHash(text) });
+    if (review) await bus.renewClaim(issue, claim.id, undefined, { reviewed: review.commit });
+    const critics = inSession
+      ? (column.critics ?? []).flatMap((name) => {
+          const critic = store.getAgent(name);
+          return critic ? [{ name, description: critic.description, instructions: critic.instructions }] : [];
+        })
+      : [];
     return {
+      ...(critics.length > 0 ? { critics } : {}),
+      ...(review ? { review } : {}),
       claim: claim.id,
       until: new Date(claim.until).toISOString(),
       spec: { id: found.id, issue, title: found.title, text },
@@ -181,11 +243,41 @@ export async function takeSpec(context: Context, ref: string): Promise<Brief> {
   }
 }
 
-/** The work of one hand-in, as the judge gets it: a rewritten spec, or the commits up to `head`. */
-export type Submission = { spec: Spec; column: Column; agent: AgentDef; worker: Worker } & (
+/**
+ * The work of one hand-in, as the judge gets it: a rewritten spec, the commits up to `head`, or a review of the pull
+ * request at `head`. `verdicts` is set, also when empty, when the session ran the critics itself.
+ */
+export type Submission = { spec: Spec; column: Column; agent: AgentDef; worker: Worker; verdicts?: ReadonlyMap<string, Critique> } & (
   | { handIn: 'spec'; text: string }
   | { handIn: 'commits'; head: string; checkout: { path: string; branch: string } }
+  | { handIn: 'review'; verdict: 'approve' | 'changes'; text: string; head: string; pullRequest: PullRequest }
 );
+
+/** What a hand-in carries besides the claim and the summary. */
+export interface Handed extends Mode {
+  /** For a review: `approve` or `changes`. */
+  verdict?: string;
+  /** With `inSession`: a list of `{critic, verdict, text}`, one per critic of the column. */
+  critics?: unknown;
+}
+
+/** The session's verdict for every critic of the column; throws when one is missing or does not fit. */
+function criticVerdicts(column: Column, given: unknown = []): Map<string, Critique> {
+  const names = column.critics ?? [];
+  const shape = 'The verdicts of the critics are a list of {"critic", "verdict": "pass" or "changes", "text"}';
+  if (!Array.isArray(given)) throw new Refusal(`${shape}.`);
+  const verdicts = new Map<string, Critique>();
+  for (const item of given) {
+    const { critic, verdict, text } = (item !== null && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    if (typeof critic !== 'string' || typeof text !== 'string' || !text.trim() || (verdict !== 'pass' && verdict !== 'changes')) throw new Refusal(`${shape}, each with all three.`);
+    if (!names.includes(critic)) throw new Refusal(`"${critic}" is not a critic of ${column.title}.`);
+    if (verdicts.has(critic)) throw new Refusal(`The critic "${critic}" has two verdicts.`);
+    verdicts.set(critic, { verdict, findings: [], summary: text.trim() });
+  }
+  const missing = names.filter((name) => !verdicts.has(name));
+  if (missing.length > 0) throw new Refusal(`The hand-in lacks the verdict of ${missing.map((name) => `the critic "${name}"`).join(' and ')}.`);
+  return verdicts;
+}
 
 /** What the judge did with a submission. */
 export interface Judgement {
@@ -208,48 +300,70 @@ export const IN_PROGRESS = 'A hand-in with this claim is in progress; wait for i
 const RENEW_MS = 10 * 60_000;
 
 /**
- * Everything a hand-in must pass before it is judged, only read; throws why it is refused. `text` is the rewritten spec,
- * or undefined for committed work. `first` is the check before the hand-in record, which also refuses one in progress.
+ * Everything a hand-in must pass before it is judged, only read; throws why it is refused. `text` is the rewritten spec
+ * or the review, or undefined for committed work. `first` is the check before the hand-in record, which also refuses one
+ * in progress.
  */
-async function checkHandIn(context: Context, ref: string, claim: string, text: string | undefined, first: boolean): Promise<{ issue: number; record: ClaimRecord; submission: Submission }> {
+async function checkHandIn(context: Context, ref: string, claim: string, text: string | undefined, handed: Handed, first: boolean): Promise<{ issue: number; record: ClaimRecord; submission: Submission }> {
   const { bus, github } = connected(context);
   const { store } = context;
   const spec = store.specByRef(ref);
-  if (spec?.issue === undefined) throw new Error(`There is no shared spec "${ref}".`);
+  if (spec?.issue === undefined) throw new Refusal(`There is no shared spec "${ref}".`);
   const issue = spec.issue;
   const record = await bus.claimRecord(issue, claim);
-  if (!record || record.peer !== bus.id) throw new Error(`${claim} is not a claim of yours on #${issue}.`);
-  if (record.released) throw new Error(`The claim ${claim} of #${issue} was released by ${record.released === 'handed_in' ? 'hand_in' : 'give_up'}.`);
-  if (record.takenSince) throw new Error(`The claim ${claim} of #${issue} lapsed and the spec was claimed again since.`);
-  if (first && (await bus.handingIn(issue, claim))) throw new Error(IN_PROGRESS);
-  if (spec.archived || spec.humanNeeded !== undefined || spec.theirs) {
-    throw new Error(`#${issue} cannot be handed in: it is archived, marked "human needed" or in conflict with its issue.`);
+  if (!record || record.peer !== bus.id) throw new Refusal(`${claim} is not a claim of yours on #${issue}.`);
+  if (record.released) throw new Refusal(`The claim ${claim} of #${issue} was released by ${record.released === 'handed_in' ? 'hand_in' : 'give_up'}.`);
+  if (record.takenSince) throw new Refusal(`The claim ${claim} of #${issue} lapsed and the spec was claimed again since.`);
+  const inSession = handed.inSession === true;
+  // The mode of the take is the mode of the work.
+  if (inSession !== (record.inSession === true)) {
+    const reason = record.inSession
+      ? `#${issue} was taken in-session, so hand it in with --in-session (inSession: true).`
+      : `#${issue} was taken without --in-session, so hand it in without it.`;
+    throw new FailureError(refusedRequest({ outcome: 'nothing' }, { reason }));
   }
-  const step = sessionStep(store, spec);
+  if (!inSession && (handed.verdict !== undefined || handed.critics !== undefined)) throw new Refusal('A verdict is handed in only with --in-session.');
+  if (first && (await bus.handingIn(issue, claim))) throw new Refusal(IN_PROGRESS);
+  if (spec.archived || spec.humanNeeded !== undefined || spec.theirs) {
+    throw new Refusal(`#${issue} cannot be handed in: it is archived, marked "human needed" or in conflict with its issue.`);
+  }
+  const step = sessionStep(store, spec, inSession);
   const remote = await upToDate(github, spec, issue);
   const known = step && (await bus.stepBaseline(issue, step.column.id));
-  if (!step || !known?.head) throw new Error(`#${issue} is not in the column you took it in; give it up and take it again.`);
+  if (!step || !known?.head) throw new Refusal(`#${issue} is not in the column you took it in; give it up and take it again.`);
   const { column, agent, handIn } = step;
   const worker: Worker = { harness: record.harness, peer: record.peer, host: record.host };
-  if (handIn === 'spec') {
-    if (!text?.trim()) throw new Error(`Hand in the whole rewritten spec of #${issue}.`);
-    if (!hasSpecHash(splitIssueBody(remote.body).text, known.specHash)) {
-      throw new Error(`The text of #${issue} changed on GitHub since your take; give it up, take it again and rewrite the new text.`);
+  const { verdict } = handed;
+  if (handIn !== 'review' && verdict !== undefined) throw new Refusal(`#${issue} is not in a column that reviews: hand it in without a verdict.`);
+  const ran = inSession ? { verdicts: criticVerdicts(column, handed.critics) } : {};
+  if (handIn === 'review') {
+    if (verdict !== 'approve' && verdict !== 'changes') throw new Refusal(`Hand in the review of #${issue} with a verdict, "approve" or "changes".`);
+    if (!text?.trim()) throw new Refusal(`Hand in the text of your review of #${issue}.`);
+    const pullRequest = await pullRequestOf(github, issue);
+    if (!record.reviewed || (verdict === 'approve' && pullRequest.headOid !== record.reviewed)) {
+      throw new Refusal(`The pull request of #${issue} changed since your take; give it up, take it again and review the new head.`);
     }
-    if (hasSpecHash(text, known.judged)) throw new Error(`This text of #${issue} was judged already; change it before you hand it in again.`);
+    return { issue, record, submission: { spec, column, agent, worker, ...ran, handIn, verdict, text: text.trim(), head: record.reviewed, pullRequest } };
+  }
+  if (handIn === 'spec') {
+    if (!text?.trim()) throw new Refusal(`Hand in the whole rewritten spec of #${issue}.`);
+    if (!hasSpecHash(splitIssueBody(remote.body).text, known.specHash)) {
+      throw new Refusal(`The text of #${issue} changed on GitHub since your take; give it up, take it again and rewrite the new text.`);
+    }
+    if (hasSpecHash(text, known.judged)) throw new Refusal(`This text of #${issue} was judged already; change it before you hand it in again.`);
     // The brief holds GitHub's text, so the session never saw an edit that is only here: the rewrite must not replace it.
     const edited = spec.dirty && (!spec.seen || specHash(spec.body) !== specHash(spec.seen.local.body));
     if (edited && ![known.specHash, known.judged, known.written].some((hash) => hasSpecHash(spec.body, hash))) {
-      throw new Error(`#${issue} has a local edit of its text that is not shared yet; give it up, sync (agent_mut_sync) and take it again.`);
+      throw new Refusal(`#${issue} has a local edit of its text that is not shared yet; give it up, sync (agent_mut_sync) and take it again.`);
     }
-    return { issue, record, submission: { spec, column, agent, worker, handIn, text } };
+    return { issue, record, submission: { spec, column, agent, worker, ...ran, handIn, text } };
   }
-  if (text !== undefined) throw new Error(`#${issue} takes committed work: commit it on the branch and hand in without a spec text.`);
+  if (text !== undefined) throw new Refusal(`#${issue} takes committed work: commit it on the branch and hand in without a spec text.`);
   const branch = branchName(spec);
   const { path, head, clean, added } = await Checkout.sessionState(store.projectDir, spec.id, branch, known.head);
-  if (!clean) throw new Error(`The checkout ${path} has uncommitted changes; commit or remove them.`);
-  if (!added) throw new Error(`The branch ${branch} has no commit for this step that was not judged already; commit your work first.`);
-  return { issue, record, submission: { spec, column, agent, worker, handIn, head, checkout: { path, branch } } };
+  if (!clean) throw new Refusal(`The checkout ${path} has uncommitted changes; commit or remove them.`);
+  if (!added) throw new Refusal(`The branch ${branch} has no commit for this step that was not judged already; commit your work first.`);
+  return { issue, record, submission: { spec, column, agent, worker, ...ran, handIn, head, checkout: { path, branch } } };
 }
 
 /**
@@ -257,12 +371,12 @@ async function checkHandIn(context: Context, ref: string, claim: string, text: s
  * claim is kept and the step record moves on to what was judged; on `stays` it is kept too; on a move or "human needed"
  * it is released. A lapsed claim that nobody else followed is claimed again, and keeps its id.
  */
-export async function handInWork(context: Context, ref: string, claim: string, text: string | undefined, judge: Judge): Promise<Judgement> {
+export async function handInWork(context: Context, ref: string, claim: string, text: string | undefined, judge: Judge, handed: Handed = {}): Promise<Judgement> {
   const { bus } = connected(context);
-  const { issue } = await checkHandIn(context, ref, claim, text, true);
+  const { issue } = await checkHandIn(context, ref, claim, text, handed, true);
   const problem = (what: string, retried = false) => (error: unknown): void => reportFailure(context.store, 'spec', problemMessage(what, error, { retried }), error);
   const started = await bus.startHandIn(issue, claim);
-  if (!started) throw new Error(IN_PROGRESS);
+  if (!started) throw new Refusal(IN_PROGRESS);
   // One renewal at a time, and none after the record is ended: a late edit would open it again.
   let renewing: Promise<void> = Promise.resolve();
   const keep = (): Promise<void> => {
@@ -276,16 +390,18 @@ export async function handInWork(context: Context, ref: string, claim: string, t
   let timer: ReturnType<typeof setInterval> | undefined;
   try {
     // Checked again: a hand-in that ended since the first check may have moved what the work is compared with.
-    const { record, submission } = await checkHandIn(context, ref, claim, text, false);
+    const { record, submission } = await checkHandIn(context, ref, claim, text, handed, false);
     if (record.live) await bus.renewClaim(issue, claim);
-    else await bus.take(issue, claim);
+    else await bus.take(issue, claim, undefined, { inSession: record.inSession, reviewed: record.reviewed });
     timer = setInterval(() => void keep().catch(problem(`The claim of #${issue} could not be renewed.`)), RENEW_MS);
     timer.unref?.();
     const judgement = await judge(submission, keep);
     // What was judged stands, also when GitHub cannot record it.
     if (judgement.kind === 'changes' || judgement.kind === 'stays') {
       // Work that only could not move on is not marked as judged: the same work may be handed in once there is room.
-      const judged = judgement.kind === 'stays' ? {} : submission.handIn === 'spec' ? { judged: specHash(submission.text) } : { head: submission.head, judged: submission.head };
+      // A review hands in no new work, so nothing of it is compared later.
+      const judged =
+        judgement.kind === 'stays' || submission.handIn === 'review' ? {} : submission.handIn === 'spec' ? { judged: specHash(submission.text) } : { head: submission.head, judged: submission.head };
       const written = judgement.written === undefined ? {} : { specHash: specHash(judgement.written) };
       const rounds = judgement.rounds === undefined ? {} : { rounds: judgement.rounds };
       await bus.judgeStep(issue, submission.column.id, { ...judged, ...written, ...rounds }).catch(problem(`The step record of #${issue} could not be updated.`));
@@ -308,12 +424,12 @@ export async function giveUp(context: Context, ref: string, claim: string, reaso
   const { bus } = connected(context);
   const { store } = context;
   const spec = store.specByRef(ref);
-  if (spec?.issue === undefined) throw new Error(`There is no shared spec "${ref}".`);
+  if (spec?.issue === undefined) throw new Refusal(`There is no shared spec "${ref}".`);
   const issue = spec.issue;
   const record = await bus.claimRecord(issue, claim);
-  if (!record || record.peer !== bus.id) throw new Error(`${claim} is not a claim of yours on #${issue}.`);
+  if (!record || record.peer !== bus.id) throw new Refusal(`${claim} is not a claim of yours on #${issue}.`);
   if (record.released || !(await bus.releaseClaim(issue, claim, 'gave_up'))) {
-    throw new Error(`The claim ${claim} of #${issue} was released already${record.released ? ` (${record.released})` : ''}.`);
+    throw new Refusal(`The claim ${claim} of #${issue} was released already${record.released ? ` (${record.released})` : ''}.`);
   }
   store.log('spec', `gave up "${spec.title}": ${reason}`);
   return { issue };

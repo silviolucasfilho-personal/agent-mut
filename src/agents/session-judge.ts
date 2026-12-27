@@ -16,16 +16,19 @@ import { specHash } from '../bus/baseline.ts';
 import { agentActor } from '../trace-step.ts';
 import type { Outcome } from '../trace-step.ts';
 import { commandText, failureFeedback } from './checks.ts';
-import { followStep } from './pipeline.ts';
+import { criticGate, endStepRecord, followStep } from './pipeline.ts';
 import type { FollowUp } from './pipeline.ts';
 import { Checkout } from './repo.ts';
+import { Refusal } from '../core/refusal.ts';
 import { DEFAULT_LIMITS } from './run.ts';
 import type { AgentOutcome } from './run.ts';
 import { problemMessage } from './problems.ts';
 import type { Context } from './runtime.ts';
 import type { Judge, Judgement, Submission } from './session-work.ts';
 import { logStep } from './step-trace.ts';
-import { checkAndPublish } from './steps/build.ts';
+import { checkAndPublish, verifyChange } from './steps/build.ts';
+import { sessionCritics } from './steps/column.ts';
+import { concludeReview } from './steps/review.ts';
 import { noteChange, now } from './steps/shared.ts';
 
 /** What a session says with its work: the comment for the team, posted as the summary of agent-mut's own agent is. */
@@ -41,7 +44,7 @@ const rewritten = (text: string): string => dropTrailingBlock(text.trim());
 /** Saves the rewritten spec with the session's summary, as the rewrite step of an agent does. */
 function applyRewrite(context: Context, spec: Spec, agent: AgentDef, text: string, summary: string): AgentOutcome {
   const body = rewritten(text);
-  if (!body) throw new Error('The rewritten spec is empty.');
+  if (!body) throw new Refusal('The rewritten spec is empty.');
   context.store.saveSpec({ ...spec, body, dirty: true, updatedAt: now(), pendingComments: [...spec.pendingComments, comment(agent, summary)] });
   noteChange(context, 'saved the new text of the spec');
   logStep(context, agent.name, `updated "${spec.title}": ${summary}`, undefined);
@@ -85,13 +88,54 @@ async function pullText(store: Store, github: GitHub, id: string, issue: number)
   store.saveSpec({ ...latest, ...next, ...(changed ? { updatedAt: now() } : {}) });
 }
 
+/**
+ * The review of a session: the checks (for an approval) and the session's critics first, then what follows the verdict
+ * of a reviewing agent. A rejected change goes back however many rounds the critics of the column used.
+ */
+async function judgeReview(context: Context, submission: Submission & { handIn: 'review' }, report: Report, rounds: number): Promise<FollowUp> {
+  const { store } = context;
+  const { column, agent, pullRequest, head, verdicts } = submission;
+  const id = submission.spec.id;
+  const spec = store.getSpec(id)!;
+  const approved = submission.verdict === 'approve';
+  const follow = (outcome: AgentOutcome, used: number): Promise<FollowUp> =>
+    followStep(context, id, { flow: store.flow, column, outcome, rounds: used, maxRounds: DEFAULT_LIMITS.maxRounds, actor: agentActor(agent.name) });
+
+  const review = await Checkout.openRemote(store.projectDir, `${id}-review`, pullRequest.head, pullRequest.base);
+  try {
+    if (approved) {
+      if (review.oid !== head) throw new Refusal(`The pull request of #${spec.issue} changed since your take; give it up, take it again and review the new head.`);
+      const checked = await verifyChange(context, spec, agent, review.checkout);
+      if (checked.failed) return await follow({ ok: true, checkFailed: failureFeedback(checked.failed), denied: [], commands: [] }, rounds);
+      if (checked.block) return await follow({ ok: false, reason: checked.block, ...(checked.failure ? { publicFailure: true } : {}), denied: [], commands: [] }, rounds);
+    }
+  } finally {
+    await review.checkout.close();
+  }
+  const stopped = verdicts && (await criticGate(context, id, rounds, () => sessionCritics(verdicts)));
+  if (stopped) {
+    await endStepRecord(context, id, column, stopped);
+    return stopped;
+  }
+  // The claim is checked again before anything is posted or merged.
+  await context.holding?.();
+  const comment = `${report.summary}\n\n${submission.text}`;
+  const concluded = await concludeReview(context, spec, agent, {}, { pullRequest, oid: head, files: review.files, approved, comment });
+  return await follow({ ok: true, ...concluded, denied: [] }, approved ? rounds : 0);
+}
+
 /** What the session is told, and the outcome of its step in the ledger. */
 function answer(result: FollowUp, issue: number, column: string): { judgement: Judgement; outcome: Outcome } {
   switch (result.kind) {
     case 'moved':
       return { judgement: { kind: 'moved', message: `#${issue} moved to ${result.to.title}.` }, outcome: 'done' };
     case 'merged':
-      return { judgement: { kind: 'moved', message: `#${issue} moved to ${result.closing.title}.` }, outcome: 'done' };
+      return { judgement: { kind: 'moved', message: `#${issue} moved to ${result.closing.title}.` }, outcome: 'merged' };
+    case 'again':
+      return {
+        judgement: { kind: 'stays', rounds: result.rounds, message: `#${issue} stays in ${column}: approved, but GitHub cannot merge it yet. Give it up and take it again to review the new head.` },
+        outcome: 'approved',
+      };
     case 'human':
       return { judgement: { kind: 'human', message: `#${issue} is marked "human needed": ${result.reason}` }, outcome: 'human-needed' };
     case 'changes':
@@ -146,20 +190,26 @@ export function pipelineJudge(context: Context, claim: string, report: Report, s
         const written = specHash(rewritten(submission.text));
         await bus.judgeStep(issue, column.id, { written }).catch(problem(`The step record of #${issue} could not be updated.`));
       }
-      const made =
-        submission.handIn === 'spec'
-          ? applyRewrite(judged, spec, agent, submission.text, report.summary)
-          : await publishWork(judged, spec, agent, submission.checkout.branch, submission.head, report.summary);
-      // Again before the critics, which follow the checks.
-      await keep();
-      const critics = { fromDefault: true };
-      result = await followStep(judged, id, { flow: store.flow, column, outcome: made, rounds, maxRounds: DEFAULT_LIMITS.maxRounds, actor: agentActor(agent.name), critics });
+      if (submission.handIn === 'review') {
+        result = await judgeReview(judged, submission, report, rounds);
+      } else {
+        const made =
+          submission.handIn === 'spec'
+            ? applyRewrite(judged, spec, agent, submission.text, report.summary)
+            : await publishWork(judged, spec, agent, submission.checkout.branch, submission.head, report.summary);
+        // Again before the critics, which follow the checks.
+        await keep();
+        const critics = { fromDefault: true };
+        const { verdicts } = submission;
+        result = await followStep(judged, id, { flow: store.flow, column, outcome: made, rounds, maxRounds: DEFAULT_LIMITS.maxRounds, actor: agentActor(agent.name), critics, verdicts });
+      }
       if (lost) await holding();
       if (result.kind === 'stays' && result.comment && result.message) {
         const latest = store.getSpec(id)!;
         store.saveSpec({ ...latest, dirty: true, updatedAt: now(), pendingComments: [...latest.pendingComments, comment(agent, result.message)] });
       }
       ({ judgement, outcome } = answer(result, issue, column.title));
+      if (submission.handIn === 'review' && submission.verdict === 'changes' && result.kind === 'moved') outcome = 'rejected';
     } finally {
       const ended = Date.now();
       store.appendStep({

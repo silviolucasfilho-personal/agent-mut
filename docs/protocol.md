@@ -216,7 +216,7 @@ A session takes a spec or a delegated task, works on it and hands it in. A claim
 What this session may take: free specs in a column whose agent rewrites the spec or commits, and delegated tasks for its
 harness.
 
-Inputs: none.
+- `inSession` (boolean): the session does all the work of the card; specs in a column whose agent reviews are listed too.
 
 ```json
 {}
@@ -230,6 +230,8 @@ in. For a task, it holds the request and the linked spec, with no checkout.
 
 - `spec` (string): the spec, `#12` or its card id.
 - `task` (string): the id of a delegated task.
+- `inSession` (boolean): a review can be taken, with its pull request and diff range, and the brief holds the column's
+  critics. The claim records it, and the hand-in has to say the same.
 
 ```json
 { "spec": "#12" }
@@ -244,7 +246,11 @@ moves the card or marks it "human needed". When changes are asked for, the claim
 - `task` (string): the delegated task, instead of `spec`.
 - `claim` (string, required): the claim id that `agent_mut_take` returned.
 - `summary` (string, required): a few sentences for the team; posted on GitHub.
-- `text` (string): the whole rewritten spec, or the result of a task; leave it out for committed work.
+- `text` (string): the whole rewritten spec, the text of a review, or the result of a task; leave it out for committed
+  work.
+- `inSession` (boolean): for a spec taken with it. agent-mut runs no critic and calls no model.
+- `verdict` (string): with `inSession`, for a review: `approve` or `changes`.
+- `critics` (array): with `inSession`, `{critic, verdict: pass or changes, text}` for every critic of the column.
 - `tokensIn` (integer): tokens the model read, when known.
 - `tokensOut` (integer): tokens the model wrote, when known.
 - `cost` (number): cost in USD, when known.

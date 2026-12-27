@@ -325,7 +325,11 @@ export const TOOL_DEFS: Record<string, ActionDef> = {
   config: define('Reads the configuration, without any secret.', { path: str('Only this part, e.g. budgets.spec.') }, { path: 'budgets' }),
   render: define('Draws the interface as Markdown.', { tab: str('Only this tab, e.g. Board.'), surface: str('Only this surface, e.g. app.') }, { tab: 'Board' }),
   actions: define('Lists the actions that agent_mut_act takes; with a name, its input schema and an example.', { name: str('The name of an action.') }, { name: 'spec.move' }),
-  next_work: define('Lists what this session may take: free specs in a column whose agent rewrites the spec or commits on its branch, and delegated tasks for its harness.', {}, {}),
+  next_work: define(
+    'Lists what this session may take: free specs in a column whose agent rewrites the spec or commits on its branch, and delegated tasks for its harness. With inSession, also specs in a column whose agent reviews.',
+    { inSession: bool('true: the session does all the work of the card, its reviews and critics included.') },
+    {},
+  ),
   delegate: define(
     'Asks for a piece of work that returns text, of an agent or of a session of a harness (exactly one of the two). The result comes to you as a message. No card moves. A task for an agent waits for a run of a workspace that has that agent.',
     {
@@ -339,7 +343,11 @@ export const TOOL_DEFS: Record<string, ActionDef> = {
   ),
   take: define(
     'Claims one spec or one delegated task for 30 minutes and returns its brief (name exactly one). For a spec: the text, the agent\'s instructions, the last findings, unread messages, a checkout on its branch and what to hand in. For a task: the request and the linked spec, with no checkout.',
-    { spec: text('The issue number of the spec (6 or #6), or its id on this machine (s3).'), task: text('The id of a delegated task, as agent_mut_next_work shows it.') },
+    {
+      spec: text('The issue number of the spec (6 or #6), or its id on this machine (s3).'),
+      task: text('The id of a delegated task, as agent_mut_next_work shows it.'),
+      inSession: bool('true: the session does all the work of the card; a review can be taken, and the brief holds the critics.'),
+    },
     { spec: '#12' },
   ),
   hand_in: define(
@@ -349,7 +357,18 @@ export const TOOL_DEFS: Record<string, ActionDef> = {
       task: text('The id of the delegated task, instead of `spec`.'),
       claim: text('The claim id that agent_mut_take returned.'),
       summary: text('A few sentences for the team about what you did; posted on GitHub.'),
-      text: text('The whole rewritten spec in Markdown, or the result of a task; leave it out for committed work.'),
+      text: text('The whole rewritten spec in Markdown, the text of a review, or the result of a task; leave it out for committed work.'),
+      inSession: bool('true for a spec taken with inSession: agent-mut then runs no critic and calls no model.'),
+      verdict: str('With inSession, for a review: approve or changes.', { enum: ['approve', 'changes'] }),
+      critics: list(
+        {
+          type: 'object',
+          properties: { critic: text('The name of the critic.'), verdict: str('pass or changes.', { enum: ['pass', 'changes'] }), text: text('What it found.') },
+          required: ['critic', 'verdict', 'text'],
+          additionalProperties: false,
+        },
+        'With inSession: the verdict of every critic of the column, which the session ran.',
+      ),
       tokensIn: int('Tokens the model read, when you know them.', 0),
       tokensOut: int('Tokens the model wrote, when you know them.', 0),
       cost: { type: 'number', description: 'Cost in USD, when you know it.', minimum: 0 },

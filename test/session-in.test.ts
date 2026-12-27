@@ -1,0 +1,254 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import type { CommandContext } from '../src/cli/commands.ts';
+import { work } from '../src/cli/commands.ts';
+import { HELP } from '../src/cli/help.ts';
+import { Store } from '../src/core/store.ts';
+import type { PullRequest, PullRequestStatus } from '../src/github/gh.ts';
+import { syncAll } from '../src/github/sync.ts';
+import { noopLangfuse } from '../src/langfuse.ts';
+import { createTools } from '../src/mcp/tools.ts';
+import { Bus } from '../src/bus/bus.ts';
+import { FakeLlm, ReviewGitHub, tempProject, workspace } from './helpers.ts';
+
+const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+/** GitHub whose pull requests are those that were opened, at the head that the bare repository has. */
+class Hub extends ReviewGitHub {
+  private readonly origin: string;
+  constructor(origin: string) {
+    super();
+    this.origin = origin;
+  }
+  private headOf(branch: string): string {
+    return git(this.origin, 'rev-parse', `refs/heads/${branch}`);
+  }
+  override async createPullRequest(input: { head: string; base: string; title: string; body: string }): Promise<{ url: string }> {
+    const made = await super.createPullRequest(input);
+    if (!this.open.some((pr) => pr.head === input.head)) this.open.push({ ...input, number: this.pullRequests.length, url: made.url, headOid: '', draft: false, fork: false });
+    return made;
+  }
+  override async pullRequestsClosing(issue: number): Promise<PullRequest[]> {
+    const found = await super.pullRequestsClosing(issue);
+    return found.filter((pr) => this.pullRequestStates.get(pr.number) !== 'merged').map((pr) => ({ ...pr, headOid: this.headOf(pr.head) }));
+  }
+  override async pullRequestStatus(number: number): Promise<PullRequestStatus> {
+    const pr = this.open.find((p) => p.number === number)!;
+    return { headOid: this.headOf(pr.head), mergeable: true, checks: 'none', ...this.statuses.get(number) };
+  }
+}
+
+/** A flow whose Spec, Plan, Build and Review columns have agents, with one spec in `column`. */
+async function board(column = 'spec', critics: string[] = []) {
+  const origin = tempProject();
+  git(origin, 'init', '-q', '--bare', '-b', 'main');
+  const dir = tempProject();
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'user.email', 'dev@example.com');
+  git(dir, 'config', 'user.name', 'Dev');
+  writeFileSync(join(dir, '.gitignore'), '.agent-mut/\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'first');
+  git(dir, 'remote', 'add', 'origin', origin);
+  git(dir, 'push', '-q', '-u', 'origin', 'main');
+
+  const github = new Hub(origin);
+  const { store } = workspace({ dir, github });
+  const agent = (name: string, tools: Array<'read' | 'edit' | 'publish' | 'review' | 'merge'>) => store.saveAgent({ name, description: `The ${name}.`, instructions: `Be the ${name}.`, tools, dirty: true });
+  agent('writer', []);
+  agent('builder', ['read', 'edit', 'publish']);
+  agent('reviewer', ['read', 'review', 'merge']);
+  if (critics.length > 0) store.saveAgent({ name: 'checker', description: 'Criticizes.', instructions: 'Judge it.', tools: [], role: 'critic', dirty: true });
+  const agents: Record<string, string> = { spec: 'writer', plan: 'writer', build: 'builder', review: 'reviewer' };
+  store.setFlow({ ...store.flow, columns: store.flow.columns.map(({ agent: _agent, ...c }) => ({ ...c, ...(agents[c.id] ? { agent: agents[c.id] } : {}), ...(c.id === column && critics.length > 0 ? { critics } : {}) })) }, { dirty: true });
+  const id = store.createSpec({ title: 'Greet', column, body: 'Text.' }).id;
+  await syncAll(store, github);
+  const issue = store.getSpec(id)!.issue!;
+  /** Any call of it fails: it has no answer and no worker. */
+  const llm = new FakeLlm();
+
+  /** One `agent-mut work …`, as a process of its own: it loads the workspace from the files. */
+  const run = async (args: string[], values: Record<string, string | boolean> = {}) => {
+    const fresh = new Store(dir);
+    const ctx = {
+      values,
+      positionals: ['work', ...args],
+      store: fresh,
+      github,
+      langfuse: noopLangfuse,
+      newLlm: () => llm,
+      shareNow: async () => void (await syncAll(fresh, github)),
+    } as unknown as CommandContext;
+    let out = '';
+    let err = '';
+    const code = await work(ctx, {}, (text) => (out += text), (text) => (err += text));
+    return { code, out, err };
+  };
+  /** A successful command with `--in-session`, answering its JSON. */
+  const ok = async (args: string[], values: Record<string, string> = {}) => {
+    const done = await run(args, { 'in-session': true, json: true, ...values });
+    assert.equal(done.code, 0, done.err);
+    return JSON.parse(done.out);
+  };
+  const file = (content: string): string => {
+    const path = join(tempProject(), 'in.txt');
+    writeFileSync(path, content);
+    return path;
+  };
+  const spec = () => new Store(dir).getSpec(id)!;
+  return { dir, github, issue, ref: String(issue), llm, run, ok, file, spec };
+}
+
+/** Takes the card in Build, commits and hands it in: it ends in Review with an open pull request. */
+async function built(s: Awaited<ReturnType<typeof board>>) {
+  const brief = await s.ok(['take', s.ref]);
+  const path = brief.checkout.path as string;
+  writeFileSync(join(path, 'hello.txt'), 'hello\n');
+  git(path, 'add', '-A');
+  git(path, 'commit', '-q', '-m', 'hello');
+  const handed = await s.ok(['hand-in', s.ref], { claim: brief.claim, summary: 'Said hello.' });
+  assert.equal(handed.result, 'moved', handed.message);
+  assert.equal(s.spec().column, 'review');
+}
+
+test('the command line alone takes a card from Spec to Done, without an agent or a model call', async () => {
+  const s = await board('spec');
+  assert.equal((await s.ok(['next'])).specs[0].handIn, 'spec');
+  for (const text of ['The spec.', 'The spec.\n\n## Plan\nSay hello.']) {
+    const brief = await s.ok(['take', s.ref]);
+    assert.equal((await s.ok(['hand-in', s.ref], { claim: brief.claim, summary: 'Wrote it.', 'text-file': s.file(text) })).result, 'moved');
+  }
+  await built(s);
+  assert.equal((await s.ok(['next'])).specs[0].handIn, 'review');
+  const review = await s.ok(['take', s.ref]);
+  assert.equal(review.agent.instructions, 'Be the reviewer.');
+  assert.equal(review.review.pullRequest.number, 1);
+  assert.match(review.review.diffRange, /^origin\/main\.\.\.[0-9a-f]{40}$/);
+  const handed = await s.ok(['hand-in', s.ref], { claim: review.claim, summary: 'Reviewed.', verdict: 'approve', 'text-file': s.file('Fine.') });
+  assert.equal(handed.result, 'moved', handed.message);
+
+  assert.equal(s.spec().column, 'done');
+  assert.deepEqual(s.github.merged.map((m) => m.number), [1]);
+  assert.match(s.github.reviews[0]!.body, /Approved at `\w{7}`\. Reviewed\.\n\nFine\./);
+  assert.deepEqual([s.llm.requests.length, s.llm.workRequests.length], [0, 0]);
+  for (const entry of new Store(s.dir).steps()) {
+    assert.equal(entry.kind, 'step');
+    assert.ok(entry.kind === 'step' && entry.peer !== undefined && !entry.modelCalls);
+  }
+});
+
+test('a review with `changes` posts the findings and moves the card to Build', async () => {
+  const s = await board('build');
+  await built(s);
+  const review = await s.ok(['take', s.ref]);
+  const handed = await s.ok(['hand-in', s.ref], { claim: review.claim, summary: 'Reviewed.', verdict: 'changes', 'text-file': s.file('No test.') });
+  assert.equal(handed.result, 'moved', handed.message);
+  assert.equal(s.spec().column, 'build');
+  assert.equal(s.github.merged.length, 0);
+  assert.ok(s.github.remoteComments.some((c) => JSON.stringify(c).includes('No test.')));
+  assert.deepEqual([s.llm.requests.length, s.llm.workRequests.length], [0, 0]);
+});
+
+test('an approval is refused after a push since the take, and nothing is posted or merged', async () => {
+  const s = await board('build');
+  await built(s);
+  const review = await s.ok(['take', s.ref]);
+  const path = review.checkout.path as string;
+  writeFileSync(join(path, 'late.txt'), 'late\n');
+  git(path, 'add', '-A');
+  git(path, 'commit', '-q', '-m', 'late');
+  git(path, 'push', '-q', 'origin', review.checkout.branch);
+  const refused = await s.run(['hand-in', s.ref], { 'in-session': true, claim: review.claim, summary: 'Reviewed.', verdict: 'approve', 'text-file': s.file('Fine.') });
+  assert.equal(refused.code, 1);
+  assert.match(refused.err, /^The request was refused\. .*changed since your take.*Nothing was changed\./);
+  assert.deepEqual([s.github.merged.length, s.github.reviews.length], [0, 0]);
+});
+
+test('a missing critic verdict is refused, `changes` keeps the column and `pass` moves the card', async () => {
+  const s = await board('plan', ['checker']);
+  const brief = await s.ok(['take', s.ref]);
+  assert.deepEqual(brief.critics, [{ name: 'checker', description: 'Criticizes.', instructions: 'Judge it.' }]);
+  const hand = (text: string, critics?: string) =>
+    s.run(['hand-in', s.ref], { 'in-session': true, json: true, claim: brief.claim, summary: 'Planned.', 'text-file': s.file(text), ...(critics ? { 'critics-file': s.file(critics) } : {}) });
+  const missing = await hand('First.');
+  assert.equal(missing.code, 1);
+  assert.match(missing.err, /lacks the verdict of the critic "checker"/);
+  assert.equal(s.spec().body, 'Text.');
+
+  const changes = await hand('First.', JSON.stringify([{ critic: 'checker', verdict: 'changes', text: 'Name the risks.' }]));
+  assert.equal(JSON.parse(changes.out).result, 'changes', changes.err);
+  assert.equal(s.spec().column, 'plan');
+  const passed = await hand('Second.', JSON.stringify([{ critic: 'checker', verdict: 'pass', text: 'Fine.' }]));
+  assert.equal(JSON.parse(passed.out).result, 'moved', passed.err);
+  assert.equal(s.spec().column, 'build');
+  assert.equal(s.llm.requests.length, 0);
+});
+
+test('a hand-in in the other mode than its take is refused, and the matching one then succeeds', async () => {
+  for (const inSession of [true, false]) {
+    const s = await board('plan');
+    const taken = await s.run(['take', s.ref], { 'in-session': inSession, json: true });
+    const { claim } = JSON.parse(taken.out);
+    const values = { claim, summary: 'Planned.', 'text-file': s.file('The plan.') };
+    const writes = s.github.counts.writes;
+    const refused = await s.run(['hand-in', s.ref], { ...values, 'in-session': !inSession });
+    assert.equal(refused.code, 1);
+    assert.match(refused.err, /^The request was refused\. .*--in-session.*Nothing was changed\./);
+    assert.equal(s.github.counts.writes, writes);
+    if (inSession) assert.equal((await s.run(['hand-in', s.ref], { ...values, 'in-session': true })).code, 0);
+    else assert.equal((await s.run(['give-up', s.ref], { claim, reason: 'later' })).code, 0);
+  }
+});
+
+test('without --in-session a review column is not offered', async () => {
+  const s = await board('review');
+  assert.equal((await s.run(['next'])).out, 'Nothing to take.\n');
+  assert.match((await s.run(['take', s.ref])).err, /has no agent that rewrites the spec or commits/);
+});
+
+test('`work` is in the help, and a failure has the standard wording', async () => {
+  for (const verb of ['next', 'take', 'hand-in', 'give-up']) assert.ok(HELP.includes(`agent-mut work ${verb}`), verb);
+  const s = await board('plan');
+  const failed = await s.run(['take', '999']);
+  assert.equal(failed.code, 1);
+  assert.equal(failed.err, 'The request was refused. There is no spec "999"; agent-mut work next lists what you may take. Nothing was changed. Check what you asked for and try again.\n');
+});
+
+test('a review handed in over MCP gives the same result as on the command line', async () => {
+  for (const verdict of ['approve', 'changes']) {
+    const results = [];
+    for (const front of ['cli', 'mcp']) {
+      const s = await board('build');
+      await built(s);
+      if (front === 'cli') {
+        const review = await s.ok(['take', s.ref]);
+        const handed = await s.ok(['hand-in', s.ref], { claim: review.claim, summary: 'Reviewed.', verdict, 'text-file': s.file('Seen.') });
+        results.push([handed.result, handed.message, s.spec().column, s.github.merged.length]);
+        continue;
+      }
+      const tools = createTools({
+        projectDir: s.dir,
+        port: 1,
+        github: s.github,
+        newLlm: () => s.llm,
+        apiKeySet: false,
+        langfuse: noopLangfuse,
+        reader: undefined,
+        share: async (store) => void (await syncAll(store, s.github)),
+        newBus: () => new Bus({ github: s.github, dir: join(s.dir, '.agent-mut'), id: 'p-mcp', harness: 'codex', host: 'host', clock: () => s.github.now() }),
+      });
+      const call = async (name: string, args: Record<string, string | boolean>) => {
+        const answer = await tools.call(`agent_mut_${name}`, args, 'mcp:test')!;
+        assert.equal(answer.isError, undefined, answer.content[0]!.text);
+        return answer.structuredContent;
+      };
+      const review = await call('take', { spec: s.ref, inSession: true });
+      const handed = await call('hand_in', { spec: s.ref, claim: review.claim as string, summary: 'Reviewed.', verdict, text: 'Seen.', inSession: true });
+      results.push([handed.result, handed.message, s.spec().column, s.github.merged.length]);
+    }
+    assert.deepEqual(results[0], results[1]);
+  }
+});

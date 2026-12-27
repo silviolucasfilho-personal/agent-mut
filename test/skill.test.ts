@@ -7,7 +7,7 @@ import { ACTIONS, actionNames } from '../src/agents/action-registry.ts';
 import type { ActionDef } from '../src/agents/action-registry.ts';
 import { MCP_WORDS, SKILL_WORDS, agentRules } from '../src/agents/agent-rules.ts';
 import { HARNESSES } from '../src/agents/harness.ts';
-import { generateSkill, skillInstall, skillTargets } from '../src/cli/skill.ts';
+import { generateSkill, generateWorkSkill, skillInstall, skillTargets } from '../src/cli/skill.ts';
 import { INSTRUCTIONS } from '../src/mcp/server.ts';
 
 const fake = (description: string): ActionDef => ({ description, input: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }, example: { id: 'x' } });
@@ -98,6 +98,31 @@ test('--harness limits the writes; a harness without a mechanism writes nothing;
   const unknown = skillInstall({ cwd, home, harness: 'nope', global: false });
   assert.equal(unknown.code, 1);
   assert.match(unknown.stderr, /Valid ids: claude, pi/);
+});
+
+test("the repository's own agent-mut-work skill is the generated one, and install writes it", () => {
+  const committed = readFileSync(new URL('../.claude/skills/agent-mut-work/SKILL.md', import.meta.url), 'utf8');
+  // Run `node bin/agent-mut.ts skill install` after a change to src/cli/skill-work-template.md.
+  assert.equal(committed, generateWorkSkill());
+  const { cwd, home } = dirs();
+  skillInstall({ cwd, home, global: true });
+  for (const root of [cwd, home]) assert.equal(readFileSync(join(root, '.claude', 'skills', 'agent-mut-work', 'SKILL.md'), 'utf8'), committed);
+});
+
+test('the agent-mut-work skill says how to take, hand in, review and criticize, and what never to do', () => {
+  // Without the line breaks of the text.
+  const text = generateWorkSkill().replace(/\s+/g, ' ');
+  const parts = [
+    '"work on #12"', '"take the next card"', '"work the board"',
+    'work next --in-session', 'work take <spec> --in-session', 'work hand-in <spec> --claim <id> --in-session', 'work give-up <spec>',
+    'done, is marked "human needed", or a command is refused',
+    'Never call `spec.run`, `run start` or `spec.move`', 'Never edit `.agent-mut/`', 'Never merge with `gh`',
+    'which column the card is in and what agent-mut answered',
+    'the pull request, its diff range', '--verdict approve|changes', '--text-file', '--critics-file',
+    'fresh subagent when this harness has one', 'The builder and the reviewer were the same session',
+    'run each of them on your work before you hand in',
+  ];
+  for (const part of parts) assert.ok(text.includes(part), part);
 });
 
 test("the repository's own skill is the generated one, with the guidance of the template", () => {

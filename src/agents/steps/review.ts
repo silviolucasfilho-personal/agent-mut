@@ -64,15 +64,17 @@ const CANNOT_MERGE = 'GitHub cannot merge it as it is (conflicts, or not ready y
 /**
  * Merges the pull request's base branch into the spec's branch, in a worktree of its own, and pushes it.
  * A conflict goes to the building agent. Returns what happened for the report, or a reason to stop.
- * Nothing is reported for a branch that is already up to date.
+ * Nothing is reported for a branch that is already up to date. Without `resolve` no agent and no model is used: a
+ * conflict stops the merge.
  */
-async function mergeBaseIntoBranch(
+export async function mergeBaseIntoBranch(
   context: Context,
   spec: Spec,
   column: Column,
   pullRequest: PullRequest,
   run: AgentRun,
   report: (note: string) => void,
+  resolve = true,
 ): Promise<{ stop?: string }> {
   const { store, llm } = context;
   const index = store.flow.columns.findIndex((c) => c.id === column.id);
@@ -99,10 +101,11 @@ async function mergeBaseIntoBranch(
     const message = `Merge branch '${base}' into ${pullRequest.head}\n`;
     let how = 'cleanly';
     if (merge.result === 'conflicted') {
-      if (!resolver) {
+      if (!resolver || !resolve) {
         await checkout.abortMerge();
         merging = false;
-        const why = `Merging \`${base}\` into the branch conflicted in ${merge.files.join(', ')}, and no agent in the flow can resolve it. The merge was abandoned.`;
+        const who = resolve ? 'no agent in the flow can resolve it' : 'agent-mut resolves no conflict for a session';
+        const why = `Merging \`${base}\` into the branch conflicted in ${merge.files.join(', ')}, and ${who}. The merge was abandoned.`;
         report(why);
         return { stop: why };
       }
@@ -164,15 +167,19 @@ async function mergeBaseIntoBranch(
   }
 }
 
+/** Queues the reviewer's note as a comment on the spec's issue, and logs it. */
+export function reviewNote(context: Context, spec: Spec, agent: AgentDef, note: string): void {
+  const { store } = context;
+  const latest = store.getSpec(spec.id);
+  if (!latest) return;
+  store.saveSpec({ ...latest, dirty: true, updatedAt: now(), pendingComments: [...latest.pendingComments, `**${agent.name}** (agent-mut agent): ${note}`] });
+  logStep(context, agent.name, `reviewed "${latest.title}": ${note}`, context.traceId);
+}
+
 /** The agent reviews the spec's pull request. agent-mut posts the review, and merges only when allowed. */
 export async function reviewPullRequest(context: Context, spec: Spec, column: Column, agent: AgentDef, run: AgentRun): Promise<AgentOutcome> {
   const { store, llm, github } = context;
-  const say = (note: string): void => {
-    const latest = store.getSpec(spec.id);
-    if (!latest) return;
-    store.saveSpec({ ...latest, dirty: true, updatedAt: now(), pendingComments: [...latest.pendingComments, `**${agent.name}** (agent-mut agent): ${note}`] });
-    logStep(context, agent.name, `reviewed "${latest.title}": ${note}`, context.traceId);
-  };
+  const say = (note: string): void => reviewNote(context, spec, agent, note);
   if (!github) throw new GitHubNotFoundError('no GitHub repository is connected, so there is no pull request to review');
   if (spec.issue === undefined) throw new GitHubNotFoundError('the spec has no issue yet, so no pull request can refer to it');
   const issue = spec.issue;
@@ -254,7 +261,28 @@ export async function reviewPullRequest(context: Context, spec: Spec, column: Co
   // A stop before the review is posted leaves nothing on the pull request, and nothing merged.
   if (run.signal?.aborted) throw new Error('stopped before the review was posted');
 
-  const approved = verdict === 'approve';
+  const concluded = await concludeReview(context, spec, agent, run, { pullRequest, oid, files, approved: verdict === 'approve', comment });
+  return { ok: true, ...concluded, ...asked, denied };
+}
+
+/** A review that was given: the pull request, the commit and files that were reviewed, and what the reviewer said. */
+export interface GivenReview {
+  pullRequest: PullRequest;
+  oid: string;
+  files: string[];
+  approved: boolean;
+  comment: string;
+}
+
+/**
+ * What follows a verdict, whoever gave it: the merge of an approved pull request when the rules allow, the review on the
+ * pull request and the issue, the label of a rejected one, and the move of a merged spec.
+ */
+export async function concludeReview(context: Context, spec: Spec, agent: AgentDef, run: AgentRun, given: GivenReview) {
+  const { store } = context;
+  const github = context.github!;
+  const { pullRequest, oid, files, approved, comment } = given;
+  const say = (note: string): void => reviewNote(context, spec, agent, note);
   let outcome: string;
   let merged = false;
   let stale = false;
@@ -335,15 +363,12 @@ export async function reviewPullRequest(context: Context, spec: Spec, column: Co
   // A merged spec never carries the mark or its questions, whatever column it was in.
   if (merged) store.setHumanNeeded(spec.id, undefined);
   return {
-    ok: true,
-    verdict: approved ? 'approve' : 'reject',
+    verdict: approved ? ('approve' as const) : ('reject' as const),
     review: comment,
     output: review,
     merged,
     stale,
     reason: merged ? undefined : outcome,
-    ...asked,
-    denied,
     commands,
   };
 }

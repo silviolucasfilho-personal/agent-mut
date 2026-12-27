@@ -29,7 +29,7 @@ import { CHANGE_SCHEMA, NO_SHELL, SPEC_IS_DATA, askOf, failed, isRecord, noteCha
  * that failed (`failed`); an empty answer means every command passed, or the flow declares none.
  * `failure` is set when `block` is a failure message: an error kept the checks from running.
  */
-async function verifyChange(context: Context, spec: Spec, agent: AgentDef, checkout: Checkout): Promise<{ block?: string; failure?: string; failed?: CheckStep }> {
+export async function verifyChange(context: Context, spec: Spec, agent: AgentDef, checkout: Checkout): Promise<{ block?: string; failure?: string; failed?: CheckStep }> {
   const { store } = context;
   // Each command is a `run-command` below `run-install` or `run-checks` in the step's trace.
   const observer = checksObserver(context.trace);
