@@ -10,7 +10,7 @@ import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, NO_SCREENS, SAVE_SCREEN_BUTTON, generatedComponents } from '../src/agents/dashboard.ts';
 import type { Runtime } from '../src/agents/runtime.ts';
 import { invalidScreen, missingItem, refusedRequest } from '../src/core/failures.ts';
-import { SCREEN_NAME_EMPTY, SCREEN_NAME_LONG, ViewStore, screenNameTaken, viewsDir } from '../src/core/views.ts';
+import { SCREEN_NAME_EMPTY, SCREEN_NAME_LONG, ViewStore, screenNameTaken, unopenableFailure, viewsDir } from '../src/core/views.ts';
 import type { Store } from '../src/core/store.ts';
 import { FakeLlm, NoModelLlm, settle, tempProject, workspace } from './helpers.ts';
 
@@ -512,10 +512,10 @@ test('saving, renaming, opening and deleting a screen leave what is typed in oth
 
 const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
 
-function cli(cwd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+function cli(cwd: string, args: string[], env: Record<string, string> = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     // Port 1: no workspace answers there, so the command reads the files.
-    const child = execFile('node', [bin, ...args, '--port', '1', '--no-github'], { cwd, env: { ...process.env, AGENT_MUT_LANGFUSE: 'off' } }, (error, stdout, stderr) => {
+    const child = execFile('node', [bin, ...args, '--port', '1', '--no-github'], { cwd, env: { ...process.env, AGENT_MUT_LANGFUSE: 'off', AGENT_MUT_DEBUG: '', ...env } }, (error, stdout, stderr) => {
       resolve({ code: error ? Number((error as { code?: number }).code ?? 1) : 0, stdout, stderr });
     });
     // `spec new` reads the body from stdin: an empty one.
@@ -548,4 +548,25 @@ test('agent-mut screens lists the saved screens, and render --screen shows one b
   assert.equal(unknown.stderr, `${missingItem({ outcome: 'nothing' }, 'screen', 'Nope').text}\n`);
   assert.equal(unknown.stdout, '');
   assert.equal(views.list().length, 1);
+});
+
+test('agent-mut screens shows a screen that cannot be opened with the message of the Screens tab and exits with 0; the raw problem is on stderr only with AGENT_MUT_DEBUG=1', async () => {
+  const dir = tempProject();
+  const folder = join(dir, '.agent-mut', 'views', 'screens');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'good.json'), JSON.stringify({ name: 'Specs table', source: 'chat', savedAt: '2026-01-01T00:00:00.000Z', components: table }));
+  writeFileSync(join(folder, 'html.json'), JSON.stringify({ name: 'Html', source: 'ask', savedAt: '2026-01-02T00:00:00.000Z', components: [{ id: 'root', component: 'Html', html: '<script>' }] }));
+  const problem = '"root": unknown component "Html"';
+  const message = unopenableFailure('Html', `cannot be opened: ${problem}.`).text;
+  assert.equal(message, 'The screen "Html" could not be built. The screen uses a kind of part that does not exist. Nothing was changed. Try again, or ask for the screen in other words.');
+
+  const listed = await cli(dir, ['screens']);
+  assert.equal(listed.code, 0, listed.stderr);
+  assert.equal(listed.stdout, `Specs table  saved 2026-01-01 00:00 UTC  from the chat\nHtml  saved 2026-01-02 00:00 UTC  from the Ask box  ${message}\n`);
+  assert.equal(listed.stderr, '');
+
+  const loud = await cli(dir, ['screens'], { AGENT_MUT_DEBUG: '1' });
+  assert.equal(loud.code, 0, loud.stderr);
+  assert.equal(loud.stdout, listed.stdout);
+  assert.equal(loud.stderr.split(problem).length, 2, loud.stderr);
 });

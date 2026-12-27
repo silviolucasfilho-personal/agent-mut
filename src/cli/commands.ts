@@ -22,7 +22,7 @@ import { insightsJson } from '../core/insights.ts';
 import { insightsText } from '../agents/views/insights.ts';
 import type { Store } from '../core/store.ts';
 import { stripLocalPaths, useProjectPaths } from '../core/local-paths.ts';
-import { ViewStore, savedAtLabel, sourceLabel, viewsDir } from '../core/views.ts';
+import { ViewStore, savedAtLabel, sourceLabel, unopenableFailure, viewsDir } from '../core/views.ts';
 import { GitHubRateLimitError } from '../github/gh.ts';
 import type { GitHub } from '../github/gh.ts';
 import { PlainRefusal, Refusal, UnsettledRefusal } from '../core/refusal.ts';
@@ -537,12 +537,12 @@ function withoutHistory(view: SurfaceView): SurfaceView {
 
 /**
  * `agent-mut screens`: the saved screens of `.agent-mut/views/screens/`, the oldest first, one line each: name, when it
- * was saved and where it came from; a file that cannot be opened has its note. A running workspace writes the same
- * files, so they are read directly.
+ * was saved and where it came from; a file that cannot be opened has the message that the Screens tab shows. A running
+ * workspace writes the same files, so they are read directly.
  */
 export async function screens(ctx: CommandContext): Promise<number> {
   const { store } = ctx;
-  // The note is printed; the running workspace logs a refused file itself.
+  // The store hands the raw problem to the held detail (`report.ts`); the running workspace logs a refused file itself.
   const entries = new ViewStore(viewsDir(store.dir)).list();
   if (entries.length === 0) {
     process.stdout.write('No screen is saved yet.\n');
@@ -550,7 +550,7 @@ export async function screens(ctx: CommandContext): Promise<number> {
   }
   for (const entry of entries) {
     const saved = savedAtLabel(entry.savedAt);
-    const parts = [entry.name, saved ? `saved ${saved}` : 'saved', `from ${sourceLabel(entry.source)}`, ...(entry.note ? [entry.note] : [])];
+    const parts = [entry.name, saved ? `saved ${saved}` : 'saved', `from ${sourceLabel(entry.source)}`, ...(entry.note ? [unopenableFailure(entry.name, entry.note).text] : [])];
     process.stdout.write(`${parts.join('  ')}\n`);
   }
   return 0;
