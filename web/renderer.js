@@ -322,7 +322,11 @@ function fire(action, component, scope, surface, extra = {}) {
   const eventSpec = action?.event;
   if (!eventSpec || typeof eventSpec.name !== 'string') return;
   // The Close and Cancel buttons of a panel close it as its ✕ does, without waiting for the server.
-  if (eventSpec.name === 'surface.close') return closeSurface(resolve(eventSpec.context ?? {}, scope, surface)?.surfaceId ?? surface.id);
+  if (eventSpec.name === 'surface.close') {
+    const given = resolve(eventSpec.context ?? {}, scope, surface) ?? {};
+    const surfaceId = given.surfaceId ?? surface.id;
+    return closeSurface(surfaceId, { surface, componentId: component.id, context: { ...given, ...extra, surfaceId } });
+  }
   surface.record = readPage(surface.record, surface.page);
   // Cancel and Discard of Customize also discard the request that was typed.
   if (eventSpec.name === 'screens.discard') forgetFields(surface, Object.keys(surface.record).filter((key) => surface.record[key].pointer === '/customize/request'));
@@ -1119,15 +1123,21 @@ function deleteSurface(surfaceId) {
   queueMicrotask(drawFailures);
 }
 
-/** Closes a surface at once, so that nobody is stuck behind a modal, and asks the agents to close theirs. */
-function closeSurface(surfaceId) {
-  const surface = surfaces.get(surfaceId);
+/**
+ * Closes a surface at once, so that nobody is stuck behind a modal, and asks the agents to close theirs. `from` is the
+ * button of a surface that closes it: the action is sent as that button's, also for a surface that is not open here.
+ * The app is never taken off the page or recorded as closed: the agents refuse to close it.
+ */
+function closeSurface(surfaceId, from) {
+  const open = surfaces.get(surfaceId);
   if (surfaceId === CHAT_SURFACE) saveOpen(store, false);
-  if (!surface) return;
-  closes.add(surfaceId, identity.startId);
-  closedHere.add(surfaceId);
-  deleteSurface(surfaceId);
-  sendAction(surface, 'renderer', 'surface.close', { surfaceId });
+  if (open && surfaceId !== APP_SURFACE) {
+    closes.add(surfaceId, identity.startId);
+    closedHere.add(surfaceId);
+    deleteSurface(surfaceId);
+  }
+  const { surface = open, componentId = 'renderer', context = { surfaceId } } = from ?? {};
+  if (surface) sendAction(surface, componentId, 'surface.close', context);
 }
 
 // Escape closes the topmost modal only; with no modal open it does nothing.

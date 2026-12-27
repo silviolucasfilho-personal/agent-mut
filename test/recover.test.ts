@@ -103,6 +103,9 @@ test('a pending close outlives the page and a restart, but that of a generated s
   assert.equal(closes.has('chat', 'b'), true);
   closes.remove('chat');
   assert.equal(session.held.size, 0);
+  session.setItem('agent-mut.closing:owner/one', '{"app":"a"}');
+  assert.deepEqual(pendingCloses(session, 'owner/one').ids('a'), []);
+  assert.equal(session.held.size, 0);
 });
 
 /** A page of the start `a` and a server that answers with `server`; `down` requests fail first. */

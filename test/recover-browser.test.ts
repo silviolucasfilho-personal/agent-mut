@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
+import type { Json } from '../src/a2ui/protocol.ts';
 import { STALE_PAGE } from '../src/server.ts';
 import { CONNECTION_LOST, UNEXPECTED } from '../web/failures.js';
 import { CHAT, FIELD, SELECTED, closeChat, drawnAgain, listen, markApp, open, openChat, select, serve, skip, sleep, stop, withBrowser } from './browser.ts';
@@ -111,7 +112,102 @@ test('a refused or failed close stays closed through recovery, a restart and a r
   }
 });
 
-test('a chat message that is refused goes back into the field', { skip, timeout: 60_000 }, async () => {
+const press = (tab: Tab, id: string): Promise<unknown> => tab.run(`document.querySelector('[data-key="${id}|"]').click()`);
+const SETTINGS = `document.querySelector('[data-surface-type="settings"]')`;
+
+test('a button that closes the app leaves it on the page', { skip, timeout: 60_000 }, async () => {
+  let server = await serve(tempProject());
+  await withBrowser([() => server.stop()], async (browser) => {
+    const tab = await open(browser, server.url);
+    const close = (context: Record<string, string> = {}): Json => ({ event: { name: 'surface.close', context } });
+    server.app.surfaces.create('gen_test', [
+      { id: 'root', component: 'Column', children: ['away', 'other'] },
+      { id: 'away_label', component: 'Text', text: 'Away' },
+      { id: 'away', component: 'Button', child: 'away_label', action: close({ surfaceId: 'app' }) },
+      // A panel that is not open: the server is still asked, with all of the button's context.
+      { id: 'other_label', component: 'Text', text: 'Other' },
+      { id: 'other', component: 'Button', child: 'other_label', action: close({ surfaceId: 'health', why: 'done' }) },
+    ]);
+    // A button of the app itself that names no surface.
+    server.app.surfaces.updateComponents('app', [
+      { id: 'implied_label', component: 'Text', text: 'Leave the app' },
+      { id: 'settings_button', component: 'Button', child: 'implied_label', action: close() },
+    ]);
+    await tab.wait(`document.querySelector('[data-key="away|"]') && document.body.textContent.includes('Leave the app')`);
+    await sleep(200);
+    await wrapFetch(tab, '(real, url, options) => real(url, options)');
+    const stored = `Object.keys(sessionStorage).filter((key) => key.startsWith('agent-mut.closing:')).length`;
+    const appShown = `document.querySelector('#app [role=tablist]') !== null`;
+
+    await press(tab, 'away');
+    await tab.wait(`document.body.textContent.includes('This part of the app cannot be closed.')`);
+    await press(tab, 'settings_button');
+    await press(tab, 'other');
+    await tab.wait(`window.posted.length === 3`);
+    assert.equal(await tab.run(appShown), true);
+    assert.equal(await tab.run(stored), 0);
+    assert.deepEqual(await tab.run(`window.posted.map((action) => [action.surfaceId, action.sourceComponentId, action.context])`), [
+      ['gen_test', 'away', { surfaceId: 'app' }],
+      ['app', 'settings_button', { surfaceId: 'app' }],
+      ['gen_test', 'other', { surfaceId: 'health', why: 'done' }],
+    ]);
+
+    // Nor with a server that does not answer, nor by a record of an earlier page.
+    await server.stop();
+    await press(tab, 'away');
+    await tab.wait(note(CONNECTION_LOST));
+    assert.equal(await tab.run(appShown), true);
+    assert.equal(await tab.run(stored), 0);
+    server = await serve(tempProject());
+    const again = await open(browser, server.url);
+    await again.run(`fetch('/api/state').then((response) => response.json()).then((state) => sessionStorage.setItem('agent-mut.closing:' + state.repo, JSON.stringify({ app: state.startId })))`);
+    await again.run('window.marker = 1');
+    await again.navigate(server.url);
+    await again.wait(`window.marker === undefined && ${appShown}`);
+  });
+});
+
+test("a panel's own Close button closes it at once, also when the server does not take the close", { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  let server = await serve(dir);
+  await withBrowser([() => server.stop()], async (browser) => {
+    const tab = await open(browser, server.url);
+    const openSettings = async (): Promise<void> => {
+      await press(tab, 'settings_button');
+      await tab.wait(SETTINGS);
+    };
+
+    // The close fails: the panel stays closed, and after a reload the server is asked again.
+    await openSettings();
+    await wrapFetch(tab, BREAK_CLOSE);
+    await tab.run(`window.mode = 'fail'`);
+    await markApp(tab);
+    await press(tab, 'settings_close');
+    assert.equal(await tab.run(`!${SETTINGS}`), true, 'at once');
+    await drawnAgain(tab);
+    await sleep(500);
+    assert.equal(await tab.run(`!${SETTINGS}`), true);
+    assert.equal(server.app.surfaces.has('settings'), true);
+    await tab.run('window.marker = 1');
+    await tab.navigate(server.url);
+    await tab.wait(`window.marker === undefined && document.querySelector('#app [role=tablist]')`);
+    await until(() => !server.app.surfaces.has('settings'));
+    assert.equal(await tab.run(`!${SETTINGS}`), true);
+
+    // The server is stopped.
+    await openSettings();
+    await server.stop();
+    await press(tab, 'settings_close');
+    assert.equal(await tab.run(`!${SETTINGS}`), true, 'at once');
+    await tab.wait(note(CONNECTION_LOST));
+    server = await serve(dir, server.port);
+    await sleep(2000);
+    assert.equal(await tab.run(`!${SETTINGS}`), true);
+    await openSettings();
+  });
+});
+
+test('a chat message that is refused goes back into the field',{ skip, timeout: 60_000 }, async () => {
   const server = await serve(tempProject());
   await withBrowser([server.stop], async (browser) => {
     const tab = await open(browser, server.url);

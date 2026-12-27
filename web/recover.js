@@ -12,8 +12,10 @@ export const RETRY_MS = 3000;
 /** The sessionStorage key of the start id the page was last reloaded for. */
 export const RELOADED_KEY = 'agent-mut.reloaded';
 
-/** Surface ids of generated screens are counted from 1 by each start of the app (`GENERATED_PREFIX` of the server). */
+/** The surface id of a generated screen is this and the time it was made (`showGenerated` of the server). */
 const GENERATED_PREFIX = 'gen_';
+/** The surface of the app itself (`APP_SURFACE` of the server), which is never closed. */
+const APP_SURFACE = 'app';
 
 /** The answer of the state request, or an error when it is none. */
 export function stateOf(body) {
@@ -97,8 +99,8 @@ export function createRecovery({ identity, requestState, requestSnapshot, rebuil
 
 /**
  * The panels closed on this page that the server has not closed yet, by surface id, kept in the sessionStorage under
- * the repository name. A generated screen of an earlier start is gone with it, and its id is used again, so its record
- * is dropped.
+ * the repository name. A generated screen is not kept over a restart, so the record of one closed in an earlier start
+ * is dropped, as is a record of the app.
  */
 export function pendingCloses(storage, repo) {
   const key = `agent-mut.closing:${repo}`;
@@ -118,7 +120,7 @@ export function pendingCloses(storage, repo) {
     }
   };
   const ids = (startId) => {
-    const gone = Object.keys(held).filter((id) => id.startsWith(GENERATED_PREFIX) && held[id] !== startId);
+    const gone = Object.keys(held).filter((id) => id === APP_SURFACE || (id.startsWith(GENERATED_PREFIX) && held[id] !== startId));
     for (const id of gone) delete held[id];
     if (gone.length > 0) save();
     return Object.keys(held);
