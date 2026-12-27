@@ -148,7 +148,9 @@ test('a review with `changes` posts the findings and moves the card to Build', a
   assert.equal(handed.result, 'moved', handed.message);
   assert.equal(s.spec().column, 'build');
   assert.equal(s.github.merged.length, 0);
-  assert.ok(s.github.remoteComments.some((c) => JSON.stringify(c).includes('No test.')));
+  // As for agent-mut's own reviewer: on the pull request, and on the issue with the next sync.
+  assert.match(s.github.reviews[0]!.body, /Changes requested at `\w{7}`\. Reviewed\.\n\nNo test\./);
+  assert.ok(s.github.comments.some((c) => c.number === s.issue && c.body.includes('No test.')));
   assert.deepEqual([s.llm.requests.length, s.llm.workRequests.length], [0, 0]);
 });
 
