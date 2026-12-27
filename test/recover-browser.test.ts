@@ -207,6 +207,23 @@ test("a panel's own Close button closes it at once, also when the server does no
   });
 });
 
+test("a closed agent panel is closed on the server and stays closed after a reload", { skip, timeout: 60_000 }, async () => {
+  const server = await serve(tempProject());
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    const panel = `document.querySelector('[data-surface-type="agent_helper"]')`;
+    server.app.surfaces.create('agent_helper', [{ id: 'root', component: 'Text', text: 'Helper' }], {}, 'helper');
+    await tab.wait(panel);
+    await tab.run(`${panel}.querySelector('.panel-close').click()`);
+    await until(() => !server.app.surfaces.has('agent_helper'));
+    await tab.run('window.marker = 1');
+    await tab.navigate(server.url);
+    await tab.wait(`window.marker === undefined && document.querySelector('#app [role=tablist]')`);
+    await sleep(500);
+    assert.equal(await tab.run(`!${panel}`), true);
+  });
+});
+
 test('a chat message that is refused goes back into the field',{ skip, timeout: 60_000 }, async () => {
   const server = await serve(tempProject());
   await withBrowser([server.stop], async (browser) => {

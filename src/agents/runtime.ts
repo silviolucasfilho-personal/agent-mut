@@ -224,9 +224,12 @@ export class Runtime {
    */
   private async runOwner(owner: string, action: Pick<UserAction, 'name' | 'context'>, context: Context): Promise<boolean> {
     const { store, llm } = context;
+    // The owner of a surface changes nothing by its answer: only a panel closed before it was asked is a change.
+    const applied = (context.changes?.length ?? 0) > 0;
+    const changed: Changed = applied ? { outcome: 'done', changes: context.changes! } : { outcome: 'nothing' };
     const agent = store.getAgent(owner);
     if (!agent) {
-      failAction(context, 'runtime', missingItem({ outcome: 'nothing' }, 'agent', owner));
+      failAction(context, 'runtime', missingItem(changed, 'agent', owner), { applied });
       return false;
     }
     try {
@@ -242,17 +245,15 @@ export class Runtime {
       );
       const reply = (answer as { reply?: unknown } | null)?.reply;
       if (typeof reply !== 'string' || !reply.trim()) {
-        // The owner of a surface changes nothing by its answer.
-        failAction(context, owner, unreadableAnswer({ outcome: 'nothing' }), { detail: `the answer has no reply: ${JSON.stringify(answer)?.slice(0, 500)}` });
+        failAction(context, owner, unreadableAnswer(changed), { applied, detail: `the answer has no reply: ${JSON.stringify(answer)?.slice(0, 500)}` });
         return false;
       }
       store.log(owner, reply.trim().slice(0, 500));
       return true;
     } catch (error) {
-      // The owner of a surface changes nothing by its answer.
-      const known = error instanceof Refusal ? refusalError(error) : error;
-      if (known instanceof FailureError) failAction(context, owner, known.failure, { detail: known.detail });
-      else failAction(context, owner, modelFailure({ outcome: 'nothing' }, error), { detail: error });
+      const known = error instanceof Refusal ? refusalError(error, changed) : error;
+      if (known instanceof FailureError) failAction(context, owner, known.failure, { applied, detail: known.detail });
+      else failAction(context, owner, modelFailure(changed, error), { applied, detail: error });
       return false;
     }
   }
@@ -260,7 +261,8 @@ export class Runtime {
   /**
    * Runs an action. Failures are reported in the interface and the activity log, never thrown.
    * An action from a surface that a user-built agent declared goes to that agent only: the
-   * owner is the one recorded when the surface was registered, and the action name is not used.
+   * owner is the one recorded when the surface was registered, and the action name is not used, but for
+   * `surface.close`: the panel it names is closed first, as for any other surface, and then the owner is told.
    * An action from a generated screen without an owner (the Ask box's or the chat's) runs only when it is in
    * `SCREEN_ACTIONS`; any other is refused, logged and named in the status line.
    * The action shows in the app's `/pendingActions` until it has finished, so the renderer can show the slow ones.
@@ -295,6 +297,14 @@ export class Runtime {
     const owner = action.surfaceId === undefined ? undefined : surfaces.ownerOf(action.surfaceId);
     if (owner !== undefined) {
       try {
+        if (action.name === 'surface.close') {
+          const target = textOf(action.context ?? {}, 'surfaceId', 80);
+          const open = surfaces.has(target);
+          await this.handlers.get(action.name)?.handler(action.context ?? {}, request);
+          // Still there: it cannot be closed, and the handler has said so.
+          if (surfaces.has(target)) return false;
+          if (open) request.changes.push('closed the panel');
+        }
         store.log(owner, `received the action \`${action.name.slice(0, 80)}\` from its interface`);
         const received = { name: action.name, context: action.context ?? {} };
         for (const listener of this.agentListeners) listener(owner, received);

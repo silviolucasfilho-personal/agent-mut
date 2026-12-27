@@ -237,7 +237,7 @@ function drawFailures() {
 /** Writes to the Activity log what was reported while the server could not be reached. */
 function writeReports(reports) {
   for (const report of reports) {
-    postJson('/api/activity', { text: report.text }).then(
+    postJson('/api/activity', { text: report.text, repo: identity.repo }).then(
       (response) => failures.written(report, response.ok),
       () => failures.written(report, false),
     );

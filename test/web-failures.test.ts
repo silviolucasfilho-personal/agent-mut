@@ -343,4 +343,7 @@ test('the server sends the status line of a refusal with the result, and logs a 
   assert.equal(store.activity().filter((entry) => entry.message === CONNECTION_LOST).length, 1);
   assert.equal((await post('/api/activity', { text: 'x' }, { origin: 'http://elsewhere.example' })).status, 403);
   assert.equal((await post('/api/activity', {})).status, 400);
+  // A page of another project that ran at this address.
+  assert.equal((await post('/api/activity', { text: 'of another', repo: 'another' })).status, 409);
+  assert.ok(!store.activity().some((entry) => entry.message === 'of another'));
 });

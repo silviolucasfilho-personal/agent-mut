@@ -278,7 +278,9 @@ export function createApp(options: {
           return send(response, 400, '{"error":"invalid JSON"}');
         }
         if (url.pathname === '/api/activity') {
-          const text = (message as { text?: unknown } | null)?.text;
+          const { text, repo } = (message ?? {}) as { text?: unknown; repo?: unknown };
+          // A page of another project that ran at this address. The same project after a restart is still logged.
+          if (repo !== undefined && repo !== state.repo) return send(response, 409, JSON.stringify({ error: STALE_PAGE, ...state }));
           if (typeof text !== 'string' || !text) return send(response, 400, '{"error":"expected a text"}');
           store.log('renderer', text.slice(0, 1000));
           return send(response, 202, '{}');

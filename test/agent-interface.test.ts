@@ -58,6 +58,30 @@ test('an action on an agent surface never runs a built-in action', async () => {
   assert.equal(store.getSpec(spec.id)?.archived, undefined);
 });
 
+test("surface.close closes an agent's panel and tells its owner, with the button's context", async () => {
+  const llm = new FakeLlm([{ reply: 'closed, then' }]);
+  const { store, surfaces, runtime, act } = workspace({ llm });
+  await build(act, 'helper', screen('surface.close'));
+  const surfaceId = agentSurfaceId('helper');
+
+  await runtime.dispatch({ name: 'surface.close', context: { surfaceId, why: 'done' }, surfaceId });
+  assert.equal(surfaces.has(surfaceId), false);
+  assert.equal(llm.requests.length, 1);
+  assert.match(llm.requests[0]?.prompt ?? '', /"why":"done"/);
+  assert.ok(store.activity().some((entry) => entry.agent === 'helper' && entry.message === 'closed, then'));
+});
+
+test("an agent's panel is closed also when its owner gives no answer", async () => {
+  const { surfaces, runtime, act } = workspace({ llm: new FakeLlm([{}]) });
+  await build(act, 'helper', screen('helper.go'));
+  const surfaceId = agentSurfaceId('helper');
+
+  const results: boolean[] = [];
+  await runtime.dispatch({ name: 'surface.close', context: { surfaceId }, surfaceId }, (applied) => results.push(applied));
+  assert.equal(surfaces.has(surfaceId), false);
+  assert.deepEqual(results, [true]);
+});
+
 test('the assistant still opens a generated panel through the validator', async () => {
   const llm = new FakeLlm([{ reply: 'ok', operations: [{ op: 'showSurface', components: [{ id: 'root', component: 'Html', html: 'x' }] }] }]);
   const { surfaces, act } = workspace({ llm });

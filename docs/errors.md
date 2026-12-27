@@ -174,7 +174,7 @@ A page sends the id of the app's start with each action. A server with another i
 > The request was refused. The app was restarted, or another project now runs at this address. Nothing was changed.
 > Check what you asked for and try again.
 
-This refusal is not written to the Activity log: nothing is written for it. An action that gets no answer within 10
+This refusal is not written to the Activity log. An action that gets no answer within 10
 seconds shows the lost-connection message, and an update of a panel that the page does not have shows the unexpected
 failure. In each case the page then rebuilds itself from the server (`web/recover.js`).
 
