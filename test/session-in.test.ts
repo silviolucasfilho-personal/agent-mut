@@ -114,9 +114,11 @@ async function built(s: Awaited<ReturnType<typeof board>>) {
   assert.equal(s.spec().column, 'review');
 }
 
-test('the command line alone takes a card from Spec to Done, without an agent or a model call', async () => {
-  const s = await board('spec');
-  assert.equal((await s.ok(['next'])).specs[0].handIn, 'spec');
+test('the command line alone takes a card from Backlog to Done, without an agent or a model call', async () => {
+  const s = await board('backlog');
+  const [offer] = (await s.ok(['next'])).specs;
+  assert.deepEqual([offer.column, offer.handIn], ['Backlog', 'spec']);
+  assert.match(offer.why, /the take moves it to Spec$/);
   for (const text of ['The spec.', 'The spec.\n\n## Plan\nSay hello.']) {
     const brief = await s.ok(['take', s.ref]);
     assert.equal((await s.ok(['hand-in', s.ref], { claim: brief.claim, summary: 'Wrote it.', 'text-file': s.file(text) })).result, 'moved');
@@ -138,6 +140,24 @@ test('the command line alone takes a card from Spec to Done, without an agent or
     assert.equal(entry.kind, 'step');
     assert.ok(entry.kind === 'step' && entry.peer !== undefined && !entry.modelCalls);
   }
+});
+
+test('a take that the WIP limit refuses leaves the card in Backlog', async () => {
+  const s = await board('backlog');
+  const store = new Store(s.dir);
+  store.setFlow({ ...store.flow, columns: store.flow.columns.map((c) => (c.id === 'spec' ? { ...c, wipLimit: 1 } : c)) }, { dirty: true });
+  store.createSpec({ title: 'Busy', column: 'spec', body: 'Text.' });
+  const refused = await s.run(['take', s.ref], { 'in-session': true });
+  assert.equal(refused.code, 1);
+  assert.match(refused.err, /next column is full.*Nothing was changed\./);
+  assert.equal(s.spec().column, 'backlog');
+});
+
+test('without --in-session a card in Backlog is neither offered nor taken', async () => {
+  const s = await board('backlog');
+  assert.equal((await s.run(['next'])).out, 'Nothing to take.\n');
+  assert.match((await s.run(['take', s.ref])).err, /has no agent that rewrites the spec or commits/);
+  assert.equal(s.spec().column, 'backlog');
 });
 
 test('a review with `changes` posts the findings and moves the card to Build', async () => {

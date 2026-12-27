@@ -9,14 +9,17 @@ import { NO_BUS } from '../bus/ops.ts';
 import { CRITIC_COMMENT_MARK } from '../core/critic.ts';
 import type { Critique } from '../core/critic.ts';
 import { FailureError, refusedRequest, reportFailure } from '../core/failures.ts';
-import { FLOW_LABEL_PREFIX, HUMAN_LABEL, columnLabel } from '../core/flow.ts';
+import { FLOW_LABEL_PREFIX, HUMAN_LABEL, checkMove, columnLabel } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
 import { Refusal } from '../core/refusal.ts';
+import { eligibility } from '../core/select.ts';
 import type { Block } from '../core/select.ts';
 import type { AgentDef, Spec, Store } from '../core/store.ts';
 import type { GitHub, Issue, PullRequest } from '../github/gh.ts';
 import { splitIssueBody } from '../github/spec-block.ts';
-import { boardEligibility } from './eligibility.ts';
+import { agentActor } from '../trace-step.ts';
+import { boardEligibility, leaseOn } from './eligibility.ts';
+import { moveCard } from './pipeline.ts';
 import { Checkout, branchName } from './repo.ts';
 import { problemMessage } from './problems.ts';
 import type { Context } from './runtime.ts';
@@ -96,17 +99,54 @@ export function connected(context: Context): { bus: Bus; github: GitHub } {
   return { bus, github };
 }
 
+/**
+ * Where a take in-session moves a card whose column has no agent and does not close: the next column that has an agent.
+ * A column that closes the issue is not passed.
+ */
+function startColumn(store: Store, spec: Spec): Column | undefined {
+  const { columns } = store.flow;
+  const index = columns.findIndex((c) => c.id === spec.column);
+  const from = columns[index];
+  if (!from || from.agent || from.closes) return undefined;
+  const target = columns.slice(index + 1).find((c) => c.agent || c.closes);
+  return target?.closes ? undefined : target;
+}
+
+/**
+ * Why a free card may not be moved to `target` and taken there: the rules of the flow, the WIP limits and the leases of
+ * files. Nothing is written.
+ */
+async function startRefusal(context: Context, spec: Spec, target: Column): Promise<string | undefined> {
+  const { store, bus } = context;
+  const check = checkMove(store.flow, spec, spec.column, target.id);
+  if (!check.allowed) return check.message.replace(/\.$/, '');
+  if (target.wipLimit && store.specs().filter((s) => s.column === target.id).length >= target.wipLimit) {
+    return `"${target.title}" already holds its limit of ${target.wipLimit} specs`;
+  }
+  const moved = { ...spec, column: target.id };
+  const specs = store.specs().map((s) => (s.id === spec.id ? moved : s));
+  const blocked = eligibility({ flow: store.flow, specs }).find((entry) => entry.spec.id === spec.id)?.blocked;
+  if (blocked) return `${BLOCKED[blocked.why]}${blocked.detail ? ` (${blocked.detail})` : ''}`;
+  const leased = bus && (await leaseOn(store, bus, moved));
+  return leased ? `${BLOCKED.leased} (${leased.message.replace(/\.$/, '')})` : undefined;
+}
+
 /** The specs a session may take, the furthest along the flow first. */
 export async function nextWork(context: Context, { inSession }: Mode = {}): Promise<Offer[]> {
   connected(context);
   const { store } = context;
   const position = (spec: Spec): number => store.flow.columns.findIndex((c) => c.id === spec.column);
   const free = (await boardEligibility(context)).flatMap(({ spec, blocked }) => (blocked ? [] : [spec])).sort((a, b) => position(b) - position(a));
-  return free.flatMap((spec) => {
-    const step = sessionStep(store, spec, inSession);
-    if (!step || spec.issue === undefined) return [];
-    return [{ id: spec.id, issue: spec.issue, title: spec.title, column: step.column.title, agent: step.agent.name, handIn: step.handIn, why: FREE }];
-  });
+  const offers: Offer[] = [];
+  for (const spec of free) {
+    const target = inSession ? startColumn(store, spec) : undefined;
+    const step = sessionStep(store, target ? { ...spec, column: target.id } : spec, inSession);
+    if (!step || spec.issue === undefined || (target && (await startRefusal(context, spec, target)))) continue;
+    const column = target ? store.flow.columns[position(spec)]!.title : step.column.title;
+    const why = target ? `${FREE}; the take moves it to ${target.title}` : FREE;
+    offers.push({ id: spec.id, issue: spec.issue, title: spec.title, column, agent: step.agent.name, handIn: step.handIn, why });
+  }
+  return offers;
 }
 
 const BLOCKED: Record<Block['why'], string> = {
@@ -157,10 +197,6 @@ async function lastFindings(github: GitHub, spec: Spec, issue: number, column: C
   return undefined;
 }
 
-/**
- * Claims one spec for a session and returns its brief. The filters of `nextWork` apply. The step record, with the hash of
- * the text of this brief, is written only after the claim is won; a claim whose brief cannot be made is ended.
- */
 /** The one open pull request of this repository that closes the spec's issue. */
 async function pullRequestOf(github: GitHub, issue: number): Promise<PullRequest> {
   const own = (await github.pullRequestsClosing(issue)).filter((pullRequest) => !pullRequest.fork);
@@ -184,7 +220,13 @@ async function reviewTarget(context: Context, spec: Spec, column: Column, agent:
   return { pullRequest: { number, url, title, body }, base, head, commit: oid, diffRange: `origin/${base}...${oid}`, ...(stop ? { note: stop } : {}) };
 }
 
-export async function takeSpec(context: Context, ref: string, { inSession }: Mode = {}): Promise<Brief> {
+/**
+ * Claims one spec for a session and returns its brief. The filters of `nextWork` apply. With `inSession`, a card in a
+ * column without an agent is moved on once the claim is won, without starting an agent, and `share` shares that move.
+ * The step record, with the hash of the text of this brief, is written only after the claim is won; a claim whose brief
+ * cannot be made is ended.
+ */
+export async function takeSpec(context: Context, ref: string, { inSession, share }: Mode & { share?: () => Promise<unknown> } = {}): Promise<Brief> {
   const { bus, github } = connected(context);
   const { store } = context;
   const found = store.specByRef(ref);
@@ -200,20 +242,35 @@ export async function takeSpec(context: Context, ref: string, { inSession }: Mod
     const detail = blocked.detail ?? blocked.waitsFor?.join(', ');
     throw new Refusal(`#${issue} cannot be taken: ${BLOCKED[blocked.why]}${detail ? ` (${detail})` : ''}.`);
   }
-  const step = sessionStep(store, found, inSession);
+  const target = inSession ? startColumn(store, found) : undefined;
+  const step = sessionStep(store, target ? { ...found, column: target.id } : found, inSession);
   if (!step) throw new Refusal(`#${issue} cannot be taken: its column has no agent that rewrites the spec or commits.`);
   const { column, agent, handIn } = step;
+  const refusal = target && (await startRefusal(context, found, target));
+  if (refusal) throw new Refusal(`#${issue} cannot be taken: ${refusal}.`);
   await upToDate(github, found, issue);
   const claim = await bus.take(issue, undefined, undefined, { inSession });
   try {
+    if (target) {
+      const refused = moveCard(context, found.id, found.column, target, { actor: agentActor(agent.name) });
+      if (refused) throw new Refusal(`#${issue} cannot be taken: it ${refused.message.replace(/\.$/, '')}.`);
+      // Before the text is read, so that the brief holds what GitHub has after it. The move stands when this fails.
+      await share?.().then(
+        (told) => {
+          if (typeof told === 'string') store.log('spec', `shared the move of #${issue}: ${told}`);
+        },
+        (error: unknown) => reportFailure(store, 'spec', problemMessage(`The move of #${issue} could not be shared.`, error, { retried: true }), error),
+      );
+    }
+    const spec = store.getSpec(found.id)!;
     const text = splitIssueBody((await github.getIssue(issue)).body).text;
-    const review = handIn === 'review' ? await reviewTarget(context, found, column, agent) : undefined;
-    const branch = review?.head ?? branchName(found);
+    const review = handIn === 'review' ? await reviewTarget(context, spec, column, agent) : undefined;
+    const branch = review?.head ?? branchName(spec);
     const known = await bus.stepBaseline(issue, column.id);
     const start = await Checkout.fetchBranch(store.projectDir, await github.defaultBranch());
     // An empty branch restarts at the current code only before the first take: later, its head would look like work.
     const checkout = await Checkout.session(store.projectDir, found.id, branch, start, !known?.head && !review);
-    const findings = await lastFindings(github, found, issue, column, handIn);
+    const findings = await lastFindings(github, spec, issue, column, handIn);
     // Not marked read: a message that came after this take would be marked unseen.
     const { messages } = await bus.agentMail(agent.name, issue);
     await bus.startStep(issue, column.id, { head: review?.commit ?? checkout.head, specHash: specHash(text) });

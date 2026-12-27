@@ -111,13 +111,13 @@ export const SESSION_TOOLS: Record<string, (context: Context, input: JsonObject,
     const { task } = await delegate(context, input as unknown as Parameters<typeof delegate>[1]);
     return { text: `Delegated as task ${task}; the result comes to you as a message (agent_mut_inbox).`, data: { task } };
   },
-  async take(context, input, _share, words = MCP) {
+  async take(context, input, share, words = MCP) {
     const task = taskOf(input);
     if (task !== undefined) {
       const brief = await takeTask(context, task);
       return { text: taskText(brief), data: { ...brief } };
     }
-    const brief = await takeSpec(context, input.spec as string, { inSession: input.inSession === true });
+    const brief = await takeSpec(context, input.spec as string, { inSession: input.inSession === true, share });
     return { text: briefText(brief, words), data: { ...brief } };
   },
   async hand_in(context, input, share, words = MCP) {

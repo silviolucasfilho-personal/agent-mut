@@ -23,6 +23,9 @@ itself.
 | "take the next card" | `agent-mut work next --in-session`, then take the first card of the list |
 | "work the board" | the same, and when a card ends, take the next one. One card at a time |
 
+A card in a column without an agent, such as a new one in Backlog, is started by taking it: the
+take moves it to the next column that has an agent. Never move it yourself.
+
 ## One column
 
 1. **Take.** `agent-mut work take <spec> --in-session` claims the card for 30 minutes. Read all

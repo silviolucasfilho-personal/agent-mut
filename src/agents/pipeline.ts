@@ -170,7 +170,7 @@ function buildingColumn(context: Context, reviewIndex: number): Column | undefin
  * Moves the card, unless a person changed it since the caller last looked or the target is full. Returns why it was not
  * moved, and whether that is said on the issue too.
  */
-function moveCard(context: Context, specId: string, fromColumn: string, target: Column, by: { actor: string; run?: string }): { message: string; comment?: boolean } | undefined {
+export function moveCard(context: Context, specId: string, fromColumn: string, target: Column, by: { actor: string; run?: string }): { message: string; comment?: boolean } | undefined {
   const { store } = context;
   const latest = store.getSpec(specId);
   const full = target.wipLimit && store.specs().filter((s) => s.column === target.id).length >= target.wipLimit;

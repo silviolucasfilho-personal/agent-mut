@@ -313,6 +313,9 @@ an agent of agent-mut. It needs GitHub, and the specs must be shared.
 - **A session that does all the work of a card**: add `--in-session` to `work next`, `take` and `hand-in`
   (`"inSession": true` on the tools). agent-mut then starts none of its agents and calls no model; it moves the card,
   records the step and shares it. A card is handed in the way it was taken, else the hand-in is refused.
+  - **A card in a column without an agent**, such as a new one in Backlog, is started by taking it: the take moves it to
+    the next column that has an agent, under the rules of the flow, WIP limits, dependencies and claims. When the move is
+    refused, so is the take, and the card stays. `next` lists such a card after those that are further along.
   - **Critics** are the session's: the take returns each critic's instructions, and the hand-in carries a verdict for
     every one of the column, `--critics-file <path>` with `[{"critic": "…", "verdict": "pass|changes", "text": "…"}]`
     (`critics` on the tool). A missing one is refused. `changes` keeps the card in its column and counts a round.
