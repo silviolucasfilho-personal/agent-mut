@@ -128,12 +128,15 @@ test('a button that closes the app leaves it on the page', { skip, timeout: 60_0
       { id: 'other_label', component: 'Text', text: 'Other' },
       { id: 'other', component: 'Button', child: 'other_label', action: close({ surfaceId: 'health', why: 'done' }) },
     ]);
-    // A button of the app itself that names no surface.
-    server.app.surfaces.updateComponents('app', [
-      { id: 'implied_label', component: 'Text', text: 'Leave the app' },
-      { id: 'settings_button', component: 'Button', child: 'implied_label', action: close() },
-    ]);
-    await tab.wait(`document.querySelector('[data-key="away|"]') && document.body.textContent.includes('Leave the app')`);
+    // A button of the app itself that names no surface. The server draws the app again now and then (after a refusal, for
+    // one), which puts the real Settings button back: the test's button is put there again until its press was the close.
+    const implied = (): void =>
+      server.app.surfaces.updateComponents('app', [
+        { id: 'implied_label', component: 'Text', text: 'Leave the app' },
+        { id: 'settings_button', component: 'Button', child: 'implied_label', action: close() },
+      ]);
+    const closes = `window.posted.filter((action) => action.name === 'surface.close')`;
+    await tab.wait(`document.querySelector('[data-key="away|"]')`);
     await sleep(200);
     await wrapFetch(tab, '(real, url, options) => real(url, options)');
     const stored = `Object.keys(sessionStorage).filter((key) => key.startsWith('agent-mut.closing:')).length`;
@@ -141,12 +144,17 @@ test('a button that closes the app leaves it on the page', { skip, timeout: 60_0
 
     await press(tab, 'away');
     await tab.wait(`document.body.textContent.includes('This part of the app cannot be closed.')`);
-    await press(tab, 'settings_button');
+    for (let i = 0; i < 10 && Number(await tab.run(`${closes}.length`)) < 2; i++) {
+      implied();
+      await tab.wait(`document.body.textContent.includes('Leave the app')`);
+      await tab.run(`document.body.textContent.includes('Leave the app') && document.querySelector('[data-key="settings_button|"]').click()`);
+      await sleep(300);
+    }
     await press(tab, 'other');
-    await tab.wait(`window.posted.length === 3`);
+    await tab.wait(`${closes}.length === 3`);
     assert.equal(await tab.run(appShown), true);
     assert.equal(await tab.run(stored), 0);
-    assert.deepEqual(await tab.run(`window.posted.map((action) => [action.surfaceId, action.sourceComponentId, action.context])`), [
+    assert.deepEqual(await tab.run(`${closes}.map((action) => [action.surfaceId, action.sourceComponentId, action.context])`), [
       ['gen_test', 'away', { surfaceId: 'app' }],
       ['app', 'settings_button', { surfaceId: 'app' }],
       ['gen_test', 'other', { surfaceId: 'health', why: 'done' }],
