@@ -256,6 +256,9 @@ let actionCount = 0;
 /** An id that is unique across the tabs of the browser, which share the stream. */
 const newActionId = () => `${windowId}:${Date.now()}:${++actionCount}`;
 
+/** Whether an agent's screen names a panel other than its own: nothing is closed, the action only goes to the agent. */
+const namesAnotherPanel = (surface, target) => surface.id.startsWith('agent_') && target !== surface.id;
+
 /**
  * Posts an action; a post that takes 300 ms or more shows as a pill until it has returned or failed. An action that
  * gets no answer or is refused starts the recovery, but for a close that is sent again (`again`).
@@ -277,7 +280,7 @@ async function sendAction(surface, sourceComponentId, name, context, id = newAct
     writeReports(failures.answer(id, answer));
     drawFailures();
     if (answer.reached && answer.status >= 200 && answer.status < 300) {
-      if (name === 'surface.close') closes.remove(context.surfaceId);
+      if (name === 'surface.close' && !namesAnotherPanel(surface, context.surfaceId)) closes.remove(context.surfaceId);
       return;
     }
     if (name === 'chat.send') restoreChatText(context.text);
@@ -325,7 +328,9 @@ function fire(action, component, scope, surface, extra = {}) {
   if (eventSpec.name === 'surface.close') {
     const given = resolve(eventSpec.context ?? {}, scope, surface) ?? {};
     const surfaceId = given.surfaceId ?? surface.id;
-    return closeSurface(surfaceId, { surface, componentId: component.id, context: { ...given, ...extra, surfaceId } });
+    const context = { ...given, ...extra, surfaceId };
+    if (namesAnotherPanel(surface, surfaceId)) return sendAction(surface, component.id, eventSpec.name, context);
+    return closeSurface(surfaceId, { surface, componentId: component.id, context });
   }
   surface.record = readPage(surface.record, surface.page);
   // Cancel and Discard of Customize also discard the request that was typed.

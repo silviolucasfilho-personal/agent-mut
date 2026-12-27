@@ -262,7 +262,7 @@ export class Runtime {
    * Runs an action. Failures are reported in the interface and the activity log, never thrown.
    * An action from a surface that a user-built agent declared goes to that agent only: the
    * owner is the one recorded when the surface was registered, and the action name is not used, but for
-   * `surface.close`: the panel it names is closed first, as for any other surface, and then the owner is told.
+   * `surface.close` naming that surface itself: the panel is closed first, and then the owner is told.
    * An action from a generated screen without an owner (the Ask box's or the chat's) runs only when it is in
    * `SCREEN_ACTIONS`; any other is refused, logged and named in the status line.
    * The action shows in the app's `/pendingActions` until it has finished, so the renderer can show the slow ones.
@@ -297,8 +297,9 @@ export class Runtime {
     const owner = action.surfaceId === undefined ? undefined : surfaces.ownerOf(action.surfaceId);
     if (owner !== undefined) {
       try {
-        if (action.name === 'surface.close') {
-          const target = textOf(action.context ?? {}, 'surfaceId', 80);
+        const target = action.name === 'surface.close' ? textOf(action.context ?? {}, 'surfaceId', 80) : undefined;
+        // Only the screen's own panel: a close that names another one goes to the owner alone.
+        if (target !== undefined && target === action.surfaceId) {
           const open = surfaces.has(target);
           await this.handlers.get(action.name)?.handler(action.context ?? {}, request);
           // Still there: it cannot be closed, and the handler has said so.

@@ -1202,7 +1202,8 @@ An agent has no tools unless you grant them in the *Agents* tab.
   go through the same catalog validator as the assistant's panels; a screen that
   fails is not shown, the failure is written to the activity log, and the agent
   is still saved. An action on that screen is delivered to the agent that
-  declared it, and to no other.
+  declared it, and to no other. An agent's screen can close its own panel
+  (`surface.close`), and no other.
 
 ### Agents that read traces
 
@@ -2152,8 +2153,9 @@ npm test
 npm run typecheck
 ```
 
-`test/html-frame-browser.test.ts` drives a headless Chrome (`AGENT_MUT_CHROME` names another program) to check the
-isolation of [free HTML pages](#free-html-pages). It is skipped without Chrome and inside the sandbox of the checks.
+The `test/*-browser.test.ts` files drive a headless Chrome (`AGENT_MUT_CHROME` names another program) to check the
+isolation of [free HTML pages](#free-html-pages), and that an open page keeps working after a restart and stays apart
+from another project's. They are skipped without Chrome and inside the sandbox of the checks.
 
 ## Not in this version
 
