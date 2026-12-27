@@ -265,7 +265,9 @@ test('the server streams A2UI, takes actions and refuses other sites', async (t)
   assert.equal((await post({ version: '1.0' })).status, 400);
   assert.equal(store.specs().length, 0);
 
-  assert.equal((await post(create, { origin: base })).status, 202);
+  // A page sends the id of the start of the app it was loaded from.
+  const { startId } = (await (await fetch(`${base}/api/state`)).json()) as { startId: string };
+  assert.equal((await post({ ...create, action: { ...create.action, startId } }, { origin: base })).status, 202);
   await settle();
   assert.deepEqual(store.specs().map((s) => s.title), ['Login']);
 
@@ -273,9 +275,10 @@ test('the server streams A2UI, takes actions and refuses other sites', async (t)
   const stream = await fetch(`${base}/a2ui/stream`);
   const reader = stream.body!.getReader();
   let text = '';
-  while ((text.match(/\n\n/g) ?? []).length < 3) text += new TextDecoder().decode((await reader.read()).value);
+  while ((text.match(/\n\n/g) ?? []).length < 4) text += new TextDecoder().decode((await reader.read()).value);
   await reader.cancel();
-  const messages = text.split('\n\n').filter((e) => e.startsWith('data: ')).map((e) => JSON.parse(e.slice(6)));
+  const [first, ...messages] = text.split('\n\n').filter((e) => e.startsWith('data: ')).map((e) => JSON.parse(e.slice(6)));
+  assert.equal(first.appState.startId, startId);
   assert.deepEqual(messages.map((m) => [m.version, m.createSurface.surfaceId]), [['1.0', 'app'], ['1.0', 'spec_editor']]);
   assert.equal(messages[1].createSurface.dataModel.spec.title, 'Login');
 

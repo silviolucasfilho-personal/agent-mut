@@ -1,7 +1,4 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import type { ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import type { Component } from '../src/a2ui/protocol.ts';
@@ -9,87 +6,15 @@ import { GENERATED_PREFIX } from '../src/agents/dashboard.ts';
 import { Store } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
 import { DATA_TOO_LARGE, MAX_BYTES, frameRefusal } from '../web/html-frame.js';
+import { openBrowser, skip, sleep } from './browser.ts';
 import { NoModelLlm, anyProgram, tempProject, until } from './helpers.ts';
 
 // What only a browser enforces for a free HTML page: the sandbox, the policy of its document and the header of the web
 // app. A headless Chrome, driven over its DevTools protocol, opens the app as it is served; a local listener records
 // every request. Skipped without Chrome (AGENT_MUT_CHROME names another one) and inside the sandbox of the checks.
 
-const CHROME = [
-  process.env.AGENT_MUT_CHROME,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-  '/usr/bin/chromium-browser',
-].find((path) => path !== undefined && existsSync(path));
-const skip = process.env.AGENT_MUT_SANDBOX ? 'inside the sandbox of the checks' : CHROME ? false : 'Chrome is not installed';
-
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** A tab of a new headless Chrome. `run` evaluates an expression in the page. */
-async function openBrowser() {
-  const process_: ChildProcess = spawn(
-    CHROME!,
-    ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${tempProject()}`, '--no-first-run', '--no-default-browser-check', ...(process.platform === 'linux' ? ['--no-sandbox'] : []), 'about:blank'],
-    { stdio: ['ignore', 'ignore', 'pipe'] },
-  );
-  const endpoint = await new Promise<string>((resolve, reject) => {
-    let log = '';
-    const timer = setTimeout(() => reject(new Error(`Chrome did not start: ${log}`)), 20_000);
-    process_.stderr!.on('data', (chunk) => {
-      log += String(chunk);
-      const found = /DevTools listening on (ws:\/\/\S+)/.exec(log);
-      if (!found) return;
-      clearTimeout(timer);
-      resolve(found[1]!);
-    });
-    process_.on('error', reject);
-  });
-  const socket = new WebSocket(endpoint);
-  await new Promise((resolve, reject) => {
-    socket.addEventListener('open', resolve);
-    socket.addEventListener('error', reject);
-  });
-  const waiting = new Map<number, (answer: { result?: any; error?: { message: string } }) => void>();
-  socket.addEventListener('message', (event) => {
-    const answer = JSON.parse(String(event.data));
-    waiting.get(answer.id)?.(answer);
-    waiting.delete(answer.id);
-  });
-  let count = 0;
-  const send = (method: string, params: object = {}, sessionId?: string): Promise<any> =>
-    new Promise((resolve, reject) => {
-      const id = ++count;
-      waiting.set(id, (answer) => (answer.error ? reject(new Error(`${method}: ${answer.error.message}`)) : resolve(answer.result)));
-      socket.send(JSON.stringify({ id, method, params, sessionId }));
-    });
-  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-  await send('Page.enable', {}, sessionId);
-  // The messages that reach the app's page, which is how a frame reports to the test what it could do.
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: "if (window === window.top) { window.messages = []; addEventListener('message', (event) => window.messages.push(event.data)); }" }, sessionId);
-  const run = async (expression: string): Promise<any> => (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId)).result.value;
-  return {
-    run,
-    navigate: (url: string) => send('Page.navigate', { url }, sessionId),
-    pages: async (): Promise<number> => (await send('Target.getTargets')).targetInfos.filter((target: { type: string }) => target.type === 'page').length,
-    /** Waits until `expression` is truthy in the page, and returns its value. */
-    async wait(expression: string, ms = 5000): Promise<any> {
-      const end = Date.now() + ms;
-      for (;;) {
-        const value = await run(expression);
-        if (value) return value;
-        if (Date.now() > end) throw new Error(`not met in the page: ${expression}`);
-        await sleep(25);
-      }
-    },
-    close() {
-      socket.close();
-      process_.kill();
-    },
-  };
-}
+// The messages that reach the app's page, which is how a frame reports to the test what it could do.
+const COLLECT = "if (window === window.top) { window.messages = []; addEventListener('message', (event) => window.messages.push(event.data)); }";
 
 test('a free HTML page in a browser', { skip, timeout: 120_000 }, async (t) => {
   const hits: string[] = [];
@@ -107,7 +32,8 @@ test('a free HTML page in a browser', { skip, timeout: 120_000 }, async (t) => {
   const portOf = (server: typeof listener): number => (server.address() as { port: number }).port;
   const away = `http://127.0.0.1:${portOf(listener)}`;
   const url = `http://127.0.0.1:${portOf(app.server)}/`;
-  const browser = await openBrowser();
+  const chrome = await openBrowser(COLLECT);
+  const browser = { ...(await chrome.tab()), pages: chrome.pages, close: chrome.close };
   const { dashboard } = app.runtime.context;
 
   let shown = 0;
@@ -121,7 +47,8 @@ test('a free HTML page in a browser', { skip, timeout: 120_000 }, async (t) => {
     return id;
   };
   const height = "document.querySelector('.html-frame iframe').style.height";
-  const message = (key: string) => browser.wait(`window.messages.find((one) => one && ${JSON.stringify(key)} in one)`);
+  // A frame may itself wait 5 seconds for its first layout, and the other browser tests run at the same time.
+  const message = (key: string) => browser.wait(`window.messages.find((one) => one && ${JSON.stringify(key)} in one)`, 30_000);
 
   try {
     await browser.navigate(url);

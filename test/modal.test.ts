@@ -204,7 +204,7 @@ test('the renderer places panels with modal.js, closes on Escape, and counts onl
   assert.match(renderer, /import \{ closeTopmostOnEscape, placeSurface \} from '\.\/modal\.js'/);
   assert.ok(renderer.includes('host = placeSurface(document, panelsHost, surfaceId, '), 'createSurface uses placeSurface');
   assert.ok(renderer.includes("document.addEventListener('keydown', (event) => closeTopmostOnEscape(document, event, closeSurface))"));
-  assert.ok(renderer.includes("sendAction(surface, 'renderer', 'surface.close', { surfaceId })"), 'closing sends surface.close');
+  assert.ok(renderer.includes("sendAction(surface, componentId, 'surface.close', context)"), 'closing sends surface.close');
   assert.equal(renderer.match(/classList\.toggle\('has-panels', panelsHost\.childElementCount > 0\)/g)?.length, 2);
 });
 

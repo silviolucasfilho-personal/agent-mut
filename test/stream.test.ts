@@ -359,7 +359,12 @@ test('the renderer starts the shared stream, opens no EventSource itself, and re
   assert.doesNotMatch(renderer, /new EventSource\(/);
   assert.ok(renderer.includes('startStream({'));
   assert.ok(renderer.includes('getSnapshot,'));
-  assert.match(renderer, /function createSurface\([^\n]*\) \{\n(\s*\/\/[^\n]*\n)*\s*deleteSurface\(surfaceId\);/, 'createSurface replaces an open surface');
+  // The surface is deleted before anything is drawn; only comments and what it carries over (tabs, typed text) come first.
+  assert.match(
+    renderer,
+    /function createSurface\([^\n]*\) \{\n(\s*\/\/[^\n]*\n|\s*const open = surfaces\.get\(surfaceId\);\n|\s*if \(open\) carry \?\?= carryOf\(open\);\n)*\s*deleteSurface\(surfaceId\);/,
+    'createSurface replaces an open surface',
+  );
   assert.ok(
     renderer.includes('createSurface: { surfaceId: surface.id, catalogId: surface.catalogId, components: [...surface.components.values()], dataModel: surface.data }'),
     'the snapshot has one createSurface per surface, from its current state',
