@@ -2,6 +2,7 @@
 // or the "human needed" mark, and the count of the rounds. It leaves the claim of the spec to its caller.
 
 import { criticFeedback } from '../core/critic.ts';
+import type { Critique } from '../core/critic.ts';
 import { DEFAULT_CRITIC_ROUNDS, checkMove } from '../core/flow.ts';
 import { cutText } from '../core/local-paths.ts';
 import type { Column, Flow } from '../core/flow.ts';
@@ -11,7 +12,8 @@ import type { AgentOutcome, AgentRun } from './run.ts';
 import { reportFailure } from '../core/failures.ts';
 import { problemMessage } from './problems.ts';
 import type { Context } from './runtime.ts';
-import { criticRound, criticSetup, movesOn } from './steps/column.ts';
+import { criticRound, criticSetup, modelCritics, movesOn, sessionCritics } from './steps/column.ts';
+import type { CriticAsk, CriticSetup } from './steps/column.ts';
 import { recordStep } from './step-trace.ts';
 
 /** A step that has ended, and where its card stands. */
@@ -30,6 +32,8 @@ export interface FinishedStep {
   run?: string;
   /** Set when the critics of the column have not run on the output yet: they run one round, with this. */
   critics?: AgentRun;
+  /** The verdicts of a session that ran the critics itself: they count instead of the model's. */
+  verdicts?: ReadonlyMap<string, Critique>;
 }
 
 /** What happened to the card. `rounds` is the number of rounds used by now. */
@@ -52,13 +56,18 @@ const short = (text: string, max = 300): string => (text.length > max ? `${cutTe
  */
 export async function followStep(context: Context, specId: string, step: FinishedStep): Promise<FollowUp> {
   const result = await follow(context, specId, step);
+  await endStepRecord(context, specId, step.column, result);
+  return result;
+}
+
+/** Ends the step record of the column for a card that moved or waits for a person. */
+export async function endStepRecord(context: Context, specId: string, column: Column, result: FollowUp): Promise<void> {
   const { store, bus } = context;
   const issue = store.getSpec(specId)?.issue;
-  if (bus && issue !== undefined && step.column.agent && (result.kind === 'moved' || result.kind === 'merged' || result.kind === 'human')) {
+  if (bus && issue !== undefined && column.agent && (result.kind === 'moved' || result.kind === 'merged' || result.kind === 'human')) {
     // What happened to the card stands, also when GitHub cannot be asked.
-    await bus.clearStep(issue, step.column.id).catch((error: unknown) => reportFailure(store, 'spec', problemMessage(`The step record of #${issue} could not be cleared.`, error), error));
+    await bus.clearStep(issue, column.id).catch((error: unknown) => reportFailure(store, 'spec', problemMessage(`The step record of #${issue} could not be cleared.`, error), error));
   }
-  return result;
 }
 
 async function follow(context: Context, specId: string, step: FinishedStep): Promise<FollowUp> {
@@ -95,18 +104,10 @@ async function follow(context: Context, specId: string, step: FinishedStep): Pro
     }
   }
 
-  const setup = step.critics && outcome && movesOn(outcome) ? criticSetup(context, specId) : undefined;
-  if (setup) {
-    const verdict = await criticRound(context, setup, step.critics!, outcome!, rounds);
-    if (verdict.kind === 'changes') {
-      rounds++;
-      return { kind: 'changes', feedback: criticFeedback(verdict.critic, verdict.critique), rounds };
-    }
-    if (verdict.kind === 'held') {
-      const reason = verdict.outcome.reason ?? 'a critic holds the spec';
-      // A spec that another session took is not marked.
-      return store.getSpec(specId)?.humanNeeded !== undefined ? { kind: 'human', reason, rounds } : { kind: 'stays', message: reason, rounds };
-    }
+  if (outcome && movesOn(outcome) && (step.verdicts || step.critics)) {
+    const { verdicts, critics } = step;
+    const stopped = await criticGate(context, specId, rounds, (setup) => (verdicts ? sessionCritics(verdicts) : modelCritics(context, setup, critics!, outcome)));
+    if (stopped) return stopped;
   }
 
   if (outcome?.verdict === 'reject') {
@@ -143,6 +144,18 @@ async function follow(context: Context, specId: string, step: FinishedStep): Pro
   return move(next);
 }
 
+/** One round of the column's critics; returns what becomes of the card when they do not all pass. */
+export async function criticGate(context: Context, specId: string, rounds: number, ask: (setup: CriticSetup) => CriticAsk): Promise<FollowUp | undefined> {
+  const setup = criticSetup(context, specId);
+  if (!setup) return undefined;
+  const verdict = await criticRound(context, setup, rounds, ask(setup));
+  if (verdict.kind === 'changes') return { kind: 'changes', feedback: criticFeedback(verdict.critic, verdict.critique), rounds: rounds + 1 };
+  if (verdict.kind !== 'held') return undefined;
+  const reason = verdict.outcome.reason ?? 'a critic holds the spec';
+  // A spec that another session took is not marked.
+  return context.store.getSpec(specId)?.humanNeeded !== undefined ? { kind: 'human', reason, rounds } : { kind: 'stays', message: reason, rounds };
+}
+
 /** The column to send a rejected change back to: the closest earlier one whose agent changes files. */
 function buildingColumn(context: Context, reviewIndex: number): Column | undefined {
   const { store } = context;
@@ -157,7 +170,7 @@ function buildingColumn(context: Context, reviewIndex: number): Column | undefin
  * Moves the card, unless a person changed it since the caller last looked or the target is full. Returns why it was not
  * moved, and whether that is said on the issue too.
  */
-function moveCard(context: Context, specId: string, fromColumn: string, target: Column, by: { actor: string; run?: string }): { message: string; comment?: boolean } | undefined {
+export function moveCard(context: Context, specId: string, fromColumn: string, target: Column, by: { actor: string; run?: string }): { message: string; comment?: boolean } | undefined {
   const { store } = context;
   const latest = store.getSpec(specId);
   const full = target.wipLimit && store.specs().filter((s) => s.column === target.id).length >= target.wipLimit;

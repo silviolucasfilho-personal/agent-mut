@@ -106,8 +106,18 @@ export interface Worker {
   host: string;
 }
 
+/** What a session's claim says about its work. */
+export interface ClaimMode {
+  /** The session does all the work of the step, its critics and reviews included. */
+  inSession?: boolean;
+  /** For a review: the head commit of the pull request that the session got. */
+  reviewed?: string;
+  /** For a review: why the base merge of the take stopped. Such a pull request is not merged. */
+  blocked?: string;
+}
+
 /** The newest record of a chain of claims. */
-export interface ClaimRecord extends Worker {
+export interface ClaimRecord extends Worker, ClaimMode {
   /** The id of the first claim of the chain: the one that its holder keeps. */
   id: string;
   issue: number;
@@ -517,7 +527,7 @@ export class Bus {
    * claim again, also not one of this peer. `continues` is the id of an expired claim that this one succeeds.
    * With `delegated`, the claim is of that task and `issue` is the bus issue.
    */
-  async take(issue: number, continues?: string, delegated?: string): Promise<ClaimRecord> {
+  async take(issue: number, continues?: string, delegated?: string, mode: ClaimMode = {}): Promise<ClaimRecord> {
     const peer = await this.refresh();
     const current = (await this.claimsOn(issue, delegated)).live[0];
     if (current) throw this.heldBy(issue, current);
@@ -535,6 +545,9 @@ export class Bus {
       minutes: LEASE_MINUTES,
       ...(continues ? { continues } : {}),
       ...(delegated ? { delegated } : {}),
+      ...(mode.inSession ? { inSession: true } : {}),
+      ...(mode.reviewed ? { reviewed: mode.reviewed } : {}),
+      ...(mode.blocked ? { blocked: mode.blocked } : {}),
     };
     const mine = await this.append(issue, marker);
     try {
@@ -582,6 +595,9 @@ export class Bus {
       live: found.live,
       ...(released ? { released } : {}),
       ...(found.takenSince ? { takenSince: true as const } : {}),
+      ...(marker.inSession === true ? { inSession: true } : {}),
+      ...(typeof marker.reviewed === 'string' ? { reviewed: marker.reviewed } : {}),
+      ...(typeof marker.blocked === 'string' ? { blocked: marker.blocked } : {}),
     };
   }
 
@@ -589,13 +605,13 @@ export class Bus {
    * Starts the time limit of a claim again by editing its record, which keeps its place. An expired or released one is
    * not renewed: `take` appends a successor instead.
    */
-  async renewClaim(issue: number, id: string, delegated?: string): Promise<void> {
+  async renewClaim(issue: number, id: string, delegated?: string, noted: Pick<ClaimMode, 'reviewed' | 'blocked'> = {}): Promise<void> {
     const lost = new LeaseLostError(`the claim of ${claimed(issue, delegated)} was lost: it lapsed or was released`);
     const found = await this.chain(issue, id, delegated);
     if (!found?.live || found.newest.marker.minutes === undefined) throw lost;
     const { newest, now } = found;
     // `beat` makes every renewal a change, so that GitHub moves the comment's time.
-    const marker: Marker = { ...newest.marker, beat: now };
+    const marker: Marker = { ...newest.marker, ...(noted.reviewed ? { reviewed: noted.reviewed } : {}), ...(noted.blocked ? { blocked: noted.blocked } : {}), beat: now };
     const comment = await this.options.github.editComment(newest.comment.id, claimBody(issue, marker));
     // The edit arrived after the claim had lapsed: another worker may hold the spec by now. It is ended without a cause,
     // as an expired claim.

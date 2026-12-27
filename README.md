@@ -81,8 +81,9 @@ agent-mut act <action> [json]  send an action, as a button of the interface woul
 agent-mut mcp serve [--project <dir>]  an MCP server over stdio (see "MCP server")
 agent-mut mcp install|uninstall [--harness <id>] [--global] [--dry-run]  register that server with the harnesses, or remove it
 agent-mut bus peers|send|inbox|claim|release|lease|unlease|task_split|task_update|tasks [json] [--json]  talk to other sessions through GitHub (see "Peers and messages")
+agent-mut work next|take|hand-in|give-up [--in-session]  do the work of cards from a session (see "Work by a session")
 agent-mut actions [name] [--json]  list every action; with a name, its input and an example (--json: a JSON Schema)
-agent-mut skill install [--harness <id>] [--global]  write the generated agent-mut skill (Claude Code: .claude/skills/agent-mut/SKILL.md); --global also writes under the home directory
+agent-mut skill install [--harness <id>] [--global]  write the skills agent-mut and agent-mut-work (Claude Code: .claude/skills/); --global also writes under the home directory
 agent-mut config get [path] | set <path> <json>  read the configuration (no secret is printed) or change one part; see "Read and change the configuration"
 agent-mut chat [--new] [message]  ask the chat; without a message, on a terminal, a conversation
 agent-mut run [start|stop|status]  let the agents work through the board on their own
@@ -284,7 +285,7 @@ an agent of agent-mut. It needs GitHub, and the specs must be shared.
 
 - `agent_mut_next_work` lists the specs you may take, filtered as a run filters them (claims, dependencies, WIP limits,
   leases of files and the spec's budget). Only columns whose agent rewrites the spec or commits are offered, not those
-  whose agent reviews or criticizes. A spec that your own server claimed with `agent_mut_claim`, or kept by a move by
+  whose agent reviews or criticizes (with `inSession`, reviewing ones too). A spec that your own server claimed with `agent_mut_claim`, or kept by a move by
   hand, is not listed: `agent_mut_release` it first.
 - `agent_mut_take {"spec": "#12"}` claims the spec for 30 minutes and answers with the claim id, the spec's text as it
   is on GitHub, the agent's instructions, the findings of the last critic or review that asked for changes, unread
@@ -304,6 +305,31 @@ an agent of agent-mut. It needs GitHub, and the specs must be shared.
 - `agent_mut_give_up {"spec": "#12", "claim": "c-…", "reason": "…"}` releases the claim. The reason goes to the
   Activity log of your machine only. Only the server that took the spec can give it up: after a restart of the
   harness, the claim ends with its time limit.
+- **The same on the command line**, without registering the MCP server: `agent-mut work next`,
+  `work take <spec>`, `work hand-in <spec> --claim <id> --summary <text> [--text-file <path>]` and
+  `work give-up <spec> --claim <id> --reason <text>`, each with `--json`. They run the same code as the tools, as the
+  command line's saved peer, and a refusal is worded as in [docs/errors.md](docs/errors.md). Run them from the project
+  root.
+- **A session that does all the work of a card**: add `--in-session` to `work next`, `take` and `hand-in`
+  (`"inSession": true` on the tools). agent-mut then starts none of its agents and calls no model; it moves the card,
+  records the step and shares it. A card is handed in the way it was taken, else the hand-in is refused.
+  - **A card in a column without an agent**, such as a new one in Backlog, is started by taking it: the take moves it to
+    the next column that has an agent, under the rules of the flow, WIP limits, dependencies and claims. When the move is
+    refused, so is the take, and the card stays. `next` lists such a card after those that are further along.
+  - **Critics** are the session's: the take returns each critic's instructions, and the hand-in carries a verdict for
+    every one of the column, `--critics-file <path>` with `[{"critic": "…", "verdict": "pass|changes", "text": "…"}]`
+    (`critics` on the tool). A missing one is refused. `changes` keeps the card in its column and counts a round.
+  - **Review** columns are offered too. The take merges the base into the branch when that needs no conflict resolved,
+    and returns the pull request, its head commit, the diff range and the reviewer's instructions. The hand-in carries
+    `--verdict approve|changes` and the review as `--text-file` (`verdict` and `text`). On `approve` agent-mut runs the
+    checks, posts the review and merges under the rules of its own reviewer; it refuses when the pull request changed
+    since the take. On `changes` it posts the findings and moves the card back to the building column.
+    Each such return counts a round, as in a run: the third marks the card "human needed" instead. When the base branch
+    could not be merged into the branch at the take (a conflict, or a change that may not be published), an `approve`
+    merges nothing and marks the card "human needed"; `changes` is accepted.
+  - A run that is going still works the cards it finds free, also one that a session has just handed on.
+- **The skill** `agent-mut-work` (`.claude/skills/agent-mut-work/SKILL.md`, written by `agent-mut skill install`) tells
+  a harness to work this way: ask it to "work on #12", "take the next card" or "work the board".
 - The checkout and its commits are kept, and the next take on this machine continues in it. A take first fetches the
   spec's branch and fast-forwards the local one when it is behind and nothing is uncommitted; a branch that has diverged
   from GitHub's is refused until you merge or rebase it. A directory there that is no longer a worktree of the project

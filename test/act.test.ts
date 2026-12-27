@@ -192,7 +192,8 @@ test('an uncaught exception prints the unexpected failure, and the raw detail on
 test('a harness that does not exist is a refused request, with the valid ids after it', async () => {
   const { text } = refusedRequest({ outcome: 'nothing' }, { reason: 'There is no harness "x".' });
   for (const args of [['skill', 'install'], ['mcp', 'install'], ['mcp', 'uninstall']]) {
-    const result = await cli(tempProject(), 1, [...args, '--harness', 'x']);
+    // A temporary home too: an install must never reach the files of the person who runs the tests.
+    const result = await cli(tempProject(), 1, [...args, '--harness', 'x'], { HOME: tempProject() });
     assert.equal(result.code, 1, args.join(' '));
     assert.ok(result.stderr.startsWith(`${text}\nValid ids: claude, `), result.stderr);
   }

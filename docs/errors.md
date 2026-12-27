@@ -7,7 +7,9 @@ and opening a saved screen, and the refusals of the `spec`, `flow` (with budgets
 `agents`, `assistant`, `chat` and settings actions, and so do a failed step of a column's agent or of a critic and a
 failed action on an agent's screen. So do a member's refusal for lack of permission, a failure of GitHub in an action or
 in a step of the Ask box, the `iteration` actions, the refusals of `sync` without a repository and of an action that a
-generated screen may not send. Other failures still show their own messages until they are changed to follow it.
+generated screen may not send. So do the refusals of `agent-mut work`, and, over MCP too, the refusal of a hand-in
+whose `inSession` differs from its take. Other failures still show their own messages until they are changed to follow
+it.
 
 A failure of GitHub is a refused request when GitHub answered and refused (`src/github/failure.ts`), and GitHub not
 reachable otherwise, including when `gh` is missing or not signed in. When an action or a step of the Ask box fails

@@ -1,9 +1,9 @@
-// `agent-mut skill install [--harness <id>] [--global]`: writes the agent-mut skill for the coding harnesses that have a
-// skill or rules mechanism. The text is generated: the table of actions is rendered from the registry that `agent-mut
-// actions` prints, so it is never kept by hand. A re-run overwrites the file in full.
+// `agent-mut skill install [--harness <id>] [--global]`: writes the skills agent-mut and agent-mut-work for the coding
+// harnesses that have a skill or rules mechanism. The text is generated: the table of actions is rendered from the
+// registry that `agent-mut actions` prints, so it is never kept by hand. A re-run overwrites the files in full.
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { ACTIONS, actionNames, expectation } from '../agents/action-registry.ts';
 import type { ActionDef } from '../agents/action-registry.ts';
 import { SKILL_WORDS, numberedRules } from '../agents/agent-rules.ts';
@@ -55,6 +55,14 @@ export function generateSkill(actions: Record<string, ActionDef> = ACTIONS, name
   return TEMPLATE.replace(RULES_PLACE, () => numberedRules(SKILL_WORDS)).replace(ACTIONS_PLACE, () => rows.join('\n'));
 }
 
+/** The skill of a session that does the work of the cards itself; it ships next to this file. */
+export function generateWorkSkill(): string {
+  return readFileSync(new URL('./skill-work-template.md', import.meta.url), 'utf8');
+}
+
+/** Where the second skill goes: the folder `agent-mut-work` next to that of the first. */
+const workPath = (path: string): string => join(dirname(dirname(path)), 'agent-mut-work', basename(path));
+
 export interface SkillInstallOptions {
   cwd: string;
   home: string;
@@ -71,6 +79,7 @@ export function skillInstall(options: SkillInstallOptions): { code: number; stdo
     return { code: 1, stdout: '', stderr: `${message}\nValid ids: ${all.map((entry) => entry.id).join(', ')}\n` };
   }
   const text = generateSkill();
+  const workText = generateWorkSkill();
   const written: string[] = [];
   const skipped: string[] = [];
   for (const { id, name, target } of selected) {
@@ -79,9 +88,9 @@ export function skillInstall(options: SkillInstallOptions): { code: number; stdo
       continue;
     }
     const paths = [join(options.cwd, target.workspacePath), ...(options.global && target.globalPath ? [join(options.home, target.globalPath)] : [])];
-    for (const path of paths) {
+    for (const [path, content] of paths.flatMap((path) => [[path, text], [workPath(path), workText]] as const)) {
       mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, text);
+      writeFileSync(path, content);
       written.push(`${id} (${name}): ${path}`);
     }
     if (!options.global && target.globalPath) skipped.push(`${id} (${name}): global file not written, add --global`);

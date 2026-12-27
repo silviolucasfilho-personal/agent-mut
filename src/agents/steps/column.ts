@@ -147,14 +147,32 @@ export function criticSetup(context: Context, specId: string): CriticSetup | und
 /** How one round of the critics ended: `held` when a critic step failed or the limit of rounds was reached. */
 export type CriticVerdict = { kind: 'passed' } | { kind: 'changes'; critic: string; critique: Critique } | { kind: 'held'; outcome: AgentOutcome };
 
+/** Gets the answer of one critic: from the model, or from the session that ran it. */
+export type CriticAsk = (critic: AgentDef) => Promise<AgentOutcome>;
+
+/** The critics that agent-mut runs with its model, on what the column's agent produced. */
+export const modelCritics =
+  (context: Context, setup: CriticSetup, run: AgentRun, produced: AgentOutcome): CriticAsk =>
+  (critic) =>
+    runAgentStep(context, setup.spec.id, run, { critic, output: produced.output ?? '', producer: setup.producer });
+
+/** The verdicts that a session hands in, one per critic: no model is called. */
+export const sessionCritics =
+  (verdicts: ReadonlyMap<string, Critique>): CriticAsk =>
+  async (critic) => {
+    const critique = verdicts.get(critic.name);
+    if (!critique) throw new Refusal(`The hand-in lacks the verdict of the critic "${critic.name}"; the column changed since your take.`);
+    return { ok: true, critique, denied: [], commands: [] };
+  };
+
 /**
- * One round of the critics of a column, in the listed order, on what was produced; `rounds` is how many rounds asked for
- * changes before. A critic that asks for changes stops the round. After `criticRounds` such rounds a further `changes`
- * holds the card, as does a critic step that fails; it never counts as a pass.
+ * One round of the critics of a column, in the listed order; `rounds` is how many rounds asked for changes before. A
+ * critic that asks for changes stops the round. After `criticRounds` such rounds a further `changes` holds the card, as
+ * does a critic step that fails; it never counts as a pass.
  */
-export async function criticRound(context: Context, setup: CriticSetup, run: AgentRun, produced: AgentOutcome, rounds: number): Promise<CriticVerdict> {
+export async function criticRound(context: Context, setup: CriticSetup, rounds: number, ask: CriticAsk): Promise<CriticVerdict> {
   const { store } = context;
-  const { spec, column, producer } = setup;
+  const { spec, column } = setup;
   const limit = column.criticRounds ?? DEFAULT_CRITIC_ROUNDS;
   const held = async (reason: string, step?: AgentOutcome): Promise<CriticVerdict> => ({ kind: 'held', outcome: await hold(context, spec.id, reason, step) });
   // A critic that cannot be started holds the card with a failure message.
@@ -165,7 +183,7 @@ export async function criticRound(context: Context, setup: CriticSetup, run: Age
   for (const name of column.critics ?? []) {
     const critic = store.getAgent(name);
     if (!critic) return await unstarted(missingItem(changedBy(context.changes ?? []), 'agent', name));
-    const step = await runAgentStep(context, spec.id, run, { critic, output: produced.output ?? '', producer });
+    const step = await ask(critic);
     if (!step.ok || !step.critique) return await held(step.reason ?? `the critic "${name}" could not finish`, step);
     // The one place a verdict is reported: the issue comment and the Activity line, once per critic step.
     const turn: CriticRound = { critic: name, title: spec.title, column: column.title, round: rounds + 1, rounds: limit + 1 };
@@ -186,7 +204,7 @@ async function criticize(context: Context, specId: string, run: AgentRun, produc
   if (!setup) return produced;
   let current = produced;
   for (let rounds = 0; ; rounds++) {
-    const verdict = await criticRound(context, setup, run, current, rounds);
+    const verdict = await criticRound(context, setup, rounds, modelCritics(context, setup, run, current));
     if (verdict.kind === 'passed') return current;
     if (verdict.kind === 'held') return verdict.outcome;
     current = await runAgentStep(context, specId, { ...run, feedback: criticFeedback(verdict.critic, verdict.critique) });

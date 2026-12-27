@@ -25,7 +25,7 @@ import { stripLocalPaths, useProjectPaths } from '../core/local-paths.ts';
 import { ViewStore, savedAtLabel, sourceLabel, viewsDir } from '../core/views.ts';
 import { GitHubRateLimitError } from '../github/gh.ts';
 import type { GitHub } from '../github/gh.ts';
-import { PlainRefusal, UnsettledRefusal } from '../core/refusal.ts';
+import { PlainRefusal, Refusal, UnsettledRefusal } from '../core/refusal.ts';
 import { connectProject, describeReport, syncAll } from '../github/sync.ts';
 import { flushOutbox } from '../github/outbox.ts';
 import { createApp, runAndReport } from '../server.ts';
@@ -55,6 +55,8 @@ import { applyChange, dryRun } from './change.ts';
 import { onStopSignal } from './signals.ts';
 import { serveMcp } from '../mcp/server.ts';
 import { createTools } from '../mcp/tools.ts';
+import { SESSION_TOOLS } from '../mcp/session.ts';
+import type { Words } from '../mcp/session.ts';
 import { configOf, lookup, plan } from './config.ts';
 
 /** What `main` hands to every command: the parsed arguments and the shared set-up. */
@@ -193,6 +195,79 @@ export async function bus(
     if (error instanceof GitHubRateLimitError) {
       logDetail('cli', error);
       return refuse("GitHub's rate limit is reached; try again later.", { err, changed: { outcome: 'unknown' } });
+    }
+    return failError(error, { err });
+  }
+}
+
+const WORK_HELP =
+  'Usage: agent-mut work next [--in-session] | take <spec> [--in-session] | hand-in <spec> --claim <id> --summary <text> [--text-file <path>] [--in-session [--verdict approve|changes] [--critics-file <path>]] | give-up <spec> --claim <id> --reason <text>  [--json]';
+
+/** How the answers of `agent-mut work` name its commands and options. */
+const WORK_WORDS: Words = { handIn: 'agent-mut work hand-in', giveUp: 'agent-mut work give-up', text: '--text-file', verdict: '--verdict', critics: '--critics-file' };
+
+/** The MCP names in a refusal as the commands that do the same. */
+const asCommands = (message: string): string =>
+  message
+    .replaceAll('agent_mut_next_work', 'agent-mut work next')
+    .replaceAll('agent_mut_take', 'agent-mut work take')
+    .replaceAll('agent_mut_hand_in', 'agent-mut work hand-in')
+    .replaceAll('agent_mut_give_up', 'agent-mut work give-up')
+    .replaceAll('agent_mut_release', 'agent-mut bus release')
+    .replaceAll('agent_mut_sync', 'agent-mut sync');
+
+/**
+ * `agent-mut work next|take|hand-in|give-up`: what the MCP tools of a session do, through the same code, as the peer
+ * saved in the workspace, so that the claim of a take holds for the next command.
+ */
+export async function work(
+  ctx: Pick<CommandContext, 'values' | 'positionals' | 'store' | 'github' | 'langfuse' | 'newLlm' | 'shareNow'>,
+  env: Record<string, string | undefined> = process.env,
+  out: (text: string) => void = (text) => void process.stdout.write(text),
+  err: (text: string) => void = (text) => void process.stderr.write(text),
+): Promise<number> {
+  const { values, positionals, store, github, langfuse, newLlm, shareNow } = ctx;
+  const [, verb = '', spec] = positionals;
+  const usage = (reason?: string): number => refuse(reason, { help: WORK_HELP, err });
+  const tool = { next: 'next_work', take: 'take', 'hand-in': 'hand_in', 'give-up': 'give_up' }[verb];
+  if (!tool || (verb !== 'next' && !spec) || positionals.length > (verb === 'next' ? 2 : 3)) return usage();
+  const input: JsonObject = verb === 'next' ? {} : { spec: spec! };
+  if (values['in-session'] && verb !== 'give-up') input.inSession = true;
+  if (verb === 'hand-in' || verb === 'give-up') {
+    const more = verb === 'hand-in' ? 'summary' : 'reason';
+    const claim = values.claim?.trim();
+    const said = values[more]?.trim();
+    if (!claim || !said) return usage(`work ${verb} needs --claim and --${more}.`);
+    input.claim = claim;
+    input[more] = said;
+  }
+  if (verb === 'hand-in') {
+    if (values.verdict !== undefined) input.verdict = values.verdict;
+    for (const [option, field] of [['text-file', 'text'], ['critics-file', 'critics']] as const) {
+      const path = values[option];
+      if (path === undefined) continue;
+      let content: string;
+      try {
+        content = readFileSync(path, 'utf8');
+      } catch {
+        return usage(`The file of --${option} cannot be read: ${path}.`);
+      }
+      try {
+        input[field] = field === 'text' ? content : (JSON.parse(content) as Json);
+      } catch {
+        return usage(`The file of --${option} is not valid JSON.`);
+      }
+    }
+  }
+  try {
+    const peer = github && busFor(store, github, { id: cliPeerId(store.dir, env), harness: 'cli', agent: env.AGENT_MUT_AGENT });
+    const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, bus: peer });
+    const { text, data } = await store.withOrigin('cli', () => SESSION_TOOLS[tool]!(app.runtime.context, input, shareNow, WORK_WORDS));
+    out(`${values.json ? JSON.stringify(data, null, 2) : text}\n`);
+    return 0;
+  } catch (error) {
+    if (error instanceof Refusal || error instanceof PlainRefusal) {
+      return refuse(asCommands(error.message), { err, changed: { outcome: error instanceof UnsettledRefusal ? 'unknown' : 'nothing' } });
     }
     return failError(error, { err });
   }

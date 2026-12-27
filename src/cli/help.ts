@@ -28,12 +28,18 @@ Usage:
                                  through GitHub: list them, send '{"to": "all", "body": "..."}' (or from stdin), read
                                  '{"wait_ms": 30000}', claim or release a spec '{"spec": "#12"}', lease its files
                                  '{"spec": "#12", "paths": ["src/**"]}', split it into tasks and work on them
+  agent-mut work next [--in-session]  List the specs this command line may take, as agent_mut_next_work does
+  agent-mut work take <spec> [--in-session]  Claim a spec for 30 minutes and print its brief
+  agent-mut work hand-in <spec> --claim <id> --summary <text> [--text-file <path>] [--in-session]  Hand the work in;
+                                 with --in-session also --verdict approve|changes (a review) and --critics-file <path>
+  agent-mut work give-up <spec> --claim <id> --reason <text>  Release the claim; the work is kept
   agent-mut config get [path]    Print the configuration as JSON: flow, rules, budgets, checks, guardrails, agents, settings, views.
                                  A secret is never printed, only whether it is set; with a path (budgets.spec) only that part
   agent-mut config set <path> <json>  Change one part (flow.columns, rules, budgets, checks, guardrails, agents.<name>,
                                  settings.assistant) through the checks of the web app; a wrong value is refused and says what was expected
   agent-mut skill install [--harness <id>] [--global]  Write the agent-mut skill (with the table of actions generated from
-                                 "agent-mut actions") for each harness that has a skill or rules mechanism; --global also writes the home-directory file
+                                 "agent-mut actions") and the agent-mut-work skill for each harness that has a skill or rules mechanism;
+                                 --global also writes the home-directory files
   agent-mut chat [--new] [<message>]  Ask the chat and print the answer as Markdown (the message from the arguments
                                  or stdin); on a terminal without a message, a conversation: /new, /help, /exit
   agent-mut activity [--agent NAME] [--grep TEXT] [-n LIMIT] [--json]
@@ -76,6 +82,12 @@ Options:
   --harness <id>     skill install, mcp install|uninstall: only this harness (ids as in the agent settings)
   --global           skill install: also write the file in the home directory; mcp install|uninstall: the user file
   --project <dir>    mcp serve: the project to serve (default: the current directory)
+  --in-session       work next|take|hand-in: this session does all the work of the card, reviews and critics included,
+                     and agent-mut calls no model
+  --claim <id>, --summary <text>, --reason <text>  work hand-in|give-up: the claim of the take, and what was done or why not
+  --text-file <path>  work hand-in: the rewritten spec, or the text of a review
+  --verdict <v>      work hand-in --in-session: approve or changes, for a review
+  --critics-file <path>  work hand-in --in-session: a JSON list of {critic, verdict: pass|changes, text}
   --json             doctor: print the checks as a JSON list of {name, level, found, todo?}
   --outcome <text>   iteration end: what the work achieved, one paragraph; langfuse traces, steps: only this outcome
   --issue, --card, --step, --run, --actor, --trace, -n, --last, --open, --cost  langfuse traces | show | web: see above
@@ -137,5 +149,12 @@ export const OPTIONS = {
   open: { type: 'boolean', default: false },
   agent: { type: 'string' },
   days: { type: 'string' },
+  'in-session': { type: 'boolean', default: false },
+  claim: { type: 'string' },
+  summary: { type: 'string' },
+  reason: { type: 'string' },
+  'text-file': { type: 'string' },
+  verdict: { type: 'string' },
+  'critics-file': { type: 'string' },
   help: { type: 'boolean', short: 'h', default: false },
 } as const;
