@@ -4,7 +4,10 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { tempProject } from './helpers.ts';
+import type { Server } from 'node:http';
+import { Store } from '../src/core/store.ts';
+import { createApp } from '../src/server.ts';
+import { NoModelLlm, anyProgram, tempProject } from './helpers.ts';
 
 const CHROME = [
   process.env.AGENT_MUT_CHROME,
@@ -108,4 +111,88 @@ export async function openBrowser(init?: string) {
       process_.kill();
     },
   };
+}
+
+// The app and its page, for the browser tests of restarts. Nothing here is newer than the page itself, so that
+// test/restart-browser.test.ts also loads against an earlier app.
+
+export type Browser = Awaited<ReturnType<typeof openBrowser>>;
+export type Tab = Awaited<ReturnType<Browser['tab']>>;
+
+export const listen = (server: Server, port: number): Promise<void> =>
+  new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+
+/**
+ * A port below the ones that `listen(0)` hands out: a port that is free while its app is restarted never goes to a
+ * server of another test file, which the pages here would then send their requests to.
+ */
+async function listenOnOwnPort(server: Server): Promise<void> {
+  for (;;) {
+    try {
+      return await listen(server, 20_000 + Math.floor(Math.random() * 10_000));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+    }
+  }
+}
+
+export const stop = (server: Server): Promise<void> =>
+  new Promise((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  });
+
+/** An app for the project `dir`, on `port` (0: a free one of `listenOnOwnPort`). */
+export async function serve(dir: string, port = 0) {
+  const app = createApp({ store: new Store(dir), llm: new NoModelLlm(), github: undefined, lookup: anyProgram });
+  await (port === 0 ? listenOnOwnPort(app.server) : listen(app.server, port));
+  const taken = (app.server.address() as { port: number }).port;
+  return { app, port: taken, url: `http://localhost:${taken}/`, stop: () => stop(app.server) };
+}
+
+export const CHAT = `document.querySelector('[data-surface-type="chat"]')`;
+export const FIELD = `document.querySelector('[data-key^="chat_input|"]')`;
+export const SELECTED = `document.querySelector('#app [role=tablist] [aria-selected=true]')?.textContent`;
+const tabNamed = (title: string): string => `[...document.querySelector('#app [role=tablist]').children].find((tab) => tab.textContent === ${JSON.stringify(title)})`;
+
+export async function open(browser: Browser, url: string, width = 1200): Promise<Tab> {
+  const tab = await browser.tab();
+  await tab.resize(width);
+  await tab.navigate(url);
+  await tab.wait(`document.querySelector('#app [role=tablist]')`);
+  return tab;
+}
+
+export async function select(tab: Tab, title: string): Promise<void> {
+  await tab.run(`${tabNamed(title)}.click()`);
+  await tab.wait(`${SELECTED} === ${JSON.stringify(title)}`);
+}
+
+export async function openChat(tab: Tab, draft: string): Promise<void> {
+  await tab.run(`document.querySelector('[data-key="chat_button|"]').click()`);
+  await tab.wait(FIELD);
+  await tab.run(`(() => { const field = ${FIELD}; field.value = ${JSON.stringify(draft)}; field.dispatchEvent(new Event('input')); })()`);
+}
+
+export const closeChat = (tab: Tab): Promise<unknown> => tab.run(`${CHAT}.querySelector('.panel-close').click()`);
+
+/** Marks the app surface on screen, which a page that draws itself again replaces. */
+export const markApp = (tab: Tab): Promise<unknown> => tab.run(`document.querySelector('#app .surface').dataset.old = '1'`);
+export const drawnAgain = (tab: Tab): Promise<unknown> => tab.wait(`document.querySelector('#app .surface:not([data-old])')`, 10_000);
+
+/** A browser whose pages wait 500 ms for an answer, closed with the servers that `running` names at the end. */
+export async function withBrowser(running: Array<() => Promise<void>>, body: (browser: Browser) => Promise<void>): Promise<void> {
+  const browser = await openBrowser('window.agentMutLimits = { answerMs: 500, retryMs: 100 };');
+  try {
+    await body(browser);
+  } finally {
+    browser.close();
+    for (const end of running) await end();
+  }
 }

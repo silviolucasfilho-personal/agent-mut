@@ -51,7 +51,7 @@ export function projectStorage(storage, repo) {
   };
 }
 
-export const loadOpen =(storage) => read(storage, KEYS.open) === '1';
+export const loadOpen = (storage) => read(storage, KEYS.open) === '1';
 export const saveOpen = (storage, open) => write(storage, KEYS.open, open ? '1' : '0');
 export const loadWidth = (storage) => clampWidth(read(storage, KEYS.width));
 export const saveWidth = (storage, width) => write(storage, KEYS.width, String(clampWidth(width)));

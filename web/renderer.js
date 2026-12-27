@@ -261,16 +261,19 @@ const newActionId = () => `${windowId}:${Date.now()}:${++actionCount}`;
  * gets no answer or is refused starts the recovery, but for a close that is sent again (`again`).
  */
 async function sendAction(surface, sourceComponentId, name, context, id = newActionId(), place = STATUS, again = false) {
+  // The start the action was made in, read before any wait: a recovery during the wait below must not put the new
+  // start's id on an action built from the old content.
+  const { startId } = identity;
   // A close that the server has not taken goes first, so that it cannot close what this action opens.
   if (name !== 'surface.close') {
     if (name === 'chat.open') closes.remove(CHAT_SURFACE);
-    if (closes.ids(identity.startId).length > 0) await flushCloses();
+    if (closes.ids(startId).length > 0) await flushCloses();
   }
   const key = `post:${++postCount}`;
   requests.startRequest(key, name);
   failures.send(id, place, name);
   try {
-    const answer = await post({ action: { name, id, startId: identity.startId, surfaceId: surface.id, sourceComponentId, windowId, timestamp: new Date().toISOString(), context } });
+    const answer = await post({ action: { name, id, startId, surfaceId: surface.id, sourceComponentId, windowId, timestamp: new Date().toISOString(), context } });
     writeReports(failures.answer(id, answer));
     drawFailures();
     if (answer.reached && answer.status >= 200 && answer.status < 300) {

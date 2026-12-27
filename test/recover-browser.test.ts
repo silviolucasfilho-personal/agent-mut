@@ -1,125 +1,190 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import type { Server } from 'node:http';
 import { test } from 'node:test';
-import { Store } from '../src/core/store.ts';
-import { STALE_PAGE, createApp } from '../src/server.ts';
+import { STALE_PAGE } from '../src/server.ts';
 import { CONNECTION_LOST, UNEXPECTED } from '../web/failures.js';
-import { openBrowser, skip, sleep } from './browser.ts';
-import { NoModelLlm, anyProgram, tempProject, until } from './helpers.ts';
+import { CHAT, FIELD, SELECTED, closeChat, drawnAgain, listen, markApp, open, openChat, select, serve, skip, sleep, stop, withBrowser } from './browser.ts';
+import type { Tab } from './browser.ts';
+import { tempProject, until } from './helpers.ts';
 
-// A page that stays open while the app is restarted, or while another project takes over its port, and two projects
-// in one browser.
+// What a page does when a request is refused, slow or unanswered, when another project takes over its port, and two
+// projects in one browser. A restart under an open page is in test/restart-browser.test.ts.
 
-type Browser = Awaited<ReturnType<typeof openBrowser>>;
-type Tab = Awaited<ReturnType<Browser['tab']>>;
-
-const listen = (server: Server, port: number): Promise<void> =>
-  new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, '127.0.0.1', () => {
-      server.off('error', reject);
-      resolve();
-    });
-  });
-
-/**
- * A port of this file's own, below the ones that `listen(0)` hands out: a port that is free while its app is restarted
- * never goes to a server of another test file, which the pages here would then send their requests to.
- */
-async function listenOnOwnPort(server: Server): Promise<void> {
-  for (;;) {
-    try {
-      return await listen(server, 20_000 + Math.floor(Math.random() * 10_000));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
-    }
-  }
-}
-
-const stop = (server: Server): Promise<void> =>
-  new Promise((resolve) => {
-    server.close(() => resolve());
-    server.closeAllConnections();
-  });
-
-/** An app for the project `dir`, on `port` (0: a free one of this file's). */
-async function serve(dir: string, port = 0) {
-  const app = createApp({ store: new Store(dir), llm: new NoModelLlm(), github: undefined, lookup: anyProgram });
-  await (port === 0 ? listenOnOwnPort(app.server) : listen(app.server, port));
-  const taken = (app.server.address() as { port: number }).port;
-  return { app, port: taken, url: `http://localhost:${taken}/`, stop: () => stop(app.server) };
-}
-
-const CHAT = `document.querySelector('[data-surface-type="chat"]')`;
-const FIELD = `document.querySelector('[data-key^="chat_input|"]')`;
-const SELECTED = `document.querySelector('#app [role=tablist] [aria-selected=true]')?.textContent`;
-const tabNamed = (title: string): string => `[...document.querySelector('#app [role=tablist]').children].find((tab) => tab.textContent === ${JSON.stringify(title)})`;
 const note = (text: string): string => `[...document.querySelectorAll('.failure-note span')].some((node) => node.textContent === ${JSON.stringify(text)})`;
 
-async function open(browser: Browser, url: string, width = 1200): Promise<Tab> {
-  const tab = await browser.tab();
-  await tab.resize(width);
-  await tab.navigate(url);
-  await tab.wait(`document.querySelector('#app [role=tablist]')`);
-  return tab;
-}
+/**
+ * Puts `handle(real, url, options, action)` in the place of the page's `fetch`; `action` is the action that the request
+ * posts, if any. The actions posted are kept in `window.posted`. A reload of the page takes it away.
+ */
+const wrapFetch = (tab: Tab, handle: string): Promise<unknown> =>
+  tab.run(`(() => {
+    const real = window.fetch.bind(window);
+    window.posted = [];
+    window.fetch = (url, options) => {
+      const action = url === '/a2ui/message' ? JSON.parse(options.body).action : undefined;
+      if (action) window.posted.push(action);
+      return (${handle})(real, url, options, action);
+    };
+  })()`);
 
-async function select(tab: Tab, title: string): Promise<void> {
-  await tab.run(`${tabNamed(title)}.click()`);
-  await tab.wait(`${SELECTED} === ${JSON.stringify(title)}`);
-}
+/** The close of a panel is refused (another start id) or fails, as `window.mode` says. */
+const BREAK_CLOSE = `(real, url, options, action) => {
+  if (action?.name !== 'surface.close') return real(url, options);
+  if (window.mode === 'fail') return Promise.reject(new TypeError('offline'));
+  return real(url, { ...options, body: options.body.replace(action.startId, 'another') });
+}`;
 
-async function openChat(tab: Tab, draft: string): Promise<void> {
-  await tab.run(`document.querySelector('[data-key="chat_button|"]').click()`);
-  await tab.wait(FIELD);
-  await tab.run(`(() => { const field = ${FIELD}; field.value = ${JSON.stringify(draft)}; field.dispatchEvent(new Event('input')); })()`);
-}
+test('a click that waits for a pending close keeps the start id it was made in', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  let server = await serve(dir);
+  await withBrowser([() => server.stop()], async (browser) => {
+    const tab = await open(browser, server.url);
+    await openChat(tab, 'x');
+    // The closes are held back, so that the click waits for them while the page recovers.
+    await tab.run('window.agentMutLimits.answerMs = 20000');
+    await wrapFetch(
+      tab,
+      `(real, url, options, action) => {
+        if (action?.name !== 'surface.close' || window.released) return real(url, options);
+        return new Promise((resolve, reject) => (window.held ??= []).push(() => real(url, options).then(resolve, reject)));
+      }`,
+    );
+    await closeChat(tab);
+    await tab.run(`document.querySelector('[data-key="settings_button|"]').click()`);
+    await markApp(tab);
+    await server.stop();
+    server = await serve(dir, server.port);
+    await drawnAgain(tab);
+    await tab.run('window.released = true; window.held.forEach((release) => release())');
+    await tab.wait(`window.posted.some((action) => action.name === 'settings.open')`);
+    await sleep(1000);
 
-const closeChat = (tab: Tab): Promise<unknown> => tab.run(`${CHAT}.querySelector('.panel-close').click()`);
+    assert.equal(await tab.run(`window.posted.find((action) => action.name === 'settings.open').startId === window.posted[0].startId`), true);
+    assert.equal(server.app.surfaces.has('settings'), false, 'nothing was done');
+  });
+});
 
-/** A browser whose pages wait 500 ms for an answer, closed with the servers that `running` names at the end. */
-async function withBrowser(running: Array<() => Promise<void>>, body: (browser: Browser) => Promise<void>): Promise<void> {
-  const browser = await openBrowser('window.agentMutLimits = { answerMs: 500, retryMs: 100 };');
-  try {
-    await body(browser);
-  } finally {
-    browser.close();
-    for (const end of running) await end();
-  }
-}
-
-// The narrow window, where the chat is a modal over the tabs, comes first.
-for (const width of [800, 1200]) {
-  test(`after a restart an open page works again without a reload (${width} px)`, { skip, timeout: 60_000 }, async () => {
+test('a refused or failed close stays closed through recovery, a restart and a reload', { skip, timeout: 60_000 }, async () => {
+  for (const mode of ['refuse', 'fail']) {
     const dir = tempProject();
     let server = await serve(dir);
     await withBrowser([() => server.stop()], async (browser) => {
-      const tab = await open(browser, server.url, width);
-      await select(tab, 'Flow');
-      await openChat(tab, 'half a thought');
-      await tab.run('window.marker = 1');
+      const tab = await open(browser, server.url);
+      const reload = async (): Promise<void> => {
+        await tab.run('window.marker = 1');
+        await tab.navigate(server.url);
+        await tab.wait(`window.marker === undefined && document.querySelector('#app [role=tablist]')`);
+      };
+      const closeThatIsNotTaken = async (): Promise<void> => {
+        await openChat(tab, 'x');
+        await wrapFetch(tab, BREAK_CLOSE);
+        await tab.run(`window.mode = ${JSON.stringify(mode)}`);
+        await markApp(tab);
+        await closeChat(tab);
+        await drawnAgain(tab);
+        await sleep(500);
+        assert.equal(await tab.run(`!${CHAT}`), true, `${mode}: closed after the recovery`);
+        assert.equal(server.app.surfaces.has('chat'), true, `${mode}: the server has not closed it`);
+      };
 
+      // A reload while the server still has the panel: the close is sent again.
+      await closeThatIsNotTaken();
+      await reload();
+      await until(() => !server.app.surfaces.has('chat'));
+      assert.equal(await tab.run(`!${CHAT}`), true);
+
+      // A restart, then a reload.
+      await closeThatIsNotTaken();
+      await markApp(tab);
       await server.stop();
       server = await serve(dir, server.port);
-      // The stream is tried again after a second; the page then rebuilds and opens its chat on the new server. What the
-      // new stream sends is applied after that, and must leave the page where it was.
-      await until(() => server.app.surfaces.has('chat'), { timeoutMs: 10_000 });
-      await tab.wait(FIELD);
-      await sleep(2000);
-
-      assert.equal(await tab.run(SELECTED), 'Flow');
-      assert.equal(await tab.run(`${FIELD}.value`), 'half a thought');
-      assert.equal(server.app.surfaces.has('chat'), true, 'the chat is open on the new server');
-      await closeChat(tab);
-      await tab.wait(`!${CHAT}`);
-      await until(() => !server.app.surfaces.has('chat'));
-      for (const title of ['Board', 'Agents', 'Flow']) await select(tab, title);
-      assert.equal(await tab.run('window.marker'), 1, 'not reloaded');
-      assert.deepEqual(tab.errors, []);
+      await drawnAgain(tab);
+      await sleep(500);
+      assert.equal(await tab.run(`!${CHAT}`), true, `${mode}: closed after the restart`);
+      await reload();
+      await sleep(500);
+      assert.equal(await tab.run(`!${CHAT}`), true);
+      assert.equal(server.app.surfaces.has('chat'), false);
+      await openChat(tab, 'open again');
+      assert.equal(server.app.surfaces.has('chat'), true);
     });
+  }
+});
+
+test('a chat message that is refused goes back into the field', { skip, timeout: 60_000 }, async () => {
+  const server = await serve(tempProject());
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    await openChat(tab, 'not taken');
+    await wrapFetch(
+      tab,
+      `(real, url, options, action) => real(url, action?.name === 'chat.send' ? { ...options, body: options.body.replace(action.startId, 'another') } : options)`,
+    );
+    await markApp(tab);
+    // Enter empties the field as it sends.
+    await tab.run(`${FIELD}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
+    await tab.wait(note(STALE_PAGE));
+    await drawnAgain(tab);
+    assert.equal(await tab.run(`${FIELD}.value`), 'not taken');
   });
-}
+});
+
+test('a slow answer that is in time starts no recovery', { skip, timeout: 60_000 }, async () => {
+  const server = await serve(tempProject());
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    await tab.run('window.agentMutLimits.answerMs = 5000');
+    await wrapFetch(
+      tab,
+      `(real, url, options, action) => real(url, options).then((response) => new Promise((resolve) => setTimeout(() => resolve(response), action ? 1000 : 0)))`,
+    );
+    await markApp(tab);
+    await openChat(tab, 'slow');
+    await sleep(1500);
+    assert.equal(await tab.run(`document.querySelector('#app .surface').dataset.old`), '1', 'not drawn again');
+    assert.equal(await tab.run(`document.querySelectorAll('.failure-note').length`), 0);
+  });
+});
+
+// The first tab holds the stream; the second gets its messages from it.
+test('a second tab notices a restart without a click', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  let server = await serve(dir);
+  await withBrowser([() => server.stop()], async (browser) => {
+    const first = await open(browser, server.url);
+    const second = await open(browser, server.url);
+    await sleep(500);
+    await markApp(second);
+    await server.stop();
+    server = await serve(dir, server.port);
+    await drawnAgain(second);
+    await sleep(500);
+    await openChat(second, 'after');
+    assert.equal(server.app.surfaces.has('chat'), true);
+    assert.equal(await second.run(note(STALE_PAGE)), false, 'not refused');
+    assert.deepEqual([...first.errors, ...second.errors], []);
+  });
+});
+
+test('a tab that takes over the stream notices a restart', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  let server = await serve(dir);
+  await withBrowser([() => server.stop()], async (browser) => {
+    const first = await open(browser, server.url);
+    const second = await open(browser, server.url);
+    await sleep(500);
+    await markApp(second);
+    await server.stop();
+    // The tab with the stream goes while the app is down: the second takes the lock and opens its own.
+    await first.navigate('about:blank');
+    server = await serve(dir, server.port);
+    await drawnAgain(second);
+    await sleep(500);
+    await openChat(second, 'after');
+    assert.equal(server.app.surfaces.has('chat'), true);
+    assert.equal(await second.run(note(STALE_PAGE)), false, 'not refused');
+  });
+});
 
 test('a click before the stream is back is refused, and the page recovers', { skip, timeout: 60_000 }, async () => {
   const dir = tempProject();
