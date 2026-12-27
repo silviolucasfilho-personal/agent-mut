@@ -696,6 +696,61 @@ renamed, or it was never there. Nothing was changed. Look at what is there now a
 When the Ask box cannot open a screen, the status line shows that failure instead of the reply, and it names what the
 rest of the request changed.
 
+## Free HTML pages
+
+The catalog component `HtmlFrame` shows a whole HTML document of your own inside a screen: a report with its own design,
+a chart drawn with script, a dashboard. The model of the assistant and the chat is told to use it only when you ask for a free HTML page. It
+also comes from the command line (an `add` change of `screens.apply`) or a saved screen's file, and whoever can save a
+screen can save one.
+
+| Property | Meaning |
+| --- | --- |
+| `source` | Required. The whole HTML document as literal text; it cannot be bound to data, so that workspace text never becomes code. At most 200 KB (UTF-8). |
+| `title` | The accessible name of the frame; "Free HTML page" without one. |
+| `height` | In pixels, at most 800. Without it the frame follows its content, from 100 to 800 px. Longer content scrolls inside. |
+| `data` | A value or a binding, at most 200 KB as JSON. The script reads it with `JSON.parse(document.getElementById('agent-mut-data').textContent)`. |
+
+```json
+[{ "id": "root", "component": "HtmlFrame", "title": "Specs", "data": { "@path": "/specs" },
+   "source": "<h1></h1><script>document.querySelector('h1').textContent = JSON.parse(document.getElementById('agent-mut-data').textContent).length + ' specs'</script>" }]
+```
+
+When the bound data changes, the frame loads again with the new value, and its script starts over; other changes of the
+screen leave it as it is. So a saved page shows live numbers without a model call. A value over a limit is refused and
+not saved; bound data that grows past it later shows the same message in place of the frame. The HTML and data of a
+frame do not count towards the 60,000 characters of a screen. `agent-mut render` prints a frame as one line with its
+title and the size of its source.
+
+The page is not trusted: it may come from a model, or from issue text that other people wrote. So:
+
+- **It cannot reach agent-mut.** The frame is sandboxed with `allow-scripts` only, so its origin is opaque: no access to
+  the page around it, to cookies or to storage, no forms, popups, downloads or dialogs, and no navigation of the tab. It
+  cannot call an action or read the workspace beyond the `data` it is given. The only message read from it is the height
+  of its content. The label "Free HTML page" above it is agent-mut's own, and the page cannot draw outside its frame.
+- **It cannot load or send requests** (connection hints are an exception, see below). A Content-Security-Policy ahead
+  of your HTML, which the HTML cannot loosen, allows inline script and style and `data:` images, and nothing else: no
+  remote scripts, styles, images or fonts, no `fetch`, WebSocket or frames. agent-mut ships no libraries; paste the one
+  you need into `source`. A link to an address does nothing; a link to a `#` anchor scrolls within the page.
+- **What it can still leak.** The page cannot read the board, cookies or storage and cannot load or send requests, but
+  the browser does not block connection hints, so a page can leak its own content and the data passed to it through
+  host names. **Open only free HTML pages you trust**, and give `data` that must never leave the machine to none other.
+  Connection hints are `<link rel="preconnect">` and `rel="dns-prefetch"`: the policy does not cover them, and in
+  headless Chrome `preconnect` opens a connection to the host it names. agent-mut removes such links from `source`,
+  removes those that a script adds (which may be after the browser has connected) and sends
+  `x-dns-prefetch-control: off`. All of this is best effort, not a guarantee. The same is true of WebRTC, which such a
+  policy does not reliably cover: agent-mut removes its constructors, which a page can get around (for example through
+  a child frame it makes). A link that you open yourself from the browser's context menu is your own request.
+- The source is read after agent-mut's own part of the document, so its doctype is ignored and it renders in standards
+  mode.
+
+**The web app's own policy.** So that a page cannot send data away by navigating its frame to an address, every response
+of the web app carries `Content-Security-Policy: frame-src 'none'`. It restricts frames only: the web app can load no
+`iframe`, `frame`, `object` or `embed` from an address, this machine's included. It used none before. Every response
+also carries `x-dns-prefetch-control: off`.
+
+The HTML of a saved screen is shared like the rest of it (see [Shared views](#shared-views)); all views together must
+fit in an issue body of 65,536 characters, so one large page keeps every view on this machine, which the sync says.
+
 ## Customizations
 
 A customization is a list of changes on top of one built-in tab (Board, Flow, Agents, Activity, Steps, Archived,
@@ -2015,7 +2070,8 @@ another open tab takes over. A browser without `BroadcastChannel` or Web Locks o
 
 The catalog (`GET /a2ui/catalog.json`) is a subset of the A2UI basic catalog —
 Text, Image, Row, Column, List, Card, Tabs, Divider, Button, TextField, CheckBox,
-ChoicePicker — plus `Badge`, `Mermaid`, `Tree`, `MarkdownDocument`, `KanbanColumn` and `KanbanCard`.
+ChoicePicker — plus `Badge`, `Mermaid`, `Tree`, `MarkdownDocument`, `KanbanColumn`, `KanbanCard` and `HtmlFrame`
+(see [Free HTML pages](#free-html-pages)).
 
 `List` takes an optional `stickToEnd: true`: the browser keeps such a list scrolled to its end when its items
 change, unless the user had scrolled away from the end (more than a few pixels). The chat panel uses it;
@@ -2061,6 +2117,9 @@ npm install      # TypeScript and Node types, for the type check only
 npm test
 npm run typecheck
 ```
+
+`test/html-frame-browser.test.ts` drives a headless Chrome (`AGENT_MUT_CHROME` names another program) to check the
+isolation of [free HTML pages](#free-html-pages). It is skipped without Chrome and inside the sandbox of the checks.
 
 ## Not in this version
 

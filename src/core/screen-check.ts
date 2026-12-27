@@ -2,9 +2,11 @@
 // the size, the catalog (names, properties, references, root), the reserved ids, the actions its buttons may send and,
 // with the screen's data, its bindings. Every problem is returned, each in words.
 
+import { dataTooLarge } from '../../web/html-frame.js';
 import { absolutePointer, getPointer } from '../../web/redraw.js';
 import { validateComponents } from '../a2ui/catalog.ts';
-import type { Component } from '../a2ui/protocol.ts';
+import { resolveRefs } from '../a2ui/markdown.ts';
+import type { Component, Json } from '../a2ui/protocol.ts';
 import { screenActionProblems } from '../agents/actions/screen.ts';
 import { SYSTEM_PREFIX } from './customize.ts';
 
@@ -21,19 +23,26 @@ export const screenMessage = (problems: string[]): string => `The screen could n
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isComponent = (value: unknown): value is Component => isObject(value) && typeof value.id === 'string' && typeof value.component === 'string';
 
-/** The problems of a screen; empty when it may be shown. Without `data` the bindings are not checked. */
-export function screenProblems(components: unknown, data?: unknown): string[] {
+/** A free HTML page has limits of its own (`catalog.ts`): its HTML and data do not count towards `SCREEN_SIZE`. */
+const sized = (component: unknown): unknown => (isObject(component) && component.component === 'HtmlFrame' ? { ...component, source: '', data: undefined } : component);
+
+/**
+ * The problems of a screen; empty when it may be shown. Without `data` the bindings are not checked. With `saving`,
+ * the data a free HTML page is bound to must be within its limit too: a screen that is only opened shows that refusal
+ * in place of the frame.
+ */
+export function screenProblems(components: unknown, data?: unknown, { saving = false } = {}): string[] {
   if (!Array.isArray(components) || components.length === 0) return validateComponents(components, { requireRoot: true });
   const list = components.filter(isComponent);
   return [
-    ...(JSON.stringify(components).length > SCREEN_SIZE ? ['too large'] : []),
+    ...(JSON.stringify(components.map(sized)).length > SCREEN_SIZE ? ['too large'] : []),
     ...validateComponents(components, { requireRoot: true }),
     // The ids that start with `sys_` are agent-mut's own controls (Customize, Reset).
     ...list.filter((component) => component.id.startsWith(SYSTEM_PREFIX)).map((component) => `"${component.id}" uses an id that is reserved for agent-mut's controls`),
     // Set by agent-mut itself, after this check, on a list with a view (`bindViews`).
     ...list.filter((component) => component.hiddenText !== undefined).map((component) => `"${component.id}" sets \`hiddenText\`, which only agent-mut sets`),
     ...screenActionProblems(components),
-    ...(data === undefined ? [] : bindingProblems(list, data)),
+    ...(data === undefined ? [] : bindingProblems(list, data, saving)),
   ];
 }
 
@@ -53,15 +62,8 @@ function bindingsOf(value: unknown, found: string[], depth = 0): void {
   for (const item of Object.values(value)) bindingsOf(item, found, depth + 1);
 }
 
-/**
- * The paths that are not in `data`, resolved as the renderer resolves them. A path inside a list row is relative to the
- * row: it is there when at least one row has it (all rows of all outer lists together), and it is not checked when
- * there is no row. A path that holds an empty value, null or an empty list is there. So is a path that an input of the
- * screen writes, and what holds it: an input bound to a new path is how a screen collects input.
- */
-function bindingProblems(components: Component[], data: unknown): string[] {
-  const byId = new Map(components.map((component) => [component.id, component]));
-  /** The data scopes each component that the root reaches is drawn in; none inside a list without rows. */
+/** The data scopes each component that `root` reaches is drawn in; none inside a list without rows. */
+function scopesOf(byId: Map<string, Component>, data: unknown, root: string): Map<string, Set<string>> {
   const scopes = new Map<string, Set<string>>();
   const walk = (id: string, at: string[], depth: number): void => {
     const component = byId.get(id);
@@ -88,8 +90,38 @@ function bindingProblems(components: Component[], data: unknown): string[] {
       walk(children.componentId, rows, depth + 1);
     }
   };
-  walk('root', [''], 0);
+  walk(root, [''], 0);
+  return scopes;
+}
 
+/** The problem of a frame whose bound data, in one of the scopes `at`, is over its limit. */
+function boundDataProblem(component: Component, at: Set<string>, data: unknown): string | undefined {
+  if (component.component !== 'HtmlFrame' || component.data === undefined) return undefined;
+  const bound: string[] = [];
+  bindingsOf(component.data, bound);
+  // A literal value is checked by the catalog.
+  if (bound.length === 0 || ![...at].some((scope) => dataTooLarge(resolveRefs(component.data as Json, data as Json, scope)))) return undefined;
+  return `"${component.id}": the data of the free HTML page is larger than 200 KB`;
+}
+
+/**
+ * The frames among `ids` whose bound data is over its limit, on the screen with the top component `root`: what Customize
+ * checks of the parts that it adds.
+ */
+export function frameDataProblems(components: Component[], data: unknown, ids: ReadonlySet<string>, root: string): string[] {
+  const byId = new Map(components.map((component) => [component.id, component]));
+  return [...scopesOf(byId, data, root)].flatMap(([id, at]) => (ids.has(id) ? (boundDataProblem(byId.get(id)!, at, data) ?? []) : []));
+}
+
+/**
+ * The paths that are not in `data`, resolved as the renderer resolves them. A path inside a list row is relative to the
+ * row: it is there when at least one row has it (all rows of all outer lists together), and it is not checked when
+ * there is no row. A path that holds an empty value, null or an empty list is there. So is a path that an input of the
+ * screen writes, and what holds it: an input bound to a new path is how a screen collects input.
+ */
+function bindingProblems(components: Component[], data: unknown, saving: boolean): string[] {
+  const byId = new Map(components.map((component) => [component.id, component]));
+  const scopes = scopesOf(byId, data, 'root');
   const written = [...scopes].flatMap(([id, at]) => {
     const component = byId.get(id)!;
     const property = WRITTEN_PROPS[component.component];
@@ -116,6 +148,8 @@ function bindingProblems(components: Component[], data: unknown): string[] {
       if (typeof children.order === 'string') paths.push(children.order);
     }
     for (const path of paths) if (missing(path)) problems.add(`"${id}" binds to "${path.slice(0, 80)}", which is not in the data of the screen`);
+    const oversized = saving ? boundDataProblem(component, at, data) : undefined;
+    if (oversized) problems.add(oversized);
   }
   return [...problems];
 }

@@ -24,6 +24,7 @@ import {
 } from './chat-input.js';
 import { STATUS, createFailures, keepNotes } from './failures.js';
 import { fieldValue, forget, forgetSent, keptSpec, leaveTab, listFields, merge, readPage, sentValues } from './fields.js';
+import { DATA_TOO_LARGE, SOURCE_TOO_LARGE, buildFrameNode, dataTooLarge, frameRefusal, replaceKeepingFrames, reportedHeight, sourceTooLarge } from './html-frame.js';
 import { EMPTY_TEXT, lookOf } from './look.js';
 import { absolutePointer as absolute, applyUpdate, createRedrawQueue, deepEqual, getPointer, keep, setPointer } from './redraw.js';
 import { createRequestStack } from './requests.js';
@@ -416,7 +417,29 @@ darkQuery.addEventListener?.('change', () => {
   for (const surface of surfaces.values()) redraws.mark(surface);
 });
 
+// --- Free HTML pages (see html-frame.js) --------------------------------------
+
+// The only message of a frame that is read: the height of its content, from a frame that follows it. It is used for
+// that frame's height and for nothing else.
+window.addEventListener('message', (event) => {
+  const height = reportedHeight(event.data);
+  if (height === undefined) return;
+  for (const frame of document.querySelectorAll('.html-frame iframe[data-auto]')) {
+    if (frame.contentWindow === event.source) frame.style.height = `${height}px`;
+  }
+});
+
 const renderers = {
+  HtmlFrame(component, scope, surface) {
+    const source = textOf(component.source);
+    const data = resolve(component.data, scope, surface);
+    // Checked again here: bound data can grow after the screen was checked.
+    const problem = sourceTooLarge(source) ? SOURCE_TOO_LARGE : dataTooLarge(data) ? DATA_TOO_LARGE : undefined;
+    if (problem) return el('p', { class: 'html-frame-error', role: 'status' }, frameRefusal(problem));
+    const title = textOf(resolve(component.title, scope, surface));
+    return buildFrameNode(document, { key: keyOf(component, scope), source, data, title, height: component.height });
+  },
+
   Mermaid(component, scope, surface) {
     const source = textOf(resolve(component.source, scope, surface));
     const label = textOf(resolve(component.title, scope, surface)) || 'Diagram';
@@ -935,7 +958,7 @@ function render(surface) {
   const root = surface.components.has('root') ? renderComponent('root', '', surface) : el('p', { class: 'empty' }, 'Waiting for the agents…');
   // The chat field that is on screen stays the same node when the panel is drawn again (a refresh of the data).
   if (oldField) keepField(oldField, root.querySelector?.('[data-key^="chat_input|"]'), getPointer(surface.data, '/input'));
-  surface.body.replaceChildren(root);
+  replaceKeepingFrames(surface.body, root);
   // Before the focus is put back, which may be on the close control of a failure.
   drawFailures();
 

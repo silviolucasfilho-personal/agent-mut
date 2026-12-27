@@ -3,6 +3,7 @@
 // message (`modelFailure` only reads its kind and time limit): raw detail goes to `reportFailure`, which writes it to
 // the server log only. The one exception is a sentence of agent-mut's own, told by the type of its error (`ownReason`).
 
+import { DATA_TOO_LARGE, SOURCE_TOO_LARGE } from '../../web/html-frame.js';
 import { HarnessError, NoHarnessError } from '../agents/harness.ts';
 import type { FailureMark } from '../agents/harness.ts';
 import { BudgetStop } from './budget.ts';
@@ -412,6 +413,10 @@ const REASONS: Array<[RegExp, string]> = [
   [/^"[\s\S]*" refers to missing component "/, 'A part of the screen points to a part that does not exist.'],
   [/^one component must have the id "root"$/, 'The screen has no starting part.'],
   [/^too large$/, 'The screen is too large.'],
+  [/^"[\s\S]*": the source of the free HTML page is larger than /, SOURCE_TOO_LARGE],
+  [/^"[\s\S]*": the data of the free HTML page is larger than /, DATA_TOO_LARGE],
+  [/^"[\s\S]*": the source of a free HTML page must be literal text$/, 'A free HTML page takes its HTML as literal text, not from data.'],
+  [/^"[\s\S]*": the height of a free HTML page must be /, 'The height of a free HTML page must be a number of pixels above 0.'],
   [/^"[\s\S]*" uses an id that is reserved /, "A part of the screen uses a name that is kept for agent-mut's own controls."],
   [/^"[\s\S]*" sets `hiddenText`/, 'A part of the screen has a setting that only agent-mut may set.'],
   [/^"[\s\S]*" sends the action "/, 'A part of the screen does something that a screen is not allowed to do.'],
