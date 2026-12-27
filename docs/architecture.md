@@ -117,7 +117,7 @@ reason, no step messages and no commands. The same kind of text reaches GitHub b
   marks.
 - When the work on a spec fails in a run, the error text goes into a comment and into the issue's hidden block. The
   "human needed" reason is always in that block, and it can be the text of an error.
-- An agent's comment can quote an error too, such as a failed push, a failed merge or checks that could not run.
+- An agent's comment can quote an error too, such as a failed merge or checks that could not run.
 - The build step posts the check results (each command and, for a failed one, the end of its output) as a comment, and
   writes them into the spec's text under `## Check results`.
 

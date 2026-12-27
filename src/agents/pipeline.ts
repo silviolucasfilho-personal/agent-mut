@@ -8,7 +8,8 @@ import type { Column, Flow } from '../core/flow.ts';
 import { sanitizeQuestions } from '../core/questions.ts';
 import type { HumanQuestions } from '../core/questions.ts';
 import type { AgentOutcome, AgentRun } from './run.ts';
-import { errorMessage } from './runtime.ts';
+import { reportFailure } from '../core/failures.ts';
+import { problemMessage } from './problems.ts';
 import type { Context } from './runtime.ts';
 import { criticRound, criticSetup, movesOn } from './steps/column.ts';
 import { recordStep } from './step-trace.ts';
@@ -55,7 +56,7 @@ export async function followStep(context: Context, specId: string, step: Finishe
   const issue = store.getSpec(specId)?.issue;
   if (bus && issue !== undefined && step.column.agent && (result.kind === 'moved' || result.kind === 'merged' || result.kind === 'human')) {
     // What happened to the card stands, also when GitHub cannot be asked.
-    await bus.clearStep(issue, step.column.id).catch((error: unknown) => store.log('spec', `could not clear the step record of #${issue}: ${errorMessage(error)}`));
+    await bus.clearStep(issue, step.column.id).catch((error: unknown) => reportFailure(store, 'spec', problemMessage(`The step record of #${issue} could not be cleared.`, error), error));
   }
   return result;
 }

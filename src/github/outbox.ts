@@ -8,11 +8,12 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { encodeStepComment, stepsOf, writerCheck } from '../bus/marker.ts';
+import { changedBy, logDetail, unfinishedWork } from '../core/failures.ts';
 import { recordIds } from '../core/ledger.ts';
 import type { StepEntry, UsageEntry } from '../core/ledger.ts';
 import type { Store } from '../core/store.ts';
 import { syncText } from './failure.ts';
-import { GitHubRateLimitError, GitHubUnreachableError } from './gh.ts';
+import { GitHubRateLimitError, GitHubUnreachableError, isGitHubError } from './gh.ts';
 import type { GitHub } from './gh.ts';
 import { closeDeadRuns, pendingRuns, postRuns, postedRuns } from './run-issue.ts';
 
@@ -36,10 +37,16 @@ export interface FlushResult {
   history?: { runs: number; steps: number; skipped: number };
 }
 
-/** The text to show for the `problem` of a flush, as `agent`; undefined when everything was posted. */
+/**
+ * The text to show for the `problem` of a flush, as `agent`; undefined when everything was posted. The raw text of what
+ * was thrown, of GitHub or not, goes to the server log only.
+ */
 export function outboxProblem(agent: string, { posted, problem, error }: FlushResult): string | undefined {
   if (error === undefined) return problem;
-  return syncText(error, posted > 0 ? ['posted some of the steps'] : [], agent);
+  const written = posted > 0 ? ['posted some of the steps'] : [];
+  if (isGitHubError(error)) return syncText(error, written, agent);
+  logDetail(agent, error);
+  return unfinishedWork('The steps could not be posted.', written.length > 0 ? changedBy(written) : { outcome: 'unknown' }, error, undefined, true).text;
 }
 
 function postedIds(path: string): Set<string> {

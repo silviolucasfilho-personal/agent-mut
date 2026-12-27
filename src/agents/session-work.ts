@@ -7,6 +7,7 @@ import type { Bus, ClaimRecord, Message, Worker } from '../bus/bus.ts';
 import { writerCheck } from '../bus/marker.ts';
 import { NO_BUS } from '../bus/ops.ts';
 import { CRITIC_COMMENT_MARK } from '../core/critic.ts';
+import { reportFailure } from '../core/failures.ts';
 import { FLOW_LABEL_PREFIX, HUMAN_LABEL, columnLabel } from '../core/flow.ts';
 import type { Column } from '../core/flow.ts';
 import type { Block } from '../core/select.ts';
@@ -15,7 +16,7 @@ import type { GitHub, Issue } from '../github/gh.ts';
 import { splitIssueBody } from '../github/spec-block.ts';
 import { boardEligibility } from './eligibility.ts';
 import { Checkout, branchName } from './repo.ts';
-import { errorMessage } from './runtime.ts';
+import { problemMessage } from './problems.ts';
 import type { Context } from './runtime.ts';
 
 /** What a session hands in: the whole rewritten spec, or commits on the spec's branch. */
@@ -259,7 +260,7 @@ async function checkHandIn(context: Context, ref: string, claim: string, text: s
 export async function handInWork(context: Context, ref: string, claim: string, text: string | undefined, judge: Judge): Promise<Judgement> {
   const { bus } = connected(context);
   const { issue } = await checkHandIn(context, ref, claim, text, true);
-  const problem = (what: string) => (error: unknown): void => context.store.log('spec', `${what} of #${issue}: ${errorMessage(error)}`);
+  const problem = (what: string, retried = false) => (error: unknown): void => reportFailure(context.store, 'spec', problemMessage(what, error, { retried }), error);
   const started = await bus.startHandIn(issue, claim);
   if (!started) throw new Error(IN_PROGRESS);
   // One renewal at a time, and none after the record is ended: a late edit would open it again.
@@ -278,7 +279,7 @@ export async function handInWork(context: Context, ref: string, claim: string, t
     const { record, submission } = await checkHandIn(context, ref, claim, text, false);
     if (record.live) await bus.renewClaim(issue, claim);
     else await bus.take(issue, claim);
-    timer = setInterval(() => void keep().catch(problem('could not renew the claim')), RENEW_MS);
+    timer = setInterval(() => void keep().catch(problem(`The claim of #${issue} could not be renewed.`)), RENEW_MS);
     timer.unref?.();
     const judgement = await judge(submission, keep);
     // What was judged stands, also when GitHub cannot record it.
@@ -287,15 +288,15 @@ export async function handInWork(context: Context, ref: string, claim: string, t
       const judged = judgement.kind === 'stays' ? {} : submission.handIn === 'spec' ? { judged: specHash(submission.text) } : { head: submission.head, judged: submission.head };
       const written = judgement.written === undefined ? {} : { specHash: specHash(judgement.written) };
       const rounds = judgement.rounds === undefined ? {} : { rounds: judgement.rounds };
-      await bus.judgeStep(issue, submission.column.id, { ...judged, ...written, ...rounds }).catch(problem('could not update the step record'));
+      await bus.judgeStep(issue, submission.column.id, { ...judged, ...written, ...rounds }).catch(problem(`The step record of #${issue} could not be updated.`));
     } else {
-      await bus.releaseClaim(issue, claim, 'handed_in').catch(problem('could not release the claim; it is tried again'));
+      await bus.releaseClaim(issue, claim, 'handed_in').catch(problem(`The claim of #${issue} could not be released.`, true));
     }
     return judgement;
   } finally {
     clearInterval(timer);
     await renewing;
-    await bus.endHandIn(started).catch(problem('could not end the hand-in record; it lapses'));
+    await bus.endHandIn(started).catch(problem(`The hand-in record of #${issue} could not be ended; it lapses.`));
   }
 }
 

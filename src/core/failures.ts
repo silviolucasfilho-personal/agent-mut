@@ -1,13 +1,14 @@
 // The one builder of failure messages; the standard it follows is docs/errors.md. A message has four parts: what
 // happened, why, what was or was not changed, and what to do next. No constructor puts an error or its text in a
 // message (`modelFailure` only reads its kind and time limit): raw detail goes to `reportFailure`, which writes it to
-// the server log only.
+// the server log only. The one exception is a sentence of agent-mut's own, told by the type of its error (`ownReason`).
 
 import { DATA_TOO_LARGE, SOURCE_TOO_LARGE } from '../../web/html-frame.js';
-import { HarnessError } from '../agents/harness.ts';
+import { HarnessError, NoHarnessError } from '../agents/harness.ts';
 import type { FailureMark } from '../agents/harness.ts';
+import { BudgetStop } from './budget.ts';
 import { MAX_LIMIT, MAX_SORT_FIELDS } from './dataview.ts';
-import type { Refusal } from './refusal.ts';
+import { PlainRefusal, Refusal } from './refusal.ts';
 import type { Store } from './store.ts';
 
 /** A failure message: its four parts, and `text`, the four joined by spaces. */
@@ -149,6 +150,21 @@ export function langfuseUnreachable(changed: Changed, reasons: string): Failure 
   return failure('Langfuse could not be reached.', reasons, changed, 'Check your network connection and try again.');
 }
 
+/** The client of the agent steps failed; it is reported once, and the steps go on. */
+export function langfuseFailed(): Failure {
+  return failure(
+    'Langfuse failed.',
+    'The error is in the server log.',
+    { outcome: 'unknown' },
+    'Agents go on with their local instructions and without traces, and this is reported once; check that Langfuse is set up and reachable.',
+  );
+}
+
+/** The MCP server that gives a harness CLI the trace tools did not start or was not reached: the step fails. */
+export function traceServerFailed(changed: Changed): Failure {
+  return failure('The trace server did not work.', 'The harness could not use the tools that read Langfuse traces.', changed, 'Try again, and check the server log if it happens again.');
+}
+
 /** The same failure with one more sentence of agent-mut's own after its reason. */
 export function alsoBecause({ what, why, changed, next }: Failure, sentence: string): Failure {
   const reasons = `${why} ${sentence}`;
@@ -165,6 +181,44 @@ export function noPermission(changed: Changed): Failure {
 
 export function githubUnreachable(changed: Changed): Failure {
   return failure('GitHub could not be reached.', 'The connection failed or GitHub did not respond.', changed, 'Check your network connection and try again.');
+}
+
+/** The part of publishing a branch that failed. */
+export type PublishStage = 'push' | 'pull request';
+
+/** A cause of a refused push that agent-mut can tell from what git printed. */
+export type PushCause = 'behind' | 'protected path' | 'no permission';
+
+const PUSH_CAUSES: Record<PushCause, { why: string; next: string }> = {
+  behind: {
+    why: 'The branch on GitHub has commits that the local branch lacks.',
+    next: 'Bring those commits into the local branch, then run the step again.',
+  },
+  'protected path': {
+    why: 'The change touches a protected path that GitHub does not let this push change.',
+    next: 'Push the local branch yourself, or take that path out of its commits and run the step again.',
+  },
+  'no permission': {
+    why: 'There is no permission to push to the repository.',
+    next: 'Get permission to push to the repository, then run the step again.',
+  },
+};
+
+/**
+ * A change that could not be published. `refused` says that GitHub answered and refused; otherwise it was not reachable.
+ * "What was changed" says what is kept. A later run opens no pull request without a new commit, so after the push a
+ * person is asked to open it.
+ */
+export function publishFailure(stage: PublishStage, { refused, cause }: { refused: boolean; cause?: PushCause }): Failure {
+  const push = stage === 'push';
+  const reached = push ? 'The push of the branch failed: GitHub could not be reached.' : 'The pull request could not be opened: GitHub could not be reached.';
+  const what = !refused ? reached : push ? 'The push of the branch was refused.' : 'The request to open the pull request was refused.';
+  const known = cause === undefined ? undefined : PUSH_CAUSES[cause];
+  const why = known?.why ?? (refused ? 'GitHub did not accept the request.' : 'The connection failed or GitHub did not respond.');
+  const changed = push ? 'The commit is kept on the local branch and is published at the next attempt.' : 'The branch is on GitHub and the pull request is not.';
+  const look = refused ? 'Read the server log for what GitHub answered' : 'Check your network connection and the server log';
+  const next = known?.next ?? `${look}, then ${push ? 'run the step again' : 'open the pull request for the branch on GitHub'}.`;
+  return { what, why, changed, next, text: [what, why, changed, next].join(' ') };
 }
 
 export function unexpectedFailure(changed: Changed, { cause }: { cause?: 'lost connection' } = {}): Failure {
@@ -215,6 +269,58 @@ export function unappliedCustomization(missing: number, failed: number, names: s
     ...(failed === 0 ? [] : [`${failed} ${failed === 1 ? 'change' : 'changes'} could not be applied.`]),
   ].join(' ');
   return failure('Part of the customization of this screen was not applied.', why, { outcome: 'rest shown' }, 'Open the screen again once it has what is missing, or reset it to the default.');
+}
+
+const asSentence = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1).replace(/\.?$/, '.')}`;
+
+/**
+ * The reason that agent-mut worded itself, told by the type of the error; undefined for any other error, whose text is
+ * raw. The id of a delegated task, which a refusal of the bus names, is left out.
+ */
+const ownReason = (error: unknown): string | undefined => {
+  if (error instanceof NoHarnessError) return error.reason;
+  if (error instanceof Refusal) return asSentence(error.reason ?? error.message);
+  if (error instanceof PlainRefusal) return asSentence(error.message.replace(/\b([Tt])ask d-[0-9a-f]{12}\b/g, (_found, t: string) => `${t === 'T' ? 'The' : 'the'} task`));
+  if (error instanceof BudgetStop) return asSentence(error.message);
+  return undefined;
+};
+
+/**
+ * Work that failed; `what` is a sentence of agent-mut's own with no ids. `github` is the message of `githubFailure`
+ * when the error is one of GitHub: its wording then says why and what to do. Work that agent-mut tries again by itself
+ * (`retried`) asks nobody to try again.
+ */
+export function unfinishedWork(what: string, changed: Changed, error: unknown, github?: Failure, retried = false): Failure {
+  if (error instanceof FailureError) return error.failure;
+  const why = github ? `${github.what} ${github.why}` : (ownReason(error) ?? 'An unexpected error occurred, and its details are in the server log.');
+  const next = retried ? 'It is tried again on its own; check the server log if it keeps failing.' : (github?.next ?? 'Try again, and check the server log if it happens again.');
+  return failure(what, why, changed, next);
+}
+
+/** What can fail of a delegated task that a run does; `step` is the work of its agent. */
+export type DelegatedPart = 'claim' | 'renewal' | 'release' | 'record' | 'send' | 'step';
+
+const DELEGATED: Record<DelegatedPart, string> = {
+  claim: 'A delegated task could not be claimed.',
+  renewal: 'The claim of a delegated task could not be renewed.',
+  release: 'The claim of a delegated task could not be released.',
+  record: 'The step of a delegated task could not be recorded.',
+  send: 'The result of a delegated task could not be sent.',
+  step: 'A delegated task failed.',
+};
+
+export function delegatedFailure(part: DelegatedPart, changed: Changed, error: unknown, github?: Failure): Failure {
+  // A failure of the model keeps the one wording of its kind (docs/errors.md).
+  if (part === 'step' && !github) {
+    if (error instanceof NoHarnessError) return modelUnavailable(changed, error.reason);
+    if (ownReason(error) === undefined && !(error instanceof FailureError) && classifyModelError(error) !== 'unexpected') return modelFailure(changed, error);
+  }
+  return unfinishedWork(DELEGATED[part], changed, error, github, part === 'release');
+}
+
+/** The step of a delegated task whose run was stopped. */
+export function delegatedStopped(): Failure {
+  return failure('The delegated task was not finished.', 'The run was stopped.', { outcome: 'unknown' }, 'The task can be taken again.');
 }
 
 /** The time limit that the error of a model call names, in milliseconds. */

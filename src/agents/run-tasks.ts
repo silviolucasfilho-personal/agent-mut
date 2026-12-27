@@ -5,7 +5,8 @@
 import { HeldError, LeaseLostError, MAX_BODY } from '../bus/bus.ts';
 import type { ClaimRecord, Delegation } from '../bus/bus.ts';
 import { BudgetStop, specLimitReached } from '../core/budget.ts';
-import { logDetail } from '../core/failures.ts';
+import { FailureError, delegatedStopped, logDetail, reportFailure } from '../core/failures.ts';
+import type { DelegatedPart } from '../core/failures.ts';
 import { effectiveBudgets } from '../core/flow.ts';
 import { UsageSum, cutReason } from '../core/ledger.ts';
 import { cutText } from '../core/local-paths.ts';
@@ -13,8 +14,8 @@ import type { AgentDef, Store } from '../core/store.ts';
 import { splitIssueBody } from '../github/spec-block.ts';
 import { DEFAULT_HARNESS, HarnessChain, HarnessError, TOOL_HARNESSES, harnessList } from './harness.ts';
 import type { LlmMeta, LlmRequest } from './llm.ts';
+import { delegatedMessage, rawDetail } from './problems.ts';
 import { Checkout } from './repo.ts';
-import { errorMessage } from './runtime.ts';
 import type { Context } from './runtime.ts';
 import { recordTask } from './session-tasks.ts';
 import { connected } from './session-work.ts';
@@ -57,7 +58,8 @@ export interface TaskRun {
 /**
  * Claims one task, has its agent answer it and sends the result to the asker. Undefined when another worker holds the
  * task or it is done. When the agent or the sending fails, the claim is released, so the task can be taken again, and
- * the error is thrown.
+ * the error is thrown: a budget stop as it is, any other as a `FailureError` whose detail names the task, for the
+ * server log.
  */
 export async function doTask(context: Context, found: Delegation, run: TaskRun): Promise<{ to: string } | undefined> {
   const { bus, github } = connected(context);
@@ -65,16 +67,23 @@ export async function doTask(context: Context, found: Delegation, run: TaskRun):
   const agent = taskAgent(store, found);
   if (!agent) return undefined;
   const id = found.id;
-  const { issue } = await bus.delegations();
+  /** The one record of a failure in the server log: the task and the raw error. */
+  const detail = (error: unknown): string => `delegated task ${id}: ${rawDetail(error)}`;
+  let issue: number;
   let claim: ClaimRecord;
   try {
+    ({ issue } = await bus.delegations());
     claim = await bus.take(issue, undefined, id);
   } catch (error) {
     if (error instanceof HeldError) return undefined;
-    throw error;
+    throw new FailureError(delegatedMessage('claim', error), detail(error));
   }
-  const problem = (what: string) => (error: unknown): void => store.log(agent.name, `${what} of task ${id}: ${errorMessage(error)}`);
-  const release = (cause: 'handed_in' | 'gave_up' | 'lost') => bus.releaseClaim(issue, claim.id, cause, id).then(() => {}, problem('could not release the claim; it is tried again'));
+  const problem = (part: DelegatedPart) => (error: unknown): void => reportFailure(store, agent.name, delegatedMessage(part, error), detail(error));
+  const release = (cause: 'handed_in' | 'gave_up' | 'lost') => bus.releaseClaim(issue, claim.id, cause, id).then(() => {}, problem('release'));
+  /** Set when a renewal found the claim lost: the agent then fails with an error of the abort, which says less. */
+  let lost: LeaseLostError | undefined;
+  /** Whether the result is on its way to the asker. */
+  let sending = false;
 
   const stop = new AbortController();
   const forward = (): void => stop.abort();
@@ -86,8 +95,11 @@ export async function doTask(context: Context, found: Delegation, run: TaskRun):
     renewing = renewing
       .then(() => bus.renewClaim(issue, claim.id, id))
       .catch((error: unknown) => {
-        problem('could not renew the claim')(error);
-        if (error instanceof LeaseLostError) stop.abort();
+        problem('renewal')(error);
+        if (error instanceof LeaseLostError) {
+          lost = error;
+          stop.abort();
+        }
       });
   }, RENEW_MS);
   timer.unref?.();
@@ -202,11 +214,12 @@ export async function doTask(context: Context, found: Delegation, run: TaskRun):
     const message = `Delegated task \`${id}\` is done: ${summary}\n\n${result}`;
     clearInterval(timer);
     await renewing;
+    sending = true;
     // Throws when the claim was lost: then another worker may hold the task, and nothing is sent.
     await bus.renewClaim(issue, claim.id, id);
     const sent = await bus.finishDelegation(issue, task, message.length > MAX_BODY ? `${cutText(message, MAX_BODY - 1)}…` : message);
     await release('handed_in');
-    await record('done').catch(problem('could not record the step'));
+    await record('done').catch(problem('record'));
     return sent;
   } catch (error) {
     clearInterval(timer);
@@ -215,8 +228,16 @@ export async function doTask(context: Context, found: Delegation, run: TaskRun):
     // The abort makes the agent fail with an error of its own: the limit is what is reported.
     const runStop = run.signal.aborted ? run.budgetReached() : undefined;
     const failure = timeStop ? new BudgetStop('spec', timeStop) : runStop ? new BudgetStop('run', runStop) : error;
-    await record(failure instanceof BudgetStop ? 'budget-stopped' : 'failed', errorMessage(failure)).catch(problem('could not record the step'));
-    throw failure;
+    if (failure instanceof BudgetStop) {
+      // The stop keeps its own words; an error of the sending that it replaces is still logged.
+      if (sending && failure !== error) logDetail(agent.name, detail(error));
+      await record('budget-stopped', failure.message).catch(problem('record'));
+      throw failure;
+    }
+    // The same text is stored in the step record and shown by the run.
+    const shown = run.signal.aborted ? delegatedStopped() : delegatedMessage(sending ? 'send' : 'step', lost ?? error);
+    await record('failed', shown.text).catch(problem('record'));
+    throw new FailureError(shown, detail(error));
   } finally {
     clearInterval(clock);
     clearInterval(timer);

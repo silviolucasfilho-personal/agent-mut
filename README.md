@@ -1070,7 +1070,7 @@ An agent has no tools unless you grant them in the *Agents* tab.
 | … + publish | agent-mut also pushes the branch and opens a pull request that closes the spec's issue. |
 | Review | Reads the open pull request that closes the spec's issue, in a checkout of its branch, and answers approve or reject. agent-mut posts the review on the pull request and on the issue. |
 | Review + merge | agent-mut also merges a pull request the agent approved, and moves the spec to the closing column. |
-| … + traces | On the Anthropic API only: the agent can also read the Langfuse traces (see *Agents that read traces* below). |
+| … + traces | On the Anthropic API and Claude Code: the agent can also read the Langfuse traces (see *Agents that read traces* below). |
 
 - The agent works in a git worktree under `.agent-mut/worktrees/`, created from the
   project's current commit and removed after the run. Your working tree, your
@@ -1181,8 +1181,22 @@ it works in a checkout. The agent then gets two read-only tools (`src/agents/tra
   the same filters, newest first, 20 unless `limit` says otherwise, at most 50.
 - `get_trace {trace}`: the tree of `agent-mut langfuse show --trace`, cut at 20,000 characters with a `… cut` line.
 
-- **Anthropic API only.** Only there agent-mut provides the tools; the *Agents* tab marks the tool as not available
-  on Claude Code, Pi and Google Antigravity, and saving an agent on them with it is refused.
+- **On the Anthropic API and Claude Code.** The *Agents* tab marks the tool as not available on Pi and on Google
+  Antigravity, with the reason, and saving an agent on them with it, as a fallback too, is refused.
+  - **Pi** (1.5.2, from `pi --help` and `pi mcp --help`): MCP servers are read only from `~/.pi/agent/mcp.json` and, in
+    trusted projects, `.pi/mcp.json`, which `pi mcp add` writes. No option gives a server for one run, or leaves the
+    configured servers out while keeping one (`--no-mcp` turns all of them off). So one trace server per call, without
+    the user's configuration, is not possible.
+  - **Google Antigravity** (1.6.1, from `agy --help` and `agy mcp --help`): `agy mcp add|remove|list|enable|disable`
+    change the stored configuration, and the run flags have no MCP option and no tool allow-list, so the program has no
+    per-call MCP option in its help. `--settings` gives settings.json keys for one session; whether those can define an
+    MCP server or switch the stored ones off was not determined.
+- **On Claude Code the keys stay in agent-mut.** `claude` is started with one MCP server of agent-mut
+  (`--mcp-config` next to `--strict-mcp-config`, so no other is loaded), and only its two tools are allowed beside the
+  file tools. The server (`src/agents/trace-server.ts`) holds no key: it forwards each call over a Unix socket, in a
+  directory only you can open and with a token of that step, and agent-mut does the reading. Both are gone when the step
+  ends. `claude` is never started with the Langfuse keys in its environment. A step whose trace server does not work,
+  or loses its connection to agent-mut, fails, and the server log says why.
 - **The chat reads traces on both providers.** Its `traces` and `trace` lookups (see *Chat*) give the same rows and
   tree, on Claude Code and on the Anthropic API alike, because agent-mut does the reading, not the model's tools.
 - **Through the existing reader.** Both tools read `GET /api/public/v2/observations` through the same reader as the
@@ -1190,8 +1204,8 @@ it works in a checkout. The agent then gets two read-only tools (`src/agents/tra
   the keys, a call answers the fixed sentence of the Traces section (or the rate-limit message) as an error, and the
   step goes on. The keys and error texts never reach the model.
 - **Recorded.** Each call is a `tool` observation of the step's trace, `list-traces` or `get-trace`, with the result
-  as output; under `AGENT_MUT_TRACE_CONTENT=metadata` the input and the result are left out. The calls are requests
-  of the step's tool loop like the file tools, so they count toward its limit of 200 requests.
+  as output; under `AGENT_MUT_TRACE_CONTENT=metadata` the input and the result are left out. On the Anthropic API the
+  calls are requests of the step's tool loop like the file tools, so they count toward its limit of 200 requests.
 - **Grant it with care next to the tools that change files, publish or merge.** Trace text holds spec text and model
   output that anybody who can open an issue may have written. The tool descriptions tell the model it is untrusted
   data, but an agent that reads it and can also write could still be steered by it.
@@ -2010,7 +2024,10 @@ src/agents/harness.ts              the harnesses, the install check, the save ch
 src/agents/anthropic-api.ts        the Anthropic API provider: one request, or the tool loop
 src/agents/api-tools.ts            the confined file tools of an agent on an API
 src/agents/agent-rules.ts          the rules of the generated skill and of the MCP server instructions
-src/agents/trace-tools.ts          the read-only Langfuse tools of an agent on an API granted `traces`
+src/agents/trace-tools.ts          the read-only Langfuse tools of an agent granted `traces`
+src/agents/trace-definitions.ts    their names, descriptions and input schemas; loads no key and no code
+src/agents/trace-bridge.ts         the socket through which a harness CLI calls them, one per step
+src/agents/trace-server.ts         the MCP server a harness CLI starts, which only forwards to that socket
 src/agents/llm.ts                  the model, through `claude -p` or `pi`; no tools unless a Claude Code agent was granted them
 src/agents/repo.ts                 git worktree, commit and push for agents with tools
 src/agents/run.ts                  the autonomous run: loop, limits, stop and the run record

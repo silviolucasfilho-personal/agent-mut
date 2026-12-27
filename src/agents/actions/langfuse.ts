@@ -36,7 +36,7 @@ const promptsState = (status: string): string => (status.includes('(Langfuse cou
 const panelClients = new WeakMap<Langfuse, Langfuse>();
 
 /**
- * The client of the panel's reads. It is not the one of the agent steps, whose Activity line holds the raw error: its
+ * The client of the panel's reads. It is not the one of the agent steps, whose Activity line speaks of the agents: its
  * one line holds the text of the Prompts rows, and the error goes to the server log.
  */
 function panelLangfuse(context: Context): Langfuse {

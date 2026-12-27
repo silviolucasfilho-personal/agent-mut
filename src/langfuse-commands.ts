@@ -4,6 +4,7 @@
 // functions (`issueTraceRows`, and `traceTreeNodes` beside `traceTreeText` for its trace panel), wrapped by `panelReads` so that a failure is one fixed sentence, as does the Langfuse panel, and
 // so do the `list_traces` and `get_trace` tools of an agent (`agents/trace-tools.ts`).
 
+import { DEFAULT_TRACE_LIMIT } from './agents/trace-definitions.ts';
 import { RateLimited, TRACE_READ_TIMEOUT_MS, costOf, readTraceCosts, readerFailure } from './langfuse-read.ts';
 import type { LangfuseReader, Observation, RootQuery } from './langfuse-read.ts';
 import { runUrl, sessionUrl, traceUrl, tracesUrl } from './langfuse-links.ts';
@@ -21,7 +22,7 @@ export interface CommandResult {
   url?: string;
 }
 
-export const DEFAULT_TRACE_LIMIT = 20;
+export { DEFAULT_TRACE_LIMIT };
 
 export const LANGFUSE_OFF = 'Langfuse is off: set LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_BASE_URL, and leave AGENT_MUT_LANGFUSE unset.';
 

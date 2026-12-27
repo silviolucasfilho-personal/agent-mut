@@ -27,7 +27,7 @@ import { filesAgent } from './actions/files.ts';
 //   publish       agent-mut also pushes the branch and opens a pull request
 //   review        the agent reads the spec's pull request and answers approve or reject
 //   merge         agent-mut merges a pull request the agent approved, when its rules allow
-//   traces        on the Anthropic API, the agent also gets two read-only Langfuse tools (list_traces, get_trace)
+//   traces        on the Anthropic API and Claude Code, the agent also gets two read-only Langfuse tools (list_traces, get_trace)
 
 export { runColumnAgentOutcome } from './steps/column.ts';
 export { changeSpec } from './actions/spec.ts';

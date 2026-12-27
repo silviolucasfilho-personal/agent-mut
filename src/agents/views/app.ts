@@ -12,7 +12,7 @@ import { stepsOptions } from '../../core/stepsView.ts';
 import type { StepsOptions } from '../../core/stepsView.ts';
 import { GRAPH_EMPTY } from './data.ts';
 import { insightsTab } from './insights.ts';
-import { API_KEY_MISSING, HARNESSES, TOOL_HARNESSES, TRACES_API_ONLY, toolUnavailable } from '../harness.ts';
+import { API_KEY_MISSING, HARNESSES, TOOL_HARNESSES, TRACES_UNAVAILABLE, toolUnavailable } from '../harness.ts';
 
 /** What the components of the `app` surface read from the dashboard. */
 export interface AppContext {
@@ -26,13 +26,14 @@ export interface AppContext {
 }
 
 /**
- * The choice of the `traces` tool in the Agents tab, with the offered harnesses it is not available on and why:
- * "Read Langfuse traces (not available on Claude Code, Pi and Google Antigravity: …)".
+ * The choice of the `traces` tool in the Agents tab, with the offered harnesses it is not available on and why each:
+ * "Read Langfuse traces (not available on Pi: …; Google Antigravity: …)".
  */
 export function tracesChoiceLabel(): string {
-  const without = HARNESSES.filter((harness) => !harness.unavailable && toolUnavailable(harness.id, 'traces') !== undefined).map((harness) => harness.name);
-  const names = without.length > 1 ? `${without.slice(0, -1).join(', ')} and ${without[without.length - 1]}` : without.join('');
-  return without.length === 0 ? 'Read Langfuse traces' : `Read Langfuse traces (not available on ${names}: ${TRACES_API_ONLY})`;
+  const without = HARNESSES.filter((harness) => !harness.unavailable && toolUnavailable(harness.id, 'traces') !== undefined).map(
+    (harness) => `${harness.name}: ${TRACES_UNAVAILABLE[harness.id]}`,
+  );
+  return without.length === 0 ? 'Read Langfuse traces' : `Read Langfuse traces (not available on ${without.join('; ')})`;
 }
 
 export function appComponents(ctx: AppContext): Component[] {
