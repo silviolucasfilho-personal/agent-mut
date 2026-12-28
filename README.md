@@ -457,7 +457,9 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    is gone closes its panel, and so does a spec that is deleted or archived elsewhere; the status line says so.
    In a spec's panel, what was typed or picked (title, text, column, dependencies and answers) and is not saved gets
    the notes of the *Flow* and *Agents* tabs (below) when the spec changes outside the window, and keeps the panel of
-   a deleted spec open until you choose. The title and the text are one draft: *Keep mine* keeps both as the panel
+   a deleted spec open until you choose. An archived spec keeps it open too: after *Keep mine*, *Save* writes it. A
+   deleted spec takes no save: after *Keep mine*, what you typed stays to be copied, and *Save* (or *Send answers*) is
+   off, with the reason beside it. The title and the text are one draft: *Keep mine* keeps both as the panel
    shows them, so the next *Save* also replaces an outside change to the one you did not type in. Typed answers also
    keep the answer form open when the mark is cleared or the card is moved elsewhere: it says `Deleted outside this
    window.`, and *Use theirs* closes it. A title or text that holds a secret or a local path is shown hidden and

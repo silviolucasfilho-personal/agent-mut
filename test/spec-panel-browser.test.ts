@@ -204,6 +204,129 @@ test('a spec deleted while something is typed stays open until the person choose
   });
 });
 
+test('after Keep mine, an archived spec is saved, and a deleted one says why Save is off', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  const one = store.createSpec({ title: 'One' });
+  const two = store.createSpec({ title: 'Two' });
+  const server = await serve(dir);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    await openCard(tab, one.id);
+    await type(tab, 'spec_title|', 'Typed');
+    new Store(dir).archiveSpec(one.id);
+    await tab.wait(has('spec', 'Deleted outside this window.'), 10_000);
+    await press(tab, 'spec', `draft_keep|spec:${one.id}`);
+    await tab.wait(`!${has('spec', 'Deleted outside this window.')}`, 10_000);
+    await press(tab, 'spec', 'spec_save|');
+    await until(() => new Store(dir).getSpec(one.id)!.title === 'Typed');
+    assert.equal(new Store(dir).getSpec(one.id)!.archived, true);
+    await tab.clickAt(`${panel('spec')}.querySelector('.panel-close')`);
+
+    await openCard(tab, two.id);
+    await type(tab, 'spec_title|', 'Typed');
+    rmSync(specFile(dir, two.id));
+    await tab.wait(has('spec', 'Deleted outside this window.'), 10_000);
+    await press(tab, 'spec', `draft_keep|spec:${two.id}`);
+    await tab.wait(has('spec', specGone(two.id)), 10_000);
+    assert.deepEqual(await tab.run(`[${control('spec', 'spec_save|')}.disabled, ${control('spec', 'spec_title|')}.value]`), [true, 'Typed']);
+    assert.equal(new Store(dir).getSpec(two.id), undefined);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('an open archive confirmation does not close the panel of a spec with something typed, when another process archives it', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  const one = store.createSpec({ title: 'One' });
+  const two = store.createSpec({ title: 'Two' });
+  const server = await serve(dir);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    const archivedWhileAsked = async (id: string): Promise<void> => {
+      await press(tab, 'spec', 'spec_archive|');
+      await tab.wait(control('archive', 'archive_cancel|'), 10_000);
+      new Store(dir).archiveSpec(id);
+      await tab.wait(`!${panel('archive')}`, 10_000);
+    };
+
+    await openCard(tab, one.id);
+    await archivedWhileAsked(one.id);
+    await tab.wait(`!${panel('spec')}`, 10_000);
+    await tab.wait(`${said(one.id)} === 1`);
+
+    await openCard(tab, two.id);
+    await type(tab, 'spec_title|', 'Typed');
+    await archivedWhileAsked(two.id);
+    await tab.wait(has('spec', 'Deleted outside this window.'), 10_000);
+    assert.deepEqual(await tab.run(`[${control('spec', 'spec_title|')}.value, ${said(two.id)}]`), ['Typed', 0]);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('a close that failed is sent again with its spec, and leaves the spec of another window open', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  const one = store.createSpec({ title: 'One' });
+  const two = store.createSpec({ title: 'Two' });
+  const server = await serve(dir);
+  const { dashboard } = server.app.runtime.context;
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    const other = await open(browser, server.url);
+    await openCard(tab, one.id);
+    await until(() => dashboard.editingSpec === one.id);
+    await tab.run(`(() => { const real = window.fetch; window.fetch = (url, options) => String(url).includes('/a2ui/message') && JSON.parse(options.body).action.name === 'surface.close' ? Promise.reject(new TypeError('offline')) : real(url, options); })()`);
+    await keyDown(tab, 'Escape');
+    await openCard(other, two.id);
+    await until(() => dashboard.editingSpec === two.id);
+
+    // The reload sends the close again; its record goes once the server has taken it.
+    await tab.run('window.marker = 1');
+    await tab.navigate(server.url);
+    await tab.wait(`window.marker === undefined && !Object.keys(sessionStorage).some((key) => key.startsWith('agent-mut.closing:'))`, 10_000);
+    assert.equal(dashboard.editingSpec, two.id);
+  });
+});
+
+test('the button of a generated screen and of an applied proposal of the chat open the panel of the host only', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const { id } = new Store(dir).createSpec({ title: 'Login' });
+  const llm = new FakeLlm([{ reply: 'One spec proposed.', lookups: [], proposals: [], screenOnly: false, openScreen: '', operations: [{ op: 'createSpec', title: 'Export data' }] }]);
+  const server = await serve(dir, 0, llm);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    const opened = async (title: string): Promise<void> => {
+      await tab.wait(`${control('spec', 'spec_title|')}?.value === ${JSON.stringify(title)}`, 10_000);
+      assert.equal(await tab.run(`!!(${panel('spec_editor')} || ${panel('spec_answers')})`), false);
+    };
+
+    server.app.surfaces.create('gen_test', [
+      { id: 'root', component: 'Column', children: ['go'] },
+      { id: 'go_label', component: 'Text', text: 'Open Login' },
+      { id: 'go', component: 'Button', child: 'go_label', action: { event: { name: 'spec.open', context: { id } } } },
+    ]);
+    await press(tab, 'gen_test', 'go|');
+    await opened('Login');
+    await keyDown(tab, 'Escape');
+    await keyDown(tab, 'Escape');
+    await tab.wait(`!${panel('spec')} && !${panel('gen_test')}`);
+
+    const ask = `document.querySelector('#app .app-header [data-key="ask_prompt|"]')`;
+    await tab.wait(ask);
+    await tab.clickAt(ask);
+    await tab.wait(`document.activeElement === ${ask}`);
+    await tab.run(`(() => { const field = ${ask}; field.value = 'Add an export spec.'; field.dispatchEvent(new Event('input')); })()`);
+    await tab.press('Enter');
+    const pressInChat = (find: string): Promise<unknown> =>
+      tab.wait(`(() => { const node = [...(${panel('chat')}?.querySelectorAll('button') ?? [])].find((one) => ${find}); if (!node || node.disabled) return false; node.click(); return true; })()`, 10_000);
+    await pressInChat(`one.textContent === 'Apply'`);
+    await pressInChat(`one.dataset.key?.startsWith('chat_proposal_added|')`);
+    await opened('Export data');
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
 test('two windows save each their own spec, and a refused or unaccepted Save can be pressed again', { skip, timeout: 60_000 }, async () => {
   const dir = tempProject();
   const store = new Store(dir);
@@ -428,6 +551,8 @@ test('a spec that was archived before the panel opened is shown, and stays over 
   await withBrowser([server.stop], async (browser) => {
     const tab = await open(browser, server.url);
     await openPanel(tab, server.url, id);
+    // The server is told of an archived spec too.
+    await until(() => server.app.runtime.context.dashboard.editingSpec === id);
     const outside = new Store(dir);
     outside.saveSpec({ ...outside.getSpec(id)!, title: 'Older', updatedAt: new Date().toISOString() });
     await tab.wait(`${control('spec', 'spec_title|')}?.value === 'Older'`, 10_000);

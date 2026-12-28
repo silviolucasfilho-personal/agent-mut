@@ -58,8 +58,8 @@ export function createPanelHost(deps) {
       // Closed by the person: what was typed goes, as with every panel.
       close: () => close(entry.kind, { discard: true }),
       open,
-      /** Whether the panel `kind` is open and shows `id`. */
-      has: (kind, id) => mounted.get(kind)?.entry.id === id,
+      /** Whether the archive confirmation of `id` is open and its *Archive* was pressed. */
+      archiving: (id) => mounted.get('archive')?.entry.id === id && mounted.get('archive').panelView.confirmed(),
       // Later: the panel is being drawn. Without a `message` it closes and says nothing.
       gone: (message) =>
         setTimeout(() => {

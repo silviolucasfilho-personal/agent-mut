@@ -11,7 +11,8 @@ is shown, as the renderer's editor does.
 The server still builds its `spec_editor` and `spec_answers` surfaces, which the browser does not draw: the chat's
 "spec that is open" and automatic sync read them. The host keeps them in step. `spec.open` and `spec.create` open them
 as before; after a link of a panel and after a restart the panel sends `spec.open` or `spec.edit` itself; closing it
-sends `surface.close` with `context.spec`, which closes the server's surface only while it shows that spec.
+sends `surface.close` with `context.spec`, which closes the server's surface only while it shows that spec, also when a
+close that the server did not take is sent again.
 
 The header, the status line and the Ask box are the shell's (`web/header.js`): they read the `header` area, and the
 renderer does not draw the server's copy of them.

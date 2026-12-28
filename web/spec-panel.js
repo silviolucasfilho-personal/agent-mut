@@ -78,17 +78,31 @@ export function specPanel({ el, drafts }, panel) {
     [slots.deps, data.deleted ? null : savedDeps(data)],
   ];
 
+  /** *Keep mine*: the drafts `held` of a form stay, typed against what is saved now. */
+  function keepMine(data, held) {
+    // An archived spec is still there and takes a save: the panel goes on as for one that was archived when it opened.
+    if (data.deleted && data.archived) {
+      delete data.deleted;
+      entry.archived = true;
+      panel.save();
+    }
+    const now = new Map([...editorSlots(data), [slots.answers, savedAnswers(data)]]);
+    for (const [one] of held) drafts.keepMine(one, now.get(one));
+    repaint();
+    // What is on screen may be older than what was last read, so the spec is read again.
+    panel.tab().refresh();
+  }
+
   /** The note of the drafts of a form, with *Keep mine* and *Use theirs*, and what holds its button back. */
-  function noteOf(data, slot, held) {
+  function noteOf(ui, data, slot, held) {
     const all = held.map(([one, current]) => drafts.status(one, current));
     const status = all.includes('deleted') ? 'deleted' : all.includes('changed') ? 'changed' : 'ok';
+    // A deleted spec takes no save: after *Keep mine* what was typed stays, to be copied, and this says why.
+    if (data.deleted && status !== 'deleted') return { blocked: true, note: ui.plain(specGone(id), 'caption') };
     return {
       blocked: status !== 'ok',
       note: conflictNote(el, slot, status, {
-        keep: () => {
-          for (const [one, current] of held) drafts.keepMine(one, current);
-          repaint();
-        },
+        keep: () => keepMine(data, held),
         theirs: () => {
           for (const [one] of held) drafts.drop(one);
           if (data.deleted) return panel.gone(specGone(id));
@@ -117,7 +131,7 @@ export function specPanel({ el, drafts }, panel) {
     const text = drafts.get(slots.text);
     const column = drafts.get(slots.column);
     const deps = drafts.get(slots.deps);
-    const base = text?.base ?? (data.deleted ? { title: '', body: '' } : savedText(data).base);
+    const base = text?.base ?? savedText(data).base;
     const context = { base };
     // Only what was changed is written, and never a text that is not shown in full.
     for (const field of ['title', 'body']) {
@@ -152,7 +166,7 @@ export function specPanel({ el, drafts }, panel) {
       const now = formOf();
       keep(slots.answers, current, { ...now, [question]: { ...now[question], [field]: value } });
     };
-    const { blocked, note } = noteOf(data, slots.answers, [[slots.answers, current]]);
+    const { blocked, note } = noteOf(ui, data, slots.answers, [[slots.answers, current]]);
 
     function choices(question) {
       const one = question.kind === 'one';
@@ -351,7 +365,7 @@ export function specPanel({ el, drafts }, panel) {
 
   /** A spec that was deleted or archived while something of it was not saved: what was typed, and the note. */
   function gone(data, ui) {
-    const { blocked, note } = noteOf(data, slots.text, editorSlots(data));
+    const { blocked, note } = noteOf(ui, data, slots.text, editorSlots(data));
     const typed = drafts.get(slots.text) !== undefined;
     return ui.column(
       ui.text('Spec', 'h3'),
@@ -361,7 +375,7 @@ export function specPanel({ el, drafts }, panel) {
   }
 
   function editor(data, ui) {
-    const { blocked, note } = noteOf(data, slots.text, editorSlots(data));
+    const { blocked, note } = noteOf(ui, data, slots.text, editorSlots(data));
     const column = drafts.get(slots.column)?.value.column ?? data.column;
     const actions = [
       ui.button('spec_save', 'Save', () => save(data), { variant: 'primary', disabled: blocked }),
@@ -434,9 +448,9 @@ export function specPanel({ el, drafts }, panel) {
     );
   }
 
-  /** Deleted or archived elsewhere. After an archive confirmed here, the confirmation is still open and nothing is said. */
+  /** Deleted or archived elsewhere. After an archive confirmed here nothing is said. */
   function lost() {
-    if (panel.has('archive', id)) return panel.gone();
+    if (panel.archiving(id)) return panel.gone();
     if (!drafted()) return panel.gone(specGone(id));
     return undefined;
   }
@@ -474,7 +488,7 @@ export function specPanel({ el, drafts }, panel) {
         panel.save();
       }
       // The server is told what the window shows, when it does not know: after a link of a panel and after a restart.
-      if (!data.archived && !unmarked && entry.told !== panel.startId()) {
+      if (!unmarked && entry.told !== panel.startId()) {
         entry.told = panel.startId();
         panel.save();
         panel.tell(entry.waiting ? 'spec.open' : 'spec.edit', { id });
@@ -515,15 +529,26 @@ export function archiveConfirmation({ drafts }, panel) {
         for (const slot of Object.values(slotsOf(id))) drafts.drop(slot);
         panel.gone();
       },
-      () => {
-        sending = false;
+      (applied) => {
+        // An applied one stays confirmed: the spec panel may read the archived spec after this.
+        if (!applied) sending = false;
       },
     );
   };
   return {
     areas: ['spec'],
     url: () => readSpec(id),
+    confirmed: () => sending,
     missing: () => panel.gone(),
+    // Archived elsewhere while it asked, there is nothing left to confirm.
+    arrived(data) {
+      if (panel.entry.archived === undefined) {
+        panel.entry.archived = data.archived;
+        panel.save();
+      }
+      if (data.archived && !panel.entry.archived && !sending) panel.gone();
+      return false;
+    },
     draw: (data, ui) =>
       ui.column(
         ui.text('Archive this spec?', 'h3'),

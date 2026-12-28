@@ -172,7 +172,7 @@ function tellSpec(name, context) {
   const id = newActionId();
   told.add(id);
   // A close that the server does not take is sent again.
-  if (name === 'surface.close') closes.add(context.surfaceId, identity.startId);
+  if (name === 'surface.close') closes.add(context.surfaceId, identity.startId, context.spec);
   sendAction(app, 'spec_panel', name, context, id, STATUS, false, true);
 }
 
@@ -527,7 +527,7 @@ async function sendAction(surface, sourceComponentId, name, context, id = newAct
     writeReports(failures.answer(id, answer));
     drawFailures();
     if (answer.reached && answer.status >= 200 && answer.status < 300) {
-      if (name === 'surface.close' && !namesAnotherPanel(surface, context.surfaceId)) closes.remove(context.surfaceId);
+      if (name === 'surface.close' && !namesAnotherPanel(surface, context.surfaceId)) closes.remove(context.surfaceId, SPEC_SURFACES.has(context.surfaceId) ? context.spec : undefined);
       return;
     }
     // The Ask box keeps its own text.
@@ -557,7 +557,12 @@ let flushing;
 /** Sends the closes that the server has not taken. */
 function flushCloses() {
   flushing ??= Promise.all(
-    closes.ids(identity.startId).map((surfaceId) => sendAction({ id: surfaceId }, 'renderer', 'surface.close', { surfaceId }, newActionId(), STATUS, true)),
+    closes.ids(identity.startId).map((surfaceId) => {
+      // A close of a spec panel goes again as the host's, with its spec: the server may show another window's by now.
+      const spec = closes.spec(surfaceId);
+      const context = spec === undefined ? { surfaceId } : { surfaceId, spec };
+      return sendAction({ id: surfaceId }, 'renderer', 'surface.close', context, newActionId(), STATUS, true, spec !== undefined);
+    }),
   ).finally(() => {
     flushing = undefined;
   });

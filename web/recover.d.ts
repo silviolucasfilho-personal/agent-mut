@@ -28,6 +28,7 @@ export function pendingCloses(
 ): {
   ids(startId: string): string[];
   has(surfaceId: string, startId: string): boolean;
-  add(surfaceId: string, startId: string): void;
-  remove(surfaceId: string): void;
+  add(surfaceId: string, startId: string, spec?: string): void;
+  spec(surfaceId: string): string | undefined;
+  remove(surfaceId: string, spec?: string): void;
 };
