@@ -64,6 +64,7 @@ const choice = {
   body: str('The text in the editor.'),
   loaded,
   column: { anyOf: [str('The column chosen in the editor.'), list(str('A column id.'), 'The column chosen in the editor, as a one-item list.')], description: 'The column chosen in the editor; "Take theirs" is refused when it is not the saved one.' },
+  dependencies: { ...list(str('A spec: #12, 12 or s3.'), 'Sent by the panel host: the dependencies as selected in its window.'), internal: true },
 };
 const columnRow: Schema = {
   type: 'object',
@@ -296,7 +297,7 @@ export const ACTIONS: Record<string, ActionDef> = {
   // The assistant and the chat: they use the model of agent-mut itself.
   'assistant.prompt': define('Asks the assistant to change the workspace from a request in words (a model call).', { prompt: text('The request.') }, { prompt: 'Add a QA column after Build' }, ['prompt']),
   'chat.open': define('Opens the chat panel.', {}, {}),
-  'chat.send': define('Sends a message to the chat (a model call).', { text: text('The message, at most 4,000 characters.'), from: str('Where it came from: header, queue or retry.') }, { text: 'What is in Review?' }, ['text']),
+  'chat.send': define('Sends a message to the chat (a model call).', { text: text('The message, at most 4,000 characters.'), from: str('Where it came from: header, queue or retry.'), spec: { ...str('Sent by the Ask box of a browser window: the spec that is open there.'), internal: true } }, { text: 'What is in Review?' }, ['text']),
   'chat.stop': define('Stops the answer that is being prepared.', {}, {}),
   'chat.retry': define('Sends the request of a failed answer again.', {}, {}),
   'chat.new': define('Starts a new conversation.', {}, {}),

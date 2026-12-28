@@ -562,7 +562,9 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
     const window = conversationWindow(resent ? earlier.slice(0, end - 1) : earlier);
     // What the user has in view, unless the chip was removed (then it is back for the next message). Try again
     // sends the context the request already had.
-    const about = handOff ? handOff.about : resent ? last?.about : dashboard.takeChatContext();
+    // The Ask box of a browser window names the spec that is open there; every other message is about the server's.
+    const named = context.host && input.from === FROM_HEADER ? textOf(input, 'spec', 60) : undefined;
+    const about = handOff ? handOff.about : resent ? last?.about : dashboard.takeChatContext(named);
     // Try again of a handed message is still a handed one.
     const handed = handOff !== undefined || (resent && last?.handed === true);
     if (!resent) store.addChatMessage({ role: 'user', text, time: new Date().toISOString(), ...(about ? { about } : {}), ...(handed ? { handed: true as const } : {}) });

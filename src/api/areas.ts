@@ -5,8 +5,9 @@
 
 import { ASSISTANT_HARNESSES, PROVIDER_NAMES } from '../agents/assistant-setting.ts';
 import { CHAT_SUGGESTIONS, NO_FILES, tracesChoiceLabel } from '../agents/dashboard.ts';
+import type { Dashboard } from '../agents/dashboard.ts';
 import { API_KEY_MISSING, HARNESSES, TOOL_HARNESSES, harnessNames, harnessSetting } from '../agents/harness.ts';
-import { runReportData } from '../agents/run-report.ts';
+import { reportText, runChoice, runReportData } from '../agents/run-report.ts';
 import { describeRun } from '../agents/run.ts';
 import {
   DEFAULT_DEP_PICKER,
@@ -17,11 +18,18 @@ import {
   conflictData,
   countData,
   damagedData,
+  dependencyView,
   editorData,
   flowData,
   graphData,
+  healthData,
+  healthLabel,
   historyData,
+  langfusePanelData,
 } from '../agents/views/data.ts';
+import type { HealthState } from '../agents/views/data.ts';
+import { TRACE_OUTCOMES } from '../agents/views/panels.ts';
+import { LANGFUSE_OFF } from '../langfuse-commands.ts';
 import { DEFAULT_PERIOD, INSIGHTS_EMPTY, PERIODS, insightsSections, periodSince } from '../agents/views/insights.ts';
 import { ACTIVITY_PAGE, agentNames, filterActivity, formatCount, originSuffix } from '../core/activity.ts';
 import { DEFAULT_DONE_MODE, DONE_MODES } from '../core/doneFilter.ts';
@@ -49,7 +57,16 @@ export interface ApiContext {
   claimedHere: (issue: number) => boolean;
   traceLink: () => ((spec: Spec) => string | undefined) | undefined;
   traceUrl: () => ((traceId: string) => string) | undefined;
+  /** What the panels hold in this process only. */
+  dashboard: Dashboard;
+  /** The line of the Settings panel that says which provider and model apply now, and why. */
+  settingsLine: () => string;
+  health: () => HealthState;
+  langfuseOn: () => boolean;
 }
+
+/** The label of the header's automatic sync button: it says the current state. */
+export const autoSyncLabel = ({ on, failing }: { on: boolean; failing: boolean }): string => `Automatic sync: ${!on ? 'off' : failing ? 'on, GitHub not reachable' : 'on'}`;
 
 export interface Area {
   name: string;
@@ -127,6 +144,9 @@ function spec(context: ApiContext, query: URLSearchParams) {
   const editor = editorData(store, found, context.traceLink(), picker);
   const asked = found.humanQuestions;
   const fields = specFields(found);
+  // The dependencies as the window has selected them and not saved yet; without `depSel`, the saved ones.
+  const selected = query.get('depSel');
+  const deps = selected === null ? editor.deps : dependencyView(store, found.id, selected.split(',').filter(Boolean), picker);
   return {
     id: found.id,
     ...fields,
@@ -147,7 +167,7 @@ function spec(context: ApiContext, query: URLSearchParams) {
     damaged: damagedData(found),
     commentsInfo: editor.commentsInfo,
     comments: free(editor.comments),
-    deps: free(editor.deps),
+    deps: free(deps),
     history: historyData(store, found.id, context.traceUrl()),
     humanNeeded:
       found.humanNeeded === undefined
@@ -358,6 +378,9 @@ function runs({ store }: ApiContext, query: URLSearchParams) {
   return {
     summary: free(describeRun(all[0], store)),
     runs: all.map(runFields),
+    // The picker of the report panel, and the report as the lines the panel shows.
+    choices: free(all.slice(0, 10).map(runChoice)),
+    lines: free(report ? reportText(report) : []),
     remote: store.remoteRuns().map((run) => ({ id: run.id, startedAt: run.startedAt, issue: run.issue })),
     report: report
       ? {
@@ -376,11 +399,72 @@ function settings(context: ApiContext) {
   return {
     // Says `redacted` when the model must not be saved back.
     assistant: settingsFields(store, apiKeySet),
-    providers: ASSISTANT_HARNESSES.map((id) => ({ id, name: PROVIDER_NAMES[id], available: id !== 'anthropic-api' || apiKeySet })),
+    providers: ASSISTANT_HARNESSES.map((id) => {
+      const available = id !== 'anthropic-api' || apiKeySet;
+      return { id, name: PROVIDER_NAMES[id], available, unavailable: available ? null : API_KEY_MISSING };
+    }),
+    current: context.settingsLine(),
     autoSync: context.autoSync(),
     project: store.flow.project?.number ?? null,
     info: context.info(),
     roles: context.roles(),
+  };
+}
+
+/** The header and the status line. */
+function header(context: ApiContext) {
+  const { status, generating, pendingActions } = context.dashboard.headerData();
+  const autoSync = context.autoSync();
+  return {
+    status: free(status),
+    generating,
+    pendingActions,
+    info: context.info(),
+    autoSync: { ...autoSync, label: autoSyncLabel(autoSync) },
+    health: healthLabel(context.health().last?.checks),
+  };
+}
+
+function health(context: ApiContext) {
+  const state = context.health();
+  return { running: state.running, ...healthData(state) };
+}
+
+/** The Langfuse panel; `open` is false until `langfuse.open` was sent, as after a restart. */
+function langfuse(context: ApiContext) {
+  const on = context.langfuseOn();
+  const held = context.dashboard.langfusePanel();
+  return {
+    on,
+    off: on ? '' : LANGFUSE_OFF,
+    open: held !== undefined,
+    outcomes: [...TRACE_OUTCOMES],
+    ...(held ?? langfusePanelData(on, '')),
+  };
+}
+
+/** The Traces section of the spec `?id=`, as `spec.traces` last read it; `read` is false before. */
+function issueTraces({ store, dashboard }: ApiContext, query: URLSearchParams) {
+  const id = query.get('id') ?? '';
+  if (id && !store.getSpec(id)) throw new ApiRefusal(404, 'That spec no longer exists.');
+  const held = dashboard.issueTraces(id);
+  return { id, read: held !== undefined, state: '', rows: [], ...held };
+}
+
+/** The tree of the trace `?trace=`, as `spec.tree` last read it; `read` is false before, `missing` for no such trace. */
+function traceTree({ dashboard }: ApiContext, query: URLSearchParams) {
+  const trace = query.get('trace') ?? '';
+  const held = dashboard.traceTree(trace);
+  return {
+    trace,
+    read: held !== undefined,
+    text: '',
+    missing: false,
+    expanded: [],
+    ...held,
+    // What a trace holds is free text.
+    nodes: free(held?.nodes ?? []),
+    ...(held?.view ? { view: free(held.view) } : {}),
   };
 }
 
@@ -402,4 +486,10 @@ export const AREAS: readonly Area[] = [
   { name: 'chat', stored: ['chats', 'meta.json', 'flow.json'], memory: ['chat', 'flow'], read: chat },
   { name: 'runs', stored: ['runs', 'runs-remote.json', 'runs-posted.jsonl', 'specs', 'flow.json', ...LEDGER], memory: ['runs', 'specs', 'steps', 'flow'], read: runs },
   { name: 'settings', stored: ['meta.json', 'flow.json'], memory: ['settings', 'assistant'], read: settings },
+  // The next areas also hold what only this process knows; the dashboard tells the stream of it (`panelListener`).
+  { name: 'header', stored: ['meta.json'], memory: ['settings', 'assistant'], read: header },
+  { name: 'health', stored: [], memory: [], read: health },
+  { name: 'langfuse', stored: [], memory: [], read: langfuse },
+  { name: 'issueTraces', stored: ['specs'], memory: ['specs'], read: issueTraces },
+  { name: 'traceTree', stored: [], memory: [], read: traceTree },
 ];

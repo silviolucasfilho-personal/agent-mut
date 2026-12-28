@@ -838,6 +838,7 @@ export class Store extends EventEmitter {
       if (saved) {
         this.meta.currentChat = typeof saved.currentChat === 'string' && SAFE_ID.test(saved.currentChat) ? saved.currentChat : undefined;
         this.meta.assistant = readAssistant(saved.assistant);
+        this.meta.autoSync = saved.autoSync !== false;
       }
     }
     this.readCommentChanges();

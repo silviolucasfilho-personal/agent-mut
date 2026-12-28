@@ -93,7 +93,11 @@ export async function openLangfusePanel(context: Context): Promise<void> {
 
 /** Opens the panel when it is closed (an action from `agent-mut act`), its reads going on meanwhile; tells whether Langfuse is on. */
 function ensureOpen(context: Context): boolean {
-  if (!context.surfaces.has(LANGFUSE_SURFACE)) void openLangfusePanel(context).catch(() => {});
+  if (!context.surfaces.has(LANGFUSE_SURFACE)) {
+    void openLangfusePanel(context).catch(() => {});
+    // The host sends these from inside its open panel: nothing is to be opened for it.
+    if (!context.host) context.show?.({ open: 'langfuse' });
+  }
   return langfuseOf(context).enabled;
 }
 
@@ -126,7 +130,10 @@ export const langfuseAgent: Agent = {
   name: 'langfuse',
   description: 'Shows the Langfuse panel: where the instructions come from, the missing prompts, the traces and the links to Langfuse.',
   actions: {
-    open: (_input, context) => openLangfusePanel(context),
+    open: (_input, context) => {
+      context.show?.({ open: 'langfuse' });
+      return openLangfusePanel(context);
+    },
     // `agent-mut langfuse push`: creates the prompt of every agent that has none, never overwrites one. Admins only.
     push: async (_input, context) => {
       const { dashboard, store } = context;

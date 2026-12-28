@@ -237,6 +237,12 @@ export function renderReport(data: RunReportData): string {
     .join('\n');
 }
 
+/** A run as the picker of a report panel offers it: when it started and why it stopped, or where it is. */
+export function runChoice(run: RunRecord): { label: string; value: string } {
+  const why = run.stopReason ?? run.status;
+  return { label: `${run.startedAt.slice(0, 16).replace('T', ' ')} · ${why.length > 80 ? `${why.slice(0, 79)}…` : why}`, value: run.id };
+}
+
 /** The report as lines of plain text, for a panel that shows each as text: nothing is escaped, nothing is markup. */
 export function reportText(data: RunReportData): string[] {
   const plain = { title: (t: string) => t, heading: (t: string) => t, item: (t: string) => `• ${t}`, sub: (t: string) => `    – ${t}`, text: (t: string) => t };

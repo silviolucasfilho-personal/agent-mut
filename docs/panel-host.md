@@ -1,0 +1,79 @@
+# The panel host: what the server does for it (#460)
+
+The lists that the pull request of #460 names. The server side is in place; the browser's panel host is not built yet.
+
+## The host mark
+
+A request of the panel host is an action with `"host": true` beside `name` and `context` in `POST /a2ui/message`. The
+command line, MCP and the A2UI controls never send it. An id in `context` is not the mark. Without it, every action
+behaves as before.
+
+## View changes
+
+An applied action that has an `id` answers with `actionResult { id, applied, view? }`. `view` is
+`{ "open": panel, "id"?, "full"? }` or `{ "close": panel, "id"? }`. Panels: `spec`, `answers` (the spec panel showing
+the answer form), `archive`, `settings`, `health`, `langfuse`, `run_report`, `trace_tree`. Only the window that knows
+the action's id applies it. A close acts only on a panel showing that id. The JSON API's stream carries none of it.
+
+Every server-side open, close or switch of a panel or of the shown spec. `test/panel-host-api.test.ts` tests each row;
+it does not repeat the rows that share their code (`langfuse.push`, a move by `assistant.prompt`):
+
+| Action | Server call | `view` |
+|---|---|---|
+| `spec.create` (unless `open: false`) | `openSpec` | open `spec` |
+| `spec.open` | `openSpec` (editor or answer form) | open `spec` |
+| `spec.edit` | `openEditor` | open `spec`, `full` |
+| `spec.answer` | closes the answer form | close `answers` |
+| `spec.clear` | the flush closes the answer form | close `answers` |
+| `spec.move`, `spec.save`, `chat.accept`, `assistant.prompt` that move a marked spec | the flush closes the answer form | close `answers` |
+| `spec.archive` | `confirmArchive` | open `archive` |
+| `spec.archiveConfirm` | closes the confirmation; the flush closes the editor | close `spec` |
+| `spec.tree` | `showTraceTree` | open `trace_tree` |
+| `settings.open`, `assistant.prompt` with `openSettings` | `openSettings` | open `settings` |
+| `settings.save` | closes Settings | close `settings` |
+| `doctor.run` | `showHealth` | open `health` |
+| `langfuse.open`; `langfuse.push`, `langfuse.traces` while closed and without the host mark | `openLangfuse` | open `langfuse` |
+| `run.report` | creates the report surface | open `run_report` |
+| `surface.close` of a panel | `closeSurface` | close that panel |
+
+`doctor.run` and `langfuse.open` answer when their checks or reads end. The host has to open these two on the press and
+not on the late `view`, or a panel closed meanwhile would come back.
+
+Cases that only exist in the chat's own code (part 3d), which stay on the A2UI path:
+
+- `openSettings` in a chat answer (the Ask box included) runs after the message was accepted, so no result carries it.
+- Customize from the chat opens the field of an open panel (`openCustomize`).
+
+Not request-driven, so no `view`: a panel whose spec was archived or deleted, or whose mark another process cleared.
+The host has to notice these from what it reads.
+
+Not panels of this list: the chat, the Screens tab, saved and generated screens, and the screens of user-built agents.
+There is no "iteration panel" in the code: an iteration is started and ended in the Board's row.
+
+## The server's selected spec, panel or trace, and how the id now arrives
+
+| Use | With the host mark |
+|---|---|
+| `spec.run`, `release`, `clear`, `archive`, `archiveConfirm`, `save`, `answer`, `keepMine`, `takeTheirs` | `context.id`; none of them consulted the selection to find the spec |
+| `spec.answer` closing the server's answer form | only when it shows that spec |
+| `spec.archive` creating the confirmation | none is created |
+| `spec.keepMine`, `takeTheirs`: unsaved dependencies of the open editor | `context.dependencies`, the window's selection |
+| `spec.traces`, `spec.traceCosts` (`PANEL_NOT_OPEN`, `readTraces`) | `context.id`; read into the `issueTraces` area |
+| `spec.tree` | `context.trace`; read into the `traceTree` area |
+| `spec.treeSelect` (the selected node) | not sent: the selection is the window's, and every node of the area has its detail |
+| `spec.depToggle`, `depFilter`, `depAdd`, `depRemove` (`PANEL_NOT_OPEN`) | **not sent**: picker and selection are the window's, read with `?depFilter`, `showDone`, `depSel` of the `spec` area and saved with `spec.save` `dependencies`. The guard is unchanged |
+| `run.report` | `context.id` |
+| `chat.send` from the Ask box (the chat context) | `context.spec`, the window's open spec; none when left out. A message that had to wait in the queue takes the server's selection when it is sent |
+| `chat.send` from the chat panel, Customize's `customizeAbout` | unchanged: the server's selection (part 3d) |
+| Automatic sync's `editing` | unchanged: the server's selection |
+
+The chat's context ("the spec that is open") stays as it is until part 3d.
+
+## Areas added
+
+`header`, `health`, `langfuse`, `issueTraces` (`?id=`) and `traceTree` (`?trace=`); `runs` gained `choices` and
+`lines`, `settings` gained `current` and each provider's `unavailable`, `spec` takes `depSel`. The text answer and the
+proposals of the Ask box are in the `chat` area, which already had them.
+
+Drafted saves: `spec.save`, `spec.answer` and `settings.save` take `base`. `createOnly`: none to add, since the only
+drafted form that creates a named item is New agent, which has it.

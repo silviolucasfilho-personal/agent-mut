@@ -21,6 +21,7 @@ function read(store: Store, name: string, query: Record<string, string> = {}): a
     claimedHere: () => false,
     traceLink: () => undefined,
     traceUrl: () => undefined,
+    settingsLine: () => '',
   } as unknown as ApiContext;
   const answer = AREAS.find((area) => area.name === name)!.read(context, new URLSearchParams(query));
   return JSON.parse(JSON.stringify(createRedactor({ projectDir: store.projectDir })(answer)));

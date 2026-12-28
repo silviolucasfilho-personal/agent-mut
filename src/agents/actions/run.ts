@@ -6,7 +6,7 @@ import { Refusal } from '../../core/refusal.ts';
 import type { Store } from '../../core/store.ts';
 import { RUN_REPORT_SURFACE } from '../dashboard.ts';
 import { DEFAULT_LIMITS, RunController, describeRun, limitFrom } from '../run.ts';
-import { reportText, runReportData } from '../run-report.ts';
+import { reportText, runChoice, runReportData } from '../run-report.ts';
 import { requireAdminStep } from '../step-trace.ts';
 import type { Agent, Context } from '../runtime.ts';
 import { runColumnAgentOutcome } from '../steps/column.ts';
@@ -22,8 +22,7 @@ function openReport(context: Context, id: string): void {
   const { store, surfaces } = context;
   const run = id ? store.getRun(id) : store.latestRuns(1)[0];
   if (!run) throw new Refusal(id ? `No run ${id}.` : 'No run yet.');
-  const cut = (text: string): string => (text.length > 80 ? `${text.slice(0, 79)}…` : text);
-  const runs = store.latestRuns(REPORT_RUNS).map((r) => ({ label: `${r.startedAt.slice(0, 16).replace('T', ' ')} · ${cut(r.stopReason ?? r.status)}`, value: r.id }));
+  const runs = store.latestRuns(REPORT_RUNS).map(runChoice);
   const lines = reportText(runReportData(run, store.steps(), store.allSpecs(), store.flow)).map((text) => ({ text }));
   const ui = new Builder('report');
   const line = ui.add('Text', { text: bind('text'), plain: true }, 'report_line');
@@ -41,6 +40,7 @@ function openReport(context: Context, id: string): void {
     'root',
   );
   surfaces.create(RUN_REPORT_SURFACE, ui.components, { report: { id: run.id, pick: [run.id], runs, lines } });
+  context.show?.({ open: 'run_report', id: run.id });
 }
 
 // ---------------------------------------------------------------------------

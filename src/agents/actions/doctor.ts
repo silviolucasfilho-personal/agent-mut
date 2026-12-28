@@ -65,6 +65,7 @@ export function showHealth(context: Context, open: boolean): void {
   if (surfaces.has(HEALTH_SURFACE)) surfaces.setData(HEALTH_SURFACE, '/health', data);
   else if (open) surfaces.create(HEALTH_SURFACE, healthComponents(), { health: data });
   dashboard.setAppData('/healthLabel', healthLabel(state.last?.checks));
+  dashboard.panelListener(['health']);
 }
 
 export const doctorAgent: Agent = {
@@ -73,6 +74,7 @@ export const doctorAgent: Agent = {
   actions: {
     run: async (_input, context) => {
       const state = healthState(context.store);
+      context.show?.({ open: 'health' });
       // A request while the checks run starts no second run: the running one finishes normally.
       if (state.running) return showHealth(context, true);
       state.running = true;

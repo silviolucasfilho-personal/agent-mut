@@ -2,7 +2,7 @@
 // that owns it. Action names are `<agent>.<verb>`.
 
 import { shapeRefusal } from './action-registry.ts';
-import type { JsonObject, UserAction } from '../a2ui/protocol.ts';
+import type { JsonObject, PanelView, UserAction } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { Bus } from '../bus/bus.ts';
 import type { DoctorDeps } from '../cli/doctor.ts';
@@ -32,6 +32,13 @@ import type { Llm, LlmMeta, LlmRequest } from './llm.ts';
 export interface Context {
   /** The browser window that sent the action being run, by the id it made for itself; absent for other callers. */
   windowId?: string;
+  /**
+   * Set when the panel host of a browser window sent the action: it names its spec, run or trace itself, so the
+   * server's selected spec is neither consulted nor needed (see docs/panel-host.md).
+   */
+  host?: boolean;
+  /** Says which panel the sender opens or closes once the action is applied; the last call counts. */
+  show?: (view: PanelView) => void;
   /**
    * Set when the sender of the action being run waits for a result: whether it was applied. The first call counts. A
    * handler calls it to say `false` when it refuses without throwing, or `true` once it has accepted input before
@@ -268,32 +275,36 @@ export class Runtime {
    * The action shows in the app's `/pendingActions` until it has finished, so the renderer can show the slow ones.
    */
   dispatch(
-    action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string; windowId?: string },
-    onResult?: (applied: boolean, failure?: string, line?: string) => void,
+    action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string; windowId?: string; host?: boolean },
+    onResult?: (applied: boolean, failure?: string, line?: string, view?: PanelView) => void,
   ): Promise<void> {
     let answered = false;
+    let view: PanelView | undefined;
     const answer = onResult
       ? (applied: boolean, failure?: string, line?: string): void => {
           if (answered) return;
           answered = true;
-          if (line === undefined) onResult(applied, failure);
+          // Nothing opens or closes for an action that was not applied.
+          if (applied && view) onResult(applied, failure, line, view);
+          else if (line === undefined) onResult(applied, failure);
           else onResult(applied, failure, line);
         }
       : undefined;
     return this.context.dashboard.trackAction(action.name.slice(0, 80), async () => {
       // Run first: `answer?.(await …)` would skip the run itself when nobody waits for a result.
-      const applied = await this.run(action, answer);
+      const applied = await this.run(action, answer, (shown) => (view = shown));
       answer?.(applied);
     });
   }
 
   /** Whether the action was applied: false for a refused, failed or unknown one. */
   private async run(
-    action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string; windowId?: string },
+    action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string; windowId?: string; host?: boolean },
     answer: Context['answer'],
+    show: Context['show'],
   ): Promise<boolean> {
     const { store, dashboard, surfaces } = this.context;
-    const request: Context & { changes: string[] } = { ...this.context, ...(action.windowId ? { windowId: action.windowId } : {}), ...(answer ? { answer } : {}), changes: [] };
+    const request: Context & { changes: string[] } = { ...this.context, ...(action.windowId ? { windowId: action.windowId } : {}), ...(action.host ? { host: true } : {}), ...(answer ? { answer } : {}), show, changes: [] };
     const owner = action.surfaceId === undefined ? undefined : surfaces.ownerOf(action.surfaceId);
     if (owner !== undefined) {
       try {
