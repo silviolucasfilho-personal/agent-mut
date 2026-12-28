@@ -4,6 +4,7 @@
 
 import { conflictNote, hiddenNote } from './draft-note.js';
 import { deepEqual } from './redraw.js';
+import { archiveConfirmation, specPanel } from './spec-panel.js';
 import { toggleExpanded, treeKey, visibleRows } from './tree.js';
 
 /** Copies of the server's sentences: `LANGFUSE_SEARCH_FIRST` of src/agents/views/data.ts; a test checks that it matches. */
@@ -382,4 +383,4 @@ function runReport({ el }, panel) {
 }
 
 /** By the id of the surface that the server makes for each. */
-export const PANEL_VIEWS = { settings, health, langfuse, trace_tree: traceTree, run_report: runReport };
+export const PANEL_VIEWS = { settings, health, langfuse, trace_tree: traceTree, run_report: runReport, spec: specPanel, archive: archiveConfirmation };

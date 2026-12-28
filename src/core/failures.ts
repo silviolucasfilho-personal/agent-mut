@@ -127,7 +127,7 @@ export function invalidScreen(changed: Changed, { name, reason }: { name?: strin
 }
 
 /** `name` is a name a person chose, never an internal id. A column without a name is "that column". */
-export function missingItem(changed: Changed, item: 'screen' | 'flow column' | 'preview' | 'agent' | 'run', name?: string): Failure {
+export function missingItem(changed: Changed, item: 'screen' | 'flow column' | 'preview' | 'agent' | 'run' | 'spec', name?: string): Failure {
   const unnamed = item === 'flow column' ? 'That column' : `The ${item}`;
   const what = name ? `The ${item} "${name}" was not found.` : `${unnamed} was not found.`;
   return failure(what, 'It may have been removed or renamed, or it was never there.', changed, 'Look at what is there now and try again.');

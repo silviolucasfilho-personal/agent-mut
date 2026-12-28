@@ -3,6 +3,13 @@
 The lists that the pull request of #460 names. The browser's panel host (`web/panels.js`) shows Settings, Health,
 Langfuse, the trace tree and the run report; the spec, answer and archive panels are still drawn by the renderer.
 
+The host also has a spec panel and an archive confirmation (`web/spec-panel.js`, part 3c2 of #449), which no control of
+the app opens yet. They read the `spec` area and send `spec.traces`, `traceCosts`, `clear`, `release`, `run`, `archive`
+and `archiveConfirm` with the host mark and `context.id`. They edit nothing yet. Still to come, with the switch of the
+entry points: title, column and dependency editing, the answer form, *Keep mine* / *Take theirs*, and telling the chat
+which spec was opened and closed. A spec that is deleted, or archived while shown, closes the panel with the not-found
+message; one that was archived when the panel opened is shown, as the renderer's editor does.
+
 The header, the status line and the Ask box are the shell's (`web/header.js`): they read the `header` area, and the
 renderer does not draw the server's copy of them.
 

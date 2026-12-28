@@ -120,7 +120,7 @@ function createControls({ el, text }, surface) {
  * With `panel`, it is the content of a panel: the panel scrolls, not the window, so what scrolls inside keeps its
  * position over a redraw and nothing is kept in view-state.js. `surface` names it in the places of its controls.
  */
-export function createTab({ el, text, view, startId, request, stale, act, redraw, drawn }, { name, areas, url, draw, reset, arrived, panel = false, surface = 'app' }) {
+export function createTab({ el, text, view, startId, request, stale, act, redraw, drawn }, { name, areas, url, draw, reset, arrived, missing, panel = false, surface = 'app' }) {
   const host = el('div', { class: `tab-host ${name}-host` });
   const controls = createControls({ el, text }, surface);
   /** What is to be drawn, and what is on screen. */
@@ -148,6 +148,7 @@ export function createTab({ el, text, view, startId, request, stale, act, redraw
       host.replaceChildren(el('p', { class: 'render-error', role: 'alert' }, message));
     },
     replaces: true,
+    missing,
   });
 
   let asking = false;

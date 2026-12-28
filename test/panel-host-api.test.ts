@@ -165,6 +165,36 @@ test('a request of the host acts on the spec it names while the server has anoth
   assert.deepEqual([store.getSpec(two.id)!.archived === true, store.getSpec(one.id)!.archived === true], [true, false]);
 });
 
+test('clear and run of two windows act on the spec that each names', async () => {
+  const made = workspace();
+  const { store } = made;
+  const one = waiting(made, 'One');
+  const two = waiting(made, 'Two');
+  const three = waiting(made, 'Three');
+  await made.act('spec.open', { id: one });
+
+  assert.equal((await run(made, 'spec.clear', { id: two }, true)).applied, true);
+  assert.equal((await run(made, 'spec.clear', { id: three }, true)).applied, true);
+  assert.deepEqual([one, two, three].map((id) => store.getSpec(id)!.humanNeeded !== undefined), [true, false, false]);
+  assert.equal(made.surfaces.has(ANSWER_SURFACE), true);
+
+  // Refused for the column of the named spec, not for that of the one the server has open.
+  store.saveSpec({ ...store.getSpec(two)!, column: 'done' });
+  const refused = await run(made, 'spec.run', { id: two }, true);
+  assert.equal(refused.applied, false);
+  assert.match(refused.failure, /"Done" has no agent/);
+});
+
+test('the spec area says what the spec panel offers', () => {
+  const made = traced();
+  const { id } = made.store.createSpec({ title: 'One' });
+  const spec = read(made, 'spec', { id });
+  assert.deepEqual(spec.columns.map((column: { id: string }) => column.id), made.store.flow.columns.map((column) => column.id));
+  assert.deepEqual([spec.canRun, spec.readsTraces, spec.issueTraces], [true, false, null]);
+  made.store.saveSpec({ ...made.store.getSpec(id)!, issue: 7 });
+  assert.equal(read(made, 'spec', { id }).readsTraces, true);
+});
+
 test('an answer of the host leaves the server answer form of another spec', async () => {
   const made = workspace();
   const one = waiting(made, 'One');

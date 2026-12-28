@@ -56,18 +56,20 @@ export function createPanelHost(deps) {
       // Closed by the person: what was typed goes, as with every panel.
       close: () => close(entry.kind, { discard: true }),
       open,
-      // Later: the panel is being drawn.
+      /** Whether the panel `kind` is open and shows `id`. */
+      has: (kind, id) => mounted.get(kind)?.entry.id === id,
+      // Later: the panel is being drawn. Without a `message` it closes and says nothing.
       gone: (message) =>
         setTimeout(() => {
           if (mounted.get(entry.kind)?.entry !== entry) return;
           close(entry.kind);
-          deps.gone(message);
+          if (message) deps.gone(message);
         }, 0),
     };
     const panelView = PANEL_VIEWS[entry.kind](deps, panel);
     tab = createTab(
       { ...deps, act: panel.act },
-      { name: `panel-${entry.kind}`, surface: `panel-${entry.kind}`, panel: true, areas: panelView.areas, url: panelView.url, draw: panelView.draw, arrived: panelView.arrived },
+      { name: `panel-${entry.kind}`, surface: `panel-${entry.kind}`, panel: true, areas: panelView.areas, url: panelView.url, draw: panelView.draw, arrived: panelView.arrived, missing: panelView.missing },
     );
     const closer = el('button', { type: 'button', class: 'panel-close', 'aria-label': 'Close panel', title: 'Close panel', onclick: panel.close }, '✕');
     const backdrop = placeSurface(document, null, entry.kind, el('aside', { class: 'panel' }, closer, tab.host), panel.close);
