@@ -38,8 +38,14 @@ Recorded from the surfaces as the renderer drew them; the host does the same.
 | docked chat (wide window) | another panel | the panel is a modal over the page, the chat stays beside the board |
 | a panel | the same panel again | replaces it, on top |
 
-Only the chat docks; the host's panels are always modal. Escape closes the topmost modal only. The renderer's
+Only the chat docks; the host's other panels are always modal. Escape closes the topmost modal only. The renderer's
 panels had no Tab trap and no focus return; the host's panels have both.
+
+The host can dock the chat (part 3d; the chat component is not mounted yet, so the renderer still draws the chat). Docked,
+it is in the column beside the board, is no modal, and has *Resize chat* (a separator: drag it, or Left and Right for
+20 px, Home for 300 px, End for 800 px), *Open as window* and *Close panel*. As a modal it has *Dock* (not at 900 px or
+narrower, where it is always a modal) and *Close panel*. Open, docked and width are the window's own (`web/dock.js`); a
+new window starts with the open state and width the browser kept last.
 
 ## Entry points of the host's panels
 

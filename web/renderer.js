@@ -218,6 +218,7 @@ function makeShell() {
   panels = createPanelHost({
     ...deps,
     drafts,
+    storage: store,
     act: panelAct,
     tell: tellSpec,
     redraw: (drawing) => redraws.mark(drawing),
