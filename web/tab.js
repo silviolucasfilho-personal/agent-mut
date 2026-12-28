@@ -177,7 +177,8 @@ export function createTab({ el, text, view, startId, request, stale, act, redraw
     capture();
     const active = host.contains(document.activeElement) ? document.activeElement : null;
     const focusKey = active?.dataset.key;
-    const caret = active && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null;
+    // A checkbox or a number field has no caret: its selectionStart is null, and setting one on it throws.
+    const caret = typeof active?.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd] : null;
     host.replaceChildren(draw(data, controls));
     shown = data;
     dirty = false;
@@ -187,7 +188,7 @@ export function createTab({ el, text, view, startId, request, stale, act, redraw
     const node = host.querySelector(`[data-key="${CSS.escape(focusKey)}"]`);
     if (!node) return;
     node.focus({ preventScroll: true });
-    if (caret && node.setSelectionRange) node.setSelectionRange(caret[0], caret[1]);
+    if (caret) node.setSelectionRange?.(caret[0], caret[1]);
   }
 
   /** Draws the same data again, for a change of what the window holds or of how it is drawn. */

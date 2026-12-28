@@ -4,6 +4,7 @@
 
 import { conflictNote, hiddenNote } from './draft-note.js';
 import { DELETED, columnBase, columnForm, rulesBase } from './drafts.js';
+import { deepEqual } from './redraw.js';
 import { createTab } from './tab.js';
 
 const COLUMNS = 'flow:columns';
@@ -177,7 +178,12 @@ export function createFlow({ drafts, ...deps }) {
     const form = { ...saved.checks.fields, ...drafts.get(CHECKS)?.value };
     const conflict = conflicted(CHECKS, saved.checks);
     const hidden = data.checks.hidden;
-    const input = (field) => (value) => drafts.edit(CHECKS, saved.checks.base, { ...saved.checks.fields, ...drafts.get(CHECKS)?.value, [field]: value });
+    const input = (field) => (value) => {
+      const next = { ...saved.checks.fields, ...drafts.get(CHECKS)?.value, [field]: value };
+      // Back to what is saved: no draft any more. While a save is on its way, what is saved is about to change.
+      if (!drafts.busy(CHECKS) && deepEqual(next, saved.checks.fields)) drafts.drop(CHECKS);
+      else drafts.edit(CHECKS, saved.checks.base, next);
+    };
     // A draft holds all three fields, so none is typed in while one is hidden.
     const readOnly = hidden.install || hidden.commands;
     const commands = (id, field, label) => [
@@ -213,8 +219,15 @@ export function createFlow({ drafts, ...deps }) {
     const formOf = (id) => ({ ...NO_RULE, ...saved.rules.fields[id], ...edits()[id] });
     function edit(id, field, value) {
       const next = structuredClone(edits());
-      next[id] = { ...next[id], [field]: value };
-      drafts.edit(RULES, saved.rules.base, next);
+      const fields = { ...next[id], [field]: value };
+      // Back to what is saved: not an edit any more, unless a save is on its way.
+      const before = { ...NO_RULE, ...saved.rules.fields[id] }[field];
+      const sorted = (one) => (Array.isArray(one) ? [...one].sort() : one);
+      if (!drafts.busy(RULES) && deepEqual(sorted(value), sorted(before))) delete fields[field];
+      if (Object.keys(fields).length > 0) next[id] = fields;
+      else delete next[id];
+      if (Object.keys(next).length > 0) drafts.edit(RULES, saved.rules.base, next);
+      else drafts.drop(RULES);
       tab.repaint();
     }
     const targetOptions = data.columns.map((column) => ({ label: column.title, value: column.id }));

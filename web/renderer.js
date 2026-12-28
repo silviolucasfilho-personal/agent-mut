@@ -106,7 +106,7 @@ const BOARD_AREAS = ['board', 'flow', 'agents', 'runs', 'dependencies', 'setting
 /**
  * Sends an action of the browser tab `tab` as the A2UI renderer sends one: `component` and `item` name the control. A
  * failure stands next to that control. `applied()` is told when the action was applied, `settled(applied)` also when
- * it was refused.
+ * it was refused, or when the server did not take the request.
  */
 function tabAct(tab, component, item, name, context, applied, settled) {
   const app = surfaces.get(APP_SURFACE);
@@ -452,6 +452,10 @@ async function sendAction(surface, sourceComponentId, name, context, id = newAct
       return;
     }
     if (name === 'chat.send') restoreChatText(context.text);
+    // Not taken, so no result follows: a tab's draft does not wait for one, and can be saved again.
+    const unanswered = tabResults.get(id);
+    tabResults.delete(id);
+    unanswered?.settled?.(false);
     if (!again) recover();
   } finally {
     requests.endRequest(key);

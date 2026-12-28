@@ -87,7 +87,68 @@ test('a column action saves the pending column edits with it', { skip, timeout: 
   });
 });
 
-test('columns changed from the command line are noted, with Keep mine and Use theirs', { skip, timeout: 90_000 }, async () => {
+test('a redraw with a number field or a checkbox focused keeps the focus', { skip, timeout: 90_000 }, async () => {
+  const dir = tempProject();
+  await inTab(dir, async (tab) => {
+    await show(tab, 'Flow', 'flow_save_button|');
+    const limit = at('flow', 'flow_column_limit|spec');
+    const closes = at('flow', 'flow_column_closes|spec');
+    const focused = 'document.activeElement.dataset.key';
+
+    await tab.run(`${limit}.focus()`);
+    changeColumns(dir, (columns) => columns.map((column) => (column.id === 'build' ? { ...column, title: 'Make' } : column)));
+    await tab.wait(valueIs('flow', 'flow_column_title|build', 'Make'), 10_000);
+    assert.equal(await tab.run(focused), 'flow_column_limit|spec');
+
+    // Toggling draws the tab again; the mark is gone with the old node.
+    await tab.run(`(() => { const box = ${closes}; box.dataset.old = '1'; box.focus(); box.click(); })()`);
+    await tab.wait(`!${closes}.dataset.old`);
+    assert.equal(await tab.run(focused), 'flow_column_closes|spec');
+    // inTab checks that no script error was thrown.
+  });
+});
+
+test('a save that does not reach the server keeps the draft and can be pressed again', { skip, timeout: 90_000 }, async () => {
+  await inTab(tempProject(), async (tab, store) => {
+    await show(tab, 'Flow', 'flow_save_button|');
+    await type(tab, 'flow', 'flow_column_limit|spec', '2');
+    // The next flow.save is lost on its way.
+    await tab.run(`(() => { const real = window.fetch; window.fetch = (url, options) => {
+      if (!String(options?.body).includes('"flow.save"')) return real(url, options);
+      window.fetch = real;
+      return Promise.reject(new TypeError('offline'));
+    }; })()`);
+    await click(tab, at('flow', 'flow_save_button|'));
+    await tab.wait(besides('flow', 'flow_save_button|', 'The connection to the app was lost'), 10_000);
+    assert.equal(await tab.run(valueIs('flow', 'flow_column_limit|spec', '2')), true);
+    await click(tab, at('flow', 'flow_save_button|'));
+    await until(() => store.flow.columns.find((column) => column.id === 'spec')!.wipLimit === 2, { timeoutMs: 10_000 });
+  });
+});
+
+test('Checks and Flow rules changed back to the saved values are no drafts', { skip, timeout: 90_000 }, async () => {
+  const dir = tempProject();
+  await inTab(dir, async (tab) => {
+    await show(tab, 'Flow', 'flow_rules_save|');
+    const saved = await tab.run(`${at('flow', 'flow_checks_commands|')}.value`);
+    await type(tab, 'flow', 'flow_checks_commands|', 'npm test');
+    await type(tab, 'flow', 'flow_checks_commands|', saved);
+    const criteria = at('flow', 'rules_criteria|done');
+    for (const checked of [true, false]) {
+      await tab.run(`(() => { const box = ${criteria}; box.dataset.old = '1'; box.click(); })()`);
+      await tab.wait(`!${criteria}.dataset.old && ${criteria}.checked === ${checked}`);
+    }
+    const other = new Store(dir);
+    other.setFlow(
+      { ...other.flow, checks: { install: [], commands: [['npm', 'run', 'lint']], timeoutSeconds: 30 }, rules: { allowedMoves: {}, requiredConditions: { done: ['all_criteria_checked'] } } },
+      { dirty: true },
+    );
+    await tab.wait(`${valueIs('flow', 'flow_checks_commands|', 'npm run lint')} && ${criteria}.checked`, 10_000);
+    assert.equal(await tab.run(has('flow', CHANGED)), false);
+  });
+});
+
+test('columns changed from the command line are noted, with Keep mine and Use theirs',{ skip, timeout: 90_000 }, async () => {
   const dir = tempProject();
   await inTab(dir, async (tab, store) => {
     await show(tab, 'Flow', 'flow_save_button|');
