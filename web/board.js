@@ -31,6 +31,8 @@ export function createBoard({ el, text, view, startId, request, stale, act, redr
     },
     held: () => dragging,
     stale,
+    // In the Board's place; the first answer that is drawn replaces it.
+    failed: (message) => host.replaceChildren(el('p', { class: 'render-error', role: 'alert' }, message)),
   });
 
   let asking = false;

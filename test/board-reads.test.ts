@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { unexpectedFailure } from '../src/core/failures.ts';
 import { createBoardReads } from '../web/board-reads.js';
 import type { BoardAsk } from '../web/board-reads.js';
 import { createViewState } from '../web/view-state.js';
@@ -13,6 +14,7 @@ function reads() {
   const asked: Array<BoardAsk & { answer: (answer: Answer) => Promise<void> }> = [];
   const drawn: string[] = [];
   const state = { done: 'default', startId: 'one', held: false, stale: 0 };
+  const failures: string[] = [];
   const board = createBoardReads<string>({
     current: () => ({ done: state.done, startId: state.startId }),
     request: (ask) =>
@@ -27,8 +29,9 @@ function reads() {
     draw: (body) => drawn.push(body),
     held: () => state.held,
     stale: () => state.stale++,
+    failed: (message) => failures.push(message),
   });
-  return { board, asked, drawn, state };
+  return { board, asked, drawn, state, failures };
 }
 const ok = (body: string): Answer => ({ status: 200, body });
 
@@ -83,6 +86,36 @@ test('a 409 is told and draws nothing', async () => {
   await asked[0]!.answer({ status: 409 });
   assert.equal(state.stale, 1);
   assert.deepEqual(drawn, []);
+});
+
+test('a first read that gets no board is told in the standard wording; a later failure leaves the board as it is', async () => {
+  const { board, asked, drawn, failures } = reads();
+  void board.read();
+  void board.read();
+  await asked[0]!.answer({ status: 500 });
+  assert.deepEqual(failures, [], 'a newer read is on its way');
+  await asked[1]!.answer({ status: 500 });
+  assert.deepEqual(failures, [unexpectedFailure({ outcome: 'nothing' }).text]);
+  void board.read();
+  await asked[2]!.answer(ok('board'));
+  void board.read();
+  await asked[3]!.answer({ status: 500 });
+  assert.equal(failures.length, 1);
+  assert.deepEqual(drawn, ['board']);
+});
+
+test('a first read that cannot reach the server says that the connection was lost', async () => {
+  const failures: string[] = [];
+  const board = createBoardReads<string>({
+    current: () => ({ done: '', startId: 'one' }),
+    request: () => Promise.reject(new TypeError('fetch failed')),
+    draw: () => assert.fail('nothing to draw'),
+    held: () => false,
+    stale: () => assert.fail('not stale'),
+    failed: (message) => failures.push(message),
+  });
+  await board.read();
+  assert.deepEqual(failures, [unexpectedFailure({ outcome: 'nothing' }, { cause: 'lost connection' }).text]);
 });
 
 test('the tab, the Done filter and the scroll positions are read back by a later page of the window', () => {

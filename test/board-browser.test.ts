@@ -87,9 +87,11 @@ test('a drag moves a card, a refused one says why, and a change from the command
     await tab.wait(`document.body.textContent.includes('Plan cannot move anywhere')`);
     assert.equal(await tab.run(`!!${inColumn('plan', held.id)}`), true);
 
-    // Another process writes the files: the state stream tells of it.
+    // Another process writes the files: the state stream tells of it, also in a window that has no stream of its own.
+    const second = await openBoard(browser, server.url);
     new Store(dir).createSpec({ title: 'From outside' });
     await tab.wait(`${BOARD}.textContent.includes('From outside')`, 10_000);
+    await second.wait(`${BOARD}.textContent.includes('From outside')`, 10_000);
 
     // A change made in the app, as an agent makes one.
     const inside = server.app.runtime.context.store;
@@ -97,6 +99,96 @@ test('a drag moves a card, a refused one says why, and a change from the command
     await tab.wait(`${card(free.id)}.textContent.includes('human needed')`);
     inside.setHumanNeeded(free.id, undefined);
     await tab.wait(`!${card(free.id)}.textContent.includes('human needed')`);
+
+    inside.setRunning(free.id, true);
+    await tab.wait(`${card(free.id)}.textContent.includes('agent working')`);
+    inside.setRunning(free.id, false);
+    await tab.wait(`!${card(free.id)}.textContent.includes('agent working')`);
+
+    await tab.wait(`${card(free.id)}.textContent.includes('not shared')`);
+    inside.saveSpec({ ...inside.getSpec(free.id)!, dirty: false });
+    await tab.wait(`!${card(free.id)}.textContent.includes('not shared')`);
+    inside.saveSpec({ ...inside.getSpec(free.id)!, dirty: true });
+    await tab.wait(`${card(free.id)}.textContent.includes('not shared')`);
+
+    // A card that an agent moves.
+    inside.saveSpec({ ...inside.getSpec(free.id)!, column: 'plan' });
+    await tab.wait(inColumn('plan', free.id));
+
+    inside.setFlow({ ...inside.flow, columns: inside.flow.columns.map((one) => (one.id === 'backlog' ? { ...one, agent: 'scribe', wipLimit: 7 } : one)) }, { dirty: true });
+    const header = `${column('backlog')}.closest('.kanban-column').querySelector('.kanban-header').textContent`;
+    await tab.wait(`/· scribe\\d+\\/7$/.test(${header})`);
+
+    const run = { id: 'r1', status: 'running' as const, startedAt: new Date().toISOString(), limits: { maxSpecs: 5, maxRounds: 3, maxParallelBuilds: 1 }, specs: [], steps: [], use: { agentRuns: 0, seconds: 0 } };
+    inside.saveRun(run);
+    await tab.wait(`${BOARD}.textContent.includes('Run r1 running')`);
+    inside.saveRun({ ...run, status: 'finished', stopReason: 'nothing left to do' });
+    await tab.wait(`${BOARD}.textContent.includes('Run r1 finished: nothing left to do')`);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('Space opens a card, the pull request link does not, and Enter in the New spec field adds the spec', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  const spec = store.createSpec({ title: 'Login' });
+  store.saveSpec({ ...spec, pullRequests: [{ number: 7, url: 'https://example.invalid/pull/7', open: true }] });
+  const server = await serve(dir);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await openBoard(browser, server.url);
+    const link = `${card(spec.id)}?.querySelector('a')`;
+    await tab.wait(link);
+    await tab.run(`(() => {
+      const link = ${link};
+      link.addEventListener('click', (event) => event.preventDefault());
+      link.click();
+      for (const key of ['Enter', ' ']) link.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    })()`);
+    await sleep(500);
+    assert.equal(await tab.run(`!!${editorOpen}`), false);
+    await tab.run(`${card(spec.id)}.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))`);
+    await tab.wait(editorOpen);
+    await tab.run(`${editorOpen}.querySelector('.panel-close').click()`);
+
+    await tab.run(`(() => {
+      const field = ${BOARD}.querySelector('[data-input="title"]');
+      field.value = 'Logout';
+      field.dispatchEvent(new Event('input'));
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    })()`);
+    await tab.wait(`[...${BOARD}.querySelectorAll('.kanban-card')].some((node) => node.textContent.includes('Logout'))`);
+    await tab.wait(`${BOARD}.querySelector('[data-input="title"]').value === ''`);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('Report, Stop run and the iteration buttons act from the Board, and a refusal shows next to its button', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const server = await serve(dir);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await openBoard(browser, server.url);
+    const press = (id: string): Promise<unknown> => tab.run(`${BOARD}.querySelector('[data-key="${id}|"]').click()`);
+    const type = (name: string, value: string): Promise<unknown> =>
+      tab.run(`(() => { const field = ${BOARD}.querySelector('[data-input="${name}"]'); field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event('input')); })()`);
+    const report = `document.querySelector('[data-surface-type="run_report"]')`;
+
+    await press('run_report_button');
+    await tab.wait(`${BOARD}.querySelector('[data-key="run_report_button|"]').nextElementSibling?.textContent.includes('No run yet.')`);
+    server.app.runtime.context.store.saveRun({ id: 'r1', status: 'finished', startedAt: new Date().toISOString(), limits: { maxSpecs: 5, maxRounds: 3, maxParallelBuilds: 1 }, specs: [], steps: [], use: { agentRuns: 0, seconds: 0 } });
+    await tab.wait(`${BOARD}.textContent.includes('Run r1 finished')`);
+    await press('run_report_button');
+    await tab.wait(`${report}?.textContent.includes('Run report')`);
+    await tab.run(`${report}.querySelector('.panel-close').click()`);
+
+    await press('run_stop_button');
+    await tab.wait(`document.body.textContent.includes('No run is going.')`);
+
+    await type('iteration', 'Fix the build');
+    await press('iteration_start_button');
+    await tab.wait(`${BOARD}.textContent.includes('Open iteration: "Fix the build"')`);
+    await type('outcome', 'It passes.');
+    await press('iteration_end_button');
+    await tab.wait(`${BOARD}.querySelector('[data-input="iteration"]')?.value === ''`);
     assert.deepEqual(tab.errors, []);
   });
 });

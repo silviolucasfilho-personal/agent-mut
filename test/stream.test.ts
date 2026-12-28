@@ -118,9 +118,28 @@ function browser() {
     },
   };
 
-  /** A tab: its window, what it applied, and its open surfaces for the snapshot. */
-  function tab(options: { channel?: boolean; locks?: boolean; surfaces?: unknown[] } = {}) {
+  /**
+   * A tab: its window, what it applied, and its open surfaces for the snapshot. With `api` it holds the state stream
+   * too, of the start `state.startId`; its waits end when the test calls `resume`.
+   */
+  function tab(options: { channel?: boolean; locks?: boolean; surfaces?: unknown[]; api?: boolean } = {}) {
     const target = new EventTarget();
+    const events: string[] = [];
+    const state = { startId: 'one', failed: 0, attempts: [] as number[] };
+    const waits: Array<() => void> = [];
+    const resume = async () => {
+      for (const done of waits.splice(0)) done();
+      await settle();
+    };
+    const api = {
+      url: () => `/api/stream?startId=${state.startId}`,
+      onEvent: (data: string) => void events.push(data),
+      failed: async () => void state.failed++,
+      wait: (attempt: number) => {
+        state.attempts.push(attempt);
+        return new Promise<void>((resolve) => waits.push(resolve));
+      },
+    };
     const messages: string[] = [];
     const statuses: string[] = [];
     const owns: boolean[] = [];
@@ -135,18 +154,92 @@ function browser() {
         owns.push(own);
       },
       getSnapshot: () => options.surfaces ?? [],
+      ...(options.api ? { api } : {}),
     });
     const fire = (type: string, persisted?: boolean) => {
       const event = new Event(type);
       if (persisted !== undefined) Object.defineProperty(event, 'persisted', { value: persisted });
       target.dispatchEvent(event);
     };
-    return { messages, statuses, owns, stream, fire };
+    return { messages, statuses, owns, stream, fire, events, state, resume };
   }
 
   const ofType = (type: ChannelMessage['type']) => posts.filter((post) => post.type === type);
-  return { sources, channels, posts, requested, tab, ofType };
+  /** The state streams that were opened, oldest first. */
+  const apiSources = () => sources.filter((source) => source.url.startsWith('/api/'));
+  return { sources, channels, posts, requested, tab, ofType, apiSources };
 }
+
+test('only the leader opens the state stream, and it passes each event to the followers', async () => {
+  const page = browser();
+  const leader = page.tab({ api: true });
+  await settle();
+  const follower = page.tab({ api: true });
+  await settle();
+  assert.deepEqual(page.apiSources().map((source) => source.url), ['/api/stream?startId=one']);
+
+  page.apiSources()[0]!.emit('{"areas":["board"]}');
+  await settle();
+  assert.deepEqual(leader.events, ['{"areas":["board"]}']);
+  assert.deepEqual(follower.events, ['{"areas":["board"]}']);
+  assert.deepEqual([leader.messages, follower.messages], [[], []], 'an event is no A2UI message');
+});
+
+test('after an error the state stream is closed and, after a wait, opened again at its address of then', async () => {
+  const page = browser();
+  const tab = page.tab({ api: true });
+  await settle();
+  const first = page.apiSources()[0]!;
+  first.fail();
+  assert.equal(first.closed, true);
+  assert.equal(page.apiSources().length, 1, 'it waits first');
+
+  tab.state.startId = 'two';
+  await tab.resume();
+  assert.equal(tab.state.failed, 1);
+  assert.equal(page.apiSources()[1]!.url, '/api/stream?startId=two');
+
+  // The wait grows while it fails, and starts again after an event.
+  page.apiSources()[1]!.fail();
+  await tab.resume();
+  page.apiSources()[2]!.emit('{}');
+  page.apiSources()[2]!.fail();
+  await tab.resume();
+  assert.deepEqual(tab.state.attempts, [0, 1, 0]);
+  assert.equal(page.apiSources().length, 4);
+});
+
+test('stop closes the state stream, also while it waits to be opened again', async () => {
+  const page = browser();
+  const tab = page.tab({ api: true });
+  await settle();
+  tab.stream.stop();
+  assert.equal(page.apiSources()[0]!.closed, true);
+
+  const waiting = page.tab({ api: true });
+  await settle();
+  page.apiSources()[1]!.fail();
+  waiting.stream.stop();
+  await waiting.resume();
+  assert.equal(page.apiSources().length, 2);
+});
+
+test('a new leader opens the state stream and passes its events on', async () => {
+  const page = browser();
+  const first = page.tab({ api: true });
+  await settle();
+  const second = page.tab({ api: true });
+  const third = page.tab({ api: true });
+  await settle();
+  first.fire('pagehide');
+  await settle();
+  assert.equal(page.apiSources().length, 2);
+  assert.equal(page.apiSources()[0]!.closed, true);
+
+  page.apiSources()[1]!.emit('{"specs":["s1"]}');
+  await settle();
+  assert.deepEqual([first.events, second.events, third.events], [[], ['{"specs":["s1"]}'], ['{"specs":["s1"]}']]);
+});
 
 for (const missing of ['BroadcastChannel', 'navigator.locks'] as const) {
   test(`without ${missing} a tab opens its own EventSource, as before`, async () => {

@@ -1146,7 +1146,7 @@ function render(surface) {
   // Before the shell's element is moved, which loses its scroll positions.
   if (surface.id === APP_SURFACE) board.capture();
   restoreFields(surface);
-  const root =surface.components.has('root') ? renderComponent('root', '', surface) : el('p', { class: 'empty' }, 'Waiting for the agents…');
+  const root = surface.components.has('root') ? renderComponent('root', '', surface) : el('p', { class: 'empty' }, 'Waiting for the agents…');
   // The chat field that is on screen stays the same node when the panel is drawn again (a refresh of the data).
   if (oldField) keepField(oldField, root.querySelector?.('[data-key^="chat_input|"]'), getPointer(surface.data, '/input'));
   replaceKeepingFrames(surface.body, root);

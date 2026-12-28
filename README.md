@@ -668,7 +668,8 @@ saved screen there are none. A request to change the screen in view ("hide the i
 screen", or a data request such as "show only specs with dependencies here" or "sort the specs by cost here") starts the
 Customize preview of that screen (a saved screen that is open, else the tab) with its **Save**,
 **Try again** and **Discard**; with no tab in view, or the chip removed, the chat asks which screen. "Customize this screen"
-alone opens the request field.
+alone opens the request field. With the Board in view the chat refuses: the Board can no longer be customized, nothing is
+changed, and Customize is being removed with A2UI (#449).
 
 **Context.** Each message is sent with the tab that is open and, when a spec is open, that spec, so "this spec" and
 "here" work. A chip above the field ("About: #92 Chat screens", or "About: Board") shows it; **Remove** drops it for the

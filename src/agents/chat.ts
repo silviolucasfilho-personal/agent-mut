@@ -6,7 +6,7 @@
 
 import type { Component, JsonObject } from '../a2ui/protocol.ts';
 import { CHAT_OPERATIONS } from '../core/chatOperations.ts';
-import { invalidScreen, missingItem, modelFailure, partialRequest, refusedRequest, reportFailure, translateReason, unexpectedFailure } from '../core/failures.ts';
+import { boardNotCustomizable, invalidScreen, missingItem,modelFailure, partialRequest, refusedRequest, reportFailure, translateReason, unexpectedFailure } from '../core/failures.ts';
 import type { Failure } from '../core/failures.ts';
 import { Refusal } from '../core/refusal.ts';
 import { SCREEN_SIZE, screenMessage, screenProblems } from '../core/screen-check.ts';
@@ -596,7 +596,11 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
       const target = dashboard.customizeTarget(about);
       let answer = CUSTOMIZE_WHICH;
       let workspace: string | undefined;
-      if (target) {
+      // The web app's Board has no Customize control, so a preview there could not be saved or discarded.
+      if (target === 'board') {
+        answer = '';
+        failures.push({ failure: boardNotCustomizable() });
+      } else if (target) {
         const title = dashboard.customizeTitle(target);
         dashboard.openCustomize(target);
         if (BARE_CUSTOMIZE.test(text.trim())) answer = `Say what should change on the ${title} screen, in the field of its Customize control.`;

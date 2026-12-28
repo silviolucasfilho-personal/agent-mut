@@ -231,8 +231,8 @@ test('each failure of a model call answers with its message, without the raw err
 test('a refused Customize request typed in the chat answers with the reason and next step, which a later reply does not replace', async () => {
   const llm = new FakeLlm([{ changes: [{ op: 'hide', target: 'nowhere' }] }, { reply: 'Later.' }]);
   const { store, surfaces, act } = workspace({ llm });
-  await act('chat.context', { tab: 'Board' });
-  await act('chat.send', { text: 'hide the iteration row here' });
+  await act('chat.context', { tab: 'Flow' });
+  await act('chat.send', { text: 'hide the help here' });
   const refusal = store.chatMessages()[1]!.text;
   assert.match(refusal, /^The request was refused\. .+ Nothing was changed\. Check what you asked for and try again\.$/);
   assert.doesNotMatch(refusal, /status line/);
@@ -243,12 +243,12 @@ test('a refused Customize request typed in the chat answers with the reason and 
 });
 
 test('a Customize request typed in the chat that is applied in part answers with the preview and what was left out', async () => {
-  const llm = new FakeLlm([{ changes: [{ op: 'hide', target: 'iteration_row' }, { op: 'hide', target: 'nowhere' }] }]);
+  const llm = new FakeLlm([{ changes: [{ op: 'hide', target: 'flow_help' }, { op: 'hide', target: 'nowhere' }] }]);
   const { store, surfaces, act } = workspace({ llm });
-  await act('chat.context', { tab: 'Board' });
-  await act('chat.send', { text: 'hide the iteration row here' });
+  await act('chat.context', { tab: 'Flow' });
+  await act('chat.send', { text: 'hide the help here' });
   const [preview, failure] = store.chatMessages()[1]!.text.split('\n\n');
-  assert.match(preview!, /^Here is a preview on the Board screen\./);
+  assert.match(preview!, /^Here is a preview on the Flow screen\./);
   assert.match(failure!, /^Part of the request was not made\. .+ The other changes are previewed and not saved, and 1 change was left out\. Ask again for the rest\.$/);
   assert.equal(statusOf(surfaces), preview);
   assert.deepEqual(logged(store), [failure]);

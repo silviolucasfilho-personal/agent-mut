@@ -113,21 +113,36 @@ test('an answer that opened a saved screen shows Open "<name>" and says it is a 
   assert.deepEqual(new Store(store.projectDir).chatMessages()[1]!.opened, { id: ids[0], name: 'Specs table' });
 });
 
-test('"hide the iteration row here" starts the Customize preview of the tab in view, with Save, Try again and Discard; nothing is stored', async () => {
+test('"hide the help here" starts the Customize preview of the tab in view, with Save, Try again and Discard; nothing is stored', async () => {
   const dir = tempProject();
-  const llm = new FakeLlm([{ changes: [{ op: 'hide', target: 'iteration_row' }] }]);
+  const llm = new FakeLlm([{ changes: [{ op: 'hide', target: 'flow_help' }] }]);
   const { surfaces, act } = space({ dir, llm });
-  await act('chat.context', { tab: 'Board' });
-  await act('chat.send', { text: 'hide the iteration row here' });
+  await act('chat.context', { tab: 'Flow' });
+  await act('chat.send', { text: 'hide the help here' });
   assert.equal(llm.requests.length, 1);
   const ids = appOf(surfaces).map((component) => component.id);
-  for (const id of ['sys_board_customize_save', 'sys_board_customize_retry', 'sys_board_customize_discard']) assert.ok(ids.includes(id), id);
-  const board = appOf(surfaces).find((component) => component.id === 'board_tab')!;
-  assert.ok(!(board.children as string[]).includes('iteration_row'));
-  assert.match(new Store(dir).chatMessages()[1]!.text, /preview on the Board screen/);
-  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'board.json')), false);
-  await act('screens.apply', { screen: 'board' });
-  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'board.json')), true);
+  for (const id of ['sys_flow_customize_save', 'sys_flow_customize_retry', 'sys_flow_customize_discard']) assert.ok(ids.includes(id), id);
+  const flow = appOf(surfaces).find((component) => component.id === 'flow_tab')!;
+  assert.ok(!(flow.children as string[]).includes('flow_help'));
+  assert.match(new Store(dir).chatMessages()[1]!.text, /preview on the Flow screen/);
+  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'flow.json')), false);
+  await act('screens.apply', { screen: 'flow' });
+  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'flow.json')), true);
+});
+
+test('a chat message that would customize the Board is refused: no model call, no preview, nothing stored', async () => {
+  for (const text of ['hide the iteration row here', 'Customize this screen']) {
+    const dir = tempProject();
+    const llm = new NoModelLlm(() => assert.fail('the model was called'));
+    const { store, surfaces, act } = space({ dir, llm });
+    await act('chat.context', { tab: 'Board' });
+    await act('chat.send', { text });
+    const refusal = 'The request was refused. The Board can no longer be customized. Nothing was changed. Customize is being removed with A2UI (#449).';
+    assert.equal(store.chatMessages()[1]!.text, refusal, text);
+    assert.deepEqual(store.activity().map((line) => line.message).filter((line) => line === refusal), [refusal], text);
+    assert.equal(appOf(surfaces).some((component) => /^sys_board_customize_(save|request)$/.test(component.id)), false, text);
+    assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'board.json')), false, text);
+  }
 });
 
 test('"show only specs with dependencies here" starts the Customize preview of the tab in view with the request text; nothing is stored', async () => {
