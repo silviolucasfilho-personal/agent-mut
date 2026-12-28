@@ -1,0 +1,303 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import { healthState } from '../src/agents/actions/doctor.ts';
+import { settingsLine } from '../src/agents/actions/settings.ts';
+import { NO_ASK_SCREENS } from '../src/agents/chat.ts';
+import { ANSWER_SURFACE, ARCHIVE_SURFACE, GENERATED_PREFIX, PANEL_NOT_OPEN, SETTINGS_SURFACE } from '../src/agents/dashboard.ts';
+import { AREAS } from '../src/api/areas.ts';
+import type { ApiContext } from '../src/api/areas.ts';
+import { createRedactor } from '../src/api/redact.ts';
+import { panelReads } from '../src/langfuse-commands.ts';
+import { createApp } from '../src/server.ts';
+import { Store } from '../src/core/store.ts';
+import { FakeLangfuseReader, FakeLlm, RecordingLangfuse, anyProgram, tempProject, until, workspace } from './helpers.ts';
+
+// What the server does for the panel host of the browser (docs/panel-host.md): the host mark, the panels that an
+// action opens or closes, and the areas the panels read.
+
+type Made = ReturnType<typeof workspace>;
+
+async function run(made: Made, name: string, context: Record<string, unknown> = {}, host = false) {
+  let result: { applied: boolean; failure: string; view: unknown } = { applied: false, failure: '', view: undefined };
+  await made.runtime.dispatch({ name, context: context as never, host }, (applied, failure, _line, view) => {
+    result = { applied, failure: failure ?? '', view };
+  });
+  return result;
+}
+
+/** A workspace with Langfuse on and one trace, `t1`. */
+function traced(llm?: FakeLlm) {
+  const reader = new FakeLangfuseReader();
+  reader.rows.push({ id: 'o1', traceId: 't1', name: 'builder', type: 'agent', startTime: '2026-01-01T10:00:00.000Z', sessionId: 'owner/project#7', metadata: { step: 'builder', issue: '7', outcome: 'done' } });
+  const made = workspace({ langfuse: new RecordingLangfuse(), reader, llm });
+  made.dashboard.setTraceReads(panelReads(reader, () => 'owner/project', 2000));
+  return made;
+}
+
+/** An area as the JSON API answers it. */
+function read(made: Made, name: string, query: Record<string, string> = {}): any {
+  const { store, dashboard, runtime } = made;
+  const context: ApiContext = {
+    store,
+    apiKeySet: false,
+    info: () => 'local',
+    roles: () => '',
+    admin: () => true,
+    autoSync: () => ({ available: true, on: store.autoSync, failing: false }),
+    claimedHere: () => false,
+    traceLink: () => undefined,
+    traceUrl: () => undefined,
+    dashboard,
+    settingsLine: () => settingsLine(runtime.context),
+    health: () => healthState(store),
+    langfuseOn: () => runtime.context.langfuse?.enabled === true,
+  };
+  const answer = AREAS.find((area) => area.name === name)!.read(context, new URLSearchParams(query));
+  return JSON.parse(JSON.stringify(createRedactor({ projectDir: store.projectDir })(answer)));
+}
+
+const asked = { askedBy: 'planner', askedAt: '2026-01-15T12:00:00.000Z', questions: [{ id: 'q1', text: 'Which format?', kind: 'text' as const }] };
+
+/** A spec that waits for a person. */
+function waiting(made: Made, title: string): string {
+  const { id } = made.store.createSpec({ title });
+  made.store.setHumanNeeded(id, 'Not decided.', asked);
+  return id;
+}
+
+test('spec actions answer with the panel they open or close', async () => {
+  const made = workspace();
+  const { store } = made;
+  store.setFlow({ ...store.flow, rules: undefined }, { dirty: true });
+
+  const created = await run(made, 'spec.create', { title: 'Login' });
+  const id = store.specs()[0]!.id;
+  assert.deepEqual(created.view, { open: 'spec', id });
+  assert.equal((await run(made, 'spec.create', { title: 'Quiet', open: false })).view, undefined);
+  assert.deepEqual((await run(made, 'spec.open', { id })).view, { open: 'spec', id });
+  assert.deepEqual((await run(made, 'spec.edit', { id })).view, { open: 'spec', id, full: true });
+  assert.deepEqual((await run(made, 'surface.close', { surfaceId: 'spec_editor' })).view, { close: 'spec', id });
+
+  const answered = waiting(made, 'Export');
+  assert.deepEqual((await run(made, 'spec.answer', { id: answered, answers: { q1: { text: 'CSV' } } })).view, { close: 'answers', id: answered });
+  const cleared = waiting(made, 'Import');
+  assert.deepEqual((await run(made, 'spec.clear', { id: cleared })).view, { close: 'answers', id: cleared });
+  const moved = waiting(made, 'Report');
+  assert.deepEqual((await run(made, 'spec.move', { card: moved, column: 'done' })).view, { close: 'answers', id: moved });
+  const saved = waiting(made, 'Print');
+  assert.deepEqual((await run(made, 'spec.save', { id: saved, title: 'Print', column: 'done' })).view, { close: 'answers', id: saved });
+
+  assert.deepEqual((await run(made, 'spec.archive', { id })).view, { open: 'archive', id });
+  assert.deepEqual((await run(made, 'surface.close', { surfaceId: ARCHIVE_SURFACE })).view, { close: 'archive' });
+  assert.deepEqual((await run(made, 'spec.archiveConfirm', { id })).view, { close: 'spec', id });
+
+  const refused = await run(made, 'spec.open', { id: 's99' });
+  assert.deepEqual([refused.applied, refused.view], [false, undefined]);
+});
+
+test('a confirmed proposal and an answer of the assistant answer with their panels', async () => {
+  const llm = new FakeLlm([{ reply: 'Here are the settings.', operations: [{ op: 'openSettings' }] }]);
+  const made = workspace({ llm });
+  const { store } = made;
+  store.setFlow({ ...store.flow, rules: undefined }, { dirty: true });
+  assert.deepEqual((await run(made, 'assistant.prompt', { prompt: 'Change the model.' })).view, { open: 'settings' });
+
+  const id = waiting(made, 'Export');
+  store.addChatMessage({ role: 'assistant', text: 'Move it?', time: new Date().toISOString(), proposals: [{ title: 'Move', body: '', state: 'open', operation: { op: 'updateSpec', id, column: 'done' } }] });
+  assert.deepEqual((await run(made, 'chat.accept', { message: 0, proposal: 0 })).view, { close: 'answers', id });
+});
+
+test('a chat answer that opens the settings sends the view after the message was accepted', async () => {
+  const llm = new FakeLlm([{ reply: 'Here are the settings.', operations: [{ op: 'openSettings' }] }]);
+  const made = workspace({ llm });
+  const results: unknown[] = [];
+  const late: unknown[] = [];
+  await made.runtime.dispatch(
+    { name: 'chat.send', context: { text: 'Change the model.', from: 'header' } },
+    (applied, _failure, _line, view) => results.push([applied, view]),
+    (view) => late.push(view),
+  );
+  assert.deepEqual(results, [[true, undefined]]);
+  assert.deepEqual(late, [{ open: 'settings' }]);
+});
+
+test('the other panels answer with what they open or close', async () => {
+  const made = traced();
+  const { store } = made;
+  store.saveRun({ id: 'r1', status: 'finished', startedAt: '2026-01-15T12:00:00.000Z', limits: { maxSpecs: 1, maxRounds: 1, maxParallelBuilds: 1 }, specs: [], steps: [], use: { agentRuns: 0, seconds: 0 } });
+
+  assert.deepEqual((await run(made, 'settings.open')).view, { open: 'settings' });
+  assert.deepEqual((await run(made, 'settings.save', { harness: 'claude', model: '' })).view, { close: 'settings' });
+  // While the checks run, a request only shows the panel.
+  healthState(store).running = true;
+  assert.deepEqual((await run(made, 'doctor.run')).view, { open: 'health' });
+  assert.deepEqual((await run(made, 'surface.close', { surfaceId: 'health' })).view, { close: 'health' });
+  assert.deepEqual((await run(made, 'run.report', { id: 'r1' })).view, { open: 'run_report', id: 'r1' });
+  assert.deepEqual((await run(made, 'spec.tree', { trace: 't1' })).view, { open: 'trace_tree', id: 't1' });
+  // From inside the host's open panel nothing is to be opened; from elsewhere a closed panel is.
+  assert.equal((await run(made, 'langfuse.traces', {}, true)).view, undefined);
+  await run(made, 'surface.close', { surfaceId: 'langfuse' });
+  assert.deepEqual((await run(made, 'langfuse.traces')).view, { open: 'langfuse' });
+  assert.deepEqual((await run(made, 'langfuse.open')).view, { open: 'langfuse' });
+});
+
+test('a request of the host acts on the spec it names while the server has another open', async () => {
+  const made = traced();
+  const { store, surfaces, dashboard } = made;
+  const one = store.createSpec({ title: 'One' });
+  const two = store.createSpec({ title: 'Two' });
+  store.saveSpec({ ...two, issue: 7 });
+  await made.act('spec.open', { id: one.id });
+
+  const unmarked = await run(made, 'spec.traces', { id: two.id });
+  assert.equal(unmarked.applied, false);
+  assert.ok(unmarked.failure.includes(PANEL_NOT_OPEN));
+  assert.equal((await run(made, 'spec.traces', { id: two.id }, true)).applied, true);
+  const traces = read(made, 'issueTraces', { id: two.id });
+  assert.deepEqual([traces.read, traces.rows.length], [true, 1]);
+  assert.equal(read(made, 'issueTraces', { id: one.id }).read, false);
+  assert.equal(dashboard.editingSpec, one.id);
+
+  assert.equal((await run(made, 'spec.archive', { id: two.id }, true)).applied, true);
+  assert.equal(surfaces.has(ARCHIVE_SURFACE), false);
+  assert.equal((await run(made, 'spec.archiveConfirm', { id: two.id }, true)).applied, true);
+  assert.deepEqual([store.getSpec(two.id)!.archived === true, store.getSpec(one.id)!.archived === true], [true, false]);
+});
+
+test('an answer of the host leaves the server answer form of another spec', async () => {
+  const made = workspace();
+  const one = waiting(made, 'One');
+  const two = waiting(made, 'Two');
+  await made.act('spec.open', { id: one });
+  assert.equal((await run(made, 'spec.answer', { id: two, answers: { q1: { text: 'CSV' } } }, true)).applied, true);
+  assert.equal(made.surfaces.has(ANSWER_SURFACE), true);
+  assert.match(made.store.getSpec(two)!.body, /A: CSV/);
+});
+
+test('the Ask box of a window names the spec that is open there', async () => {
+  const made = workspace({ llm: new FakeLlm([{ reply: 'One.' }, { reply: 'Two.' }, { reply: 'Three.' }]) });
+  const one = made.store.createSpec({ title: 'One' });
+  const two = made.store.createSpec({ title: 'Two' });
+  await made.act('spec.open', { id: one.id });
+  const about = () => made.store.chatMessages().filter((message) => message.role === 'user').at(-1)!.about?.spec?.id;
+
+  await run(made, 'chat.send', { text: 'What is this?', from: 'header', spec: two.id }, true);
+  assert.equal(about(), two.id);
+  await run(made, 'chat.send', { text: 'And now?', from: 'header' }, true);
+  assert.equal(about(), undefined);
+  await run(made, 'chat.send', { text: 'And here?', from: 'header' });
+  assert.equal(about(), one.id);
+});
+
+const textAnswer = (more: Record<string, unknown>) => ({ reply: '', lookups: [], proposals: [], screenOnly: false, openScreen: '', operations: [], ...more });
+const screen = { title: 'Specs', components: [{ id: 'root', component: 'Text', text: 'A screen' }] };
+const generated = (made: Made): boolean => made.surfaces.ids().some((id) => id.startsWith(GENERATED_PREFIX));
+
+test('the Ask box of a window is offered no screen, and keeps nothing of an answer that needs one', async () => {
+  const llm = new FakeLlm([
+    textAnswer({ screenOnly: true }),
+    textAnswer({ reply: 'Here.', screen, operations: [{ op: 'createSpec', title: 'Also' }, { op: 'openSettings' }] }),
+  ]);
+  const made = workspace({ llm });
+  for (const text of ['Show me a dashboard.', 'Draw it.']) {
+    assert.equal((await run(made, 'chat.send', { text, from: 'header' }, true)).applied, true);
+    const last = made.store.chatMessages().at(-1)!;
+    assert.deepEqual([last.text, last.screen, last.proposals, last.failed], [NO_ASK_SCREENS, undefined, undefined, undefined], text);
+  }
+  assert.equal(generated(made), false);
+  assert.equal(made.surfaces.has(SETTINGS_SURFACE), false);
+  const request = llm.requests[0]!;
+  const properties = Object.keys((request.schema as { properties: object }).properties);
+  assert.deepEqual([properties.includes('screen'), properties.includes('screenOnly')], [false, true]);
+  assert.equal(request.system.includes('Rules for the screen:'), false);
+});
+
+test('Try again of the Ask box still makes no screen; the same message from elsewhere still can', async () => {
+  const llm = new FakeLlm();
+  const made = workspace({ llm });
+  // No answer is queued, so the first call fails.
+  await run(made, 'chat.send', { text: 'Show me a dashboard.', from: 'header' }, true);
+  llm.answers.push(textAnswer({ reply: 'Here.', screen }));
+  await run(made, 'chat.retry');
+  assert.equal(made.store.chatMessages().at(-1)!.text, NO_ASK_SCREENS);
+  assert.equal(generated(made), false);
+
+  // As the command line sends it: without the host mark.
+  llm.answers.push(textAnswer({ reply: 'Here.', screen }));
+  await run(made, 'chat.send', { text: 'Show me a dashboard.', from: 'header' });
+  assert.equal(generated(made), true);
+});
+
+test('the areas of the panels hold what the panels show', async () => {
+  const made = traced();
+  const { store, dashboard } = made;
+  const changed = new Set<string>();
+  dashboard.panelListener = (areas) => areas.forEach((area) => changed.add(area));
+
+  dashboard.status('Saved.');
+  store.setAutoSync(true);
+  const header = read(made, 'header');
+  assert.deepEqual([header.status, header.autoSync.label, header.health, header.info], ['Saved.', 'Automatic sync: on', 'Health', 'local']);
+  assert.match(read(made, 'settings').current, /^Now: /);
+  assert.equal(read(made, 'health').state, 'Not checked yet.');
+
+  assert.equal(read(made, 'langfuse').open, false);
+  await made.act('langfuse.open');
+  const langfuse = read(made, 'langfuse');
+  assert.deepEqual([langfuse.open, langfuse.on], [true, true]);
+
+  await made.act('spec.tree', { trace: 't1' });
+  await made.act('spec.tree', { trace: 'gone' });
+  const tree = read(made, 'traceTree', { trace: 't1' });
+  assert.deepEqual([tree.read, tree.missing, tree.nodes.length], [true, false, 1]);
+  assert.equal(read(made, 'traceTree', { trace: 'gone' }).missing, true);
+  assert.equal(read(made, 'traceTree', { trace: 'other' }).read, false);
+
+  store.saveRun({ id: 'r1', status: 'finished', startedAt: '2026-01-15T12:00:00.000Z', limits: { maxSpecs: 1, maxRounds: 1, maxParallelBuilds: 1 }, specs: [], steps: [], use: { agentRuns: 0, seconds: 0 } });
+  const runs = read(made, 'runs', { report: 'r1' });
+  assert.deepEqual(runs.choices.map((choice: { value: string }) => choice.value), ['r1']);
+  assert.ok(runs.lines.length > 0);
+
+  const one = store.createSpec({ title: 'One' });
+  const two = store.createSpec({ title: 'Two' });
+  assert.deepEqual(read(made, 'spec', { id: one.id, depSel: two.id }).deps.selected.map((row: { id: string }) => row.id), [two.id]);
+  assert.deepEqual(read(made, 'spec', { id: one.id }).deps.selected, []);
+  // What another process wrote is read before an area is answered.
+  new Store(store.projectDir).setAutoSync(false);
+  store.readChanges();
+  assert.equal(read(made, 'header').autoSync.label, 'Automatic sync: off');
+  for (const area of ['header', 'langfuse', 'traceTree']) assert.ok(changed.has(area), area);
+});
+
+test('the answer to an action of the host carries its view over HTTP', async (t: TestContext) => {
+  const store = new Store(tempProject());
+  const { id } = store.createSpec({ title: 'Login' });
+  const app = createApp({ store, llm: new FakeLlm(), github: undefined, lookup: anyProgram });
+  await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    app.server.closeAllConnections();
+    app.server.close();
+  });
+  const address = app.server.address();
+  assert.ok(address && typeof address === 'object');
+  const base = `http://127.0.0.1:${address.port}`;
+  const { startId } = (await (await fetch(`${base}/api/state`)).json()) as { startId: string };
+  const reader = (await fetch(`${base}/a2ui/stream`)).body!.getReader();
+  const response = await fetch(`${base}/a2ui/message`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: { id: 'a1', name: 'spec.open', context: { id }, startId, host: true } }),
+  });
+  assert.equal(response.status, 202);
+  let received = '';
+  const decoder = new TextDecoder();
+  void (async () => {
+    try {
+      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) received += decoder.decode(chunk.value, { stream: true });
+    } catch {
+      // Closed by the test.
+    }
+  })();
+  await until(() => received.includes(`"actionResult":{"id":"a1","applied":true,"view":{"open":"spec","id":"${id}"}}`));
+});

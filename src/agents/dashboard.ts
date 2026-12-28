@@ -319,6 +319,16 @@ export class Dashboard {
 
   status(text: string): void {
     this.surfaces.setData(APP_SURFACE, '/status', text);
+    this.panelListener(['header']);
+  }
+
+  /** Told which areas of the JSON API changed in memory only; the server sets it for the state stream. */
+  panelListener: (areas: string[]) => void = () => {};
+
+  /** What the header of the app holds only in this process: the status line, screen generations and running actions. */
+  headerData(): { status: string; generating: number; pendingActions: Array<{ id: number; name: string; startedAt: number }> } {
+    const data = (this.surfaces.data(APP_SURFACE) ?? {}) as { status?: string };
+    return { status: data.status ?? '', generating: this.generating, pendingActions: [...this.actions.values()] };
   }
 
   /** Empties the status line when it still holds one of `texts`: progress that no longer holds. */
@@ -358,6 +368,68 @@ export class Dashboard {
   /** Shows the Traces section in the Spec panel of a spec with an issue, from the next time a panel opens. */
   setTraceReads(reads: TraceReads): void {
     this.traceReads = reads;
+  }
+
+  /** Whether Langfuse can be read, so that a trace tree can be opened. */
+  get readsTraces(): boolean {
+    return this.traceReads !== undefined;
+  }
+
+  // What the panel host of a browser window reads: kept by spec and by trace, which the window names, so that two
+  // windows on two specs or traces do not take each other's place.
+
+  private readonly specTraces = new Map<string, JsonObject>();
+  private readonly specTraceCounts = new Map<string, number>();
+  private readonly traceTrees = new Map<string, JsonObject>();
+
+  /** The Traces section of a spec as the host last had it read; undefined before the first read. */
+  issueTraces(id: string): JsonObject | undefined {
+    return this.specTraces.get(id);
+  }
+
+  /** The tree of a trace as it was last read; undefined before it was, as after a restart. */
+  traceTree(traceId: string): JsonObject | undefined {
+    return this.traceTrees.get(traceId);
+  }
+
+  private keepSpecTraces(id: string, data: JsonObject): void {
+    this.specTraces.set(id, data);
+    this.panelListener(['issueTraces']);
+  }
+
+  private keepTraceTree(traceId: string, data: JsonObject): void {
+    this.traceTrees.delete(traceId);
+    this.traceTrees.set(traceId, data);
+    // The oldest goes: a tree can be large, and it is read again when asked.
+    if (this.traceTrees.size > 20) this.traceTrees.delete(this.traceTrees.keys().next().value!);
+    this.panelListener(['traceTree']);
+  }
+
+  /** `readTraces` for the panel host: the spec is the one it names, whether or not the server's panel shows it. */
+  async readTracesFor(id: string, cost = false): Promise<string | undefined> {
+    const spec = this.store.getSpec(id);
+    if (!spec) throw new Refusal('That spec no longer exists.');
+    if (!this.traceReads) {
+      const { text } = panelReadFailure({ message: TRACES_UNREADABLE });
+      this.keepSpecTraces(id, { state: text, rows: [] });
+      this.status(text);
+      return undefined;
+    }
+    if (spec.issue === undefined) return 'The spec has no GitHub issue, so it has no traces.';
+    const count = (this.specTraceCounts.get(id) ?? 0) + 1;
+    this.specTraceCounts.set(id, count);
+    // The rows stay while their costs are read.
+    this.keepSpecTraces(id, { state: READING_LANGFUSE, rows: cost ? (this.specTraces.get(id)?.rows ?? []) : [] });
+    const read = await this.traceReads.rows(spec.issue, cost);
+    if (count !== this.specTraceCounts.get(id)) return undefined;
+    if (!read.ok) {
+      this.keepSpecTraces(id, { state: panelReadFailure(read).text, rows: [] });
+      return undefined;
+    }
+    const { rows } = read.value;
+    const data = tracesData(tracesState(rows.length), viewTraceRows(rows.map(traceRowData), this.viewChanges('spec-editor')) as JsonObject[], read.value, 'section');
+    this.keepSpecTraces(id, { ...data, showCosts: rows.length > 0 });
+    return undefined;
   }
 
   /**
@@ -409,18 +481,29 @@ export class Dashboard {
    */
   async showTraceTree(traceId: string): Promise<void> {
     if (!traceId) throw new Refusal('Name the trace to show.');
-    if (!this.traceReads) return this.status(panelReadFailure({ message: TRACES_UNREADABLE }).text);
+    if (!this.traceReads) {
+      const { text } = panelReadFailure({ message: TRACES_UNREADABLE });
+      this.keepTraceTree(traceId, { text, missing: false, nodes: [], expanded: [] });
+      return this.status(text);
+    }
     const count = ++this.treeReadCount;
     this.surfaces.create(TRACE_TREE_SURFACE, treeComponents(), {
       tree: { trace: traceId, text: READING_LANGFUSE },
       trace: { nodes: [], expanded: [], selected: '', detail: '' },
     });
+    this.keepTraceTree(traceId, { text: READING_LANGFUSE, missing: false, nodes: [], expanded: [] });
     const read = await this.traceReads.nodes(traceId);
+    const failed = !read.ok ? panelReadFailure(read) : read.value === undefined ? refusedRequest({ outcome: 'nothing' }, { reason: noSuchTrace(traceId) }) : undefined;
+    // Kept also when the server's own panel has moved on: another window may show this trace. Only a trace that
+    // Langfuse does not have is missing; a failed read is not.
+    this.keepTraceTree(
+      traceId,
+      read.ok && read.value !== undefined
+        ? { text: '', missing: false, nodes: read.value.nodes, expanded: read.value.expanded, ...traceView(read.value.nodes, this.viewChanges('trace-tree')) }
+        : { text: failed!.text, missing: read.ok, nodes: [], expanded: [] },
+    );
     if (count !== this.treeReadCount || !this.surfaces.has(TRACE_TREE_SURFACE)) return;
-    if (!read.ok || read.value === undefined) {
-      const failed = read.ok ? refusedRequest({ outcome: 'nothing' }, { reason: noSuchTrace(traceId) }) : panelReadFailure(read);
-      return this.surfaces.setData(TRACE_TREE_SURFACE, '/tree/text', failed.text);
-    }
+    if (!read.ok || read.value === undefined) return this.surfaces.setData(TRACE_TREE_SURFACE, '/tree/text', failed!.text);
     const { nodes, expanded } = read.value;
     const root = nodes[0]!;
     this.surfaces.setData(TRACE_TREE_SURFACE, '/tree/text', '');
@@ -457,11 +540,19 @@ export class Dashboard {
   openLangfuse(on: boolean): void {
     this.langfuseOpened++;
     this.surfaces.create(LANGFUSE_SURFACE, langfuseComponents(on), langfusePanelData(on, READING_LANGFUSE));
+    this.panelListener(['langfuse']);
   }
 
   /** Sets a value of the Langfuse panel while it is open; nothing when it is closed. */
   setLangfuseData(path: string, value: Json): void {
-    if (this.surfaces.has(LANGFUSE_SURFACE)) this.surfaces.setData(LANGFUSE_SURFACE, path, value);
+    if (!this.surfaces.has(LANGFUSE_SURFACE)) return;
+    this.surfaces.setData(LANGFUSE_SURFACE, path, value);
+    this.panelListener(['langfuse']);
+  }
+
+  /** What the Langfuse panel holds; undefined while it is not open. */
+  langfusePanel(): JsonObject | undefined {
+    return this.surfaces.has(LANGFUSE_SURFACE) ? (this.surfaces.data(LANGFUSE_SURFACE) as JsonObject) : undefined;
   }
 
   /** Starts a read of `kind`: the answer of an earlier one is dropped from now on. Returns the number of the read. */
@@ -514,6 +605,7 @@ export class Dashboard {
   private setGenerating(count: number): void {
     this.generating = count;
     this.surfaces.setData(APP_SURFACE, '/generating', count);
+    this.panelListener(['header']);
   }
 
   /** The actions that run now, by id; the renderer shows a pill for each one that runs 300 ms or more. */
@@ -539,6 +631,7 @@ export class Dashboard {
   private showActions(): void {
     // An action may come before the app surface exists; then there is nothing to show it on.
     if (this.surfaces.has(APP_SURFACE)) this.surfaces.setData(APP_SURFACE, '/pendingActions', [...this.actions.values()]);
+    this.panelListener(['header']);
   }
 
   /** The spec that is open in the editor. */
@@ -548,6 +641,12 @@ export class Dashboard {
 
   setAppData(path: string, value: Json): void {
     this.surfaces.setData(APP_SURFACE, path, value);
+    this.panelListener(['header']);
+  }
+
+  /** The spec whose answer form is open. */
+  get answeringSpec(): string | undefined {
+    return this.answering && this.surfaces.has(ANSWER_SURFACE) ? this.answering : undefined;
   }
 
   // Activity tab
@@ -813,9 +912,13 @@ export class Dashboard {
     this.refreshChatPanel();
   }
 
-  /** What the chat is told now: the open spec, else the tab; undefined when neither is known. */
-  chatContext(): ChatAbout | undefined {
-    const spec = this.editing ? this.store.getSpec(this.editing.id) : undefined;
+  /**
+   * What the chat is told now: the open spec, else the tab; undefined when neither is known. `named` is the spec that
+   * the asking window has open ('' for none), in place of the server's.
+   */
+  chatContext(named?: string): ChatAbout | undefined {
+    const id = named ?? this.editing?.id;
+    const spec = id ? this.store.getSpec(id) : undefined;
     if (!spec && !this.viewingTab) return undefined;
     const ref = spec ? { id: spec.id, title: spec.title.slice(0, 80), ...(spec.issue !== undefined ? { issue: spec.issue } : {}) } : undefined;
     return {
@@ -826,8 +929,8 @@ export class Dashboard {
   }
 
   /** The context of the message being sent, or undefined when its chip was removed; the chip is back for the next one. */
-  takeChatContext(): ChatAbout | undefined {
-    const about = this.contextRemoved ? undefined : this.chatContext();
+  takeChatContext(named?: string): ChatAbout | undefined {
+    const about = this.contextRemoved ? undefined : this.chatContext(named);
     if (this.contextRemoved) {
       this.contextRemoved = false;
       this.refreshChatPanel();
@@ -967,7 +1070,11 @@ export class Dashboard {
     if (closing && this.customizing?.screen === closing.id) this.customizing = undefined;
     if (closing) this.dropCustomizeAnswer(closing.id);
     this.baseOf.delete(surfaceId);
-    if (surfaceId === LANGFUSE_SURFACE) this.langfuseOpened++;
+    if (surfaceId === LANGFUSE_SURFACE) {
+      this.langfuseOpened++;
+      // The stream sends it after this turn, when the surface is gone.
+      this.panelListener(['langfuse']);
+    }
     if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId === SETTINGS_SURFACE || surfaceId === TRACE_TREE_SURFACE || surfaceId === CHAT_SURFACE || surfaceId === RUN_REPORT_SURFACE || surfaceId === HEALTH_SURFACE || surfaceId === LANGFUSE_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
       this.surfaces.delete(surfaceId);
       this.shownScreens.delete(surfaceId);

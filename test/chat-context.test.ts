@@ -145,6 +145,37 @@ test('a chat message that would customize the Board is refused: no model call, n
   }
 });
 
+for (const [asked, title] of [
+  ['Customize the Settings panel', 'Settings'],
+  ['customize the health panel', 'Health'],
+  ['Customize Langfuse', 'Langfuse'],
+  ['Please customize the run report.', 'Run report'],
+  ['customise the trace tree dialog', 'Trace tree'],
+  ['Customize the Health panel: hide the summary', 'Health'],
+  ['customize the run report so that it hides the time here', 'Run report'],
+] as const) {
+  test(`a chat message that would customize the ${title} panel is refused: no model call, nothing stored`, async () => {
+    const dir = tempProject();
+    const llm = new NoModelLlm(() => assert.fail('the model was called'));
+    const { store, act } = space({ dir, llm });
+    await act('chat.send', { text: asked });
+    const refusal = `The request was refused. The ${title} panel can no longer be customized. Nothing was changed. Customize is being removed with A2UI (#449).`;
+    assert.equal(store.chatMessages()[1]!.text, refusal);
+    assert.deepEqual(store.activity().map((line) => line.message).filter((line) => line === refusal), [refusal]);
+    assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom')), false);
+  });
+}
+
+test('a request that names a panel with more words after it starts no preview of the screen in view', async () => {
+  const { dir } = savedScreens(['Specs']);
+  const llm = new NoModelLlm(() => assert.fail('the model was called'));
+  const { store, act } = space({ dir, llm });
+  await act('chat.context', { tab: 'Screens' });
+  await act('chat.send', { text: 'Customize the Health panel: hide the summary' });
+  assert.match(store.chatMessages()[1]!.text, /The Health panel can no longer be customized/);
+  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom')), false);
+});
+
 test('a chat message that would customize a tab the web app draws itself is refused the way it is for the Board', async () => {
   for (const title of ['Dependencies', 'Archived', 'Flow', 'Agents', 'Activity', 'Steps', 'Insights', 'Files']) {
     const dir = tempProject();

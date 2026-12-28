@@ -6,10 +6,13 @@
 import { createBoardReads } from './board-reads.js';
 import { deepEqual } from './redraw.js';
 
-/** The buttons, fields and chips of a tab. Their keys and places are those of the components of the app surface. */
-function createControls({ el, text }) {
+/**
+ * The buttons, fields and chips of a tab. Their keys and places are those of the components of the app surface; a panel
+ * (see panels.js) has its own `surface` in its places.
+ */
+function createControls({ el, text }, surface) {
   // The place names the item, so that the failure of a row's action stands next to that row.
-  const place = (id, item = '') => ({ key: `${id}|${item}`, place: `app|${id}|${item}` });
+  const place = (id, item = '') => ({ key: `${id}|${item}`, place: `${surface}|${id}|${item}` });
 
   const button = (id, label, onclick, { variant = 'default', item = '', plain = false, disabled = false, title } = {}) =>
     el('button', { type: 'button', class: `button button-${variant}`, dataset: place(id, item), disabled, title, onclick }, text(label, 'body', plain));
@@ -97,6 +100,8 @@ function createControls({ el, text }) {
     checkbox,
     chips,
     row,
+    /** The `dataset` of a control that the module builds itself. */
+    place,
     column: (...children) => el('div', { class: 'column' }, ...children),
     card: (child) => el('div', { class: 'card' }, child),
     badge: (value, tone) => el('span', { class: `badge${tone ? ` badge-${tone}` : ''}` }, value),
@@ -111,10 +116,13 @@ function createControls({ el, text }) {
  * window holds; `draw(data, controls)` builds its content; `reset()` drops what was typed and not applied;
  * `arrived(data)` is told of each answer that is to be drawn, and says whether to draw it even when it is the same. `deps` are
  * those of the Board (see board.js); `request(url)` answers `{ status, body }`.
+ *
+ * With `panel`, it is the content of a panel: the panel scrolls, not the window, so what scrolls inside keeps its
+ * position over a redraw and nothing is kept in view-state.js. `surface` names it in the places of its controls.
  */
-export function createTab({ el, text, view, startId, request, stale, act, redraw, drawn }, { name, areas, url, draw, reset, arrived }) {
+export function createTab({ el, text, view, startId, request, stale, act, redraw, drawn }, { name, areas, url, draw, reset, arrived, panel = false, surface = 'app' }) {
   const host = el('div', { class: `tab-host ${name}-host` });
-  const controls = createControls({ el, text });
+  const controls = createControls({ el, text }, surface);
   /** What is to be drawn, and what is on screen. */
   let data;
   let shown;
@@ -154,7 +162,7 @@ export function createTab({ el, text, view, startId, request, stale, act, redraw
   }
 
   /** A hidden or detached element gives and takes no useful offsets. */
-  const onScreen = () => shown !== undefined && host.isConnected && !host.hidden;
+  const onScreen = () => !panel && shown !== undefined && host.isConnected && !host.hidden;
   /** What scrolls sideways inside a tab: the dependency graph. */
   const wide = () => host.querySelector('.dep-graph-wrap');
 
@@ -169,8 +177,10 @@ export function createTab({ el, text, view, startId, request, stale, act, redraw
     if (node) node.scrollLeft = Number(held?.x) || 0;
     window.scrollTo(window.scrollX, Number(held?.y) || 0);
   }
-  host.addEventListener('scroll', capture, true);
-  window.addEventListener('scroll', capture);
+  if (!panel) {
+    host.addEventListener('scroll', capture, true);
+    window.addEventListener('scroll', capture);
+  }
 
   function render() {
     if (data === undefined || (!dirty && deepEqual(data, shown))) return;
@@ -179,11 +189,16 @@ export function createTab({ el, text, view, startId, request, stale, act, redraw
     const focusKey = active?.dataset.key;
     // A checkbox or a number field has no caret: its selectionStart is null, and setting one on it throws.
     const caret = typeof active?.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd] : null;
+    const scrolls = panel ? [...host.querySelectorAll('[data-key]')].filter((node) => node.scrollTop > 0).map((node) => [node.dataset.key, node.scrollTop]) : [];
     host.replaceChildren(draw(data, controls));
     shown = data;
     dirty = false;
     drawn();
     restore();
+    for (const [key, top] of scrolls) {
+      const node = host.querySelector(`[data-key="${CSS.escape(key)}"]`);
+      if (node) node.scrollTop = top;
+    }
     if (!focusKey) return;
     const node = host.querySelector(`[data-key="${CSS.escape(focusKey)}"]`);
     if (!node) return;

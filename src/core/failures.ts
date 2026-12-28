@@ -105,6 +105,11 @@ export function tabNotCustomizable(title: string): Failure {
   return failure('The request was refused.', `${tab} can no longer be customized.`, { outcome: 'nothing' }, 'Customize is being removed with A2UI (#449).');
 }
 
+/** A request typed in the chat to customize a panel that the web app draws without customizations. */
+export function panelNotCustomizable(title: string): Failure {
+  return failure('The request was refused.', `The ${title} panel can no longer be customized.`, { outcome: 'nothing' }, 'Customize is being removed with A2UI (#449).');
+}
+
 /**
  * The error that carries the public message of a refusal: a missing item, or a refused request with the refusal's
  * sentence as its reason. The plain message goes to the server log when the public one leaves something out.
@@ -122,7 +127,7 @@ export function invalidScreen(changed: Changed, { name, reason }: { name?: strin
 }
 
 /** `name` is a name a person chose, never an internal id. A column without a name is "that column". */
-export function missingItem(changed: Changed, item: 'screen' | 'flow column' | 'preview' | 'agent', name?: string): Failure {
+export function missingItem(changed: Changed, item: 'screen' | 'flow column' | 'preview' | 'agent' | 'run', name?: string): Failure {
   const unnamed = item === 'flow column' ? 'That column' : `The ${item}`;
   const what = name ? `The ${item} "${name}" was not found.` : `${unnamed} was not found.`;
   return failure(what, 'It may have been removed or renamed, or it was never there.', changed, 'Look at what is there now and try again.');

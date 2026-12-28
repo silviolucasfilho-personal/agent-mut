@@ -64,6 +64,7 @@ const choice = {
   body: str('The text in the editor.'),
   loaded,
   column: { anyOf: [str('The column chosen in the editor.'), list(str('A column id.'), 'The column chosen in the editor, as a one-item list.')], description: 'The column chosen in the editor; "Take theirs" is refused when it is not the saved one.' },
+  dependencies: { ...list(str('A spec: #12, 12 or s3.'), 'Sent by the panel host: the dependencies as selected in its window.'), internal: true },
 };
 const columnRow: Schema = {
   type: 'object',
@@ -87,7 +88,7 @@ const columns = list(columnRow, 'Every column of the flow, in order (read them w
 const fromTab: Schema = { ...bool('Set by the Flow tab: the rounds are then those of `criticRoundsText`, 0 to 5, and `criticRounds` is ignored.'), internal: true };
 /** Sent by the Flow tab's ↑ and ↓; leave it out from the command line. */
 const shownColumns: Schema = { ...list(str('A column id.'), 'The columns the Flow tab shows: a move passes the others.'), internal: true };
-/** Sent by the web app's Flow and Agents tabs: what was on screen when the typing began. A save of another is refused. */
+/** Sent by the web app's forms: what was on screen when the typing began. A save of another is refused. */
 const base: Schema = { description: 'What the form was typed against; leave it out from the command line.', internal: true };
 const exampleColumns = [
   { id: 'backlog', title: 'Backlog', agentSel: ['none'], wip: '', closes: false },
@@ -109,7 +110,7 @@ export const ACTIONS: Record<string, ActionDef> = {
   'spec.edit': define('Opens the plain editor of a spec.', { id: specId }, { id: 's1' }, ['id']),
   'spec.save': define(
     'Saves the title, text, column and dependencies of a spec.',
-    { id: specId, title: str('The title.'), body: str('The text of the spec.'), column: picked(str('The id of the column.'), 'The column to move it to.'), dependencies: list(str('A spec: #12, 12 or s3.'), 'The specs it depends on.'), loaded },
+    { id: specId, title: str('The title.'), body: str('The text of the spec.'), column: picked(str('The id of the column.'), 'The column to move it to.'), dependencies: list(str('A spec: #12, 12 or s3.'), 'The specs it depends on.'), loaded, base },
     { id: 's1', title: 'Login', body: 'Nobody can sign in.' },
     ['id'],
     true,
@@ -123,7 +124,7 @@ export const ACTIONS: Record<string, ActionDef> = {
   'spec.archiveConfirm': define('Archives a spec.', { id: specId }, { id: 's1' }, ['id']),
   'spec.restore': define('Restores an archived spec to the first column.', { id: specId }, { id: 's1' }, ['id']),
   'spec.clear': define('Clears the "human needed" mark of a spec.', { id: specId }, { id: 's1' }, ['id']),
-  'spec.answer': define('Records the answers to the questions of a spec that waits for a person and clears its mark.', { id: specId, answers }, { id: 's1', answers: { q1: { pick: ['Yes'] } } }, ['id'], true),
+  'spec.answer': define('Records the answers to the questions of a spec that waits for a person and clears its mark.', { id: specId, answers, base }, { id: 's1', answers: { q1: { pick: ['Yes'] } } }, ['id'], true),
   'spec.doneFilter': define('Chooses what the Done column shows; only the display changes.', { mode: picked({ type: 'string', enum: DONE_MODES.map((mode) => mode.value) }, 'What Done shows.') }, { mode: '7days' }, ['mode']),
   'spec.traces': define('Reads the traces of a spec into its panel.', { id: specId }, { id: 's1' }, ['id']),
   'spec.traceCosts': define('Reads the traces of a spec with their costs.', { id: specId }, { id: 's1' }, ['id']),
@@ -222,7 +223,7 @@ export const ACTIONS: Record<string, ActionDef> = {
 
   // Settings and panels.
   'settings.open': define('Opens the Settings panel.', {}, {}),
-  'settings.save': define('Chooses the provider and model of the Ask box, agent drafts and agent screens on this machine.', { harness: picked({ type: 'string', enum: ['claude', 'anthropic-api'] }, 'The provider.'), model: str('The model; "" for its default; no spaces.', { maxLength: 100 }) }, { harness: 'claude', model: '' }, ['harness']),
+  'settings.save': define('Chooses the provider and model of the Ask box, agent drafts and agent screens on this machine.', { harness: picked({ type: 'string', enum: ['claude', 'anthropic-api'] }, 'The provider.'), model: str('The model; "" for its default; no spaces.', { maxLength: 100 }), base }, { harness: 'claude', model: '' }, ['harness']),
   'surface.close': define('Closes a panel.', { surfaceId: text('The id of the surface.') }, { surfaceId: 'health' }, ['surfaceId']),
   'doctor.run': define('Runs the checks of the Health panel.', {}, {}),
   'langfuse.open': define('Opens the Langfuse panel.', {}, {}),
@@ -296,7 +297,7 @@ export const ACTIONS: Record<string, ActionDef> = {
   // The assistant and the chat: they use the model of agent-mut itself.
   'assistant.prompt': define('Asks the assistant to change the workspace from a request in words (a model call).', { prompt: text('The request.') }, { prompt: 'Add a QA column after Build' }, ['prompt']),
   'chat.open': define('Opens the chat panel.', {}, {}),
-  'chat.send': define('Sends a message to the chat (a model call).', { text: text('The message, at most 4,000 characters.'), from: str('Where it came from: header, queue or retry.') }, { text: 'What is in Review?' }, ['text']),
+  'chat.send': define('Sends a message to the chat (a model call).', { text: text('The message, at most 4,000 characters.'), from: str('Where it came from: header, queue or retry.'), spec: { ...str('Sent by the Ask box of a browser window: the spec that is open there.'), internal: true } }, { text: 'What is in Review?' }, ['text']),
   'chat.stop': define('Stops the answer that is being prepared.', {}, {}),
   'chat.retry': define('Sends the request of a failed answer again.', {}, {}),
   'chat.new': define('Starts a new conversation.', {}, {}),

@@ -8,12 +8,14 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { catalogDocument } from './a2ui/catalog.ts';
-import type { ActionResultMessage, ServerMessage, UserAction } from './a2ui/protocol.ts';
+import type { ActionResultMessage, ActionViewMessage, PanelView, ServerMessage, UserAction } from './a2ui/protocol.ts';
 import { Surfaces } from './a2ui/surfaces.ts';
-import { AREAS, ApiRefusal } from './api/areas.ts';
+import { AREAS, ApiRefusal, autoSyncLabel } from './api/areas.ts';
 import type { ApiContext } from './api/areas.ts';
 import { createRedactor } from './api/redact.ts';
 import { StateStream } from './api/stream.ts';
+import { healthState } from './agents/actions/doctor.ts';
+import { settingsLine } from './agents/actions/settings.ts';
 import { builtinAgents, changeSpec } from './agents/builtin.ts';
 import type { Bus } from './bus/bus.ts';
 import { describeAssistant, effectiveAssistant } from './agents/assistant-setting.ts';
@@ -107,8 +109,8 @@ export interface ActionReport {
 /** Runs an action and tells what the agents answered. `onResult` gets the action's result, as `Runtime.dispatch` does. */
 export async function runAndReport(
   runtime: Runtime,
-  action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string },
-  onResult?: (applied: boolean, failure?: string, line?: string) => void,
+  action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string; host?: boolean },
+  onResult?: (applied: boolean, failure?: string, line?: string, view?: PanelView) => void,
 ): Promise<ActionReport> {
   const { surfaces, dashboard, store } = runtime.context;
   const read = (): string => {
@@ -119,9 +121,9 @@ export async function runAndReport(
   const before = read();
   dashboard.status('');
   let failed: { failure: string; applied: boolean } | undefined;
-  await runtime.dispatch(action, (applied, failure, line) => {
+  await runtime.dispatch(action, (applied, failure, line, view) => {
     if (failure) failed = { failure, applied };
-    onResult?.(applied, failure, line);
+    onResult?.(applied, failure, line, view);
   });
   const status = read();
   if (!status) dashboard.status(before);
@@ -173,13 +175,15 @@ export function createApp(options: {
   store.on('change', (kind: ChangeKind) => stream.notify({ areas: areasOf(kind) }));
   store.on('progress', (spec: string) => stream.notify({ areas: areasOf('progress'), spec }));
   dashboard.claimListener = () => stream.notify({ areas: ['spec'] });
+  // What only this process holds: the status line and what the panels read.
+  dashboard.panelListener = (areas) => stream.notify({ areas });
   let traceLink: ((spec: Spec) => string | undefined) | undefined;
   let traceLinkOf: ((traceId: string) => string) | undefined;
   let admin = false;
   const showAutoSync = (): void => {
     if (!autoSync) return;
-    stream.notify({ areas: ['settings'] });
-    dashboard.setAppData('/autoSync', `Automatic sync: ${!autoSync.on ? 'off' : autoSync.failing ? 'on, GitHub not reachable' : 'on'}`);
+    stream.notify({ areas: ['settings', 'header'] });
+    dashboard.setAppData('/autoSync', autoSyncLabel({ on: autoSync.on, failing: autoSync.failing }));
   };
   const autoSync: AutoSync | undefined = github
     ? new AutoSync(
@@ -238,7 +242,7 @@ export function createApp(options: {
   store.on('change', showRoles);
   showRoles();
 
-  const write = (response: ServerResponse, message: ServerMessage | ActionResultMessage | { version: '1.0'; appState: typeof state }): void => {
+  const write = (response: ServerResponse, message: ServerMessage | ActionResultMessage | ActionViewMessage | { version: '1.0'; appState: typeof state }): void => {
     // A client the server has ended, or whose connection is gone before its request says so.
     if (response.writableEnded || response.destroyed) {
       clients.delete(response);
@@ -260,6 +264,10 @@ export function createApp(options: {
     claimedHere: (issue) => bus?.claimedHere(issue) === true,
     traceLink: () => traceLink,
     traceUrl: () => traceLinkOf,
+    dashboard,
+    settingsLine: () => settingsLine(runtime.context),
+    health: () => healthState(store),
+    langfuseOn: () => langfuse.enabled,
   };
 
   // The server acts on GitHub and runs the model for whoever can post to it, so it
@@ -332,7 +340,7 @@ export function createApp(options: {
         if (!(request.headers['content-type'] ?? '').startsWith('application/json')) {
           return send(response, 415, '{"error":"content-type must be application/json"}');
         }
-        let message: { action?: { id?: unknown; name?: unknown; context?: unknown; surfaceId?: unknown; sourceComponentId?: unknown; windowId?: unknown; startId?: unknown }; error?: { message?: unknown } };
+        let message: { action?: { id?: unknown; name?: unknown; context?: unknown; surfaceId?: unknown; sourceComponentId?: unknown; windowId?: unknown; startId?: unknown; host?: unknown }; error?: { message?: unknown } };
         try {
           message = JSON.parse(await readBody(request));
         } catch {
@@ -364,12 +372,20 @@ export function createApp(options: {
         // Which browser window sent it: leaving a tab in one window abandons nothing of another's.
         const windowId = typeof action.windowId === 'string' ? action.windowId.slice(0, 80) : undefined;
         const id = typeof action.id === 'string' ? action.id.slice(0, 120) : undefined;
+        // Set by the panel host of a browser window, never by the command line or an A2UI control.
+        const host = action.host === true;
         // `line` is the status line of a refusal that has no failure message: the page needs its text either way.
         // After the next turn, so that the data the action changed (flushed with setImmediate) is on the stream first.
-        const answer = (applied: boolean, failure?: string, line?: string): void =>
+        // `view` goes with the answer: only the window that knows the id applies it.
+        const answer = (applied: boolean, failure?: string, line?: string, view?: PanelView): void =>
           void setImmediate(() => {
             const text = failure ?? line;
-            for (const client of clients) write(client, { version: '1.0', actionResult: { id: id!, applied, ...(text ? { failure: text } : {}) } });
+            for (const client of clients) write(client, { version: '1.0', actionResult: { id: id!, applied, ...(text ? { failure: text } : {}), ...(view ? { view } : {}) } });
+          });
+        // A view of an action that was answered before its work ended.
+        const lateView = (view: PanelView): void =>
+          void setImmediate(() => {
+            for (const client of clients) write(client, { version: '1.0', actionView: { id: id!, view } });
           });
         // `?wait=1` is for a caller that needs the status line once the action has run (`agent-mut act`, the other
         // commands and the MCP server). With an id, `actionResult` goes on the stream too, and `answered` says so.
@@ -385,12 +401,12 @@ export function createApp(options: {
           const report = await store.withOrigin(from, () =>
             runAndReport(
               runtime,
-              { name: actionName, context: context as never, surfaceId, sourceComponentId },
+              { name: actionName, context: context as never, surfaceId, sourceComponentId, host },
               id === undefined
                 ? undefined
-                : (applied, failure, line) => {
+                : (applied, failure, line, view) => {
                     answered = true;
-                    answer(applied, failure, line);
+                    answer(applied, failure, line, view);
                   },
             ),
           );
@@ -398,7 +414,7 @@ export function createApp(options: {
         }
         // Answer at once; the agents report through the surfaces.
         send(response, 202, '{}');
-        void runtime.dispatch({ name: action.name, context: context as never, surfaceId, sourceComponentId, windowId }, id === undefined ? undefined : answer);
+        void runtime.dispatch({ name: action.name, context: context as never, surfaceId, sourceComponentId, windowId, host }, id === undefined ? undefined : answer, id === undefined ? undefined : lateView);
         return;
       }
 

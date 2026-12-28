@@ -1,16 +1,32 @@
-// What the Flow and Agents tabs of the web app type drafts against. An area answers these fields, a save of a draft
-// sends back the ones it was typed against (`base`), and the action compares them with what the store holds then. Both
-// sides are in the same form: built here, redacted, without the flags of the redactor. web/drafts.js builds the same
-// form from an area's answer.
+// What the forms of the web app type drafts against: the Flow and Agents tabs, a spec's title and text, its answers and
+// the settings. An area answers these fields, a save of a draft sends back the ones it was typed against (`base`), and
+// the action compares them with what the store holds then. Both sides are in the same form: built here, redacted,
+// without the flags of the redactor. web/drafts.js builds the same form from an area's answer.
 
 import { isDeepStrictEqual } from 'node:util';
+import { HIDDEN } from '../../web/drafts.js';
+import { effectiveAssistant } from '../agents/assistant-setting.ts';
 import { harnessList } from '../agents/harness.ts';
 import type { Context } from '../agents/runtime.ts';
 import { flowData } from '../agents/views/data.ts';
 import { FailureError, refusedRequest } from '../core/failures.ts';
 import type { FlowRules } from '../core/flow.ts';
-import type { AgentDef, Store } from '../core/store.ts';
+import { questionsToAnswer } from '../core/questions.ts';
+import type { AgentDef, Spec, Store } from '../core/store.ts';
 import { createRedactor, editable, free } from './redact.ts';
+import type { Editable, Free } from './redact.ts';
+
+/** The fields of a spec that *Save* writes over. */
+export const specFields = (spec: Spec) => ({ title: free(spec.title), body: free(spec.body) });
+
+/** What the answer form is typed against: the questions of a spec that waits for a person. */
+export const answerFields = (spec: Spec) => ({ questions: free(questionsToAnswer(spec.humanQuestions)) });
+
+/** The fields of the settings panel; the model is text a person edits. */
+export function settingsFields(store: Store, apiKeySet: boolean) {
+  const { harness, model } = effectiveAssistant(store, apiKeySet);
+  return { harness, model: editable(model ?? '') };
+}
 
 export const CHANGED_OUTSIDE = 'Changed outside this window.';
 
@@ -73,4 +89,15 @@ export function checkBase(context: Context, base: unknown, current: () => unknow
   const held = current();
   const shown = held === undefined ? null : unflagged(createRedactor({ projectDir: context.store.projectDir })(held));
   if (!isDeepStrictEqual(shown, base)) throw new FailureError(refusedRequest({ outcome: 'nothing' }, { reason: CHANGED_OUTSIDE }));
+}
+
+/**
+ * Refuses a drafted save over a stored text that the areas answer redacted: what was on screen is not what is stored,
+ * so saving it back would lose the stored text. Each of `texts` is a text that the request writes over.
+ */
+export function checkHidden(context: Context, ...texts: Array<Free | Editable | undefined>): void {
+  const redact = createRedactor({ projectDir: context.store.projectDir });
+  if (texts.some((text) => text !== undefined && redact(text) !== text.value)) {
+    throw new FailureError(refusedRequest({ outcome: 'nothing' }, { reason: HIDDEN }));
+  }
 }

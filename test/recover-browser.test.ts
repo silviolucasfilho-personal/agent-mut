@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import type { Json } from '../src/a2ui/protocol.ts';
+import { Store } from '../src/core/store.ts';
 import { STALE_PAGE } from '../src/server.ts';
 import { CONNECTION_LOST, UNEXPECTED } from '../web/failures.js';
 import { CHAT, FIELD, SELECTED, closeChat, drawnAgain, listen, markApp, open, openChat, select, serve, skip, sleep, stop, withBrowser } from './browser.ts';
@@ -51,17 +52,17 @@ test('a click that waits for a pending close keeps the start id it was made in',
       }`,
     );
     await closeChat(tab);
-    await tab.run(`document.querySelector('[data-key="settings_button|"]').click()`);
+    await tab.run(`document.querySelector('[data-key="health_button|"]').click()`);
     await markApp(tab);
     await server.stop();
     server = await serve(dir, server.port);
     await drawnAgain(tab);
     await tab.run('window.released = true; window.held.forEach((release) => release())');
-    await tab.wait(`window.posted.some((action) => action.name === 'settings.open')`);
+    await tab.wait(`window.posted.some((action) => action.name === 'doctor.run')`);
     await sleep(1000);
 
-    assert.equal(await tab.run(`window.posted.find((action) => action.name === 'settings.open').startId === window.posted[0].startId`), true);
-    assert.equal(server.app.surfaces.has('settings'), false, 'nothing was done');
+    assert.equal(await tab.run(`window.posted.find((action) => action.name === 'doctor.run').startId === window.posted[0].startId`), true);
+    assert.equal(server.app.surfaces.has('health'), false, 'nothing was done');
   });
 });
 
@@ -113,7 +114,7 @@ test('a refused or failed close stays closed through recovery, a restart and a r
 });
 
 const press = (tab: Tab, id: string): Promise<unknown> => tab.run(`document.querySelector('[data-key="${id}|"]').click()`);
-const SETTINGS = `document.querySelector('[data-surface-type="settings"]')`;
+const ARCHIVE = `document.querySelector('[data-surface-type="archive_confirm"]')`;
 
 test('a button that closes the app leaves it on the page', { skip, timeout: 60_000 }, async () => {
   let server = await serve(tempProject());
@@ -128,12 +129,13 @@ test('a button that closes the app leaves it on the page', { skip, timeout: 60_0
       { id: 'other_label', component: 'Text', text: 'Other' },
       { id: 'other', component: 'Button', child: 'other_label', action: close({ surfaceId: 'health', why: 'done' }) },
     ]);
-    // A button of the app itself that names no surface. The server draws the app again now and then (after a refusal, for
-    // one), which puts the real Settings button back: the test's button is put there again until its press was the close.
+    // A button of the app itself that names no surface, in place of the content of the Screens tab, which the server's
+    // components still draw. The server draws the app again now and then (after a refusal, for one), which puts the real
+    // content back: the test's button is put there again until its press was the close.
     const implied = (): void =>
       server.app.surfaces.updateComponents('app', [
         { id: 'implied_label', component: 'Text', text: 'Leave the app' },
-        { id: 'settings_button', component: 'Button', child: 'implied_label', action: close() },
+        { id: 'screens_tab', component: 'Button', child: 'implied_label', action: close() },
       ]);
     const closes = `window.posted.filter((action) => action.name === 'surface.close')`;
     await tab.wait(`document.querySelector('[data-key="away|"]')`);
@@ -144,10 +146,11 @@ test('a button that closes the app leaves it on the page', { skip, timeout: 60_0
 
     await press(tab, 'away');
     await tab.wait(`document.body.textContent.includes('This part of the app cannot be closed.')`);
+    await select(tab, 'Screens');
     for (let i = 0; i < 10 && Number(await tab.run(`${closes}.length`)) < 2; i++) {
       implied();
       await tab.wait(`document.body.textContent.includes('Leave the app')`);
-      await tab.run(`document.body.textContent.includes('Leave the app') && document.querySelector('[data-key="settings_button|"]').click()`);
+      await tab.run(`document.querySelector('[data-key="screens_tab|"]')?.click()`);
       await sleep(300);
     }
     await press(tab, 'other');
@@ -156,7 +159,7 @@ test('a button that closes the app leaves it on the page', { skip, timeout: 60_0
     assert.equal(await tab.run(stored), 0);
     assert.deepEqual(await tab.run(`${closes}.map((action) => [action.surfaceId, action.sourceComponentId, action.context])`), [
       ['gen_test', 'away', { surfaceId: 'app' }],
-      ['app', 'settings_button', { surfaceId: 'app' }],
+      ['app', 'screens_tab', { surfaceId: 'app' }],
       ['gen_test', 'other', { surfaceId: 'health', why: 'done' }],
     ]);
 
@@ -177,41 +180,46 @@ test('a button that closes the app leaves it on the page', { skip, timeout: 60_0
 
 test("a panel's own Close button closes it at once, also when the server does not take the close", { skip, timeout: 60_000 }, async () => {
   const dir = tempProject();
+  const { id } = new Store(dir).createSpec({ title: 'Login' });
   let server = await serve(dir);
   await withBrowser([() => server.stop()], async (browser) => {
     const tab = await open(browser, server.url);
-    const openSettings = async (): Promise<void> => {
-      await press(tab, 'settings_button');
-      await tab.wait(SETTINGS);
+    // The archive confirmation, a panel that the renderer draws, over the spec panel.
+    const openArchive = async (): Promise<void> => {
+      await tab.wait(`document.querySelector('.board-host [data-card="${id}"]')`);
+      if (await tab.run(`!document.querySelector('[data-surface-type="spec_editor"]')`)) await tab.run(`document.querySelector('.board-host [data-card="${id}"]').click()`);
+      await tab.wait(`document.querySelector('[data-key="spec_archive|"]')`);
+      await press(tab, 'spec_archive');
+      await tab.wait(ARCHIVE);
     };
 
     // The close fails: the panel stays closed, and after a reload the server is asked again.
-    await openSettings();
+    await openArchive();
     await wrapFetch(tab, BREAK_CLOSE);
     await tab.run(`window.mode = 'fail'`);
     await markApp(tab);
-    await press(tab, 'settings_close');
-    assert.equal(await tab.run(`!${SETTINGS}`), true, 'at once');
+    await press(tab, 'archive_cancel');
+    assert.equal(await tab.run(`!${ARCHIVE}`), true, 'at once');
     await drawnAgain(tab);
     await sleep(500);
-    assert.equal(await tab.run(`!${SETTINGS}`), true);
-    assert.equal(server.app.surfaces.has('settings'), true);
+    assert.equal(await tab.run(`!${ARCHIVE}`), true);
+    assert.equal(server.app.surfaces.has('archive_confirm'), true);
     await tab.run('window.marker = 1');
     await tab.navigate(server.url);
     await tab.wait(`window.marker === undefined && document.querySelector('#app [role=tablist]')`);
-    await until(() => !server.app.surfaces.has('settings'));
-    assert.equal(await tab.run(`!${SETTINGS}`), true);
+    await until(() => !server.app.surfaces.has('archive_confirm'));
+    assert.equal(await tab.run(`!${ARCHIVE}`), true);
 
     // The server is stopped.
-    await openSettings();
+    await openArchive();
     await server.stop();
-    await press(tab, 'settings_close');
-    assert.equal(await tab.run(`!${SETTINGS}`), true, 'at once');
+    await press(tab, 'archive_cancel');
+    assert.equal(await tab.run(`!${ARCHIVE}`), true, 'at once');
     await tab.wait(note(CONNECTION_LOST));
     server = await serve(dir, server.port);
     await sleep(2000);
-    assert.equal(await tab.run(`!${SETTINGS}`), true);
-    await openSettings();
+    assert.equal(await tab.run(`!${ARCHIVE}`), true);
+    await openArchive();
   });
 });
 

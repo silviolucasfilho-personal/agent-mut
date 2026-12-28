@@ -79,7 +79,7 @@ checked at 14:03:12", then one row per check with its level, what was found and 
 "this workspace". *Check again* runs them again; a press while they run starts no second run. The button reads
 *Health · N failed* after a check with failures. The checks never run on their own, and the result is kept in memory
 only. `agent-mut act doctor.run` runs them and prints the summary line; `agent-mut render --surface health` prints the
-panel ("Not checked yet." before any check).
+panel ("Not checked yet." before any check). `act` does not open the panel in a browser window.
 
 ```
 agent-mut [serve]            start the workspace
@@ -444,9 +444,16 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
 
 1. **Write a spec.** Type a title in *New spec*, then write the spec in the panel. Every panel (a spec's
    editor, its answer form and the archive confirmation, but also Chat, Settings, Health, Langfuse, the trace tree,
-   the run report and the panels made by *Ask*) opens as a dialog centered over the board, so the board keeps its
+   the run report and the generated screens) opens as a dialog centered over the board, so the board keeps its
    full width; a dialog opened from another one stacks above it. ✕, a click outside the dialog or Escape closes the
    topmost dialog only.
+   **Settings, Health, Langfuse, the trace tree and the run report belong to the browser window:** opening or closing
+   one leaves other windows as they were, closing needs no server, and an open one is back after a reload or a restart
+   of the app. In them Tab stays inside the dialog, and closing gives the focus back to the control that opened it.
+   What is typed in them and not saved survives a redraw and a restart, and is dropped when the panel is closed. An
+   `agent-mut act` action that opens or closes one of them (`settings.open`, `doctor.run`, `langfuse.open`,
+   `run.report`, `spec.tree`, `surface.close`) changes what `agent-mut render` prints, not what a browser window
+   shows. The report of a run that is gone closes its panel, and the status line says so.
 2. **Move it across the board.** Drag the card, or pick a column in the panel.
    When a spec enters a column that has an agent, the agent rewrites the spec and
    leaves a comment for the team. The default flow is
@@ -484,9 +491,15 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    loads the form that `agent-mut render` prints; it does not change what a browser
    window shows.
 5. **Ask for an interface.** *"Show a panel with the specs that are not shared
-   yet."* The assistant answers with A2UI components, which are checked against the
-   catalog before they reach the screen. Its buttons may only open a spec, sync or save the
-   settings (see *Screens in the chat*); the chat can render screens too.
+   yet."* in the chat's *Message* field (or `agent-mut act assistant.prompt`). The answer holds A2UI
+   components, which are checked against the catalog before they reach the screen. Their buttons may only
+   open a spec, sync or save the settings (see *Screens in the chat*). The header's *Ask the agents* field
+   makes no screen.
+
+   **The header, the status line and the Ask box** show what is saved and follow changes made in another
+   window or process. What is typed in *Ask the agents* and not sent is kept for each window and project,
+   also through a redraw, a reload and a restart of agent-mut; it goes only when the message is accepted.
+   A refused or unanswered request keeps the text, and the message stands next to the button.
 6. **Archive a spec you no longer want.** Open the spec and press *Archive*; after
    you confirm, its issue is closed as "not planned" and the card leaves the
    board. The *Archived* tab lists archived specs; *Restore* reopens the issue and
@@ -607,9 +620,12 @@ agent-mut render --data /chat                           # the conversation: {mes
   spec and save an agent (and choose the provider of the Ask box), but only as a proposal card with **Apply** and
   **Dismiss**: nothing changes until you press **Apply**. An applied card says what was done ("Added the column
   Test after Build") and, for a spec or an agent, keeps a button that opens it. Opening the settings or a screen
-  changes nothing and needs no Apply. `agent-mut chat` prints such a proposal with its state and the
+  changes nothing and needs no Apply. **The Ask box answers in text:** it proposes changes and can open a saved
+  screen, but it generates no screen; a request that only a new screen could meet is answered "The Ask box
+  cannot create screens.", with nothing else kept of that answer, also on *Try again*. `agent-mut chat` prints such a proposal with its state and the
   `agent-mut act chat.accept` command that applies it. The one action that still applies at once, with no
-  proposal, is `agent-mut act assistant.prompt` (a command-line and API path; the header field no longer uses it).
+  proposal, is `agent-mut act assistant.prompt` (a command-line and API path, which can still generate a screen;
+  the header field does not use it).
   An applied flow change names the Flow tab in text only. Stop, history and saved-screen
   buttons of the same spec are not built yet.
 - **It changes nothing by itself.** It creates, changes and moves no spec, column or agent until you press
@@ -648,16 +664,17 @@ agent-mut act chat.dismiss '{"message":3,"proposal":1}'
 
 ### Screens in the chat
 
-The chat can also render a screen, as the Ask box does: *"Show the specs in Review as a table"*.
+The chat can also render a screen (the header's Ask box cannot): *"Show the specs in Review as a table"* in its
+*Message* field.
 When you ask it to see, list, tabulate, summarise visually, "render" or "show a screen of"
 something, or when the answer is clearer as a screen than as text, the answer brings A2UI
 components with a title, and the screen opens at once over the board (the panel's answering
 line is its progress; there is no full-screen loader). The reply still says in a sentence or
-two what the screen shows. The model gets the same rules as the Ask box: the catalog, the data
+two what the screen shows. The model gets the same rules as `assistant.prompt`: the catalog, the data
 model of a generated panel and the actions its buttons may send (`spec.open`, `sync.run`,
-`settings.save`); the screen goes through the same path as the Ask box's, so a screen changes
-nothing by itself: changes come only as proposals with **Apply**. This limit is checked: a generated screen of the Ask box or
-the chat may send only these three actions and `surface.close` (closing it), besides `screens.save` from the *Save
+`settings.save`); the screen goes through the same path, so a screen changes
+nothing by itself: changes come only as proposals with **Apply**. This limit is checked: a generated screen of the chat or
+of `assistant.prompt` may send only these three actions and `surface.close` (closing it), besides `screens.save` from the *Save
 screen* button that agent-mut adds under it (see *Saved screens*). Any other action from
 it changes nothing, is logged in the activity log, and the status line says "This screen may not
 send the action "…"." Screens of agents you built are not limited this way: their actions go to
@@ -669,7 +686,7 @@ without a screen it answers "The screen was not found." with why and what to do 
 its title is cut to 80 characters ("Generated screen" when empty). An answer that names lookups
 is read on, and its screen is ignored like its reply.
 
-**One check for every generated screen.** The chat, the Ask box (also `assistant.prompt`), *Save screen* and reopening a
+**One check for every generated screen.** The chat, `assistant.prompt`, *Save screen* and reopening a
 saved screen check the same things: the catalog (component names, properties, references and `root`), at most 60,000
 characters of components as JSON, no id that starts with `sys_`, only the actions above, and that every binding's path is
 in the data the screen gets (an empty value is fine, and so is a new path that an input of the screen writes; inside a
@@ -691,6 +708,9 @@ Customize preview of that screen (a saved screen that is open, else the tab) wit
 **Try again** and **Discard**; with no tab in view, or the chip removed, the chat asks which screen. "Customize this screen"
 alone opens the request field. With the Board, Dependencies, Archived, Flow, Agents, Activity, Steps, Insights or Files
 in view the chat refuses: that tab can no longer be customized, nothing is changed, and Customize is being removed with A2UI (#449).
+It refuses in the same way a request that starts by naming one of the browser's panels, whatever follows the name, such as
+"Customize the Settings panel" or "Customize the Health panel: hide the summary" (Settings, Health, Langfuse, Run report
+and Trace tree).
 
 **Context.** Each message is sent with the tab that is open and, when a spec is open, that spec, so "this spec" and
 "here" work. A chip above the field ("About: #92 Chat screens", or "About: Board") shows it; **Remove** drops it for the
@@ -712,7 +732,7 @@ agent-mut act chat.delete '{"id":"20261219-101500","confirm":true}'
 
 ## Saved screens
 
-Use the model to design a screen once, then keep it. Under every screen that the Ask box or the chat generates there is
+Use the model to design a screen once, then keep it. Under every screen that the chat or `assistant.prompt` generates there is
 a field *Save as* and a **Save screen** button: type a name and press it. The name is trimmed, required, at most 60
 characters, and unique with case ignored ("specs table" and "Specs table" are the same name); an empty, too long or
 taken name is refused with a message next to the button (see [`docs/errors.md`](docs/errors.md)), and nothing is stored.
@@ -729,7 +749,7 @@ screen that is open closes it).
 - **The Ask box and the chat know them by name.** Their requests list the names of the saved screens (names only).
   When one fits ("show the specs table"), the model names it and agent-mut opens the saved screen instead of making a
   new one, and the reply says which screen it opened; a new screen is made only when none fits or you ask for a new
-  one. The Ask box's operation is `{"op":"openScreen","name"}`, the chat's answer field `openScreen`.
+  one. `assistant.prompt`'s operation is `{"op":"openScreen","name"}`, the chat's answer field `openScreen`.
 - **The same limits as a generated screen.** A saved screen may only send `spec.open`, `sync.run`, `settings.save` and
   `surface.close`. A saved screen has no *Save screen* button of its own, and a button the model made may not send
   `screens.save`: only agent-mut's button under the screen may.
@@ -754,7 +774,7 @@ agent-mut act screens.open '{"id":"<id>"}'      # also screens.rename {"id","nam
 
 `render --screen` with a name that is not saved prints "The screen "…" was not found. It may have been removed or
 renamed, or it was never there. Nothing was changed. Look at what is there now and try again." and exits with 1.
-When the Ask box cannot open a screen, the status line shows that failure instead of the reply, and it names what the
+When `assistant.prompt` cannot open a screen, the status line shows that failure instead of the reply, and it names what the
 rest of the request changed.
 
 ## Free HTML pages
@@ -822,6 +842,12 @@ label and style properties only) or `add` (components with ids starting `user_`,
 generated screen). A `show` takes back a saved `hide` of the same component: it is never stored, Save removes the hide
 from the file instead. Because the changes sit on top of the built-in tab, a new column or button of agent-mut still shows.
 
+The tabs that the browser draws from the JSON API (see [Start](#start)) and the Settings, Health, Langfuse, Run report
+and Trace tree panels cannot be customized in the browser any more: they have no *Customize* button, and a browser window
+does not apply a stored customization of them, its data views included. The file stays as it is, and `agent-mut render`
+still applies it. What this section says about them holds for `agent-mut render` and for the `screens.*` actions of
+`agent-mut act`.
+
 - **Data views.** A fifth change, `{"op":"data","target","prop","view"}`, changes which items a list shows, never the
   data itself (no spec, flow or stored state is edited). `view` has `filter` (conditions on fields of an item with
   `eq`, `ne`, `in`, `contains`, `gt`, `gte`, `lt`, `lte`, `exists`, `empty` (an empty text is no value: `exists`
@@ -844,8 +870,9 @@ from the file instead. Because the changes sit on top of the built-in tab, a new
   keep, before *Show more*), the Agents list (`agents_list`: `name`, `description`, `toolCount`, `canPublish`,
   `harness`, `shared`), the Flow columns (`flow_list`: `id`, `title`, `agent`, `wipLimit`, `closes`), the Screens list
   (`screens_rows`: `name`, `source`, `savedAt`, `openable`) and the trace tree (`trace_nodes`, `nodes`: `label`,
-  `detail`, `depth`, `childCount`). A tree keeps the parents of every kept item so that it stays reachable; the
-  limit counts the matching items only. A view on the Flow columns changes what is drawn only: *Save flow*, *Add
+  `detail`, `depth`, `childCount`; in `agent-mut render` only, as the browser's Trace tree panel shows every node). A
+  tree keeps the parents of every kept item so that it stays reachable; the limit counts the matching items only.
+  A view on the Flow columns changes what is drawn only: *Save flow*, *Add
   column* and *Remove* keep the hidden columns, with their settings and places, as with no view. ↑ puts a column
   directly before the previous shown one and ↓ directly after the next shown one (off on the first and last shown
   column); while the view sorts the columns both are off, and the tab says so. More lists take a view: the flow rules
@@ -889,10 +916,12 @@ when it is loaded.
 
 ### Customize a tab, a panel or a saved screen
 
-Every tab, every panel (the spec editor and the other modals) and every saved screen has a **Customize** button (first
-in a tab, under the content in a panel or a saved screen). A customization of a panel is one for all its instances: it is
-stored as `.agent-mut/views/custom/spec-editor.json` (also `answers`, `chat`, `trace-tree`, `health`, `settings`,
-`run-report`, `archive`, `langfuse`) and applies to every spec opened in the editor. It opens a field, "What should
+In the browser, the Screens tab, the spec editor, the answers, chat and archive confirmation panels and every saved
+screen have a **Customize** button (first in the tab, under the content in a panel or a saved screen). The other tabs and
+the Settings, Health, Langfuse, Run report and Trace tree panels have none (see above). A customization of a panel is one
+for all its instances: it is stored as `.agent-mut/views/custom/spec-editor.json` (also `answers`, `chat`, `archive`) and
+applies to every spec opened in the editor. Those of `trace-tree`, `health`, `settings`, `run-report` and `langfuse` are
+stored the same way and show in `agent-mut render` only. **Customize** opens a field, "What should
 change on this screen?" (for example "hide the iteration row"). Sending it calls the model once, with that screen only:
 its changeable parts with their ids and titles (hidden and filtered-out ones marked) and its data lists with their item
 counts (empty ones marked). The call shows in the usual pill, and if it fails nothing is stored.
@@ -1065,7 +1094,8 @@ The Ask box, *Draft with the model* and the actions on the screen of an agent yo
 one provider of their own, chosen per machine: Claude Code (the `claude` CLI) or the Anthropic
 API. Column agents keep their own harness. Without a saved choice it is the API when
 `ANTHROPIC_API_KEY` is set and the CLI when it is not. The *Settings* button in the header opens
-the *Settings* panel, where you choose; `agent-mut act settings.open` opens it too, and so does
+the *Settings* panel, where you choose; `agent-mut act settings.open` opens it for `agent-mut render` (not in a browser
+window), and so does, in the window that asks,
 the box (*"open the settings"*; *"use the Anthropic API for the box"* saves the choice at once). Or save with
 `agent-mut act settings.save '{"harness":"anthropic-api","model":""}'`. The model is optional
 (at most 100 characters, no spaces); empty means the provider's default. The choice is kept in
@@ -1703,7 +1733,9 @@ process and `AGENT_MUT_LANGFUSE` is not `off`. Otherwise nothing is imported, se
 The keys are read from the environment only; they are never stored or shown.
 
 The header's *Langfuse* button, there whether Langfuse is on or off, opens the **Langfuse panel**. When Langfuse is
-off the panel holds only the sentence that says so. Otherwise it has three sections:
+off the panel holds only the sentence that says so. The app keeps one set of results for all its browser windows: a
+window that opens the panel starts with no search, and a later search in any window shows in every open one. Otherwise
+it has three sections:
 
 - **Prompts:** the rows of `agent-mut langfuse status`, read when the panel opens: per agent, the prompt and version
   that is a copy of its instructions, or "local instructions" (with the version that differs, if one does). *Create missing prompts* (admins only) does what `agent-mut langfuse push` does,

@@ -1,6 +1,7 @@
 // The built-in agent that owns the specs: it creates, edits, moves, archives and restores them,
 // records a person's answers, and applies the rules of the flow when a spec changes.
 
+import { answerFields, checkBase, checkHidden, specFields } from '../../api/drafted.ts';
 import { conflictRefusal, markOlderSave, rawTextHash } from '../../core/conflict.ts';
 import { refusalError, refusedRequest } from '../../core/failures.ts';
 import { cutText } from '../../core/local-paths.ts';
@@ -89,6 +90,8 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
   // While in conflict the text is not shared, so an edit of it does not make the local column win over GitHub's.
   const next: Spec = { ...spec, title, body, column, dependencies: dependencies.length > 0 ? dependencies : undefined, dirty: spec.theirs ? spec.dirty : true, updatedAt: now(),...(moved ? { humanNeeded: undefined, humanQuestions: undefined } : {}) };
   store.saveSpec({ ...next, ...replacesDamaged(spec, next) });
+  // The move cleared the mark, so an answer form of this spec has nothing left to ask.
+  if (moved && spec.humanNeeded !== undefined) context.show?.({ close: 'answers', id });
   context.changes?.push(moved ? `moved "${title}" to ${target.title}` : `changed the spec "${title}"`);
   // Each step is traced once it is done, with the spec as it was at the start.
   if (moved) void recordStep(context, spec, 'move-card', { outcome: 'done', metadata: { to_column: column }, log: { agent: 'spec', message: `moved "${title}" to ${target.title}` } });
@@ -98,7 +101,7 @@ export function changeSpec(context: Context, id: string, patch: { title?: string
   const editLog = store.origin ? { log: { agent: 'spec', message: `edited "${title}" (${changed.join(', ')})` } } : {};
   if (changed.length > 0) void recordStep(context, spec, 'edit-spec', { outcome: 'done', metadata: { changed: changed.join(',') }, input: { title, text: body }, ...editLog });
   // What the column's agent changes later is not a change of this request.
-  if (moved && target.agent) void runColumnAgent({ ...context, changes: undefined }, id);
+  if (moved && target.agent) void runColumnAgent({ ...context, changes: undefined, show: undefined }, id);
   return next;
 }
 
@@ -120,6 +123,15 @@ function loadedText(value: unknown): Text | undefined {
 async function resolveConflict(context: Context, input: Record<string, unknown>, choose: typeof keepMine, label: string): Promise<void> {
   const { store, dashboard, github } = context;
   const id = specIdOf(store, input as JsonObject);
+  // The selection of the host's panel lives in its window, which sends it; else it is that of the server's open panel.
+  const unsavedDeps = (): boolean => {
+    if (!context.host) return dashboard.unsavedDeps(id);
+    if (!Array.isArray(input.dependencies)) return false;
+    const specs = store.allSpecs();
+    const sorted = (entries: string[]): string => JSON.stringify(dependencyEntries(entries, specs).sort());
+    const sent = input.dependencies.filter((d): d is string => typeof d === 'string').map((d) => dependencyRef(store, d));
+    return sorted(sent) !== sorted(store.getSpec(id)?.dependencies ?? []);
+  };
   try {
     const spec = store.getSpec(id);
     if (!spec) throw new Refusal('That spec no longer exists.');
@@ -133,12 +145,12 @@ async function resolveConflict(context: Context, input: Record<string, unknown>,
     }
     // The same for a column or a dependency chosen in the panel and not saved: the reload would reset it.
     const chosen = Array.isArray(input.column) ? input.column[0] : input.column;
-    if (choose === takeTheirs && ((typeof chosen === 'string' && chosen !== spec.column) || dashboard.unsavedDeps(id))) {
+    if (choose === takeTheirs && ((typeof chosen === 'string' && chosen !== spec.column) || unsavedDeps())) {
       throw new Refusal('Save or discard your edits first.');
     }
     // "Keep mine" can bring in a field or a text that changed on the issue alone and reload the panel: a dependency
     // picked and not saved would be reset, so it is saved or dropped first. Typed title and text survive the reload.
-    if (choose === keepMine && spec.theirs && dashboard.unsavedDeps(id)) throw new Refusal('Save or drop the dependency changes first.');
+    if (choose === keepMine && spec.theirs && unsavedDeps()) throw new Refusal('Save or drop the dependency changes first.');
     dashboard.conflictNote(id, '');
     const title = await choose(store, github, id, (await signedInLogin(context)) ?? 'a person');
     dashboard.status(`${label}: resolved the conflict of "${title}".`);
@@ -179,7 +191,8 @@ function onOpenPanel(context: Context, id: string, change: () => void): void {
 
 /** Refresh and *Show costs* of the Traces section. */
 async function readTraces(context: Context, id: string, cost: boolean): Promise<void> {
-  const refused = await context.dashboard.readTraces(id, cost);
+  const { dashboard } = context;
+  const refused = context.host ? await dashboard.readTracesFor(id, cost) : await dashboard.readTraces(id, cost);
   if (refused) refusePanel(context, refused);
 }
 
@@ -205,23 +218,45 @@ export const specAgent: Agent = {
       const spec = createSpec(context, title, body);
       dashboard.setAppData('/draft/title', '');
       // The command line asks not to open the editor in somebody's browser.
-      if (input.open !== false) dashboard.openSpec(spec.id);
+      if (input.open !== false) {
+        dashboard.openSpec(spec.id);
+        context.show?.({ open: 'spec', id: spec.id });
+      }
       dashboard.status(`Created "${title}". Write the spec, then sync to share it as an issue.`);
     },
-    open: (input, { store, dashboard }) => dashboard.openSpec(specIdOf(store, input)),
+    open: (input, { store, dashboard, show }) => {
+      const id = specIdOf(store, input);
+      dashboard.openSpec(id);
+      show?.({ open: 'spec', id });
+    },
     // The plain editor, also for a spec that waits for a person ("Open the full spec" in the answer form).
-    edit: (input, { store, dashboard }) => dashboard.openEditor(specIdOf(store, input)),
+    edit: (input, { store, dashboard, show }) => {
+      const id = specIdOf(store, input);
+      dashboard.openEditor(id);
+      show?.({ open: 'spec', id, full: true });
+    },
     // The Traces section of the Spec panel: Refresh reads the issue's steps again; "Show the tree" opens one step's tree.
     traces: (input, context) => readTraces(context, specIdOf(context.store, input), false),
     // *Show costs*: the same rows with their costs, within the budget of the cost reads.
     traceCosts: (input, context) => readTraces(context, specIdOf(context.store, input), true),
-    tree: (input, { dashboard }) => dashboard.showTraceTree(textOf(input, 'trace', 100)),
+    tree: (input, { dashboard, show }) => {
+      const trace = textOf(input, 'trace', 100);
+      // Without the reads only the status line says why, and no panel opens.
+      if (trace && dashboard.readsTraces) show?.({ open: 'trace_tree', id: trace });
+      return dashboard.showTraceTree(trace);
+    },
     // A node selected in that tree: its detail is shown beside the tree.
     treeSelect: (input, { dashboard }) => dashboard.selectTraceNode(textOf(input, 'id', 200)),
     // A person answers the questions of a marked spec: the answers go to the spec and its issue, and the mark is cleared.
     answer: (input, context) => {
       const { store, dashboard } = context;
-      const spec = store.getSpec(specIdOf(store, input));
+      const id = specIdOf(store, input);
+      // Answers typed against other questions, or for a spec that no longer waits, are not recorded.
+      checkBase(context, input.base, () => {
+        const held = store.getSpec(id);
+        return held?.humanNeeded === undefined ? undefined : answerFields(held);
+      });
+      const spec = store.getSpec(id);
       if (!spec) throw new Refusal('That spec no longer exists.');
       if (spec.humanNeeded === undefined) throw new Refusal(`"${spec.title}" is not marked "human needed".`);
       const given = isRecord(input.answers) ? input.answers : {};
@@ -252,7 +287,9 @@ export const specAgent: Agent = {
         input: section,
         log: { agent: 'spec', message: `recorded the answers to "${spec.title}" and cleared the "human needed" mark` },
       });
-      dashboard.closeSurface(ANSWER_SURFACE);
+      // A request of the host leaves the server's answer form of another spec alone.
+      if (!context.host || dashboard.answeringSpec === spec.id) dashboard.closeSurface(ANSWER_SURFACE);
+      context.show?.({ close: 'answers', id: spec.id });
       dashboard.status(`Recorded ${answers.filter(Boolean).length} of ${answers.length} answers for "${spec.title}". The column's agent looks at it again on the next run.`);
     },
     move: async (input, context) => {
@@ -277,6 +314,20 @@ export const specAgent: Agent = {
       let body = typeof input.body === 'string' ? cutText(input.body, 60_000) : undefined;
       let title: string | undefined = textOf(input, 'title', 200);
       const id = specIdOf(context.store, input);
+      // A drafted save of the web app, typed against `base`: a title or text that it leaves out stays as it is.
+      if (input.base !== undefined && input.title === undefined) title = undefined;
+      const checkDraft = (): void => {
+        if (input.base === undefined) return;
+        checkBase(context, input.base, () => {
+          const held = context.store.getSpec(id);
+          return held && specFields(held);
+        });
+        const held = context.store.getSpec(id);
+        if (!held) return;
+        const fields = specFields(held);
+        checkHidden(context, title === undefined ? undefined : fields.title, body === undefined ? undefined : fields.body);
+      };
+      checkDraft();
       const before = context.store.getSpec(id);
       const loaded = loadedText(input.loaded);
       // An editor that holds an older text: untouched, it keeps the stored text; typed in, the typed text is saved and marked.
@@ -287,15 +338,17 @@ export const specAgent: Agent = {
         else older = rawTextHash(typed) !== rawTextHash(before);
       }
       const column = typeof selected === 'string' ? selected : undefined;
-      const spec = await byHand(context, id, column, () =>
-        changeSpec(context, id, {
+      const spec = await byHand(context, id, column, () => {
+        // Again, in the same step as the write: a claim of the move may have been waited for.
+        checkDraft();
+        return changeSpec(context, id, {
           title,
           body,
           column,
           // Absent from the action: the stored dependencies stay as they are.
           dependencies: Array.isArray(input.dependencies) ? input.dependencies.filter((d): d is string => typeof d === 'string').map((d) => dependencyRef(context.store, d)) : undefined,
-        }),
-      );
+        });
+      });
       if (older && loaded && markOlderSave(context.store, id, loaded)) {
         const why = 'This spec changed elsewhere while you were editing; choose Keep mine or Take theirs.';
         context.store.log('spec', `saved "${spec.title}" from an editor with an older text, and marked it "conflict"`);
@@ -354,7 +407,13 @@ export const specAgent: Agent = {
       dashboard.status(`Released the claim of "${spec.title}".`);
     },
     // Asks first: nothing changes until `archiveConfirm`.
-    archive: (input, { store, dashboard }) => dashboard.confirmArchive(specIdOf(store, input)),
+    // The host draws its own confirmation, so the server makes none for it.
+    archive: (input, { store, dashboard, host, show }) => {
+      const id = specIdOf(store, input);
+      if (!host) dashboard.confirmArchive(id);
+      else if (!store.getSpec(id)) throw new Refusal('That spec no longer exists.');
+      show?.({ open: 'archive', id });
+    },
     archiveConfirm: async (input, context) => {
       const { store, dashboard, github } = context;
       const spec = store.archiveSpec(specIdOf(store, input));
@@ -362,6 +421,8 @@ export const specAgent: Agent = {
       dashboard.closeSurface(ARCHIVE_SURFACE);
       void recordStep(context, spec, 'archive-spec', { outcome: 'done', log: { agent: 'spec', message: `archived "${spec.title}"` } });
       dashboard.status(`Archived "${spec.title}".${await shareNow(context, github)}`);
+      // The panel of the spec closes, and its confirmation with it.
+      context.show?.({ close: 'spec', id: spec.id });
     },
     restore: async (input, context) => {
       const { store, dashboard, github } = context;
@@ -380,6 +441,7 @@ export const specAgent: Agent = {
       if (!spec) throw new Refusal('That spec no longer exists.');
       if (spec.humanNeeded === undefined) return dashboard.status(`"${spec.title}" is not marked "human needed".`);
       store.setHumanNeeded(spec.id, undefined);
+      context.show?.({ close: 'answers', id: spec.id });
       context.changes?.push(`cleared the "human needed" mark of "${spec.title}"`);
       const cleared = store.getSpec(spec.id)!;
       store.saveSpec({ ...cleared, ...replacesDamaged(spec, cleared) });

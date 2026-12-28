@@ -159,6 +159,7 @@ export function applyOperation(context: Context, operation: Record<string, unkno
       return `saved the agent "${saveAgent(context, { name: operation.name, description: operation.description, instructions: operation.instructions })}"`;
     case 'openSettings':
       context.dashboard.openSettings(settingsLine(context));
+      context.show?.({ open: 'settings' });
       return 'opened the settings';
     case 'setAssistant':
       return `chose ${saveAssistant(context, { harness: operation.harness, model: operation.model })} for the Ask box`;

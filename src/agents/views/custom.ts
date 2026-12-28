@@ -36,6 +36,18 @@ export const CUSTOM_TABS: ReadonlyArray<CustomScreen> = ['Board', 'Flow', 'Agent
  */
 export const BROWSER_TABS: readonly string[] = ['board', 'dependencies', 'archived', 'flow', 'agents', 'activity', 'steps', 'insights', 'files'];
 
+/**
+ * The panels that the web app draws as browser components (web/panels.js), by the id of their customization, each with
+ * its title: they have no Customize button there, and the chat refuses a request to customize one.
+ */
+export const BROWSER_PANELS: ReadonlyArray<{ id: string; title: string }> = [
+  { id: 'settings', title: 'Settings' },
+  { id: 'health', title: 'Health' },
+  { id: 'langfuse', title: 'Langfuse' },
+  { id: 'run-report', title: 'Run report' },
+  { id: 'trace-tree', title: 'Trace tree' },
+];
+
 /** The prefix of the ids of a saved screen's customization: `saved-<file id>`. */
 export const SAVED_PREFIX = 'saved-';
 /** Component ids allow only letters, digits and `_`: the ids of the controls of a screen use its id with `-` as `_`. */

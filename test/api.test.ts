@@ -14,10 +14,11 @@ import { StateStream } from '../src/api/stream.ts';
 import { DONE_MODES } from '../src/core/doneFilter.ts';
 import { encodeDoc, Store } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
+import { fakeDeps } from './doctor-fakes.ts';
 import { anyProgram, FakeLlm, settle, tempProject, until } from './helpers.ts';
 
 const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
-const NAMES = ['board', 'spec', 'flow', 'budgets', 'checks', 'guardrails', 'agents', 'steps', 'insights', 'activity', 'files', 'dependencies', 'chat', 'runs', 'settings'];
+const NAMES = ['board', 'spec', 'flow', 'budgets', 'checks', 'guardrails', 'agents', 'steps', 'insights', 'activity', 'files', 'dependencies', 'chat', 'runs', 'settings', 'header', 'health', 'langfuse', 'issueTraces', 'traceTree'];
 const POLL = 50;
 
 async function start(t: TestContext) {
@@ -209,6 +210,15 @@ test('each kind of change sends an event that names its areas', async (t) => {
   await stream.names(['agents', 'flow'], act('agent.save', { name: 'tester', description: 'Tests.', instructions: 'Test it.' }));
   await stream.names(['settings'], act('settings.save', { harness: 'claude', model: '' }));
   await stream.names(['chat'], () => store.addChatMessage({ role: 'user', text: 'Hello', time: new Date().toISOString() }));
+  // What only this process knows: the status line and the panels.
+  await stream.names(['header', 'langfuse'], act('langfuse.open', {}));
+  // Fake checks, so that no program or network of this machine is asked.
+  app.runtime.context.doctorDeps = () => fakeDeps();
+  await stream.names(['health', 'header'], act('doctor.run', {}));
+  // Without Langfuse the tree only says why it cannot be read; the area is named like for a tree that was read.
+  await stream.names(['traceTree'], act('spec.tree', { trace: 'abc123' }));
+  // The automatic sync setting as another process writes it.
+  await stream.names(['header', 'settings'], () => new Store(dir).setAutoSync(true));
 
   // A command of another process, through the running workspace.
   await stream.names(['board'], () =>
