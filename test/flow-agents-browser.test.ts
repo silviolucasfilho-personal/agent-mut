@@ -300,7 +300,7 @@ test('a hidden text is read-only with its note and cannot be saved', { skip, tim
 
 test('a drafted critic or rule target that is gone leaves the draft, and the save is not refused', { skip, timeout: 90_000 }, async () => {
   const dir = tempProject();
-  const critic = (name: string) => new Store(dir).saveAgent({ name, description: '', instructions: 'Criticize.', tools: ['read'], role: 'critic' });
+  const critic = (name: string) => new Store(dir).saveAgent({ name, description: '', instructions: 'Criticize.', tools: ['read'], role: 'critic', dirty: true });
   critic('zz-critic');
   await inTab(dir, async (tab, store) => {
     /** The button `label` in the row of the control `key`. */
