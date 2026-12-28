@@ -27,7 +27,7 @@ export declare function createDrafts(
   send(slot: string, what?: { base?: unknown; op?: { add?: string; remove?: string; move?: { id: string; step: number }; copy?: boolean } }): void;
   answered(slot: string, applied: boolean): void;
   read(slot: string, current: Saved | null): boolean;
-  keepExisting(existing: { critics: string[]; columns: string[] }): boolean;
+  keepExisting(existing: { agents: string[]; critics: string[]; columns: string[] }): boolean;
   unmarkedCritic(name: string): void;
   deletedAgent(name: string): void;
   removedColumn(id: string): void;

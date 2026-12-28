@@ -85,7 +85,9 @@ export function createFlow({ drafts, ...deps }) {
       base: drafts.get(COLUMNS)?.base ?? saved.columns.base,
       columns: data.columns.map((column) => {
         const form = { ...saved.columns.fields[column.id], ...edits()[column.id] };
-        return { id: column.id, title: form.title, agentSel: [form.agent], wip: form.wip, closes: form.closes, criticSel: form.critics, criticRoundsText: form.rounds };
+        // Only the critics that have a chip: one that is gone could not be taken out, and would refuse every save.
+        const critics = form.critics.filter((name) => criticOptions.some((option) => option.value === name));
+        return { id: column.id, title: form.title, agentSel: [form.agent], wip: form.wip, closes: form.closes, criticSel: critics, criticRoundsText: form.rounds };
       }),
     });
 
@@ -282,7 +284,11 @@ export function createFlow({ drafts, ...deps }) {
       const saved = savedOf(data);
       return [
         // Before the drafts are compared with what is saved.
-        drafts.keepExisting({ critics: data.agents.filter((agent) => agent.critic).map((agent) => agent.name), columns: data.columns.map((column) => column.id) }),
+        drafts.keepExisting({
+          agents: data.agents.map((agent) => agent.name),
+          critics: data.agents.filter((agent) => agent.critic).map((agent) => agent.name),
+          columns: data.columns.map((column) => column.id),
+        }),
         drafts.read(COLUMNS, saved.columns),
         drafts.read(RULES, saved.rules),
         drafts.read(CHECKS, saved.checks),

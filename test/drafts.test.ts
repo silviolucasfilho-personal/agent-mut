@@ -149,10 +149,20 @@ test('a drafted critic or target that is gone leaves the draft, by this window o
   const rule = (targets: string[]) => ({ restrict: true, targets, criteria: false });
   drafts.edit('flow:columns', saved.base, { b: { critics: ['d', 'c'] } });
   drafts.edit('flow:rules', { a: rule(['b']) }, { a: { targets: ['b', 'c'] }, b: { restrict: true, targets: ['c'] } });
-  assert.equal(drafts.keepExisting({ critics: ['d'], columns: ['a', 'b'] }), true);
+  const existing = { agents: ['x', 'd'], critics: ['d'], columns: ['a', 'b'] };
+  assert.equal(drafts.keepExisting(existing), true);
   assert.deepEqual(drafts.get('flow:columns')!.value, { b: { critics: ['d'] } });
   assert.deepEqual(drafts.get('flow:rules')!.value, { b: { restrict: true } });
-  assert.equal(drafts.keepExisting({ critics: ['d'], columns: ['a', 'b'] }), false);
+  assert.equal(drafts.keepExisting(existing), false);
+});
+
+test('a drafted column agent that is gone leaves the draft, with the critics of a column that had no agent', () => {
+  const saved = columns(column('a', { agent: 'x' }), column('b'));
+  const drafts = createDrafts(memory());
+  drafts.edit('flow:columns', saved.base, { a: { agent: 'gone', critics: ['d'] }, b: { agent: 'gone', critics: ['d'], rounds: '2', wip: '3' } });
+  assert.equal(drafts.keepExisting({ agents: ['x', 'd'], critics: ['d'], columns: ['a', 'b'] }), true);
+  assert.deepEqual(drafts.get('flow:columns')!.value, { a: { critics: ['d'] }, b: { wip: '3' } });
+  assert.equal(drafts.status('flow:columns', saved), 'ok');
 });
 
 test('a save that takes the agent off a column writes no critics, so what is typed meanwhile raises no note', () => {

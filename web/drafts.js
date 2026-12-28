@@ -191,6 +191,29 @@ export function createDrafts(storage, { startId = () => '', now = () => Date.now
   }
   const dropCritics = (keep) => without('flow:columns', 'critics', keep, (base, id) => base?.find((column) => column.id === id)?.critics);
   const dropTargets = (keep) => without('flow:rules', 'targets', keep, (base, id) => base?.[id]?.targets ?? []);
+  /**
+   * Takes out the drafted agent of each column that `keep(name)` does not hold, and with it the drafted critics and
+   * rounds of a column that was typed against without an agent: a column without one cannot have them.
+   */
+  function dropAgents(keep) {
+    const entry = held['flow:columns'];
+    if (!entry) return false;
+    let changed = false;
+    for (const [id, edits] of Object.entries(entry.value)) {
+      if (edits.agent === undefined || edits.agent === 'none' || keep(edits.agent)) continue;
+      changed = true;
+      delete edits.agent;
+      if (!entry.base?.find((column) => column.id === id)?.agent) {
+        delete edits.critics;
+        delete edits.rounds;
+      }
+      if (isEmpty(edits)) delete entry.value[id];
+    }
+    if (!changed) return false;
+    if (isEmpty(entry.value)) delete held['flow:columns'];
+    save();
+    return true;
+  }
 
   return {
     get,
@@ -261,11 +284,11 @@ export function createDrafts(storage, { startId = () => '', now = () => Date.now
     },
 
     /**
-     * What is saved was read: the drafted critics that are no critics any more, and the drafted targets that are no
-     * columns any more, go. Answers whether anything changed.
+     * What is saved was read: the drafted agents that do not exist any more, the drafted critics that are no critics
+     * any more, and the drafted targets that are no columns any more, go. Answers whether anything changed.
      */
-    keepExisting({ critics, columns }) {
-      const gone = [dropCritics((name) => critics.includes(name)), dropTargets((id) => columns.includes(id))];
+    keepExisting({ agents, critics, columns }) {
+      const gone = [dropAgents((name) => agents.includes(name)), dropCritics((name) => critics.includes(name)), dropTargets((id) => columns.includes(id))];
       return gone.includes(true);
     },
 
