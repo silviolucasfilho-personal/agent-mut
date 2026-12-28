@@ -1,6 +1,7 @@
 // The Agents tab: the list, and the form to build an agent or edit one, as `agentsTab` of src/agents/views/app.ts has
 // them. Which form is open is the window's own; what is typed or picked in it is a draft until it is saved (see
-// drafts.js). The New agent form only creates: a name that is taken is refused.
+// drafts.js). The New agent form only creates, and so does an editor under another name, which makes a copy: a name
+// that is taken is refused.
 
 import { conflictNote, hiddenNote } from './draft-note.js';
 import { DELETED, agentForm } from './drafts.js';
@@ -37,6 +38,8 @@ export function createAgents({ drafts, agentDraft, ...deps }) {
 
   /** Keeps `next` as the draft of `slot`; a form that is back to what is saved is no draft. */
   function keep(slot, saved, next) {
+    // The name of the agent that is edited is no change of it.
+    if (slot !== NEW_AGENT && slot === slotOf(next.name)) delete next.name;
     const untouched = slot === NEW_AGENT ? deepEqual(next, EMPTY) : saved !== null && deepEqual(next, saved.fields);
     if (untouched) drafts.drop(slot);
     else drafts.edit(slot, slot === NEW_AGENT ? undefined : (saved?.base ?? null), next);
@@ -47,9 +50,11 @@ export function createAgents({ drafts, agentDraft, ...deps }) {
     if (drafts.busy(slot)) return;
     const entry = drafts.get(slot);
     const form = formOf(slot, saved);
-    const context = name ? { ...form, name, base: entry ? entry.base : saved.base } : { ...form, createOnly: true };
+    // Another name, as the server reads it, saves a copy; the agent that was opened stays as it is.
+    const copy = name !== '' && form.name !== undefined && form.name.trim().toLowerCase().replace(/[\s_]+/g, '-') !== name;
+    const context = name && !copy ? { ...form, name, base: entry ? entry.base : saved.base } : { ...form, createOnly: true };
     const sent = structuredClone(entry?.value);
-    drafts.send(slot);
+    drafts.send(slot, { base: context.base, op: { copy } });
     tab.act(
       'agents_save',
       name,
@@ -170,8 +175,7 @@ export function createAgents({ drafts, agentDraft, ...deps }) {
     const noTools = form.harness.some((id) => data.harnesses.find((harness) => harness.id === id)?.tools === false);
 
     return [
-      // An agent that is edited keeps its name; another name is made with "New agent".
-      ui.field('agents_name', { label: 'Name', placeholder: 'e.g. test-designer', value: name || form.name, grow: 0, readOnly: name !== '', input: (value) => set('name', value) }),
+      ui.field('agents_name', { label: 'Name', placeholder: 'e.g. test-designer', value: form.name ?? name, grow: 0, readOnly: locked, input: (value) => set('name', value) }),
       ...field('agents_description', 'description', { label: 'What it does' }),
       ...field('agents_instructions', 'instructions', { label: 'Instructions', variant: 'longText' }),
       ui.chips('agents_harness', 'Harness', harnesses, form.harness, (value) => pick('harness', [value]), { disabled: locked }),

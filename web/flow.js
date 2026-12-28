@@ -29,9 +29,9 @@ export function createFlow({ drafts, ...deps }) {
   const { el } = deps;
 
   /** Sends an action that saves the draft of `slot`; a second press before its answer is read does nothing. */
-  function send(slot, component, item, name, context, applied) {
+  function send(slot, component, item, name, context, applied, op) {
     if (drafts.busy(slot)) return;
-    drafts.send(slot);
+    drafts.send(slot, { base: context.base, op });
     tab.act(component, item, name, context, applied, (done) => {
       drafts.answered(slot, done);
       tab.repaint();
@@ -92,8 +92,8 @@ export function createFlow({ drafts, ...deps }) {
       const id = column.id;
       const form = { ...columnForm(column), ...edits()[id] };
       const noAgent = form.agent === 'none';
-      const action = (component, label, name, disabled, applied) =>
-        ui.button(component, label, () => send(COLUMNS, component, id, name, context({ id }), applied), { variant: 'borderless', item: id, disabled });
+      const action = (component, label, name, disabled, op, applied) =>
+        ui.button(component, label, () => send(COLUMNS, component, id, name, context({ id }), applied, op), { variant: 'borderless', item: id, disabled });
       const line = ui.row(
         'flex-end',
         ui.field('flow_column_title', { label: 'Column', value: form.title, item: id, grow: 2, readOnly: column.titleHidden, input: (value) => edit(id, 'title', value) }),
@@ -113,9 +113,9 @@ export function createFlow({ drafts, ...deps }) {
         ui.field('flow_column_rounds', { label: 'Critic rounds', placeholder: String(data.defaultCriticRounds), value: form.rounds, variant: 'digits', item: id, disabled: noAgent, input: (value) => edit(id, 'rounds', value) }),
         ui.field('flow_column_limit', { label: 'Limit', placeholder: 'none', value: form.wip, variant: 'number', item: id, input: (value) => edit(id, 'wip', value) }),
         ui.checkbox('flow_column_closes', 'Closes the issue', form.closes, (value) => pick(id, 'closes', value), { item: id }),
-        action('flow_column_up', '↑', 'flow.up', locked || index === 0),
-        action('flow_column_down', '↓', 'flow.down', locked || index === data.columns.length - 1),
-        action('flow_column_remove', 'Remove', 'flow.remove', locked, () => drafts.removedColumn(id)),
+        action('flow_column_up', '↑', 'flow.up', locked || index === 0, { move: { id, step: -1 } }),
+        action('flow_column_down', '↓', 'flow.down', locked || index === data.columns.length - 1, { move: { id, step: 1 } }),
+        action('flow_column_remove', 'Remove', 'flow.remove', locked, { remove: id }, () => drafts.removedColumn(id)),
       );
       return ui.card(column.titleHidden ? ui.column(line, hiddenNote(el)) : line);
     };
@@ -155,10 +155,11 @@ export function createFlow({ drafts, ...deps }) {
           'Add column',
           () => {
             if (drafts.busy(COLUMNS)) return;
+            const sent = context({ title: drafts.get(NEW_COLUMN)?.value ?? '' });
             drafts.send(NEW_COLUMN);
-            drafts.send(COLUMNS);
+            drafts.send(COLUMNS, { base: sent.base, op: { add: sent.title.trim() } });
             // The typed name is kept when the column is refused.
-            tab.act('flow_add_button', '', 'flow.add', context({ title: drafts.get(NEW_COLUMN)?.value ?? '' }), undefined, (done) => {
+            tab.act('flow_add_button', '', 'flow.add', sent, undefined, (done) => {
               drafts.answered(NEW_COLUMN, done);
               drafts.answered(COLUMNS, done);
               tab.repaint();

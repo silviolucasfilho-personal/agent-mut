@@ -24,7 +24,7 @@ export declare function createDrafts(
   edit(slot: string, base: unknown, value: unknown): void;
   status(slot: string, current: Saved | null): 'none' | 'ok' | 'changed' | 'deleted';
   keepMine(slot: string, current: Saved | null): void;
-  send(slot: string): void;
+  send(slot: string, what?: { base?: unknown; op?: { add?: string; remove?: string; move?: { id: string; step: number }; copy?: boolean } }): void;
   answered(slot: string, applied: boolean): void;
   read(slot: string, current: Saved | null): boolean;
   deletedAgent(name: string): void;

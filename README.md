@@ -468,8 +468,9 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
 4. **Build agents.** In the *Agents* tab, describe an agent and let the model
    draft its instructions, or write them yourself. Then assign it to a column.
    Grant it tools if it should work in the repository (see below). *Edit* opens an
-   agent in the form, under its own name, and *New agent* goes back to the empty
-   form, which only creates: a name that an agent has is refused. (`agent-mut act
+   agent in the form; saving it under another name makes a copy and leaves the
+   original as it was. *New agent* goes back to the empty form. Both a copy and a
+   new agent only create: a name that another agent has is refused. (`agent-mut act
    agent.save` still updates the agent of that name.)
 
    **Unsaved text and choices in these two tabs** are kept for each window and

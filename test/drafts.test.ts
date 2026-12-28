@@ -74,6 +74,37 @@ test('a refused action keeps the draft, a successful one clears what it sent', (
   assert.equal(drafts.status('flow:columns', after), 'ok');
 });
 
+test('a change from outside that is read with the own save is still noted', () => {
+  const drafts = createDrafts(memory());
+  const saved = columns(column('a'), column('b'), column('c'));
+  drafts.edit('flow:columns', saved.base, { a: { wip: '2' } });
+  drafts.send('flow:columns', { base: saved.base });
+  // Typed while the save is on its way.
+  drafts.edit('flow:columns', saved.base, { a: { wip: '2' }, c: { wip: '5' } });
+  drafts.answered('flow:columns', true);
+  // The first read after it holds the save, and a column that was removed outside since.
+  const now = columns(column('a', { wipLimit: 2 }), column('b'));
+  drafts.read('flow:columns', now);
+  assert.equal(drafts.status('flow:columns', now), 'changed');
+  assert.deepEqual(drafts.get('flow:columns')!.base, columns(column('a', { wipLimit: 2 }), column('b'), column('c')).base);
+});
+
+test('a move and an added column of this window raise no note for what was typed meanwhile', () => {
+  const saved = columns(column('a'), column('b'));
+  for (const [op, after] of [
+    [{ move: { id: 'b', step: -1 } }, columns(column('b'), column('a'))],
+    [{ add: 'c' }, columns(column('a'), column('b'), column('c'))],
+    [{ remove: 'b' }, columns(column('a'))],
+  ] as const) {
+    const drafts = createDrafts(memory());
+    drafts.send('flow:columns', { base: saved.base, op });
+    drafts.edit('flow:columns', saved.base, { a: { wip: '3' } });
+    drafts.answered('flow:columns', true);
+    drafts.read('flow:columns', after);
+    assert.equal(drafts.status('flow:columns', after), 'ok', Object.keys(op)[0]);
+  }
+});
+
 test('columns changed outside: added, removed and renamed, and what stays after Keep mine', () => {
   const saved = columns(column('a'), column('b'));
   for (const [name, now] of [

@@ -199,6 +199,26 @@ test('Create refuses a taken name without a conflict note, and creates once the 
   });
 });
 
+test('an agent saved under another name is a copy, and a taken name is refused', { skip, timeout: 90_000 }, async () => {
+  await inTab(tempProject(), async (tab, store) => {
+    await show(tab, 'Agents', 'agents_edit|planner');
+    const planner = store.getAgent('planner')!.instructions;
+    const writer = store.getAgent('spec-writer')!.instructions;
+    await click(tab, at('agents', 'agents_edit|planner'));
+    await tab.wait(valueIs('agents', 'agents_name|', 'planner'));
+    await type(tab, 'agents', 'agents_instructions|', 'A copy.');
+    await type(tab, 'agents', 'agents_name|', 'spec-writer');
+    await click(tab, at('agents', 'agents_save|planner'));
+    await tab.wait(besides('agents', 'agents_save|planner', 'An agent with this name already exists.'), 10_000);
+    assert.equal(store.getAgent('spec-writer')!.instructions, writer);
+    await type(tab, 'agents', 'agents_name|', 'planner-two');
+    await click(tab, at('agents', 'agents_save|planner'));
+    await until(() => store.getAgent('planner-two')?.instructions === 'A copy.', { timeoutMs: 10_000 });
+    assert.equal(store.getAgent('planner')!.instructions, planner);
+    await tab.wait(`${at('agents', 'agents_delete|planner-two')} && ${valueIs('agents', 'agents_name|', '')}`, 10_000);
+  });
+});
+
 test('a hidden text is read-only with its note and cannot be saved', { skip, timeout: 90_000 }, async () => {
   process.env.AGENT_MUT_DRAFT_TOKEN = 'draft-secret-value';
   try {

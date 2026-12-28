@@ -50,8 +50,9 @@ test('a save of columns, rules or checks typed against another value writes noth
   const columns = sentColumns(store);
   const other = new Store(store.projectDir);
   other.setFlow({ ...other.flow, columns: other.flow.columns.map((c) => (c.id === 'build' ? { ...c, title: 'Make' } : c)) }, { dirty: true });
-  for (const name of ['flow.save', 'flow.add', 'flow.remove', 'flow.up', 'flow.down']) {
-    const result = await run(made, name, { columns, fromTab: true, id: 'plan', title: 'QA', base: flow.columns.map(columnBase) });
+  // Each with the fields it takes: a field an action does not have is refused before the base is compared.
+  for (const [name, own] of [['flow.save', {}], ['flow.add', { title: 'QA' }], ['flow.remove', { id: 'plan' }], ['flow.up', { id: 'plan' }], ['flow.down', { id: 'plan' }]] as const) {
+    const result = await run(made, name, { ...own, columns, fromTab: true, base: flow.columns.map(columnBase) });
     assert.equal(result.applied, false, name);
     assert.match(result.failure, CHANGED, name);
   }

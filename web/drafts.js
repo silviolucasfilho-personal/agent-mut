@@ -71,6 +71,64 @@ export const agentForm = (agent) => ({
   model: agent.model,
 });
 
+// --- What an action wrote -------------------------------------------------------
+
+/** A field of a column's form as the server writes it. */
+const COLUMN_WRITES = {
+  title: (title) => ['title', title.trim()],
+  agent: (agent) => ['agent', agent === 'none' ? '' : agent],
+  critics: (critics) => ['critics', critics],
+  rounds: (rounds) => ['criticRounds', rounds.trim() === '' ? null : Number(rounds)],
+  wip: (wip) => ['wipLimit', wip === '' ? null : Number(wip)],
+  closes: (closes) => ['closes', closes],
+};
+
+/** The columns that were typed against, with what the action sent and did to them. */
+function writtenColumns({ base, sent = {}, op }, current) {
+  const list = base.map((column) => {
+    const written = Object.fromEntries(Object.entries(sent[column.id] ?? {}).map(([field, value]) => COLUMN_WRITES[field](value)));
+    // A column without an agent has no critic rounds.
+    return { ...column, ...written, ...(written.agent === '' ? { criticRounds: null } : {}) };
+  });
+  if (op.move) {
+    const from = list.findIndex((column) => column.id === op.move.id);
+    const to = from + op.move.step;
+    if (from >= 0 && to >= 0 && to < list.length) list.splice(to, 0, ...list.splice(from, 1));
+  }
+  // The id of an added column is the server's.
+  const added = op.add === undefined ? [] : (current?.base ?? []).filter((column) => column.title === op.add && !base.some((one) => one.id === column.id));
+  return [...list.filter((column) => column.id !== op.remove), ...added];
+}
+
+/** A text as the server tidies it before it writes it. */
+const tidy = (slot, value) => {
+  if (typeof value !== 'string') return value;
+  if (slot !== 'flow:checks') return value.trim();
+  return value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).join('\n');
+};
+
+/**
+ * What is saved right after the successful `action`: what it was typed against, with what it sent. Never simply what is
+ * read afterwards, which may already hold a change from outside.
+ */
+function written(slot, action, current) {
+  const { base, sent } = action;
+  if (slot === 'flow:columns') return writtenColumns(action, current);
+  if (!sent) return base;
+  if (slot === 'flow:rules') {
+    const ids = Object.keys({ ...base, ...sent });
+    return rulesBase(ids.map((id) => ({ id, restrict: false, targets: [], criteria: false, ...base[id], ...sent[id] })));
+  }
+  return Object.fromEntries(
+    Object.keys(base ?? current?.base ?? {}).map((key) => {
+      // An empty time limit keeps the one that was saved.
+      if (slot === 'flow:checks' && key === 'timeoutSeconds' && sent[key] === '') return [key, base[key]];
+      const now = current?.base?.[key];
+      return [key, now !== undefined && same(tidy(slot, now), tidy(slot, sent[key]), key) ? now : sent[key]];
+    }),
+  );
+}
+
 // --- The drafts ----------------------------------------------------------------
 
 /** `storage` as `projectStorage` of chat-input.js gives it; a blocked one keeps the drafts as long as the page. */
@@ -88,7 +146,7 @@ export function createDrafts(storage, { startId = () => '', now = () => Date.now
       // Then the drafts last as long as the page.
     }
   };
-  /** The actions of this window that send a draft: slot -> { startId, at, sent, done }. */
+  /** The actions of this window that send a draft: slot -> { startId, at, sent, base, op, done }. */
   const pending = new Map();
 
   /** Whether an action of this window that sends the slot's draft has not been answered and read back. */
@@ -140,9 +198,12 @@ export function createDrafts(storage, { startId = () => '', now = () => Date.now
       if (BY_COLUMN.has(slot) && isEmpty(entry.value)) delete held[slot];
       save();
     },
-    /** An action sends what the draft holds now. */
-    send(slot) {
-      pending.set(slot, { startId: startId(), at: now(), sent: structuredClone(held[slot]?.value), done: false });
+    /**
+     * An action sends what the draft holds now, typed against `base`. `op` is what it does besides: `{ add: title }`,
+     * `{ remove: id }` or `{ move: { id, step } }` of a column, `{ copy: true }` when it writes another item.
+     */
+    send(slot, { base = held[slot]?.base, op = {} } = {}) {
+      pending.set(slot, { startId: startId(), at: now(), sent: structuredClone(held[slot]?.value), base: structuredClone(base), op, done: false });
     },
     /** The action of `send` was answered. A refused one keeps the draft. */
     answered(slot, applied) {
@@ -163,7 +224,8 @@ export function createDrafts(storage, { startId = () => '', now = () => Date.now
         if (entry) {
           if (BY_COLUMN.has(slot)) entry.value = pruned(entry.value, (id, field, item) => action.sent?.[id]?.[field] !== undefined && same(item, action.sent[id][field], field));
           if (BY_COLUMN.has(slot) ? isEmpty(entry.value) : same(entry.value, action.sent)) delete held[slot];
-          else entry.base = current?.base;
+          // A base that is another one by now is of what was typed after the save was read; it stays.
+          else if (!action.op.copy && action.base !== undefined && same(entry.base, action.base)) entry.base = written(slot, action, current);
           save();
         }
         return true;
