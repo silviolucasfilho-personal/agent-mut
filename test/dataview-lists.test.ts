@@ -21,6 +21,7 @@ import type { Observation } from '../src/langfuse-read.ts';
 import { createApp } from '../src/server.ts';
 import { historyRow } from '../src/core/specHistory.ts';
 import { FakeLangfuseReader, NoModelLlm, RecordingLangfuse, anyProgram, settle, tempProject, workspace } from './helpers.ts';
+import { written } from './written.ts';
 
 // Part 2b: the Steps list, the Agents and Flow lists, the Screens list and the trace tree.
 const dataChange = (view: DataView, target: string, prop = 'children'): DataChange => ({ op: 'data', target, prop, view });
@@ -292,7 +293,8 @@ test('a view that hides every History row and trace says so in the Spec panel, a
   new ViewStore(viewsDir(join(dir, '.agent-mut'))).saveCustomization('spec-editor', [hideAll('agent', 'history_rows'), hideAll('step', 'traces_list')]);
   const reader = new FakeLangfuseReader();
   reader.rows.push(span('t1', 1, 'done', basename(seed.projectDir)));
-  const app = createApp({ store: new Store(dir), llm: new NoModelLlm(() => assert.fail('the model was called')), github: undefined, lookup: anyProgram, reader, langfuse: new RecordingLangfuse() });
+  const store = new Store(dir);
+  const app = createApp({ store, llm: new NoModelLlm(() => assert.fail('the model was called')), github: undefined, lookup: anyProgram, reader, langfuse: new RecordingLangfuse() });
   await settle();
   app.runtime.context.dashboard.openSpec(created.id);
   await settle();
@@ -303,6 +305,12 @@ test('a view that hides every History row and trace says so in the Spec panel, a
   assert.match(panel().viewLines.traces_list_empty!, /hides all 1/);
   const components = JSON.stringify(app.surfaces.snapshot());
   assert.ok(components.includes('sys_history_rows_view_button') && components.includes('sys_traces_list_view_button'));
+
+  // What `render`, `status` and the MCP tool write does not apply the view: the trace and every step are there.
+  const markdown = written({ store, dashboard: app.runtime.context.dashboard }, EDITOR_SURFACE);
+  const [traces, history] = markdown.split('#### Traces')[1]!.split('#### History');
+  assert.match(traces!, /move-card/);
+  for (const agent of ['a1', 'a2', 'a3']) assert.match(history!, new RegExp(`\\b${agent}\\b`));
 
   for (const target of ['history_rows', 'traces_list']) await app.runtime.dispatch({ name: 'screens.showAll', context: { target } });
   assert.equal(panel().history.rows.length, 3);
