@@ -156,6 +156,32 @@ test('the other areas hold what their screens show, and files keep their limits'
   assert.equal((await read('files', { path: 'docs/none.md' })).status, 404);
 });
 
+test('the areas hold what the browser tabs need besides the lists, redacted like the rest', async (t) => {
+  const { read, store, spec } = await start(t);
+  const time = new Date().toISOString();
+  store.appendStep({ kind: 'step', id: 'step-1', time, ended: time, seconds: 3, spec, title: 'Login', column: 'build', agent: 'builder', harness: 'claude', attempt: 1, outcome: 'failed', reason: 'checks failed', modelCalls: 2 });
+  const agent = store.agents()[0]!;
+  store.saveAgent({ ...agent, description: 'Reads /etc/hosts', tools: ['read'], langfusePrompt: { version: 2, hash: 'h', text: 'Do it.' } });
+  store.log('builder', 'finished a step');
+
+  const { body: insights } = await read('insights');
+  assert.deepEqual(insights.periods.map((period: { value: string }) => period.value), ['24h', '7d', '30d', 'all']);
+  const section = (title: string) => insights.sections.find((one: { title: string }) => one.title === title);
+  assert.deepEqual(section('Per agent').focus, [{ agent: 'builder', outcome: '' }]);
+  assert.deepEqual(section('What went wrong').focus, [{ agent: '', outcome: 'failed' }]);
+  assert.deepEqual(section('Totals').focus, section('Totals').lines.map(() => null));
+
+  const { body: activity } = await read('activity');
+  assert.match(activity.count, /^\d+ of \d+ lines?$/);
+  const [differs] = activity.differs;
+  assert.deepEqual([differs.name, differs.tools, differs.instructions], [agent.name, ['read'], 'Do it.']);
+  assert.equal(differs.description, 'Reads [path]');
+  assert.equal(differs.redacted, true);
+
+  assert.equal((await read('dependencies')).body.empty, 'There are no specs yet.');
+  assert.equal((await read('files')).body.empty, '');
+});
+
 test('a missing or old start id and the page of another project get 409', async (t) => {
   const { base, startId, repo } = await start(t);
   for (const path of ['/api/areas/board', '/api/stream']) {
@@ -235,6 +261,32 @@ test('a spec, the flow and a chat that another process wrote are answered as the
   const chat = join(state, 'chats', `${store.currentChat}.json`);
   writeFileSync(chat, JSON.stringify([...JSON.parse(readFileSync(chat, 'utf8')), { role: 'assistant', text: 'Written elsewhere', time: new Date().toISOString() }]));
   assert.equal((await read('chat')).body.messages[1].text, 'Written elsewhere');
+});
+
+test('activity and steps that another process wrote are answered once each, with what this one wrote', async (t) => {
+  const { dir, store, read, spec } = await start(t);
+  const step = (id: string) => {
+    const time = new Date().toISOString();
+    return { kind: 'step' as const, id, time, ended: time, seconds: 1, spec, title: 'Login', column: 'build', agent: 'tester', harness: 'claude', attempt: 1, outcome: 'done' as const, modelCalls: 1 };
+  };
+  store.log('tester', 'from the app');
+  store.appendStep(step('own'));
+  assert.equal((await read('steps')).body.rows.length, 1);
+
+  const other = new Store(dir);
+  other.log('tester', 'from outside');
+  other.appendStep(step('outside'));
+  const file = join(dir, '.agent-mut', 'activity.jsonl');
+  const written = readFileSync(file, 'utf8');
+  for (let i = 0; i < 2; i++) {
+    const activity = (await read('activity')).text;
+    assert.equal(activity.split('from the app').length, 2);
+    assert.equal(activity.split('from outside').length, 2);
+    assert.equal((await read('steps')).body.rows.length, 2);
+    assert.match((await read('insights')).text, /Steps: 2/);
+  }
+  // Reading saves nothing.
+  assert.equal(readFileSync(file, 'utf8'), written);
 });
 
 test('a change of a spec, a Markdown file or the flow names the files and chat areas', async (t) => {

@@ -43,10 +43,13 @@ closes at once, also when the app does not answer. A running app serves the brow
 it started, so an updated checkout takes effect after a restart. After an upgrade from a version without this, reload
 pages that are already open once; the chat state saved by that version is not read.
 
-In the browser the Board is drawn from the JSON API, and a change from an agent or the command line appears on it
-without a reload. Each window keeps its own tab, Done filter and Board scroll positions, also through a reload and a
-restart. The Board in the browser has no *Customize* button, and a saved customization of the Board is not applied
-there; its file stays as it is, and `agent-mut render` still applies it.
+In the browser the Board, Dependencies, Archived, Activity, Steps, Insights and Files tabs are drawn from the JSON
+API, and a change from an agent or the command line appears on them without a reload. Each window keeps its own tab,
+filters, Insights period, opened file and scroll positions, also through a reload and a restart. These tabs have no
+*Customize* button in the browser, and a saved customization of them is not applied there; its file stays as it is, and
+`agent-mut render` still applies it. A filter or period picked in the browser does not change what `agent-mut render`
+prints, and one set with `agent-mut act` (`activity.filter`, `steps.filter`, `insights.period`, ...) does not change
+what a browser window shows.
 
 When something does not work, run `agent-mut doctor` first. It checks, without changing
 anything, what a run needs: Node 22.18 or newer and a git repository; `gh`, the repository and
@@ -668,8 +671,8 @@ saved screen there are none. A request to change the screen in view ("hide the i
 screen", or a data request such as "show only specs with dependencies here" or "sort the specs by cost here") starts the
 Customize preview of that screen (a saved screen that is open, else the tab) with its **Save**,
 **Try again** and **Discard**; with no tab in view, or the chip removed, the chat asks which screen. "Customize this screen"
-alone opens the request field. With the Board in view the chat refuses: the Board can no longer be customized, nothing is
-changed, and Customize is being removed with A2UI (#449).
+alone opens the request field. With the Board, Dependencies, Archived, Activity, Steps, Insights or Files in view the
+chat refuses: that tab can no longer be customized, nothing is changed, and Customize is being removed with A2UI (#449).
 
 **Context.** Each message is sent with the tab that is open and, when a spec is open, that spec, so "this spec" and
 "here" work. A chip above the field ("About: #92 Chat screens", or "About: Board") shows it; **Remove** drops it for the
@@ -1445,15 +1448,18 @@ lines, in memory and in the file; older lines are dropped, and keeping more is n
 
 The *Activity* tab shows the log newest first. Above the list, *Agent* picks one agent ("All" is every agent; it
 lists each agent that wrote a line of the log, and gains a name as soon as a new agent writes) and *Filter* takes a
-text; *Apply filter*, or Enter in the field, applies both (`activity.filter`). A line shows when it is written by the
+text; *Apply filter*, or Enter in the field, applies both. A line shows when it is written by the
 chosen agent and holds the text, case ignored, in its agent's name, its message or its trace id. The text is plain
-text, never a pattern: `.*` finds the lines that hold `.*`. An empty text shows every line. The filter is kept in
-memory for the workspace (not across a restart); a new line that matches appears at once, and one that does not stays
-hidden.
+text, never a pattern: `.*` finds the lines that hold `.*`. An empty text shows every line. The filter belongs to the
+browser window and is kept through a reload and a restart; a new line that matches appears at once, and one that does
+not stays hidden.
 
 The tab shows 60 lines and, under the list, a count such as "60 of 187 lines": the lines shown, and the lines that
-match the filter. *Show more* (`activity.more`) shows every matching line the log holds, and is hidden when all of
-them are shown; changing the filter shows 60 again.
+match the filter. *Show more* shows every matching line the log holds, and is hidden when all of them are shown;
+changing the filter shows 60 again.
+
+`activity.filter` and `activity.more` set the workspace's own filter, which `agent-mut render` prints; they do not
+change what a browser window shows.
 
 ```sh
 agent-mut act activity.filter '{"text":"failed","agent":"builder"}'   # "agent": "" or "All" is every agent
@@ -1535,7 +1541,8 @@ The *Steps* tab, between *Activity* and *Insights*, shows the same ledger with t
 (`filterEntries`). Above the list: *Spec* (an issue number, `121` or `#121`, or a card id, `s62`, parsed as
 `--issue` is; anything else is not applied and the field says "Enter an issue number or a card id"), and the
 pickers *Agent*, *Outcome* (each value in the whole ledger) and *Run* (the 10 newest runs, and the selected one).
-*Clear filters* sets them back to "All". The filters are kept in memory for the workspace, not across a restart.
+*Clear filters* sets them back to "All". The pickers apply at once; *Apply*, or Enter in *Spec*, applies the field.
+The filters belong to the browser window and are kept through a reload and a restart.
 The list is newest first: 50 rows, and *Show more* adds 200; a filter change shows 50 again, a step that ends keeps
 the count and appears at once when it matches. A row shows the time, the agent (or the call's name), the issue and
 title (pressing them opens the spec; a call has none), the column, the outcome as a badge with the History tones,
@@ -1546,8 +1553,10 @@ under it "Recorded since …" gives the time of the oldest entry of the whole le
 ledger says "No step has been recorded yet. Steps are recorded from the first start of a workspace that has the step
 ledger; earlier work is in the Activity tab (the newest 200 lines) and, with Langfuse connected, in the Langfuse
 panel."; filters that match nothing say "No step matches these filters.".
-*Show steps* on a per-agent or "what went wrong" row of *Insights* sets that agent or outcome alone as the filter;
-the tab cannot be switched from the server, so the status line says "Filter set: open the Steps tab.".
+*Show steps* on a per-agent or "what went wrong" row of *Insights* sets that agent or outcome alone as the filter of
+that window; the tab is not switched, so the status line says "Filter set: open the Steps tab.".
+
+`steps.filter`, `steps.more` and `steps.clear` set the workspace's own filter, not that of a browser window.
 
 ```sh
 agent-mut act steps.filter '{"spec":"#12","agent":"builder","outcome":"","run":""}'   # "" or "All" is every value
@@ -1559,8 +1568,9 @@ agent-mut render --tab steps          # no filters, the first 50 rows, as a tabl
 ### Files
 
 The *Files* tab, the last one, shows the project's Markdown files (names ending in `.md` or `.markdown`, any letter
-case), read-only. It lists their paths, sorted; pressing one shows it formatted, and *Back to the files* returns. The
-list and the file are read when they are opened.
+case), read-only. It lists their paths, sorted; pressing one shows it formatted, and *Back to the files* returns. In
+the browser the open file belongs to the window and is kept through a reload and a restart, the list and the file
+follow changes made outside, and a file that is gone gives way to the list.
 
 A file is listed and opened only when it is a regular file whose real location (symlinks followed) is inside the
 project, Git does not ignore it (files under `.agent-mut/agents/` are shown even when ignored), and it is not in `.git`
@@ -1581,9 +1591,10 @@ agent-mut render --file README.md     # one file
 ### Insights
 
 The *Insights* tab, after *Activity*, shows how the agents are doing, from the step ledger alone (no Langfuse
-needed). *Period* picks "24 hours", "7 days" (the default), "30 days" or "All" (`insights.period`); the choice is
-kept in memory for the workspace, so a restart is back to "7 days". An entry belongs to the period when it ended in
-it. The figures follow a step that ends while the tab is open. With no step and no call in the period, the tab says
+needed). *Period* picks "24 hours", "7 days" (the default), "30 days" or "All"; the choice belongs to the browser
+window and is kept through a reload and a restart. `insights.period` sets the workspace's own period, which
+`agent-mut render` prints, not that of a window. An entry belongs to the period when it ended in it. The figures
+follow a step that ends while the tab is open. With no step and no call in the period, the tab says
 "No agent steps in this period." Otherwise it has six sections:
 
 - **Totals:** the steps; the share that ended `done`, `approved` or `merged`; the steps that asked for a person

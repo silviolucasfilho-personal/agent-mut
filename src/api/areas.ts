@@ -4,12 +4,13 @@
 // configuration or environment object is ever copied whole. Stored free text is wrapped in `free` (see redact.ts).
 
 import { ASSISTANT_HARNESSES, PROVIDER_NAMES, effectiveAssistant } from '../agents/assistant-setting.ts';
-import { CHAT_SUGGESTIONS, tracesChoiceLabel } from '../agents/dashboard.ts';
+import { CHAT_SUGGESTIONS, NO_FILES, tracesChoiceLabel } from '../agents/dashboard.ts';
 import { HARNESSES, harnessNames, harnessSetting } from '../agents/harness.ts';
 import { runReportData } from '../agents/run-report.ts';
 import { describeRun } from '../agents/run.ts';
 import {
   DEFAULT_DEP_PICKER,
+  GRAPH_EMPTY,
   agentData,
   archivedData,
   boardData,
@@ -22,7 +23,7 @@ import {
   historyData,
 } from '../agents/views/data.ts';
 import { DEFAULT_PERIOD, INSIGHTS_EMPTY, PERIODS, insightsSections, periodSince } from '../agents/views/insights.ts';
-import { ACTIVITY_PAGE, agentNames, filterActivity, originSuffix } from '../core/activity.ts';
+import { ACTIVITY_PAGE, agentNames, filterActivity, formatCount, originSuffix } from '../core/activity.ts';
 import { DEFAULT_DONE_MODE, DONE_MODES } from '../core/doneFilter.ts';
 import { FileProblem, FILE_MISSING, listMarkdownFiles, readMarkdownFile } from '../core/files.ts';
 import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets } from '../core/flow.ts';
@@ -225,12 +226,22 @@ function insightsArea({ store }: ApiContext, query: URLSearchParams) {
   const now = Date.now();
   const result = insights(store.steps(), { since: periodSince(period, now), now });
   const sections = result.empty ? [] : insightsSections(result, (issue) => store.specByIssue(issue)?.title);
+  // What "Show steps" of a line sets in the Steps tab: the agent of a "Per agent" line, the outcome of a "What went
+  // wrong" line (as `insightsData` of the app surface); null for a line without the button.
+  const focus = (section: number, line: number) => {
+    const agent = section === 1 && !result.empty ? result.perAgent[line]?.agent : undefined;
+    const outcome = section === 3 && !result.empty ? result.wrong[line]?.outcome : undefined;
+    return agent || outcome ? { agent: agent ?? '', outcome: outcome ?? '' } : null;
+  };
   return {
     period,
+    // The choices of the period picker.
+    periods: PERIODS.map((p) => ({ value: p.value, label: p.label })),
     empty: result.empty ? INSIGHTS_EMPTY : '',
-    sections: sections.map((section) => ({
+    sections: sections.map((section, at) => ({
       title: section.title,
       lines: section.lines,
+      focus: section.lines.map((_line, line) => focus(at, line)),
       links: section.links.map((link) => ({ id: link.id, text: free(link.text) })),
       charts: section.charts,
     })),
@@ -244,8 +255,15 @@ function activity({ store }: ApiContext, query: URLSearchParams) {
   return {
     entries: shown.map((entry) => ({ time: entry.time, agent: entry.agent, message: free(entry.message), traceId: entry.traceId ?? null, origin: originSuffix(entry) })),
     total: found.length,
+    // The line under the list: "60 of 187 lines".
+    count: formatCount(shown.length, found.length),
     agents: agentNames(store.activity()),
-    differs: store.agents().flatMap((one) => (one.langfusePrompt ? [{ name: one.name, version: one.langfusePrompt.version, instructions: free(one.langfusePrompt.text) }] : [])),
+    // What "Copy into <agent>" saves; an item that says `redacted` must not be saved.
+    differs: store.agents().flatMap((one) =>
+      one.langfusePrompt
+        ? [{ name: one.name, version: one.langfusePrompt.version, description: free(one.description), tools: [...one.tools], instructions: free(one.langfusePrompt.text) }]
+        : [],
+    ),
   };
 }
 
@@ -253,7 +271,10 @@ function activity({ store }: ApiContext, query: URLSearchParams) {
 function files({ store }: ApiContext, query: URLSearchParams) {
   const path = query.get('path');
   try {
-    if (path === null) return { files: listMarkdownFiles(store.projectDir) };
+    if (path === null) {
+      const list = listMarkdownFiles(store.projectDir);
+      return { files: list, empty: list.length === 0 ? NO_FILES : '' };
+    }
     return { path, content: free(readMarkdownFile(store.projectDir, path)) };
   } catch (error) {
     if (!(error instanceof FileProblem)) throw error;
@@ -263,7 +284,7 @@ function files({ store }: ApiContext, query: URLSearchParams) {
 
 function dependencies({ store }: ApiContext) {
   const graph = graphData(store) as unknown as { nodes: Array<Record<string, unknown>>; edges: unknown[] };
-  return { nodes: graph.nodes.map((node) => ({ ...node, title: free(node.title) })), edges: graph.edges };
+  return { nodes: graph.nodes.map((node) => ({ ...node, title: free(node.title) })), edges: graph.edges, empty: GRAPH_EMPTY };
 }
 
 function chat({ store }: ApiContext) {

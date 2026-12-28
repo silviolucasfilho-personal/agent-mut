@@ -1,6 +1,7 @@
-// What one window shows, kept free of DOM globals so it can be tested: the open tab, the filter of the Done column and
-// the scroll positions of the Board. It is kept in the sessionStorage of the window, under the project's name, so that
-// it survives a redraw, a reload and the recovery after a restart, and two windows keep their own.
+// What one window shows, kept free of DOM globals so it can be tested: the open tab, the filter of the Done column,
+// the scroll positions of the Board, and what each other browser tab holds (filters, the period, the opened file, scroll
+// positions). It is kept in the sessionStorage of the window, under the project's name, so that it survives a redraw, a
+// reload and the recovery after a restart, and two windows keep their own.
 
 export const VIEW_KEY = 'agent-mut.view';
 
@@ -30,6 +31,13 @@ export function createViewState(storage) {
     done: () => (typeof held.done === 'string' ? held.done : ''),
     setDone(mode) {
       held = { ...held, done: mode };
+      save();
+    },
+    /** What the tab `name` holds; `{}` until something is set. */
+    part: (name) => ({ ...held.parts?.[name] }),
+    /** Sets some of what the tab `name` holds; the rest stays. */
+    setPart(name, values) {
+      held = { ...held, parts: { ...held.parts, [name]: { ...held.parts?.[name], ...values } } };
       save();
     },
     /** `{ x, columns: { id: top } }` of the Board. */
