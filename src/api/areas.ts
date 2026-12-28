@@ -157,8 +157,9 @@ function spec(context: ApiContext, query: URLSearchParams) {
     columns: store.flow.columns.map((column) => ({ id: column.id, title: column.title })),
     canRun: store.flow.columns.some((column) => column.agent),
     // The Traces section: offered with an issue while Langfuse is connected; the rows as `spec.traces` last read them.
-    readsTraces: context.dashboard.readsTraces && found.issue !== undefined,
-    issueTraces: context.dashboard.issueTraces(found.id) ?? null,
+    // Without a dashboard, as where the area is read on its own, no traces are offered.
+    readsTraces: context.dashboard?.readsTraces === true && found.issue !== undefined,
+    issueTraces: context.dashboard?.issueTraces(found.id) ?? null,
     issue: found.issue ?? null,
     url: found.url ?? null,
     dirty: found.dirty,
