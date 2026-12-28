@@ -281,10 +281,13 @@ test('the acceptance list runs from a shell with the workspace stopped and no mo
   // What the dry run planned is what was saved.
   assert.deepEqual(await get('views.customizations'), { board: HIDE_AND_FILTER.changes });
   assert.deepEqual(new Store(dir).steps(), []);
-  // The web app shows it: the Board is customized, and the iteration row is gone.
+  // `render` shows the default Board, with its iteration row, and leaves the customization's file as it is.
+  const saved = join(dir, '.agent-mut', 'views', 'custom', 'board.json');
+  const kept = readFileSync(saved, 'utf8');
   const board = (await cli(dir, ['render', '--tab', 'board'])).stdout;
-  assert.match(board, /_Customized_/);
-  assert.doesNotMatch(board, /Start iteration/);
+  assert.doesNotMatch(board, /_Customized_/);
+  assert.match(board, /Start iteration/);
+  assert.equal(readFileSync(saved, 'utf8'), kept);
 
   // Reset: the dry run says what it removes, and the reset removes it.
   const reset = await step(['act', 'screens.reset', '{"screen":"board","confirm":true}']);

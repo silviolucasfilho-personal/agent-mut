@@ -661,7 +661,9 @@ export async function run(ctx: CommandContext): Promise<number> {
   const refusal = inputRefusal(`run.${verb}`, context);
   if (refusal) return refuse(inputReason(refusal));
   if (values['dry-run'] && verb !== 'status') return await dryRunCommand(ctx, `run.${verb}`, context);
-  const live = await liveWorkspace(port, store.projectDir);
+  // Only `status` prints from the view, which takes longer to build: `start` and `stop` do not read it.
+  const live: LiveWorkspace | undefined =
+    verb === 'status' ? await liveWorkspace(port, store.projectDir) : await liveSnapshot(port, store.projectDir).then((messages) => messages && { messages });
   if (live) {
     // The running workspace owns the run: start, stop and status are its actions.
     const { report, error } = await postAction(port, APP_SURFACE, `run.${verb}`, context);
