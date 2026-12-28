@@ -96,7 +96,7 @@ const DATA_REQUEST = /^(please\s+)?((show|display|list|keep)\b[^?\n]*\b(only|jus
 export const isCustomizeRequest = (text: string): boolean => BARE_CUSTOMIZE.test(text.trim()) || CUSTOMIZE_VERB.test(text.trim()) || DATA_REQUEST.test(text.trim());
 
 // "spec" names the panel only with the word for it: "customize the spec of the login" is a request about a spec.
-const PANEL_CUSTOMIZE = /^(please\s+)?customi[sz]e\s+(the\s+)?(settings|health|langfuse|run report|trace tree|spec(?=\s+(?:panel|dialog|editor)(?![\w-])))(?![\w-])/i;
+const PANEL_CUSTOMIZE = /^(please\s+)?customi[sz]e\s+(the\s+)?(chat|settings|health|langfuse|run report|trace tree|spec(?=\s+(?:panel|dialog|editor)(?![\w-])))(?![\w-])/i;
 
 /** The panel of the web app that a message asks to customize by name, whatever it says after the name, or undefined. */
 const panelToCustomize = (text: string): { title: string } | undefined => {
@@ -475,11 +475,13 @@ const namesProposal = (answer: unknown): boolean => {
 
 /**
  * The proposal that `chat.accept` and `chat.dismiss` name by `message` and `proposal` (indices in the current
- * conversation, as the panel counts them), when it is still open; otherwise the refusal. Like `spec.create`, it
- * asks for no role: every user may create a spec.
+ * conversation, as the panel counts them), when it is still open; otherwise the refusal. A browser window also sends
+ * the `conversation` it shows, and the indices of another one name nothing. Like `spec.create`, it asks for no role:
+ * every user may create a spec.
  */
 function openProposal(store: Store, input: JsonObject): { message: number; proposal: number; found: ChatProposal } {
-  const { message, proposal } = input;
+  const { message, proposal, conversation } = input;
+  if (conversation !== undefined && conversation !== store.currentChat) throw new Refusal(NO_PROPOSAL);
   if (typeof message !== 'number' || typeof proposal !== 'number' || !Number.isInteger(message) || !Number.isInteger(proposal)) throw new Refusal(NO_PROPOSAL);
   const found = store.chatMessages()[message]?.proposals?.[proposal];
   if (!found) throw new Refusal(NO_PROPOSAL);
@@ -509,6 +511,10 @@ interface Waiting {
   handOff?: HandOff;
   show?: Context['show'];
   textOnly?: boolean;
+  /** The spec that the sending window named ('' for none); undefined for a message that is about the server's. */
+  spec?: string;
+  /** The window that sent it, whose removed chip is its own. */
+  windowId?: string;
 }
 
 /**
@@ -555,13 +561,17 @@ export async function handToChat(context: Context, text: string, about: ChatAbou
 }
 
 /**
- * `chat.send`; with `handOff` the message is the one Customize hands over. `queuedTextOnly`: a message that waited was
- * sent by the web app's Ask box.
+ * `chat.send`; with `handOff` the message is the one Customize hands over. `queued` is what was kept with a message
+ * that waited: the context is then still that of the message before it, so it is not asked who sent this one.
  */
-async function deliver(input: JsonObject, context: Context, handOff?: HandOff, queuedTextOnly = false): Promise<void> {
+async function deliver(input: JsonObject, context: Context, handOff?: HandOff, queued?: Waiting): Promise<void> {
   const { store, dashboard, llm } = context;
   // Only the web app's Ask box: its requests are marked as a window's. The command line's are not.
-  const fromAskBox = queuedTextOnly || (context.host === true && input.from === FROM_HEADER);
+  const fromAskBox = queued ? queued.textOnly === true : context.host === true && input.from === FROM_HEADER;
+  // A request of a browser window names the spec that is open there; every other message is about the server's.
+  const named = queued ? queued.spec : context.host ? textOf(input, 'spec', 60) : undefined;
+  // A message that waited is still that of the window that sent it, not of the one whose answer it waited for.
+  const windowId = queued ? queued.windowId : context.windowId;
   const text = typeof input.text === 'string' ? input.text.trim() : '';
   if (!text) throw new Refusal('Type a message.');
   if (text.length > MAX_MESSAGE) throw new Refusal('The message is longer than 4,000 characters.');
@@ -569,7 +579,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
   // when the answer ends (see the `finally` below).
   if (store.chatBusy) {
     if (store.chatQueue.length >= MAX_QUEUED) throw new Refusal(CHAT_QUEUE_FULL);
-    store.queueChatMessage(text, { handOff, show: context.show, textOnly: fromAskBox } satisfies Waiting);
+    store.queueChatMessage(text, { handOff, show: context.show, textOnly: fromAskBox, spec: named, windowId } satisfies Waiting);
     if (store.origin) store.log('chat', 'was sent a message, which waits its turn');
     // A handed message came from no field of the chat.
     if (handOff) {
@@ -609,9 +619,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
     const window = conversationWindow(resent ? earlier.slice(0, end - 1) : earlier);
     // What the user has in view, unless the chip was removed (then it is back for the next message). Try again
     // sends the context the request already had.
-    // The Ask box of a browser window names the spec that is open there; every other message is about the server's.
-    const named = context.host && input.from === FROM_HEADER ? textOf(input, 'spec', 60) : undefined;
-    const about = handOff ? handOff.about : resent ? last?.about : dashboard.takeChatContext(named);
+    const about = handOff ? handOff.about : resent ? last?.about : dashboard.takeChatContext(named, windowId);
     // Try again of a handed message is still a handed one.
     const handed = handOff !== undefined || (resent && last?.handed === true);
     // Try again of a message of the Ask box is still one.
@@ -755,7 +763,8 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
       }
     }
     if (signal.aborted) throw new Error(CHAT_STOPPED);
-    if (!reply) throw new Error('The model gave no reply.');
+    // A browser window shows no generated screen: of an answer that is only a screen it says so (see chat-view.js).
+    if (!reply && !(named !== undefined && screen)) throw new Error('The model gave no reply.');
     // A saved screen that fits wins over a new one: it is opened as it was saved, and no screen is generated or kept.
     const savedScreen = openName ? dashboard.views.find(openName) : undefined;
     let openedLine = '';
@@ -769,7 +778,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
       if (!reply.toLowerCase().includes(savedScreen.name.toLowerCase())) openedLine = `Opened the saved screen "${savedScreen.name}".`;
     }
     const answered = [...lead, reply, openedLine].filter(Boolean).join('\n\n');
-    const shown = [answered, ...failures.map(({ failure }) => failure.text)].join('\n\n');
+    const shown = [answered, ...failures.map(({ failure }) => failure.text)].filter(Boolean).join('\n\n');
     const opens = savedScreen && refusal === undefined ? savedScreen : undefined;
     // Proposals are only kept: nothing is created until a person adds one.
     store.addChatMessage({
@@ -787,12 +796,13 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
     if (handOff) handOff.replied = true;
     handOff?.answered({ message: store.chatMessages().length - 1, proposal: proposals.length > 0, screen: screen !== undefined, ...(problem ? { problem } : {}), ...(failed ? { failure: failed } : {}) });
     // The screen opens at once, as the Ask box's does; the panel's answering line was its progress, so no
-    // `trackGeneration`. Through `showGenerated` it is checked again and gets the generated panels' data model.
+    // `trackGeneration`. Through `showGenerated` it is checked again and gets the generated panels' data model. Not for
+    // a message of a browser window: the browser shows no generated screen.
     stage = 'screen';
     screenName = screen?.title ?? opens?.name;
     // The command line opens nothing: the screen stays in the message.
     if (!handOff?.quiet) {
-      if (screen) dashboard.showGenerated(screen.components, undefined, { source: 'chat' });
+      if (screen && named === undefined) dashboard.showGenerated(screen.components, undefined, { source: 'chat' });
       if (opens) dashboard.openSavedScreen(opens.id);
       stage = 'apply';
       // Opening the settings changes nothing, so it needs no Apply.
@@ -833,9 +843,10 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
     // The next waiting message is sent now, also when this answer failed. Busy is set again before its first await.
     const next = store.takeQueuedChatMessage();
     if (next !== undefined) {
-      const { handOff: waiting, show, textOnly } = (next.carried ?? {}) as Waiting;
+      const carried = (next.carried ?? {}) as Waiting;
+      const { handOff: waiting, show } = carried;
       // A panel that its answer opens is for the window that sent it, not for that of the answer before.
-      deliver({ text: next.text, from: FROM_QUEUE }, { ...context, show }, waiting, textOnly).catch((error: unknown) => {
+      deliver({ text: next.text, from: FROM_QUEUE }, { ...context, show }, waiting, carried).catch((error: unknown) => {
         // Of a handed message, Customize says it (the command line with the id of its message).
         if (waiting && (waiting.quiet || !waiting.replied)) return;
         dashboard.status(`⚠ ${errorMessage(error)}`);
@@ -908,7 +919,7 @@ export const chatAgent: Agent = {
       dashboard.status('Nothing was changed.');
     },
     // The chip of the message being written: removed for that message only.
-    removeContext: (_input, { dashboard }) => dashboard.removeChatContext(),
+    removeContext: (_input, { dashboard, windowId }) => dashboard.removeChatContext(windowId),
     // The renderer says which tab is open; the chat sends it with each message.
     context: (input, { dashboard, windowId }) => dashboard.setViewingTab(textOf(input, 'tab', 40), windowId),
     // Save screen under an answer: without a `name` it asks for one in the panel; with one it saves, without opening the screen.

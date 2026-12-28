@@ -2,7 +2,10 @@
 // which order and from which control is the window's own, kept in view-state.js, so it survives a reload and a restart,
 // and closing one needs no server. Each is a modal as modal.js places it, on the same stack as the panels the renderer
 // still draws: the one added last is on top, takes Escape and keeps Tab inside. The same panel opened again is replaced.
+// The chat can also be docked beside the board, with a width (see dock.js): then it is no modal, is not on the stack,
+// and neither takes Escape nor keeps Tab inside.
 
+import { MAX_WIDTH, MIN_WIDTH, canDock, isDockedNow, keyWidth, pointerWidth, restoreDock, saveDock } from './dock.js';
 import { PANEL_VIEWS } from './panel-views.js';
 import { placeSurface, topmostModal } from './modal.js';
 import { createTab } from './tab.js';
@@ -11,24 +14,41 @@ import { createTab } from './tab.js';
 export const MOVED_PANELS = new Set(Object.keys(PANEL_VIEWS));
 
 /** The panels that the `view` of an action's answer opens; the others open on the press, so that a late answer cannot bring a closed one back. */
-const OPENED_BY_ANSWER = new Set(['settings', 'run_report', 'spec']);
+const OPENED_BY_ANSWER = new Set(['settings', 'run_report', 'spec', 'chat']);
+
+/** The panels that can be docked beside the board; every other one is always a modal. */
+const DOCKABLE = new Set(['chat']);
 
 const FOCUSABLE = 'button, a[href], input, textarea, select, [tabindex]';
 
 /**
  * `deps` are those of the tabs (see tab.js), with `drafts`, `act(kind, component, name, context, applied, settled)`,
- * which sends an action as the host's, `tell(name, context)`, which tells the server which spec the window shows, and
- * `gone(message)`, which says in the status line why a panel closed.
+ * which sends an action as the host's, `tell(name, context)`, which tells the server which spec the window shows,
+ * `gone(message)`, which says in the status line why a panel closed, and `storage`, the browser's storage of the project,
+ * where the chat's open state and width were always kept.
  */
 export function createPanelHost(deps) {
-  const { el, view, startId } = deps;
+  const { el, view, startId, storage } = deps;
   /** What the window keeps, oldest first: `{ kind, id, opener, over, pick, stale }`. */
   let entries = [];
-  /** kind -> { entry, tab, panelView, backdrop } of what is on screen. */
+  /** kind -> { entry, tab, panelView, aside, backdrop, tools } of what is on screen; a docked one has no backdrop. */
   const mounted = new Map();
   let restored = false;
+  /** The column beside the board, where a docked panel is. */
+  const column = document.getElementById('panels');
+  const dock = () => restoreDock(view.part('dock'), storage);
 
-  const save = () => view.setPart('panels', { list: entries.map(({ asked: _asked, ...entry }) => entry) });
+  const save = () => {
+    view.setPart('panels', { list: entries.map(({ asked: _asked, ...entry }) => entry) });
+    // The chat names the spec that is open in the window: it reads again, and draws nothing when that is the same one.
+    mounted.get('chat')?.tab.refresh();
+  };
+
+  /** The spec that is open in this window, in the editor: '' for none, and for an answer form. */
+  function openSpec() {
+    const entry = mounted.get('spec')?.entry;
+    return entry && !entry.waiting ? entry.id : '';
+  }
 
   const nameOf = (node) => node.getAttribute('aria-label') || node.textContent;
   const shown = (node) => !node.closest('[hidden]');
@@ -54,6 +74,7 @@ export function createPanelHost(deps) {
       save,
       tab: () => tab,
       tell: deps.tell,
+      openSpec,
       act: (component, name, context, applied, settled) => deps.act(entry.kind, component, name, context, applied, settled),
       // Closed by the person: what was typed goes, as with every panel.
       close: () => close(entry.kind, { discard: true }),
@@ -74,14 +95,161 @@ export function createPanelHost(deps) {
       { name: `panel-${entry.kind}`, surface: `panel-${entry.kind}`, panel: true, areas: panelView.areas, url: panelView.url, draw: panelView.draw, arrived: panelView.arrived, missing: panelView.missing },
     );
     const closer = el('button', { type: 'button', class: 'panel-close', 'aria-label': 'Close panel', title: 'Close panel', onclick: panel.close }, '✕');
-    const backdrop = placeSurface(document, null, entry.kind, el('aside', { class: 'panel' }, closer, tab.host), panel.close);
-    mounted.set(entry.kind, { entry, tab, panelView, backdrop });
+    const one = { entry, tab, panelView, close: panel.close };
+    if (DOCKABLE.has(entry.kind)) one.tools = dockTools(one);
+    one.aside = el('aside', { class: 'panel' }, one.tools?.handle, closer, one.tools?.bar, tab.host);
+    mounted.set(entry.kind, one);
+    place(one);
     tab.refresh();
     return { closer, panelView };
   }
 
+  const markColumn = () => document.body.classList.toggle('has-panels', column.childElementCount > 0);
+
+  const showWidth = (handle, width) => {
+    column.style.setProperty('--panel-width', `${width}px`);
+    handle.setAttribute('aria-valuenow', String(width));
+  };
+
+  /** Puts a panel on the page: docked beside the board, or as a modal on top of the others. */
+  function place(one) {
+    const { aside, entry, tools } = one;
+    const docked = tools !== undefined && isDockedNow(dock(), window.innerWidth);
+    aside.classList.remove('modal-panel', 'docked-panel', 'hosted-dock');
+    if (docked) {
+      aside.classList.add('docked-panel', 'hosted-dock');
+      aside.dataset.surfaceType = entry.kind;
+      showWidth(tools.handle, dock().width);
+      column.append(aside);
+      markColumn();
+    } else one.backdrop = placeSurface(document, null, entry.kind, aside, one.close);
+    tools?.draw(docked);
+  }
+
+  /** Takes a panel off the page. */
+  function lift(one) {
+    if (one.backdrop) one.backdrop.remove();
+    else {
+      one.aside.remove();
+      column.style.removeProperty('--panel-width');
+      markColumn();
+    }
+    one.backdrop = undefined;
+  }
+
+  /** What scrolls inside `node`, to put it back once the node is on the page again. */
+  function keptScrolls(node) {
+    const scrolls = [...node.querySelectorAll('*')].filter((one) => one.scrollTop > 0).map((one) => [one, one.scrollTop]);
+    return () => {
+      for (const [one, top] of scrolls) one.scrollTop = top;
+    };
+  }
+
+  /** The person docked a modal panel, or opened a docked one as a window. What it shows stays the same node. */
+  function setDocked(one, docked) {
+    saveDock(view, storage, { docked });
+    const scrollBack = keptScrolls(one.aside);
+    lift(one);
+    // A panel that becomes a modal is on top.
+    entries = [...entries.filter((entry) => entry !== one.entry), one.entry];
+    one.entry.over = beneath();
+    place(one);
+    scrollBack();
+    save();
+    // The control that was pressed is gone: its counterpart takes the focus.
+    (docked ? one.tools.asWindow : one.tools.asDocked).focus({ preventScroll: true });
+  }
+
+  /**
+   * The window got too narrow for a docked panel, or wide enough again: the panel is placed anew. As a dialog it goes
+   * under the ones that are open, which were over the docked panel.
+   */
+  function fit(one) {
+    const held = one.aside.contains(document.activeElement) ? document.activeElement : null;
+    const scrollBack = keptScrolls(one.aside);
+    lift(one);
+    entries = [one.entry, ...entries.filter((entry) => entry !== one.entry)];
+    one.entry.over = [];
+    place(one);
+    const lowest = [...document.body.children].find((node) => node.classList.contains('modal-backdrop'));
+    if (one.backdrop && lowest !== one.backdrop) lowest.before(one.backdrop);
+    scrollBack();
+    save();
+    const closer = one.aside.querySelector('.panel-close');
+    if (held) (held.hidden ? closer : held).focus({ preventScroll: true });
+    // A dialog takes the focus, unless another is over it.
+    else if (one.backdrop && topmostModal(document) === one.entry.kind) closer.focus({ preventScroll: true });
+  }
+
+  /** The controls of a dockable panel: the handle that sets its width, *Dock* and *Open as window*. */
+  function dockTools(one) {
+    const { kind } = one.entry;
+    const control = (name, label, docked) => el('button', { type: 'button', class: 'button', dataset: { key: `${kind}_${name}|` }, onclick: () => setDocked(one, docked) }, label);
+    const asDocked = control('dock', 'Dock', true);
+    const asWindow = control('window', 'Open as window', false);
+    const handle = el('div', {
+      class: 'dock-handle',
+      role: 'separator',
+      tabindex: '0',
+      'aria-orientation': 'vertical',
+      'aria-label': 'Resize chat',
+      'aria-valuemin': String(MIN_WIDTH),
+      'aria-valuemax': String(MAX_WIDTH),
+      dataset: { key: `${kind}_resize|` },
+    });
+    const keep = (width) => {
+      showWidth(handle, width);
+      saveDock(view, storage, { width });
+    };
+    handle.addEventListener('keydown', (event) => {
+      const width = keyWidth(dock().width, event.key);
+      if (width === undefined) return;
+      event.preventDefault();
+      keep(width);
+    });
+    handle.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      handle.focus({ preventScroll: true });
+      /** Set once the pointer moves: a click alone changes nothing. */
+      let width;
+      const move = (moved) => {
+        width = pointerWidth(window.innerWidth, moved.clientX);
+        showWidth(handle, width);
+      };
+      const up = () => {
+        document.removeEventListener('pointermove', move);
+        document.removeEventListener('pointerup', up);
+        document.removeEventListener('pointercancel', up);
+        if (width !== undefined) keep(width);
+      };
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', up);
+      document.addEventListener('pointercancel', up);
+    });
+    let shownDocked = false;
+    /** Shows the controls of the mode; a narrow window has no *Dock*. */
+    const draw = (docked = shownDocked) => {
+      shownDocked = docked;
+      asDocked.hidden = docked || !canDock(window.innerWidth);
+      asWindow.hidden = !docked;
+      handle.hidden = !docked;
+    };
+    return { handle, asDocked, asWindow, bar: el('div', { class: 'panel-tools' }, asDocked, asWindow), draw };
+  }
+
+  window.addEventListener('resize', () => {
+    for (const one of mounted.values()) {
+      if (!one.tools) continue;
+      // Without a backdrop it is docked now.
+      if (isDockedNow(dock(), window.innerWidth) === !one.backdrop) one.tools.draw();
+      else fit(one);
+    }
+  });
+
   function unmount(kind) {
-    mounted.get(kind)?.backdrop.remove();
+    const one = mounted.get(kind);
+    if (one) lift(one);
     mounted.delete(kind);
     entries = entries.filter((entry) => entry.kind !== kind);
   }
@@ -89,16 +257,30 @@ export function createPanelHost(deps) {
   /**
    * Opens a panel on top. `opener` is the key of the control that asked for it; `send` also asks the app to read.
    * `full` shows the editor also for a spec that waits; `told` says that the server knows that the window shows it.
+   * A dockable panel that is open stays as it is, on top when it is a modal. `focus: false` leaves the focus where it
+   * is, but for a modal, which takes it.
    */
-  function open(kind, { id, opener, send = true, full, told } = {}) {
+  function open(kind, { id, opener, send = true, full, told, focus = true } = {}) {
+    const there = DOCKABLE.has(kind) ? mounted.get(kind) : undefined;
+    if (there) {
+      if (there.backdrop && topmostModal(document) !== kind) {
+        document.body.append(there.backdrop);
+        entries = [...entries.filter((entry) => entry !== there.entry), there.entry];
+        there.entry.over = beneath();
+        save();
+      }
+      if (focus || there.backdrop) there.aside.querySelector('.panel-close').focus({ preventScroll: true });
+      return;
+    }
     // Found before the panel of the same kind goes, which may hold the control.
     const from = describe(opener);
     unmount(kind);
     const entry = { kind, ...(id === undefined ? {} : { id }), opener: from, over: beneath(), ...(full ? { full } : {}), ...(told ? { told: startId() } : {}) };
     entries.push(entry);
+    if (DOCKABLE.has(kind)) saveDock(view, storage, { ...dock(), open: true });
     const { closer, panelView } = mount(entry);
     save();
-    closer.focus({ preventScroll: true });
+    if (focus || mounted.get(kind).backdrop) closer.focus({ preventScroll: true });
     if (send) panelView.send?.();
   }
 
@@ -108,9 +290,10 @@ export function createPanelHost(deps) {
     if (!panel || (id !== undefined && panel.entry.id !== id)) return;
     const active = document.activeElement;
     // Focus that is elsewhere stays where it is.
-    const held = !active || active === document.body || panel.backdrop.contains(active);
+    const held = !active || active === document.body || panel.aside.contains(active);
     if (discard) panel.panelView.closed?.();
     unmount(kind);
+    if (DOCKABLE.has(kind)) saveDock(view, storage, { open: false });
     save();
     // A failure of one of its controls moves to the status line.
     queueMicrotask(deps.drawn);
@@ -137,19 +320,27 @@ export function createPanelHost(deps) {
     apply(change, opener) {
       if (MOVED_PANELS.has(change.close)) close(change.close, { id: change.id });
       // The server opened its copy of a spec panel itself.
-      if (OPENED_BY_ANSWER.has(change.open)) open(change.open, { id: change.id, opener, send: false, full: change.full, told: change.open === 'spec' });
+      // A docked chat that an answer opens takes no focus from what the person does.
+      if (OPENED_BY_ANSWER.has(change.open)) open(change.open, { id: change.id, opener, send: false, full: change.full, told: change.open === 'spec', focus: change.open !== 'chat' });
     },
-    /** The spec that is open in this window, in the editor: '' for none, and for an answer form. */
-    openSpec() {
-      const entry = mounted.get('spec')?.entry;
-      return entry && !entry.waiting ? entry.id : '';
+    /** Puts the focus in the field of the panel `kind`, which is open. */
+    focus(kind) {
+      mounted.get(kind)?.panelView.focus?.();
     },
+    openSpec,
     /** Shows again what the window had open; called once, when the app is on the page. */
     restore() {
       if (restored) return;
       restored = true;
       const kept = view.part('panels').list;
       entries = Array.isArray(kept) ? kept.filter((entry) => MOVED_PANELS.has(entry?.kind)) : [];
+      // A window that has not chosen yet takes what the browser kept: the chat opens if it was open.
+      for (const kind of DOCKABLE) {
+        if (!MOVED_PANELS.has(kind) || view.part('dock').open !== undefined) continue;
+        const state = dock();
+        view.setPart('dock', state);
+        if (state.open && !entries.some((entry) => entry.kind === kind)) entries.push({ kind, over: beneath() });
+      }
       for (const entry of entries) mount(entry);
     },
     /** The renderer put the panel `surfaceId` on the page: the ones that were opened over it go back on top. */

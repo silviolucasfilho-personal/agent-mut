@@ -41,6 +41,7 @@ export const BROWSER_TABS: readonly string[] = ['board', 'dependencies', 'archiv
  * its title: they have no Customize button there, and the chat refuses a request to customize one.
  */
 export const BROWSER_PANELS: ReadonlyArray<{ id: string; title: string }> = [
+  { id: 'chat', title: 'Chat' },
   { id: 'settings', title: 'Settings' },
   { id: 'health', title: 'Health' },
   { id: 'langfuse', title: 'Langfuse' },

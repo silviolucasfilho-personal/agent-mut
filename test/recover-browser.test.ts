@@ -5,9 +5,9 @@ import type { Json } from '../src/a2ui/protocol.ts';
 import { Store } from '../src/core/store.ts';
 import { STALE_PAGE } from '../src/server.ts';
 import { CONNECTION_LOST, UNEXPECTED } from '../web/failures.js';
-import { CHAT, FIELD, SELECTED, closeChat, drawnAgain, listen, markApp, open, openChat, select, serve, skip, sleep, stop, withBrowser } from './browser.ts';
+import { CHAT, FIELD, SELECTED, closeChat, drawnAgain, listen, markApp, open, openChat, select, sendChat, serve, skip, sleep, stop, withBrowser } from './browser.ts';
 import type { Tab } from './browser.ts';
-import { tempProject, until } from './helpers.ts';
+import { FakeLlm, tempProject, until } from './helpers.ts';
 
 // What a page does when a request is refused, slow or unanswered, when another project takes over its port, and two
 // projects in one browser. A restart under an open page is in test/restart-browser.test.ts.
@@ -36,12 +36,21 @@ const BREAK_CLOSE = `(real, url, options, action) => {
   return real(url, { ...options, body: options.body.replace(action.startId, 'another') });
 }`;
 
+/** A panel that the server draws: closing it is sent to the server. */
+const GENERATED = `document.querySelector('[data-surface-type="gen_test"]')`;
+const generate = async (server: Awaited<ReturnType<typeof serve>>, tab: Tab): Promise<void> => {
+  server.app.surfaces.create('gen_test', [{ id: 'root', component: 'Text', text: 'A screen' }]);
+  await tab.wait(GENERATED);
+};
+const closeGenerated = (tab: Tab): Promise<unknown> => tab.run(`${GENERATED}.querySelector('.panel-close').click()`);
+const chatSaid = (dir: string, text: string): boolean => new Store(dir).chatMessages().some((message) => message.text === text);
+
 test('a click that waits for a pending close keeps the start id it was made in', { skip, timeout: 60_000 }, async () => {
   const dir = tempProject();
   let server = await serve(dir);
   await withBrowser([() => server.stop()], async (browser) => {
     const tab = await open(browser, server.url);
-    await openChat(tab, 'x');
+    await generate(server, tab);
     // The closes are held back, so that the click waits for them while the page recovers.
     await tab.run('window.agentMutLimits.answerMs = 20000');
     await wrapFetch(
@@ -51,7 +60,7 @@ test('a click that waits for a pending close keeps the start id it was made in',
         return new Promise((resolve, reject) => (window.held ??= []).push(() => real(url, options).then(resolve, reject)));
       }`,
     );
-    await closeChat(tab);
+    await closeGenerated(tab);
     await tab.run(`document.querySelector('[data-key="health_button|"]').click()`);
     await markApp(tab);
     await server.stop();
@@ -78,22 +87,22 @@ test('a refused or failed close stays closed through recovery, a restart and a r
         await tab.wait(`window.marker === undefined && document.querySelector('#app [role=tablist]')`);
       };
       const closeThatIsNotTaken = async (): Promise<void> => {
-        await openChat(tab, 'x');
+        await generate(server, tab);
         await wrapFetch(tab, BREAK_CLOSE);
         await tab.run(`window.mode = ${JSON.stringify(mode)}`);
         await markApp(tab);
-        await closeChat(tab);
+        await closeGenerated(tab);
         await drawnAgain(tab);
         await sleep(500);
-        assert.equal(await tab.run(`!${CHAT}`), true, `${mode}: closed after the recovery`);
-        assert.equal(server.app.surfaces.has('chat'), true, `${mode}: the server has not closed it`);
+        assert.equal(await tab.run(`!${GENERATED}`), true, `${mode}: closed after the recovery`);
+        assert.equal(server.app.surfaces.has('gen_test'), true, `${mode}: the server has not closed it`);
       };
 
       // A reload while the server still has the panel: the close is sent again.
       await closeThatIsNotTaken();
       await reload();
-      await until(() => !server.app.surfaces.has('chat'));
-      assert.equal(await tab.run(`!${CHAT}`), true);
+      await until(() => !server.app.surfaces.has('gen_test'));
+      assert.equal(await tab.run(`!${GENERATED}`), true);
 
       // A restart, then a reload.
       await closeThatIsNotTaken();
@@ -102,13 +111,13 @@ test('a refused or failed close stays closed through recovery, a restart and a r
       server = await serve(dir, server.port);
       await drawnAgain(tab);
       await sleep(500);
-      assert.equal(await tab.run(`!${CHAT}`), true, `${mode}: closed after the restart`);
+      assert.equal(await tab.run(`!${GENERATED}`), true, `${mode}: closed after the restart`);
       await reload();
       await sleep(500);
-      assert.equal(await tab.run(`!${CHAT}`), true);
-      assert.equal(server.app.surfaces.has('chat'), false);
-      await openChat(tab, 'open again');
-      assert.equal(server.app.surfaces.has('chat'), true);
+      assert.equal(await tab.run(`!${GENERATED}`), true);
+      assert.equal(server.app.surfaces.has('gen_test'), false);
+      // It can be opened again.
+      await generate(server, tab);
     });
   }
 });
@@ -247,26 +256,34 @@ test("a closed agent panel is closed on the server and stays closed after a relo
   });
 });
 
-test('a chat message that is refused goes back into the field',{ skip, timeout: 60_000 }, async () => {
-  const server = await serve(tempProject());
+test('a chat message that is refused stays in the field, and can be sent again', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const server = await serve(dir);
   await withBrowser([server.stop], async (browser) => {
     const tab = await open(browser, server.url);
     await openChat(tab, 'not taken');
     await wrapFetch(
       tab,
-      `(real, url, options, action) => real(url, action?.name === 'chat.send' ? { ...options, body: options.body.replace(action.startId, 'another') } : options)`,
+      `(real, url, options, action) => real(url, action?.name === 'chat.send' && !window.takes ? { ...options, body: options.body.replace(action.startId, 'another') } : options)`,
     );
     await markApp(tab);
-    // Enter empties the field as it sends.
-    await tab.run(`${FIELD}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
+    await tab.clickAt(FIELD);
+    await tab.wait(`document.activeElement === ${FIELD}`);
+    await tab.press('Enter');
     await tab.wait(note(STALE_PAGE));
     await drawnAgain(tab);
     assert.equal(await tab.run(`${FIELD}.value`), 'not taken');
+    assert.equal(chatSaid(dir, 'not taken'), false);
+
+    await tab.run('window.takes = true');
+    await sendChat(tab);
+    await until(() => chatSaid(dir, 'not taken'), { timeoutMs: 10_000 });
+    await tab.wait(`${FIELD}.value === ''`, 10_000);
   });
 });
 
 test('a slow answer that is in time starts no recovery', { skip, timeout: 60_000 }, async () => {
-  const server = await serve(tempProject());
+  const server = await serve(tempProject(), 0, new FakeLlm([{ reply: 'Yes.', lookups: [], proposals: [], screen: { title: '', components: [] }, openScreen: '', operations: [] }]));
   await withBrowser([server.stop], async (browser) => {
     const tab = await open(browser, server.url);
     await tab.run('window.agentMutLimits.answerMs = 5000');
@@ -276,6 +293,8 @@ test('a slow answer that is in time starts no recovery', { skip, timeout: 60_000
     );
     await markApp(tab);
     await openChat(tab, 'slow');
+    await sendChat(tab);
+    await tab.wait(`${CHAT}.textContent.includes('Yes.') && ${FIELD}.value === ''`, 10_000);
     await sleep(1500);
     assert.equal(await tab.run(`document.querySelector('#app .surface').dataset.old`), '1', 'not drawn again');
     assert.equal(await tab.run(`document.querySelectorAll('.failure-note').length`), 0);
@@ -296,7 +315,8 @@ test('a second tab notices a restart without a click', { skip, timeout: 60_000 }
     await drawnAgain(second);
     await sleep(500);
     await openChat(second, 'after');
-    assert.equal(server.app.surfaces.has('chat'), true);
+    await sendChat(second);
+    await until(() => chatSaid(dir, 'after'), { timeoutMs: 10_000 });
     assert.equal(await second.run(note(STALE_PAGE)), false, 'not refused');
     assert.deepEqual([...first.errors, ...second.errors], []);
   });
@@ -317,7 +337,8 @@ test('a tab that takes over the stream notices a restart', { skip, timeout: 60_0
     await drawnAgain(second);
     await sleep(500);
     await openChat(second, 'after');
-    assert.equal(server.app.surfaces.has('chat'), true);
+    await sendChat(second);
+    await until(() => chatSaid(dir, 'after'), { timeoutMs: 10_000 });
     assert.equal(await second.run(note(STALE_PAGE)), false, 'not refused');
   });
 });
@@ -329,12 +350,16 @@ test('a click before the stream is back is refused, and the page recovers', { sk
     const tab = await open(browser, server.url);
     await server.stop();
     server = await serve(dir, server.port);
-    await tab.run(`document.querySelector('[data-key="chat_button|"]').click()`);
+    await tab.run(`(() => { const field = document.querySelector('[data-key="ask_prompt|"]'); field.value = 'again'; field.dispatchEvent(new Event('input')); })()`);
+    const ask = `document.querySelector('[data-key="ask_button|"]').click()`;
+    await tab.run(ask);
     await tab.wait(note(STALE_PAGE));
-    assert.equal(server.app.surfaces.has('chat'), false, 'nothing was done');
+    assert.equal(chatSaid(dir, 'again'), false, 'nothing was done');
+    assert.equal(await tab.run(`!${CHAT}`), true);
     await sleep(1500);
-    await openChat(tab, 'again');
-    assert.equal(server.app.surfaces.has('chat'), true);
+    await tab.run(ask);
+    await until(() => chatSaid(dir, 'again'), { timeoutMs: 10_000 });
+    await tab.wait(CHAT, 10_000);
   });
 });
 
@@ -348,12 +373,10 @@ test('closing works with the server stopped, and the panel stays closed', { skip
       await server.stop();
       await closeChat(tab);
       assert.equal(await tab.run(`!${CHAT}`), true, 'at once');
-      await tab.wait(note(CONNECTION_LOST));
 
       server = await serve(dir, server.port);
       await sleep(2000);
       assert.equal(await tab.run(`!${CHAT}`), true);
-      assert.equal(server.app.surfaces.has('chat'), false);
       await tab.navigate(server.url);
       await tab.wait(`document.querySelector('#app [role=tablist]')`);
       await sleep(500);
@@ -371,6 +394,7 @@ test('a server that does not answer is said, the page is kept, and it recovers w
     const tab = await open(browser, server.url);
     await openChat(tab, 'waiting');
     await tab.run('window.marker = 1');
+    await markApp(tab);
     await server.stop();
     await listen(hung, server.port);
     await select(tab, 'Flow');
@@ -381,7 +405,9 @@ test('a server that does not answer is said, the page is kept, and it recovers w
 
     await stop(hung);
     server = await serve(dir, server.port);
-    await until(() => server.app.surfaces.has('chat'), { timeoutMs: 10_000 });
+    await drawnAgain(tab);
+    await sendChat(tab);
+    await until(() => chatSaid(dir, 'waiting'), { timeoutMs: 10_000 });
     assert.equal(await tab.run(SELECTED), 'Flow');
     assert.equal(await tab.run('window.marker'), 1);
   });
@@ -409,7 +435,6 @@ test('another project on the same port gets nothing of the first one', { skip, t
     await tab.wait(`window.marker === undefined && ${SELECTED} === 'Board'`, 10_000);
     await sleep(500);
     assert.equal(await tab.run(`!${CHAT}`), true);
-    assert.equal(server.app.surfaces.has('chat'), false);
     await tab.run(`document.querySelector('[data-key="chat_button|"]').click()`);
     await tab.wait(FIELD);
     assert.equal(await tab.run(`${FIELD}.value`), '');
@@ -425,10 +450,12 @@ test('two projects in one browser keep their chat, tabs and panels apart', { ski
     await select(first, 'Flow');
     const second = await open(browser, two.url);
     await select(second, 'Agents');
-    // A second tab of each, opened after the first is connected: it reads the chat of its own project.
+    // A second tab of each, opened after the first is connected: the chat is open as its own project left it. The draft
+    // is the window's own.
     const firstAgain = await open(browser, one.url);
     const secondAgain = await open(browser, two.url);
-    await firstAgain.wait(`${FIELD}?.value === 'of one'`);
+    await firstAgain.wait(FIELD);
+    assert.equal(await firstAgain.run(`${FIELD}.value`), '');
     await sleep(500);
     for (const tab of [second, secondAgain]) assert.equal(await tab.run(`!${CHAT}`), true);
     assert.equal(await first.run(SELECTED), 'Flow');

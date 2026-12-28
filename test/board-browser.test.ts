@@ -7,7 +7,7 @@ import { readRules } from '../src/core/flow.ts';
 import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { CHAT, SELECTED, closeChat, drawnAgain, markApp, open, openChat, select, serve, skip, sleep, withBrowser } from './browser.ts';
 import type { Browser, Tab } from './browser.ts';
-import { tempProject, until } from './helpers.ts';
+import { tempProject } from './helpers.ts';
 
 // The Board of the web app, drawn by web/board.js from the JSON API.
 
@@ -278,7 +278,6 @@ for (const width of [800, 1200]) {
       assert.equal(await tab.run(SELECTED), 'Board');
       await closeChat(tab);
       await tab.wait(`!${CHAT}`);
-      await until(() => !server.app.surfaces.has('chat'));
       assert.deepEqual(await tab.run(where), expected);
 
       // The stream of the new start: a later change still appears.

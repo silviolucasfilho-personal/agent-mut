@@ -337,6 +337,7 @@ export async function customize(context: Context, screen: string, request: strin
       const handOff = Symbol(screen);
       dashboard.answerCustomize(screen, { text, chat: true, windowId, handOff, ...(failure ? { failed: true } : {}), ...held });
       dashboard.openChat();
+      context.show?.({ open: 'chat' });
       // A failure that the row holds is not said in the status line too.
       if (!failure) dashboard.status(text);
       // What became of it takes the place of "I asked", unless the row has moved on by then. The chat's own limit on

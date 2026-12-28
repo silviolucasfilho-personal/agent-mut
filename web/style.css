@@ -95,6 +95,22 @@ body {
   touch-action: none;
 }
 
+/* The panel host's docked panel: the handle is inside the edge, where the column's scrolling does not clip it. */
+.docked-panel.hosted-dock > .dock-handle {
+  left: 0;
+}
+
+.dock-handle:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+/* *Dock* and *Open as window*, left of the close control. */
+.panel-tools {
+  display: flex;
+  gap: 8px;
+  margin: 0 40px 10px 0;
+}
+
 @media (max-width: 900px) {
   #layout {
     flex-direction: column-reverse;

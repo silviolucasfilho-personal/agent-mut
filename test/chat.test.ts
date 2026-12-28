@@ -1040,6 +1040,18 @@ const showing = (components: unknown[], title = 'Specs in Review') => ({ reply: 
 /** The generated surfaces open now. */
 const generatedOf = (surfaces: Surfaces): string[] => surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
 
+test('a message of a browser window opens no generated screen, and an answer that is only a screen is kept without text', async () => {
+  const llm = new FakeLlm([showing(table), { ...showing(table), reply: '' }]);
+  const { store, surfaces, runtime } = workspace({ llm });
+  for (const text of ['Show the specs.', 'And again.']) {
+    await runtime.dispatch({ name: 'chat.send', context: { text }, host: true });
+    await settle();
+  }
+  const answers = store.chatMessages().filter((one) => one.role === 'assistant');
+  assert.deepEqual(answers.map((one) => [one.text, one.screen !== undefined, one.failed === true]), [['The table lists the specs in Review.', true, false], ['', true, false]]);
+  assert.deepEqual(generatedOf(surfaces), []);
+});
+
 test('every property of the chat schema is required, also in the items of its lists and in the screen; the operations are the Ask box\'s', async () => {
   const llm = new FakeLlm([{ reply: 'Fine.' }]);
   const { act } = workspace({ llm });
