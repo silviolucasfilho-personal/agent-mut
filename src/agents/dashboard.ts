@@ -214,7 +214,8 @@ export class Dashboard {
   /** The tab the renderer says is open; the chat sends it with a message. Unknown until the renderer reports it. */
   private viewingTab: string | undefined;
   /** Whether the context chip was removed for the message being written; it is back after that message is sent. */
-  private contextRemoved = false;
+  /** The windows that removed the chip for the message they are writing; '' is everything but a browser window. */
+  private readonly contextRemoved = new Set<string>();
   /** The chat's History list: whether it is open, and the conversation whose Delete waits for a confirmation. */
   private historyOpen = false;
   private historyToDelete: string | undefined;
@@ -934,25 +935,25 @@ export class Dashboard {
     };
   }
 
-  /** The context of the message being sent, or undefined when its chip was removed; the chip is back for the next one. */
-  takeChatContext(named?: string): ChatAbout | undefined {
-    const about = this.contextRemoved ? undefined : this.chatContext(named);
-    if (this.contextRemoved) {
-      this.contextRemoved = false;
-      this.refreshChatContext();
-    }
-    return about;
+  /**
+   * The context of the message that the window `windowId` sends, or undefined when it removed its chip; the chip is back
+   * for its next one.
+   */
+  takeChatContext(named?: string, windowId = ''): ChatAbout | undefined {
+    if (!this.contextRemoved.delete(windowId)) return this.chatContext(named);
+    this.refreshChatContext();
+    return undefined;
   }
 
-  /** Removes the chip, for the message being written only. */
-  removeChatContext(): void {
-    this.contextRemoved = true;
+  /** Removes the chip of the window `windowId`, for the message being written there only. */
+  removeChatContext(windowId = ''): void {
+    this.contextRemoved.add(windowId);
     this.refreshChatContext();
   }
 
   /** The chip of a window that has the spec `named` open ('' for none): '' when it was removed or nothing is known. */
-  chatContextLabel(named: string): string {
-    return this.contextRemoved ? '' : (this.chatContext(named)?.label ?? '');
+  chatContextLabel(named: string, windowId = ''): string {
+    return this.contextRemoved.has(windowId) ? '' : (this.chatContext(named)?.label ?? '');
   }
 
   /**
@@ -1480,7 +1481,7 @@ export class Dashboard {
         return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text, about: m.about?.label ?? '', read, screen, save, opened, proposals };
       }),
       // The chip of what the next message is about; empty when it was removed or nothing is known.
-      context: !this.contextRemoved && this.chatContext() ? [{ label: this.chatContext()!.label }] : [],
+      context: !this.contextRemoved.has('') && this.chatContext() ? [{ label: this.chatContext()!.label }] : [],
       // The name prompt of the Save screen that was pressed.
       saveAs: this.savingScreen !== undefined ? [{ message: this.savingScreen }] : [],
       // The saved screens as one-click buttons under the conversation; none when no screen is saved.

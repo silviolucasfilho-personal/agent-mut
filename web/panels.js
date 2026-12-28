@@ -137,19 +137,48 @@ export function createPanelHost(deps) {
     one.backdrop = undefined;
   }
 
+  /** What scrolls inside `node`, to put it back once the node is on the page again. */
+  function keptScrolls(node) {
+    const scrolls = [...node.querySelectorAll('*')].filter((one) => one.scrollTop > 0).map((one) => [one, one.scrollTop]);
+    return () => {
+      for (const [one, top] of scrolls) one.scrollTop = top;
+    };
+  }
+
   /** The person docked a modal panel, or opened a docked one as a window. What it shows stays the same node. */
   function setDocked(one, docked) {
     saveDock(view, storage, { docked });
-    const scrolls = [...one.aside.querySelectorAll('*')].filter((node) => node.scrollTop > 0).map((node) => [node, node.scrollTop]);
+    const scrollBack = keptScrolls(one.aside);
     lift(one);
     // A panel that becomes a modal is on top.
     entries = [...entries.filter((entry) => entry !== one.entry), one.entry];
     one.entry.over = beneath();
     place(one);
-    for (const [node, top] of scrolls) node.scrollTop = top;
+    scrollBack();
     save();
     // The control that was pressed is gone: its counterpart takes the focus.
     (docked ? one.tools.asWindow : one.tools.asDocked).focus({ preventScroll: true });
+  }
+
+  /**
+   * The window got too narrow for a docked panel, or wide enough again: the panel is placed anew. As a dialog it goes
+   * under the ones that are open, which were over the docked panel.
+   */
+  function fit(one) {
+    const held = one.aside.contains(document.activeElement) ? document.activeElement : null;
+    const scrollBack = keptScrolls(one.aside);
+    lift(one);
+    entries = [one.entry, ...entries.filter((entry) => entry !== one.entry)];
+    one.entry.over = [];
+    place(one);
+    const lowest = [...document.body.children].find((node) => node.classList.contains('modal-backdrop'));
+    if (one.backdrop && lowest !== one.backdrop) lowest.before(one.backdrop);
+    scrollBack();
+    save();
+    const closer = one.aside.querySelector('.panel-close');
+    if (held) (held.hidden ? closer : held).focus({ preventScroll: true });
+    // A dialog takes the focus, unless another is over it.
+    else if (one.backdrop && topmostModal(document) === one.entry.kind) closer.focus({ preventScroll: true });
   }
 
   /** The controls of a dockable panel: the handle that sets its width, *Dock* and *Open as window*. */
@@ -210,7 +239,12 @@ export function createPanelHost(deps) {
   }
 
   window.addEventListener('resize', () => {
-    for (const { tools } of mounted.values()) tools?.draw();
+    for (const one of mounted.values()) {
+      if (!one.tools) continue;
+      // Without a backdrop it is docked now.
+      if (isDockedNow(dock(), window.innerWidth) === !one.backdrop) one.tools.draw();
+      else fit(one);
+    }
   });
 
   function unmount(kind) {

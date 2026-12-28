@@ -475,11 +475,13 @@ const namesProposal = (answer: unknown): boolean => {
 
 /**
  * The proposal that `chat.accept` and `chat.dismiss` name by `message` and `proposal` (indices in the current
- * conversation, as the panel counts them), when it is still open; otherwise the refusal. Like `spec.create`, it
- * asks for no role: every user may create a spec.
+ * conversation, as the panel counts them), when it is still open; otherwise the refusal. A browser window also sends
+ * the `conversation` it shows, and the indices of another one name nothing. Like `spec.create`, it asks for no role:
+ * every user may create a spec.
  */
 function openProposal(store: Store, input: JsonObject): { message: number; proposal: number; found: ChatProposal } {
-  const { message, proposal } = input;
+  const { message, proposal, conversation } = input;
+  if (conversation !== undefined && conversation !== store.currentChat) throw new Refusal(NO_PROPOSAL);
   if (typeof message !== 'number' || typeof proposal !== 'number' || !Number.isInteger(message) || !Number.isInteger(proposal)) throw new Refusal(NO_PROPOSAL);
   const found = store.chatMessages()[message]?.proposals?.[proposal];
   if (!found) throw new Refusal(NO_PROPOSAL);
@@ -511,6 +513,8 @@ interface Waiting {
   textOnly?: boolean;
   /** The spec that the sending window named ('' for none); undefined for a message that is about the server's. */
   spec?: string;
+  /** The window that sent it, whose removed chip is its own. */
+  windowId?: string;
 }
 
 /**
@@ -566,6 +570,8 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
   const fromAskBox = queued ? queued.textOnly === true : context.host === true && input.from === FROM_HEADER;
   // A request of a browser window names the spec that is open there; every other message is about the server's.
   const named = queued ? queued.spec : context.host ? textOf(input, 'spec', 60) : undefined;
+  // A message that waited is still that of the window that sent it, not of the one whose answer it waited for.
+  const windowId = queued ? queued.windowId : context.windowId;
   const text = typeof input.text === 'string' ? input.text.trim() : '';
   if (!text) throw new Refusal('Type a message.');
   if (text.length > MAX_MESSAGE) throw new Refusal('The message is longer than 4,000 characters.');
@@ -573,7 +579,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
   // when the answer ends (see the `finally` below).
   if (store.chatBusy) {
     if (store.chatQueue.length >= MAX_QUEUED) throw new Refusal(CHAT_QUEUE_FULL);
-    store.queueChatMessage(text, { handOff, show: context.show, textOnly: fromAskBox, spec: named } satisfies Waiting);
+    store.queueChatMessage(text, { handOff, show: context.show, textOnly: fromAskBox, spec: named, windowId } satisfies Waiting);
     if (store.origin) store.log('chat', 'was sent a message, which waits its turn');
     // A handed message came from no field of the chat.
     if (handOff) {
@@ -613,7 +619,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
     const window = conversationWindow(resent ? earlier.slice(0, end - 1) : earlier);
     // What the user has in view, unless the chip was removed (then it is back for the next message). Try again
     // sends the context the request already had.
-    const about = handOff ? handOff.about : resent ? last?.about : dashboard.takeChatContext(named);
+    const about = handOff ? handOff.about : resent ? last?.about : dashboard.takeChatContext(named, windowId);
     // Try again of a handed message is still a handed one.
     const handed = handOff !== undefined || (resent && last?.handed === true);
     // Try again of a message of the Ask box is still one.
@@ -913,7 +919,7 @@ export const chatAgent: Agent = {
       dashboard.status('Nothing was changed.');
     },
     // The chip of the message being written: removed for that message only.
-    removeContext: (_input, { dashboard }) => dashboard.removeChatContext(),
+    removeContext: (_input, { dashboard, windowId }) => dashboard.removeChatContext(windowId),
     // The renderer says which tab is open; the chat sends it with each message.
     context: (input, { dashboard, windowId }) => dashboard.setViewingTab(textOf(input, 'tab', 40), windowId),
     // Save screen under an answer: without a `name` it asks for one in the panel; with one it saves, without opening the screen.

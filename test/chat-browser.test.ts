@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { GENERATED_PREFIX } from '../src/agents/dashboard.ts';
+import { NO_PROPOSAL, PROPOSAL_ADDED, PROPOSAL_DISMISSED } from '../src/agents/chat.ts';
+import { CHAT_IDEA, CHAT_SUGGESTIONS, GENERATED_PREFIX } from '../src/agents/dashboard.ts';
 import { Store } from '../src/core/store.ts';
-import { SCREEN_ONLY } from '../web/chat-view.js';
+import { ViewStore, viewsDir } from '../src/core/views.ts';
+import { DELETE_QUESTION, SCREEN_ONLY, STOPPED } from '../web/chat-view.js';
 import { CHAT, FIELD, open, serve, skip, withBrowser } from './browser.ts';
 import type { Tab } from './browser.ts';
 import { FakeLlm, tempProject, until } from './helpers.ts';
@@ -301,7 +303,262 @@ test('the chat docks and opens as a window, keeps its width over a reload, and c
   });
 });
 
-test('the spec panel over the docked chat keeps Tab inside, takes Escape and returns the focus', { skip, timeout: 60_000 }, async () => {
+test('a docked chat becomes a dialog when the window narrows, and is docked again when it widens', { skip, timeout: 90_000 }, async () => {
+  const dir = tempProject();
+  const { id } = new Store(dir).createSpec({ title: 'Login' });
+  const server = await serve(dir);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    const docked = `${CHAT}?.parentElement.id === 'panels'`;
+    const modal = `${CHAT}?.parentElement.classList.contains('modal-backdrop')`;
+    /** Whether the handle, *Open as window* and *Dock* show, what the field holds and whether it has the focus. */
+    const controls = `[...['chat_resize|', 'chat_window|', 'chat_dock|'].map((key) => ${CHAT}.querySelector('[data-key="' + key + '"]').offsetParent !== null), ${FIELD}.value, document.activeElement === ${FIELD}]`;
+    const topmost = `[...document.body.children].filter((node) => node.classList.contains('modal-backdrop')).at(-1)?.dataset.surfaceId`;
+    await openTheChat(tab);
+    await tab.wait(docked);
+    await write(tab, 'kept');
+
+    await tab.resize(800);
+    await tab.wait(modal);
+    assert.deepEqual(await tab.run(controls), [false, false, false, 'kept', true]);
+    await tab.resize(1200);
+    await tab.wait(docked);
+    assert.deepEqual(await tab.run(controls), [true, true, false, 'kept', true]);
+
+    // A dialog that was open over the docked chat stays over it.
+    await openCard(tab, id);
+    await tab.resize(800);
+    await tab.wait(modal);
+    assert.deepEqual(await tab.run(`[${topmost}, ${spec}.contains(document.activeElement)]`), ['spec', true]);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+/** Keeps the window from reading the chat again until `window.release()`: what it shows gets old. */
+const HOLD_READS = `(() => {
+  const real = window.fetch;
+  const held = [];
+  window.fetch = (url, options) => String(url).startsWith('/api/areas/chat') ? new Promise((resolve) => held.push(() => resolve(real(url, { cache: 'no-store' })))) : real(url, options);
+  window.release = () => { window.fetch = real; held.splice(0).forEach((go) => go()); };
+})()`;
+
+test('a press that came too late, on a proposal another window settled, is explained beside that proposal', { skip, timeout: 90_000 }, async () => {
+  const dir = tempProject();
+  const proposed = [{ title: 'Export data', body: 'Export.' }, { title: 'Import data', body: 'Import.' }];
+  const server = await serve(dir, 0, new FakeLlm([answer('Two proposed.', { proposals: proposed })]));
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    const late = await open(browser, server.url);
+    await openTheChat(tab);
+    await openTheChat(late);
+    await say(tab, 'Two specs.');
+    for (const window of [tab, late]) await window.wait(`${proposals} === 2`, 10_000);
+
+    await late.run(HOLD_READS);
+    await press(tab, offered('apply', 0));
+    await tab.wait(`${proposals} === 1`, 10_000);
+    await press(tab, offered('dismiss', 0));
+    await tab.wait(`${proposals} === 0`, 10_000);
+    assert.deepEqual(states(dir), ['added', 'dismissed']);
+
+    await press(late, offered('apply', 0));
+    await late.wait(`${beside(offered('apply', 0))}.includes(${JSON.stringify(PROPOSAL_ADDED)})`, 10_000);
+    await press(late, offered('dismiss', 1));
+    await late.wait(`${beside(offered('dismiss', 1))}.includes(${JSON.stringify(PROPOSAL_DISMISSED)})`, 10_000);
+
+    // Drawn again, without the buttons: both stay in the chat, with their proposals.
+    await late.run('window.release()');
+    await late.wait(`${proposals} === 0 && ${CHAT}.querySelectorAll('.failure-note').length === 2`, 10_000);
+    assert.equal(await late.run(notes), 2);
+    assert.equal(await tab.run(notes), 0);
+    assert.equal(new Store(dir).specs().length, 1);
+    assert.deepEqual([...tab.errors, ...late.errors], []);
+  });
+});
+
+test('Apply in a window that still shows another conversation is refused, and takes no proposal of the current one', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const made = new Store(dir);
+  const conversation = (day: number, title: string): string => {
+    const id = made.newChat(new Date(Date.UTC(2026, 0, day)));
+    made.addChatMessage({ role: 'assistant', text: 'An idea.', time: new Date().toISOString(), proposals: [{ title, body: '', state: 'open' }] });
+    return id;
+  };
+  const first = conversation(1, 'Of the first');
+  conversation(2, 'Of the second');
+  const server = await serve(dir);
+  const { store } = server.app.runtime.context;
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    await openTheChat(tab);
+    await tab.wait(has('Of the second'), 10_000);
+    await tab.run(HOLD_READS);
+    store.openChat(first);
+
+    await press(tab, offered('apply', 0));
+    await tab.wait(`${beside(offered('apply', 0))}.includes(${JSON.stringify(NO_PROPOSAL)})`, 10_000);
+    assert.deepEqual([store.specs().length, store.chatMessages()[0]!.proposals![0]!.state], [0, 'open']);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('"Remove" on the About chip is for the window that pressed it, also when another one sends first', { skip, timeout: 90_000 }, async () => {
+  const dir = tempProject();
+  const server = await serve(dir, 0, new FakeLlm([answer('First answer.'), answer('Second answer.')]));
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    const other = await open(browser, server.url);
+    const chip = control('chat_context_remove|');
+    await openTheChat(tab);
+    await openTheChat(other);
+    await press(tab, chip);
+    await tab.wait(`!${chip}`, 10_000);
+
+    await say(other, 'From the other.');
+    await other.wait(`${has('First answer.')} && !!${chip}`, 10_000);
+    await say(tab, 'From this one.');
+    // The chip is back for the next message.
+    await tab.wait(`${has('Second answer.')} && !!${chip}`, 10_000);
+    assert.deepEqual(asked(dir).map((message) => [message.text, message.about !== undefined]), [['From the other.', true], ['From this one.', false]]);
+    assert.deepEqual([...tab.errors, ...other.errors], []);
+  });
+});
+
+test('History deletes a conversation only once it is confirmed', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const made = new Store(dir);
+  const first = made.newChat(new Date(Date.UTC(2026, 0, 1)));
+  made.addChatMessage({ role: 'user', text: 'The old one', time: new Date().toISOString() });
+  made.newChat(new Date(Date.UTC(2026, 0, 2)));
+  made.addChatMessage({ role: 'user', text: 'The new one', time: new Date().toISOString() });
+  const server = await serve(dir);
+  const kept = (): boolean => new Store(dir).chatList().some((one) => one.id === first);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    const remove = control(`chat_delete_${first}|`);
+    const cancel = control(`chat_keep_${first}|`);
+    await openTheChat(tab);
+    await press(tab, control('chat_history_button|'));
+    await press(tab, remove);
+    await tab.wait(`${has(DELETE_QUESTION)} && !!${cancel}`, 10_000);
+    await press(tab, cancel);
+    await tab.wait(`!${has(DELETE_QUESTION)} && !${cancel}`, 10_000);
+    assert.equal(kept(), true);
+
+    await press(tab, remove);
+    await tab.wait(`${has(DELETE_QUESTION)} && !!${cancel}`, 10_000);
+    await press(tab, remove);
+    await tab.wait(`!${remove}`, 10_000);
+    assert.equal(kept(), false);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('Stop ends the answer, and keeps nothing of it', { skip, timeout: 60_000 }, async () => {
+  /** A model that never answers. */
+  class Silent extends FakeLlm {
+    override async json(request: Parameters<FakeLlm['json']>[0]): Promise<unknown> {
+      this.requests.push(request);
+      return new Promise(() => {});
+    }
+  }
+  const dir = tempProject();
+  const llm = new Silent();
+  const server = await serve(dir, 0, llm);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    await openTheChat(tab);
+    await say(tab, 'Think about it.');
+    await press(tab, control('chat_stop|'));
+    await tab.wait(`${has(STOPPED)} && !${control('chat_stop|')}`, 10_000);
+    assert.equal(llm.requests[0]!.signal?.aborted, true);
+    assert.equal(new Store(dir).chatMessages().length, 1);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('Try again resends the request of a failed answer, without adding it again', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  // Nothing is queued, so the first call fails.
+  const llm = new FakeLlm();
+  const server = await serve(dir, 0, llm);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    await openTheChat(tab);
+    await say(tab, 'Try me.');
+    await tab.wait(`!!${control('chat_retry|')}`, 10_000);
+    llm.answers.push(answer('Now it works.'));
+    await press(tab, control('chat_retry|'));
+    await tab.wait(`${has('Now it works.')} && !${control('chat_retry|')}`, 10_000);
+    assert.deepEqual(asked(dir).map((message) => message.text), ['Try me.']);
+    assert.equal(llm.requests.length, 2);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('the suggestions, "I have an idea" and both buttons of a saved screen do what they say', { skip, timeout: 90_000 }, async () => {
+  const dir = tempProject();
+  const components = [{ id: 'root', component: 'Text', text: 'A saved screen body' }];
+  const saved = new ViewStore(viewsDir(new Store(dir).dir)).save({ name: 'Specs table', source: 'chat', components });
+  const server = await serve(dir, 0, new FakeLlm([answer('Nothing is blocked.'), answer('Here it is.', { openScreen: 'Specs table' })]));
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    const screen = `document.querySelector('[data-surface-type^="${GENERATED_PREFIX}"]')`;
+    const shows = async (): Promise<void> => {
+      await tab.wait(`${screen}?.textContent.includes('A saved screen body')`, 10_000);
+      await press(tab, `${screen}?.querySelector('.panel-close')`);
+      await tab.wait(`!${screen}`, 10_000);
+    };
+    await openTheChat(tab);
+
+    await press(tab, control('chat_idea|'));
+    await tab.wait(`${FIELD}.value === ${JSON.stringify(CHAT_IDEA.fill)} && document.activeElement === ${FIELD}`);
+    assert.equal(asked(dir).length, 0);
+
+    await press(tab, control(`chat_screen_${saved.id}|`));
+    await shows();
+    assert.equal(asked(dir).length, 0);
+
+    await press(tab, control('chat_suggestion_0|'));
+    await tab.wait(has('Nothing is blocked.'), 10_000);
+    assert.deepEqual(asked(dir).map((message) => message.text), [CHAT_SUGGESTIONS[0]]);
+
+    // The answer opens the saved screen itself; its button opens it again.
+    await say(tab, 'Open my table.');
+    await shows();
+    await press(tab, `${CHAT}?.querySelector('[data-key^="chat_saved_"]')`);
+    await shows();
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('Arrow up in the empty field brings the last message back, and a redraw keeps the field', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const server = await serve(dir, 0, new FakeLlm([answer('Yes.')]));
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    await openTheChat(tab);
+    await write(tab, 'first');
+    await tab.run(`${FIELD}.dataset.mark = '1'`);
+    await tab.press('Enter');
+    await tab.wait(`${has('Yes.')} && ${FIELD}.value === ''`, 10_000);
+    assert.equal(await tab.run(`${FIELD}.dataset.mark`), '1');
+
+    await press(tab, FIELD);
+    await tab.wait(`document.activeElement === ${FIELD}`);
+    await keyDown(tab, 'ArrowUp');
+    assert.equal(await tab.run(`${FIELD}.value`), 'first');
+    assert.equal(asked(dir).length, 1);
+
+    // What was put back is the draft.
+    await tab.run('window.marker = 1');
+    await tab.navigate(server.url);
+    await tab.wait(`window.marker === undefined && ${FIELD}?.value === 'first'`, 10_000);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('the spec panel over the docked chat keeps Tab inside, takes Escape and returns the focus',{ skip, timeout: 60_000 }, async () => {
   const dir = tempProject();
   const { id } = new Store(dir).createSpec({ title: 'Login' });
   const server = await serve(dir);

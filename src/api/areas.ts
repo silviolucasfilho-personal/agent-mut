@@ -327,7 +327,8 @@ function dependencies({ store }: ApiContext) {
 
 /**
  * The chat. `?spec=` names the spec that is open in the asking window: `about` is then what its next message is sent
- * with. A screen of an answer is not held here, only that there was one (`hadScreen`).
+ * with. `?window=` names that window, which may have removed its own chip. A screen of an answer is not held here, only
+ * that there was one (`hadScreen`).
  */
 function chat({ store, dashboard }: ApiContext, query: URLSearchParams) {
   const first = store.flow.columns[0]?.title ?? 'Backlog';
@@ -363,7 +364,7 @@ function chat({ store, dashboard }: ApiContext, query: URLSearchParams) {
     // The suggestion that fills the field with `fill` instead of sending.
     idea: { text: CHAT_IDEA.text, fill: CHAT_IDEA.fill },
     // Without a dashboard, as where the area is read on its own, there is no context and no saved screen.
-    about: free(dashboard?.chatContextLabel(query.get('spec') ?? '') ?? ''),
+    about: free(dashboard?.chatContextLabel(query.get('spec') ?? '', query.get('window') ?? '') ?? ''),
     savedScreens: (dashboard?.screenSuggestions() ?? []).map((screen) => ({ id: screen.id, label: free(screen.label) })),
   };
 }

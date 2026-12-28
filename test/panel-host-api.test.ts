@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { healthState } from '../src/agents/actions/doctor.ts';
 import { settingsLine } from '../src/agents/actions/settings.ts';
-import { NO_ASK_SCREENS, PROPOSAL_DISMISSED } from '../src/agents/chat.ts';
+import { NO_ASK_SCREENS, NO_PROPOSAL, PROPOSAL_DISMISSED } from '../src/agents/chat.ts';
 import { ANSWER_SURFACE, ARCHIVE_SURFACE, CHAT_IDEA, GENERATED_PREFIX, PANEL_NOT_OPEN, SETTINGS_SURFACE } from '../src/agents/dashboard.ts';
 import { AREAS } from '../src/api/areas.ts';
 import type { ApiContext } from '../src/api/areas.ts';
@@ -386,6 +386,65 @@ test('Try again of the Ask box still makes no screen; the same message from else
   llm.answers.push(textAnswer({ reply: 'Here.', screen }));
   await run(made, 'chat.send', { text: 'Show me a dashboard.', from: 'header' });
   assert.equal(generated(made), true);
+});
+
+test('Apply and Dismiss that name a conversation which is no longer the current one change nothing', async () => {
+  const made = workspace();
+  const { store } = made;
+  const conversation = (day: number, title: string): string => {
+    const id = store.newChat(new Date(Date.UTC(2026, 0, day)));
+    store.addChatMessage({ role: 'assistant', text: 'An idea.', time: new Date().toISOString(), proposals: [{ title, body: '', state: 'open' }] });
+    return id;
+  };
+  const one = conversation(1, 'Of the first');
+  const two = conversation(2, 'Of the second');
+  store.openChat(one);
+
+  for (const name of ['chat.accept', 'chat.dismiss']) {
+    const refused = await run(made, name, { message: 0, proposal: 0, conversation: two }, true);
+    assert.equal(refused.applied, false, name);
+    assert.ok(refused.failure.includes(NO_PROPOSAL), refused.failure);
+  }
+  assert.deepEqual([store.chatMessages()[0]!.proposals![0]!.state, store.specs().length], ['open', 0]);
+  assert.equal((await run(made, 'chat.accept', { message: 0, proposal: 0, conversation: one }, true)).applied, true);
+  assert.deepEqual(store.specs().map((spec) => spec.title), ['Of the first']);
+});
+
+test('a removed "About" chip is that of its window only, also for a message that waits', async () => {
+  const llm = new HeldLlm();
+  const made = workspace({ llm });
+  const { store, runtime, dashboard } = made;
+  const spec = store.createSpec({ title: 'One' });
+  dashboard.setViewingTab('Board');
+  const send = (windowId: string, name: string, context: Record<string, unknown> = {}) => runtime.dispatch({ name, context: context as never, host: true, windowId });
+  const asked = () => store.chatMessages().filter((message) => message.role === 'user').map((message) => [message.text, message.about?.spec?.id]);
+
+  await send('a', 'chat.removeContext');
+  assert.deepEqual([read(made, 'chat', { spec: spec.id, window: 'a' }).about, read(made, 'chat', { spec: spec.id, window: 'b' }).about], ['', `About: ${spec.id} One`]);
+  const first = send('b', 'chat.send', { text: 'From b', spec: spec.id });
+  await until(() => llm.requests.length === 1);
+  // It waits for the answer of the other window, and is still the message of the window that removed its chip.
+  await send('a', 'chat.send', { text: 'From a', spec: spec.id });
+  llm.release({ reply: 'One.' });
+  await until(() => llm.requests.length === 2);
+  llm.release({ reply: 'Two.' });
+  await first;
+  await until(() => !store.chatBusy);
+  assert.deepEqual(asked(), [['From b', spec.id], ['From a', undefined]]);
+  assert.equal(read(made, 'chat', { spec: spec.id, window: 'a' }).about, `About: ${spec.id} One`);
+});
+
+test('the hand-off of Customize opens the chat in the window that asked', async () => {
+  class Parts extends FakeLlm {
+    override async json(request: Parameters<FakeLlm['json']>[0]): Promise<unknown> {
+      this.requests.push(request);
+      if (request.system.startsWith('You change one screen')) return { kind: 'workspace', changes: [], workspace: { areas: ['flow'], request: 'add a new column' } };
+      return textAnswer({ reply: 'Here it is.' });
+    }
+  }
+  const made = workspace({ llm: new Parts() });
+  await made.act('screens.customize', { screen: 'flow' });
+  assert.deepEqual((await run(made, 'screens.preview', { screen: 'flow', request: 'add a new column' })).view, { open: 'chat' });
 });
 
 test('the areas of the panels hold what the panels show', async () => {

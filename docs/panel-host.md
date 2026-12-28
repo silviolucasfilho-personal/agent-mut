@@ -47,7 +47,12 @@ The host shows the chat (part 3d, `chatPanel` of `web/chat-input.js`) and can do
 it is in the column beside the board, is no modal, and has *Resize chat* (a separator: drag it, or Left and Right for
 20 px, Home for 300 px, End for 800 px), *Open as window* and *Close panel*. As a modal it has *Dock* (not at 900 px or
 narrower, where it is always a modal) and *Close panel*. Open, docked and width are the window's own (`web/dock.js`); a
-new window starts with the open state and width the browser kept last.
+new window starts with the open state and width the browser kept last. A window that is narrowed or widened past 900 px
+places a docked chat anew, under the dialogs that are open.
+
+A removed *About* chip is the window's own too: `chat.removeContext` counts for the window that sent it, which names
+itself to the `chat` area with `?window=`. `chat.accept` and `chat.dismiss` of the panel send the `conversation` it
+shows, and are refused when that is no longer the current one.
 
 ## Entry points of the host's panels
 

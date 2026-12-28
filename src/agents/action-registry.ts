@@ -90,6 +90,7 @@ const fromTab: Schema = { ...bool('Set by the Flow tab: the rounds are then thos
 const shownColumns: Schema = { ...list(str('A column id.'), 'The columns the Flow tab shows: a move passes the others.'), internal: true };
 /** Sent by the web app's forms: what was on screen when the typing began. A save of another is refused. */
 const base: Schema = { description: 'What the form was typed against; leave it out from the command line.', internal: true };
+const shownChat: Schema = { ...str('Sent by a browser window: the conversation it shows; refused when that is no longer the current one.'), internal: true };
 const exampleColumns = [
   { id: 'backlog', title: 'Backlog', agentSel: ['none'], wip: '', closes: false },
   { id: 'done', title: 'Done', agentSel: ['none'], wip: '', closes: true },
@@ -309,8 +310,8 @@ export const ACTIONS: Record<string, ActionDef> = {
   'chat.context': define('Tells the chat which tab is open.', { tab: str('The name of the tab.') }, { tab: 'Board' }),
   'chat.saveScreen': define('Saves the screen of an answer; without `name` it asks for one.', { message: int('The index of the message.', 0), name: str('The name of the screen.') }, { message: 1, name: 'Review' }, ['message']),
   'chat.fill': define('Puts a text in the chat field without sending it.', { text: str('The text.') }, { text: 'I have an idea: ' }),
-  'chat.accept': define('Adds a proposal of the chat to the workspace (a spec, or a change).', { message: int('The index of the message.', 0), proposal: int('The index of the proposal.', 0) }, { message: 1, proposal: 0 }, ['message', 'proposal']),
-  'chat.dismiss': define('Dismisses a proposal of the chat.', { message: int('The index of the message.', 0), proposal: int('The index of the proposal.', 0) }, { message: 1, proposal: 0 }, ['message', 'proposal']),
+  'chat.accept': define('Adds a proposal of the chat to the workspace (a spec, or a change).', { message: int('The index of the message.', 0), proposal: int('The index of the proposal.', 0), conversation: shownChat }, { message: 1, proposal: 0 }, ['message', 'proposal']),
+  'chat.dismiss': define('Dismisses a proposal of the chat.', { message: int('The index of the message.', 0), proposal: int('The index of the proposal.', 0), conversation: shownChat }, { message: 1, proposal: 0 }, ['message', 'proposal']),
   'chat.screen': define('Opens the screen of an answer again.', { message: int('The index of the message.', 0) }, { message: 1 }, ['message']),
 };
 

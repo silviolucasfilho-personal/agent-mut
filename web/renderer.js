@@ -201,6 +201,8 @@ function makeShell() {
     ...deps,
     drafts,
     storage: store,
+    // The chat reads what is this window's own.
+    windowId,
     // For the chat's button of a saved agent: this window's Agents tab opens that agent.
     openAgent: (name) => browserTabs.agents.changed({ open: name }),
     act: panelAct,

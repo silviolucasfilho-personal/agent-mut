@@ -557,7 +557,8 @@ On a window wider than 900 px the *Chat* button opens the conversation as a pane
 to the right of the board: the board and its tabs stay visible and usable, other dialogs
 open over both, and ✕ (*Close panel*) closes the panel. Drag its left edge to change its width; with the keyboard,
 focus that edge (*Resize chat*) and press Left or Right for 20 px, Home for 300 px or End for 800 px. *Open as window*
-makes it a dialog over the board, and *Dock* puts it back. On a narrower window the chat is always a dialog.
+makes it a dialog over the board, and *Dock* puts it back. On a narrower window the chat is always a dialog, also one
+that is narrowed while the chat is docked; widened again, the chat is docked again.
 Docked, it takes neither Escape nor Tab; as a dialog it does, as every panel.
 
 The conversation is the project's and is the same in every browser window; it follows what an agent or the command line
@@ -744,7 +745,7 @@ report, Trace tree and the spec panel, which is named as "spec panel", "spec edi
 **Context.** Each message is sent with the tab that is open and, when a spec is open, that spec, so "this spec" and
 "here" work. In the browser it is the spec that is open in the window that sends the message, so two windows with two
 specs each get their own; `agent-mut chat`, `act chat.send` and MCP send the spec that `agent-mut render` shows as open. A chip above the field ("About: #92 Chat screens", or "About: Board") shows it; **Remove** drops it for the
-message being written only, and the chip is back after that message. The message shows its context under it.
+message being written in that window only, and the chip is back after that message. The message shows its context under it.
 
 **History.** *History* lists the earlier conversations, newest first, each with its date and first message; one click
 reopens it (`chat.reopen`), and it can be continued. *Delete* asks first (*Delete* / *Cancel*; `chat.delete` without

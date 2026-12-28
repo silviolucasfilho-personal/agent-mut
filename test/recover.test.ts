@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Store } from '../src/core/store.ts';
 import { STALE_PAGE, createApp } from '../src/server.ts';
-import { loadDraft, projectStorage, saveDraft } from '../web/chat-input.js';
+import { loadLast, projectStorage, saveLast } from '../web/chat-input.js';
 import { createRecovery, pendingCloses, stateOf, waitForState } from '../web/recover.js';
 import type { State } from '../web/recover.js';
 import { NoModelLlm, anyProgram, settle, tempProject } from './helpers.ts';
@@ -84,12 +84,12 @@ function storage() {
 
 test('the chat is kept under the repository name, and the keys without it are ignored', () => {
   const browser = storage();
-  browser.setItem('agent-mut.chat.draft', 'from before');
+  browser.setItem('agent-mut.chat.last', 'from before');
   const one = projectStorage(browser, 'owner/one');
-  assert.equal(loadDraft(one), '');
-  saveDraft(one, 'mine');
-  assert.equal(loadDraft(projectStorage(browser, 'owner/one')), 'mine');
-  assert.equal(loadDraft(projectStorage(browser, 'owner/two')), '');
+  assert.equal(loadLast(one), '');
+  saveLast(one, 'mine');
+  assert.equal(loadLast(projectStorage(browser, 'owner/one')), 'mine');
+  assert.equal(loadLast(projectStorage(browser, 'owner/two')), '');
 });
 
 test('a pending close outlives the page and a restart, but that of a generated screen', () => {
