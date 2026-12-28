@@ -776,8 +776,12 @@ export class Dashboard {
     return editorComponents(this.store, this.traceReads, id, this.deps, issue !== undefined && this.claimedHere(issue));
   }
 
+  /** Told when a claim ended; the server sets it for the state stream. */
+  claimListener: () => void = () => {};
+
   /** Draws the open Spec panel again after a claim ended, which changes nothing in the store. */
   claimChanged(): void {
+    this.claimListener();
     this.refreshEditor(false);
   }
 

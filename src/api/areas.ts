@@ -1,0 +1,362 @@
+// The areas of the JSON API: `GET /api/areas/<name>`. This one list is used by the routes, by the state stream and by the
+// tests. Each entry names what it is built from (`stored`: files and folders of `.agent-mut/`; `markdown`: the project's
+// Markdown files; `memory`: the changes a running process tells of) and builds its answer field by field, so that no
+// configuration or environment object is ever copied whole. Stored free text is wrapped in `free` (see redact.ts).
+
+import { ASSISTANT_HARNESSES, PROVIDER_NAMES, effectiveAssistant } from '../agents/assistant-setting.ts';
+import { CHAT_SUGGESTIONS, tracesChoiceLabel } from '../agents/dashboard.ts';
+import { HARNESSES, harnessNames, harnessSetting } from '../agents/harness.ts';
+import { runReportData } from '../agents/run-report.ts';
+import { describeRun } from '../agents/run.ts';
+import {
+  DEFAULT_DEP_PICKER,
+  agentData,
+  archivedData,
+  boardData,
+  conflictData,
+  countData,
+  damagedData,
+  editorData,
+  flowData,
+  graphData,
+  historyData,
+} from '../agents/views/data.ts';
+import { DEFAULT_PERIOD, INSIGHTS_EMPTY, PERIODS, insightsSections, periodSince } from '../agents/views/insights.ts';
+import { ACTIVITY_PAGE, agentNames, filterActivity, originSuffix } from '../core/activity.ts';
+import { DEFAULT_DONE_MODE, DONE_MODES } from '../core/doneFilter.ts';
+import { FileProblem, FILE_MISSING, listMarkdownFiles, readMarkdownFile } from '../core/files.ts';
+import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets } from '../core/flow.ts';
+import { insights } from '../core/insights.ts';
+import { iterationStatus } from '../core/iteration.ts';
+import { questionsToAnswer } from '../core/questions.ts';
+import { STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
+import type { ChangeKind, RunRecord, Spec, Store } from '../core/store.ts';
+import { effectiveGuardrails } from '../guardrails/check.ts';
+import { editable, free } from './redact.ts';
+
+/** What the areas read besides the store: what only the running app knows. */
+export interface ApiContext {
+  store: Store;
+  apiKeySet: boolean;
+  /** The line of the header: repository, model and Langfuse content mode. */
+  info: () => string;
+  /** The line of the Flow tab: the user's role and the admins. */
+  roles: () => string;
+  admin: () => boolean;
+  autoSync: () => { available: boolean; on: boolean; failing: boolean };
+  claimedHere: (issue: number) => boolean;
+  traceLink: () => ((spec: Spec) => string | undefined) | undefined;
+  traceUrl: () => ((traceId: string) => string) | undefined;
+}
+
+export interface Area {
+  name: string;
+  stored: string[];
+  markdown?: true;
+  memory: Array<ChangeKind | 'progress'>;
+  read: (context: ApiContext, query: URLSearchParams) => unknown;
+}
+
+/** A request an area refuses, with the HTTP status of the answer. */
+export class ApiRefusal extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const LEDGER = ['steps.jsonl', 'steps-remote.json'];
+const USAGE = [...LEDGER, 'open', 'usage.json', 'usage-carry.json'];
+
+const whole = (value: string | null, fallback: number): number => (value !== null && /^\d{1,6}$/.test(value) ? Number(value) : fallback);
+/** `items` with their `title` marked as free text. */
+const titled = <T extends { title: string }>(items: T[]) => items.map((item) => ({ ...item, title: free(item.title) }));
+
+function board({ store }: ApiContext, query: URLSearchParams) {
+  const mode = DONE_MODES.find((m) => m.value === query.get('done'))?.value ?? DEFAULT_DONE_MODE;
+  const now = Date.now();
+  const cards = boardData(store, mode, now) as Record<string, Array<Record<string, string>>>;
+  const counts = countData(store, mode, now) as Record<string, string>;
+  const specs = store.specs();
+  return {
+    done: mode,
+    columns: store.flow.columns.map((column) => ({
+      id: column.id,
+      title: column.title,
+      agent: column.agent ?? '',
+      wipLimit: column.wipLimit ?? null,
+      closes: column.closes === true,
+      count: counts[column.id],
+      total: specs.filter((spec) => spec.column === column.id).length,
+      cards: cards[column.id]!.map((card) => ({
+        id: card.id,
+        title: free(card.title),
+        ref: card.ref,
+        pr: card.pr,
+        claim: card.claim,
+        state: card.state,
+        tone: card.tone,
+        progress: free(card.progress),
+      })),
+    })),
+    archived: (archivedData(store) as Array<Record<string, string>>).map((spec) => ({ id: spec.id, title: free(spec.title), ref: spec.ref, state: spec.state, tone: spec.tone })),
+    iteration: { open: store.iteration !== undefined, status: free(iterationStatus(store)) },
+    run: free(describeRun(store.runs().at(-1), store)),
+  };
+}
+
+function spec(context: ApiContext, query: URLSearchParams) {
+  const { store } = context;
+  const found = store.getSpec(query.get('id') ?? '');
+  if (!found) throw new ApiRefusal(404, 'That spec no longer exists.');
+  const picker = { ...DEFAULT_DEP_PICKER, filter: query.get('depFilter') ?? '', showDone: query.get('showDone') === 'true' };
+  const editor = editorData(store, found, context.traceLink(), picker);
+  const asked = found.humanQuestions;
+  return {
+    id: found.id,
+    title: free(found.title),
+    body: free(found.body),
+    column: found.column,
+    issue: found.issue ?? null,
+    url: found.url ?? null,
+    dirty: found.dirty,
+    archived: found.archived === true,
+    updatedAt: found.updatedAt,
+    taken: found.taken ?? 0,
+    dependencies: [...(found.dependencies ?? [])],
+    info: free(editor.info),
+    progress: free(editor.progress),
+    traces: editor.traces,
+    conflict: free(conflictData(found)),
+    damaged: damagedData(found),
+    commentsInfo: editor.commentsInfo,
+    comments: free(editor.comments),
+    deps: free(editor.deps),
+    history: historyData(store, found.id, context.traceUrl()),
+    humanNeeded:
+      found.humanNeeded === undefined
+        ? null
+        : { reason: free(found.humanNeeded), askedBy: asked?.askedBy ?? null, askedAt: asked?.askedAt ?? null, questions: free(questionsToAnswer(asked)) },
+    canRelease: found.issue !== undefined && context.claimedHere(found.issue),
+  };
+}
+
+function flow(context: ApiContext) {
+  const { store } = context;
+  return {
+    name: store.flow.name,
+    columns: store.flow.columns.map((column) => ({
+      id: column.id,
+      title: column.title,
+      agent: column.agent ?? '',
+      wipLimit: column.wipLimit ?? null,
+      closes: column.closes === true,
+      critics: [...(column.critics ?? [])],
+      criticRounds: column.criticRounds ?? null,
+    })),
+    defaultCriticRounds: DEFAULT_CRITIC_ROUNDS,
+    rules: (flowData(store).rules as Array<Record<string, unknown>>).map((rule) => ({ ...rule })),
+    roles: context.roles(),
+    admin: context.admin(),
+  };
+}
+
+const budgets = ({ store }: ApiContext) => {
+  const { spec: perSpec, run } = effectiveBudgets(store.flow);
+  return { spec: { modelRuns: perSpec.modelRuns, minutes: perSpec.minutes, attempts: perSpec.attempts }, run: { modelRuns: run.modelRuns, hours: run.hours } };
+};
+
+function checks({ store }: ApiContext) {
+  const shown = flowData(store).checks as { install: string; commands: string; timeoutSeconds: string; summary: string };
+  // The commands are text a person edits: when redaction changes them the answer says `redacted`, and must not be saved.
+  return { declared: store.flow.checks !== undefined, install: editable(shown.install), commands: editable(shown.commands), timeoutSeconds: shown.timeoutSeconds, summary: shown.summary };
+}
+
+function guardrails({ store }: ApiContext) {
+  const { protectedPaths, sizeLimits } = effectiveGuardrails(store.flow.guardrails);
+  return { protectedPaths: [...protectedPaths], sizeLimits: { maxFiles: sizeLimits.maxFiles, maxLines: sizeLimits.maxLines } };
+}
+
+function agents({ store, apiKeySet }: ApiContext) {
+  const rows = agentData(store) as Array<Record<string, string>>;
+  return {
+    agents: store.agents().map((agent, index) => ({
+      name: agent.name,
+      description: free(agent.description),
+      instructions: free(agent.instructions),
+      tools: [...agent.tools],
+      role: agent.role ?? null,
+      external: agent.external === true,
+      harness: harnessSetting(agent) ?? null,
+      harnessNames: harnessNames(agent),
+      model: agent.model ?? '',
+      issue: agent.issue ?? null,
+      state: rows[index]!.state,
+      tone: rows[index]!.tone,
+      source: rows[index]!.instructions,
+    })),
+    harnesses: HARNESSES.map((harness) => ({ id: harness.id, name: harness.name, kind: harness.kind, unavailable: harness.unavailable ?? null })),
+    apiAvailable: apiKeySet,
+    tracesLabel: tracesChoiceLabel(),
+  };
+}
+
+function steps({ store }: ApiContext, query: URLSearchParams) {
+  const filter = { spec: query.get('spec') ?? '', agent: query.get('agent') ?? '', outcome: query.get('outcome') ?? '', run: query.get('run') ?? '' };
+  const entries = store.steps();
+  const view = buildStepsView(entries, filter, whole(query.get('count'), STEPS_PAGE));
+  return { ...view, rows: view.rows.map((row) => ({ ...row, spec: free(row.spec) })), options: stepsOptions(entries, filter.run) };
+}
+
+function insightsArea({ store }: ApiContext, query: URLSearchParams) {
+  const period = PERIODS.find((p) => p.value === query.get('period'))?.value ?? DEFAULT_PERIOD;
+  const now = Date.now();
+  const result = insights(store.steps(), { since: periodSince(period, now), now });
+  const sections = result.empty ? [] : insightsSections(result, (issue) => store.specByIssue(issue)?.title);
+  return {
+    period,
+    empty: result.empty ? INSIGHTS_EMPTY : '',
+    sections: sections.map((section) => ({
+      title: section.title,
+      lines: section.lines,
+      links: section.links.map((link) => ({ id: link.id, text: free(link.text) })),
+      charts: section.charts,
+    })),
+  };
+}
+
+function activity({ store }: ApiContext, query: URLSearchParams) {
+  const agent = query.get('agent') || undefined;
+  const found = filterActivity(store.activity(), { text: query.get('text') ?? '', agent });
+  const shown = found.slice(0, whole(query.get('shown'), ACTIVITY_PAGE));
+  return {
+    entries: shown.map((entry) => ({ time: entry.time, agent: entry.agent, message: free(entry.message), traceId: entry.traceId ?? null, origin: originSuffix(entry) })),
+    total: found.length,
+    agents: agentNames(store.activity()),
+    differs: store.agents().flatMap((one) => (one.langfusePrompt ? [{ name: one.name, version: one.langfusePrompt.version, instructions: free(one.langfusePrompt.text) }] : [])),
+  };
+}
+
+/** The list of the Markdown files, or one of them with `?path=`; what may be read is decided in core/files.ts. */
+function files({ store }: ApiContext, query: URLSearchParams) {
+  const path = query.get('path');
+  try {
+    if (path === null) return { files: listMarkdownFiles(store.projectDir) };
+    return { path, content: free(readMarkdownFile(store.projectDir, path)) };
+  } catch (error) {
+    if (!(error instanceof FileProblem)) throw error;
+    throw new ApiRefusal(error.message === FILE_MISSING ? 404 : 403, error.message);
+  }
+}
+
+function dependencies({ store }: ApiContext) {
+  const graph = graphData(store) as unknown as { nodes: Array<Record<string, unknown>>; edges: unknown[] };
+  return { nodes: graph.nodes.map((node) => ({ ...node, title: free(node.title) })), edges: graph.edges };
+}
+
+function chat({ store }: ApiContext) {
+  const first = store.flow.columns[0]?.title ?? 'Backlog';
+  const run = store.chatRun;
+  return {
+    current: store.currentChat ?? null,
+    messages: store.chatMessages().map((message, index) => ({
+      index,
+      role: message.role,
+      time: message.time,
+      text: free(message.text),
+      about: free(message.about?.label ?? ''),
+      read: free([...(message.read ?? [])]),
+      failed: message.failed === true,
+      proposals: (message.proposals ?? []).map((proposal, at) => ({
+        proposal: at,
+        title: free(proposal.title),
+        body: free(proposal.body),
+        state: proposal.state,
+        apply: proposal.operation ? 'Apply' : `Add to ${first}`,
+        card: proposal.card ?? null,
+        result: free(proposal.result ?? ''),
+        link: proposal.link ? { kind: proposal.link.kind, id: proposal.link.id ?? null } : null,
+      })),
+    })),
+    busy: store.chatBusy,
+    run: run ? { state: run.state, step: run.state === 'running' ? free(run.step) : '', reason: run.state === 'failed' ? free(run.reason) : '' } : null,
+    queued: free([...store.chatQueue]),
+    history: store.chatList().map((one) => ({ id: one.id, time: one.time, first: free(one.first) })),
+    suggestions: [...CHAT_SUGGESTIONS],
+  };
+}
+
+const runFields = (run: RunRecord) => ({
+  id: run.id,
+  status: run.status,
+  startedAt: run.startedAt,
+  endedAt: run.endedAt ?? null,
+  limits: { maxSpecs: run.limits?.maxSpecs, maxRounds: run.limits?.maxRounds, maxParallelBuilds: run.limits?.maxParallelBuilds },
+  current: run.current ?? null,
+  specs: [...run.specs],
+  steps: run.steps.map((step) => ({ time: step.time, spec: step.spec ?? null, message: step.message, commands: [...(step.commands ?? [])] })),
+  use: { agentRuns: run.use?.agentRuns, seconds: run.use?.seconds, modelRuns: run.use?.modelRuns ?? 0 },
+  stopReason: run.stopReason ?? null,
+  skipped: (run.skipped ?? []).map((skip) => ({ spec: skip.spec, issue: skip.issue ?? null, reason: skip.reason, waitsFor: [...(skip.waitsFor ?? [])] })),
+  interrupted: run.interrupted === true,
+});
+
+/** The runs, newest first, as their files hold them now (another process may run one), and the report of one (`?report=<id>`, else the newest). */
+function runs({ store }: ApiContext, query: URLSearchParams) {
+  const byId = new Map(store.runs().map((run) => [run.id, run]));
+  for (const id of store.runIds()) {
+    const run = store.readRun(id);
+    if (run) byId.set(run.id, run);
+  }
+  const all = [...byId.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  const asked = query.get('report') === null ? all[0] : byId.get(query.get('report')!);
+  const report = asked && runReportData(asked, store.steps(), store.allSpecs(), store.flow);
+  return {
+    summary: free(describeRun(all[0], store)),
+    runs: all.map(runFields),
+    remote: store.remoteRuns().map((run) => ({ id: run.id, startedAt: run.startedAt, issue: run.issue })),
+    report: report
+      ? {
+          ...report,
+          merged: titled(report.merged),
+          waiting: titled(report.waiting).map((item) => ({ ...item, reason: free(item.reason), questions: free(item.questions) })),
+          inProgress: titled(report.inProgress),
+          notStarted: titled(report.notStarted),
+        }
+      : null,
+  };
+}
+
+function settings(context: ApiContext) {
+  const { store, apiKeySet } = context;
+  const { harness, model } = effectiveAssistant(store, apiKeySet);
+  return {
+    assistant: { harness, model: model ?? '' },
+    providers: ASSISTANT_HARNESSES.map((id) => ({ id, name: PROVIDER_NAMES[id], available: id !== 'anthropic-api' || apiKeySet })),
+    autoSync: context.autoSync(),
+    project: store.flow.project?.number ?? null,
+    info: context.info(),
+    roles: context.roles(),
+  };
+}
+
+export const AREAS: readonly Area[] = [
+  { name: 'board', stored: ['specs', 'flow.json', 'agents', 'meta.json', 'runs', 'runs-remote.json', ...USAGE], memory: ['specs', 'flow', 'agents', 'settings', 'runs', 'steps', 'progress'], read: board },
+  { name: 'spec', stored: ['specs', 'comments', 'flow.json', 'agents', 'meta.json', 'bus', ...USAGE], memory: ['specs', 'flow', 'agents', 'steps', 'progress'], read: spec },
+  { name: 'flow', stored: ['flow.json', 'agents', 'meta.json'], memory: ['flow', 'agents'], read: flow },
+  { name: 'budgets', stored: ['flow.json'], memory: ['flow'], read: budgets },
+  { name: 'checks', stored: ['flow.json'], memory: ['flow'], read: checks },
+  { name: 'guardrails', stored: ['flow.json'], memory: ['flow'], read: guardrails },
+  { name: 'agents', stored: ['agents', 'meta.json'], memory: ['agents'], read: agents },
+  { name: 'steps', stored: ['specs', 'steps-posted.jsonl', ...LEDGER], memory: ['steps', 'specs'], read: steps },
+  { name: 'insights', stored: ['specs', ...LEDGER], memory: ['steps', 'specs'], read: insightsArea },
+  { name: 'activity', stored: ['activity.jsonl', 'agents'], memory: ['log', 'agents'], read: activity },
+  // The specs and agents are Markdown files of `.agent-mut/`, which the Files list holds too.
+  { name: 'files', stored: ['agents', 'specs'], markdown: true, memory: ['agents', 'specs'], read: files },
+  { name: 'dependencies', stored: ['specs', 'flow.json'], memory: ['specs', 'flow'], read: dependencies },
+  // A proposal's button names the first column of the flow.
+  { name: 'chat', stored: ['chats', 'meta.json', 'flow.json'], memory: ['chat', 'flow'], read: chat },
+  { name: 'runs', stored: ['runs', 'runs-remote.json', 'runs-posted.jsonl', 'specs', 'flow.json', ...LEDGER], memory: ['runs', 'specs', 'steps', 'flow'], read: runs },
+  { name: 'settings', stored: ['meta.json', 'flow.json'], memory: ['settings', 'assistant'], read: settings },
+];

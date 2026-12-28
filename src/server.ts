@@ -10,6 +10,10 @@ import { extname, join, normalize, sep } from 'node:path';
 import { catalogDocument } from './a2ui/catalog.ts';
 import type { ActionResultMessage, ServerMessage, UserAction } from './a2ui/protocol.ts';
 import { Surfaces } from './a2ui/surfaces.ts';
+import { AREAS, ApiRefusal } from './api/areas.ts';
+import type { ApiContext } from './api/areas.ts';
+import { createRedactor } from './api/redact.ts';
+import { StateStream } from './api/stream.ts';
 import { builtinAgents, changeSpec } from './agents/builtin.ts';
 import type { Bus } from './bus/bus.ts';
 import { describeAssistant, effectiveAssistant } from './agents/assistant-setting.ts';
@@ -28,7 +32,7 @@ import { traceSession } from './trace-step.ts';
 import { DEFAULT_CONTENT_MODE, describeContentMode } from './trace-content.ts';
 import { originOf } from './core/activity.ts';
 import { refusedRequest } from './core/failures.ts';
-import type { Store } from './core/store.ts';
+import type { ChangeKind, Spec, Store } from './core/store.ts';
 import { AutoSync } from './github/autosync.ts';
 import type { AutoSyncOptions } from './github/autosync.ts';
 import type { GitHub } from './github/gh.ts';
@@ -138,6 +142,8 @@ export function createApp(options: {
   bus?: Bus;
   /** Replaces the directory of the browser's files; tests set it to change one under a running app. */
   webDir?: string;
+  /** How often the state stream looks at the stored state; tests shorten it. */
+  pollMs?: number;
 }): App {
   const { store, llm, github } = options;
   const web = readWeb(options.webDir ?? WEB_DIR);
@@ -159,8 +165,20 @@ export function createApp(options: {
   const { bus } = options;
   if (bus) dashboard.claimedHere = (issue) => bus.claimedHere(issue);
   const clients = new Set<ServerResponse>();
+  // The JSON API and its state stream, beside the A2UI ones. Each answer and event goes through a redactor of its own,
+  // which reads the configuration as it is then.
+  const redact = (value: unknown): unknown => createRedactor({ projectDir: store.projectDir })(value);
+  const stream = new StateStream(store.projectDir, redact, options.pollMs);
+  const areasOf = (source: ChangeKind | 'progress'): string[] => AREAS.filter((area) => area.memory.includes(source)).map((area) => area.name);
+  store.on('change', (kind: ChangeKind) => stream.notify({ areas: areasOf(kind) }));
+  store.on('progress', (spec: string) => stream.notify({ areas: areasOf('progress'), spec }));
+  dashboard.claimListener = () => stream.notify({ areas: ['spec'] });
+  let traceLink: ((spec: Spec) => string | undefined) | undefined;
+  let traceLinkOf: ((traceId: string) => string) | undefined;
+  let admin = false;
   const showAutoSync = (): void => {
     if (!autoSync) return;
+    stream.notify({ areas: ['settings'] });
     dashboard.setAppData('/autoSync', `Automatic sync: ${!autoSync.on ? 'off' : autoSync.failing ? 'on, GitHub not reachable' : 'on'}`);
   };
   const autoSync: AutoSync | undefined = github
@@ -190,12 +208,13 @@ export function createApp(options: {
     // The Traces section reads through the same functions as `agent-mut langfuse traces | show`; the keys stay here.
     dashboard.setTraceReads(panelReads(reader, () => traceRepo(runtime.context), undefined, langfuse.content ?? DEFAULT_CONTENT_MODE));
     void reader.projectId().then(
-      (projectId) =>
-        dashboard.setTraceLink(
-          (spec) => (spec.issue === undefined ? undefined : sessionUrl({ baseUrl: reader.baseUrl, projectId }, traceSession(traceRepo(runtime.context), spec))),
-          // The *Open* link of a History row, built as the Traces section builds its own.
-          (traceId) => traceUrl({ baseUrl: reader.baseUrl, projectId }, traceId),
-        ),
+      (projectId) => {
+        traceLink = (spec) => (spec.issue === undefined ? undefined : sessionUrl({ baseUrl: reader.baseUrl, projectId }, traceSession(traceRepo(runtime.context), spec)));
+        // The *Open* link of a History row, built as the Traces section builds its own.
+        traceLinkOf = (traceId) => traceUrl({ baseUrl: reader.baseUrl, projectId }, traceId);
+        dashboard.setTraceLink(traceLink, traceLinkOf);
+        stream.notify({ areas: ['spec'] });
+      },
       () => {},
     );
   }
@@ -207,11 +226,13 @@ export function createApp(options: {
   let shownRoles = '';
   const showRoles = (): void => {
     void currentStanding(github).then((standing) => {
-      dashboard.setAdmin(standing.role === 'admin');
+      admin = standing.role === 'admin';
+      dashboard.setAdmin(admin);
       const text = describeStanding(standing);
       if (text === shownRoles) return;
       shownRoles = text;
       dashboard.setAppData('/roles', text);
+      stream.notify({ areas: ['flow', 'settings'] });
     });
   };
   store.on('change', showRoles);
@@ -223,6 +244,18 @@ export function createApp(options: {
   surfaces.on('message', (message: ServerMessage) => {
     for (const client of clients) write(client, message);
   });
+
+  const apiContext: ApiContext = {
+    store,
+    apiKeySet,
+    info,
+    roles: () => shownRoles || 'Your role: reading from GitHub…',
+    admin: () => admin,
+    autoSync: () => ({ available: autoSync !== undefined, on: autoSync?.on === true, failing: autoSync?.failing === true }),
+    claimedHere: (issue) => bus?.claimedHere(issue) === true,
+    traceLink: () => traceLink,
+    traceUrl: () => traceLinkOf,
+  };
 
   // The server acts on GitHub and runs the model for whoever can post to it, so it
   // only answers requests addressed to this machine: a web page elsewhere cannot
@@ -253,6 +286,29 @@ export function createApp(options: {
 
       if (request.method === 'GET' && url.pathname === '/api/state') {
         return send(response, 200, JSON.stringify(state));
+      }
+
+      // The JSON API and its stream, for the web app only. A page names this start of the app (and may name its project)
+      // in the query, since an EventSource sends no headers of its own.
+      if (request.method === 'GET' && (url.pathname === '/api/stream' || url.pathname.startsWith('/api/areas/'))) {
+        const origin = request.headers.origin;
+        if (origin !== undefined && !allowedOrigins.includes(origin)) return send(response, 403, '{"error":"forbidden origin"}');
+        const repo = url.searchParams.get('repo');
+        // Without the project's name, which is a local directory when there is no GitHub repository.
+        if (url.searchParams.get('startId') !== state.startId || (repo !== null && repo !== state.repo)) {
+          return send(response, 409, JSON.stringify({ error: STALE_PAGE, startId: state.startId }));
+        }
+        if (url.pathname === '/api/stream') return stream.add(response);
+        const name = url.pathname.slice('/api/areas/'.length);
+        const area = AREAS.find((one) => one.name === name);
+        try {
+          if (!area) throw new ApiRefusal(404, 'There is no such area.');
+          store.readChanges();
+          return send(response, 200, JSON.stringify(redact(area.read(apiContext, url.searchParams))));
+        } catch (error) {
+          if (!(error instanceof ApiRefusal)) throw error;
+          return send(response, error.status, JSON.stringify(redact({ error: error.message })));
+        }
       }
 
       // The step ledger, for `agent-mut steps`.
@@ -368,6 +424,7 @@ export function createApp(options: {
   server.on('close', () => {
     autoSync?.stop();
     for (const client of clients) client.end();
+    stream.close();
     // Traces still waiting are sent when the workspace stops.
     void langfuseOf(runtime.context).flush();
   });
