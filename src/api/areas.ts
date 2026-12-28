@@ -28,12 +28,11 @@ import type { HealthState } from '../agents/views/data.ts';
 import { TRACE_OUTCOMES } from '../agents/views/panels.ts';
 import { LANGFUSE_OFF } from '../langfuse-commands.ts';
 import { DEFAULT_PERIOD, PERIODS } from '../agents/views/insights.ts';
-import { activityState, boardState, filesState, insightsState } from '../agents/views/state.ts';
+import { activityState, boardState, fileState, filesState, humanNeededState, insightsState } from '../agents/views/state.ts';
 import { ACTIVITY_PAGE } from '../core/activity.ts';
 import { DEFAULT_DONE_MODE, DONE_MODES } from '../core/doneFilter.ts';
-import { FileProblem, FILE_MISSING, readMarkdownFile } from '../core/files.ts';
+import { FileProblem, FILE_MISSING } from '../core/files.ts';
 import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets } from '../core/flow.ts';
-import { questionsToAnswer } from '../core/questions.ts';
 import { STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { ChangeKind, RunRecord, Spec, Store } from '../core/store.ts';
 import { effectiveGuardrails } from '../guardrails/check.ts';
@@ -118,7 +117,7 @@ function spec(context: ApiContext, query: URLSearchParams) {
   if (!found) throw new ApiRefusal(404, 'That spec no longer exists.');
   const picker = { ...DEFAULT_DEP_PICKER, filter: query.get('depFilter') ?? '', showDone: query.get('showDone') === 'true' };
   const editor = editorData(store, found, context.traceLink(), picker);
-  const asked = found.humanQuestions;
+  const waiting = humanNeededState(found);
   const fields = specFields(found);
   // The dependencies as the window has selected them and not saved yet; without `depSel`, the saved ones.
   const selected = query.get('depSel');
@@ -152,10 +151,7 @@ function spec(context: ApiContext, query: URLSearchParams) {
     comments: free(editor.comments),
     deps: free(deps),
     history: historyData(store, found.id, context.traceUrl()),
-    humanNeeded:
-      found.humanNeeded === undefined
-        ? null
-        : { reason: free(found.humanNeeded), askedBy: asked?.askedBy ?? null, askedAt: asked?.askedAt ?? null, questions: free(questionsToAnswer(asked)) },
+    humanNeeded: waiting && { ...waiting, reason: free(waiting.reason), questions: free(waiting.questions) },
     canRelease: found.issue !== undefined && context.claimedHere(found.issue),
   };
 }
@@ -257,7 +253,8 @@ function files({ store }: ApiContext, query: URLSearchParams) {
   const path = query.get('path');
   try {
     if (path === null) return filesState(store);
-    return { path, content: free(readMarkdownFile(store.projectDir, path)) };
+    const file = fileState(store, path);
+    return { ...file, content: free(file.content) };
   } catch (error) {
     if (!(error instanceof FileProblem)) throw error;
     throw new ApiRefusal(error.message === FILE_MISSING ? 404 : 403, error.message);

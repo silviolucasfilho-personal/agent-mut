@@ -5,12 +5,14 @@
 import { ACTIVITY_PAGE, agentNames, filterActivity, formatCount, originSuffix } from '../../core/activity.ts';
 import { DONE_MODES } from '../../core/doneFilter.ts';
 import type { DoneMode } from '../../core/doneFilter.ts';
-import { listMarkdownFiles } from '../../core/files.ts';
+import { listMarkdownFiles, readMarkdownFile } from '../../core/files.ts';
 import { insights } from '../../core/insights.ts';
 import { iterationStatus } from '../../core/iteration.ts';
-import type { Store } from '../../core/store.ts';
+import { questionsToAnswer } from '../../core/questions.ts';
+import type { Spec, Store } from '../../core/store.ts';
 import { describeRun } from '../run.ts';
-import { archivedData, boardData, countData } from './data.ts';
+import { DEFAULT_DEP_PICKER, archivedData, boardData, conflictData, countData, damagedData, dependencyView, editorData, historyData } from './data.ts';
+import type { DepPicker, DependencyView } from './data.ts';
 import { INSIGHTS_EMPTY, PERIODS, insightsSections, periodSince } from './insights.ts';
 import type { Period } from './insights.ts';
 
@@ -114,3 +116,97 @@ export function filesState(store: Store) {
   const files = listMarkdownFiles(store.projectDir);
   return { files, empty: files.length === 0 ? NO_FILES : '' };
 }
+
+/** One Markdown file with its text; throws `FileProblem` when it may not or cannot be read. */
+export function fileState(store: Store, path: string) {
+  return { path, content: readMarkdownFile(store.projectDir, path) };
+}
+
+/** What a spec waits for a person for: the reason, who asked and the questions; null when it does not wait. */
+export function humanNeededState(spec: Spec) {
+  if (spec.humanNeeded === undefined) return null;
+  const asked = spec.humanQuestions;
+  return { reason: spec.humanNeeded, askedBy: asked?.askedBy ?? null, askedAt: asked?.askedAt ?? null, questions: questionsToAnswer(asked) };
+}
+
+/** One step of the History section, as the Spec panel and the answer form draw it. */
+export type StepRowState = { time: string; agent: string; column: string; outcome: string; duration: string; calls: string; tokens: string; cost: string; reason: string; trace: string; open: string };
+export type HistoryState = { totals: string; since: string; empty: string; rows: StepRowState[]; last: StepRowState[] };
+
+/** The rows of a spec's Traces section as Langfuse was last read, with the line above them and the note under them. */
+export type TracesState = {
+  state: string;
+  rows: Array<{ traceId: string; time: string; step: string; outcome: string; duration: string; cost?: string; open: string }>;
+  costs?: string;
+};
+
+/** What the Spec panel holds besides what is stored; all of it is empty for a spec that nothing has open. */
+export interface HeldSpec {
+  traceLink?: ((spec: Spec) => string | undefined) | undefined;
+  traceUrl?: ((traceId: string) => string) | undefined;
+  picker?: DepPicker | undefined;
+  /** The dependencies as selected and not saved yet; without it, the saved ones. */
+  selected?: string[] | undefined;
+  /** Whether this process holds a claim on the spec. */
+  claimed?: boolean | undefined;
+  /** Present only where the Traces section is offered. */
+  traces?: TracesState | undefined;
+  /** Why "Keep mine" or "Take theirs" was refused. */
+  conflictNote?: string | undefined;
+}
+
+/** The Spec panel of one spec. */
+export function specState(store: Store, spec: Spec, held: HeldSpec = {}) {
+  const picker = held.picker ?? DEFAULT_DEP_PICKER;
+  const editor = editorData(store, spec, held.traceLink, picker) as unknown as {
+    info: string;
+    progress: string;
+    traces: string;
+    conflict: ReturnType<typeof conflictData>;
+    damaged: ReturnType<typeof damagedData>;
+    deps: DependencyView;
+    commentsInfo: string;
+    comments: Array<{ header: string; body: string }>;
+  };
+  return {
+    id: spec.id,
+    title: spec.title,
+    body: spec.body,
+    column: spec.column,
+    columns: store.flow.columns.map((column) => ({ id: column.id, title: column.title })),
+    canRun: store.flow.columns.some((column) => column.agent),
+    canRelease: held.claimed === true,
+    info: editor.info,
+    progress: editor.progress,
+    traceLine: editor.traces,
+    conflict: editor.conflict,
+    damaged: editor.damaged,
+    conflictNote: held.conflictNote ?? '',
+    picker,
+    deps: held.selected ? dependencyView(store, spec.id, held.selected, picker) : editor.deps,
+    commentsInfo: editor.commentsInfo,
+    comments: editor.comments,
+    traces: held.traces,
+    history: historyData(store, spec.id, held.traceUrl) as unknown as HistoryState,
+  };
+}
+
+export type SpecState = ReturnType<typeof specState>;
+
+/** The answer form of a spec that waits for a person. */
+export function answerState(store: Store, spec: Spec, traceUrl?: (traceId: string) => string) {
+  const waiting = humanNeededState(spec);
+  return {
+    id: spec.id,
+    title: spec.title,
+    column: store.flow.columns.find((column) => column.id === spec.column)?.title ?? spec.column,
+    reason: waiting?.reason ?? '',
+    askedBy: waiting?.askedBy ?? null,
+    askedAt: waiting?.askedAt ?? null,
+    questions: waiting?.questions ?? [],
+    // What the agent did before it asked: the newest step, none without one.
+    last: (historyData(store, spec.id, traceUrl) as unknown as HistoryState).last,
+  };
+}
+
+export type AnswerState = ReturnType<typeof answerState>;

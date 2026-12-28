@@ -1,11 +1,12 @@
-// The data tabs as Markdown (Dependencies, Archived, Activity, Steps, Insights and Files), from the state the JSON API's
-// areas hold. Stored customizations are not applied.
+// The data tabs as Markdown (Dependencies, Archived, Activity, Steps, Insights and Files with an open file), from the
+// state the JSON API's areas hold. Stored customizations are not applied.
 
+import { documentMarkdown } from '../../web/markdown-view.js';
 import { stepsData } from '../agents/views/data.ts';
 import type { ActivityState, ArchivedState, InsightsState } from '../agents/views/state.ts';
 import { stepsMarkdown } from '../core/stepsView.ts';
 import type { StepsFilter, StepsOptions, StepsView } from '../core/stepsView.ts';
-import { action, badge, button, caption, field, inline, line, list, paragraphs, picker, plain, pointer } from './text.ts';
+import { action, badge, button, caption, field, inline, line, list, paragraphs, picker, plain, plainMarkdown, pointer } from './text.ts';
 import type { WriteOptions } from './text.ts';
 
 /** The graph itself has no text: the tab is what it says about the graph. */
@@ -110,6 +111,16 @@ export function insightsMarkdown(state: InsightsState, options: WriteOptions = {
     `${picker('Period', state.periods, state.period)}${action(options, 'insights.period', { period: pointer('/insights/period') })}`,
     plain(state.empty),
     ...sections,
+  );
+}
+
+/** One open file of the Files tab: its text written again as safe Markdown, or `error`, why it is not shown. */
+export function fileMarkdown(file: { path: string; content?: string; error?: string }, options: WriteOptions = {}): string {
+  return paragraphs(
+    '## Files',
+    inline(button(options, 'Back to the files', 'files.list', {}), caption(plain(file.path))),
+    plainMarkdown((file.error ?? '').trim()),
+    documentMarkdown(file.content ?? ''),
   );
 }
 
