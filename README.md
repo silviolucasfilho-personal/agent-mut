@@ -49,7 +49,8 @@ tab, filters, Insights period, opened file, opened agent and scroll positions, a
 *Customize* button in the browser, and a saved customization of them is not applied there; its file stays as it is, and
 `agent-mut render` still applies it. A filter or period picked in the browser does not change what `agent-mut render`
 prints, and one set with `agent-mut act` (`activity.filter`, `steps.filter`, `insights.period`, ...) does not change
-what a browser window shows.
+what a browser window shows. The header, the panels and the [chat](#chat) are drawn from the JSON API in the same way,
+and have no *Customize* button either.
 
 When something does not work, run `agent-mut doctor` first. It checks, without changing
 anything, what a run needs: Node 22.18 or newer and a git repository; `gh`, the repository and
@@ -443,10 +444,11 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
 ## The flow
 
 1. **Write a spec.** Type a title in *New spec*, then write the spec in the panel. Every panel (a spec's
-   editor, its answer form and the archive confirmation, but also Chat, Settings, Health, Langfuse, the trace tree,
+   editor, its answer form and the archive confirmation, but also Settings, Health, Langfuse, the trace tree,
    the run report and the generated screens) opens as a dialog centered over the board, so the board keeps its
    full width; a dialog opened from another one stacks above it. ✕, a click outside the dialog or Escape closes the
-   topmost dialog only.
+   topmost dialog only. The [chat](#chat) is the exception: on a wide window it is docked beside the board, unless
+   you open it as a dialog.
    **A spec's panel (editor, answer form and archive confirmation), Settings, Health, Langfuse, the trace tree and the
    run report belong to the browser window:** opening or closing one leaves other windows as they were, closing needs
    no server, and an open one is back after a reload or a restart of the app. In them Tab stays inside the dialog, and
@@ -502,10 +504,10 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    loads the form that `agent-mut render` prints; it does not change what a browser
    window shows.
 5. **Ask for an interface.** *"Show a panel with the specs that are not shared
-   yet."* in the chat's *Message* field (or `agent-mut act assistant.prompt`). The answer holds A2UI
+   yet."* with `agent-mut chat` or `agent-mut act assistant.prompt`. The answer holds A2UI
    components, which are checked against the catalog before they reach the screen. Their buttons may only
-   open a spec, sync or save the settings (see *Screens in the chat*). The header's *Ask the agents* field
-   makes no screen.
+   open a spec, sync or save the settings (see *Screens in the chat*). Neither the chat in the browser nor the
+   header's *Ask the agents* field makes a screen.
 
    **The header, the status line and the Ask box** show what is saved and follow changes made in another
    window or process. What is typed in *Ask the agents* and not sent is kept for each window and project,
@@ -553,11 +555,21 @@ answers from the real state of the board.
 
 On a window wider than 900 px the *Chat* button opens the conversation as a panel docked
 to the right of the board: the board and its tabs stay visible and usable, other dialogs
-open over both, and ✕ closes the panel. Drag its left edge to change its width. Whether
-it is open, its width and the text in the field are kept in the browser (localStorage), so
-a reload brings them back. They are kept per project (the repository, or the project's folder without one), so a port
-that another project used before does not bring its chat along. On a narrower window the chat is a dialog over the board,
-as before. In the field, **Enter** sends and **Shift+Enter** adds a line; **Arrow up** in
+open over both, and ✕ (*Close panel*) closes the panel. Drag its left edge to change its width; with the keyboard,
+focus that edge (*Resize chat*) and press Left or Right for 20 px, Home for 300 px or End for 800 px. *Open as window*
+makes it a dialog over the board, and *Dock* puts it back. On a narrower window the chat is always a dialog.
+Docked, it takes neither Escape nor Tab; as a dialog it does, as every panel.
+
+The conversation is the project's and is the same in every browser window; it follows what an agent or the command line
+adds. Whether the chat is open, docked or a dialog, its width and the text in the field belong to the browser window, and
+are back after a reload or a restart of the app. A new window starts with the open state and width that were kept last.
+They are kept per project (the repository, or the project's folder without one), so a port
+that another project used before does not bring its chat along. The text in the field goes only when the message is
+accepted: a refused or unanswered one stays, and *Send* works again at once. A refused *Apply* or *Dismiss* is
+explained beside the button that was pressed, in that window only. The chat has no *Customize* button, and a stored
+customization of it is not applied in the browser; `agent-mut render` still applies it.
+
+In the field, **Enter** sends and **Shift+Enter** adds a line; **Arrow up** in
 an empty field brings back the last message you sent; `/` (when no field has focus) and
 **Ctrl/Cmd+K** focus the field from anywhere, opening the panel first if it is closed.
 The field stays usable while an answer is being written: a message sent meanwhile shows
@@ -584,11 +596,12 @@ not through a running workspace; there `agent-mut act chat.stop` stops it), then
 message is refused with "Type a message." and the field keeps what it holds. *New conversation* empties the panel. An empty conversation offers five
 questions as buttons: "What is blocked, and why?", "What happened in the last run?",
 "What should I look at next?", "What did the last run cost?" and "Show the specs in Review as a table", and a sixth button, "I have an idea…", that only fills
-the field with "I have an idea: " (`chat.fill`). A message sent with `act chat.send` appears in an open
-panel at once.
+the field with "I have an idea: ". A message sent with `act chat.send` appears in an open
+panel at once. `act chat.open`, `chat.history` and `chat.fill` change what `agent-mut render` prints, not what a
+browser window shows.
 
 ```sh
-agent-mut act chat.open                                 # opens the panel in the browser
+agent-mut act chat.open                                 # opens the panel of `agent-mut render`
 agent-mut act chat.send '{"text":"What is blocked?"}'   # prints the reply
 agent-mut act chat.new                                  # starts an empty conversation
 agent-mut render --surface chat                         # the conversation as Markdown (--actions: what the buttons send)
@@ -675,8 +688,13 @@ agent-mut act chat.dismiss '{"message":3,"proposal":1}'
 
 ### Screens in the chat
 
-The chat can also render a screen (the header's Ask box cannot): *"Show the specs in Review as a table"* in its
-*Message* field.
+**The chat in the browser answers in text and proposes changes; it shows no generated screen** (screens are being
+removed, #449). An answer with a screen shows its text, and one that is only a screen says "Screens are being removed,
+so this answer has nothing to show.", also in an earlier conversation opened from *History*. There is no *Open screen*
+or *Save screen* there. What follows is about `agent-mut chat`, `agent-mut act chat.send` and MCP, whose screens open
+in the browser windows of a running workspace and are printed by `agent-mut render`.
+
+They can render a screen (the header's Ask box cannot): *"Show the specs in Review as a table"*.
 When you ask it to see, list, tabulate, summarise visually, "render" or "show a screen of"
 something, or when the answer is clearer as a screen than as text, the answer brings A2UI
 components with a title, and the screen opens at once over the board (the panel's answering
@@ -708,9 +726,9 @@ the reason in plain words (see *Chat*).
 A flow change that the chat or the Ask box proposes keeps the critics and critic rounds that it leaves out (or gives as
 null) for each column; `"critics":[]` removes them. A column that the change leaves without an agent loses its critics.
 
-Under an answer with a generated screen there are **Open screen** and **Save screen**. *Save screen* asks for a name
-in the panel (at most 60 characters, as in the Screens tab) and saves the screen without opening it; it then shows in
-the Screens tab. An answer that opened a saved screen shows **Open "<name>"** and the line "This is a saved screen."
+In `agent-mut render --surface chat`, an answer with a generated screen has **Open screen** and **Save screen**
+(`chat.screen`, `chat.saveScreen`; a name is at most 60 characters, as in the Screens tab). In the browser too, an
+answer that opened a saved screen shows **Open "<name>"** and the line "This is a saved screen."
 (`screens.open`, no model call). Under the conversation, up to three saved screens (the most recently opened or saved
 first; after a restart the newest saved first) are buttons that open them without sending anything to the model; with no
 saved screen there are none. A request to change the screen in view ("hide the iteration row here", "customize this
@@ -720,11 +738,12 @@ Customize preview of that screen (a saved screen that is open, else the tab) wit
 alone opens the request field. With the Board, Dependencies, Archived, Flow, Agents, Activity, Steps, Insights or Files
 in view the chat refuses: that tab can no longer be customized, nothing is changed, and Customize is being removed with A2UI (#449).
 It refuses in the same way a request that starts by naming one of the browser's panels, whatever follows the name, such as
-"Customize the Settings panel" or "Customize the Health panel: hide the summary" (Settings, Health, Langfuse, Run report,
-Trace tree and the spec panel, which is named as "spec panel", "spec editor" or "spec dialog").
+"Customize the Settings panel" or "Customize the Health panel: hide the summary" (Chat, Settings, Health, Langfuse, Run
+report, Trace tree and the spec panel, which is named as "spec panel", "spec editor" or "spec dialog").
 
 **Context.** Each message is sent with the tab that is open and, when a spec is open, that spec, so "this spec" and
-"here" work. A chip above the field ("About: #92 Chat screens", or "About: Board") shows it; **Remove** drops it for the
+"here" work. In the browser it is the spec that is open in the window that sends the message, so two windows with two
+specs each get their own; `agent-mut chat`, `act chat.send` and MCP send the spec that `agent-mut render` shows as open. A chip above the field ("About: #92 Chat screens", or "About: Board") shows it; **Remove** drops it for the
 message being written only, and the chip is back after that message. The message shows its context under it.
 
 **History.** *History* lists the earlier conversations, newest first, each with its date and first message; one click
@@ -743,7 +762,8 @@ agent-mut act chat.delete '{"id":"20261219-101500","confirm":true}'
 
 ## Saved screens
 
-Use the model to design a screen once, then keep it. Under every screen that the chat or `assistant.prompt` generates there is
+Use the model to design a screen once, then keep it. Under every screen that `assistant.prompt`, `agent-mut chat` or
+`act chat.send` generates (the chat in the browser generates none) there is
 a field *Save as* and a **Save screen** button: type a name and press it. The name is trimmed, required, at most 60
 characters, and unique with case ignored ("specs table" and "Specs table" are the same name); an empty, too long or
 taken name is refused with a message next to the button (see [`docs/errors.md`](docs/errors.md)), and nothing is stored.
@@ -853,8 +873,8 @@ label and style properties only) or `add` (components with ids starting `user_`,
 generated screen). A `show` takes back a saved `hide` of the same component: it is never stored, Save removes the hide
 from the file instead. Because the changes sit on top of the built-in tab, a new column or button of agent-mut still shows.
 
-The tabs that the browser draws from the JSON API (see [Start](#start)) and the spec panel (the editor, the answer form
-and the archive confirmation), Settings, Health, Langfuse, Run report and Trace tree panels cannot be customized in the
+The tabs that the browser draws from the JSON API (see [Start](#start)), the chat, the spec panel (the editor, the answer
+form and the archive confirmation), Settings, Health, Langfuse, Run report and Trace tree panels cannot be customized in the
 browser any more: they have no *Customize* button, and a browser window does not apply a stored customization of them,
 its data views included. The file stays as it is, and `agent-mut render`
 still applies it. What this section says about them holds for `agent-mut render` and for the `screens.*` actions of
@@ -928,10 +948,10 @@ when it is loaded.
 
 ### Customize a tab, a panel or a saved screen
 
-In the browser, the Screens tab, the chat panel and every saved screen have a **Customize** button (first in the tab,
-under the content in the panel or a saved screen). The other tabs and the spec, Settings, Health, Langfuse, Run report
-and Trace tree panels have none (see above). A customization of a panel is one for all its instances: that of the chat is
-stored as `.agent-mut/views/custom/chat.json`. Those of `spec-editor`, `answers`, `archive`, `trace-tree`, `health`,
+In the browser, the Screens tab and every saved screen have a **Customize** button (first in the tab,
+under the content in a saved screen). The other tabs and the chat, spec, Settings, Health, Langfuse, Run report
+and Trace tree panels have none (see above). A customization of a panel is one for all its instances, stored as
+`.agent-mut/views/custom/<panel>.json`. Those of `chat`, `spec-editor`, `answers`, `archive`, `trace-tree`, `health`,
 `settings`, `run-report` and `langfuse` are stored the same way and show in `agent-mut render` only (that of
 `spec-editor` for every spec, as in `agent-mut render --spec s3`). **Customize** opens a field, "What should
 change on this screen?" (for example "hide the iteration row"). Sending it calls the model once, with that screen only:
@@ -2188,8 +2208,8 @@ ChoicePicker — plus `Badge`, `Mermaid`, `Tree`, `MarkdownDocument`, `KanbanCol
 (see [Free HTML pages](#free-html-pages)).
 
 `List` takes an optional `stickToEnd: true`: the browser keeps such a list scrolled to its end when its items
-change, unless the user had scrolled away from the end (more than a few pixels). The chat panel uses it;
-`agent-mut render` ignores it.
+change, unless the user had scrolled away from the end (more than a few pixels). The server's chat surface sets it (the
+browser's chat is a component of its own, which does the same); `agent-mut render` ignores it.
 
 `ChoicePicker` takes an optional `action`, sent after the choice changes; bind the picker's value in its context to
 send the new choice. The Insights tab's *Period* uses it.

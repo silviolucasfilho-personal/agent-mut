@@ -8,8 +8,9 @@ with the host mark and `context.id`. A spec that is deleted, or archived while s
 not-found message, unless something of it is typed or picked and not saved; one that was archived when the panel opened
 is shown, as the renderer's editor does.
 
-The server still builds its `spec_editor` and `spec_answers` surfaces, which the browser does not draw: the chat's
-"spec that is open" and automatic sync read them. The host keeps them in step. `spec.open` and `spec.create` open them
+The server still builds its `spec_editor` and `spec_answers` surfaces, which the browser does not draw: automatic sync
+and unmarked requests read them (see *What still reads the server's copy of the open spec*). The host keeps them in step
+(`tellSpec` of `web/renderer.js`). `spec.open` and `spec.create` open them
 as before; after a link of a panel and after a restart the panel sends `spec.open` or `spec.edit` itself; closing it
 sends `surface.close` with `context.spec`, which closes the server's surface only while it shows that spec, also when a
 close that the server did not take is sent again.
@@ -23,10 +24,11 @@ The header's Ask box sends `chat.send` with `from: "header"` and the host mark. 
 text-only: the model is offered no screen (no screen rules, no `screen` in the schema) and has `screenOnly` instead.
 `screenOnly`, or a screen returned anyway, is answered "The Ask box cannot create screens." (no existing text of the
 project said this), and nothing else of that answer is kept. The mark stays with a message that waits in the queue and
-on *Try again*. The answer and its proposals, with *Apply* and *Dismiss*, are in the chat panel, as before.
+on *Try again*. The answer and its proposals, with *Apply* and *Dismiss*, are in the chat panel.
 
-Other callers, which can still generate a screen: the chat panel's field and suggestions, `agent-mut act chat.send`
-and `agent-mut chat` (also with `from: "header"`), MCP, and `assistant.prompt`.
+The chat panel's field and suggestions send the host mark without `from: "header"`: the model may answer with a screen,
+which is kept in the conversation, but none is opened and the panel shows none. Callers whose screens still open:
+`agent-mut act chat.send` and `agent-mut chat` (also with `from: "header"`), MCP, and `assistant.prompt`.
 
 ## Opening a second panel
 
@@ -41,8 +43,7 @@ Recorded from the surfaces as the renderer drew them; the host does the same.
 Only the chat docks; the host's other panels are always modal. Escape closes the topmost modal only. The renderer's
 panels had no Tab trap and no focus return; the host's panels have both.
 
-The host can dock the chat (part 3d; the chat component, `chatPanel` of `web/chat-input.js`, is not mounted yet, so the
-renderer still draws the chat). Docked,
+The host shows the chat (part 3d, `chatPanel` of `web/chat-input.js`) and can dock it. Docked,
 it is in the column beside the board, is no modal, and has *Resize chat* (a separator: drag it, or Left and Right for
 20 px, Home for 300 px, End for 800 px), *Open as window* and *Close panel*. As a modal it has *Dock* (not at 900 px or
 narrower, where it is always a modal) and *Close panel*. Open, docked and width are the window's own (`web/dock.js`); a
@@ -52,6 +53,7 @@ new window starts with the open state and width the browser kept last.
 
 | Panel | Entry points |
 |---|---|
+| chat | header button `chat.open`; `/` and Ctrl/Cmd+K; the Ask box once its message is accepted; Customize's *Open the chat* and its hand-off |
 | Settings | header button `settings.open`; the assistant's `openSettings` in an answer to this window |
 | Health | header button `doctor.run` |
 | Langfuse | header button `langfuse.open` |
@@ -64,8 +66,8 @@ All are also restored from the window's view state after a reload or a restart.
 
 ## Customize
 
-The chat refuses a request to customize Settings, Health, Langfuse, the run report, the trace tree or the spec panel
-("spec panel", "spec editor" or "spec dialog") by name. The header, the status line and the Ask box never had a
+The chat refuses a request to customize the chat, Settings, Health, Langfuse, the run report, the trace tree or the spec
+panel ("spec panel", "spec editor" or "spec dialog") by name. The header, the status line and the Ask box never had a
 Customize control. A stored customization of one of these panels (for the spec panel `spec-editor`, `answers` and
 `archive`) is not applied in the browser; `agent-mut render` still applies it.
 
@@ -114,14 +116,15 @@ A view that comes after the action was answered goes on the A2UI stream on its o
 the id of that action. This is `openSettings` in a chat answer (the Ask box included): the message is accepted before
 it is answered. A message that waited in the queue keeps the id of the window that sent it.
 
-The one case that only exists in the chat's own code (part 3d), which stays on the A2UI path: Customize from the chat
+The one case that only exists in the chat's own code, which stays on the A2UI path: Customize from the chat
 (`openCustomize`). It opens the field of the saved screen that is open, else of the tab in view; never of a panel of the
 host.
 
 Not request-driven, so no `view`: a panel whose spec was archived or deleted, or whose mark another process cleared.
 The host has to notice these from what it reads.
 
-Not panels of this list: the chat, the Screens tab, saved and generated screens, and the screens of user-built agents.
+Not panels of this list: the Screens tab, saved and generated screens, and the screens of user-built agents. The chat
+opens by `view` `chat` or on the press.
 There is no "iteration panel" in the code: an iteration is started and ended in the Board's row.
 
 ## The server's selected spec, panel or trace, and how the id now arrives
@@ -138,10 +141,42 @@ There is no "iteration panel" in the code: an iteration is started and ended in 
 | `spec.depToggle`, `depFilter`, `depAdd`, `depRemove` (`PANEL_NOT_OPEN`) | **not sent**: picker and selection are the window's, read with `?depFilter`, `showDone`, `depSel` of the `spec` area and saved with `spec.save` `dependencies`. The guard is unchanged |
 | `run.report` | `context.id` |
 | `chat.send` with the mark (the chat context) | `context.spec`, the window's open spec; none when left out or unknown. It stays with a message that waits in the queue and on *Try again* |
-| `chat.send` without the mark (still the chat panel's field and suggestions), Customize's `customizeAbout` | unchanged: the server's selection (part 3d) |
+| `chat.send` without the mark (`agent-mut act`, `agent-mut chat`, MCP), Customize's `customizeAbout` | unchanged: the server's selection |
 | Automatic sync's `editing` | unchanged: the server's selection |
 
-The chat panel still sends without the mark, so its context stays the server's selection until part 3d switches it.
+## What still reads the server's copy of the open spec
+
+`Dashboard.editingSpec` and, for the answer form, `answeringSpec`. The chat panel and the Ask box read neither.
+
+- **Automatic sync** (`editing` in `src/server.ts`): leaves the spec alone while a browser is connected.
+- **Unmarked chat requests** (`Dashboard.chatContext` without a name): `chat.send` of `agent-mut act`, `agent-mut chat`
+  and MCP, and the context line of the server's chat surface (`agent-mut render`).
+- **Customize** (`Dashboard.customizeAbout`): the hand-off to the chat from the `spec-editor` or `answers` screen.
+- **Unmarked spec actions:** the dependency picker's `PANEL_NOT_OPEN` guard, the unsaved dependencies of `spec.keepMine`
+  and `takeTheirs`, and `spec.traces` and `spec.traceCosts`.
+- **`surface.close` with `context.spec`** and a host `spec.answer`: they close the server's panel only when it shows that
+  spec.
+- **The server's own panels**, for `agent-mut render`: their progress, history, traces, views and conflict note.
+
+`tellSpec` (`web/renderer.js`) is still there, against the spec of part 3d, which asked to remove it: it opens and closes
+the server's copy after a restart, a dependency link and a close, which automatic sync goes by. The chat no longer needs it.
+
+## What A2UI still draws in the browser
+
+`web/renderer.js` draws these from the server's components; every other surface of the workspace is in `HOSTED_SURFACES`.
+
+| What | Removed by |
+|---|---|
+| the app surface's frame: its column and `main_tabs`, whose titles the shell's tab bar takes | part 5 (with the renderer) |
+| the Screens tab, with the saved screens and its Customize controls | part 5 |
+| open saved screens (`gen_*`), with their Customize controls | part 5 |
+| generated screens (`gen_*`) of `assistant.prompt`, `agent-mut chat`, `act chat.send` and MCP, with *Save screen* | part 5 |
+| the screens of user-built agents (`agent_*`, an agent's `interface`) | part 5 |
+| `HtmlFrame` pages inside those screens | part 5 |
+
+The browser also takes these from the A2UI stream, without drawing components; removing the stream has to replace them:
+action results and `actionView`, the status line's changes, the request pills (`/pendingActions`), the loader of
+`assistant.prompt` (`/generating`) and the signal that the Board changed.
 
 ## Areas added
 
