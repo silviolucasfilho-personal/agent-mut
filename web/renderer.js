@@ -219,6 +219,8 @@ function makeShell() {
     ...deps,
     drafts,
     storage: store,
+    // For the chat's button of a saved agent: this window's Agents tab opens that agent.
+    openAgent: (name) => browserTabs.agents.changed({ open: name }),
     act: panelAct,
     tell: tellSpec,
     redraw: (drawing) => redraws.mark(drawing),

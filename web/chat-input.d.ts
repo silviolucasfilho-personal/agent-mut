@@ -28,3 +28,4 @@ export function keepField<T extends Field & { replaceWith(node: T): void }>(old:
 export function shouldReopen(wasOpen: boolean, isOpen: boolean): boolean;
 export function isFocusShortcut(event: KeyEvent, typing: boolean): boolean;
 export function isTyping(element: { tagName?: string; isContentEditable?: boolean } | null | undefined): boolean;
+export function chatPanel(deps: Record<string, any>, panel: Record<string, any>): { areas: string[]; url(): string; draw(data: any, ui: any): unknown };

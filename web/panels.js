@@ -38,7 +38,17 @@ export function createPanelHost(deps) {
   const column = document.getElementById('panels');
   const dock = () => restoreDock(view.part('dock'), storage);
 
-  const save = () => view.setPart('panels', { list: entries.map(({ asked: _asked, ...entry }) => entry) });
+  const save = () => {
+    view.setPart('panels', { list: entries.map(({ asked: _asked, ...entry }) => entry) });
+    // The chat names the spec that is open in the window: it reads again, and draws nothing when that is the same one.
+    mounted.get('chat')?.tab.refresh();
+  };
+
+  /** The spec that is open in this window, in the editor: '' for none, and for an answer form. */
+  function openSpec() {
+    const entry = mounted.get('spec')?.entry;
+    return entry && !entry.waiting ? entry.id : '';
+  }
 
   const nameOf = (node) => node.getAttribute('aria-label') || node.textContent;
   const shown = (node) => !node.closest('[hidden]');
@@ -64,6 +74,7 @@ export function createPanelHost(deps) {
       save,
       tab: () => tab,
       tell: deps.tell,
+      openSpec,
       act: (component, name, context, applied, settled) => deps.act(entry.kind, component, name, context, applied, settled),
       // Closed by the person: what was typed goes, as with every panel.
       close: () => close(entry.kind, { discard: true }),
@@ -264,11 +275,7 @@ export function createPanelHost(deps) {
       // The server opened its copy of a spec panel itself.
       if (OPENED_BY_ANSWER.has(change.open)) open(change.open, { id: change.id, opener, send: false, full: change.full, told: change.open === 'spec' });
     },
-    /** The spec that is open in this window, in the editor: '' for none, and for an answer form. */
-    openSpec() {
-      const entry = mounted.get('spec')?.entry;
-      return entry && !entry.waiting ? entry.id : '';
-    },
+    openSpec,
     /** Shows again what the window had open; called once, when the app is on the page. */
     restore() {
       if (restored) return;

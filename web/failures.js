@@ -20,8 +20,11 @@ const CUSTOMIZE = ['screens.customize', 'screens.preview', 'screens.retry', 'scr
  */
 const HEADER_OF_CHAT = ['app|ask_button|', 'app|chat_button|'];
 
+/** The chat of the panel host (chat-input.js) explains a refusal beside the pressed control, as every panel does. */
+const inChatPanel = (place) => place.startsWith('panel-chat|');
+
 /** The chat and Customize show what came of their actions themselves, but for the Save of a preview (`screens.apply`). */
-const isQuiet = (name, place) => (name.startsWith('chat.') && !HEADER_OF_CHAT.includes(place)) || CUSTOMIZE.includes(name);
+const isQuiet = (name, place) => (name.startsWith('chat.') && !HEADER_OF_CHAT.includes(place) && !inChatPanel(place)) || CUSTOMIZE.includes(name);
 
 const textIn = (value) => (typeof value === 'string' && value.trim() !== '' ? value : undefined);
 
