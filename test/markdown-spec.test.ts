@@ -38,13 +38,15 @@ function workspace() {
 
 const surface = (running: App, id: string) => surfacesOf(running.surfaces.snapshot()).find((one) => one.surfaceId === id)!;
 
-/** A surface as the converter prints it, without the Customize button. */
-const converted = (running: App, id: string, actions: boolean): string =>
-  renderMarkdown(surface(running, id), { actions })
-    .markdown.split('\n')
-    .filter((line) => !line.startsWith('[Customize'))
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n');
+/**
+ * A surface as the converter prints it, without the Customize control. It is last in a modal, so it is taken out of
+ * the components: taking its line out of the text would leave the separator before it at the end.
+ */
+function converted(running: App, id: string, actions: boolean): string {
+  const view = surface(running, id);
+  const components = view.components.filter((component) => !/^sys_.+_customize$/.test(component.id));
+  return renderMarkdown({ ...view, components }, { actions }).markdown;
+}
 
 /** A stored example without the line that names the source. */
 function stored(name: string): string {
