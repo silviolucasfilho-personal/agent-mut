@@ -26,6 +26,15 @@ export interface ActionResultMessage {
   actionResult: { id: string; applied: boolean; failure?: string; view?: PanelView };
 }
 
+/**
+ * The view of an action that was answered before its work ended (a chat message is accepted before its answer). `id` is
+ * that of the action, so only the window that sent it applies the view. Sent on the stream and not kept.
+ */
+export interface ActionViewMessage {
+  version: '1.0';
+  actionView: { id: string; view: PanelView };
+}
+
 /** A panel that the browser draws itself; `answers` is the spec panel while it shows the answer form. */
 export type PanelName = 'spec' | 'answers' | 'archive' | 'settings' | 'health' | 'langfuse' | 'run_report' | 'trace_tree';
 

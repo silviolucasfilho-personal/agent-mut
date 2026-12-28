@@ -469,6 +469,12 @@ interface HandOff {
   failed: (error: Error) => void;
 }
 
+/** What is kept with a message that waits its turn. */
+interface Waiting {
+  handOff?: HandOff;
+  show?: Context['show'];
+}
+
 /**
  * The answer to a handed message: its index in the conversation, whether it holds a proposal or a screen, and why
  * what it did propose was refused.
@@ -522,7 +528,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
   // when the answer ends (see the `finally` below).
   if (store.chatBusy) {
     if (store.chatQueue.length >= MAX_QUEUED) throw new Refusal(CHAT_QUEUE_FULL);
-    store.queueChatMessage(text, handOff);
+    store.queueChatMessage(text, { handOff, show: context.show } satisfies Waiting);
     if (store.origin) store.log('chat', 'was sent a message, which waits its turn');
     // A handed message came from no field of the chat.
     if (handOff) {
@@ -775,8 +781,9 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
     // The next waiting message is sent now, also when this answer failed. Busy is set again before its first await.
     const next = store.takeQueuedChatMessage();
     if (next !== undefined) {
-      const waiting = next.carried as HandOff | undefined;
-      deliver({ text: next.text, from: FROM_QUEUE }, context, waiting).catch((error: unknown) => {
+      const { handOff: waiting, show } = (next.carried ?? {}) as Waiting;
+      // A panel that its answer opens is for the window that sent it, not for that of the answer before.
+      deliver({ text: next.text, from: FROM_QUEUE }, { ...context, show }, waiting).catch((error: unknown) => {
         // Of a handed message, Customize says it (the command line with the id of its message).
         if (waiting && (waiting.quiet || !waiting.replied)) return;
         dashboard.status(`⚠ ${errorMessage(error)}`);

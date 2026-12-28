@@ -19,7 +19,10 @@ const panel = (kind: string): string => `document.querySelector('[data-surface-t
 const count = (kind: string): string => `document.querySelectorAll('[data-surface-type="${kind}"]').length`;
 const has = (kind: string, text: string): string => `${panel(kind)}?.textContent.includes(${JSON.stringify(text)})`;
 const control = (kind: string, key: string): string => `${panel(kind)}.querySelector('[data-key="${key}"]')`;
-const press = (tab: Tab, key: string): Promise<unknown> => tab.run(`document.querySelector('[data-key="${key}"]').click()`);
+/** Waits until `selector` is on the page and can be pressed (the Board draws once it has read), and presses it once. */
+const click = (tab: Tab, selector: string): Promise<unknown> =>
+  tab.wait(`(() => { const node = document.querySelector(${JSON.stringify(selector)}); if (!node || node.disabled) return false; node.click(); return true; })()`, 10_000);
+const press = (tab: Tab, key: string): Promise<unknown> => click(tab, `[data-key="${key}"]`);
 const escape = (tab: Tab): Promise<unknown> => tab.run(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
 const focused = `document.activeElement?.dataset.key`;
 /** Types into a field as a person does: the field has the focus. */
@@ -150,11 +153,14 @@ test('a report of a run that is gone closes its panel and says so once', { skip,
     await tab.wait(`!${panel('run_report')}`, 10_000);
     await tab.wait(`${said} === 1`);
 
-    // Gone while the app was down.
+    // Gone while the app was down. The note of the first time goes, so that the next one is told apart from it.
+    await click(tab, '.failure-note .failure-close');
+    await tab.wait(`${said} === 0`);
     new Store(dir).saveRun(RUN);
+    await markApp(tab);
     await server.stop();
     server = await serve(dir, server.port);
-    await sleep(2000);
+    await drawnAgain(tab);
     await press(tab, 'run_report_button|');
     await tab.wait(has('run_report', 'Run report'), 10_000);
     await server.stop();
@@ -171,7 +177,7 @@ test('the trace tree opens from the spec panel, over it, and closing it leaves t
   const server = await made.serve();
   await withBrowser([server.stop], async (browser) => {
     const tab = await open(browser, server.url);
-    await tab.run(`document.querySelector('.board-host [data-card="${made.spec.id}"]').click()`);
+    await click(tab, `.board-host [data-card="${made.spec.id}"]`);
     const button = `${panel('spec_editor')}?.querySelector('[data-key^="trace_tree_button|"]')`;
     await tab.wait(button, 10_000);
     const key = await tab.run(`${button}.dataset.key`);
@@ -208,17 +214,25 @@ test('a panel opens over the docked chat, and Escape closes only the panel', { s
 });
 
 test('the settings that the assistant opens show in the window that asked only', { skip, timeout: 60_000 }, async () => {
-  const llm = new FakeLlm([{ reply: 'Here are the settings.', operations: [{ op: 'openSettings' }] }]);
+  const llm = new FakeLlm([{ reply: 'Here are the settings.', operations: [{ op: 'openSettings' }] }, { reply: 'A second answer.' }]);
   const server = await serve(tempProject(), 0, llm);
   await withBrowser([server.stop], async (browser) => {
     const tab = await open(browser, server.url);
     const other = await open(browser, server.url);
-    await tab.run(`(() => { const field = document.querySelector('[data-key="ask_prompt|"]'); field.value = 'Change the model.'; field.dispatchEvent(new Event('input')); })()`);
-    await press(tab, 'ask_button|');
+    const ask = async (from: Tab, text: string) => {
+      await from.run(`(() => { const field = document.querySelector('[data-key="ask_prompt|"]'); field.value = ${JSON.stringify(text)}; field.dispatchEvent(new Event('input')); })()`);
+      await press(from, 'ask_button|');
+    };
+    await ask(tab, 'Change the model.');
     await tab.wait(has('settings', 'Provider'), 10_000);
     assert.equal(await tab.run(count('settings')), 1);
-    await sleep(500);
+    // The other window has the answer to its own question, which the stream sends after the first view.
+    await ask(other, 'And then?');
+    await other.wait(`${CHAT}?.textContent.includes('A second answer.')`, 10_000);
     assert.equal(await other.run(count('settings')), 0);
+    assert.equal(await tab.run(count('settings')), 1);
+    await escape(tab);
+    assert.equal(await tab.run(focused), 'ask_button|');
   });
 });
 

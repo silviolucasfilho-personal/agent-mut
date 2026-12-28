@@ -8,7 +8,7 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { catalogDocument } from './a2ui/catalog.ts';
-import type { ActionResultMessage, PanelView, ServerMessage, UserAction } from './a2ui/protocol.ts';
+import type { ActionResultMessage, ActionViewMessage, PanelView, ServerMessage, UserAction } from './a2ui/protocol.ts';
 import { Surfaces } from './a2ui/surfaces.ts';
 import { AREAS, ApiRefusal, autoSyncLabel } from './api/areas.ts';
 import type { ApiContext } from './api/areas.ts';
@@ -242,7 +242,7 @@ export function createApp(options: {
   store.on('change', showRoles);
   showRoles();
 
-  const write = (response: ServerResponse, message: ServerMessage | ActionResultMessage | { version: '1.0'; appState: typeof state }): void => {
+  const write = (response: ServerResponse, message: ServerMessage | ActionResultMessage | ActionViewMessage | { version: '1.0'; appState: typeof state }): void => {
     // A client the server has ended, or whose connection is gone before its request says so.
     if (response.writableEnded || response.destroyed) {
       clients.delete(response);
@@ -382,6 +382,11 @@ export function createApp(options: {
             const text = failure ?? line;
             for (const client of clients) write(client, { version: '1.0', actionResult: { id: id!, applied, ...(text ? { failure: text } : {}), ...(view ? { view } : {}) } });
           });
+        // A view of an action that was answered before its work ended.
+        const lateView = (view: PanelView): void =>
+          void setImmediate(() => {
+            for (const client of clients) write(client, { version: '1.0', actionView: { id: id!, view } });
+          });
         // `?wait=1` is for a caller that needs the status line once the action has run (`agent-mut act`, the other
         // commands and the MCP server). With an id, `actionResult` goes on the stream too, and `answered` says so.
         if (url.searchParams.get('wait') === '1') {
@@ -409,7 +414,7 @@ export function createApp(options: {
         }
         // Answer at once; the agents report through the surfaces.
         send(response, 202, '{}');
-        void runtime.dispatch({ name: action.name, context: context as never, surfaceId, sourceComponentId, windowId, host }, id === undefined ? undefined : answer);
+        void runtime.dispatch({ name: action.name, context: context as never, surfaceId, sourceComponentId, windowId, host }, id === undefined ? undefined : answer, id === undefined ? undefined : lateView);
         return;
       }
 

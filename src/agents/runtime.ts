@@ -277,13 +277,21 @@ export class Runtime {
   dispatch(
     action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string; windowId?: string; host?: boolean },
     onResult?: (applied: boolean, failure?: string, line?: string, view?: PanelView) => void,
+    onLateView?: (view: PanelView) => void,
   ): Promise<void> {
     let answered = false;
+    let accepted = false;
     let view: PanelView | undefined;
+    // A view that comes after the answer (the chat accepts a message before it answers it) goes on its own.
+    const show = (shown: PanelView): void => {
+      if (!answered) view = shown;
+      else if (accepted) onLateView?.(shown);
+    };
     const answer = onResult
       ? (applied: boolean, failure?: string, line?: string): void => {
           if (answered) return;
           answered = true;
+          accepted = applied;
           // Nothing opens or closes for an action that was not applied.
           if (applied && view) onResult(applied, failure, line, view);
           else if (line === undefined) onResult(applied, failure);
@@ -292,7 +300,7 @@ export class Runtime {
       : undefined;
     return this.context.dashboard.trackAction(action.name.slice(0, 80), async () => {
       // Run first: `answer?.(await …)` would skip the run itself when nobody waits for a result.
-      const applied = await this.run(action, answer, (shown) => (view = shown));
+      const applied = await this.run(action, answer, show);
       answer?.(applied);
     });
   }

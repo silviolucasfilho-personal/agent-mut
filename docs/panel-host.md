@@ -65,12 +65,12 @@ it does not repeat the rows that share their code (`langfuse.push`, a move by `a
 `doctor.run` and `langfuse.open` answer when their checks or reads end. The host has to open these two on the press and
 not on the late `view`, or a panel closed meanwhile would come back.
 
-Cases that only exist in the chat's own code (part 3d), which stay on the A2UI path:
+A view that comes after the action was answered goes on the A2UI stream on its own, as `actionView { id, view }` with
+the id of that action. This is `openSettings` in a chat answer (the Ask box included): the message is accepted before
+it is answered. A message that waited in the queue keeps the id of the window that sent it.
 
-- `openSettings` in a chat answer (the Ask box included) runs after the message was accepted, so no result carries it.
-  The window that sent the message opens its Settings panel when the server's `settings` surface arrives while the
-  status line says that the chat is answering.
-- Customize from the chat opens the field of an open panel (`openCustomize`).
+The one case that only exists in the chat's own code (part 3d), which stays on the A2UI path: Customize from the chat
+opens the field of an open panel (`openCustomize`).
 
 Not request-driven, so no `view`: a panel whose spec was archived or deleted, or whose mark another process cleared.
 The host has to notice these from what it reads.

@@ -107,6 +107,20 @@ test('a confirmed proposal and an answer of the assistant answer with their pane
   assert.deepEqual((await run(made, 'chat.accept', { message: 0, proposal: 0 })).view, { close: 'answers', id });
 });
 
+test('a chat answer that opens the settings sends the view after the message was accepted', async () => {
+  const llm = new FakeLlm([{ reply: 'Here are the settings.', operations: [{ op: 'openSettings' }] }]);
+  const made = workspace({ llm });
+  const results: unknown[] = [];
+  const late: unknown[] = [];
+  await made.runtime.dispatch(
+    { name: 'chat.send', context: { text: 'Change the model.', from: 'header' } },
+    (applied, _failure, _line, view) => results.push([applied, view]),
+    (view) => late.push(view),
+  );
+  assert.deepEqual(results, [[true, undefined]]);
+  assert.deepEqual(late, [{ open: 'settings' }]);
+});
+
 test('the other panels answer with what they open or close', async () => {
   const made = traced();
   const { store } = made;

@@ -102,10 +102,8 @@ const tabResults = new Map();
 /** The panel host (see panels.js), and by action id the key of the control that sent it, for a panel it opens. */
 let panels;
 const openers = new Map();
-/** Set while this window waits for an answer of the assistant, which may open the Settings panel: { opener, answering }. */
-let chatAsked;
-/** A copy of `CHAT_ANSWERING` of src/agents/dashboard.ts: the status line while the chat answers. */
-const CHAT_ANSWERING = 'agent-mut is answering…';
+/** By the id of a message to the chat, the key of the control that sent it, for a panel that its answer opens. */
+const chatOpeners = new Map();
 /** The data of the app whose change means that the Board changed. */
 const BOARD_SIGNALS = ['/board', '/counts', '/run', '/iteration/status'];
 /** The areas of `/api/stream` that the Board reads again for. */
@@ -469,7 +467,7 @@ const namesAnotherPanel = (surface, target) => surface.id.startsWith('agent_') &
  * gets no answer or is refused starts the recovery, but for a close that is sent again (`again`).
  */
 async function sendAction(surface, sourceComponentId, name, context, id = newActionId(), place = STATUS, again = false, host = false) {
-  if (name === 'chat.send' || name === 'chat.retry') chatAsked = { opener: `${sourceComponentId}|`, answering: false };
+  if (name === 'chat.send' || name === 'chat.retry') chatOpeners.set(id, `${sourceComponentId}|`);
   // The start the action was made in, read before any wait: a recovery during the wait below must not put the new
   // start's id on an action built from the old content.
   const { startId } = identity;
@@ -1315,14 +1313,7 @@ function handle(message, replayed = false) {
   }
   // The server still builds its copy of a panel of the host, for `agent-mut render`; it is not drawn.
   const target = (message.createSurface ?? message.deleteSurface ?? message.updateComponents ?? message.updateDataModel)?.surfaceId;
-  if (MOVED_PANELS.has(target)) {
-    // But for the settings that the assistant opens while it answers this window: no action's answer says so.
-    if (message.createSurface && target === 'settings' && chatAsked?.answering) {
-      panels.open('settings', { opener: chatAsked.opener });
-      chatAsked = undefined;
-    }
-    return;
-  }
+  if (MOVED_PANELS.has(target)) return;
   if (message.createSurface) {
     createSurface(message.createSurface);
     if (message.createSurface.surfaceId === APP_SURFACE) {
@@ -1341,11 +1332,13 @@ function handle(message, replayed = false) {
     drawFailures();
     return applyResult(message.actionResult);
   }
-  if (message.updateDataModel?.surfaceId === APP_SURFACE && message.updateDataModel.path === '/status') {
-    noteStatus(message.updateDataModel.value, true);
-    if (chatAsked && message.updateDataModel.value === CHAT_ANSWERING) chatAsked.answering = true;
-    else if (chatAsked?.answering) chatAsked = undefined;
+  // A panel that an answer of the chat opens; the id names the window that asked.
+  if (message.actionView) {
+    const { id, view: change } = message.actionView;
+    if (id.startsWith(`${windowId}:`)) panels.apply(change, chatOpeners.get(id));
+    return;
   }
+  if (message.updateDataModel?.surfaceId === APP_SURFACE && message.updateDataModel.path === '/status') noteStatus(message.updateDataModel.value, true);
   const update = message.updateComponents ?? message.updateDataModel;
   // Only a signal: the Board reads its area again.
   if (update?.surfaceId === APP_SURFACE && (message.updateComponents || BOARD_SIGNALS.includes(update.path))) board.refresh();
