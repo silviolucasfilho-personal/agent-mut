@@ -335,7 +335,26 @@ test('a closed state stream writes nothing and keeps no late client', async (t) 
   await (await pending).text();
 });
 
-test('a change of a spec, a Markdown file or the flow names the files and chat areas', async (t) => {
+test('a closed server writes no surface message and no action answer to a client it had', async (t) => {
+  const { base, startId, store, app } = await start(t);
+  const client = await fetch(`${base}/a2ui/stream`);
+  const received = client.text();
+  // The handler of `close` alone, while the server still answers: a real close waits for the connections first.
+  app.server.emit('close');
+  store.createSpec({ title: 'Later' });
+  const posted = await fetch(`${base}/a2ui/message`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: { id: 'a1', name: 'spec.create', context: { title: 'After closing', open: false }, startId } }),
+  });
+  assert.equal(posted.status, 202);
+  await until(() => store.specs().some((one) => one.title === 'After closing'));
+  // A write after the end would be thrown here, as an error nothing listens for.
+  await settle();
+  assert.doesNotMatch(await received, /After closing|actionResult/);
+});
+
+test('a change of a spec, a Markdown file or the flow names the files and chat areas',async (t) => {
   const { dir, store, listen, spec } = await start(t);
   const stream = await listen();
   const state = join(dir, '.agent-mut');

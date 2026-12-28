@@ -239,6 +239,11 @@ export function createApp(options: {
   showRoles();
 
   const write = (response: ServerResponse, message: ServerMessage | ActionResultMessage | { version: '1.0'; appState: typeof state }): void => {
+    // A client the server has ended, or whose connection is gone before its request says so.
+    if (response.writableEnded || response.destroyed) {
+      clients.delete(response);
+      return;
+    }
     response.write(`data: ${JSON.stringify(message)}\n\n`);
   };
   surfaces.on('message', (message: ServerMessage) => {
@@ -424,6 +429,7 @@ export function createApp(options: {
   server.on('close', () => {
     autoSync?.stop();
     for (const client of clients) client.end();
+    clients.clear();
     stream.close();
     // Traces still waiting are sent when the workspace stops.
     void langfuseOf(runtime.context).flush();
