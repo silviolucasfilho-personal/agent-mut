@@ -14,31 +14,53 @@ function createControls({ el, text }) {
   const button = (id, label, onclick, { variant = 'default', item = '', plain = false, disabled = false, title } = {}) =>
     el('button', { type: 'button', class: `button button-${variant}`, dataset: place(id, item), disabled, title, onclick }, text(label, 'body', plain));
 
-  /** A one-line field. `value` is what it holds, `input(text)` is told of typing; Enter presses the button of its row. */
-  function field(id, { label, placeholder, value, input }) {
-    const node = el('input', {
-      type: 'text',
-      class: 'input',
-      placeholder,
-      dataset: place(id),
-      oninput: (event) => input(event.target.value),
-      onkeydown: (event) => {
-        if (event.key !== 'Enter') return;
-        const press = event.target.closest('.row')?.querySelector('button.button');
-        if (!press) return;
-        event.preventDefault();
-        press.click();
-      },
-    });
+  /**
+   * A field. `value` is what it holds, `input(text)` is told of typing; in a one-line field Enter presses the first
+   * button of its row. `variant` is that of a TextField of the app surface: `longText`, `number` or `digits`. `grow` is
+   * its share of a row, 0 for none.
+   */
+  function field(id, { label, placeholder, value, input, variant, item = '', disabled = false, readOnly = false, grow = 1 }) {
+    const common = { class: 'input', placeholder, dataset: place(id, item), disabled, readOnly, oninput: (event) => input(event.target.value) };
+    let node;
+    if (variant === 'longText') node = el('textarea', { ...common, rows: 16 });
+    else {
+      node = el('input', {
+        ...common,
+        type: variant === 'number' ? 'number' : 'text',
+        min: variant === 'number' ? '1' : undefined,
+        inputMode: variant === 'digits' ? 'numeric' : undefined,
+        onkeydown: (event) => {
+          if (event.key !== 'Enter') return;
+          const press = event.target.closest('.row')?.querySelector('button.button');
+          if (!press) return;
+          event.preventDefault();
+          press.click();
+        },
+      });
+    }
     node.value = value;
-    const wrap = el('label', { class: 'field' }, el('span', { class: 'field-label' }, label), node);
-    wrap.style.flex = '1 1 0';
-    wrap.style.minWidth = '0';
+    const narrow = variant === 'number' || variant === 'digits';
+    const wrap = el('label', { class: `field${narrow ? ' field-narrow' : ''}` }, el('span', { class: 'field-label' }, label), node);
+    if (grow && !narrow) {
+      wrap.style.flex = `${grow} 1 0`;
+      wrap.style.minWidth = '0';
+    }
     return wrap;
   }
 
-  /** A choice of one of `options` (`{ value, label }`), as chips. */
-  const chips = (id, label, options, selected, pick) =>
+  const checkbox = (id, label, checked, change, { item = '', disabled = false } = {}) =>
+    el(
+      'label',
+      { class: 'checkbox' },
+      el('input', { type: 'checkbox', checked, disabled, dataset: place(id, item), onchange: (event) => change(event.target.checked) }),
+      el('span', {}, label),
+    );
+
+  /**
+   * A choice among `options` (`{ value, label, disabled }`), as chips. `selected` is one value, or the list of the
+   * pressed ones; `pick(value)` is told of a press.
+   */
+  const chips = (id, label, options, selected, pick, { item = '', disabled = false } = {}) =>
     el(
       'div',
       { class: 'field' },
@@ -47,7 +69,18 @@ function createControls({ el, text }) {
         'div',
         { class: 'choices choices-chips', role: 'group', 'aria-label': label },
         ...options.map((option, index) =>
-          el('button', { type: 'button', class: 'chip', 'aria-pressed': String(option.value === selected), dataset: place(id, index), onclick: () => pick(option.value) }, option.label),
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'chip',
+              disabled: disabled || option.disabled === true,
+              'aria-pressed': String(Array.isArray(selected) ? selected.includes(option.value) : option.value === selected),
+              dataset: place(id, item ? `${item}:${index}` : index),
+              onclick: () => pick(option.value),
+            },
+            option.label,
+          ),
         ),
       ),
     );
@@ -61,6 +94,7 @@ function createControls({ el, text }) {
   return {
     button,
     field,
+    checkbox,
     chips,
     row,
     column: (...children) => el('div', { class: 'column' }, ...children),
@@ -74,10 +108,11 @@ function createControls({ el, text }) {
 
 /**
  * The tab `name`. `areas` are those of `/api/stream` it reads again for. `url()` is what it reads now, from what the
- * window holds; `draw(data, controls)` builds its content; `reset()` drops what was typed and not applied. `deps` are
+ * window holds; `draw(data, controls)` builds its content; `reset()` drops what was typed and not applied;
+ * `arrived(data)` is told of each answer that is to be drawn, and says whether to draw it even when it is the same. `deps` are
  * those of the Board (see board.js); `request(url)` answers `{ status, body }`.
  */
-export function createTab({ el, text, view, startId, request, stale, act, redraw, drawn }, { name, areas, url, draw, reset }) {
+export function createTab({ el, text, view, startId, request, stale, act, redraw, drawn }, { name, areas, url, draw, reset, arrived }) {
   const host = el('div', { class: `tab-host ${name}-host` });
   const controls = createControls({ el, text });
   /** What is to be drawn, and what is on screen. */
@@ -94,6 +129,7 @@ export function createTab({ el, text, view, startId, request, stale, act, redraw
       // An answer with nothing to draw: the tab asked for something else meanwhile.
       if (body === null) return;
       data = body;
+      if (arrived?.(body)) dirty = true;
       redraw(drawing);
     },
     held: () => false,
@@ -141,7 +177,8 @@ export function createTab({ el, text, view, startId, request, stale, act, redraw
     capture();
     const active = host.contains(document.activeElement) ? document.activeElement : null;
     const focusKey = active?.dataset.key;
-    const caret = active && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null;
+    // A checkbox or a number field has no caret: its selectionStart is null, and setting one on it throws.
+    const caret = typeof active?.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd] : null;
     host.replaceChildren(draw(data, controls));
     shown = data;
     dirty = false;
@@ -151,7 +188,7 @@ export function createTab({ el, text, view, startId, request, stale, act, redraw
     const node = host.querySelector(`[data-key="${CSS.escape(focusKey)}"]`);
     if (!node) return;
     node.focus({ preventScroll: true });
-    if (caret && node.setSelectionRange) node.setSelectionRange(caret[0], caret[1]);
+    if (caret) node.setSelectionRange?.(caret[0], caret[1]);
   }
 
   /** Draws the same data again, for a change of what the window holds or of how it is drawn. */
@@ -184,6 +221,6 @@ export function createTab({ el, text, view, startId, request, stale, act, redraw
       reset();
       repaint();
     },
-    act: (component, item, action, context) => act(component, item, action, context),
+    act: (...action) => act(...action),
   };
 }

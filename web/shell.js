@@ -8,6 +8,8 @@ export const BROWSER_TABS = {
   board_tab: 'board',
   dependencies_tab: 'dependencies',
   archived_tab: 'archived',
+  flow_tab: 'flow',
+  agents_tab: 'agents',
   activity_tab: 'activity',
   steps_tab: 'steps',
   insights_tab: 'insights',

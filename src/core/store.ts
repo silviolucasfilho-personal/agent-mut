@@ -685,31 +685,7 @@ export class Store extends EventEmitter {
     if (Array.isArray(remoteRuns?.runs)) this.remoteRunsValue = remoteRuns;
 
     for (const file of list('agents')) {
-      if (!file.endsWith('.md')) continue;
-      const { meta, body } = decodeDoc(readFileSync(join(this.dir, 'agents', file), 'utf8'));
-      const name = file.slice(0, -3);
-      if (!AGENT_NAME.test(name)) continue;
-      // A critic or a reviewer is never external. An external agent may name a harness that agent-mut does not start.
-      const external = meta.external === true && meta.role !== 'critic' && !normalizeTools(meta.tools).includes('review');
-      const usable = (id: unknown): id is string => usableHarness(id) || (external && typeof id === 'string' && harnessById(id) !== undefined);
-      this.agentMap.set(name, {
-        name,
-        description: typeof meta.description === 'string' ? meta.description : '',
-        instructions: body,
-        tools: normalizeTools(meta.tools),
-        ...(meta.role === 'critic' ? { role: 'critic' as const } : {}),
-        ...(external ? { external: true as const } : {}),
-        harness: usable(meta.harness) ? meta.harness : undefined,
-        ...(Array.isArray(meta.fallbacks) && meta.fallbacks.some(usable) ? { fallbacks: meta.fallbacks.filter(usable) } : {}),
-        model: typeof meta.model === 'string' && meta.model.trim() ? meta.model.trim() : undefined,
-        // Not trusted: it is validated again before it is ever shown.
-        interface: Array.isArray(meta.interface) ? (meta.interface as Component[]) : undefined,
-        ...(typeof meta.langfuseHash === 'string' ? { langfuseHash: meta.langfuseHash } : {}),
-        ...(typeof meta.langfuseShared === 'string' ? { langfuseShared: meta.langfuseShared } : {}),
-        ...(meta.langfusePrompt ? { langfusePrompt: meta.langfusePrompt as AgentDef['langfusePrompt'] } : {}),
-        issue: typeof meta.issue === 'number' ? meta.issue : undefined,
-        dirty: meta.dirty === true,
-      });
+      if (file.endsWith('.md')) this.readAgent(file.slice(0, -3));
     }
 
     this.logEntries = this.readActivity();
@@ -743,6 +719,44 @@ export class Store extends EventEmitter {
 
   // What another process wrote
 
+  /** Reads the file of an agent into memory. */
+  private readAgent(name: string): void {
+    if (!AGENT_NAME.test(name)) return;
+    const { meta, body } = decodeDoc(readFileSync(join(this.dir, 'agents', `${name}.md`), 'utf8'));
+    // A critic or a reviewer is never external. An external agent may name a harness that agent-mut does not start.
+    const external = meta.external === true && meta.role !== 'critic' && !normalizeTools(meta.tools).includes('review');
+    const usable = (id: unknown): id is string => usableHarness(id) || (external && typeof id === 'string' && harnessById(id) !== undefined);
+    this.agentMap.set(name, {
+      name,
+      description: typeof meta.description === 'string' ? meta.description : '',
+      instructions: body,
+      tools: normalizeTools(meta.tools),
+      ...(meta.role === 'critic' ? { role: 'critic' as const } : {}),
+      ...(external ? { external: true as const } : {}),
+      harness: usable(meta.harness) ? meta.harness : undefined,
+      ...(Array.isArray(meta.fallbacks) && meta.fallbacks.some(usable) ? { fallbacks: meta.fallbacks.filter(usable) } : {}),
+      model: typeof meta.model === 'string' && meta.model.trim() ? meta.model.trim() : undefined,
+      // Not trusted: it is validated again before it is ever shown.
+      interface: Array.isArray(meta.interface) ? (meta.interface as Component[]) : undefined,
+      ...(typeof meta.langfuseHash === 'string' ? { langfuseHash: meta.langfuseHash } : {}),
+      ...(typeof meta.langfuseShared === 'string' ? { langfuseShared: meta.langfuseShared } : {}),
+      ...(meta.langfusePrompt ? { langfusePrompt: meta.langfusePrompt as AgentDef['langfusePrompt'] } : {}),
+      issue: typeof meta.issue === 'number' ? meta.issue : undefined,
+      dirty: meta.dirty === true,
+    });
+  }
+
+  /** New, changed and removed agents. A read-only store holds seeded agents that no file has: it removes none. */
+  private readAgentChanges(): void {
+    const dir = join(this.dir, 'agents');
+    const files = existsSync(dir) ? readdirSync(dir) : [];
+    const names = new Set(files.filter((file) => file.endsWith('.md')).map((file) => file.slice(0, -3)));
+    if (!this.readOnly) for (const name of this.agentMap.keys()) if (!names.has(name)) this.agentMap.delete(name);
+    for (const name of names) {
+      if (this.changedFile(`agent:${name}`, join(dir, `${name}.md`))) this.readAgent(name);
+    }
+  }
+
   /** Whether the file is there and not as `readChanges` last saw it under `key`. */
   private changedFile(key: string, path: string): boolean {
     const found = statSync(path, { throwIfNoEntry: false });
@@ -765,8 +779,8 @@ export class Store extends EventEmitter {
   }
 
   /**
-   * Reads again what another process may have written since: new, changed and removed specs, the flow, the current
-   * chat, the activity log and the steps. Nothing is saved and no `change` is emitted: the JSON API calls it before it
+   * Reads again what another process may have written since: new, changed and removed specs and agents, the flow, the
+   * current chat, the activity log and the steps. Nothing is saved and no `change` is emitted: the JSON API calls it before it
    * answers.
    */
   readChanges(): void {
@@ -783,6 +797,8 @@ export class Store extends EventEmitter {
       const remote = readJson(remoteFile) as RemoteSteps | undefined;
       if (remote?.records !== null && typeof remote?.records === 'object') this.remote = remote;
     }
+
+    this.readAgentChanges();
 
     const flowFile = join(this.dir, 'flow.json');
     if (this.changedFile('flow', flowFile)) {

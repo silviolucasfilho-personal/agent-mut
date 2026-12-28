@@ -3,11 +3,14 @@
 // createSurface / updateComponents / updateDataModel / deleteSurface messages.
 
 import { createActivity } from './activity.js';
+import { createAgents } from './agents.js';
 import { createArchived } from './archived.js';
 import { createBoard } from './board.js';
 import { createDependencies } from './dependencies.js';
 import { drawDependencyGraph } from './dependency-graph.js';
+import { createDrafts } from './drafts.js';
 import { createFiles } from './files.js';
+import { createFlow } from './flow.js';
 import { createInsights } from './insights.js';
 import { documentHtml } from './markdown-view.js';
 import { buildMermaidNode, createMermaidEngine, mermaidTheme } from './mermaid.js';
@@ -102,14 +105,15 @@ const BOARD_AREAS = ['board', 'flow', 'agents', 'runs', 'dependencies', 'setting
 
 /**
  * Sends an action of the browser tab `tab` as the A2UI renderer sends one: `component` and `item` name the control. A
- * failure stands next to that control.
+ * failure stands next to that control. `applied()` is told when the action was applied, `settled(applied)` also when
+ * it was refused, or when the server did not take the request.
  */
-function tabAct(tab, component, item, name, context, applied) {
+function tabAct(tab, component, item, name, context, applied, settled) {
   const app = surfaces.get(APP_SURFACE);
   if (!app) return;
   const id = newActionId();
   const place = `${APP_SURFACE}|${component}|${item}`;
-  tabResults.set(id, { tab, applied });
+  tabResults.set(id, { tab, applied, settled });
   failures.act(place);
   drawFailures();
   sendAction(app, component, name, context, id, place);
@@ -152,8 +156,13 @@ function makeShell() {
     },
   });
   const depsOf = (name) => ({ ...deps, act: (...action) => tabAct(name, ...action), redraw: (drawing) => redraws.mark(drawing) });
+  // What was typed in Flow and Agents and not saved (see drafts.js); the two tabs share it.
+  const drafts = createDrafts(projectStorage(storageNamed('sessionStorage'), identity.repo), { startId: deps.startId });
   browserTabs = {
     board,
+    flow: createFlow({ ...depsOf('flow'), drafts }),
+    // "Draft with the model" answers in the data of the app.
+    agents: createAgents({ ...depsOf('agents'), drafts, agentDraft: () => surfaces.get(APP_SURFACE)?.data?.agentDraft }),
     dependencies: createDependencies(depsOf('dependencies')),
     archived: createArchived(depsOf('archived')),
     activity: createActivity(depsOf('activity')),
@@ -443,6 +452,10 @@ async function sendAction(surface, sourceComponentId, name, context, id = newAct
       return;
     }
     if (name === 'chat.send') restoreChatText(context.text);
+    // Not taken, so no result follows: a tab's draft does not wait for one, and can be saved again.
+    const unanswered = tabResults.get(id);
+    tabResults.delete(id);
+    unanswered?.settled?.(false);
     if (!again) recover();
   } finally {
     requests.endRequest(key);
@@ -500,15 +513,19 @@ function fire(action, component, scope, surface, extra = {}) {
   const place = placeOf(surface, component, scope);
   failures.act(place);
   drawFailures();
-  sendAction(surface, component.id, eventSpec.name, { ...(resolve(eventSpec.context ?? {}, scope, surface) ?? {}), ...extra }, id, place);
+  const context = { ...(resolve(eventSpec.context ?? {}, scope, surface) ?? {}), ...extra };
+  // The chat's button of a saved agent: this window's Agents tab opens that agent.
+  if (eventSpec.name === 'agent.edit' && typeof context.name === 'string') browserTabs.agents.changed({ open: context.name });
+  sendAction(surface, component.id, eventSpec.name, context, id, place);
 }
 
 /** The server's answer to an action: when it was applied, the fields it sent show the server's value again. */
 function applyResult({ id, applied }) {
   if (tabResults.has(id)) {
-    const { tab, applied: then } = tabResults.get(id);
+    const { tab, applied: then, settled } = tabResults.get(id);
     tabResults.delete(id);
     if (applied) then?.();
+    settled?.(applied);
     return browserTabs[tab].answered();
   }
   const action = submitted.get(id);

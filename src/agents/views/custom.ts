@@ -34,7 +34,7 @@ export const CUSTOM_TABS: ReadonlyArray<CustomScreen> = ['Board', 'Flow', 'Agent
  * The tabs that the web app draws as browser components (web/shell.js): they have no Customize button there and no
  * customization applies to them there. The app surface still has both, for `agent-mut render`.
  */
-export const BROWSER_TABS: readonly string[] = ['board', 'dependencies', 'archived', 'activity', 'steps', 'insights', 'files'];
+export const BROWSER_TABS: readonly string[] = ['board', 'dependencies', 'archived', 'flow', 'agents', 'activity', 'steps', 'insights', 'files'];
 
 /** The prefix of the ids of a saved screen's customization: `saved-<file id>`. */
 export const SAVED_PREFIX = 'saved-';

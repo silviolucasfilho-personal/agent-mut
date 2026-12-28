@@ -71,6 +71,7 @@ export class StateStream {
   private polls = 0;
   private timer: ReturnType<typeof setInterval> | undefined;
   private waiting: { areas: Set<string>; specs: Set<string>; files: Set<string> } | undefined;
+  private closed = false;
 
   /** `clean` is the redaction that every event goes through. */
   constructor(projectDir: string, clean: (value: unknown) => unknown, pollMs = POLL_MS) {
@@ -80,6 +81,11 @@ export class StateStream {
   }
 
   add(response: ServerResponse): void {
+    // A request that arrives while the server is stopping.
+    if (this.closed) {
+      response.end();
+      return;
+    }
     // The record is taken before the first event, so that no change falls in between.
     if (!this.timer) {
       this.polls = 0;
@@ -89,8 +95,8 @@ export class StateStream {
     }
     response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
     response.write('retry: 1000\n\n');
-    this.write(response, { all: true, areas: AREAS.map((area) => area.name) });
     this.clients.add(response);
+    this.write(response, { all: true, areas: AREAS.map((area) => area.name) });
     response.on('close', () => {
       this.clients.delete(response);
       if (this.clients.size === 0) this.stop();
@@ -110,6 +116,7 @@ export class StateStream {
   }
 
   close(): void {
+    this.closed = true;
     this.stop();
     for (const client of this.clients) client.end();
     this.clients.clear();
@@ -121,6 +128,10 @@ export class StateStream {
   }
 
   private write(response: ServerResponse, event: unknown): void {
+    if (response.writableEnded || response.destroyed) {
+      this.clients.delete(response);
+      return;
+    }
     response.write(`data: ${JSON.stringify(this.clean(event))}\n\n`);
   }
 

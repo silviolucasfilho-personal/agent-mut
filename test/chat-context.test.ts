@@ -115,19 +115,19 @@ test('an answer that opened a saved screen shows Open "<name>" and says it is a 
 
 test('"hide the help here" starts the Customize preview of the tab in view, with Save, Try again and Discard; nothing is stored', async () => {
   const dir = tempProject();
-  const llm = new FakeLlm([{ changes: [{ op: 'hide', target: 'flow_help' }] }]);
+  const llm = new FakeLlm([{ changes: [{ op: 'hide', target: 'screens_intro' }] }]);
   const { surfaces, act } = space({ dir, llm });
-  await act('chat.context', { tab: 'Flow' });
+  await act('chat.context', { tab: 'Screens' });
   await act('chat.send', { text: 'hide the help here' });
   assert.equal(llm.requests.length, 1);
   const ids = appOf(surfaces).map((component) => component.id);
-  for (const id of ['sys_flow_customize_save', 'sys_flow_customize_retry', 'sys_flow_customize_discard']) assert.ok(ids.includes(id), id);
-  const flow = appOf(surfaces).find((component) => component.id === 'flow_tab')!;
-  assert.ok(!(flow.children as string[]).includes('flow_help'));
-  assert.match(new Store(dir).chatMessages()[1]!.text, /preview on the Flow screen/);
-  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'flow.json')), false);
-  await act('screens.apply', { screen: 'flow' });
-  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'flow.json')), true);
+  for (const id of ['sys_screens_customize_save', 'sys_screens_customize_retry', 'sys_screens_customize_discard']) assert.ok(ids.includes(id), id);
+  const screens = appOf(surfaces).find((component) => component.id === 'screens_tab')!;
+  assert.ok(!(screens.children as string[]).includes('screens_intro'));
+  assert.match(new Store(dir).chatMessages()[1]!.text, /preview on the Screens screen/);
+  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'screens.json')), false);
+  await act('screens.apply', { screen: 'screens' });
+  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'screens.json')), true);
 });
 
 test('a chat message that would customize the Board is refused: no model call, no preview, nothing stored', async () => {
@@ -146,7 +146,7 @@ test('a chat message that would customize the Board is refused: no model call, n
 });
 
 test('a chat message that would customize a tab the web app draws itself is refused the way it is for the Board', async () => {
-  for (const title of ['Dependencies', 'Archived', 'Activity', 'Steps', 'Insights', 'Files']) {
+  for (const title of ['Dependencies', 'Archived', 'Flow', 'Agents', 'Activity', 'Steps', 'Insights', 'Files']) {
     const dir = tempProject();
     const llm = new NoModelLlm(() => assert.fail('the model was called'));
     const { store, surfaces, act } = space({ dir, llm });
@@ -162,17 +162,17 @@ test('a chat message that would customize a tab the web app draws itself is refu
 });
 
 test('"show only specs with dependencies here" starts the Customize preview of the tab in view with the request text; nothing is stored', async () => {
-  const dir = tempProject();
-  const view = { filter: { field: 'closes', op: 'eq', value: false } };
-  const llm = new FakeLlm([{ changes: [{ op: 'data', target: 'flow_list', prop: 'children', view }] }]);
+  const { dir } = savedScreens(['Specs']);
+  const view = { filter: { field: 'name', op: 'ne', value: 'Specs' } };
+  const llm = new FakeLlm([{ changes: [{ op: 'data', target: 'screens_rows', prop: 'children', view }] }]);
   const { surfaces, act } = space({ dir, llm });
-  await act('chat.context', { tab: 'Flow' });
+  await act('chat.context', { tab: 'Screens' });
   await act('chat.send', { text: 'show only specs with dependencies here' });
   assert.equal(llm.requests.length, 1);
   assert.match(JSON.stringify(llm.requests[0]), /show only specs with dependencies here/);
-  assert.ok(appOf(surfaces).some((component) => component.id === 'sys_flow_customize_save'));
-  assert.match(new Store(dir).chatMessages()[1]!.text, /preview on the Flow screen/);
-  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'flow.json')), false);
+  assert.ok(appOf(surfaces).some((component) => component.id === 'sys_screens_customize_save'));
+  assert.match(new Store(dir).chatMessages()[1]!.text, /preview on the Screens screen/);
+  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'screens.json')), false);
 });
 
 test('data phrasings that end with "here" are customize requests; questions and plain show requests are not', () => {

@@ -87,6 +87,8 @@ const columns = list(columnRow, 'Every column of the flow, in order (read them w
 const fromTab: Schema = { ...bool('Set by the Flow tab: the rounds are then those of `criticRoundsText`, 0 to 5, and `criticRounds` is ignored.'), internal: true };
 /** Sent by the Flow tab's ↑ and ↓; leave it out from the command line. */
 const shownColumns: Schema = { ...list(str('A column id.'), 'The columns the Flow tab shows: a move passes the others.'), internal: true };
+/** Sent by the web app's Flow and Agents tabs: what was on screen when the typing began. A save of another is refused. */
+const base: Schema = { description: 'What the form was typed against; leave it out from the command line.', internal: true };
 const exampleColumns = [
   { id: 'backlog', title: 'Backlog', agentSel: ['none'], wip: '', closes: false },
   { id: 'done', title: 'Done', agentSel: ['none'], wip: '', closes: true },
@@ -133,11 +135,11 @@ export const ACTIONS: Record<string, ActionDef> = {
   'spec.depRemove': define('Removes a dependency from the picker of a spec; spec.save keeps it.', { id: specId, dep: text('The spec to remove: #12, 12 or s3.') }, { id: 's1', dep: 's2' }, ['id', 'dep']),
 
   // The flow: columns, budgets, rules, guardrails and checks. Only an admin changes them.
-  'flow.save': define('Saves the columns of the flow: titles, agents, limits, closing and critics.', { columns, fromTab }, { columns: exampleColumns }, ['columns']),
-  'flow.add': define('Adds a column at the end of the flow.', { title: text('The title of the new column.'), columns, fromTab }, { title: 'QA', columns: exampleColumns }, ['title', 'columns']),
-  'flow.remove': define('Removes a column from the flow.', { id: column.id, columns, fromTab }, { id: 'done', columns: exampleColumns }, ['id', 'columns']),
-  'flow.up': define('Moves a column one place up.', { id: column.id, columns, fromTab, shown: shownColumns }, { id: 'done', columns: exampleColumns }, ['id', 'columns']),
-  'flow.down': define('Moves a column one place down.', { id: column.id, columns, fromTab, shown: shownColumns }, { id: 'backlog', columns: exampleColumns }, ['id', 'columns']),
+  'flow.save': define('Saves the columns of the flow: titles, agents, limits, closing and critics.', { columns, fromTab, base }, { columns: exampleColumns }, ['columns']),
+  'flow.add': define('Adds a column at the end of the flow.', { title: text('The title of the new column.'), columns, fromTab, base }, { title: 'QA', columns: exampleColumns }, ['title', 'columns']),
+  'flow.remove': define('Removes a column from the flow.', { id: column.id, columns, fromTab, base }, { id: 'done', columns: exampleColumns }, ['id', 'columns']),
+  'flow.up': define('Moves a column one place up.', { id: column.id, columns, fromTab, shown: shownColumns, base }, { id: 'done', columns: exampleColumns }, ['id', 'columns']),
+  'flow.down': define('Moves a column one place down.', { id: column.id, columns, fromTab, shown: shownColumns, base }, { id: 'backlog', columns: exampleColumns }, ['id', 'columns']),
   'budget.save': define(
     'Changes the budgets of model runs, time and attempts; a figure that is left out keeps its value.',
     {
@@ -156,6 +158,7 @@ export const ACTIONS: Record<string, ActionDef> = {
         additionalProperties: false,
       },
       rows: list({ type: 'object', properties: { id: text('The id of the column.'), restrict: bool('Whether it restricts its moves.'), targets: list(str('A column id.'), 'The columns it may move to.'), criteria: bool('Whether all criteria must be checked to enter it.') }, required: ['id'] }, 'The rows of the editor, one per column; used instead of `rules`.'),
+      base,
     },
     { rules: { allowedMoves: { backlog: ['spec'] }, requiredConditions: { done: ['all_criteria_checked'] } } },
   ),
@@ -173,6 +176,7 @@ export const ACTIONS: Record<string, ActionDef> = {
       install: { anyOf: [list(list(str('An argument.'), 'One command.'), 'The commands.'), str('One command per line.')], description: 'The install commands.' },
       commands: { anyOf: [list(list(str('An argument.'), 'One command.'), 'The commands.'), str('One command per line.')], description: 'The check commands.' },
       timeoutSeconds: figure('Seconds each command may take.', 86_400),
+      base,
     },
     { install: 'npm ci', commands: 'npm test', timeoutSeconds: 600 },
   ),
@@ -191,6 +195,8 @@ export const ACTIONS: Record<string, ActionDef> = {
       critic: bool('The form\'s toggle for the critic role.'),
       external: bool('agent-mut never starts the agent: a harness session takes its steps (agent_mut_take), and any harness may be named. Not for a critic or a reviewer.'),
       interface: { type: 'array', description: 'A screen of the agent, as A2UI components.' },
+      createOnly: { ...bool('Set by the Agents tab\'s New agent form: a name that is taken is refused instead of updating that agent.'), internal: true },
+      base,
     },
     { name: 'a11y-checker', description: 'Checks the accessibility of a spec.', instructions: 'Read the spec and list the accessibility risks.', role: 'critic' },
     ['name', 'instructions'],

@@ -2,7 +2,8 @@
 // Agents are shared, so only an admin changes them; a member may change only the tools, which others apply only once an admin edits the agent's issue.
 
 import type { Component } from '../../a2ui/protocol.ts';
-import { missingItem } from '../../core/failures.ts';
+import { agentFields, checkBase } from '../../api/drafted.ts';
+import { FailureError, agentNameTaken, missingItem } from '../../core/failures.ts';
 import { cutText } from '../../core/local-paths.ts';
 import { Refusal } from '../../core/refusal.ts';
 import { AGENT_NAME, normalizeTools } from '../../core/store.ts';
@@ -162,6 +163,8 @@ export const agentBuilder: Agent = {
     save: async (input, context) => {
       // A save that changes only the tools needs no admin: other machines apply a member's edit of the issue to nothing.
       const wanted = agentFromInput(input);
+      // The web app says what its form was typed against (see api/drafted.ts): another process may have written since.
+      if (input.base !== undefined || input.createOnly === true) context.store.readChanges();
       const existing = context.store.getAgent(wanted.name);
       const sameInterface = !('interface' in input) || JSON.stringify(input.interface) === JSON.stringify(existing?.interface);
       // The harness and the model are shared too.
@@ -171,6 +174,16 @@ export const agentBuilder: Agent = {
       const sameExternal = externalOf(input, existing?.external) === existing?.external;
       const toolsOnly = existing !== undefined && sameRole && sameExternal && existing.description === wanted.description && existing.instructions === wanted.instructions && sameInterface && sameHarness && sameModel;
       if (!toolsOnly) await requireAdminStep(context, 'save-agent', AGENTS_RULE);
+      // Nothing is awaited between these checks and the write.
+      if (input.createOnly === true) {
+        context.store.readChanges();
+        if (context.store.getAgent(wanted.name)) throw new FailureError(agentNameTaken());
+      }
+      // A `base` of null: the agent was deleted and is saved again, unless it is there once more.
+      checkBase(context, input.base, () => {
+        const agent = context.store.getAgent(wanted.name);
+        return agent ? agentFields(agent) : undefined;
+      });
       const name = saveAgent(context, input, normalizeTools(input.tools));
       // Changed instructions are also copied to Langfuse; a failed copy is made by a later sync.
       if (existing?.instructions !== wanted.instructions) {

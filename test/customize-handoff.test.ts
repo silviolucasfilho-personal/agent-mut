@@ -452,7 +452,7 @@ test('a typed message that Customize finds to be a workspace change is proposed 
   const s = space();
   s.llm.customize = workspacePart(['flow'], 'remove the Done column from this tab');
   const before = s.titles();
-  await s.act('chat.context', { tab: 'Flow' });
+  await s.act('chat.context', { tab: 'Screens' });
   await s.act('chat.send', { text: 'remove the Done column from this tab' });
   await settle();
   assert.deepEqual([s.llm.customizeRequests.length, s.llm.chatRequests.length], [1, 1]);
@@ -460,24 +460,24 @@ test('a typed message that Customize finds to be a workspace change is proposed 
   assert.equal(messages.length, 2);
   assert.equal(messages[1]!.text, 'Here it is.');
   assert.equal(messages[1]!.proposals![0]!.state, 'open');
-  const ids = shownOn(s.surfaces, APP_SURFACE, 'flow_tab').map((component) => component.id);
-  assert.ok(ids.includes('sys_flow_customize_open'));
-  assert.equal(ids.includes('sys_flow_customize_request'), false);
+  const ids = shownOn(s.surfaces, APP_SURFACE, 'screens_tab').map((component) => component.id);
+  assert.ok(ids.includes('sys_screens_customize_open'));
+  assert.equal(ids.includes('sys_screens_customize_request'), false);
   assert.deepEqual(s.titles(), before);
 });
 
 test('a typed mixed message gives a preview, asks the chat for the workspace part only, and the answer starts with the preview line', async () => {
   const s = space();
-  s.llm.customize = { ...mixed, changes: [{ op: 'hide', target: 'flow_help' }] };
+  s.llm.customize = { ...mixed, changes: [{ op: 'hide', target: 'screens_intro' }] };
   const before = s.titles();
-  await s.act('chat.context', { tab: 'Flow' });
+  await s.act('chat.context', { tab: 'Screens' });
   await s.act('chat.send', { text: 'hide the help and add a column QA here' });
   await settle();
   assert.deepEqual([s.llm.customizeRequests.length, s.llm.chatRequests.length], [1, 1]);
   assert.ok(s.llm.chatRequests[0]!.prompt.includes('<message>\nadd a column QA\n</message>'));
-  assert.ok(shownOn(s.surfaces, APP_SURFACE, 'flow_tab').some((component) => component.id === 'sys_flow_customize_save'));
+  assert.ok(shownOn(s.surfaces, APP_SURFACE, 'screens_tab').some((component) => component.id === 'sys_screens_customize_save'));
   const answer = s.store.chatMessages()[1]!;
-  assert.equal(answer.text, 'Here is a preview on the Flow screen. Save, Try again or Discard it there; nothing is saved until you press Save.\n\nHere it is.');
+  assert.equal(answer.text, 'Here is a preview on the Screens screen. Save, Try again or Discard it there; nothing is saved until you press Save.\n\nHere it is.');
   assert.equal(answer.proposals![0]!.state, 'open');
   assert.deepEqual(s.titles(), before);
 });

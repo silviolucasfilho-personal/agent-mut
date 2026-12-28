@@ -94,6 +94,11 @@ export function refusedRequest(changed: Changed, { reason, unknownAction }: { re
   return failure('The request was refused.', why, changed, 'Check what you asked for and try again.');
 }
 
+/** A *Create* of the web app's Agents tab under a name that an agent has: the save action would update that agent. */
+export function agentNameTaken(): Failure {
+  return failure('The request was refused.', 'An agent with this name already exists.', { outcome: 'nothing' }, 'Pick another name, or open that agent to edit it.');
+}
+
 /** A request typed in the chat to customize a tab that the web app draws without customizations; `title` is the tab's. */
 export function tabNotCustomizable(title: string): Failure {
   const tab = title === 'Board' ? 'The Board' : `The ${title} tab`;

@@ -35,6 +35,19 @@ export class Editable {
 
 export const editable = (value: unknown): Editable => new Editable(value);
 
+/**
+ * Answered as `true` or `false` instead of the text: whether redaction changes `value`, which may be `free` or
+ * `editable` and is judged by that rule. It says which of several texts of one item must not be saved back.
+ */
+export class Hidden {
+  readonly value: unknown;
+  constructor(value: unknown) {
+    this.value = value;
+  }
+}
+
+export const hidden = (value: unknown): Hidden => new Hidden(value);
+
 const SECRET_LAST = new Set(['TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'CREDENTIALS', 'AUTH', 'COOKIE', 'APIKEY', 'ACCESSKEY', 'PRIVATEKEY']);
 const BEFORE_KEY = new Set(['API', 'ACCESS', 'SECRET', 'PRIVATE', 'SIGNING', 'ENCRYPTION', 'SSH']);
 /** Variables whose value is ordinary; `npm_package_*` is what `npm start` sets, such as the project's own name. */
@@ -188,6 +201,8 @@ export function createRedactor({ projectDir, env = process.env }: RedactorOption
   const walk = (value: unknown, isFree: boolean, marked: boolean): { value: unknown; changed: boolean } => {
     if (value instanceof Free) return walk(value.value, true, true);
     if (value instanceof Editable) return walk(value.value, isFree, true);
+    // Only the flag: it marks nothing above it, which the item's own free or editable text does.
+    if (value instanceof Hidden) return { value: walk(value.value, isFree, true).changed, changed: false };
     if (typeof value === 'string') {
       const done = text(value, isFree);
       return { value: done, changed: marked && done !== value };
