@@ -60,6 +60,9 @@ A request of the panel host, and of the Ask box, is an action with `"host": true
 `POST /a2ui/message`. The command line, MCP and the A2UI controls never send it. An id in `context` is not the mark. Without it, every action
 behaves as before.
 
+A refusal of a spec action with the mark and an `id` (nothing applied) goes to the sending window in
+`actionResult.failure` only, not to the status line, which every window shows. It is still logged in Activity.
+
 ## View changes
 
 An applied action that has an `id` answers with `actionResult { id, applied, view? }`. `view` is

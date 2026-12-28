@@ -11,7 +11,7 @@ import { HIDDEN } from '../web/drafts.js';
 import { specGone } from '../web/spec-panel.js';
 import { drawnAgain, markApp, open, select, serve, skip, withBrowser } from './browser.ts';
 import type { Tab } from './browser.ts';
-import { FakeGitHub, FakeLangfuseReader, FakeLlm, RecordingLangfuse, tempProject, until } from './helpers.ts';
+import { FakeGitHub, FakeLangfuseReader, FakeLlm, RecordingLangfuse, tempProject } from './helpers.ts';
 
 // The spec panel of the panel host (web/spec-panel.js). No control of the app opens it yet, so a window is given it as
 // one that it keeps open, which the host shows after a reload.
@@ -19,10 +19,26 @@ import { FakeGitHub, FakeLangfuseReader, FakeLlm, RecordingLangfuse, tempProject
 const panel = (kind: string): string => `document.querySelector('[data-surface-type="${kind}"]')`;
 const control = (kind: string, key: string): string => `${panel(kind)}?.querySelector('[data-key="${key}"]')`;
 const has = (kind: string, text: string): string => `${panel(kind)}?.textContent.includes(${JSON.stringify(text)})`;
+/** True once the control is there, enabled, and in the same place over two frames: what is drawn can be pressed. */
+const still = (kind: string, key: string): string => `(async () => {
+  const place = () => {
+    const node = ${control(kind, key)};
+    if (!node || node.disabled) return '';
+    node.scrollIntoView({ block: 'nearest' });
+    const box = node.getBoundingClientRect();
+    return box.width ? box.x + ',' + box.y : '';
+  };
+  const before = place();
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  return before !== '' && place() === before;
+})()`;
 const press = async (tab: Tab, kind: string, key: string): Promise<void> => {
-  await tab.wait(`${control(kind, key)} && !${control(kind, key)}.disabled`, 10_000);
+  await tab.wait(still(kind, key), 10_000);
   await tab.clickAt(control(kind, key));
 };
+/** Notes in `window.reads` how many traces each later read of the spec area holds. */
+const watchReads = (tab: Tab): Promise<unknown> =>
+  tab.run(`(() => { window.reads = []; const real = window.fetch; window.fetch = async (url, options) => { const response = await real(url, options); if (String(url).startsWith('/api/areas/spec') && response.status === 200) response.clone().json().then((body) => window.reads.push(body.issueTraces?.rows.length ?? 0)); return response; }; })()`);
 const said = (id: string): string => `[...document.querySelectorAll('.failure-note span')].filter((node) => node.textContent === ${JSON.stringify(specGone(id))}).length`;
 /** What the failure next to the control says; empty without one. */
 const beside = (kind: string, key: string): string => `(${control(kind, key)}?.nextElementSibling?.matches('.failure-note') ? ${control(kind, key)}.nextElementSibling.textContent : '')`;
@@ -32,19 +48,23 @@ const keyDown = (tab: Tab, key: string): Promise<unknown> => tab.run(`(document.
 const refuseNextRequest = (tab: Tab): Promise<unknown> =>
   tab.run(`(() => { const real = window.fetch; window.fetch = (url, options) => { if (!String(url).includes('/a2ui/message')) return real(url, options); window.fetch = real; return Promise.resolve(new Response('{}', { status: 500 })); }; })()`);
 
-/** Gives the window the spec `id` as an open panel, and waits for the control `ready` of it. */
-async function openPanel(tab: Tab, url: string, id: string, ready = 'spec_title|'): Promise<void> {
+/** Gives the window the spec `id` as an open panel, and waits for the control `first` of it. */
+async function openPanel(tab: Tab, url: string, id: string, first = 'spec_title|'): Promise<void> {
+  // The window keeps a view from here on.
   await select(tab, 'Flow');
   await select(tab, 'Board');
+  // Written as the page goes: until then it saves its own view over this one, at any redraw or scroll of the Board.
   await tab.run(`(() => {
-    const key = Object.keys(sessionStorage).find((name) => name.startsWith('agent-mut.view:'));
-    const held = JSON.parse(sessionStorage.getItem(key));
-    held.parts = { ...held.parts, panels: { list: [{ kind: 'spec', id: ${JSON.stringify(id)} }] } };
-    sessionStorage.setItem(key, JSON.stringify(held));
+    window.addEventListener('pagehide', () => {
+      const key = Object.keys(sessionStorage).find((name) => name.startsWith('agent-mut.view:'));
+      const held = JSON.parse(sessionStorage.getItem(key));
+      held.parts = { ...held.parts, panels: { list: [{ kind: 'spec', id: ${JSON.stringify(id)} }] } };
+      sessionStorage.setItem(key, JSON.stringify(held));
+    });
     window.marker = 1;
   })()`);
   await tab.navigate(url);
-  await tab.wait(`window.marker === undefined && ${control('spec', ready)}`, 10_000);
+  await tab.wait(`window.marker === undefined && ${control('spec', first)}`, 10_000);
 }
 
 const specFile = (dir: string, id: string): string => join(dir, '.agent-mut', 'specs', `${id}.md`);
@@ -167,7 +187,7 @@ test('the panel opens and closes in one window only, and the confirmation return
     await openPanel(other, server.url, id);
 
     await press(tab, 'spec', 'spec_archive|');
-    await tab.wait(panel('archive'), 10_000);
+    await tab.wait(control('archive', 'archive_cancel|'), 10_000);
     assert.equal(await other.run(`!!${panel('archive')}`), false);
     for (let i = 0; i < 6; i++) await keyDown(tab, 'Tab');
     assert.equal(await tab.run(`${panel('archive')}.contains(document.activeElement)`), true);
@@ -335,16 +355,20 @@ test('the traces of an issue are read when the panel opens and again after a res
     await openPanel(tab, server.url, id);
     await tab.wait(control('spec', 'trace_tree_button|t1'), 10_000);
     assert.equal(await tab.run(has('spec', '1 step, newest first')), true);
+    await watchReads(tab);
     for (const key of ['traces_refresh|', 'traces_show_costs|']) {
+      await tab.run('window.reads = []');
       await press(tab, 'spec', key);
-      await tab.wait(control('spec', 'trace_tree_button|t1'), 10_000);
+      await tab.wait('window.reads.at(-1) === 1', 10_000);
     }
 
     await markApp(tab);
+    await tab.run('window.reads = []');
     await server.stop();
     server = await serveTraced(server.port);
     await drawnAgain(tab);
-    await until(() => (server.app.runtime.context.dashboard.issueTraces(id)?.rows as unknown[] | undefined)?.length === 1, { timeoutMs: 10_000 });
+    // The new start holds no traces, so the panel asks for them again, and then shows them.
+    await tab.wait('window.reads.includes(0) && window.reads.at(-1) === 1', 10_000);
     await press(tab, 'spec', 'trace_tree_button|t1');
     await tab.wait(`${panel('trace_tree')}?.querySelector('[role=treeitem]')`, 10_000);
     await keyDown(tab, 'Escape');

@@ -185,6 +185,20 @@ test('clear and run of two windows act on the spec that each names', async () =>
   assert.match(refused.failure, /"Done" has no agent/);
 });
 
+test('a refusal of a spec action of the host goes to its sender, not to the status line of every window', async () => {
+  const made = workspace();
+  const { id } = made.store.createSpec({ title: 'One' });
+  made.store.saveSpec({ ...made.store.getSpec(id)!, column: 'done' });
+  made.dashboard.status('Saved.');
+
+  const refused = await run(made, 'spec.run', { id }, true);
+  assert.match(refused.failure, /"Done" has no agent/);
+  assert.equal(read(made, 'header').status, 'Saved.');
+
+  await run(made, 'spec.run', { id });
+  assert.match(read(made, 'header').status, /"Done" has no agent/);
+});
+
 test('the spec area says what the spec panel offers', () => {
   const made = traced();
   const { id } = made.store.createSpec({ title: 'One' });
