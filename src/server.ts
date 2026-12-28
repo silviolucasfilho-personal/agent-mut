@@ -303,6 +303,7 @@ export function createApp(options: {
         const area = AREAS.find((one) => one.name === name);
         try {
           if (!area) throw new ApiRefusal(404, 'There is no such area.');
+          store.readChanges();
           return send(response, 200, JSON.stringify(redact(area.read(apiContext, url.searchParams))));
         } catch (error) {
           if (!(error instanceof ApiRefusal)) throw error;

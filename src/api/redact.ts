@@ -6,7 +6,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
-import { localRoots } from '../core/local-paths.ts';
+import { localRoots, replaceLocalPaths } from '../core/local-paths.ts';
 import { decodeDoc } from '../core/store.ts';
 
 export const REDACTED = '[redacted]';
@@ -21,6 +21,19 @@ export class Free {
 }
 
 export const free = (value: unknown): Free => new Free(value);
+
+/**
+ * Text that the server builds from what a person edits, such as the check commands: the path rule is that of a server
+ * field (every absolute path), and the item says `redacted` when it was changed, as with free text.
+ */
+export class Editable {
+  readonly value: unknown;
+  constructor(value: unknown) {
+    this.value = value;
+  }
+}
+
+export const editable = (value: unknown): Editable => new Editable(value);
 
 const SECRET_LAST = new Set(['TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'CREDENTIALS', 'AUTH', 'COOKIE', 'APIKEY', 'ACCESSKEY', 'PRIVATEKEY']);
 const BEFORE_KEY = new Set(['API', 'ACCESS', 'SECRET', 'PRIVATE', 'SIGNING', 'ENCRYPTION', 'SSH']);
@@ -104,8 +117,30 @@ function alternation(values: Iterable<string>): RegExp | undefined {
   return sorted.length > 0 ? new RegExp(sorted.map(escape).join('|'), 'g') : undefined;
 }
 
+/**
+ * What may stand right before a path although it looks like the middle of a word, as in `startsAt` of
+ * core/local-paths.ts: a line break or tab written as an escape, a colour code of a terminal, a flag such as `-I`
+ * (here also a quoted one).
+ */
+const MARKS = '\\\\[nrt]|\\x1b\\[[0-9;]*m|(?<![^\\s"\'`=(\\[,])(?:-[A-Za-z]|_+)';
+const ENDS = '\\s"\'`<>()\\[\\]{}|,;:*\\x1b';
+/**
+ * A path goes on over a space when what follows starts with a capital or a digit and has a separator, as in
+ * `My Disk/key`. A name with a space that is the last of its path, or goes on in lower case, is cut at the space.
+ */
+const spaced = (separator: string): string => `(?:(?: [\\p{Lu}\\p{N}][^${ENDS}/\\\\]*)+${separator}[^${ENDS}]*)*`;
+
 /** Web URLs (left as they are), `file://` URLs, drive-letter paths and `/…` paths. */
-const PATHS = /(\b(?!file:)[A-Za-z][A-Za-z0-9+.-]+:\/\/[^\s"'`<>()[\]]*)|(file:\/\/[^\s"'`<>()[\]]*)|((?<![A-Za-z0-9])[A-Za-z]:(?:\\|\/(?!\/))[^\s"'`<>()[\]|]*)|((?<![^\s"'`([{=:,;|*])\/(?!\/)[^\s"'`<>()[\]{}|,;:*]+)/g;
+const PATHS = new RegExp(
+  [
+    '(\\b(?!file:)[A-Za-z][A-Za-z0-9+.-]+://[^\\s"\'`<>()\\[\\]\\x1b]*)',
+    '(file://[^\\s"\'`<>()\\[\\]\\x1b]*)',
+    `((?<![A-Za-z0-9])[A-Za-z]:(?:\\\\|/(?!/))[^\\s"'\`<>()\\[\\]|\\x1b]*${spaced('[/\\\\]')})`,
+    // `<` and `>` redirect to or from a file; `<tmp>/…` is a path that was already replaced.
+    `((?:(?<![^\\s"'\`(\\[{=:,;|*<>])(?<!<tmp>)|(?<=${MARKS}))/(?!/)[^${ENDS}]+${spaced('/')})`,
+  ].join('|'),
+  'gu',
+);
 
 export interface RedactorOptions {
   projectDir: string;
@@ -121,17 +156,11 @@ export function createRedactor({ projectDir, env = process.env }: RedactorOption
   for (const config of configurationOf(join(projectDir, '.agent-mut'))) readSettings(values, config, '', false, false);
   const secrets = [alternation(values.secret), alternation(values.other)].filter((pattern) => pattern !== undefined);
 
-  const roots = localRoots([projectDir], { home: [], temp: [] })
-    .filter((root) => !root.worktrees)
-    .map((root) => root.path)
-    .sort((a, b) => b.length - a.length);
-  const inRoot =
-    roots.length > 0
-      ? new RegExp(`(?<![\\p{L}\\p{N}_\\-.~/])(?:file://(?:localhost)?)?(?:${roots.map(escape).join('|')})(?![\\p{L}\\p{N}\\p{M}_\\-~+@%$]|\\.+[\\p{L}\\p{N}_\\-])(/+(?=[^\\s"'\`\\\\/:,;|<>)\\]}]))?`, 'gu')
-      : undefined;
+  // Without the worktree roots, so that a path in a worktree stays relative to the project.
+  const roots = localRoots([projectDir], { home: [], temp: [] }).filter((root) => !root.worktrees);
   // Home and the temporary directories are matched as a whole first: their names may hold spaces.
   const others = localRoots([], { home: [homedir(), env.HOME], temp: [tmpdir(), '/tmp'] }).map((root) => root.path);
-  const known = others.length > 0 ? new RegExp(`(?<![\\p{L}\\p{N}_\\-.~/])(?:file://(?:localhost)?)?(?:${others.sort((a, b) => b.length - a.length).map(escape).join('|')})(?=/|(?![\\p{L}\\p{N}_\\-.]))(?:/[^\\s"'\`<>()\\[\\]|,;:*]*)?`, 'gu') : undefined;
+  const known = others.length > 0 ? new RegExp(`(?:(?<![\\p{L}\\p{N}_\\-.~/])|(?<=${MARKS}))(?:file://(?:localhost)?)?(?:${others.sort((a, b) => b.length - a.length).map(escape).join('|')})(?=/|(?![\\p{L}\\p{N}_\\-.]))(?:/[^\\s"'\`<>()\\[\\]|,;:*\\x1b]*${spaced('/')})?`, 'gu') : undefined;
   let top: Set<string>;
   try {
     top = new Set(readdirSync('/'));
@@ -140,7 +169,7 @@ export function createRedactor({ projectDir, env = process.env }: RedactorOption
   }
 
   const replacePaths = (text: string, isFree: boolean): string => {
-    let result = inRoot ? text.replace(inRoot, (_all, slash: string | undefined) => (slash === undefined ? '.' : '')) : text;
+    let result = replaceLocalPaths(text, roots);
     if (known) result = result.replace(known, (found) => PATH_MARK + (/[.!?]+$/.exec(found)?.[0] ?? ''));
     return result.replace(PATHS, (found: string, web: string | undefined, _file: string | undefined, _drive: string | undefined, posix: string | undefined, at: number, whole: string) => {
       if (web !== undefined) return found;
@@ -148,33 +177,34 @@ export function createRedactor({ projectDir, env = process.env }: RedactorOption
       const end = /[.!?]+$/.exec(found)?.[0] ?? '';
       // In free text a `/…` string is a path of this machine when its first segment is in `/`: `/api/board` is not.
       // The same after `*`, where it is otherwise part of a glob such as `**/package.json`.
-      if (posix !== undefined && (isFree || whole[at - 1] === '*') && !top.has(posix.slice(1, posix.length - end.length).split('/')[0]!)) return found;
+      if (posix !== undefined && (isFree || whole[at - 1] === '*') && !top.has(posix.slice(1, posix.length - end.length).split(/[/ ]/)[0]!)) return found;
       return PATH_MARK + end;
     });
   };
 
   const text = (value: string, isFree: boolean): string => replacePaths(secrets.reduce((done, pattern) => done.replace(pattern, REDACTED), value), isFree);
 
-  /** `changed`: free text below this value (not below an object, which is marked itself) was changed. */
-  const walk = (value: unknown, isFree: boolean): { value: unknown; changed: boolean } => {
-    if (value instanceof Free) return walk(value.value, true);
+  /** `changed`: free or editable text below this value (not below an object, which is marked itself) was changed. */
+  const walk = (value: unknown, isFree: boolean, marked: boolean): { value: unknown; changed: boolean } => {
+    if (value instanceof Free) return walk(value.value, true, true);
+    if (value instanceof Editable) return walk(value.value, isFree, true);
     if (typeof value === 'string') {
       const done = text(value, isFree);
-      return { value: done, changed: isFree && done !== value };
+      return { value: done, changed: marked && done !== value };
     }
     if (Array.isArray(value)) {
-      const items = value.map((item) => walk(item, isFree));
+      const items = value.map((item) => walk(item, isFree, marked));
       return { value: items.map((item) => item.value), changed: items.some((item) => item.changed) };
     }
     if (value === null || typeof value !== 'object') return { value, changed: false };
     let changed = false;
     const entries = Object.entries(value).map(([key, item]) => {
-      const done = walk(item, isFree);
+      const done = walk(item, isFree, marked);
       changed ||= done.changed;
       return [text(key, isFree), done.value] as const;
     });
     return { value: { ...Object.fromEntries(entries), ...(changed ? { redacted: true } : {}) }, changed: false };
   };
 
-  return (value) => walk(value, false).value;
+  return (value) => walk(value, false, false).value;
 }

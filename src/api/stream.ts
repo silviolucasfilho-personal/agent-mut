@@ -5,6 +5,7 @@
 import { readdirSync, statSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { join } from 'node:path';
+import { listMarkdownFiles } from '../core/files.ts';
 import { AREAS } from './areas.ts';
 
 /** How often the stored state is looked at while a page is connected. */
@@ -45,14 +46,19 @@ function scan(record: Map<string, string>, dir: string, prefix: string, skip: (n
   }
 }
 
-/** The state directory under `state/`, and the project's Markdown files (what the Files area reads) under `files/`. */
-function record(projectDir: string): Map<string, string> {
-  const found = new Map<string, string>();
-  scan(found, join(projectDir, '.agent-mut'), 'state/', (name) => IGNORED.test(name));
-  const all = new Map<string, string>();
-  scan(all, projectDir, 'files/', (name) => ['.git', 'node_modules', '.agent-mut'].includes(name.toLowerCase()));
-  for (const [path, mark] of all) if (/\.(md|markdown)$/i.test(path)) found.set(path, mark);
-  return found;
+/** The Markdown files are listed anew (a walk of the project and a call of Git) only every this many polls. */
+export const LIST_EVERY = 10;
+
+/** The files of the state directory that its own scan records; the checkouts of agents are not among them. */
+const SCANNED = /^\.agent-mut\/(?!(worktrees|sessions)\/)/;
+
+/** What the Files area lists and the scan of the state directory does not see; undefined when it cannot be listed. */
+function markdownFiles(projectDir: string): string[] | undefined {
+  try {
+    return listMarkdownFiles(projectDir).filter((path) => !SCANNED.test(path));
+  } catch {
+    return undefined;
+  }
 }
 
 export class StateStream {
@@ -61,6 +67,8 @@ export class StateStream {
   private readonly pollMs: number;
   private readonly clients = new Set<ServerResponse>();
   private seen = new Map<string, string>();
+  private listed: string[] = [];
+  private polls = 0;
   private timer: ReturnType<typeof setInterval> | undefined;
   private waiting: { areas: Set<string>; specs: Set<string>; files: Set<string> } | undefined;
 
@@ -74,7 +82,8 @@ export class StateStream {
   add(response: ServerResponse): void {
     // The record is taken before the first event, so that no change falls in between.
     if (!this.timer) {
-      this.seen = record(this.projectDir);
+      this.polls = 0;
+      this.seen = this.record();
       this.timer = setInterval(() => this.poll(), this.pollMs);
       this.timer.unref();
     }
@@ -129,8 +138,24 @@ export class StateStream {
     for (const client of this.clients) this.write(client, event);
   }
 
+  /** The state directory under `state/`, and the Markdown files that the Files area lists under `files/`. */
+  private record(): Map<string, string> {
+    const found = new Map<string, string>();
+    scan(found, join(this.projectDir, '.agent-mut'), 'state/', (name) => IGNORED.test(name));
+    if (this.polls++ % LIST_EVERY === 0) this.listed = markdownFiles(this.projectDir) ?? this.listed;
+    for (const path of this.listed) {
+      try {
+        const file = statSync(join(this.projectDir, path));
+        found.set(`files/${path}`, `${file.mtimeMs} ${file.size}`);
+      } catch {
+        // Gone since it was listed.
+      }
+    }
+    return found;
+  }
+
   private poll(): void {
-    const next = record(this.projectDir);
+    const next = this.record();
     const changed = [...new Set([...this.seen.keys(), ...next.keys()])].filter((path) => this.seen.get(path) !== next.get(path));
     this.seen = next;
     for (const path of changed) {

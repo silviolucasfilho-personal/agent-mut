@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { AREAS } from '../src/api/areas.ts';
-import { Store } from '../src/core/store.ts';
+import { encodeDoc, Store } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
 import { anyProgram, FakeLlm, settle, tempProject, until } from './helpers.ts';
 
@@ -192,6 +192,41 @@ test('each kind of change sends an event that names its areas', async (t) => {
   assert.equal(again.events[0]!.all, true);
 });
 
+test('a spec, the flow and a chat that another process wrote are answered as they are on disk', async (t) => {
+  const { dir, store, read, spec } = await start(t);
+  const state = join(dir, '.agent-mut');
+  store.addChatMessage({ role: 'user', text: 'Hello', time: new Date().toISOString() });
+  assert.equal((await read('chat')).body.messages.length, 1);
+
+  writeFileSync(join(state, 'specs', `${spec}.md`), encodeDoc({ title: 'Sign in', column: 'backlog' }, 'New text.'));
+  writeFileSync(join(state, 'specs', 's99.md'), encodeDoc({ title: 'From elsewhere', column: 'backlog' }, ''));
+  assert.equal((await read('spec', { id: spec })).body.body, 'New text.');
+  assert.equal((await read('spec', { id: 's99' })).body.title, 'From elsewhere');
+
+  const flow = JSON.parse(readFileSync(join(state, 'flow.json'), 'utf8'));
+  flow.columns[0].title = 'Ideas';
+  writeFileSync(join(state, 'flow.json'), JSON.stringify(flow));
+  assert.equal((await read('flow')).body.columns[0].title, 'Ideas');
+
+  const chat = join(state, 'chats', `${store.currentChat}.json`);
+  writeFileSync(chat, JSON.stringify([...JSON.parse(readFileSync(chat, 'utf8')), { role: 'assistant', text: 'Written elsewhere', time: new Date().toISOString() }]));
+  assert.equal((await read('chat')).body.messages[1].text, 'Written elsewhere');
+});
+
+test('a change of a spec, a Markdown file or the flow names the files and chat areas', async (t) => {
+  const { dir, store, listen, spec } = await start(t);
+  const stream = await listen();
+  const state = join(dir, '.agent-mut');
+  await stream.names(['files'], () => writeFileSync(join(state, 'specs', `${spec}.md`), encodeDoc({ title: 'Login', column: 'backlog' }, 'Changed.')));
+  await stream.names(['files'], () => writeFileSync(join(dir, 'docs', 'new.md'), '# New\n'));
+  await stream.names(['files'], () => writeFileSync(join(dir, 'docs', 'new.md'), '# New, and longer\n'));
+  await stream.names(['files'], () => rmSync(join(dir, 'docs', 'new.md')));
+  // Written by another process first, so that only the polling can name the area; then changed in this one.
+  const flow = readFileSync(join(state, 'flow.json'), 'utf8');
+  await stream.names(['chat'], () => writeFileSync(join(state, 'flow.json'), flow.replace('"Backlog"', '"Later ideas"')));
+  await stream.names(['chat'], () => store.setFlow({ ...store.flow, columns: store.flow.columns.map((column, i) => (i === 0 ? { ...column, title: 'Ideas' } : column)) }, { dirty: true }));
+});
+
 test('no secret and no local path is in any answer or event', async (t) => {
   process.env.SWEEP_API_TOKEN = 'sweep-token-value';
   process.env.SWEEP_SETTING = 'sweep-ordinary-value';
@@ -229,5 +264,6 @@ test('no secret and no local path is in any answer or event', async (t) => {
   for (const found of ['sweep-token', 'sweep-ordinary', 'sweep-config', 'sweep-env', 'sweep-place', 'nowhere-sweep', dir, realpathSync(dir)]) assert.ok(!all.includes(found), found);
   assert.equal((await read('spec', { id: spec })).body.redacted, true);
   assert.equal((await read('files', { path: 'docs/sweep.md' })).body.redacted, true);
+  assert.equal((await read('checks')).body.redacted, true);
   assert.match((await read('files', { path: 'docs/sweep.md' })).body.content, / inside\.txt$/);
 });

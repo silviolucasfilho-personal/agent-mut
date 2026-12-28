@@ -584,6 +584,8 @@ export class Store extends EventEmitter {
   private readonly specMap = new Map<string, Spec>();
   /** The mark of each spec file as this store last read or wrote it (see `refresh`). */
   private readonly specFiles = new Map<string, string>();
+  /** The marks of `flow.json`, `meta.json` and the current chat's file as `readChanges` last saw them. */
+  private readonly seenFiles = new Map<string, string>();
   private readonly agentMap = new Map<string, AgentDef>();
   private readonly runMap = new Map<string, RunRecord>();
   private remoteRunsValue: RemoteRuns = { runs: [] };
@@ -743,6 +745,53 @@ export class Store extends EventEmitter {
       for (const agent of SEED_AGENTS) this.saveAgent({ ...agent });
       this.writeFlow();
       this.writeMeta();
+    }
+  }
+
+  // What another process wrote
+
+  /** Whether the file is there and not as `readChanges` last saw it under `key`. */
+  private changedFile(key: string, path: string): boolean {
+    const found = statSync(path, { throwIfNoEntry: false });
+    const mark = found ? `${path} ${found.ino} ${found.mtimeMs} ${found.size}` : '';
+    if (mark === (this.seenFiles.get(key) ?? '')) return false;
+    this.seenFiles.set(key, mark);
+    return mark !== '';
+  }
+
+  /**
+   * Reads again what another process may have written since: new, changed and removed specs, the flow and the current
+   * chat. Nothing is saved and no `change` is emitted: the JSON API calls it before it answers.
+   */
+  readChanges(): void {
+    const flowFile = join(this.dir, 'flow.json');
+    if (this.changedFile('flow', flowFile)) {
+      try {
+        this.flowValue = normalizeFlow(readJson(flowFile));
+      } catch {
+        // A file that is no flow leaves the one that was read before.
+      }
+    }
+
+    const dir = join(this.dir, 'specs');
+    const files = existsSync(dir) ? readdirSync(dir) : [];
+    const ids = new Set(files.filter((file) => file.endsWith('.md')).map((file) => file.slice(0, -3)).filter((id) => SAFE_ID.test(id)));
+    for (const id of this.specMap.keys()) if (!ids.has(id)) this.specMap.delete(id);
+    for (const id of ids) {
+      if (this.specMap.has(id)) this.refresh(id);
+      else this.readSpec(id);
+    }
+
+    const metaFile = join(this.dir, 'meta.json');
+    if (this.changedFile('meta', metaFile)) {
+      const saved = readJson(metaFile) as Partial<Meta> | undefined;
+      if (saved) this.meta.currentChat = typeof saved.currentChat === 'string' && SAFE_ID.test(saved.currentChat) ? saved.currentChat : undefined;
+    }
+    const current = this.meta.currentChat;
+    if (!current) this.chatLog = [];
+    else {
+      const chatFile = join(this.dir, 'chats', `${current}.json`);
+      if (this.changedFile('chat', chatFile)) this.chatLog = readChat(readJson(chatFile));
     }
   }
 

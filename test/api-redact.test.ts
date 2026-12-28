@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createRedactor, free, isSecretName } from '../src/api/redact.ts';
+import { createRedactor, editable, free, isSecretName } from '../src/api/redact.ts';
 import { tempProject } from './helpers.ts';
 
 function redactor(env: Record<string, string> = {}, meta?: unknown): { dir: string; clean: (value: unknown) => any } {
@@ -49,6 +49,42 @@ test('paths under the root become relative and every other local path [path]', (
   // A field the server builds holds no absolute path at all, whether or not it exists.
   assert.equal(clean('run /nowhere/tool'), 'run [path]');
   assert.equal(clean(free('run /nowhere/tool')), 'run /nowhere/tool');
+});
+
+test('a path after a flag, an escape, a colour code or a redirection is replaced', () => {
+  const { dir, clean } = redactor();
+  const home = join(homedir(), 'lib');
+  const cases: Array<[string, string]> = [
+    ['cc -I/opt/include', 'cc -I[path]'],
+    ['["cc","-I/opt/include"]', '["cc","-I[path]"]'],
+    [`cc -I${home}`, 'cc -I[path]'],
+    [`cc -I${dir}/x`, 'cc -Ix'],
+    ['\x1b[31m/opt/a\x1b[0m', '\x1b[31m[path]\x1b[0m'],
+    [`\x1b[31m${home}`, '\x1b[31m[path]'],
+    ['"one\\n/opt/a"', '"one\\n[path]"'],
+    ['run >/opt/out.log', 'run >[path]'],
+    ['run 2>/var/log/x', 'run 2>[path]'],
+    ['run </etc/x', 'run <[path]'],
+  ];
+  for (const [text, expected] of cases) {
+    assert.equal(clean(text), expected, text);
+    assert.equal(clean(free(text)), expected, text);
+  }
+});
+
+test('a path with a space is replaced as a whole, and what follows a path stays', () => {
+  const { clean } = redactor();
+  assert.equal(clean('/Volumes/My Disk/key'), '[path]');
+  assert.equal(clean(free('at /usr/My Backup Disk/key now')), 'at [path] now');
+  assert.equal(clean(join(homedir(), 'Application Support', 'key')), '[path]');
+  assert.equal(clean('C:\\Program Files\\tool.exe'), '[path]');
+  assert.equal(clean('cp /opt/a src/b'), 'cp [path] src/b');
+});
+
+test('editable text that was changed says so, and every absolute path in it counts', () => {
+  const { clean } = redactor();
+  assert.deepEqual(clean({ commands: editable('/nowhere/tool') }), { commands: '[path]', redacted: true });
+  assert.deepEqual(clean({ commands: editable('npm test') }), { commands: 'npm test' });
 });
 
 test('an item whose free text was changed says so', () => {

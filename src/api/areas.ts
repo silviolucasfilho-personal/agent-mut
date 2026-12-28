@@ -32,7 +32,7 @@ import { questionsToAnswer } from '../core/questions.ts';
 import { STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { ChangeKind, RunRecord, Spec, Store } from '../core/store.ts';
 import { effectiveGuardrails } from '../guardrails/check.ts';
-import { free } from './redact.ts';
+import { editable, free } from './redact.ts';
 
 /** What the areas read besides the store: what only the running app knows. */
 export interface ApiContext {
@@ -169,7 +169,8 @@ const budgets = ({ store }: ApiContext) => {
 
 function checks({ store }: ApiContext) {
   const shown = flowData(store).checks as { install: string; commands: string; timeoutSeconds: string; summary: string };
-  return { declared: store.flow.checks !== undefined, install: shown.install, commands: shown.commands, timeoutSeconds: shown.timeoutSeconds, summary: shown.summary };
+  // The commands are text a person edits: when redaction changes them the answer says `redacted`, and must not be saved.
+  return { declared: store.flow.checks !== undefined, install: editable(shown.install), commands: editable(shown.commands), timeoutSeconds: shown.timeoutSeconds, summary: shown.summary };
 }
 
 function guardrails({ store }: ApiContext) {
@@ -351,9 +352,11 @@ export const AREAS: readonly Area[] = [
   { name: 'steps', stored: ['specs', 'steps-posted.jsonl', ...LEDGER], memory: ['steps', 'specs'], read: steps },
   { name: 'insights', stored: ['specs', ...LEDGER], memory: ['steps', 'specs'], read: insightsArea },
   { name: 'activity', stored: ['activity.jsonl', 'agents'], memory: ['log', 'agents'], read: activity },
-  { name: 'files', stored: ['agents'], markdown: true, memory: ['agents'], read: files },
+  // The specs and agents are Markdown files of `.agent-mut/`, which the Files list holds too.
+  { name: 'files', stored: ['agents', 'specs'], markdown: true, memory: ['agents', 'specs'], read: files },
   { name: 'dependencies', stored: ['specs', 'flow.json'], memory: ['specs', 'flow'], read: dependencies },
-  { name: 'chat', stored: ['chats', 'meta.json'], memory: ['chat'], read: chat },
+  // A proposal's button names the first column of the flow.
+  { name: 'chat', stored: ['chats', 'meta.json', 'flow.json'], memory: ['chat', 'flow'], read: chat },
   { name: 'runs', stored: ['runs', 'runs-remote.json', 'runs-posted.jsonl', 'specs', 'flow.json', ...LEDGER], memory: ['runs', 'specs', 'steps', 'flow'], read: runs },
   { name: 'settings', stored: ['meta.json', 'flow.json'], memory: ['settings', 'assistant'], read: settings },
 ];
