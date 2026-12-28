@@ -95,9 +95,9 @@ const DATA_REQUEST = /^(please\s+)?((show|display|list|keep)\b[^?\n]*\b(only|jus
  */
 export const isCustomizeRequest = (text: string): boolean => BARE_CUSTOMIZE.test(text.trim()) || CUSTOMIZE_VERB.test(text.trim()) || DATA_REQUEST.test(text.trim());
 
-const PANEL_CUSTOMIZE = /^(please\s+)?customi[sz]e\s+(the\s+)?(settings|health|langfuse|run report|trace tree)(\s+(panel|screen|dialog))?\s*[.!]?$/i;
+const PANEL_CUSTOMIZE = /^(please\s+)?customi[sz]e\s+(the\s+)?(settings|health|langfuse|run report|trace tree)(?![\w-])/i;
 
-/** The panel of the web app that a message asks to customize by name, or undefined. */
+/** The panel of the web app that a message asks to customize by name, whatever it says after the name, or undefined. */
 const panelToCustomize = (text: string): { title: string } | undefined => {
   const name = PANEL_CUSTOMIZE.exec(text.trim())?.[3]?.toLowerCase();
   return BROWSER_PANELS.find((panel) => panel.title.toLowerCase() === name);

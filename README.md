@@ -708,8 +708,9 @@ Customize preview of that screen (a saved screen that is open, else the tab) wit
 **Try again** and **Discard**; with no tab in view, or the chip removed, the chat asks which screen. "Customize this screen"
 alone opens the request field. With the Board, Dependencies, Archived, Flow, Agents, Activity, Steps, Insights or Files
 in view the chat refuses: that tab can no longer be customized, nothing is changed, and Customize is being removed with A2UI (#449).
-It refuses in the same way a request that names one of the browser's panels, such as "Customize the Settings panel"
-(Settings, Health, Langfuse, Run report and Trace tree).
+It refuses in the same way a request that starts by naming one of the browser's panels, whatever follows the name, such as
+"Customize the Settings panel" or "Customize the Health panel: hide the summary" (Settings, Health, Langfuse, Run report
+and Trace tree).
 
 **Context.** Each message is sent with the tab that is open and, when a spec is open, that spec, so "this spec" and
 "here" work. A chip above the field ("About: #92 Chat screens", or "About: Board") shows it; **Remove** drops it for the
@@ -841,6 +842,12 @@ label and style properties only) or `add` (components with ids starting `user_`,
 generated screen). A `show` takes back a saved `hide` of the same component: it is never stored, Save removes the hide
 from the file instead. Because the changes sit on top of the built-in tab, a new column or button of agent-mut still shows.
 
+The tabs that the browser draws from the JSON API (see [Start](#start)) and the Settings, Health, Langfuse, Run report
+and Trace tree panels cannot be customized in the browser any more: they have no *Customize* button, and a browser window
+does not apply a stored customization of them, its data views included. The file stays as it is, and `agent-mut render`
+still applies it. What this section says about them holds for `agent-mut render` and for the `screens.*` actions of
+`agent-mut act`.
+
 - **Data views.** A fifth change, `{"op":"data","target","prop","view"}`, changes which items a list shows, never the
   data itself (no spec, flow or stored state is edited). `view` has `filter` (conditions on fields of an item with
   `eq`, `ne`, `in`, `contains`, `gt`, `gte`, `lt`, `lte`, `exists`, `empty` (an empty text is no value: `exists`
@@ -863,8 +870,9 @@ from the file instead. Because the changes sit on top of the built-in tab, a new
   keep, before *Show more*), the Agents list (`agents_list`: `name`, `description`, `toolCount`, `canPublish`,
   `harness`, `shared`), the Flow columns (`flow_list`: `id`, `title`, `agent`, `wipLimit`, `closes`), the Screens list
   (`screens_rows`: `name`, `source`, `savedAt`, `openable`) and the trace tree (`trace_nodes`, `nodes`: `label`,
-  `detail`, `depth`, `childCount`). A tree keeps the parents of every kept item so that it stays reachable; the
-  limit counts the matching items only. A view on the Flow columns changes what is drawn only: *Save flow*, *Add
+  `detail`, `depth`, `childCount`; in `agent-mut render` only, as the browser's Trace tree panel shows every node). A
+  tree keeps the parents of every kept item so that it stays reachable; the limit counts the matching items only.
+  A view on the Flow columns changes what is drawn only: *Save flow*, *Add
   column* and *Remove* keep the hidden columns, with their settings and places, as with no view. ↑ puts a column
   directly before the previous shown one and ↓ directly after the next shown one (off on the first and last shown
   column); while the view sorts the columns both are off, and the tab says so. More lists take a view: the flow rules
@@ -908,10 +916,12 @@ when it is loaded.
 
 ### Customize a tab, a panel or a saved screen
 
-Every tab, every panel (the spec editor and the other modals) and every saved screen has a **Customize** button (first
-in a tab, under the content in a panel or a saved screen). A customization of a panel is one for all its instances: it is
-stored as `.agent-mut/views/custom/spec-editor.json` (also `answers`, `chat`, `trace-tree`, `health`, `settings`,
-`run-report`, `archive`, `langfuse`) and applies to every spec opened in the editor. It opens a field, "What should
+In the browser, the Screens tab, the spec editor, the answers, chat and archive confirmation panels and every saved
+screen have a **Customize** button (first in the tab, under the content in a panel or a saved screen). The other tabs and
+the Settings, Health, Langfuse, Run report and Trace tree panels have none (see above). A customization of a panel is one
+for all its instances: it is stored as `.agent-mut/views/custom/spec-editor.json` (also `answers`, `chat`, `archive`) and
+applies to every spec opened in the editor. Those of `trace-tree`, `health`, `settings`, `run-report` and `langfuse` are
+stored the same way and show in `agent-mut render` only. **Customize** opens a field, "What should
 change on this screen?" (for example "hide the iteration row"). Sending it calls the model once, with that screen only:
 its changeable parts with their ids and titles (hidden and filtered-out ones marked) and its data lists with their item
 counts (empty ones marked). The call shows in the usual pill, and if it fails nothing is stored.
