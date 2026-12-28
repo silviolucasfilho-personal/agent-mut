@@ -94,6 +94,11 @@ export async function openBrowser(init?: string) {
         await send('Input.dispatchKeyEvent', { type: 'keyDown', text: key === 'Enter' ? '\r' : key, ...event }, sessionId);
         await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event }, sessionId);
       },
+      /** A real click of the mouse in the middle of the element that `expression` gives. */
+      async clickAt(expression: string) {
+        const { x, y } = await run(`(() => { const node = ${expression}; node.scrollIntoView({ block: 'nearest' }); const box = node.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+        for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }, sessionId);
+      },
       navigate: (url: string) => send('Page.navigate', { url }, sessionId),
       resize: (width: number) => send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId),
       /** Waits until `expression` is truthy in the page, and returns its value. */

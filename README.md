@@ -444,7 +444,7 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
 
 1. **Write a spec.** Type a title in *New spec*, then write the spec in the panel. Every panel (a spec's
    editor, its answer form and the archive confirmation, but also Chat, Settings, Health, Langfuse, the trace tree,
-   the run report and the panels made by *Ask*) opens as a dialog centered over the board, so the board keeps its
+   the run report and the generated screens) opens as a dialog centered over the board, so the board keeps its
    full width; a dialog opened from another one stacks above it. ✕, a click outside the dialog or Escape closes the
    topmost dialog only.
    **Settings, Health, Langfuse, the trace tree and the run report belong to the browser window:** opening or closing
@@ -491,9 +491,15 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    loads the form that `agent-mut render` prints; it does not change what a browser
    window shows.
 5. **Ask for an interface.** *"Show a panel with the specs that are not shared
-   yet."* The assistant answers with A2UI components, which are checked against the
-   catalog before they reach the screen. Its buttons may only open a spec, sync or save the
-   settings (see *Screens in the chat*); the chat can render screens too.
+   yet."* in the chat's *Message* field (or `agent-mut act assistant.prompt`). The answer holds A2UI
+   components, which are checked against the catalog before they reach the screen. Their buttons may only
+   open a spec, sync or save the settings (see *Screens in the chat*). The header's *Ask the agents* field
+   makes no screen.
+
+   **The header, the status line and the Ask box** show what is saved and follow changes made in another
+   window or process. What is typed in *Ask the agents* and not sent is kept for each window and project,
+   also through a redraw, a reload and a restart of agent-mut; it goes only when the message is accepted.
+   A refused or unanswered request keeps the text, and the message stands next to the button.
 6. **Archive a spec you no longer want.** Open the spec and press *Archive*; after
    you confirm, its issue is closed as "not planned" and the card leaves the
    board. The *Archived* tab lists archived specs; *Restore* reopens the issue and
@@ -614,9 +620,12 @@ agent-mut render --data /chat                           # the conversation: {mes
   spec and save an agent (and choose the provider of the Ask box), but only as a proposal card with **Apply** and
   **Dismiss**: nothing changes until you press **Apply**. An applied card says what was done ("Added the column
   Test after Build") and, for a spec or an agent, keeps a button that opens it. Opening the settings or a screen
-  changes nothing and needs no Apply. `agent-mut chat` prints such a proposal with its state and the
+  changes nothing and needs no Apply. **The Ask box answers in text:** it proposes changes and can open a saved
+  screen, but it generates no screen; a request that only a new screen could meet is answered "The Ask box
+  cannot create screens.", with nothing else kept of that answer, also on *Try again*. `agent-mut chat` prints such a proposal with its state and the
   `agent-mut act chat.accept` command that applies it. The one action that still applies at once, with no
-  proposal, is `agent-mut act assistant.prompt` (a command-line and API path; the header field no longer uses it).
+  proposal, is `agent-mut act assistant.prompt` (a command-line and API path, which can still generate a screen;
+  the header field does not use it).
   An applied flow change names the Flow tab in text only. Stop, history and saved-screen
   buttons of the same spec are not built yet.
 - **It changes nothing by itself.** It creates, changes and moves no spec, column or agent until you press
@@ -655,16 +664,17 @@ agent-mut act chat.dismiss '{"message":3,"proposal":1}'
 
 ### Screens in the chat
 
-The chat can also render a screen, as the Ask box does: *"Show the specs in Review as a table"*.
+The chat can also render a screen (the header's Ask box cannot): *"Show the specs in Review as a table"* in its
+*Message* field.
 When you ask it to see, list, tabulate, summarise visually, "render" or "show a screen of"
 something, or when the answer is clearer as a screen than as text, the answer brings A2UI
 components with a title, and the screen opens at once over the board (the panel's answering
 line is its progress; there is no full-screen loader). The reply still says in a sentence or
-two what the screen shows. The model gets the same rules as the Ask box: the catalog, the data
+two what the screen shows. The model gets the same rules as `assistant.prompt`: the catalog, the data
 model of a generated panel and the actions its buttons may send (`spec.open`, `sync.run`,
-`settings.save`); the screen goes through the same path as the Ask box's, so a screen changes
-nothing by itself: changes come only as proposals with **Apply**. This limit is checked: a generated screen of the Ask box or
-the chat may send only these three actions and `surface.close` (closing it), besides `screens.save` from the *Save
+`settings.save`); the screen goes through the same path, so a screen changes
+nothing by itself: changes come only as proposals with **Apply**. This limit is checked: a generated screen of the chat or
+of `assistant.prompt` may send only these three actions and `surface.close` (closing it), besides `screens.save` from the *Save
 screen* button that agent-mut adds under it (see *Saved screens*). Any other action from
 it changes nothing, is logged in the activity log, and the status line says "This screen may not
 send the action "…"." Screens of agents you built are not limited this way: their actions go to
@@ -676,7 +686,7 @@ without a screen it answers "The screen was not found." with why and what to do 
 its title is cut to 80 characters ("Generated screen" when empty). An answer that names lookups
 is read on, and its screen is ignored like its reply.
 
-**One check for every generated screen.** The chat, the Ask box (also `assistant.prompt`), *Save screen* and reopening a
+**One check for every generated screen.** The chat, `assistant.prompt`, *Save screen* and reopening a
 saved screen check the same things: the catalog (component names, properties, references and `root`), at most 60,000
 characters of components as JSON, no id that starts with `sys_`, only the actions above, and that every binding's path is
 in the data the screen gets (an empty value is fine, and so is a new path that an input of the screen writes; inside a
@@ -698,6 +708,8 @@ Customize preview of that screen (a saved screen that is open, else the tab) wit
 **Try again** and **Discard**; with no tab in view, or the chip removed, the chat asks which screen. "Customize this screen"
 alone opens the request field. With the Board, Dependencies, Archived, Flow, Agents, Activity, Steps, Insights or Files
 in view the chat refuses: that tab can no longer be customized, nothing is changed, and Customize is being removed with A2UI (#449).
+It refuses in the same way a request that names one of the browser's panels, such as "Customize the Settings panel"
+(Settings, Health, Langfuse, Run report and Trace tree).
 
 **Context.** Each message is sent with the tab that is open and, when a spec is open, that spec, so "this spec" and
 "here" work. A chip above the field ("About: #92 Chat screens", or "About: Board") shows it; **Remove** drops it for the
@@ -719,7 +731,7 @@ agent-mut act chat.delete '{"id":"20261219-101500","confirm":true}'
 
 ## Saved screens
 
-Use the model to design a screen once, then keep it. Under every screen that the Ask box or the chat generates there is
+Use the model to design a screen once, then keep it. Under every screen that the chat or `assistant.prompt` generates there is
 a field *Save as* and a **Save screen** button: type a name and press it. The name is trimmed, required, at most 60
 characters, and unique with case ignored ("specs table" and "Specs table" are the same name); an empty, too long or
 taken name is refused with a message next to the button (see [`docs/errors.md`](docs/errors.md)), and nothing is stored.
@@ -736,7 +748,7 @@ screen that is open closes it).
 - **The Ask box and the chat know them by name.** Their requests list the names of the saved screens (names only).
   When one fits ("show the specs table"), the model names it and agent-mut opens the saved screen instead of making a
   new one, and the reply says which screen it opened; a new screen is made only when none fits or you ask for a new
-  one. The Ask box's operation is `{"op":"openScreen","name"}`, the chat's answer field `openScreen`.
+  one. `assistant.prompt`'s operation is `{"op":"openScreen","name"}`, the chat's answer field `openScreen`.
 - **The same limits as a generated screen.** A saved screen may only send `spec.open`, `sync.run`, `settings.save` and
   `surface.close`. A saved screen has no *Save screen* button of its own, and a button the model made may not send
   `screens.save`: only agent-mut's button under the screen may.
@@ -761,7 +773,7 @@ agent-mut act screens.open '{"id":"<id>"}'      # also screens.rename {"id","nam
 
 `render --screen` with a name that is not saved prints "The screen "…" was not found. It may have been removed or
 renamed, or it was never there. Nothing was changed. Look at what is there now and try again." and exits with 1.
-When the Ask box cannot open a screen, the status line shows that failure instead of the reply, and it names what the
+When `assistant.prompt` cannot open a screen, the status line shows that failure instead of the reply, and it names what the
 rest of the request changed.
 
 ## Free HTML pages

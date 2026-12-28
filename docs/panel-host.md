@@ -3,6 +3,20 @@
 The lists that the pull request of #460 names. The browser's panel host (`web/panels.js`) shows Settings, Health,
 Langfuse, the trace tree and the run report; the spec, answer and archive panels are still drawn by the renderer.
 
+The header, the status line and the Ask box are the shell's (`web/header.js`): they read the `header` area, and the
+renderer does not draw the server's copy of them.
+
+## The Ask box and screens
+
+The header's Ask box sends `chat.send` with `from: "header"` and the host mark. Those two together make a message
+text-only: the model is offered no screen (no screen rules, no `screen` in the schema) and has `screenOnly` instead.
+`screenOnly`, or a screen returned anyway, is answered "The Ask box cannot create screens." (no existing text of the
+project said this), and nothing else of that answer is kept. The mark stays with a message that waits in the queue and
+on *Try again*. The answer and its proposals, with *Apply* and *Dismiss*, are in the chat panel, as before.
+
+Other callers, which can still generate a screen: the chat panel's field and suggestions, `agent-mut act chat.send`
+and `agent-mut chat` (also with `from: "header"`), MCP, and `assistant.prompt`.
+
 ## Opening a second panel
 
 Recorded from the surfaces as the renderer drew them; the host does the same.
@@ -28,10 +42,15 @@ panels had no Tab trap and no focus return; the host's panels have both.
 
 All are also restored from the window's view state after a reload or a restart.
 
+## Customize
+
+The chat refuses a request to customize Settings, Health, Langfuse, the run report or the trace tree by name. The
+header, the status line and the Ask box never had a Customize control.
+
 ## The host mark
 
-A request of the panel host is an action with `"host": true` beside `name` and `context` in `POST /a2ui/message`. The
-command line, MCP and the A2UI controls never send it. An id in `context` is not the mark. Without it, every action
+A request of the panel host, and of the Ask box, is an action with `"host": true` beside `name` and `context` in
+`POST /a2ui/message`. The command line, MCP and the A2UI controls never send it. An id in `context` is not the mark. Without it, every action
 behaves as before.
 
 ## View changes

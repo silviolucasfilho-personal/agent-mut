@@ -257,6 +257,8 @@ export interface ChatMessage {
   about?: ChatAbout;
   /** Of a user message: Customize handed it to the chat, so Try again never sends it back to Customize. */
   handed?: true;
+  /** Of a user message: the web app's Ask box sent it, so its answer holds no screen, also on Try again. */
+  textOnly?: true;
   /** Of an answer: it is only a failure message, so Try again does not take it for the answer to the request. */
   failed?: true;
 }
@@ -358,6 +360,7 @@ const chatMessageOf = (m: ChatMessage): ChatMessage => {
     ...(opened ? { opened } : {}),
     ...(about ? { about } : {}),
     ...(m.handed === true ? { handed: true as const } : {}),
+    ...(m.textOnly === true ? { textOnly: true as const } : {}),
     ...(m.failed === true ? { failed: true as const } : {}),
   };
 };

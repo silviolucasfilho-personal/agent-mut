@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { healthState } from '../src/agents/actions/doctor.ts';
 import { settingsLine } from '../src/agents/actions/settings.ts';
-import { ANSWER_SURFACE, ARCHIVE_SURFACE, PANEL_NOT_OPEN } from '../src/agents/dashboard.ts';
+import { NO_ASK_SCREENS } from '../src/agents/chat.ts';
+import { ANSWER_SURFACE, ARCHIVE_SURFACE, GENERATED_PREFIX, PANEL_NOT_OPEN, SETTINGS_SURFACE } from '../src/agents/dashboard.ts';
 import { AREAS } from '../src/api/areas.ts';
 import type { ApiContext } from '../src/api/areas.ts';
 import { createRedactor } from '../src/api/redact.ts';
@@ -187,6 +188,45 @@ test('the Ask box of a window names the spec that is open there', async () => {
   assert.equal(about(), undefined);
   await run(made, 'chat.send', { text: 'And here?', from: 'header' });
   assert.equal(about(), one.id);
+});
+
+const textAnswer = (more: Record<string, unknown>) => ({ reply: '', lookups: [], proposals: [], screenOnly: false, openScreen: '', operations: [], ...more });
+const screen = { title: 'Specs', components: [{ id: 'root', component: 'Text', text: 'A screen' }] };
+const generated = (made: Made): boolean => made.surfaces.ids().some((id) => id.startsWith(GENERATED_PREFIX));
+
+test('the Ask box of a window is offered no screen, and keeps nothing of an answer that needs one', async () => {
+  const llm = new FakeLlm([
+    textAnswer({ screenOnly: true }),
+    textAnswer({ reply: 'Here.', screen, operations: [{ op: 'createSpec', title: 'Also' }, { op: 'openSettings' }] }),
+  ]);
+  const made = workspace({ llm });
+  for (const text of ['Show me a dashboard.', 'Draw it.']) {
+    assert.equal((await run(made, 'chat.send', { text, from: 'header' }, true)).applied, true);
+    const last = made.store.chatMessages().at(-1)!;
+    assert.deepEqual([last.text, last.screen, last.proposals, last.failed], [NO_ASK_SCREENS, undefined, undefined, undefined], text);
+  }
+  assert.equal(generated(made), false);
+  assert.equal(made.surfaces.has(SETTINGS_SURFACE), false);
+  const request = llm.requests[0]!;
+  const properties = Object.keys((request.schema as { properties: object }).properties);
+  assert.deepEqual([properties.includes('screen'), properties.includes('screenOnly')], [false, true]);
+  assert.equal(request.system.includes('Rules for the screen:'), false);
+});
+
+test('Try again of the Ask box still makes no screen; the same message from elsewhere still can', async () => {
+  const llm = new FakeLlm();
+  const made = workspace({ llm });
+  // No answer is queued, so the first call fails.
+  await run(made, 'chat.send', { text: 'Show me a dashboard.', from: 'header' }, true);
+  llm.answers.push(textAnswer({ reply: 'Here.', screen }));
+  await run(made, 'chat.retry');
+  assert.equal(made.store.chatMessages().at(-1)!.text, NO_ASK_SCREENS);
+  assert.equal(generated(made), false);
+
+  // As the command line sends it: without the host mark.
+  llm.answers.push(textAnswer({ reply: 'Here.', screen }));
+  await run(made, 'chat.send', { text: 'Show me a dashboard.', from: 'header' });
+  assert.equal(generated(made), true);
 });
 
 test('the areas of the panels hold what the panels show', async () => {

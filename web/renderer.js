@@ -11,6 +11,7 @@ import { drawDependencyGraph } from './dependency-graph.js';
 import { createDrafts } from './drafts.js';
 import { createFiles } from './files.js';
 import { createFlow } from './flow.js';
+import { createHeader } from './header.js';
 import { createInsights } from './insights.js';
 import { documentHtml } from './markdown-view.js';
 import { buildMermaidNode, createMermaidEngine, mermaidTheme } from './mermaid.js';
@@ -91,6 +92,8 @@ window.addEventListener('blur', () => redraws.pressEnd());
 let view;
 let board;
 let shell;
+/** The header, the status line and the Ask box (see header.js). */
+let header;
 /** The browser tabs by name (see shell.js), the Board among them, and the one on screen. */
 let browserTabs = {};
 let shownTab;
@@ -138,6 +141,22 @@ function panelAct(kind, component, name, context, applied, settled) {
   drawFailures();
   sendAction(app, component, name, context, id, place, false, true);
 }
+
+/** As `tabAct`, for a control of the header or the Ask box; with `host` the request says that it is this window's. */
+function headerAct(component, name, context, applied, host = false) {
+  const app = surfaces.get(APP_SURFACE);
+  if (!app) return;
+  const id = newActionId();
+  const place = `${APP_SURFACE}|${component}|`;
+  tabResults.set(id, { answered: () => header.answered(), applied });
+  openers.set(id, `${component}|`);
+  failures.act(place);
+  drawFailures();
+  sendAction(app, component, name, context, id, place, false, host);
+}
+
+/** The spec that is open in this window: that of the Spec panel on screen. */
+const openSpec = () => String(surfaces.get('spec_editor')?.data?.spec?.id ?? '');
 
 async function readArea(url) {
   const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(answerLimit()) });
@@ -188,6 +207,7 @@ function makeShell() {
       drawFailures();
     },
   });
+  header = createHeader({ ...deps, drafts, act: headerAct, open: (kind, opener) => panels.open(kind, { opener }), openSpec });
   browserTabs = {
     board,
     flow: createFlow({ ...depsOf('flow'), drafts }),
@@ -212,6 +232,7 @@ const mermaidNode = (source, label) => buildMermaidNode(document, mermaidEngine.
 
 /** Reads again what the browser tab on screen shows, and the Board. */
 function refreshTabs() {
+  header.refresh();
   board.refresh();
   if (shownTab && shownTab !== board) shownTab.refresh();
   panels.refresh();
@@ -220,6 +241,7 @@ function refreshTabs() {
 /** An event of the state stream: a browser tab is read again when what it shows may have changed. */
 function stateChanged(data) {
   const { areas = [], specs = [] } = JSON.parse(data);
+  if (areas.includes('header')) header.refresh();
   if (specs.length > 0 || areas.some((area) => BOARD_AREAS.includes(area))) board.refresh();
   if (shownTab && shownTab !== board && areas.some((area) => shownTab.areas.includes(area))) shownTab.refresh();
   panels.stateChanged(areas);
@@ -487,7 +509,8 @@ async function sendAction(surface, sourceComponentId, name, context, id = newAct
       if (name === 'surface.close' && !namesAnotherPanel(surface, context.surfaceId)) closes.remove(context.surfaceId);
       return;
     }
-    if (name === 'chat.send') restoreChatText(context.text);
+    // The Ask box keeps its own text.
+    if (name === 'chat.send' && sourceComponentId !== 'ask_button') restoreChatText(context.text);
     // Not taken, so no result follows: a tab's draft does not wait for one, and can be saved again.
     const unanswered = tabResults.get(id);
     tabResults.delete(id);
@@ -779,9 +802,7 @@ const renderers = {
   },
 
   Text(component, scope, surface) {
-    let text = textOf(resolve(component.text, scope, surface));
-    // A failure in the status line is drawn apart from it (drawFailures), so that no later message overwrites it.
-    if (surface.id === APP_SURFACE && component.id === 'status_text' && text.startsWith('⚠')) text = '';
+    const text = textOf(resolve(component.text, scope, surface));
     const look = lookOf(component);
     return textNode(text, look.variant ?? 'body', look.plain);
   },
@@ -793,7 +814,12 @@ const renderers = {
   },
 
   Row: (component, scope, surface, depth) => flexContainer('row', component, scope, surface, depth),
-  Column: (component, scope, surface, depth) => flexContainer('column', component, scope, surface, depth),
+  Column(component, scope, surface, depth) {
+    // The app's own column: the header, the status line and the Ask box are the shell's (see header.js). The server
+    // still builds its copy of them, for `agent-mut render`; it is not drawn.
+    if (surface.id === APP_SURFACE && component.id === 'root') return el('div', { class: 'column' }, header.node, renderComponent('main_tabs', scope, surface, depth));
+    return flexContainer('column', component, scope, surface, depth);
+  },
 
   List(component, scope, surface, depth) {
     const node = flexContainer(lookOf(component).horizontal ? 'list list-horizontal' : 'list', component, scope, surface, depth);
@@ -1338,7 +1364,10 @@ function handle(message, replayed = false) {
     if (id.startsWith(`${windowId}:`)) panels.apply(change, chatOpeners.get(id));
     return;
   }
-  if (message.updateDataModel?.surfaceId === APP_SURFACE && message.updateDataModel.path === '/status') noteStatus(message.updateDataModel.value, true);
+  if (message.updateDataModel?.surfaceId === APP_SURFACE && message.updateDataModel.path === '/status') {
+    noteStatus(message.updateDataModel.value, true);
+    header.refresh();
+  }
   const update = message.updateComponents ?? message.updateDataModel;
   // Only a signal: the Board reads its area again.
   if (update?.surfaceId === APP_SURFACE && (message.updateComponents || BOARD_SIGNALS.includes(update.path))) board.refresh();

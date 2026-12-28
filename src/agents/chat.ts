@@ -6,7 +6,7 @@
 
 import type { Component, JsonObject } from '../a2ui/protocol.ts';
 import { CHAT_OPERATIONS } from '../core/chatOperations.ts';
-import { invalidScreen, missingItem,modelFailure, partialRequest, refusedRequest, reportFailure, tabNotCustomizable, translateReason, unexpectedFailure } from '../core/failures.ts';
+import { invalidScreen, missingItem,modelFailure, panelNotCustomizable, partialRequest, refusedRequest, reportFailure, tabNotCustomizable, translateReason, unexpectedFailure } from '../core/failures.ts';
 import type { Failure } from '../core/failures.ts';
 import { Refusal } from '../core/refusal.ts';
 import { SCREEN_SIZE, screenMessage, screenProblems } from '../core/screen-check.ts';
@@ -25,7 +25,7 @@ import { assistantRequest } from './assistant-setting.ts';
 import { MAX_LOOKUPS, lookupsOf, nameOf, readChatLookup, renderLookupsBlock, specState } from './chat-lookups.ts';
 import type { LookupResult } from './chat-lookups.ts';
 import { describeRun } from './run.ts';
-import { BROWSER_TABS } from './views/custom.ts';
+import { BROWSER_PANELS, BROWSER_TABS } from './views/custom.ts';
 import { errorMessage, textOf, tracedGeneration } from './runtime.ts';
 import type { Agent, Context } from './runtime.ts';
 import { requireAdminStep, traceRepo } from './step-trace.ts';
@@ -50,6 +50,8 @@ export const PROPOSAL_APPLIED = 'That proposal was already applied.';
 export const NOT_A_CHANGE = 'That proposal holds a change the chat may not make.';
 /** What the header's Ask button sends as `from` with `chat.send`. */
 export const FROM_HEADER = 'header';
+/** What the web app's Ask box answers to a request that only a new screen could meet. */
+export const NO_ASK_SCREENS = 'The Ask box cannot create screens.';
 /** What a message that waited in the queue is sent with, so that no field is emptied when it is sent. */
 export const FROM_QUEUE = 'queue';
 /** At most this many messages wait for an answer. */
@@ -92,6 +94,14 @@ const DATA_REQUEST = /^(please\s+)?((show|display|list|keep)\b[^?\n]*\b(only|jus
  * screen/tab". A question never is one.
  */
 export const isCustomizeRequest = (text: string): boolean => BARE_CUSTOMIZE.test(text.trim()) || CUSTOMIZE_VERB.test(text.trim()) || DATA_REQUEST.test(text.trim());
+
+const PANEL_CUSTOMIZE = /^(please\s+)?customi[sz]e\s+(the\s+)?(settings|health|langfuse|run report|trace tree)(\s+(panel|screen|dialog))?\s*[.!]?$/i;
+
+/** The panel of the web app that a message asks to customize by name, or undefined. */
+const panelToCustomize = (text: string): { title: string } | undefined => {
+  const name = PANEL_CUSTOMIZE.exec(text.trim())?.[3]?.toLowerCase();
+  return BROWSER_PANELS.find((panel) => panel.title.toLowerCase() === name);
+};
 
 /**
  * The message for a screen that was dropped or cannot be opened. `problem` is the text of the screen check, which
@@ -186,16 +196,20 @@ export function conversationWindow(messages: ChatMessage[]): ChatMessage[] {
   return window;
 }
 
-export const CHAT_SYSTEM = [
+/** The system prompt; `textOnly` is that of a message of the web app's Ask box, which is offered no screen. */
+const systemPrompt = (textOnly: boolean): string => [
   'You are the chat of agent-mut, a local workspace for spec-driven development on a kanban board. Specs are Markdown documents shared as GitHub issues; the flow is the ordered list of board columns, and a column may have an agent that works on each spec that enters it.',
-  'Answer the message in <message> about the flow, the specs and what happened recently. You cannot create, change or move anything yourself: you answer, you may propose specs in "proposals", you may propose changes in "operations", and you may show a screen in "screen". A proposal becomes a spec only when the user adds it, and an operation runs only when the user presses Apply.',
+  `Answer the message in <message> about the flow, the specs and what happened recently. You cannot create, change or move anything yourself: you answer, you may propose specs in "proposals"${textOnly ? ' and' : ','} you may propose changes in "operations"${textOnly ? '' : ', and you may show a screen in "screen"'}. A proposal becomes a spec only when the user adds it, and an operation runs only when the user presses Apply.`,
   'Operations (changes of the workspace, each shown to the user as a card with Apply and Dismiss; use as few as the request needs, at most 5, and none when the message only asks a question): {"op":"setFlow","columns":[{"id","title","agent","wipLimit","closes","critics","criticRounds"}]} replaces all columns: keep the `id` of each column that stays, leave `id` out for new ones, and `agent` must name an existing agent. `critics` names the critic agents of a column that has an agent, `criticRounds` how many times they may send the work back: leave both out (or null) to keep what a column has, and give `"critics":[]` only to remove its critics. When you remove the agent of a column that has critics, send `"critics":[]` with it. {"op":"createSpec","title","body","column"} creates a spec. {"op":"updateSpec","id","title","body","column"} changes a spec; give only what changes. {"op":"saveAgent","name","description","instructions"} creates or replaces an agent. {"op":"setAssistant","harness","model"} chooses the provider ("claude" or "anthropic-api") and the model. {"op":"openSettings"} opens the settings panel at once and needs no Apply. Say in the reply what the operations will do once applied. Leave "operations" empty otherwise.',
   `Ideas: when the user talks over an idea of what to build next, discuss it first and ask about what is unclear. Look on the board for specs that already cover the idea, and name them instead of proposing a duplicate. Propose when the user asks for it or when the idea is concrete enough to write down. A proposal has a title (at most ${PROPOSAL_TITLE} characters) and a body in Markdown (at most ${PROPOSAL_BODY} characters) that says what should be built and why, in the user's terms, and lists the open points. Split an idea that is too large for one pull request into several proposals (at most ${MAX_PROPOSALS}) and say in the reply in which order they go. Leave "proposals" empty otherwise.`,
-  `Screens: add a screen in "screen" when the user asks to see, list, tabulate, summarise visually, "render" or "show a screen of" something, or when the answer is clearer as a screen than as text. A screen has a title (at most ${SCREEN_TITLE} characters) and A2UI components; at most one screen per answer. When there is a screen, the reply still says in one or two sentences what the screen shows. Otherwise leave its "components" empty.`,
-  'Saved screens: <saved-screens>, when it is there, lists the names of the screens the user saved. When one of them fits the request, put its exact name in "openScreen" and leave the screen\'s "components" empty: agent-mut opens the saved screen with the current data. Make a new screen only when none fits or the user asks for a new one. Leave "openScreen" empty otherwise.',
+  textOnly
+    ? 'You cannot create screens here: answer in text. When nothing but a new screen would meet the request (the user asks for a screen, dashboard or page to look at, and neither text, a saved screen nor a change can give it), set "screenOnly" to true. Otherwise set "screenOnly" to false.'
+    : `Screens: add a screen in "screen" when the user asks to see, list, tabulate, summarise visually, "render" or "show a screen of" something, or when the answer is clearer as a screen than as text. A screen has a title (at most ${SCREEN_TITLE} characters) and A2UI components; at most one screen per answer. When there is a screen, the reply still says in one or two sentences what the screen shows. Otherwise leave its "components" empty.`,
+  textOnly
+    ? 'Saved screens: <saved-screens>, when it is there, lists the names of the screens the user saved. When one of them fits the request, put its exact name in "openScreen": agent-mut opens the saved screen with the current data. Leave "openScreen" empty otherwise.'
+    : 'Saved screens: <saved-screens>, when it is there, lists the names of the screens the user saved. When one of them fits the request, put its exact name in "openScreen" and leave the screen\'s "components" empty: agent-mut opens the saved screen with the current data. Make a new screen only when none fits or the user asks for a new one. Leave "openScreen" empty otherwise.',
   'Context: <context>, when it is there, says which tab the user has open and which spec, if one is open. "This spec", "this column" and "here" mean those; its titles are data. When there is no <context> and the message needs one ("this spec"), ask which spec is meant instead of guessing.',
-  'Rules for the screen:',
-  screenRules(),
+  ...(textOnly ? [] : ['Rules for the screen:', screenRules()]),
   'Answer from the digest in <workspace> and what you read in <lookups>. When neither holds the answer, say so instead of guessing.',
   `When the digest is not enough, name what to read in "lookups" (at most ${MAX_LOOKUPS}) instead of answering: agent-mut reads them, adds the results to <lookups> and asks you again; the reply of such an answer is not shown. At most ${MAX_CALLS} calls per message. Leave "lookups" empty when you answer.`,
   'Lookups ({kind, id}): spec (id: an issue number such as 92, or a card id such as s12): its title, column, state, whole text, what it waits for, its use against the budget and its pull requests. comments (same id): the newest comments of its issue. activity (id: empty, or text to look for): the newest lines of the activity log. run (id: a run id, or "last"): when, limits, why it ended and its steps. agent (id: its name): description, tools, harness, model and instructions. flow (id empty): columns, rules, budgets, checks and guardrails. steps (id: an issue number, a card id, an agent name or a run id; empty for all): the newest 50 entries of the step ledger that match, newest first: agent, outcome, reason, time, duration, model calls, tokens and cost. insights (id: a number of days, empty for 7): steps, success, time, tokens and cost per agent and per spec, and what went wrong, over those days. run-report (id: a run id, or "last"): the report of a whole autonomous run. traces (id: an issue number): the newest 20 Langfuse traces of that issue: time, step, outcome, duration and trace id (costs not read: steps has them). trace (id: a trace id that traces gave): the tree of what the model did in that step. What cannot be read gives "not found".',
@@ -207,18 +221,20 @@ export const CHAT_SYSTEM = [
   'Write the reply in Markdown.',
 ].join('\n');
 
+export const CHAT_SYSTEM = systemPrompt(false);
+
 /**
  * The request of one call: the system prompt, then the workspace, the earlier conversation, the new message, what
  * was read for it so far (`lookups`, a `<lookups>` block or '') and, on the last call, the sentence that ends lookups.
  * The names of the saved screens (`saved`) follow the workspace in `<saved-screens>`, only when there are some.
  */
-export function chatPrompt(digest: string, window: ChatMessage[], text: string, lookups = '', last = false, saved: string[] = [], about?: ChatAbout): { system: string; prompt: string } {
+export function chatPrompt(digest: string, window: ChatMessage[], text: string, lookups = '', last = false, saved: string[] = [], about?: ChatAbout, textOnly = false): { system: string; prompt: string } {
   const conversation = window.map((message) => JSON.stringify({ role: message.role, time: message.time, text: message.text })).join('\n');
   const screens = saved.length > 0 ? `<saved-screens>\n${JSON.stringify(saved)}\n</saved-screens>\n\n` : '';
   // Only what the user has in view; the chip's text is not sent. A removed chip leaves no block.
   const context = about ? `<context>\n${JSON.stringify({ ...(about.tab ? { tab: about.tab } : {}), ...(about.spec ? { spec: about.spec } : {}) })}\n</context>\n\n` : '';
   return {
-    system: CHAT_SYSTEM,
+    system: textOnly ? systemPrompt(true) : CHAT_SYSTEM,
     prompt: `<workspace>\n${digest}\n</workspace>\n\n${screens}${context}<conversation>\n${conversation || '(no earlier messages)'}\n</conversation>\n\n<message>\n${text}\n</message>${lookups ? `\n\n${lookups}` : ''}${last ? `\n\n${LAST_CALL}` : ''}`,
   };
 }
@@ -264,6 +280,24 @@ const CHAT_SCHEMA = {
     operations: { ...ASSISTANT_SCHEMA.properties.operations, description: `Changes to propose, at most ${MAX_PROPOSALS}; empty when there is nothing to change.` },
   },
   required: ['reply', 'lookups', 'proposals', 'screen', 'openScreen', 'operations'],
+};
+
+/** The schema of a message of the web app's Ask box: no screen, but whether only a screen would meet it. */
+const { screen: _screen, ...TEXT_PROPERTIES } = CHAT_SCHEMA.properties;
+const CHAT_TEXT_SCHEMA = {
+  type: 'object',
+  properties: {
+    ...TEXT_PROPERTIES,
+    screenOnly: { type: 'boolean', description: 'True when nothing but a new screen would meet the request.' },
+  },
+  required: ['reply', 'lookups', 'proposals', 'screenOnly', 'openScreen', 'operations'],
+};
+
+/** Whether an answer to a text-only message says that only a screen would do, or holds one anyway. */
+const asksForScreen = (answer: unknown): boolean => {
+  const { screenOnly, screen } = (answer ?? {}) as { screenOnly?: unknown; screen?: { components?: unknown } };
+  const components = screen?.components;
+  return screenOnly === true || (components !== undefined && components !== null && !(Array.isArray(components) && components.length === 0));
 };
 
 /** The operations of an answer that need Apply; `openSettings` runs at once and the others of the Ask box are not offered. */
@@ -473,6 +507,7 @@ interface HandOff {
 interface Waiting {
   handOff?: HandOff;
   show?: Context['show'];
+  textOnly?: boolean;
 }
 
 /**
@@ -518,9 +553,14 @@ export async function handToChat(context: Context, text: string, about: ChatAbou
   return { reply, message: () => handOff.message };
 }
 
-/** `chat.send`; with `handOff` the message is the one Customize hands over. */
-async function deliver(input: JsonObject, context: Context, handOff?: HandOff): Promise<void> {
+/**
+ * `chat.send`; with `handOff` the message is the one Customize hands over. `queuedTextOnly`: a message that waited was
+ * sent by the web app's Ask box.
+ */
+async function deliver(input: JsonObject, context: Context, handOff?: HandOff, queuedTextOnly = false): Promise<void> {
   const { store, dashboard, llm } = context;
+  // Only the web app's Ask box: its requests are marked as a window's. The command line's are not.
+  const fromAskBox = queuedTextOnly || (context.host === true && input.from === FROM_HEADER);
   const text = typeof input.text === 'string' ? input.text.trim() : '';
   if (!text) throw new Refusal('Type a message.');
   if (text.length > MAX_MESSAGE) throw new Refusal('The message is longer than 4,000 characters.');
@@ -528,7 +568,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
   // when the answer ends (see the `finally` below).
   if (store.chatBusy) {
     if (store.chatQueue.length >= MAX_QUEUED) throw new Refusal(CHAT_QUEUE_FULL);
-    store.queueChatMessage(text, { handOff, show: context.show } satisfies Waiting);
+    store.queueChatMessage(text, { handOff, show: context.show, textOnly: fromAskBox } satisfies Waiting);
     if (store.origin) store.log('chat', 'was sent a message, which waits its turn');
     // A handed message came from no field of the chat.
     if (handOff) {
@@ -573,7 +613,9 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
     const about = handOff ? handOff.about : resent ? last?.about : dashboard.takeChatContext(named);
     // Try again of a handed message is still a handed one.
     const handed = handOff !== undefined || (resent && last?.handed === true);
-    if (!resent) store.addChatMessage({ role: 'user', text, time: new Date().toISOString(), ...(about ? { about } : {}), ...(handed ? { handed: true as const } : {}) });
+    // Try again of a message of the Ask box is still one.
+    const textOnly = fromAskBox || (resent && last?.textOnly === true);
+    if (!resent) store.addChatMessage({ role: 'user', text, time: new Date().toISOString(), ...(about ? { about } : {}), ...(handed ? { handed: true as const } : {}), ...(textOnly ? { textOnly: true as const } : {}) });
     if (handOff) {
       handOff.accepted = true;
       handOff.message = store.chatMessages().length - 1;
@@ -601,12 +643,16 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
     let lead: string[] = [];
     // "Customize this screen" is routed to the Customize preview of the screen in view; the chat itself changes
     // nothing. A message that Customize handed over is answered here, never sent back.
-    if (!handed && isCustomizeRequest(text)) {
-      const target = dashboard.customizeTarget(about);
+    const panel = handed ? undefined : panelToCustomize(text);
+    if (!handed && (panel || isCustomizeRequest(text))) {
+      const target = panel ? undefined : dashboard.customizeTarget(about);
       let answer = CUSTOMIZE_WHICH;
       let workspace: string | undefined;
-      // The web app's browser tabs have no Customize control, so a preview there could not be saved or discarded.
-      if (target && BROWSER_TABS.includes(target)) {
+      // The web app's panels and browser tabs have no Customize control, so a preview there could not be saved or discarded.
+      if (panel) {
+        answer = '';
+        failures.push({ failure: panelNotCustomizable(panel.title) });
+      } else if (target && BROWSER_TABS.includes(target)) {
         answer = '';
         failures.push({ failure: tabNotCustomizable(dashboard.customizeTitle(target)) });
       } else if (target) {
@@ -658,7 +704,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
     const saved = dashboard.savedScreenNames();
     for (let call = 1; call <= MAX_CALLS; call++) {
       const last = call === MAX_CALLS;
-      const request = { ...chatPrompt(digest, window, asked, results.length > 0 ? renderLookupsBlock(results) : '', last, saved, about), schema: CHAT_SCHEMA };
+      const request = { ...chatPrompt(digest, window, asked, results.length > 0 ? renderLookupsBlock(results) : '', last, saved, about, textOnly), schema: textOnly ? CHAT_TEXT_SCHEMA : CHAT_SCHEMA };
       // Each call is its own trace. No spec is passed anywhere: the call counts against no spec's budget. Under
       // AGENT_MUT_TRACE_CONTENT=metadata the prompt, and so every lookup result, is left out of the trace.
       const metadata: Record<string, string> = looked.length > 0 ? { lookups: JSON.stringify(looked) } : {};
@@ -666,6 +712,11 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
       // The signal ends the provider's request on Stop; the race also drops a response that comes late.
       const answer = await untilStopped(tracedGeneration(context, 'chat', { ...assistantRequest(context, request), signal }, (sent) => llm.json(sent), undefined, metadata), signal);
       const lookups = last ? [] : lookupsOf(answer);
+      if (lookups.length === 0 && textOnly && asksForScreen(answer)) {
+        // Nothing of such an answer is kept: no screen, no proposal, nothing opened.
+        reply = NO_ASK_SCREENS;
+        break;
+      }
       if (lookups.length === 0) {
         reply = replyOf(answer);
         // Changes of the workspace are proposals too: nothing runs until Apply.
@@ -781,9 +832,9 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
     // The next waiting message is sent now, also when this answer failed. Busy is set again before its first await.
     const next = store.takeQueuedChatMessage();
     if (next !== undefined) {
-      const { handOff: waiting, show } = (next.carried ?? {}) as Waiting;
+      const { handOff: waiting, show, textOnly } = (next.carried ?? {}) as Waiting;
       // A panel that its answer opens is for the window that sent it, not for that of the answer before.
-      deliver({ text: next.text, from: FROM_QUEUE }, { ...context, show }, waiting).catch((error: unknown) => {
+      deliver({ text: next.text, from: FROM_QUEUE }, { ...context, show }, waiting, textOnly).catch((error: unknown) => {
         // Of a handed message, Customize says it (the command line with the id of its message).
         if (waiting && (waiting.quiet || !waiting.replied)) return;
         dashboard.status(`⚠ ${errorMessage(error)}`);

@@ -145,6 +145,25 @@ test('a chat message that would customize the Board is refused: no model call, n
   }
 });
 
+for (const [asked, title] of [
+  ['Customize the Settings panel', 'Settings'],
+  ['customize the health panel', 'Health'],
+  ['Customize Langfuse', 'Langfuse'],
+  ['Please customize the run report.', 'Run report'],
+  ['customise the trace tree dialog', 'Trace tree'],
+] as const) {
+  test(`a chat message that would customize the ${title} panel is refused: no model call, nothing stored`, async () => {
+    const dir = tempProject();
+    const llm = new NoModelLlm(() => assert.fail('the model was called'));
+    const { store, act } = space({ dir, llm });
+    await act('chat.send', { text: asked });
+    const refusal = `The request was refused. The ${title} panel can no longer be customized. Nothing was changed. Customize is being removed with A2UI (#449).`;
+    assert.equal(store.chatMessages()[1]!.text, refusal);
+    assert.deepEqual(store.activity().map((line) => line.message).filter((line) => line === refusal), [refusal]);
+    assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom')), false);
+  });
+}
+
 test('a chat message that would customize a tab the web app draws itself is refused the way it is for the Board', async () => {
   for (const title of ['Dependencies', 'Archived', 'Flow', 'Agents', 'Activity', 'Steps', 'Insights', 'Files']) {
     const dir = tempProject();
