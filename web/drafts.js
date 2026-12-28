@@ -87,8 +87,8 @@ const COLUMN_WRITES = {
 function writtenColumns({ base, sent = {}, op }, current) {
   const list = base.map((column) => {
     const written = Object.fromEntries(Object.entries(sent[column.id] ?? {}).map(([field, value]) => COLUMN_WRITES[field](value)));
-    // A column without an agent has no critic rounds.
-    return { ...column, ...written, ...(written.agent === '' ? { criticRounds: null } : {}) };
+    // A column without an agent has no critics and no critic rounds.
+    return { ...column, ...written, ...(written.agent === '' ? { critics: [], criticRounds: null } : {}) };
   });
   if (op.move) {
     const from = list.findIndex((column) => column.id === op.move.id);
@@ -167,6 +167,31 @@ export function createDrafts(storage, { startId = () => '', now = () => Date.now
     return Object.entries(value).every(([id, edits]) => current.fields[id] !== undefined && Object.entries(edits).every(([field, item]) => same(item, current.fields[id][field], field)));
   };
 
+  /**
+   * Takes out of the drafted `field` of each column what `keep(item)` does not hold: nothing on screen could take it out,
+   * and every save that sends it is refused. A field that is then what `before(base, id)` says it was typed against is no
+   * edit any more. Answers whether anything changed.
+   */
+  function without(slot, field, keep, before) {
+    const entry = held[slot];
+    if (!entry) return false;
+    let changed = false;
+    for (const [id, edits] of Object.entries(entry.value)) {
+      const kept = edits[field]?.filter(keep);
+      if (kept === undefined || kept.length === edits[field].length) continue;
+      changed = true;
+      edits[field] = kept;
+      if (!busy(slot) && same(kept, before(entry.base, id), field)) delete edits[field];
+      if (isEmpty(edits)) delete entry.value[id];
+    }
+    if (!changed) return false;
+    if (isEmpty(entry.value)) delete held[slot];
+    save();
+    return true;
+  }
+  const dropCritics = (keep) => without('flow:columns', 'critics', keep, (base, id) => base?.find((column) => column.id === id)?.critics);
+  const dropTargets = (keep) => without('flow:rules', 'targets', keep, (base, id) => base?.[id]?.targets ?? []);
+
   return {
     get,
     drop,
@@ -235,9 +260,22 @@ export function createDrafts(storage, { startId = () => '', now = () => Date.now
       return true;
     },
 
+    /**
+     * What is saved was read: the drafted critics that are no critics any more, and the drafted targets that are no
+     * columns any more, go. Answers whether anything changed.
+     */
+    keepExisting({ critics, columns }) {
+      const gone = [dropCritics((name) => critics.includes(name)), dropTargets((id) => columns.includes(id))];
+      return gone.includes(true);
+    },
+
     // What actions of this window rewrite of what a draft was typed against. The same is done to the base, which is
     // never replaced by what is saved, so that a change from outside still shows.
 
+    /** `agent.save` without the critic role: no draft picks it as a critic any more. */
+    unmarkedCritic(name) {
+      dropCritics((critic) => critic !== name);
+    },
     /** `agent.delete`: its columns lose it, and with it their critics and critic rounds. Its own draft goes. */
     deletedAgent(name) {
       delete held[`agent:${name}`];
@@ -252,6 +290,8 @@ export function createDrafts(storage, { startId = () => '', now = () => Date.now
         });
         if (isEmpty(columns.value)) delete held['flow:columns'];
       }
+      // It may be drafted as a critic of a column that does not use it yet.
+      dropCritics((critic) => critic !== name);
       save();
     },
     /** `flow.remove`: the rules lose the column, also as a target. */

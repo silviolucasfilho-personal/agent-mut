@@ -61,6 +61,7 @@ export function createAgents({ drafts, agentDraft, ...deps }) {
       'agent.save',
       context,
       () => {
+        if (name && !copy && form.critic === false) drafts.unmarkedCritic(name);
         // What was typed since the press stays; else the form is empty again, as after a save of the app surface.
         if (!deepEqual(drafts.get(slot)?.value, sent)) return;
         drafts.drop(slot);

@@ -281,6 +281,8 @@ export function createFlow({ drafts, ...deps }) {
     arrived(data) {
       const saved = savedOf(data);
       return [
+        // Before the drafts are compared with what is saved.
+        drafts.keepExisting({ critics: data.agents.filter((agent) => agent.critic).map((agent) => agent.name), columns: data.columns.map((column) => column.id) }),
         drafts.read(COLUMNS, saved.columns),
         drafts.read(RULES, saved.rules),
         drafts.read(CHECKS, saved.checks),

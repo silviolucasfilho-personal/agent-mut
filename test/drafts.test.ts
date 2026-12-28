@@ -135,6 +135,38 @@ test("this window's deletion of an agent is applied to the draft and its base, s
   assert.equal(drafts.status('flow:columns', columns(column('a'), column('b', { closes: true }))), 'changed');
 });
 
+test('a drafted critic or target that is gone leaves the draft, by this window or from outside', () => {
+  const saved = columns(column('a', { agent: 'x', critics: ['d'] }), column('b', { agent: 'x' }));
+  for (const gone of ['deletedAgent', 'unmarkedCritic'] as const) {
+    const drafts = createDrafts(memory());
+    drafts.edit('flow:columns', saved.base, { a: { critics: ['d', 'c'], wip: '2' }, b: { critics: ['c'] } });
+    drafts[gone]('c');
+    assert.deepEqual(drafts.get('flow:columns')!.value, { a: { wip: '2' } }, gone);
+    assert.equal(drafts.status('flow:columns', saved), 'ok', gone);
+  }
+
+  const drafts = createDrafts(memory());
+  const rule = (targets: string[]) => ({ restrict: true, targets, criteria: false });
+  drafts.edit('flow:columns', saved.base, { b: { critics: ['d', 'c'] } });
+  drafts.edit('flow:rules', { a: rule(['b']) }, { a: { targets: ['b', 'c'] }, b: { restrict: true, targets: ['c'] } });
+  assert.equal(drafts.keepExisting({ critics: ['d'], columns: ['a', 'b'] }), true);
+  assert.deepEqual(drafts.get('flow:columns')!.value, { b: { critics: ['d'] } });
+  assert.deepEqual(drafts.get('flow:rules')!.value, { b: { restrict: true } });
+  assert.equal(drafts.keepExisting({ critics: ['d'], columns: ['a', 'b'] }), false);
+});
+
+test('a save that takes the agent off a column writes no critics, so what is typed meanwhile raises no note', () => {
+  const saved = columns(column('a', { agent: 'x', critics: ['c'] }), column('b'));
+  const drafts = createDrafts(memory());
+  drafts.edit('flow:columns', saved.base, { a: { agent: 'none' } });
+  drafts.send('flow:columns', { base: saved.base });
+  drafts.edit('flow:columns', saved.base, { a: { agent: 'none' }, b: { wip: '3' } });
+  drafts.answered('flow:columns', true);
+  const after = columns(column('a'), column('b'));
+  drafts.read('flow:columns', after);
+  assert.equal(drafts.status('flow:columns', after), 'ok');
+});
+
 test("this window's removal of a column is applied to the rules draft and its base", () => {
   const rule = (targets: string[]) => ({ restrict: true, targets, criteria: false });
   const fields = { a: rule(['b', 'c']), b: { restrict: false, targets: [], criteria: false } };

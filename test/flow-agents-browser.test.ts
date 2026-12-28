@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Store } from '../src/core/store.ts';
-import { SELECTED, drawnAgain, markApp, open, select, serve, skip, withBrowser } from './browser.ts';
+import { CHAT, SELECTED, drawnAgain, markApp, open, openChat, select, serve, skip, withBrowser } from './browser.ts';
 import type { Tab } from './browser.ts';
-import { tempProject, until } from './helpers.ts';
+import { FakeLlm, tempProject, until } from './helpers.ts';
 
 // The Flow and Agents tabs, each drawn by its own module of web/ from the JSON API.
 
@@ -296,6 +296,116 @@ test('a hidden text is read-only with its note and cannot be saved', { skip, tim
   } finally {
     delete process.env.AGENT_MUT_DRAFT_TOKEN;
   }
+});
+
+test('a drafted critic or rule target that is gone leaves the draft, and the save is not refused', { skip, timeout: 90_000 }, async () => {
+  const dir = tempProject();
+  const critic = (name: string) => new Store(dir).saveAgent({ name, description: '', instructions: 'Criticize.', tools: ['read'], role: 'critic' });
+  critic('zz-critic');
+  await inTab(dir, async (tab, store) => {
+    /** The button `label` in the row of the control `key`. */
+    const inRow = (key: string, label: string) => `[...${at('flow', key)}.closest('.row').querySelectorAll('button')].find((node) => node.textContent === ${JSON.stringify(label)})`;
+    const chip = (name: string) => inRow('flow_column_title|spec', name);
+    const pressed = (node: string) => `${node}?.getAttribute('aria-pressed') === 'true'`;
+    const spec = () => store.flow.columns.find((column) => column.id === 'spec')!;
+    const saveLimit = async (limit: number) => {
+      await type(tab, 'flow', 'flow_column_limit|spec', String(limit));
+      await click(tab, at('flow', 'flow_save_button|'));
+      await until(() => spec().wipLimit === limit, { timeoutMs: 10_000 });
+    };
+
+    // Deleted by this window, on the Agents tab.
+    await show(tab, 'Flow', 'flow_save_button|');
+    await click(tab, chip('zz-critic'));
+    await tab.wait(pressed(chip('zz-critic')));
+    await show(tab, 'Agents', 'agents_delete|zz-critic');
+    await click(tab, at('agents', 'agents_delete|zz-critic'));
+    await until(() => !store.getAgent('zz-critic'), { timeoutMs: 10_000 });
+    await show(tab, 'Flow', 'flow_save_button|');
+    await tab.wait(`!${chip('zz-critic')}`, 10_000);
+    await saveLimit(2);
+
+    // Deleted from outside.
+    critic('yy-critic');
+    await tab.wait(chip('yy-critic'), 10_000);
+    await click(tab, chip('yy-critic'));
+    await tab.wait(pressed(chip('yy-critic')));
+    new Store(dir).deleteAgent('yy-critic');
+    await tab.wait(`!${chip('yy-critic')}`, 10_000);
+    await saveLimit(3);
+    assert.ok(!spec().critics?.includes('yy-critic'));
+
+    // A drafted rule target whose column is removed from outside.
+    await click(tab, at('flow', 'rules_restrict|review'));
+    for (const title of ['Plan', 'Build']) {
+      await click(tab, inRow('rules_restrict|review', title));
+      await tab.wait(pressed(inRow('rules_restrict|review', title)));
+    }
+    changeColumns(dir, (columns) => columns.filter((column) => column.id !== 'build'));
+    await tab.wait(`!${at('flow', 'flow_column_title|build')}`, 10_000);
+    await click(tab, at('flow', 'flow_rules_save|'));
+    await until(() => store.flow.rules?.allowedMoves.review?.join() === 'plan', { timeoutMs: 10_000 });
+  });
+});
+
+test('Enter and Space press the focused column arrow and Save flow, and the arrow keeps the focus', { skip, timeout: 90_000 }, async () => {
+  await inTab(tempProject(), async (tab, store) => {
+    await show(tab, 'Flow', 'flow_save_button|');
+    const down = at('flow', 'flow_column_down|plan');
+    const place = () => store.flow.columns.findIndex((column) => column.id === 'plan');
+    const before = place();
+    await tab.run(`${down}.focus()`);
+    await tab.press('Enter');
+    await until(() => place() === before + 1, { timeoutMs: 10_000 });
+    // The new order on screen: the move is read back, and the next action is taken.
+    await tab.wait(`${HOST('flow')}.querySelectorAll('[data-key^="flow_column_title|"]')[${before + 1}].dataset.key === 'flow_column_title|plan'`, 10_000);
+    assert.equal(await tab.run('document.activeElement.dataset.key'), 'flow_column_down|plan');
+
+    await type(tab, 'flow', 'flow_column_limit|spec', '4');
+    await tab.run(`${at('flow', 'flow_save_button|')}.focus()`);
+    await tab.press(' ');
+    await until(() => store.flow.columns.find((column) => column.id === 'spec')!.wipLimit === 4, { timeoutMs: 10_000 });
+  });
+});
+
+test("Draft with the model fills the form, and the chat's button opens its agent", { skip, timeout: 90_000 }, async () => {
+  const llm = new FakeLlm([
+    { reply: 'One change.', lookups: [], proposals: [], operations: [{ op: 'saveAgent', name: 'tester', description: 'Tests it', instructions: 'Return the spec.' }] },
+    { name: 'Test Designer', description: 'Designs tests.', instructions: 'Add a ## Tests section.' },
+    { name: 'other', description: 'Plans better.', instructions: 'Plan twice.' },
+  ]);
+  const server = await serve(tempProject(), 0, llm);
+  const store = server.app.runtime.context.store;
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    const inChat = (label: string) => `[...(${CHAT}?.querySelectorAll('button') ?? [])].find((node) => node.textContent === ${JSON.stringify(label)})`;
+
+    await show(tab, 'Agents', 'agents_save|');
+    await openChat(tab, 'add a tester agent');
+    await click(tab, `document.querySelector('[data-key="chat_send|"]')`);
+    await tab.wait(inChat('Apply'), 10_000);
+    await click(tab, inChat('Apply'));
+    await tab.wait(inChat('Open the agent tester'), 10_000);
+    await click(tab, inChat('Open the agent tester'));
+    await tab.wait(`${valueIs('agents', 'agents_name|', 'tester')} && ${valueIs('agents', 'agents_instructions|', 'Return the spec.')}`, 10_000);
+
+    // The New agent form.
+    await click(tab, at('agents', 'agents_new|'));
+    await tab.wait(valueIs('agents', 'agents_name|', ''));
+    await type(tab, 'agents', 'agents_description|', 'designs test cases');
+    await click(tab, at('agents', 'agents_draft|'));
+    await tab.wait(`${valueIs('agents', 'agents_name|', 'test-designer')} && ${valueIs('agents', 'agents_instructions|', 'Add a ## Tests section.')}`, 10_000);
+    assert.equal(store.getAgent('test-designer'), undefined, 'a draft is not saved');
+
+    // The editor of an agent keeps its name.
+    await click(tab, at('agents', 'agents_edit|planner'));
+    await tab.wait(valueIs('agents', 'agents_name|', 'planner'));
+    await click(tab, at('agents', 'agents_draft|planner'));
+    await tab.wait(valueIs('agents', 'agents_instructions|', 'Plan twice.'), 10_000);
+    assert.equal(await tab.run(valueIs('agents', 'agents_name|', 'planner')), true);
+    assert.notEqual(store.getAgent('planner')!.instructions, 'Plan twice.');
+    assert.deepEqual(tab.errors, []);
+  });
 });
 
 test('the controls of Flow and Agents have their accessibility names', { skip, timeout: 90_000 }, async () => {
