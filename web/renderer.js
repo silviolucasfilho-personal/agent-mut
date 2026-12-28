@@ -155,8 +155,26 @@ function headerAct(component, name, context, applied, host = false) {
   sendAction(app, component, name, context, id, place, false, host);
 }
 
-/** The spec that is open in this window: that of the Spec panel on screen. */
-const openSpec = () => String(surfaces.get('spec_editor')?.data?.spec?.id ?? '');
+/** The server's copies of the spec panel. */
+const SPEC_SURFACES = new Set(['spec_editor', 'spec_answers']);
+/** The surfaces of the server that are not drawn: the panel host shows their panels. */
+const HOSTED_SURFACES = new Set([...MOVED_PANELS, ...SPEC_SURFACES, 'archive_confirm']);
+/** The ids of the actions that only tell the server what this window shows: their answers open and close nothing here. */
+const told = new Set();
+
+/**
+ * Tells the server which spec this window shows, or that it closed it: the server's copy of the panel follows, and with
+ * it the chat's "spec that is open".
+ */
+function tellSpec(name, context) {
+  const app = surfaces.get(APP_SURFACE);
+  if (!app) return;
+  const id = newActionId();
+  told.add(id);
+  // A close that the server does not take is sent again.
+  if (name === 'surface.close') closes.add(context.surfaceId, identity.startId, context.spec);
+  sendAction(app, 'spec_panel', name, context, id, STATUS, false, true);
+}
 
 async function readArea(url) {
   const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(answerLimit()) });
@@ -201,13 +219,14 @@ function makeShell() {
     ...deps,
     drafts,
     act: panelAct,
+    tell: tellSpec,
     redraw: (drawing) => redraws.mark(drawing),
     gone: (message) => {
       failures.report(STATUS, message);
       drawFailures();
     },
   });
-  header = createHeader({ ...deps, drafts, act: headerAct, open: (kind, opener) => panels.open(kind, { opener }), openSpec });
+  header = createHeader({ ...deps, drafts, act: headerAct, open: (kind, opener) => panels.open(kind, { opener }), openSpec: () => panels.openSpec() });
   browserTabs = {
     board,
     flow: createFlow({ ...depsOf('flow'), drafts }),
@@ -498,6 +517,8 @@ async function sendAction(surface, sourceComponentId, name, context, id = newAct
     if (name === 'chat.open') closes.remove(CHAT_SURFACE);
     if (closes.ids(startId).length > 0) await flushCloses();
   }
+  // Also a close that is sent again: its answer must not close a spec panel that was opened meanwhile.
+  if (name === 'surface.close' && SPEC_SURFACES.has(context.surfaceId)) told.add(id);
   const key = `post:${++postCount}`;
   requests.startRequest(key, name);
   failures.send(id, place, name);
@@ -506,7 +527,7 @@ async function sendAction(surface, sourceComponentId, name, context, id = newAct
     writeReports(failures.answer(id, answer));
     drawFailures();
     if (answer.reached && answer.status >= 200 && answer.status < 300) {
-      if (name === 'surface.close' && !namesAnotherPanel(surface, context.surfaceId)) closes.remove(context.surfaceId);
+      if (name === 'surface.close' && !namesAnotherPanel(surface, context.surfaceId)) closes.remove(context.surfaceId, SPEC_SURFACES.has(context.surfaceId) ? context.spec : undefined);
       return;
     }
     // The Ask box keeps its own text.
@@ -536,7 +557,12 @@ let flushing;
 /** Sends the closes that the server has not taken. */
 function flushCloses() {
   flushing ??= Promise.all(
-    closes.ids(identity.startId).map((surfaceId) => sendAction({ id: surfaceId }, 'renderer', 'surface.close', { surfaceId }, newActionId(), STATUS, true)),
+    closes.ids(identity.startId).map((surfaceId) => {
+      // A close of a spec panel goes again as the host's, with its spec: the server may show another window's by now.
+      const spec = closes.spec(surfaceId);
+      const context = spec === undefined ? { surfaceId } : { surfaceId, spec };
+      return sendAction({ id: surfaceId }, 'renderer', 'surface.close', context, newActionId(), STATUS, true, spec !== undefined);
+    }),
   ).finally(() => {
     flushing = undefined;
   });
@@ -596,6 +622,7 @@ function applyResult({ id, applied, view: change }) {
   // Only the window that sent the action follows the panel it opens or closes; the id names the window.
   const opener = openers.get(id);
   openers.delete(id);
+  if (told.delete(id)) return;
   const follow = () => {
     if (applied && change && id.startsWith(`${windowId}:`)) panels.apply(change, opener);
   };
@@ -1339,7 +1366,7 @@ function handle(message, replayed = false) {
   }
   // The server still builds its copy of a panel of the host, for `agent-mut render`; it is not drawn.
   const target = (message.createSurface ?? message.deleteSurface ?? message.updateComponents ?? message.updateDataModel)?.surfaceId;
-  if (MOVED_PANELS.has(target)) return;
+  if (HOSTED_SURFACES.has(target)) return;
   if (message.createSurface) {
     createSurface(message.createSurface);
     if (message.createSurface.surfaceId === APP_SURFACE) {
@@ -1454,7 +1481,7 @@ function rebuild({ startId, repo, messages }) {
   // The app last: a chat that the server has is there before the app asks to reopen it.
   const created = messages
     .map((message) => message.createSurface)
-    .filter((surface) => !MOVED_PANELS.has(surface.surfaceId))
+    .filter((surface) => !HOSTED_SURFACES.has(surface.surfaceId))
     .sort((a, b) => Number(a.surfaceId === APP_SURFACE) - Number(b.surfaceId === APP_SURFACE));
   for (const surface of created) createSurface(surface, carried.get(surface.surfaceId));
   noteStatus(surfaces.get(APP_SURFACE)?.data?.status, false);

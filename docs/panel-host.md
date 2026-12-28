@@ -1,7 +1,18 @@
 # The panel host: what the server does for it (#460)
 
 The lists that the pull request of #460 names. The browser's panel host (`web/panels.js`) shows Settings, Health,
-Langfuse, the trace tree and the run report; the spec, answer and archive panels are still drawn by the renderer.
+Langfuse, the trace tree, the run report, the spec panel and the archive confirmation.
+
+The spec panel and its confirmation (`web/spec-panel.js`, part 3c2 of #449) read the `spec` area and send their actions
+with the host mark and `context.id`. A spec that is deleted, or archived while shown, closes the panel with the
+not-found message, unless something of it is typed or picked and not saved; one that was archived when the panel opened
+is shown, as the renderer's editor does.
+
+The server still builds its `spec_editor` and `spec_answers` surfaces, which the browser does not draw: the chat's
+"spec that is open" and automatic sync read them. The host keeps them in step. `spec.open` and `spec.create` open them
+as before; after a link of a panel and after a restart the panel sends `spec.open` or `spec.edit` itself; closing it
+sends `surface.close` with `context.spec`, which closes the server's surface only while it shows that spec, also when a
+close that the server did not take is sent again.
 
 The header, the status line and the Ask box are the shell's (`web/header.js`): they read the `header` area, and the
 renderer does not draw the server's copy of them.
@@ -27,7 +38,7 @@ Recorded from the surfaces as the renderer drew them; the host does the same.
 | docked chat (wide window) | another panel | the panel is a modal over the page, the chat stays beside the board |
 | a panel | the same panel again | replaces it, on top |
 
-Only the chat docks; the five host panels are always modal. Escape closes the topmost modal only. The renderer's
+Only the chat docks; the host's panels are always modal. Escape closes the topmost modal only. The renderer's
 panels had no Tab trap and no focus return; the host's panels have both.
 
 ## Entry points of the host's panels
@@ -37,21 +48,28 @@ panels had no Tab trap and no focus return; the host's panels have both.
 | Settings | header button `settings.open`; the assistant's `openSettings` in an answer to this window |
 | Health | header button `doctor.run` |
 | Langfuse | header button `langfuse.open` |
-| trace tree | *Show the tree* in the spec panel (renderer) and in the Langfuse panel (`spec.tree`) |
+| spec | a Board card and *Add spec*; the Dependencies, Steps and Insights tabs; a dependency's *Open*; the chat's and a generated screen's buttons (all by the `view` of the answer, but a dependency's link) |
+| archive confirmation | *Archive* in the spec panel |
+| trace tree | *Show the tree* in the spec panel and in the Langfuse panel (`spec.tree`) |
 | run report | *Report* on the Board (`run.report`, opened by the `view` of its answer) |
 
 All are also restored from the window's view state after a reload or a restart.
 
 ## Customize
 
-The chat refuses a request to customize Settings, Health, Langfuse, the run report or the trace tree by name. The
-header, the status line and the Ask box never had a Customize control.
+The chat refuses a request to customize Settings, Health, Langfuse, the run report, the trace tree or the spec panel
+("spec panel", "spec editor" or "spec dialog") by name. The header, the status line and the Ask box never had a
+Customize control. A stored customization of one of these panels (for the spec panel `spec-editor`, `answers` and
+`archive`) is not applied in the browser; `agent-mut render` still applies it.
 
 ## The host mark
 
 A request of the panel host, and of the Ask box, is an action with `"host": true` beside `name` and `context` in
 `POST /a2ui/message`. The command line, MCP and the A2UI controls never send it. An id in `context` is not the mark. Without it, every action
 behaves as before.
+
+A refusal of a spec action with the mark and an `id` (nothing applied) goes to the sending window in
+`actionResult.failure` only, not to the status line, which every window shows. It is still logged in Activity.
 
 ## View changes
 
@@ -89,7 +107,8 @@ the id of that action. This is `openSettings` in a chat answer (the Ask box incl
 it is answered. A message that waited in the queue keeps the id of the window that sent it.
 
 The one case that only exists in the chat's own code (part 3d), which stays on the A2UI path: Customize from the chat
-opens the field of an open panel (`openCustomize`).
+(`openCustomize`). It opens the field of the saved screen that is open, else of the tab in view; never of a panel of the
+host.
 
 Not request-driven, so no `view`: a panel whose spec was archived or deleted, or whose mark another process cleared.
 The host has to notice these from what it reads.

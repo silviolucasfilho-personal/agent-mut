@@ -13,7 +13,7 @@ export const READ_LOST = 'Something went wrong. The connection to the app was lo
  * when the newest read got no answer to draw and none was drawn yet. With `replaces`, also when what was drawn answers
  * another question (another filter or file), which would otherwise stay on screen as the answer.
  */
-export function createBoardReads({ current, request, draw, held, stale, failed, replaces = false }) {
+export function createBoardReads({ current, request, draw, held, stale, failed, replaces = false, missing }) {
   let count = 0;
   let drawn = 0;
   /** What the drawn answer was asked with. */
@@ -50,6 +50,7 @@ export function createBoardReads({ current, request, draw, held, stale, failed, 
         return fail(ticket, READ_LOST);
       }
       if (answer.status === 409) return stale();
+      if (answer.status === 404 && missing) return ticket === count ? missing() : undefined;
       if (answer.status !== 200) return fail(ticket, READ_FAILED);
       if (ticket <= drawn || ticket <= (waiting?.ticket ?? 0)) return;
       waiting = { ticket, asked, body: answer.body };

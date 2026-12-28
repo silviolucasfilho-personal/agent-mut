@@ -103,6 +103,13 @@ test('a pending close outlives the page and a restart, but that of a generated s
   assert.equal(closes.has('chat', 'b'), true);
   closes.remove('chat');
   assert.equal(session.held.size, 0);
+  // A close of a spec panel keeps its spec, and the answer to an earlier close of another spec does not take it out.
+  closes.add('spec_editor', 'a', 's2');
+  assert.equal(pendingCloses(session, 'owner/one').spec('spec_editor'), 's2');
+  closes.remove('spec_editor', 's1');
+  assert.deepEqual(closes.ids('b'), ['spec_editor']);
+  closes.remove('spec_editor', 's2');
+  assert.equal(session.held.size, 0);
   session.setItem('agent-mut.closing:owner/one', '{"app":"a"}');
   assert.deepEqual(pendingCloses(session, 'owner/one').ids('a'), []);
   assert.equal(session.held.size, 0);

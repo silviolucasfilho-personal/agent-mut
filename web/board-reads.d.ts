@@ -12,4 +12,5 @@ export function createBoardReads<Body, Ask extends { startId: string } = BoardAs
   stale(): void;
   failed(message: string): void;
   replaces?: boolean;
-}): { read(): Promise<void>; outdate(): void; flush(): void };
+  missing?(): void;
+}):{ read(): Promise<void>; outdate(): void; flush(): void };

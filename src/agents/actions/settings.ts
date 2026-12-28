@@ -76,6 +76,9 @@ export const surfaceAgent: Agent = {
       const id = textOf(input, 'surfaceId', 80);
       // Read first: closing forgets which spec it showed.
       const spec = id === 'spec_editor' ? dashboard.editingSpec : id === 'spec_answers' ? dashboard.answeringSpec : undefined;
+      // The host closes the server's copy of its own spec panel only: another window may have opened another spec since.
+      const named = context.host ? textOf(input, 'spec', 60) : '';
+      if (named && named !== spec) return;
       dashboard.closeSurface(id);
       // A surface that is still there is one that cannot be closed; one that was never there is closed already.
       if (surfaces.has(id)) return failAction(context, 'surface', refusedRequest({ outcome: 'nothing' }, { reason: 'This part of the app cannot be closed.' }));

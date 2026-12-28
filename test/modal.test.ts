@@ -238,6 +238,8 @@ test('the stylesheet centers the modal over a dimmed page, and bounds and scroll
     assert.ok(panel.includes(declaration), `.modal-panel has ${declaration}`);
   }
   assert.equal(ruleBody(css, ".modal-panel[data-surface-type='archive_confirm']"), 'width: min(460px, 92vw);');
+  // The panel host's archive confirmation.
+  assert.equal(ruleBody(css, ".modal-panel[data-surface-type='archive']"), 'width: min(460px, 92vw);');
   // The trace tree dialog is wider on a wide screen, so that the tree and its detail fit side by side.
   assert.match(css, /@media \(min-width: 901px\) \{\s*\.modal-panel\[data-surface-type='trace_tree'\] \{\s*width: min\(960px, 94vw\);\s*\}\s*\}/);
   // The backdrop is above the status pill and the failure of the status line; only the stack of slow requests is above it.

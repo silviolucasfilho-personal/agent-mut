@@ -242,6 +242,11 @@ body {
   width: min(460px, 92vw);
 }
 
+/* The panel host's archive confirmation. */
+.modal-panel[data-surface-type='archive'] {
+  width: min(460px, 92vw);
+}
+
 /* The trace tree is wider on a wide screen, so that the tree and its detail fit side by side. */
 @media (min-width: 901px) {
   .modal-panel[data-surface-type='trace_tree'] {

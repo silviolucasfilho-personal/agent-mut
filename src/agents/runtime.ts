@@ -46,6 +46,11 @@ export interface Context {
    */
   answer?: (applied: boolean, failure?: string, line?: string) => void;
   /**
+   * Set for a spec action of the panel host that waits for a result: its refusal goes to that window with the answer,
+   * and not to the status line, which every window shows.
+   */
+  refusalToSender?: boolean;
+  /**
    * The changes that the action being run has made so far, in words a person can read. `Runtime.run` starts it empty;
    * whoever changes the workspace adds to it, so that a failure that comes later names what was changed.
    */
@@ -100,12 +105,12 @@ export const errorMessage = (error: unknown): string => (error instanceof Error 
 
 /**
  * Reports a failure of the action being run: one Activity line, the status line and the answer, all with the same
- * text. `applied` says that some changes were made before it; `detail` goes to the server log only. Nothing is to be
- * written to the status line after it.
+ * text (without the status line for a refusal with `refusalToSender`). `applied` says that some changes were made
+ * before it; `detail` goes to the server log only. Nothing is to be written to the status line after it.
  */
 export function failAction(context: Context, agent: string, failure: Failure, { applied = false, detail }: { applied?: boolean; detail?: unknown } = {}): void {
   context.answer?.(applied, failure.text);
-  context.dashboard.status(`⚠ ${failure.text}`);
+  if (applied || !context.refusalToSender) context.dashboard.status(`⚠ ${failure.text}`);
   reportFailure(context.store, agent, failure, detail);
 }
 
@@ -345,6 +350,7 @@ export class Runtime {
       return false;
     }
     const entry = this.handlers.get(action.name);
+    if (action.host && answer && entry?.agent.name === 'spec') request.refusalToSender = true;
     if (!entry) {
       failAction(request, 'runtime', refusedRequest({ outcome: 'nothing' }, { unknownAction: true }), { detail: `unknown action \`${action.name.slice(0, 80)}\`` });
       return false;
@@ -380,7 +386,7 @@ export class Runtime {
         return applied;
       }
       answer?.(false, undefined, errorMessage(error));
-      dashboard.status(`⚠ ${errorMessage(error)}`);
+      if (!request.refusalToSender) dashboard.status(`⚠ ${errorMessage(error)}`);
       dashboard.redrawBoard();
       store.log(entry.agent.name, `failed: ${errorMessage(error)}`);
       return false;

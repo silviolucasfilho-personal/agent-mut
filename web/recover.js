@@ -100,11 +100,12 @@ export function createRecovery({ identity, requestState, requestSnapshot, rebuil
 /**
  * The panels closed on this page that the server has not closed yet, by surface id, kept in the sessionStorage under
  * the repository name. A generated screen is not kept over a restart, so the record of one closed in an earlier start
- * is dropped, as is a record of the app.
+ * is dropped, as is a record of the app. A close of a spec panel keeps the spec it names, so that it is sent again with
+ * it and closes no other window's spec.
  */
 export function pendingCloses(storage, repo) {
   const key = `agent-mut.closing:${repo}`;
-  /** surface id -> the start id it was closed in. */
+  /** surface id -> the start id it was closed in, or `{ startId, spec }` for a close that names a spec. */
   let held = {};
   try {
     held = JSON.parse(storage.getItem(key)) ?? {};
@@ -128,12 +129,15 @@ export function pendingCloses(storage, repo) {
   return {
     ids,
     has: (surfaceId, startId) => ids(startId).includes(surfaceId),
-    add(surfaceId, startId) {
-      held[surfaceId] = startId;
+    add(surfaceId, startId, spec) {
+      held[surfaceId] = spec === undefined ? startId : { startId, spec };
       save();
     },
-    remove(surfaceId) {
-      if (!Object.hasOwn(held, surfaceId)) return;
+    /** The spec that the pending close of `surfaceId` names; undefined without one. */
+    spec: (surfaceId) => held[surfaceId]?.spec,
+    /** With `spec`, only when the pending close still names it: a later close of another spec stays. */
+    remove(surfaceId, spec) {
+      if (!Object.hasOwn(held, surfaceId) || (spec !== undefined && held[surfaceId]?.spec !== spec)) return;
       delete held[surfaceId];
       save();
     },

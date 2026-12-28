@@ -153,6 +153,13 @@ function spec(context: ApiContext, query: URLSearchParams) {
     // Which of the two must not be saved back.
     hidden: { title: hidden(fields.title), body: hidden(fields.body) },
     column: found.column,
+    // The choices of the column, and whether any column has an agent to run.
+    columns: store.flow.columns.map((column) => ({ id: column.id, title: column.title })),
+    canRun: store.flow.columns.some((column) => column.agent),
+    // The Traces section: offered with an issue while Langfuse is connected; the rows as `spec.traces` last read them.
+    // Without a dashboard, as where the area is read on its own, no traces are offered.
+    readsTraces: context.dashboard?.readsTraces === true && found.issue !== undefined,
+    issueTraces: context.dashboard?.issueTraces(found.id) ?? null,
     issue: found.issue ?? null,
     url: found.url ?? null,
     dirty: found.dirty,

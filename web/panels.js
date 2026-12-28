@@ -11,13 +11,14 @@ import { createTab } from './tab.js';
 export const MOVED_PANELS = new Set(Object.keys(PANEL_VIEWS));
 
 /** The panels that the `view` of an action's answer opens; the others open on the press, so that a late answer cannot bring a closed one back. */
-const OPENED_BY_ANSWER = new Set(['settings', 'run_report']);
+const OPENED_BY_ANSWER = new Set(['settings', 'run_report', 'spec']);
 
 const FOCUSABLE = 'button, a[href], input, textarea, select, [tabindex]';
 
 /**
  * `deps` are those of the tabs (see tab.js), with `drafts`, `act(kind, component, name, context, applied, settled)`,
- * which sends an action as the host's, and `gone(message)`, which says in the status line why a panel closed.
+ * which sends an action as the host's, `tell(name, context)`, which tells the server which spec the window shows, and
+ * `gone(message)`, which says in the status line why a panel closed.
  */
 export function createPanelHost(deps) {
   const { el, view, startId } = deps;
@@ -52,22 +53,25 @@ export function createPanelHost(deps) {
       startId,
       save,
       tab: () => tab,
+      tell: deps.tell,
       act: (component, name, context, applied, settled) => deps.act(entry.kind, component, name, context, applied, settled),
       // Closed by the person: what was typed goes, as with every panel.
       close: () => close(entry.kind, { discard: true }),
       open,
-      // Later: the panel is being drawn.
+      /** Whether the archive confirmation of `id` is open and its *Archive* was pressed. */
+      archiving: (id) => mounted.get('archive')?.entry.id === id && mounted.get('archive').panelView.confirmed(),
+      // Later: the panel is being drawn. Without a `message` it closes and says nothing.
       gone: (message) =>
         setTimeout(() => {
           if (mounted.get(entry.kind)?.entry !== entry) return;
           close(entry.kind);
-          deps.gone(message);
+          if (message) deps.gone(message);
         }, 0),
     };
     const panelView = PANEL_VIEWS[entry.kind](deps, panel);
     tab = createTab(
       { ...deps, act: panel.act },
-      { name: `panel-${entry.kind}`, surface: `panel-${entry.kind}`, panel: true, areas: panelView.areas, url: panelView.url, draw: panelView.draw, arrived: panelView.arrived },
+      { name: `panel-${entry.kind}`, surface: `panel-${entry.kind}`, panel: true, areas: panelView.areas, url: panelView.url, draw: panelView.draw, arrived: panelView.arrived, missing: panelView.missing },
     );
     const closer = el('button', { type: 'button', class: 'panel-close', 'aria-label': 'Close panel', title: 'Close panel', onclick: panel.close }, '✕');
     const backdrop = placeSurface(document, null, entry.kind, el('aside', { class: 'panel' }, closer, tab.host), panel.close);
@@ -82,12 +86,15 @@ export function createPanelHost(deps) {
     entries = entries.filter((entry) => entry.kind !== kind);
   }
 
-  /** Opens a panel on top. `opener` is the key of the control that asked for it; `send` also asks the app to read. */
-  function open(kind, { id, opener, send = true } = {}) {
+  /**
+   * Opens a panel on top. `opener` is the key of the control that asked for it; `send` also asks the app to read.
+   * `full` shows the editor also for a spec that waits; `told` says that the server knows that the window shows it.
+   */
+  function open(kind, { id, opener, send = true, full, told } = {}) {
     // Found before the panel of the same kind goes, which may hold the control.
     const from = describe(opener);
     unmount(kind);
-    const entry = { kind, ...(id === undefined ? {} : { id }), opener: from, over: beneath() };
+    const entry = { kind, ...(id === undefined ? {} : { id }), opener: from, over: beneath(), ...(full ? { full } : {}), ...(told ? { told: startId() } : {}) };
     entries.push(entry);
     const { closer, panelView } = mount(entry);
     save();
@@ -129,7 +136,13 @@ export function createPanelHost(deps) {
     /** The `view` of the answer to an action of this window; `opener` is the key of the control that sent it. */
     apply(change, opener) {
       if (MOVED_PANELS.has(change.close)) close(change.close, { id: change.id });
-      if (OPENED_BY_ANSWER.has(change.open)) open(change.open, { id: change.id, opener, send: false });
+      // The server opened its copy of a spec panel itself.
+      if (OPENED_BY_ANSWER.has(change.open)) open(change.open, { id: change.id, opener, send: false, full: change.full, told: change.open === 'spec' });
+    },
+    /** The spec that is open in this window, in the editor: '' for none, and for an answer form. */
+    openSpec() {
+      const entry = mounted.get('spec')?.entry;
+      return entry && !entry.waiting ? entry.id : '';
     },
     /** Shows again what the window had open; called once, when the app is on the page. */
     restore() {
