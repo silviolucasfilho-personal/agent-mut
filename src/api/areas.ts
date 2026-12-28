@@ -3,10 +3,10 @@
 // Markdown files; `memory`: the changes a running process tells of) and builds its answer field by field, so that no
 // configuration or environment object is ever copied whole. Stored free text is wrapped in `free` (see redact.ts).
 
-import { ASSISTANT_HARNESSES, PROVIDER_NAMES } from '../agents/assistant-setting.ts';
+import { providerChoices } from '../agents/assistant-setting.ts';
 import { CHAT_IDEA, CHAT_SUGGESTIONS, tracesChoiceLabel } from '../agents/dashboard.ts';
 import type { Dashboard } from '../agents/dashboard.ts';
-import { API_KEY_MISSING, HARNESSES, TOOL_HARNESSES, harnessNames, harnessSetting } from '../agents/harness.ts';
+import { API_KEY_MISSING, HARNESSES, TOOL_HARNESSES, harnessNames, harnessSetting, harnessUnavailable } from '../agents/harness.ts';
 import { reportText, runChoice, runReportData } from '../agents/run-report.ts';
 import { describeRun } from '../agents/run.ts';
 import {
@@ -28,7 +28,7 @@ import type { HealthState } from '../agents/views/data.ts';
 import { TRACE_OUTCOMES } from '../agents/views/panels.ts';
 import { LANGFUSE_OFF } from '../langfuse-commands.ts';
 import { DEFAULT_PERIOD, PERIODS } from '../agents/views/insights.ts';
-import { activityState, boardState, fileState, filesState, humanNeededState, insightsState } from '../agents/views/state.ts';
+import { activityState, agentChoices, applyLabel, boardState, fileState, filesState, humanNeededState, insightsState } from '../agents/views/state.ts';
 import { ACTIVITY_PAGE } from '../core/activity.ts';
 import { DEFAULT_DONE_MODE, DONE_MODES } from '../core/doneFilter.ts';
 import { FileProblem, FILE_MISSING } from '../core/files.ts';
@@ -163,7 +163,7 @@ function flow(context: ApiContext) {
     name: store.flow.name,
     columns: columnFields(store).map((column) => ({ ...column, titleHidden: hidden(column.title) })),
     // The choices of a column's agent and critics.
-    agents: store.agents().map((agent) => ({ name: agent.name, critic: agent.role === 'critic' })),
+    agents: agentChoices(store),
     defaultCriticRounds: DEFAULT_CRITIC_ROUNDS,
     rules: titled(flowData(store).rules as Array<{ id: string; title: string; restrict: boolean; targets: string[]; criteria: boolean }>),
     checks: checks(context),
@@ -215,7 +215,7 @@ function agents({ store, apiKeySet, admin }: ApiContext) {
       id: harness.id,
       name: harness.name,
       kind: harness.kind,
-      unavailable: harness.unavailable ?? (harness.kind === 'api' && !apiKeySet ? API_KEY_MISSING : null),
+      unavailable: harnessUnavailable(harness, apiKeySet) ?? null,
       tools: TOOL_HARNESSES.includes(harness.id),
     })),
     apiAvailable: apiKeySet,
@@ -291,7 +291,7 @@ function chat({ store, dashboard }: ApiContext, query: URLSearchParams) {
         title: free(proposal.title),
         body: free(proposal.body),
         state: proposal.state,
-        apply: proposal.operation ? 'Apply' : `Add to ${first}`,
+        apply: applyLabel(proposal, first),
         card: proposal.card ?? null,
         result: free(proposal.result ?? ''),
         link: proposal.link ? { kind: proposal.link.kind, id: proposal.link.id ?? null } : null,
@@ -361,10 +361,7 @@ function settings(context: ApiContext) {
   return {
     // Says `redacted` when the model must not be saved back.
     assistant: settingsFields(store, apiKeySet),
-    providers: ASSISTANT_HARNESSES.map((id) => {
-      const available = id !== 'anthropic-api' || apiKeySet;
-      return { id, name: PROVIDER_NAMES[id], available, unavailable: available ? null : API_KEY_MISSING };
-    }),
+    providers: providerChoices(apiKeySet, API_KEY_MISSING),
     current: context.settingsLine(),
     autoSync: context.autoSync(),
     project: store.flow.project?.number ?? null,

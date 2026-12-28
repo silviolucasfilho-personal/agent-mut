@@ -4,6 +4,7 @@
 
 import type { Component, Json, JsonObject } from '../../a2ui/protocol.ts';
 import type { Check, Level } from '../../cli/doctor.ts';
+import type { Outcome } from '../../trace-step.ts';
 import type { LogEntry, Spec, Store } from '../../core/store.ts';
 import { ACTIVITY_PAGE, filterActivity, formatCount, originSuffix } from '../../core/activity.ts';
 import { describeSpecUsage } from '../../core/budget.ts';
@@ -828,6 +829,9 @@ export function commentData(store: Store, specId: string): JsonObject {
 }
 
 // The Langfuse panel
+
+/** The outcomes the README names, in its order: the choices of the Langfuse panel's Outcome filter after "All". */
+export const TRACE_OUTCOMES: Outcome[] = ['done', 'approved', 'rejected', 'merged', 'blocked', 'human-needed', 'budget-stopped', 'failed'];
 
 /** What the Traces section of the Langfuse panel says until *Search* is pressed: nothing is read before. */
 export const LANGFUSE_SEARCH_FIRST = 'Fill in the filters and press Search to read the traces.';

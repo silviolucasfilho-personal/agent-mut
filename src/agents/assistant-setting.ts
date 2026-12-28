@@ -13,6 +13,13 @@ export const PROVIDER_NAMES: Record<AssistantHarness, string> = { claude: 'Claud
 
 export const MAX_MODEL_LENGTH = 100;
 
+/** The providers to choose from; `unavailableReason` says why the Anthropic API cannot be chosen without its key. */
+export const providerChoices = (apiKeySet: boolean, unavailableReason: string): Array<{ id: AssistantHarness; name: string; available: boolean; unavailable: string | null }> =>
+  ASSISTANT_HARNESSES.map((id) => {
+    const available = id !== 'anthropic-api' || apiKeySet;
+    return { id, name: PROVIDER_NAMES[id], available, unavailable: available ? null : unavailableReason };
+  });
+
 /** The choice that applies: the saved harness, else the API when its key is set, else the CLI. No model means the provider's default. */
 export function effectiveAssistant(store: Store, apiKeySet: boolean): { harness: AssistantHarness; model?: string } {
   const saved = store.assistantSetting();

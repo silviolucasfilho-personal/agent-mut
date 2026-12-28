@@ -35,6 +35,30 @@ export const button = (options: WriteOptions, label: string, name: string, conte
 
 export const field = (label: string, value: string, placeholder: string): string => `**${label}:** ${value ? oneLine(value) : `_${placeholder}_`}`;
 
+/** A text that stays plain and keeps its lines. */
+export const plainLines = (text: string): string => plainMarkdown(text.trim());
+
+/** A field of several lines, quoted so that headings inside it are not taken for the interface's own. */
+export function quoted(label: string, value: string, placeholder = 'empty'): string {
+  const text = value.trim();
+  if (!text) return `**${label}:** _${placeholder}_`;
+  return paragraphs(
+    `**${label}:**`,
+    text
+      .split('\n')
+      .map((one) => (one ? `> ${one}` : '>'))
+      .join('\n'),
+  );
+}
+
+export const checkbox = (checked: boolean, label: string): string => `${checked ? '[x]' : '[ ]'} ${label}`;
+
+/** A picker of any of `choices`, with the selected ones marked. */
+export function multiPicker(label: string, choices: ReadonlyArray<{ value: string; label: string }>, selected: readonly string[]): string {
+  const shown = choices.map((choice) => `${selected.includes(choice.value) ? '☑' : '☐'} ${plain(choice.label) || plain(choice.value)}`);
+  return `**${label}:** ${shown.join(' ')}`;
+}
+
 /** A picker of one of `choices`, with the selected one marked. */
 export function picker(label: string, choices: ReadonlyArray<{ value: string; label: string }>, selected: string): string {
   const shown = choices.map((choice) => `${choice.value === selected ? '◉' : '○'} ${plain(choice.label) || plain(choice.value)}`);

@@ -12,7 +12,7 @@ import { stepsOptions } from '../../core/stepsView.ts';
 import type { StepsOptions } from '../../core/stepsView.ts';
 import { GRAPH_EMPTY } from './data.ts';
 import { insightsTab } from './insights.ts';
-import { API_KEY_MISSING, HARNESSES, TOOL_HARNESSES, TRACES_UNAVAILABLE, toolUnavailable } from '../harness.ts';
+import { HARNESSES, TOOL_HARNESSES, harnessChoices, toolChoices } from '../harness.ts';
 
 /** What the components of the `app` surface read from the dashboard. */
 export interface AppContext {
@@ -23,17 +23,6 @@ export interface AppContext {
   apiKeySet: boolean;
   /** What the Steps tab's pickers offer; from the whole ledger with no run selected when left out. */
   stepsOptions?: StepsOptions;
-}
-
-/**
- * The choice of the `traces` tool in the Agents tab, with the offered harnesses it is not available on and why each:
- * "Read Langfuse traces (not available on Pi: …; Google Antigravity: …)".
- */
-export function tracesChoiceLabel(): string {
-  const without = HARNESSES.filter((harness) => !harness.unavailable && toolUnavailable(harness.id, 'traces') !== undefined).map(
-    (harness) => `${harness.name}: ${TRACES_UNAVAILABLE[harness.id]}`,
-  );
-  return without.length === 0 ? 'Read Langfuse traces' : `Read Langfuse traces (not available on ${without.join('; ')})`;
 }
 
 export function appComponents(ctx: AppContext): Component[] {
@@ -348,14 +337,7 @@ export function agentsTab(ui: Builder, ctx: AppContext): string {
     ui.add('TextField', { label: 'Instructions', value: draft.instructions, variant: 'longText' }, 'agents_instructions'),
     ui.add('ChoicePicker', {
       label: 'Harness',
-      options: HARNESSES.map((harness) => {
-        const unavailable = harness.unavailable ?? (harness.kind === 'api' && !ctx.apiKeySet ? API_KEY_MISSING : undefined);
-        return {
-          label: unavailable ? `${harness.name} (${unavailable})` : harness.name,
-          value: harness.id,
-          ...(unavailable ? { disabled: true } : {}),
-        };
-      }),
+      options: harnessChoices(ctx.apiKeySet),
       value: draft.harness,
       variant: 'mutuallyExclusive',
       displayStyle: 'chips',
@@ -365,15 +347,7 @@ export function agentsTab(ui: Builder, ctx: AppContext): string {
     ui.add('ChoicePicker', {
       label: 'Tools (shared with the agent; none by default)',
       disabledFor: { value: draft.harness, values: HARNESSES.filter((harness) => !TOOL_HARNESSES.includes(harness.id)).map((harness) => harness.id) },
-      options: [
-        { label: 'Read the repository', value: 'read' },
-        { label: 'Change files on a branch', value: 'edit' },
-        { label: "Have agent-mut run the project's checks before it publishes", value: 'run' },
-        { label: 'Push the branch and open a pull request', value: 'publish' },
-        { label: "Review the spec's pull request", value: 'review' },
-        { label: 'Merge a pull request it approved', value: 'merge' },
-        { label: tracesChoiceLabel(), value: 'traces' },
-      ],
+      options: toolChoices(),
       value: draft.tools,
       variant: 'multipleSelection',
       displayStyle: 'chips',

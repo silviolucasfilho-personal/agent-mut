@@ -4,24 +4,8 @@
 import type { AnswerState, HistoryState, SpecState, StepRowState, TracesState } from '../agents/views/state.ts';
 import { historyMarkdown } from '../core/specHistory.ts';
 import type { SpecHistory } from '../core/specHistory.ts';
-import { badge, button, caption, field, inline, line, list, paragraphs, picker, plain, plainMarkdown, pointer } from './text.ts';
+import { badge, button, caption, field, inline, line, list, paragraphs, picker, plain, plainLines as lines, pointer, quoted } from './text.ts';
 import type { WriteOptions } from './text.ts';
-
-/** A text that stays plain and keeps its lines. */
-const lines = (text: string): string => plainMarkdown(text.trim());
-
-/** A field of several lines, quoted so that headings inside it are not taken for the interface's own. */
-function quoted(label: string, value: string): string {
-  const text = value.trim();
-  if (!text) return `**${label}:** _empty_`;
-  return paragraphs(
-    `**${label}:**`,
-    text
-      .split('\n')
-      .map((one) => (one ? `> ${one}` : '>'))
-      .join('\n'),
-  );
-}
 
 /** One step: its fields, the reason, then the trace id and its *Open* link. */
 function step(row: StepRowState): string {

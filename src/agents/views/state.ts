@@ -6,6 +6,9 @@ import { ACTIVITY_PAGE, agentNames, filterActivity, formatCount, originSuffix } 
 import { DONE_MODES } from '../../core/doneFilter.ts';
 import type { DoneMode } from '../../core/doneFilter.ts';
 import { listMarkdownFiles, readMarkdownFile } from '../../core/files.ts';
+import { agentData, flowData } from './data.ts';
+import { reportText, runChoice, runReportData } from '../run-report.ts';
+import type { ChatProposal, RunRecord } from '../../core/store.ts';
 import { insights } from '../../core/insights.ts';
 import { iterationStatus } from '../../core/iteration.ts';
 import { questionsToAnswer } from '../../core/questions.ts';
@@ -121,6 +124,128 @@ export function filesState(store: Store) {
 export function fileState(store: Store, path: string) {
   return { path, content: readMarkdownFile(store.projectDir, path) };
 }
+
+/** The agents that the Flow tab offers for a column; a critic can also be one of its critics. */
+export const agentChoices = (store: Store): Array<{ name: string; critic: boolean }> => store.agents().map((agent) => ({ name: agent.name, critic: agent.role === 'critic' }));
+
+export type FlowColumnState = { id: string; title: string; agentSel: string[]; criticSel: string[]; criticRoundsText: string; wip: string; closes: boolean; upOff: string; downOff: string };
+export type FlowRuleState = { id: string; title: string; restrict: boolean; targets: string[]; criteria: boolean };
+
+/** The Flow tab: the columns, what their pickers offer, the checks as their fields hold them and the rules. */
+export function flowState(store: Store) {
+  const data = flowData(store) as unknown as {
+    columns: FlowColumnState[];
+    rules: FlowRuleState[];
+    checks: { install: string; commands: string; timeoutSeconds: string; summary: string };
+  };
+  return { columns: data.columns, rules: data.rules, checks: data.checks, agents: agentChoices(store) };
+}
+
+export type FlowState = ReturnType<typeof flowState>;
+
+export type AgentRowState = { name: string; description: string; tools: string; harness: string; state: string; instructions: string };
+
+/** The rows of the Agents tab. */
+export const agentsState = (store: Store): AgentRowState[] => agentData(store) as unknown as AgentRowState[];
+
+/** The report panel of `run`: the runs its picker offers (the newest `count`) and the report's lines. */
+export function runReportState(store: Store, run: RunRecord, count: number) {
+  return {
+    id: run.id,
+    runs: store.latestRuns(count).map(runChoice),
+    lines: reportText(runReportData(run, store.steps(), store.allSpecs(), store.flow)),
+  };
+}
+
+export type RunReportState = ReturnType<typeof runReportState>;
+
+/** The line under the last message of the chat panel while the chat answers. */
+export const CHAT_ANSWERING = 'agent-mut is answering…';
+/** The mark of a stopped answer in the chat panel and in text. */
+export const CHAT_STOPPED_MARK = 'Stopped';
+/** What an empty conversation offers to ask; each is sent as it is. */
+export const CHAT_SUGGESTIONS = ['What is blocked, and why?', 'What happened in the last run?', 'What should I look at next?', 'What did the last run cost?', 'Show the specs in Review as a table'];
+/** The last suggestion of an empty conversation: it fills the field with `fill` instead of sending. */
+export const CHAT_IDEA = { text: 'I have an idea…', fill: 'I have an idea: ' };
+
+/** A time as the activity log shows it: `14:03:12`. */
+export const clockTime =(time: string): string => new Date(time).toLocaleTimeString('en-GB');
+
+/** The button that takes an open proposal; `first` is the title of the flow's first column. */
+export const applyLabel = (proposal: ChatProposal, first: string): string => (proposal.operation ? 'Apply' : `Add to ${first}`);
+
+export type ChatHistoryState = {
+  rows: Array<{ id: string; label: string; delete: Array<{ id: string }>; confirm: Array<{ id: string; text: string }> }>;
+  empty: string;
+};
+
+/** What the chat panel shows that only the running process knows; a command without a workspace has none of it. */
+export interface HeldChat {
+  /** The label of what the next message is about. */
+  context?: string | undefined;
+  /** The message whose screen waits for a name. */
+  saveAs?: number | undefined;
+  screens?: Array<{ id: string; label: string }> | undefined;
+  history?: ChatHistoryState | undefined;
+}
+
+/**
+ * The conversation as the chat panel shows it: who wrote each message and when, its text as `plain` (the user's)
+ * or `markdown` (the answer) with the other one empty, `read` ("Read: spec #92, …" or empty), `screen` (the
+ * *Open screen* button of an answer with a screen, or empty), the proposals of an answer, the answering line, and
+ * the suggestions while it is empty. A message and a proposal are named by their index in the stored conversation,
+ * as `chat.accept`, `chat.dismiss` and `chat.screen` look them up.
+ */
+export function chatPanelState(store: Store, held: HeldChat = {}) {
+  const messages = store.chatMessages();
+  const first = store.flow.columns[0]?.title ?? 'Backlog';
+  const run = store.chatRun;
+  return {
+    messages: messages.map((m, index) => {
+      const user = m.role === 'user';
+      const read = m.read && m.read.length > 0 ? `Read: ${m.read.join(', ')}` : '';
+      const proposals = (m.proposals ?? []).map((p, at) => ({
+        title: p.title,
+        body: p.body,
+        open: p.state === 'open' ? [{ message: index, proposal: at, add: applyLabel(p, first) }] : [],
+        added:
+          p.state === 'added' && p.card
+            ? [{ label: `Added as ${p.card}`, id: p.card }]
+            : p.state === 'applied' && p.link?.kind === 'spec' && p.link.id
+              ? [{ label: `Open ${p.link.id}`, id: p.link.id }]
+              : [],
+        agentLink: p.state === 'applied' && p.link?.kind === 'agent' && p.link.id ? [{ label: `Open the agent ${p.link.id}`, name: p.link.id }] : [],
+        state: p.state === 'dismissed' ? 'Dismissed' : p.state === 'applied' ? (p.result ?? 'Applied') : '',
+      }));
+      const screen = m.screen ? [{ message: index, label: `Open screen: ${m.screen.title}` }] : [];
+      // Under an answer with a generated screen: Save screen, which asks for a name here without opening the screen.
+      const save = m.screen ? [{ message: index }] : [];
+      // Under an answer that opened a saved screen: Open "<name>" and a line that says it is a saved screen.
+      const opened = m.opened ? [{ id: m.opened.id, label: `Open "${m.opened.name}"`, note: 'This is a saved screen.' }] : [];
+      return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text, about: m.about?.label ?? '', read, screen, save, opened, proposals };
+    }),
+    // The chip of what the next message is about; empty when it was removed or nothing is known.
+    context: held.context ? [{ label: held.context }] : [],
+    // The name prompt of the Save screen that was pressed.
+    saveAs: held.saveAs !== undefined ? [{ message: held.saveAs }] : [],
+    // The saved screens as one-click buttons under the conversation; none when no screen is saved.
+    screens: held.screens ?? [],
+    history: held.history ?? { rows: [], empty: '' },
+    // The live step line (a chat that answers without a run, from outside, keeps the general caption), Stop while it
+    // runs, the notice of a stopped answer, and Try again after a failed one, whose failure message is its answer in
+    // the conversation. All read the store's run.
+    answering: run?.state === 'running' ? `${run.step}…` : store.chatBusy && !run ? CHAT_ANSWERING : '',
+    stop: run?.state === 'running' ? [{ label: 'Stop' }] : [],
+    notice: run?.state === 'stopped' ? CHAT_STOPPED_MARK : '',
+    retry: run?.state === 'failed' && !store.chatBusy ? [{ label: 'Try again' }] : [],
+    // The messages that wait for the answer, one line each; the user's own text, shown as plain text.
+    queued: store.chatQueue.map((text) => `Queued: ${text.length > 80 ? `${text.slice(0, 79)}…` : text}`.replace(/\s+/g, ' ')).join('\n'),
+    suggestions: messages.length === 0 ? CHAT_SUGGESTIONS.map((text) => ({ text })) : [],
+    ideas: messages.length === 0 ? [CHAT_IDEA] : [],
+  };
+}
+
+export type ChatPanelState = ReturnType<typeof chatPanelState>;
 
 /** What a spec waits for a person for: the reason, who asked and the questions; null when it does not wait. */
 export function humanNeededState(spec: Spec) {

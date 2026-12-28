@@ -8,10 +8,9 @@ import type { Spec, Store } from '../../core/store.ts';
 import { questionsToAnswer } from '../../core/questions.ts';
 import { LANGFUSE_OFF } from '../../langfuse-commands.ts';
 import type { TraceReads } from '../../langfuse-commands.ts';
-import type { Outcome } from '../../trace-step.ts';
 import { ASSISTANT_HARNESSES, PROVIDER_NAMES } from '../assistant-setting.ts';
 import { API_KEY_MISSING } from '../harness.ts';
-import { DEFAULT_DEP_PICKER, dependencyView } from './data.ts';
+import { DEFAULT_DEP_PICKER, TRACE_OUTCOMES, dependencyView } from './data.ts';
 import type { DepPicker, DependencyView } from './data.ts';
 
 export const ARCHIVE_SURFACE = 'archive_confirm';
@@ -20,8 +19,7 @@ export const TRACE_TREE_SURFACE = 'trace_tree';
 export const HEALTH_SURFACE = 'health';
 export const LANGFUSE_SURFACE = 'langfuse';
 
-/** The outcomes the README names, in its order: the choices of the Langfuse panel's Outcome filter after "All". */
-export const TRACE_OUTCOMES: Outcome[] = ['done', 'approved', 'rejected', 'merged', 'blocked', 'human-needed', 'budget-stopped', 'failed'];
+export { TRACE_OUTCOMES };
 
 /**
  * The Langfuse panel. With Langfuse off it is the one sentence of `LANGFUSE_OFF`. Otherwise three sections bound to
