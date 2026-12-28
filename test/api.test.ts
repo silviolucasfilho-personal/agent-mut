@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -8,6 +10,7 @@ import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { boardData, countData } from '../src/agents/views/data.ts';
 import { AREAS } from '../src/api/areas.ts';
+import { StateStream } from '../src/api/stream.ts';
 import { DONE_MODES } from '../src/core/doneFilter.ts';
 import { encodeDoc, Store } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
@@ -287,6 +290,49 @@ test('activity and steps that another process wrote are answered once each, with
   }
   // Reading saves nothing.
   assert.equal(readFileSync(file, 'utf8'), written);
+});
+
+test('a closed state stream writes nothing and keeps no late client', async (t) => {
+  const stream = new StateStream(tempProject(), (value) => value, POLL);
+  const written: string[] = [];
+  const late: string[] = [];
+  const responses: ServerResponse[] = [];
+  const server = createServer((request, response) => {
+    const log = request.url === '/late' ? late : written;
+    const write = response.write.bind(response);
+    response.write = ((chunk: string) => {
+      log.push(chunk);
+      return write(chunk);
+    }) as typeof response.write;
+    responses.push(response);
+    if (request.url !== '/late') stream.add(response);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const base = `http://127.0.0.1:${address.port}`;
+
+  const first = await fetch(`${base}/`);
+  const before = written.length;
+  stream.notify({ areas: ['board'] });
+  stream.close();
+  await settle();
+  assert.equal(written.length, before);
+  await first.text();
+
+  const pending = fetch(`${base}/late`);
+  await until(() => responses.length === 2);
+  const response = responses[1]!;
+  stream.add(response);
+  assert.equal(response.writableEnded, true);
+  stream.notify({ areas: ['board'] });
+  await settle();
+  assert.deepEqual(late, []);
+  await (await pending).text();
 });
 
 test('a change of a spec, a Markdown file or the flow names the files and chat areas', async (t) => {
