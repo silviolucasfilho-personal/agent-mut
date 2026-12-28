@@ -73,6 +73,15 @@ const whole = (value: string | null, fallback: number): number => (value !== nul
 /** `items` with their `title` marked as free text. */
 const titled = <T extends { title: string }>(items: T[]) => items.map((item) => ({ ...item, title: free(item.title) }));
 
+/**
+ * The Board. Where each field comes from, and so which change the stream tells of by naming this area (`stored` and
+ * `memory` of its entry in `AREAS`):
+ * - `done`: the request. `doneModes`: fixed.
+ * - `columns` (ids, titles, agents, limits, `closes`): the flow.
+ * - `count`, `total`, `cards`, `archived`: the specs; "agent working" and `progress` also the running agents and their
+ *   progress; "waiting for a worker" also the agents; "human needed" and `claim` are kept in the specs.
+ * - `iteration`: the settings. `run`: the runs, those of other workspaces included.
+ */
 function board({ store }: ApiContext, query: URLSearchParams) {
   const mode = DONE_MODES.find((m) => m.value === query.get('done'))?.value ?? DEFAULT_DONE_MODE;
   const now = Date.now();
@@ -81,6 +90,8 @@ function board({ store }: ApiContext, query: URLSearchParams) {
   const specs = store.specs();
   return {
     done: mode,
+    // The choices of the filter of the closing column, which is offered when a column closes.
+    doneModes: DONE_MODES.map((m) => ({ value: m.value, label: m.label })),
     columns: store.flow.columns.map((column) => ({
       id: column.id,
       title: column.title,

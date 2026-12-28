@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { boardData, countData } from '../src/agents/views/data.ts';
 import { AREAS } from '../src/api/areas.ts';
+import { DONE_MODES } from '../src/core/doneFilter.ts';
 import { encodeDoc, Store } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
 import { anyProgram, FakeLlm, settle, tempProject, until } from './helpers.ts';
@@ -96,6 +98,28 @@ test('the board and a spec hold the columns, cards, counts, marks and panel data
   assert.equal(panel.redacted, undefined);
   assert.equal((await read('spec', { id: waiting })).body.humanNeeded.questions[0].text, 'Which format?');
   assert.equal((await read('spec', { id: 's99' })).status, 404);
+});
+
+test('each done mode of the board gives the cards and counts of the interface', async (t) => {
+  const { read, store } = await start(t);
+  // 55 finished long ago and, from `start`, one finished now: more than the 50 of a mode, and few of the last 7 days.
+  for (let i = 0; i < 55; i++) {
+    const old = store.createSpec({ title: `Old ${i}`, column: 'done' });
+    store.saveSpec({ ...old, completedAt: '2026-01-01T00:00:00.000Z' });
+  }
+  const { doneModes } = (await read('board')).body;
+  assert.deepEqual(doneModes, DONE_MODES);
+  for (const { value } of DONE_MODES) {
+    const { body } = await read('board', { done: value });
+    const done = body.columns.find((one: { id: string }) => one.id === 'done');
+    assert.equal(body.done, value);
+    assert.equal(done.count, countData(store, value).done, value);
+    assert.deepEqual(
+      done.cards.map((card: { id: string }) => card.id),
+      (boardData(store, value).done as Array<{ id: string }>).map((card) => card.id),
+      value,
+    );
+  }
 });
 
 test('the configuration areas hold the values of the workspace', async (t) => {
