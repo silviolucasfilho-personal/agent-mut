@@ -47,7 +47,7 @@ In the browser the Board, Dependencies, Archived, Flow, Agents, Activity, Steps,
 the JSON API, and a change from an agent or the command line appears on them without a reload. Each window keeps its own
 tab, filters, Insights period, opened file, opened agent and scroll positions, also through a reload and a restart. These tabs have no
 *Customize* button in the browser, and a saved customization of them is not applied there; its file stays as it is, and
-`agent-mut render` still applies it. A filter or period picked in the browser does not change what `agent-mut render`
+`agent-mut render`, `agent-mut status` and the MCP render tool do not apply it either: they show the default view. A filter or period picked in the browser does not change what `agent-mut render`
 prints, and one set with `agent-mut act` (`activity.filter`, `steps.filter`, `insights.period`, ...) does not change
 what a browser window shows. The header, the panels and the [chat](#chat) are drawn from the JSON API in the same way,
 and have no *Customize* button either.
@@ -568,7 +568,7 @@ They are kept per project (the repository, or the project's folder without one),
 that another project used before does not bring its chat along. The text in the field goes only when the message is
 accepted: a refused or unanswered one stays, and *Send* works again at once. A refused *Apply* or *Dismiss* is
 explained beside the button that was pressed, in that window only. The chat has no *Customize* button, and a stored
-customization of it is not applied in the browser; `agent-mut render` still applies it.
+customization of it is applied neither in the browser nor by `agent-mut render`.
 
 In the field, **Enter** sends and **Shift+Enter** adds a line; **Arrow up** in
 an empty field brings back the last message you sent; `/` (when no field has focus) and
@@ -868,7 +868,7 @@ fit in an issue body of 65,536 characters, so one large page keeps every view on
 
 A customization is a list of changes on top of one built-in tab (Board, Flow, Agents, Activity, Steps, Archived,
 Dependencies, Insights, Screens), kept in `.agent-mut/views/custom/<tab>.json` as `{"screenId","changes"}`. It is shared
-by sync (see [Shared views](#shared-views)) and is shown without the model, in the app and in `agent-mut render`. Each change aims at
+by sync (see [Shared views](#shared-views)) and is shown without the model, on the Screens tab only (see below). Each change aims at
 a component by a stable id (for example `iteration_row` on the Board tab) and is one of `hide`, `move`, `set` (text,
 label and style properties only) or `add` (components with ids starting `user_`, sending only the actions of a
 generated screen). A `show` takes back a saved `hide` of the same component: it is never stored, Save removes the hide
@@ -876,10 +876,10 @@ from the file instead. Because the changes sit on top of the built-in tab, a new
 
 The tabs that the browser draws from the JSON API (see [Start](#start)), the chat, the spec panel (the editor, the answer
 form and the archive confirmation), Settings, Health, Langfuse, Run report and Trace tree panels cannot be customized in the
-browser any more: they have no *Customize* button, and a browser window does not apply a stored customization of them,
-its data views included. The file stays as it is, and `agent-mut render`
-still applies it. What this section says about them holds for `agent-mut render` and for the `screens.*` actions of
-`agent-mut act`.
+browser any more: they have no *Customize* button, and neither a browser window nor `agent-mut render`,
+`agent-mut status` or the MCP render tool applies a stored customization of them, its data views included. The file
+stays as it is. What this section says about them holds only for the `screens.*` actions of `agent-mut act` and for
+`agent-mut render --data`, which prints the workspace's data with the data views applied.
 
 - **Data views.** A fifth change, `{"op":"data","target","prop","view"}`, changes which items a list shows, never the
   data itself (no spec, flow or stored state is edited). `view` has `filter` (conditions on fields of an item with
@@ -903,7 +903,7 @@ still applies it. What this section says about them holds for `agent-mut render`
   keep, before *Show more*), the Agents list (`agents_list`: `name`, `description`, `toolCount`, `canPublish`,
   `harness`, `shared`), the Flow columns (`flow_list`: `id`, `title`, `agent`, `wipLimit`, `closes`), the Screens list
   (`screens_rows`: `name`, `source`, `savedAt`, `openable`) and the trace tree (`trace_nodes`, `nodes`: `label`,
-  `detail`, `depth`, `childCount`; in `agent-mut render` only, as the browser's Trace tree panel shows every node). A
+  `detail`, `depth`, `childCount`; the browser's Trace tree panel and `agent-mut render` show every node). A
   tree keeps the parents of every kept item so that it stays reachable; the limit counts the matching items only.
   A view on the Flow columns changes what is drawn only: *Save flow*, *Add
   column* and *Remove* keep the hidden columns, with their settings and places, as with no view. ↑ puts a column
@@ -953,8 +953,7 @@ In the browser, the Screens tab and every saved screen have a **Customize** butt
 under the content in a saved screen). The other tabs and the chat, spec, Settings, Health, Langfuse, Run report
 and Trace tree panels have none (see above). A customization of a panel is one for all its instances, stored as
 `.agent-mut/views/custom/<panel>.json`. Those of `chat`, `spec-editor`, `answers`, `archive`, `trace-tree`, `health`,
-`settings`, `run-report` and `langfuse` are stored the same way and show in `agent-mut render` only (that of
-`spec-editor` for every spec, as in `agent-mut render --spec s3`). **Customize** opens a field, "What should
+`settings`, `run-report` and `langfuse` are stored the same way and are shown nowhere. **Customize** opens a field, "What should
 change on this screen?" (for example "hide the iteration row"). Sending it calls the model once, with that screen only:
 its changeable parts with their ids and titles (hidden and filtered-out ones marked) and its data lists with their item
 counts (empty ones marked). The call shows in the usual pill, and if it fails nothing is stored.

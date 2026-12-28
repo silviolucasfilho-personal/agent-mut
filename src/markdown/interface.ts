@@ -32,7 +32,7 @@ export type FilesState = { path: string; content?: string; error?: string } | { 
 
 /** An open panel, with what it holds. */
 export type PanelState =
-  | { view: 'spec'; state: SpecState }
+  | { view: 'spec'; state: Omit<SpecState, 'history'> & { history?: SpecState['history'] | undefined } }
   | { view: 'answers'; state: AnswerState }
   | { view: 'chat'; state: ChatPanelState & { input: string; saveName: string } }
   | { view: 'traceTree'; state: TraceTreeState }
@@ -124,7 +124,7 @@ function filesSection(files: FilesState | undefined, options: WriteOptions): str
 }
 
 /** A panel with the id of its surface, which `agent-mut act` names. */
-function panelMarkdown(panel: PanelState, apiKeySet: boolean, options: WriteOptions): { surface: string; markdown: string } {
+export function panelMarkdown(panel: PanelState,apiKeySet: boolean, options: WriteOptions): { surface: string; markdown: string } {
   switch (panel.view) {
     case 'spec':
       return { surface: 'spec_editor', markdown: specMarkdown(panel.state, options) };

@@ -16,7 +16,9 @@ import type { IssueTraceRow, QuietRead, TraceReads, TreeNode } from '../langfuse
 import { effectiveAssistant } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
-import { NO_FILES, chatPanelState, clockTime } from './views/state.ts';
+import { NO_FILES, answerState, chatPanelState, clockTime, specState } from './views/state.ts';
+import type { ChatPanelState, TracesState } from './views/state.ts';
+import type { HeldInterface, PanelState } from '../markdown/interface.ts';
 import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customizeScreen } from './views/custom.ts';
 import type { CustomScreen, CustomizeReply, CustomizeSession } from './views/custom.ts';
 import { applyChanges, resolveShows } from '../core/customize.ts';
@@ -525,11 +527,14 @@ export class Dashboard {
 
   /** Counts the openings and closings of the Langfuse panel: an answer for an earlier panel is dropped. */
   private langfuseOpened = 0;
+  /** Whether Langfuse was on when its panel was last opened. */
+  private langfuseOn = false;
   /** The number of the newest read of each kind (`prompts`, `push`, `traces`, `links`) of the Langfuse panel. */
   private readonly langfuseReads = new Map<string, number>();
 
   /** Opens the Langfuse panel with nothing read yet; with Langfuse off it holds the one sentence of `LANGFUSE_OFF`. */
   openLangfuse(on: boolean): void {
+    this.langfuseOn = on;
     this.langfuseOpened++;
     this.surfaces.create(LANGFUSE_SURFACE, langfuseComponents(on), langfusePanelData(on, READING_LANGFUSE));
     this.panelListener(['langfuse']);
@@ -639,6 +644,103 @@ export class Dashboard {
   /** The spec whose answer form is open. */
   get answeringSpec(): string | undefined {
     return this.answering && this.surfaces.has(ANSWER_SURFACE) ? this.answering : undefined;
+  }
+
+  // What `agent-mut render` is told of this process (`src/markdown/interface.ts`)
+
+  /**
+   * What is held here only: the header's texts, what the tabs are filtered by, and the open panels in the order they
+   * were opened, without their customizations. Generated screens and the screens of agents are not among them.
+   */
+  held(): HeldInterface {
+    const app = this.surfaces.data(APP_SURFACE) as unknown as {
+      info: string;
+      autoSync: string;
+      healthLabel: string;
+      status: string;
+      prompt: string;
+      roles: string;
+      agentDraft: Omit<NonNullable<HeldInterface['draft']>, 'harness'> & { harness: string[] };
+      files: { rows: Array<{ path: string }>; empty: string; open: Array<{ path: string }>; document: Array<{ content: string }>; error: string };
+    };
+    const { files, agentDraft } = app;
+    const [open] = files.open;
+    const [read] = files.document;
+    return {
+      info: app.info,
+      autoSync: app.autoSync,
+      health: app.healthLabel,
+      status: app.status,
+      prompt: app.prompt,
+      roles: app.roles,
+      admin: this.admin,
+      apiKeySet: this.apiKeySet,
+      draft: { ...agentDraft, harness: agentDraft.harness[0] ?? '' },
+      done: this.doneMode,
+      activity: this.activityView,
+      steps: { filter: this.stepsFilter, count: this.stepsCount },
+      period: this.insightsPeriod,
+      files: open
+        ? { path: open.path, error: files.error, ...(read ? { content: read.content } : {}) }
+        : { files: files.rows.map((row) => row.path), empty: files.empty, error: files.error },
+      panels: this.surfaces.ids().flatMap((id) => this.heldPanel(id) ?? []),
+    };
+  }
+
+  /** The panel of a surface with what it holds; undefined for a surface that is not a panel. */
+  private heldPanel(surfaceId: string): PanelState | undefined {
+    const data = this.surfaces.data(surfaceId) as unknown;
+    switch (surfaceId) {
+      case EDITOR_SURFACE: {
+        const spec = this.editing && this.store.getSpec(this.editing.id);
+        if (!spec) return undefined;
+        const { traces, conflictNote } = data as { traces: TracesState & { showCosts?: unknown[] }; conflictNote: string };
+        // The rows as read, not as a customization shows them; `showCosts` says that the last read listed rows.
+        const read = traces.showCosts?.length && this.readTraceRows?.id === spec.id ? (this.readTraceRows.rows as unknown as TracesState['rows']) : undefined;
+        return {
+          view: 'spec',
+          state: specState(this.store, spec, {
+            traceLink: this.traceLink,
+            traceUrl: this.traceUrl,
+            picker: this.deps.picker,
+            selected: this.deps.sel,
+            claimed: spec.issue !== undefined && this.claimedHere(spec.issue),
+            traces: this.traceReads && spec.issue !== undefined ? { ...traces, ...(read ? { rows: read } : {}) } : undefined,
+            conflictNote,
+          }),
+        };
+      }
+      case ANSWER_SURFACE: {
+        const spec = this.answering === undefined ? undefined : this.store.getSpec(this.answering);
+        return spec ? { view: 'answers', state: answerState(this.store, spec, this.traceUrl) } : undefined;
+      }
+      case CHAT_SURFACE: {
+        const { chat, input, saveName } = data as { chat: ChatPanelState; input: string; saveName: string };
+        return { view: 'chat', state: { ...chat, input, saveName } };
+      }
+      case TRACE_TREE_SURFACE: {
+        const { tree, trace } = data as { tree: { trace: string; text: string }; trace: Omit<Extract<PanelState, { view: 'traceTree' }>['state'], 'trace' | 'text'> };
+        return { view: 'traceTree', state: { ...trace, trace: tree.trace, text: tree.text } };
+      }
+      case HEALTH_SURFACE:
+        return { view: 'health', state: (data as { health: Extract<PanelState, { view: 'health' }>['state'] }).health };
+      case SETTINGS_SURFACE: {
+        const { harness, model, current } = (data as { settings: { harness: string[]; model: string; current: string } }).settings;
+        return { view: 'settings', state: { harness: harness[0] ?? '', model, current } };
+      }
+      case RUN_REPORT_SURFACE: {
+        const { id, runs, lines } = (data as { report: { id: string; runs: Extract<PanelState, { view: 'runReport' }>['state']['runs']; lines: Array<{ text: string }> } }).report;
+        return { view: 'runReport', state: { id, runs, lines: lines.map((line) => line.text) } };
+      }
+      case ARCHIVE_SURFACE: {
+        const { id } = (data as { spec: { id: string } }).spec;
+        return { view: 'archive', state: { id, title: this.store.getSpec(id)?.title ?? '' } };
+      }
+      case LANGFUSE_SURFACE:
+        return { view: 'langfuse', state: { ...(data as Extract<PanelState, { view: 'langfuse' }>['state']), on: this.langfuseOn } };
+      default:
+        return undefined;
+    }
   }
 
   // Activity tab
