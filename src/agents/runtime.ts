@@ -46,8 +46,8 @@ export interface Context {
    */
   answer?: (applied: boolean, failure?: string, line?: string) => void;
   /**
-   * Set for a spec action of the panel host that waits for a result: its refusal goes to that window with the answer,
-   * and not to the status line, which every window shows.
+   * Set for a spec action of the panel host, and its Apply or Dismiss of a chat proposal, that waits for a result: its
+   * refusal goes to that window with the answer, and not to the status line, which every window shows.
    */
   refusalToSender?: boolean;
   /**
@@ -350,7 +350,9 @@ export class Runtime {
       return false;
     }
     const entry = this.handlers.get(action.name);
-    if (action.host && answer && entry?.agent.name === 'spec') request.refusalToSender = true;
+    // The actions whose refusal the web app shows beside the pressed control, in the window that asked.
+    const explainedBeside = entry?.agent.name === 'spec' || action.name === 'chat.accept' || action.name === 'chat.dismiss';
+    if (action.host && answer && explainedBeside) request.refusalToSender = true;
     if (!entry) {
       failAction(request, 'runtime', refusedRequest({ outcome: 'nothing' }, { unknownAction: true }), { detail: `unknown action \`${action.name.slice(0, 80)}\`` });
       return false;

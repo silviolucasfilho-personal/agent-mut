@@ -509,6 +509,8 @@ interface Waiting {
   handOff?: HandOff;
   show?: Context['show'];
   textOnly?: boolean;
+  /** The spec that the sending window named ('' for none); undefined for a message that is about the server's. */
+  spec?: string;
 }
 
 /**
@@ -555,13 +557,15 @@ export async function handToChat(context: Context, text: string, about: ChatAbou
 }
 
 /**
- * `chat.send`; with `handOff` the message is the one Customize hands over. `queuedTextOnly`: a message that waited was
- * sent by the web app's Ask box.
+ * `chat.send`; with `handOff` the message is the one Customize hands over. `queued` is what was kept with a message
+ * that waited: the context is then still that of the message before it, so it is not asked who sent this one.
  */
-async function deliver(input: JsonObject, context: Context, handOff?: HandOff, queuedTextOnly = false): Promise<void> {
+async function deliver(input: JsonObject, context: Context, handOff?: HandOff, queued?: Waiting): Promise<void> {
   const { store, dashboard, llm } = context;
   // Only the web app's Ask box: its requests are marked as a window's. The command line's are not.
-  const fromAskBox = queuedTextOnly || (context.host === true && input.from === FROM_HEADER);
+  const fromAskBox = queued ? queued.textOnly === true : context.host === true && input.from === FROM_HEADER;
+  // A request of a browser window names the spec that is open there; every other message is about the server's.
+  const named = queued ? queued.spec : context.host ? textOf(input, 'spec', 60) : undefined;
   const text = typeof input.text === 'string' ? input.text.trim() : '';
   if (!text) throw new Refusal('Type a message.');
   if (text.length > MAX_MESSAGE) throw new Refusal('The message is longer than 4,000 characters.');
@@ -569,7 +573,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
   // when the answer ends (see the `finally` below).
   if (store.chatBusy) {
     if (store.chatQueue.length >= MAX_QUEUED) throw new Refusal(CHAT_QUEUE_FULL);
-    store.queueChatMessage(text, { handOff, show: context.show, textOnly: fromAskBox } satisfies Waiting);
+    store.queueChatMessage(text, { handOff, show: context.show, textOnly: fromAskBox, spec: named } satisfies Waiting);
     if (store.origin) store.log('chat', 'was sent a message, which waits its turn');
     // A handed message came from no field of the chat.
     if (handOff) {
@@ -609,8 +613,6 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
     const window = conversationWindow(resent ? earlier.slice(0, end - 1) : earlier);
     // What the user has in view, unless the chip was removed (then it is back for the next message). Try again
     // sends the context the request already had.
-    // The Ask box of a browser window names the spec that is open there; every other message is about the server's.
-    const named = context.host && input.from === FROM_HEADER ? textOf(input, 'spec', 60) : undefined;
     const about = handOff ? handOff.about : resent ? last?.about : dashboard.takeChatContext(named);
     // Try again of a handed message is still a handed one.
     const handed = handOff !== undefined || (resent && last?.handed === true);
@@ -833,9 +835,10 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
     // The next waiting message is sent now, also when this answer failed. Busy is set again before its first await.
     const next = store.takeQueuedChatMessage();
     if (next !== undefined) {
-      const { handOff: waiting, show, textOnly } = (next.carried ?? {}) as Waiting;
+      const carried = (next.carried ?? {}) as Waiting;
+      const { handOff: waiting, show } = carried;
       // A panel that its answer opens is for the window that sent it, not for that of the answer before.
-      deliver({ text: next.text, from: FROM_QUEUE }, { ...context, show }, waiting, textOnly).catch((error: unknown) => {
+      deliver({ text: next.text, from: FROM_QUEUE }, { ...context, show }, waiting, carried).catch((error: unknown) => {
         // Of a handed message, Customize says it (the command line with the id of its message).
         if (waiting && (waiting.quiet || !waiting.replied)) return;
         dashboard.status(`⚠ ${errorMessage(error)}`);

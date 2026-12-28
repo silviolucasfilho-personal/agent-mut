@@ -4,7 +4,7 @@
 // configuration or environment object is ever copied whole. Stored free text is wrapped in `free` (see redact.ts).
 
 import { ASSISTANT_HARNESSES, PROVIDER_NAMES } from '../agents/assistant-setting.ts';
-import { CHAT_SUGGESTIONS, NO_FILES, tracesChoiceLabel } from '../agents/dashboard.ts';
+import { CHAT_IDEA, CHAT_SUGGESTIONS, NO_FILES,tracesChoiceLabel } from '../agents/dashboard.ts';
 import type { Dashboard } from '../agents/dashboard.ts';
 import { API_KEY_MISSING, HARNESSES, TOOL_HARNESSES, harnessNames, harnessSetting } from '../agents/harness.ts';
 import { reportText, runChoice, runReportData } from '../agents/run-report.ts';
@@ -325,7 +325,11 @@ function dependencies({ store }: ApiContext) {
   return { nodes: graph.nodes.map((node) => ({ ...node, title: free(node.title) })), edges: graph.edges, empty: GRAPH_EMPTY };
 }
 
-function chat({ store }: ApiContext) {
+/**
+ * The chat. `?spec=` names the spec that is open in the asking window: `about` is then what its next message is sent
+ * with. A screen of an answer is not held here, only that there was one (`hadScreen`).
+ */
+function chat({ store, dashboard }: ApiContext, query: URLSearchParams) {
   const first = store.flow.columns[0]?.title ?? 'Backlog';
   const run = store.chatRun;
   return {
@@ -338,6 +342,8 @@ function chat({ store }: ApiContext) {
       about: free(message.about?.label ?? ''),
       read: free([...(message.read ?? [])]),
       failed: message.failed === true,
+      hadScreen: message.screen !== undefined,
+      opened: message.opened ? { id: message.opened.id, name: free(message.opened.name) } : null,
       proposals: (message.proposals ?? []).map((proposal, at) => ({
         proposal: at,
         title: free(proposal.title),
@@ -354,6 +360,11 @@ function chat({ store }: ApiContext) {
     queued: free([...store.chatQueue]),
     history: store.chatList().map((one) => ({ id: one.id, time: one.time, first: free(one.first) })),
     suggestions: [...CHAT_SUGGESTIONS],
+    // The suggestion that fills the field with `fill` instead of sending.
+    idea: { text: CHAT_IDEA.text, fill: CHAT_IDEA.fill },
+    // Without a dashboard, as where the area is read on its own, there is no context and no saved screen.
+    about: free(dashboard?.chatContextLabel(query.get('spec') ?? '') ?? ''),
+    savedScreens: (dashboard?.screenSuggestions() ?? []).map((screen) => ({ id: screen.id, label: free(screen.label) })),
   };
 }
 
@@ -491,8 +502,9 @@ export const AREAS: readonly Area[] = [
   // The specs and agents are Markdown files of `.agent-mut/`, which the Files list holds too.
   { name: 'files', stored: ['agents', 'specs'], markdown: true, memory: ['agents', 'specs'], read: files },
   { name: 'dependencies', stored: ['specs', 'flow.json'], memory: ['specs', 'flow'], read: dependencies },
-  // A proposal's button names the first column of the flow.
-  { name: 'chat', stored: ['chats', 'meta.json', 'flow.json'], memory: ['chat', 'flow'], read: chat },
+  // A proposal's button names the first column of the flow, `about` a spec, and the saved screens are offered. The tab
+  // and the removed chip are held by this process only; the dashboard tells the stream of them (`panelListener`).
+  { name: 'chat', stored: ['chats', 'meta.json', 'flow.json', 'specs', 'views'], memory: ['chat', 'flow', 'specs'], read: chat },
   { name: 'runs', stored: ['runs', 'runs-remote.json', 'runs-posted.jsonl', 'specs', 'flow.json', ...LEDGER], memory: ['runs', 'specs', 'steps', 'flow'], read: runs },
   { name: 'settings', stored: ['meta.json', 'flow.json'], memory: ['settings', 'assistant'], read: settings },
   // The next areas also hold what only this process knows; the dashboard tells the stream of it (`panelListener`).

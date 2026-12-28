@@ -68,8 +68,9 @@ A request of the panel host, and of the Ask box, is an action with `"host": true
 `POST /a2ui/message`. The command line, MCP and the A2UI controls never send it. An id in `context` is not the mark. Without it, every action
 behaves as before.
 
-A refusal of a spec action with the mark and an `id` (nothing applied) goes to the sending window in
-`actionResult.failure` only, not to the status line, which every window shows. It is still logged in Activity.
+A refusal of a spec action, `chat.accept` or `chat.dismiss` with the mark and an `id` (nothing applied) goes to the
+sending window in `actionResult.failure` only, not to the status line, which every window shows. It is still logged in
+Activity.
 
 ## View changes
 
@@ -129,17 +130,19 @@ There is no "iteration panel" in the code: an iteration is started and ended in 
 | `spec.treeSelect` (the selected node) | not sent: the selection is the window's, and every node of the area has its detail |
 | `spec.depToggle`, `depFilter`, `depAdd`, `depRemove` (`PANEL_NOT_OPEN`) | **not sent**: picker and selection are the window's, read with `?depFilter`, `showDone`, `depSel` of the `spec` area and saved with `spec.save` `dependencies`. The guard is unchanged |
 | `run.report` | `context.id` |
-| `chat.send` from the Ask box (the chat context) | `context.spec`, the window's open spec; none when left out. A message that had to wait in the queue takes the server's selection when it is sent |
-| `chat.send` from the chat panel, Customize's `customizeAbout` | unchanged: the server's selection (part 3d) |
+| `chat.send` with the mark (the chat context) | `context.spec`, the window's open spec; none when left out or unknown. It stays with a message that waits in the queue and on *Try again* |
+| `chat.send` without the mark (still the chat panel's field and suggestions), Customize's `customizeAbout` | unchanged: the server's selection (part 3d) |
 | Automatic sync's `editing` | unchanged: the server's selection |
 
-The chat's context ("the spec that is open") stays as it is until part 3d.
+The chat panel still sends without the mark, so its context stays the server's selection until part 3d switches it.
 
 ## Areas added
 
 `header`, `health`, `langfuse`, `issueTraces` (`?id=`) and `traceTree` (`?trace=`); `runs` gained `choices` and
 `lines`, `settings` gained `current` and each provider's `unavailable`, `spec` takes `depSel`. The text answer and the
-proposals of the Ask box are in the `chat` area, which already had them.
+proposals of the Ask box are in the `chat` area, which already had them. For the chat component (part 3d), `chat` also
+takes `?spec=` and gained `about` (the context of that window's next message), `savedScreens`, `idea` and, per message,
+`opened` and `hadScreen` (the answer had a generated screen, which the area does not hold).
 
 Drafted saves: `spec.save`, `spec.answer` and `settings.save` take `base`. `createOnly`: none to add, since the only
 drafted form that creates a named item is New agent, which has it.

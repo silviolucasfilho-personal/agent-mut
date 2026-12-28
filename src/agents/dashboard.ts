@@ -909,7 +909,13 @@ export class Dashboard {
     this.viewingTab = tab;
     // The renderer reports a tab when it is opened: the files are read then.
     if (tab === 'Files') this.showFiles();
+    this.refreshChatContext();
+  }
+
+  /** The tab and the removed chip are held by this process only: the `chat` area is told of them here. */
+  private refreshChatContext(): void {
     this.refreshChatPanel();
+    this.panelListener(['chat']);
   }
 
   /**
@@ -933,7 +939,7 @@ export class Dashboard {
     const about = this.contextRemoved ? undefined : this.chatContext(named);
     if (this.contextRemoved) {
       this.contextRemoved = false;
-      this.refreshChatPanel();
+      this.refreshChatContext();
     }
     return about;
   }
@@ -941,7 +947,12 @@ export class Dashboard {
   /** Removes the chip, for the message being written only. */
   removeChatContext(): void {
     this.contextRemoved = true;
-    this.refreshChatPanel();
+    this.refreshChatContext();
+  }
+
+  /** The chip of a window that has the spec `named` open ('' for none): '' when it was removed or nothing is known. */
+  chatContextLabel(named: string): string {
+    return this.contextRemoved ? '' : (this.chatContext(named)?.label ?? '');
   }
 
   /**
@@ -990,10 +1001,11 @@ export class Dashboard {
 
   private markUsed(id: string): void {
     this.screenUses.set(id, ++this.useCount);
+    this.panelListener(['chat']);
   }
 
   /** Up to three saved screens that can be opened, the most recently used first (else the newest saved). */
-  private screenSuggestions(): JsonObject[] {
+  screenSuggestions(): Array<{ id: string; label: string }> {
     return this.views
       .list()
       .filter((entry) => entry.components !== undefined)
