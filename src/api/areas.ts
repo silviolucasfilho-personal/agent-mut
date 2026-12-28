@@ -3,7 +3,7 @@
 // Markdown files; `memory`: the changes a running process tells of) and builds its answer field by field, so that no
 // configuration or environment object is ever copied whole. Stored free text is wrapped in `free` (see redact.ts).
 
-import { ASSISTANT_HARNESSES, PROVIDER_NAMES, effectiveAssistant } from '../agents/assistant-setting.ts';
+import { ASSISTANT_HARNESSES, PROVIDER_NAMES } from '../agents/assistant-setting.ts';
 import { CHAT_SUGGESTIONS, NO_FILES, tracesChoiceLabel } from '../agents/dashboard.ts';
 import { API_KEY_MISSING, HARNESSES, TOOL_HARNESSES, harnessNames, harnessSetting } from '../agents/harness.ts';
 import { runReportData } from '../agents/run-report.ts';
@@ -33,7 +33,7 @@ import { questionsToAnswer } from '../core/questions.ts';
 import { STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { ChangeKind, RunRecord, Spec, Store } from '../core/store.ts';
 import { effectiveGuardrails } from '../guardrails/check.ts';
-import { agentFields, checkFields, columnFields } from './drafted.ts';
+import { agentFields, checkFields, columnFields, settingsFields, specFields } from './drafted.ts';
 import { free, hidden } from './redact.ts';
 
 /** What the areas read besides the store: what only the running app knows. */
@@ -126,10 +126,12 @@ function spec(context: ApiContext, query: URLSearchParams) {
   const picker = { ...DEFAULT_DEP_PICKER, filter: query.get('depFilter') ?? '', showDone: query.get('showDone') === 'true' };
   const editor = editorData(store, found, context.traceLink(), picker);
   const asked = found.humanQuestions;
+  const fields = specFields(found);
   return {
     id: found.id,
-    title: free(found.title),
-    body: free(found.body),
+    ...fields,
+    // Which of the two must not be saved back.
+    hidden: { title: hidden(fields.title), body: hidden(fields.body) },
     column: found.column,
     issue: found.issue ?? null,
     url: found.url ?? null,
@@ -371,9 +373,9 @@ function runs({ store }: ApiContext, query: URLSearchParams) {
 
 function settings(context: ApiContext) {
   const { store, apiKeySet } = context;
-  const { harness, model } = effectiveAssistant(store, apiKeySet);
   return {
-    assistant: { harness, model: model ?? '' },
+    // Says `redacted` when the model must not be saved back.
+    assistant: settingsFields(store, apiKeySet),
     providers: ASSISTANT_HARNESSES.map((id) => ({ id, name: PROVIDER_NAMES[id], available: id !== 'anthropic-api' || apiKeySet })),
     autoSync: context.autoSync(),
     project: store.flow.project?.number ?? null,

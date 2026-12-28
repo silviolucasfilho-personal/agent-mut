@@ -1,6 +1,7 @@
 // The built-in agents of this machine's settings and panels: the provider and model of the Ask box,
 // agent drafts and agent screens, and the closing of panels.
 
+import { checkBase, checkHidden, settingsFields } from '../../api/drafted.ts';
 import { refusedRequest } from '../../core/failures.ts';
 import { describeAssistant, effectiveAssistant, readAssistantChoice } from '../assistant-setting.ts';
 import { SETTINGS_SURFACE } from '../dashboard.ts';
@@ -33,6 +34,12 @@ export const settingsAgent: Agent = {
   actions: {
     open: (_input, context) => context.dashboard.openSettings(settingsLine(context)),
     save: (input, context) => {
+      // A drafted save of the web app, typed against `base`.
+      if (input.base !== undefined) {
+        const fields = () => settingsFields(context.store, context.apiKeySet === true);
+        checkBase(context, input.base, fields);
+        checkHidden(context, fields().model);
+      }
       const described = saveAssistant(context, input);
       context.dashboard.closeSurface(SETTINGS_SURFACE);
       context.dashboard.status(`Saved: ${described}`);

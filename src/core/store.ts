@@ -757,6 +757,20 @@ export class Store extends EventEmitter {
     }
   }
 
+  /** The comment files that are new, changed or removed. */
+  private readCommentChanges(): void {
+    const dir = join(this.dir, 'comments');
+    const files = existsSync(dir) ? readdirSync(dir) : [];
+    const ids = new Set(files.filter((file) => file.endsWith('.json')).map((file) => file.slice(0, -5)).filter((id) => SAFE_ID.test(id)));
+    for (const id of this.commentMap.keys()) if (!ids.has(id)) this.commentMap.delete(id);
+    for (const id of ids) {
+      const file = join(dir, `${id}.json`);
+      if (!this.changedFile(`comments:${id}`, file)) continue;
+      const saved = readJson(file);
+      if (Array.isArray(saved)) this.commentMap.set(id, saved as SpecComment[]);
+    }
+  }
+
   /** Whether the file is there and not as `readChanges` last saw it under `key`. */
   private changedFile(key: string, path: string): boolean {
     const found = statSync(path, { throwIfNoEntry: false });
@@ -780,8 +794,8 @@ export class Store extends EventEmitter {
 
   /**
    * Reads again what another process may have written since: new, changed and removed specs and agents, the flow, the
-   * current chat, the activity log and the steps. Nothing is saved and no `change` is emitted: the JSON API calls it before it
-   * answers.
+   * current chat, the comments, the assistant setting, the activity log and the steps. Nothing is saved and no `change` is
+   * emitted: the JSON API calls it before it answers.
    */
   readChanges(): void {
     // Each file holds what this store wrote to it too, so it replaces what is in memory and nothing is there twice.
@@ -821,8 +835,12 @@ export class Store extends EventEmitter {
     const metaFile = join(this.dir, 'meta.json');
     if (this.changedFile('meta', metaFile)) {
       const saved = readJson(metaFile) as Partial<Meta> | undefined;
-      if (saved) this.meta.currentChat = typeof saved.currentChat === 'string' && SAFE_ID.test(saved.currentChat) ? saved.currentChat : undefined;
+      if (saved) {
+        this.meta.currentChat = typeof saved.currentChat === 'string' && SAFE_ID.test(saved.currentChat) ? saved.currentChat : undefined;
+        this.meta.assistant = readAssistant(saved.assistant);
+      }
     }
+    this.readCommentChanges();
     const current = this.meta.currentChat;
     if (!current) this.chatLog = [];
     else {

@@ -1,6 +1,7 @@
 // The built-in agent that owns the specs: it creates, edits, moves, archives and restores them,
 // records a person's answers, and applies the rules of the flow when a spec changes.
 
+import { answerFields, checkBase, checkHidden, specFields } from '../../api/drafted.ts';
 import { conflictRefusal, markOlderSave, rawTextHash } from '../../core/conflict.ts';
 import { refusalError, refusedRequest } from '../../core/failures.ts';
 import { cutText } from '../../core/local-paths.ts';
@@ -221,7 +222,13 @@ export const specAgent: Agent = {
     // A person answers the questions of a marked spec: the answers go to the spec and its issue, and the mark is cleared.
     answer: (input, context) => {
       const { store, dashboard } = context;
-      const spec = store.getSpec(specIdOf(store, input));
+      const id = specIdOf(store, input);
+      // Answers typed against other questions, or for a spec that no longer waits, are not recorded.
+      checkBase(context, input.base, () => {
+        const held = store.getSpec(id);
+        return held?.humanNeeded === undefined ? undefined : answerFields(held);
+      });
+      const spec = store.getSpec(id);
       if (!spec) throw new Refusal('That spec no longer exists.');
       if (spec.humanNeeded === undefined) throw new Refusal(`"${spec.title}" is not marked "human needed".`);
       const given = isRecord(input.answers) ? input.answers : {};
@@ -277,6 +284,20 @@ export const specAgent: Agent = {
       let body = typeof input.body === 'string' ? cutText(input.body, 60_000) : undefined;
       let title: string | undefined = textOf(input, 'title', 200);
       const id = specIdOf(context.store, input);
+      // A drafted save of the web app, typed against `base`: a title or text that it leaves out stays as it is.
+      if (input.base !== undefined && input.title === undefined) title = undefined;
+      const checkDraft = (): void => {
+        if (input.base === undefined) return;
+        checkBase(context, input.base, () => {
+          const held = context.store.getSpec(id);
+          return held && specFields(held);
+        });
+        const held = context.store.getSpec(id);
+        if (!held) return;
+        const fields = specFields(held);
+        checkHidden(context, title === undefined ? undefined : fields.title, body === undefined ? undefined : fields.body);
+      };
+      checkDraft();
       const before = context.store.getSpec(id);
       const loaded = loadedText(input.loaded);
       // An editor that holds an older text: untouched, it keeps the stored text; typed in, the typed text is saved and marked.
@@ -287,15 +308,17 @@ export const specAgent: Agent = {
         else older = rawTextHash(typed) !== rawTextHash(before);
       }
       const column = typeof selected === 'string' ? selected : undefined;
-      const spec = await byHand(context, id, column, () =>
-        changeSpec(context, id, {
+      const spec = await byHand(context, id, column, () => {
+        // Again, in the same step as the write: a claim of the move may have been waited for.
+        checkDraft();
+        return changeSpec(context, id, {
           title,
           body,
           column,
           // Absent from the action: the stored dependencies stay as they are.
           dependencies: Array.isArray(input.dependencies) ? input.dependencies.filter((d): d is string => typeof d === 'string').map((d) => dependencyRef(context.store, d)) : undefined,
-        }),
-      );
+        });
+      });
       if (older && loaded && markOlderSave(context.store, id, loaded)) {
         const why = 'This spec changed elsewhere while you were editing; choose Keep mine or Take theirs.';
         context.store.log('spec', `saved "${spec.title}" from an editor with an older text, and marked it "conflict"`);

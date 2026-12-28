@@ -54,12 +54,19 @@ export interface Tool {
   inputSchema: ActionDef['input'];
 }
 
+/** The input of a tool that is an action: without the fields that only the web app's forms send. */
+function toolInput(input: ActionDef['input']): ActionDef['input'] {
+  const fields = Object.entries(input.properties ?? {});
+  if (!fields.some(([, schema]) => schema.internal)) return input;
+  return { ...input, properties: Object.fromEntries(fields.filter(([, schema]) => !schema.internal)) };
+}
+
 /** What `tools/list` answers. Throws when a tool has no schema in the registry. */
 export function toolList(actions: Record<string, ActionDef> = ACTIONS): Tool[] {
   const direct = Object.entries(DIRECT).map(([tool, action]): [string, ActionDef] => {
     const def = actions[action];
     if (!def) throw new Error(`no schema for the action ${action}`);
-    return [tool, def];
+    return [tool, { ...def, input: toolInput(def.input) }];
   });
   const bus = Object.entries(BUS_OPS).map(([tool, op]): [string, ActionDef] => [tool, op.def]);
   return [...Object.entries(TOOL_DEFS), ...direct, ...bus].map(([tool, def]) => ({ name: `${PREFIX}${tool}`, description: def.description, inputSchema: def.input }));

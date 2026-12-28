@@ -87,7 +87,7 @@ const columns = list(columnRow, 'Every column of the flow, in order (read them w
 const fromTab: Schema = { ...bool('Set by the Flow tab: the rounds are then those of `criticRoundsText`, 0 to 5, and `criticRounds` is ignored.'), internal: true };
 /** Sent by the Flow tab's ↑ and ↓; leave it out from the command line. */
 const shownColumns: Schema = { ...list(str('A column id.'), 'The columns the Flow tab shows: a move passes the others.'), internal: true };
-/** Sent by the web app's Flow and Agents tabs: what was on screen when the typing began. A save of another is refused. */
+/** Sent by the web app's forms: what was on screen when the typing began. A save of another is refused. */
 const base: Schema = { description: 'What the form was typed against; leave it out from the command line.', internal: true };
 const exampleColumns = [
   { id: 'backlog', title: 'Backlog', agentSel: ['none'], wip: '', closes: false },
@@ -109,7 +109,7 @@ export const ACTIONS: Record<string, ActionDef> = {
   'spec.edit': define('Opens the plain editor of a spec.', { id: specId }, { id: 's1' }, ['id']),
   'spec.save': define(
     'Saves the title, text, column and dependencies of a spec.',
-    { id: specId, title: str('The title.'), body: str('The text of the spec.'), column: picked(str('The id of the column.'), 'The column to move it to.'), dependencies: list(str('A spec: #12, 12 or s3.'), 'The specs it depends on.'), loaded },
+    { id: specId, title: str('The title.'), body: str('The text of the spec.'), column: picked(str('The id of the column.'), 'The column to move it to.'), dependencies: list(str('A spec: #12, 12 or s3.'), 'The specs it depends on.'), loaded, base },
     { id: 's1', title: 'Login', body: 'Nobody can sign in.' },
     ['id'],
     true,
@@ -123,7 +123,7 @@ export const ACTIONS: Record<string, ActionDef> = {
   'spec.archiveConfirm': define('Archives a spec.', { id: specId }, { id: 's1' }, ['id']),
   'spec.restore': define('Restores an archived spec to the first column.', { id: specId }, { id: 's1' }, ['id']),
   'spec.clear': define('Clears the "human needed" mark of a spec.', { id: specId }, { id: 's1' }, ['id']),
-  'spec.answer': define('Records the answers to the questions of a spec that waits for a person and clears its mark.', { id: specId, answers }, { id: 's1', answers: { q1: { pick: ['Yes'] } } }, ['id'], true),
+  'spec.answer': define('Records the answers to the questions of a spec that waits for a person and clears its mark.', { id: specId, answers, base }, { id: 's1', answers: { q1: { pick: ['Yes'] } } }, ['id'], true),
   'spec.doneFilter': define('Chooses what the Done column shows; only the display changes.', { mode: picked({ type: 'string', enum: DONE_MODES.map((mode) => mode.value) }, 'What Done shows.') }, { mode: '7days' }, ['mode']),
   'spec.traces': define('Reads the traces of a spec into its panel.', { id: specId }, { id: 's1' }, ['id']),
   'spec.traceCosts': define('Reads the traces of a spec with their costs.', { id: specId }, { id: 's1' }, ['id']),
@@ -222,7 +222,7 @@ export const ACTIONS: Record<string, ActionDef> = {
 
   // Settings and panels.
   'settings.open': define('Opens the Settings panel.', {}, {}),
-  'settings.save': define('Chooses the provider and model of the Ask box, agent drafts and agent screens on this machine.', { harness: picked({ type: 'string', enum: ['claude', 'anthropic-api'] }, 'The provider.'), model: str('The model; "" for its default; no spaces.', { maxLength: 100 }) }, { harness: 'claude', model: '' }, ['harness']),
+  'settings.save': define('Chooses the provider and model of the Ask box, agent drafts and agent screens on this machine.', { harness: picked({ type: 'string', enum: ['claude', 'anthropic-api'] }, 'The provider.'), model: str('The model; "" for its default; no spaces.', { maxLength: 100 }), base }, { harness: 'claude', model: '' }, ['harness']),
   'surface.close': define('Closes a panel.', { surfaceId: text('The id of the surface.') }, { surfaceId: 'health' }, ['surfaceId']),
   'doctor.run': define('Runs the checks of the Health panel.', {}, {}),
   'langfuse.open': define('Opens the Langfuse panel.', {}, {}),
