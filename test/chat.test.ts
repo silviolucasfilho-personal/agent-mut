@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { validateComponents } from '../src/a2ui/catalog.ts';
-import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
+import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { SurfaceView } from '../src/a2ui/markdown.ts';
 import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
@@ -20,6 +20,7 @@ import type { ChatMessage } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { TRACES_UNREADABLE } from '../src/langfuse-commands.ts';
 import { FakeGitHub, FakeLangfuseReader, FakeLlm, RecordingLangfuse, contentIn, settle, tempProject, tracesNamed, until, workspace } from './helpers.ts';
+import { written } from './written.ts';
 
 const statusOf = (surfaces: Surfaces): string => (surfaces.data(APP_SURFACE) as { status: string }).status;
 /** The status line of a refused request with this reason. */
@@ -562,17 +563,17 @@ test('at most five messages wait; the sixth is refused', async () => {
 });
 
 test('the Chat button opens one Chat panel beside the board; a second press keeps it, and surface.close closes it', async () => {
-  const { surfaces, act } = workspace();
+  const { store, surfaces, dashboard, act } = workspace();
   const created: string[] = [];
   surfaces.on('message', (message: ServerMessage) => {
     if ('createSurface' in message) created.push(message.createSurface.surfaceId);
   });
-  assert.match(renderMarkdown(viewOf(surfaces, APP_SURFACE), { actions: true }).markdown, /\[Chat → `chat\.open \{\}`\] · \[Settings → `settings\.open \{\}`\]/);
+  assert.match(written({ store, dashboard }, APP_SURFACE, { actions: true }),/\[Chat → `chat\.open \{\}`\] · \[Settings → `settings\.open \{\}`\]/);
   await act('chat.open');
   await act('chat.open');
   assert.deepEqual(created, [CHAT_SURFACE]);
   assert.ok(surfaces.has(APP_SURFACE));
-  assert.match(renderMarkdown(viewOf(surfaces, CHAT_SURFACE)).markdown, /^### Chat\n/);
+  assert.match(written({ store, dashboard }, CHAT_SURFACE), /^### Chat\n/);
   await act('surface.close', { surfaceId: CHAT_SURFACE });
   assert.equal(surfaces.has(CHAT_SURFACE), false);
 });
@@ -663,9 +664,9 @@ test('a change of the conversation outside the panel (as from `agent-mut act cha
 });
 
 test('the chat panel renders as Markdown with the messages in order, and with actions shows what Send, New conversation and the suggestions send', async () => {
-  const { store, surfaces, act } = workspace();
+  const { store, dashboard, act } = workspace();
   await act('chat.open');
-  const empty = renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown;
+  const empty = written({ store, dashboard }, CHAT_SURFACE, { actions: true });
   for (const text of CHAT_SUGGESTIONS) assert.ok(empty.includes(`[${text} → \`chat.send ${JSON.stringify({ text })}\`]`), text);
   assert.ok(empty.includes('[Send → `chat.send {"text":""}`] · [New conversation → `chat.new {}`]'));
 
@@ -673,7 +674,7 @@ test('the chat panel renders as Markdown with the messages in order, and with ac
   store.addChatMessage(message('assistant', '## Blocked\n\n- **Payments** waits.'));
   store.addChatMessage(message('user', 'And the other one?'));
   await settle();
-  const markdown = renderMarkdown(viewOf(surfaces, CHAT_SURFACE)).markdown;
+  const markdown = written({ store, dashboard }, CHAT_SURFACE);
   // The user's text is plain (escaped); the answer keeps its Markdown.
   const at = ['**You**', 'What is \\*blocked\\*?', '**agent-mut**', '## Blocked\n\n- **Payments** waits.', 'And the other one?'].map((part) => markdown.indexOf(part));
   assert.ok(at.every((index, i) => index >= 0 && (i === 0 || index > at[i - 1]!)), `out of order: ${at.join(', ')}`);
@@ -681,14 +682,14 @@ test('the chat panel renders as Markdown with the messages in order, and with ac
 });
 
 test('an answer that read something shows "Read: …" under it in the panel and in the Markdown render, kept after a restart; nothing when it read nothing', async () => {
-  const { store, surfaces, act } = workspace();
+  const { store, surfaces, dashboard, act } = workspace();
   await act('chat.open');
   store.addChatMessage(message('user', 'What does #92 ask for?'));
   store.addChatMessage({ ...message('assistant', 'Stripe.'), read: ['spec #92', 'comments of #92'] });
   store.addChatMessage({ ...message('assistant', 'Nothing else.'), read: [] });
   await settle();
   assert.deepEqual(panelOf(surfaces).chat.messages.map((m) => m.read), ['', 'Read: spec #92, comments of #92', '']);
-  const markdown = renderMarkdown(viewOf(surfaces, CHAT_SURFACE)).markdown;
+  const markdown = written({ store, dashboard }, CHAT_SURFACE);
   const at = ['Stripe.', '_Read: spec \\#92, comments of \\#92_', 'Nothing else.'].map((part) => markdown.indexOf(part));
   assert.ok(at.every((index, i) => index >= 0 && (i === 0 || index > at[i - 1]!)), `out of order: ${at.join(', ')}`);
   assert.equal(markdown.split('Read:').length, 2);
@@ -742,7 +743,7 @@ test('an answer with two proposals keeps them open on the message and shows two 
 
 test('chat.accept creates one spec in the first column with a create-spec step and a log line, without the editor; the card opens it; a second accept is refused', async () => {
   const fake = new RecordingLangfuse();
-  const { store, surfaces, act } = workspace({ llm: new FakeLlm([proposing('Export', 'Import')]), langfuse: fake });
+  const { store, surfaces, dashboard, act } = workspace({ llm: new FakeLlm([proposing('Export', 'Import')]), langfuse: fake });
   await act('chat.open');
   await act('chat.send', { text: 'Ideas?' });
   await act('chat.accept', { message: 1, proposal: 1 });
@@ -757,7 +758,7 @@ test('chat.accept creates one spec in the first column with a create-spec step a
   assert.deepEqual(store.chatMessages()[1]!.proposals![1], { title: 'Import', body: 'Build **Import**.', state: 'added', card: spec.id });
   const card = panelOf(surfaces).chat.messages[1]!.proposals[1]!;
   assert.deepEqual([card.open, card.added, card.state], [[], [{ label: `Added as ${spec.id}`, id: spec.id }], '']);
-  const markdown = renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown;
+  const markdown = written({ store, dashboard }, CHAT_SURFACE, { actions: true });
   assert.ok(markdown.includes(`[Added as ${spec.id} → \`spec.open {"id":"${spec.id}"}\`]`));
   await act('spec.open', { id: spec.id });
   assert.ok(surfaces.has(EDITOR_SURFACE));
@@ -980,7 +981,7 @@ test('the states of the proposals survive a restart', async () => {
 
 test('a proposal title with HTML is plain text in the panel and escaped in the Markdown render', async () => {
   const title = '<img src=x onerror=alert(1)>';
-  const { surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'One idea.', lookups: [], proposals: [{ title, body: 'Plain body.' }] }]) });
+  const { store, surfaces, dashboard, act } = workspace({ llm: new FakeLlm([{ reply: 'One idea.', lookups: [], proposals: [{ title, body: 'Plain body.' }] }]) });
   await act('chat.open');
   await act('chat.send', { text: 'Ideas?' });
   await settle();
@@ -988,18 +989,18 @@ test('a proposal title with HTML is plain text in the panel and escaped in the M
   const shown = view.components.find((c) => c.component === 'Text' && JSON.stringify(c.text) === JSON.stringify({ '@path': 'title' }))!;
   assert.equal(shown.plain, true);
   assert.equal(panelOf(surfaces).chat.messages[1]!.proposals[0]!.title, title);
-  const markdown = renderMarkdown(view).markdown;
+  const markdown = written({ store, dashboard }, CHAT_SURFACE);
   assert.ok(markdown.includes('#### \\<img src=x onerror=alert(1)\\>'));
   assert.doesNotMatch(markdown, /(^|[^\\])<img/);
 });
 
 test('the Markdown render with actions shows each proposal with its state and what its buttons send', async () => {
-  const { surfaces, act } = workspace({ llm: new FakeLlm([proposing('Export', 'Import')]) });
+  const { store, dashboard, act } = workspace({ llm: new FakeLlm([proposing('Export', 'Import')]) });
   await act('chat.open');
   await act('chat.send', { text: 'Ideas?' });
   await act('chat.dismiss', { message: 1, proposal: 1 });
   await settle();
-  const markdown = renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown;
+  const markdown = written({ store, dashboard }, CHAT_SURFACE, { actions: true });
   inOrder(markdown, [
     'Here is a plan.',
     '#### Export',
@@ -1014,11 +1015,11 @@ test('the Markdown render with actions shows each proposal with its state and wh
 
 test('in an empty conversation "I have an idea…" fills the field with "I have an idea: " and sends nothing', async () => {
   const llm = new FakeLlm();
-  const { store, surfaces, act } = workspace({ llm });
+  const { store, surfaces, dashboard, act } = workspace({ llm });
   await act('chat.open');
   assert.deepEqual(panelOf(surfaces).chat.ideas, [{ text: 'I have an idea…', fill: 'I have an idea: ' }]);
   const last = CHAT_SUGGESTIONS.at(-1)!;
-  const markdown = renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown;
+  const markdown = written({ store, dashboard }, CHAT_SURFACE, { actions: true });
   assert.ok(markdown.includes(`[${last} → \`chat.send ${JSON.stringify({ text: last })}\`] · [I have an idea… → \`chat.fill {"text":"I have an idea: "}\`]`));
   await act('chat.fill', { text: CHAT_IDEA.fill });
   await settle();
@@ -1098,7 +1099,7 @@ test('normalizeScreen: no or empty components give no screen; the title is trimm
 });
 
 test('an answer with a valid screen keeps it on the message, opens a generated surface at once without the loader, and shows Open screen', async () => {
-  const { store, surfaces, act } = workspace({ llm: new FakeLlm([showing(table, '  Specs in Review  ')]) });
+  const { store, surfaces, dashboard, act } = workspace({ llm: new FakeLlm([showing(table, '  Specs in Review  ')]) });
   const generating: number[] = [];
   surfaces.on('message', (message: ServerMessage) => {
     if ('updateDataModel' in message && message.updateDataModel.path === '/generating') generating.push(message.updateDataModel.value as number);
@@ -1117,7 +1118,7 @@ test('an answer with a valid screen keeps it on the message, opens a generated s
   // The user's message and an answer without a screen have no button.
   assert.deepEqual(panelOf(surfaces).chat.messages.map((m) => m.screen), [[], [{ message: 1, label: 'Open screen: Specs in Review' }]]);
   assert.deepEqual(validateComponents(viewOf(surfaces, CHAT_SURFACE).components, { requireRoot: true }), []);
-  const markdown = renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown;
+  const markdown = written({ store, dashboard }, CHAT_SURFACE, { actions: true });
   inOrder(markdown, ['The table lists the specs in Review.', 'Open screen: Specs in Review', '`chat.screen {"message":1}`']);
   // Kept with the conversation.
   assert.deepEqual(new Store(store.projectDir).chatMessages()[1]!.screen, { title: 'Specs in Review', components: table });
@@ -1260,7 +1261,7 @@ for (const from of ['chat', 'ask'] as const) {
 
 test('a run names its steps while it works, shows Stop and the step line in the panel and in text, and clears them at the end', async () => {
   const llm = new HeldLlm();
-  const { store, surfaces, act } = workspace({ llm });
+  const { store, surfaces, dashboard, act } = workspace({ llm });
   store.createSpec({ title: 'Payments', issue: 4 });
   const steps: string[] = [];
   store.on('change', () => {
@@ -1271,7 +1272,7 @@ test('a run names its steps while it works, shows Stop and the step line in the 
   const sending = act('chat.send', { text: 'What does #4 ask for?' });
   await settle();
   assert.equal(panelOf(surfaces).chat.answering, 'Asking the model…');
-  const live = renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown;
+  const live = written({ store, dashboard }, CHAT_SURFACE, { actions: true });
   assert.ok(live.includes('Asking the model…'), live);
   assert.ok(live.includes('[Stop → `chat.stop {}`]'), live);
   llm.release({ reply: '', lookups: [{ kind: 'spec', id: '4' }], proposals: [], screen: { title: '', components: [] } });
@@ -1285,12 +1286,12 @@ test('a run names its steps while it works, shows Stop and the step line in the 
   assert.equal(store.chatRun, undefined);
   assert.equal(panelOf(surfaces).chat.answering, '');
   assert.deepEqual(panelOf(surfaces).chat.stop, []);
-  assert.doesNotMatch(renderMarkdown(viewOf(surfaces, CHAT_SURFACE)).markdown, /Stop\]|Try again/);
+  assert.doesNotMatch(written({ store, dashboard }, CHAT_SURFACE), /Stop\]|Try again/);
 });
 
 test('Stop aborts the request, marks the answer stopped, applies and keeps nothing, and a response that comes late changes nothing', async () => {
   const llm = new HeldLlm();
-  const { store, surfaces, act } = workspace({ llm });
+  const { store, surfaces, dashboard, act } = workspace({ llm });
   await act('chat.open');
   const sending = act('chat.send', { text: 'Add a column Test after Build' });
   await settle();
@@ -1315,7 +1316,7 @@ test('Stop aborts the request, marks the answer stopped, applies and keeps nothi
   assert.equal(panel.chat.answering, '');
   assert.deepEqual(panel.chat.stop, []);
   assert.deepEqual(panel.chat.retry, []);
-  const text = renderMarkdown(viewOf(surfaces, CHAT_SURFACE)).markdown;
+  const text = written({ store, dashboard }, CHAT_SURFACE);
   assert.ok(text.includes('Stopped'));
   assert.doesNotMatch(text, /Failed|Try again/);
   // Nothing left to stop or to try again.
@@ -1328,7 +1329,7 @@ test('Stop aborts the request, marks the answer stopped, applies and keeps nothi
 
 test('a failed answer shows its message and Try again, which resends the same request once per press, without adding the message again', async () => {
   const llm = new HeldLlm();
-  const { store, surfaces, act } = workspace({ llm });
+  const { store, surfaces, dashboard, act } = workspace({ llm });
   await act('chat.open');
   const sending = act('chat.send', { text: 'What is blocked?' });
   await settle();
@@ -1343,7 +1344,7 @@ test('a failed answer shows its message and Try again, which resends the same re
   assert.equal(panel.chat.notice, '');
   assert.deepEqual(panel.chat.retry, [{ label: 'Try again' }]);
   assert.deepEqual(panel.chat.stop, []);
-  const text = renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown;
+  const text = written({ store, dashboard }, CHAT_SURFACE, { actions: true });
   assert.ok(text.includes('The model did not answer in time.'), text);
   assert.ok(text.includes('[Try again → `chat.retry {}`]'), text);
 
@@ -1385,7 +1386,7 @@ test('a screen that showGenerated rejects ends the answer as failed with the inv
   // The panel's data follows the store after a flush.
   await until(() => panelOf(surfaces).chat.retry.length > 0);
   assert.deepEqual(panelOf(surfaces).chat.retry, [{ label: 'Try again' }]);
-  assert.ok(renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown.includes('[Try again → `chat.retry {}`]'));
+  assert.ok(written({ store, dashboard }, CHAT_SURFACE, { actions: true }).includes('[Try again → `chat.retry {}`]'));
   // One press sends the same request once.
   dashboard.showGenerated = show;
   await act('chat.retry');

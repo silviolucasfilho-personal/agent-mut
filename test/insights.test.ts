@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { validateComponents } from '../src/a2ui/catalog.ts';
-import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
+import { surfacesOf } from '../src/a2ui/markdown.ts';
 import { Builder } from '../src/a2ui/protocol.ts';
 import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { INSIGHTS_EMPTY, insightsSections, insightsTab, insightsText } from '../src/agents/views/insights.ts';
@@ -12,6 +12,7 @@ import { appendLedgerLine, ledgerPath } from '../src/core/ledger.ts';
 import type { CallEntry, LedgerEntry, StepEntry } from '../src/core/ledger.ts';
 import { Store } from '../src/core/store.ts';
 import { settle, tempProject, workspace } from './helpers.ts';
+import { written } from './written.ts';
 
 const NOW = Date.UTC(2026, 0, 10, 12, 0);
 const H = 3_600_000;
@@ -209,7 +210,7 @@ interface InsightsView {
 }
 const view = (space: ReturnType<typeof workspace>): InsightsView => (space.surfaces.data(APP_SURFACE) as unknown as { insights: InsightsView }).insights;
 const tabMarkdown = (space: ReturnType<typeof workspace>): string =>
-  renderMarkdown(surfacesOf(space.surfaces.snapshot()).find((v) => v.surfaceId === APP_SURFACE)!, { tab: 'insights' }).markdown;
+  written(space, APP_SURFACE, { tab: 'insights' });
 const stepsLine = (space: ReturnType<typeof workspace>): string => view(space).sections[0]!.lines[0]!.text;
 
 test('the tab shows the six sections for a ledger with steps, and the empty sentence without', async () => {

@@ -16,6 +16,9 @@ import type { IssueTraceRow, QuietRead, TraceReads, TreeNode } from '../langfuse
 import { effectiveAssistant } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
+import { NO_FILES, answerState, chatPanelState, clockTime, specState } from './views/state.ts';
+import type { ChatPanelState, TracesState } from './views/state.ts';
+import type { HeldInterface, PanelState } from '../markdown/interface.ts';
 import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customizeScreen } from './views/custom.ts';
 import type { CustomScreen, CustomizeReply, CustomizeSession } from './views/custom.ts';
 import { applyChanges, resolveShows } from '../core/customize.ts';
@@ -34,6 +37,7 @@ import { specHistory } from '../core/specHistory.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
 import type { ActivityView } from './views/data.ts';
+import type { ChatHistoryState } from './views/state.ts';
 import { ARCHIVE_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, answerComponents, chatComponents, confirmArchiveComponents, editorComponents, langfuseComponents, settingsComponents, treeComponents } from './views/panels.ts';
 import type { EditorDeps } from './views/panels.ts';
 import { ACTIVITY_PAGE, agentNames } from '../core/activity.ts';
@@ -48,7 +52,8 @@ import { ViewStore, noSavedScreen, savedAtLabel, screenProblem, sourceLabel, uno
 import { SAVE_SCREEN_ACTION } from './actions/screen.ts';
 import type { ScreenEntry, ScreenSource } from '../core/views.ts';
 
-export { tracesChoiceLabel } from './views/app.ts';
+export { tracesChoiceLabel } from './harness.ts';
+export { CHAT_ANSWERING, CHAT_IDEA, CHAT_STOPPED_MARK, CHAT_SUGGESTIONS } from './views/state.ts';
 export { ARCHIVE_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, chatComponents };
 
 export const APP_SURFACE = 'app';
@@ -58,14 +63,6 @@ export const ANSWER_SURFACE = 'spec_answers';
 export const PANEL_NOT_OPEN = 'The panel of that spec is not open.';
 export const CHAT_SURFACE = 'chat';
 export const RUN_REPORT_SURFACE = 'run_report';
-/** The line under the last message of the chat panel while the chat answers. */
-export const CHAT_ANSWERING = 'agent-mut is answering…';
-/** The mark of a stopped answer in the chat panel and in text. */
-export const CHAT_STOPPED_MARK = 'Stopped';
-/** What an empty conversation offers to ask; each is sent as it is. */
-export const CHAT_SUGGESTIONS = ['What is blocked, and why?', 'What happened in the last run?', 'What should I look at next?', 'What did the last run cost?', 'Show the specs in Review as a table'];
-/** The last suggestion of an empty conversation: it fills the field with `fill` instead of sending. */
-export const CHAT_IDEA = { text: 'I have an idea…', fill: 'I have an idea: ' };
 /** What the Traces section and the tree panel show while Langfuse is being read. */
 export const READING_LANGFUSE = 'Reading from Langfuse…';
 export const GENERATED_PREFIX = 'gen_';
@@ -145,14 +142,10 @@ const traceRowData = (row: IssueTraceRow): JsonObject => ({
   open: `[Open](${row.url})`,
 });
 
-/** What the Files tab says when the project has no Markdown file. */
-export const NO_FILES = 'This project has no Markdown files.';
+export { NO_FILES };
 
 /** `/files` of the app: a list, or an open file with its text or the reason there is none. */
 const filesData = (part: JsonObject = {}): JsonObject => ({ rows: [], empty: '', open: [], document: [], error: '', ...part });
-
-/** A time as the activity log shows it: `14:03:12`. */
-const clockTime = (time: string): string => new Date(time).toLocaleTimeString('en-GB');
 
 export class Dashboard {
   private readonly store: Store;
@@ -534,11 +527,14 @@ export class Dashboard {
 
   /** Counts the openings and closings of the Langfuse panel: an answer for an earlier panel is dropped. */
   private langfuseOpened = 0;
+  /** Whether Langfuse was on when its panel was last opened. */
+  private langfuseOn = false;
   /** The number of the newest read of each kind (`prompts`, `push`, `traces`, `links`) of the Langfuse panel. */
   private readonly langfuseReads = new Map<string, number>();
 
   /** Opens the Langfuse panel with nothing read yet; with Langfuse off it holds the one sentence of `LANGFUSE_OFF`. */
   openLangfuse(on: boolean): void {
+    this.langfuseOn = on;
     this.langfuseOpened++;
     this.surfaces.create(LANGFUSE_SURFACE, langfuseComponents(on), langfusePanelData(on, READING_LANGFUSE));
     this.panelListener(['langfuse']);
@@ -648,6 +644,103 @@ export class Dashboard {
   /** The spec whose answer form is open. */
   get answeringSpec(): string | undefined {
     return this.answering && this.surfaces.has(ANSWER_SURFACE) ? this.answering : undefined;
+  }
+
+  // What `agent-mut render` is told of this process (`src/markdown/interface.ts`)
+
+  /**
+   * What is held here only: the header's texts, what the tabs are filtered by, and the open panels in the order they
+   * were opened, without their customizations. Generated screens and the screens of agents are not among them.
+   */
+  held(): HeldInterface {
+    const app = this.surfaces.data(APP_SURFACE) as unknown as {
+      info: string;
+      autoSync: string;
+      healthLabel: string;
+      status: string;
+      prompt: string;
+      roles: string;
+      agentDraft: Omit<NonNullable<HeldInterface['draft']>, 'harness'> & { harness: string[] };
+      files: { rows: Array<{ path: string }>; empty: string; open: Array<{ path: string }>; document: Array<{ content: string }>; error: string };
+    };
+    const { files, agentDraft } = app;
+    const [open] = files.open;
+    const [read] = files.document;
+    return {
+      info: app.info,
+      autoSync: app.autoSync,
+      health: app.healthLabel,
+      status: app.status,
+      prompt: app.prompt,
+      roles: app.roles,
+      admin: this.admin,
+      apiKeySet: this.apiKeySet,
+      draft: { ...agentDraft, harness: agentDraft.harness[0] ?? '' },
+      done: this.doneMode,
+      activity: this.activityView,
+      steps: { filter: this.stepsFilter, count: this.stepsCount },
+      period: this.insightsPeriod,
+      files: open
+        ? { path: open.path, error: files.error, ...(read ? { content: read.content } : {}) }
+        : { files: files.rows.map((row) => row.path), empty: files.empty, error: files.error },
+      panels: this.surfaces.ids().flatMap((id) => this.heldPanel(id) ?? []),
+    };
+  }
+
+  /** The panel of a surface with what it holds; undefined for a surface that is not a panel. */
+  private heldPanel(surfaceId: string): PanelState | undefined {
+    const data = this.surfaces.data(surfaceId) as unknown;
+    switch (surfaceId) {
+      case EDITOR_SURFACE: {
+        const spec = this.editing && this.store.getSpec(this.editing.id);
+        if (!spec) return undefined;
+        const { traces, conflictNote } = data as { traces: TracesState & { showCosts?: unknown[] }; conflictNote: string };
+        // The rows as read, not as a customization shows them; `showCosts` says that the last read listed rows.
+        const read = traces.showCosts?.length && this.readTraceRows?.id === spec.id ? (this.readTraceRows.rows as unknown as TracesState['rows']) : undefined;
+        return {
+          view: 'spec',
+          state: specState(this.store, spec, {
+            traceLink: this.traceLink,
+            traceUrl: this.traceUrl,
+            picker: this.deps.picker,
+            selected: this.deps.sel,
+            claimed: spec.issue !== undefined && this.claimedHere(spec.issue),
+            traces: this.traceReads && spec.issue !== undefined ? { ...traces, ...(read ? { rows: read } : {}) } : undefined,
+            conflictNote,
+          }),
+        };
+      }
+      case ANSWER_SURFACE: {
+        const spec = this.answering === undefined ? undefined : this.store.getSpec(this.answering);
+        return spec ? { view: 'answers', state: answerState(this.store, spec, this.traceUrl) } : undefined;
+      }
+      case CHAT_SURFACE: {
+        const { chat, input, saveName } = data as { chat: ChatPanelState; input: string; saveName: string };
+        return { view: 'chat', state: { ...chat, input, saveName } };
+      }
+      case TRACE_TREE_SURFACE: {
+        const { tree, trace } = data as { tree: { trace: string; text: string }; trace: Omit<Extract<PanelState, { view: 'traceTree' }>['state'], 'trace' | 'text'> };
+        return { view: 'traceTree', state: { ...trace, trace: tree.trace, text: tree.text } };
+      }
+      case HEALTH_SURFACE:
+        return { view: 'health', state: (data as { health: Extract<PanelState, { view: 'health' }>['state'] }).health };
+      case SETTINGS_SURFACE: {
+        const { harness, model, current } = (data as { settings: { harness: string[]; model: string; current: string } }).settings;
+        return { view: 'settings', state: { harness: harness[0] ?? '', model, current } };
+      }
+      case RUN_REPORT_SURFACE: {
+        const { id, runs, lines } = (data as { report: { id: string; runs: Extract<PanelState, { view: 'runReport' }>['state']['runs']; lines: Array<{ text: string }> } }).report;
+        return { view: 'runReport', state: { id, runs, lines: lines.map((line) => line.text) } };
+      }
+      case ARCHIVE_SURFACE: {
+        const { id } = (data as { spec: { id: string } }).spec;
+        return { view: 'archive', state: { id, title: this.store.getSpec(id)?.title ?? '' } };
+      }
+      case LANGFUSE_SURFACE:
+        return { view: 'langfuse', state: { ...(data as Extract<PanelState, { view: 'langfuse' }>['state']), on: this.langfuseOn } };
+      default:
+        return undefined;
+    }
   }
 
   // Activity tab
@@ -1037,7 +1130,7 @@ export class Dashboard {
     this.refreshChatPanel();
   }
 
-  private historyData(): JsonObject {
+  private historyData(): ChatHistoryState {
     if (!this.historyOpen) return { rows: [], empty: '' };
     const list = this.store.chatList();
     return {
@@ -1445,60 +1538,14 @@ export class Dashboard {
     return { messages: this.store.chatMessages().map((m) => ({ who: m.role, text: m.text, time: m.time })), busy: this.store.chatBusy };
   }
 
-  /**
-   * The conversation as the chat panel shows it: who wrote each message and when, its text as `plain` (the user's)
-   * or `markdown` (the answer) with the other one empty, `read` ("Read: spec #92, …" or empty), `screen` (the
-   * *Open screen* button of an answer with a screen, or empty), the proposals of an answer, the answering line, and
-   * the suggestions while it is empty. A message and a proposal are named by their index in the stored conversation,
-   * as `chat.accept`, `chat.dismiss` and `chat.screen` look them up.
-   */
+  /** The conversation as the chat panel shows it (`chatPanelState`), with what only this process knows. */
   private chatPanelData(): JsonObject {
-    const messages = this.store.chatMessages();
-    const first = this.store.flow.columns[0]?.title ?? 'Backlog';
-    const run = this.store.chatRun;
-    return {
-      messages: messages.map((m, index) => {
-        const user = m.role === 'user';
-        const read = m.read && m.read.length > 0 ? `Read: ${m.read.join(', ')}` : '';
-        const proposals = (m.proposals ?? []).map((p, at) => ({
-          title: p.title,
-          body: p.body,
-          open: p.state === 'open' ? [{ message: index, proposal: at, add: p.operation ? 'Apply' : `Add to ${first}` }] : [],
-          added:
-            p.state === 'added' && p.card
-              ? [{ label: `Added as ${p.card}`, id: p.card }]
-              : p.state === 'applied' && p.link?.kind === 'spec' && p.link.id
-                ? [{ label: `Open ${p.link.id}`, id: p.link.id }]
-                : [],
-          agentLink: p.state === 'applied' && p.link?.kind === 'agent' && p.link.id ? [{ label: `Open the agent ${p.link.id}`, name: p.link.id }] : [],
-          state: p.state === 'dismissed' ? 'Dismissed' : p.state === 'applied' ? (p.result ?? 'Applied') : '',
-        }));
-        const screen = m.screen ? [{ message: index, label: `Open screen: ${m.screen.title}` }] : [];
-        // Under an answer with a generated screen: Save screen, which asks for a name here without opening the screen.
-        const save = m.screen ? [{ message: index }] : [];
-        // Under an answer that opened a saved screen: Open "<name>" and a line that says it is a saved screen.
-        const opened = m.opened ? [{ id: m.opened.id, label: `Open "${m.opened.name}"`, note: 'This is a saved screen.' }] : [];
-        return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text, about: m.about?.label ?? '', read, screen, save, opened, proposals };
-      }),
-      // The chip of what the next message is about; empty when it was removed or nothing is known.
-      context: !this.contextRemoved.has('') && this.chatContext() ? [{ label: this.chatContext()!.label }] : [],
-      // The name prompt of the Save screen that was pressed.
-      saveAs: this.savingScreen !== undefined ? [{ message: this.savingScreen }] : [],
-      // The saved screens as one-click buttons under the conversation; none when no screen is saved.
+    return chatPanelState(this.store, {
+      context: this.contextRemoved.has('') ? undefined : this.chatContext()?.label,
+      saveAs: this.savingScreen,
       screens: this.screenSuggestions(),
       history: this.historyData(),
-      // The live step line (a chat that answers without a run, from outside, keeps the general caption), Stop while it
-      // runs, the notice of a stopped answer, and Try again after a failed one, whose failure message is its answer in
-      // the conversation. All read the store's run.
-      answering: run?.state === 'running' ? `${run.step}…` : this.store.chatBusy && !run ? CHAT_ANSWERING : '',
-      stop: run?.state === 'running' ? [{ label: 'Stop' }] : [],
-      notice: run?.state === 'stopped' ? CHAT_STOPPED_MARK : '',
-      retry: run?.state === 'failed' && !this.store.chatBusy ? [{ label: 'Try again' }] : [],
-      // The messages that wait for the answer, one line each; the user's own text, shown as plain text.
-      queued: this.store.chatQueue.map((text) => `Queued: ${text.length > 80 ? `${text.slice(0, 79)}…` : text}`.replace(/\s+/g, ' ')).join('\n'),
-      suggestions: messages.length === 0 ? CHAT_SUGGESTIONS.map((text) => ({ text })) : [],
-      ideas: messages.length === 0 ? [CHAT_IDEA] : [],
-    };
+    });
   }
 
   // Components

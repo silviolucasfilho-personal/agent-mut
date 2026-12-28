@@ -7,25 +7,43 @@ import { request } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import { logDetail, refusedRequest, unexpectedFailure } from '../core/failures.ts';
 import type { ActionReport } from '../server.ts';
-import { surfacesOf } from '../a2ui/markdown.ts';
-import { getPointer } from '../a2ui/protocol.ts';
 import type { Json, ServerMessage } from '../a2ui/protocol.ts';
-import { APP_SURFACE } from '../agents/dashboard.ts';
+import type { BoardState } from '../agents/views/state.ts';
+import type { InterfaceState } from '../markdown/interface.ts';
 import type { LedgerEntry } from '../core/ledger.ts';
 import type { Origin } from '../core/store.ts';
 
-/** The surfaces of the workspace running for this project on `port`, if there is one. */
-export async function liveSnapshot(port: number, projectDir: string): Promise<ServerMessage[] | undefined> {
+/** What a command says when the running workspace was started before it could give its state. */
+export const OLDER_WORKSPACE = 'The running workspace is of an earlier version of agent-mut: restart it, then try again.';
+
+/** The surfaces of a running workspace and, when asked for, the state of its interface. */
+export interface LiveWorkspace {
+  messages: ServerMessage[];
+  /** Missing from a workspace of an earlier version. */
+  view?: InterfaceState | undefined;
+}
+
+async function readSnapshot(port: number, projectDir: string, query: string, timeout: number): Promise<LiveWorkspace | undefined> {
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/a2ui/snapshot`, { signal: AbortSignal.timeout(1500) });
+    const response = await fetch(`http://127.0.0.1:${port}/a2ui/snapshot${query}`, { signal: AbortSignal.timeout(timeout) });
     if (!response.ok) return undefined;
-    const body = (await response.json()) as { project?: unknown; messages?: unknown };
+    const body = (await response.json()) as { project?: unknown; messages?: unknown; view?: InterfaceState };
     // Another project's workspace may be listening on this port.
     if (typeof body.project !== 'string' || realpathSync(body.project) !== realpathSync(projectDir)) return undefined;
-    return Array.isArray(body.messages) ? (body.messages as ServerMessage[]) : undefined;
+    return Array.isArray(body.messages) ? { messages: body.messages as ServerMessage[], view: body.view } : undefined;
   } catch {
     return undefined;
   }
+}
+
+/** The surfaces of the workspace running for this project on `port`, if there is one. */
+export async function liveSnapshot(port: number, projectDir: string): Promise<ServerMessage[] | undefined> {
+  return (await readSnapshot(port, projectDir, '', 1500))?.messages;
+}
+
+/** As `liveSnapshot`, with the state of the interface, which takes longer to build on a large board. */
+export async function liveWorkspace(port: number, projectDir: string): Promise<LiveWorkspace | undefined> {
+  return await readSnapshot(port, projectDir, '?view=1', 5000);
 }
 
 /** The step ledger of the workspace running for this project on `port`, if there is one. */
@@ -176,36 +194,20 @@ export function workingLines(lines: BoardLine[]): string[] {
   return lines.flatMap((line) => line.specs.filter((spec) => spec.working && spec.progress).map((spec) => `  ${spec.ref}  ${spec.progress}`));
 }
 
-/** The board as the running workspace shows it. */
-export function liveBoard(live: ServerMessage[]): BoardLine[] {
-  const data = surfacesOf(live).find((view) => view.surfaceId === APP_SURFACE)?.dataModel ?? {};
-  const columns = getPointer(data, '/flow/columns');
-  const board = getPointer(data, '/board');
-  const cardsOf = (id: string): Json[] => {
-    const cards = board && typeof board === 'object' && !Array.isArray(board) ? board[id] : undefined;
-    return Array.isArray(cards) ? cards : [];
-  };
-  const text = (value: Json | undefined): string => (typeof value === 'string' ? value : '');
-  return (Array.isArray(columns) ? columns : []).map((column) => {
-    const c = column as { [key: string]: Json };
-    const selected = Array.isArray(c.agentSel) ? text(c.agentSel[0]) : '';
-    return {
-      column: text(c.title),
-      agent: selected && selected !== 'none' ? selected : undefined,
-      specs: cardsOf(text(c.id)).map((card) => {
-        const k = card as { [key: string]: Json };
-        const state = text(k.state);
-        return {
-          ref: text(k.ref),
-          title: text(k.title),
-          dirty: state === 'not shared',
-          working: state === 'agent working',
-          waiting: state.startsWith('human needed') ? state : undefined,
-          ...(text(k.progress) ? { progress: text(k.progress) } : {}),
-        };
-      }),
-    };
-  });
+/** The board as the running workspace shows it, with its filter of the Done column. */
+export function liveBoard(board: BoardState): BoardLine[] {
+  return board.columns.map((column) => ({
+    column: column.title,
+    agent: column.agent || undefined,
+    specs: column.cards.map(({ ref, title, state, progress }) => ({
+      ref,
+      title,
+      dirty: state === 'not shared',
+      working: state === 'agent working',
+      waiting: state.startsWith('human needed') ? state : undefined,
+      ...(progress ? { progress } : {}),
+    })),
+  }));
 }
 
 export async function stdinText(): Promise<string> {

@@ -74,7 +74,7 @@ All are also restored from the window's view state after a reload or a restart.
 The chat refuses a request to customize the chat, Settings, Health, Langfuse, the run report, the trace tree or the spec
 panel ("spec panel", "spec editor" or "spec dialog") by name. The header, the status line and the Ask box never had a
 Customize control. A stored customization of one of these panels (for the spec panel `spec-editor`, `answers` and
-`archive`) is not applied in the browser; `agent-mut render` still applies it.
+`archive`) is applied neither in the browser nor by `agent-mut render`; its file stays as it is.
 
 ## The host mark
 
@@ -155,16 +155,37 @@ There is no "iteration panel" in the code: an iteration is started and ended in 
 
 - **Automatic sync** (`editing` in `src/server.ts`): leaves the spec alone while a browser is connected.
 - **Unmarked chat requests** (`Dashboard.chatContext` without a name): `chat.send` of `agent-mut act`, `agent-mut chat`
-  and MCP, and the context line of the server's chat surface (`agent-mut render`).
+  and MCP, and the context line of the server's chat panel (which `agent-mut render` writes).
 - **Customize** (`Dashboard.customizeAbout`): the hand-off to the chat from the `spec-editor` or `answers` screen.
 - **Unmarked spec actions:** the dependency picker's `PANEL_NOT_OPEN` guard, the unsaved dependencies of `spec.keepMine`
   and `takeTheirs`, and `spec.traces` and `spec.traceCosts`.
 - **`surface.close` with `context.spec`** and a host `spec.answer`: they close the server's panel only when it shows that
   spec.
-- **The server's own panels**, for `agent-mut render`: their progress, history, traces, views and conflict note.
+- **`agent-mut render`, `agent-mut status` and the MCP render tool** (`Dashboard.held`): which panels are open and, for
+  the spec panel, the picker, the traces read and the conflict note (see below).
 
 `tellSpec` (`web/renderer.js`) is still there, against the spec of part 3d, which asked to remove it: it opens and closes
 the server's copy after a restart, a dependency link and a close, which automatic sync goes by. The chat no longer needs it.
+
+## What `agent-mut render` shows
+
+`src/markdown/` writes the header, the tabs and the panels from the workspace's state, with the functions of
+`src/agents/views/state.ts` that the areas of the JSON API use. `Dashboard.held` hands it what only the running process
+knows. The Screens tab, saved and generated screens and agent screens are still converted from the server's components
+(`src/a2ui/markdown.ts`, joined in `src/cli/written.ts`).
+
+The panels are the server's copy, not the state of a browser window:
+
+| In a browser window | `agent-mut render` |
+|---|---|
+| the chat or Settings opens or closes | no change: the window tells the server nothing |
+| Health, Langfuse, the trace tree or the run report opens | shows it: what the window sends to read it also opens the server's copy |
+| Health, Langfuse, the trace tree or the run report closes | still shows it, until `agent-mut act surface.close` or a restart |
+| the spec panel or the answer form opens or closes | follows (`tellSpec`); a close counts only while the server shows that spec |
+| the archive confirmation opens or closes | no change: none is created for the host |
+
+A message of the Ask box that is accepted opens the server's chat, so `render` shows the chat from then on. With several
+windows, the server's copy is what the last one that told it something left.
 
 ## What A2UI still draws in the browser
 

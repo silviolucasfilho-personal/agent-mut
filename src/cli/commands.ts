@@ -15,9 +15,11 @@ import { renderReport, runReportData } from '../agents/run-report.ts';
 import { ACTIVITY_PAGE, activityLines, parseActivity } from '../core/activity.ts';
 import { endIteration, iterationStatus, startIteration } from '../core/iteration.ts';
 import { filterEntries, formatEntries, parseWhole } from '../core/ledger.ts';
-import { DEFAULT_STEPS_FILTER, STEPS_EMPTY, STEPS_NO_MATCH, STEPS_PAGE, buildStepsView, stepsMarkdown } from '../core/stepsView.ts';
+import { DEFAULT_STEPS_FILTER, STEPS_EMPTY, STEPS_NO_MATCH, STEPS_PAGE, buildStepsView } from '../core/stepsView.ts';
 import type { LedgerFilter } from '../core/ledger.ts';
-import { historyMarkdown, recordedSince, specHistory } from '../core/specHistory.ts';
+import { recordedSince, specHistory } from '../core/specHistory.ts';
+import { historyTableMarkdown } from '../markdown/spec.ts';
+import { stepsTableMarkdown } from '../markdown/tabs.ts';
 import { insightsJson } from '../core/insights.ts';
 import { insightsText } from '../agents/views/insights.ts';
 import type { Store } from '../core/store.ts';
@@ -30,14 +32,13 @@ import { connectProject, describeReport, syncAll } from '../github/sync.ts';
 import { flushOutbox } from '../github/outbox.ts';
 import { createApp, runAndReport } from '../server.ts';
 import type { ActionReport, App } from '../server.ts';
-import { renderMarkdown, resolveRefs, surfacesOf } from '../a2ui/markdown.ts';
+import { resolveRefs, surfacesOf } from '../a2ui/markdown.ts';
 import type { SurfaceView } from '../a2ui/markdown.ts';
 import { getPointer } from '../a2ui/protocol.ts';
 import type { Json, JsonObject } from '../a2ui/protocol.ts';
 import { ANSWER_SURFACE, APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE } from '../agents/dashboard.ts';
 import { showHealth } from '../agents/actions/doctor.ts';
 import { openLangfusePanel } from '../agents/actions/langfuse.ts';
-import { HISTORY_SECTION } from '../agents/views/panels.ts';
 import { pushPrompts, promptStatus } from '../agents/prompts.ts';
 import { instructionsCopy } from '../agents/instructions.ts';
 import { stepRecorder } from '../agents/step-trace.ts';
@@ -47,7 +48,9 @@ import { showCommand, tracesCommand, webCommand } from '../langfuse-commands.ts'
 import type { CommandResult } from '../langfuse-commands.ts';
 import type { OPTIONS } from './help.ts';
 import { anthropicApi } from './connect.ts';
-import { liveBoard, liveSnapshot, liveSteps, postAction, printBoard, sendAction, stdinText, workingLines } from './live.ts';
+import { OLDER_WORKSPACE, liveBoard, liveSnapshot, liveSteps, liveWorkspace, postAction, printBoard, sendAction, stdinText, workingLines } from './live.ts';
+import type { LiveWorkspace } from './live.ts';
+import { writtenSurfaces } from './written.ts';
 import { closeNames } from './actions.ts';
 import { fail, failError, failedStatus, inputReason, printStatus, refuse, showDetail } from './report.ts';
 import { logDetail, refusedRequest, unexpectedFailure } from '../core/failures.ts';
@@ -432,6 +435,10 @@ export async function specNew(ctx: CommandContext): Promise<number> {
 export async function render(ctx: CommandContext): Promise<number> {
   const { values, port, store, github, langfuse, langfuseReader, newLlm } = ctx;
   const local = (): App => createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse });
+  const read = (app: App): LiveWorkspace => ({ messages: app.surfaces.snapshot(), view: app.view() });
+  let shown: LiveWorkspace;
+  // The surfaces that are printed (all without it), and those of `shown`, whose data `--data` reads.
+  let only: string[] | undefined;
   let views: SurfaceView[];
   let source: string;
   let history: string | undefined;
@@ -447,12 +454,11 @@ export async function render(ctx: CommandContext): Promise<number> {
     if (!spec) return refuse(`There is no spec "${values.spec}". Use its issue number (6, or '#6' in quotes) or, on this machine, its id (s3).`);
     const app = local();
     app.runtime.context.dashboard.openSpec(spec.id);
-    views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === EDITOR_SURFACE || view.surfaceId === ANSWER_SURFACE);
+    shown = read(app);
+    only = [EDITOR_SURFACE, ANSWER_SURFACE];
     // The History section is printed as a table after the panel, from the same rows, instead of as the panel draws it.
-    if (values.data === undefined) {
-      views = views.map(withoutHistory);
-      history = `#### History\n\n${historyMarkdown(specHistory(store.steps(), spec.id))}`;
-    }
+    shown.view!.panels = shown.view!.panels.map((panel) => (panel.view === 'spec' ? { ...panel, state: { ...panel.state, history: undefined } } : panel));
+    history = historyTableMarkdown(specHistory(store.steps(), spec.id));
     source = `spec ${spec.id}, read from .agent-mut`;
   } else if (values.screen !== undefined) {
     // A saved screen is read from its file and shown with the current data, as the Screens tab opens it: no model is
@@ -465,7 +471,8 @@ export async function render(ctx: CommandContext): Promise<number> {
     } catch (error) {
       return failError(error, { changed: { outcome: 'nothing' } });
     }
-    views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === surfaceId);
+    shown = read(app);
+    only = [surfaceId];
     source = `the saved screen "${name}", read from .agent-mut/views/screens`;
   } else if (values.file !== undefined || (values.tab?.trim().toLowerCase() === 'files' && values.surface === undefined)) {
     // The files are read here, with the checks of the web app, so that no file opens in somebody's browser.
@@ -474,65 +481,58 @@ export async function render(ctx: CommandContext): Promise<number> {
     const problem = values.file !== undefined ? dashboard.openFile(values.file) : dashboard.listFiles();
     if (problem) return refuse(problem);
     tab ??= 'Files';
-    views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === APP_SURFACE);
+    shown = read(app);
+    only = [APP_SURFACE];
     source = values.file !== undefined ? 'the file, read from the project' : 'the files of the project';
   } else if (values.tab?.trim().toLowerCase() === 'steps' && values.data === undefined && values.surface === undefined) {
     // The filters are the workspace's, in memory: here none, and the first 50 rows, as a table.
     const view = buildStepsView(store.steps(), DEFAULT_STEPS_FILTER, STEPS_PAGE);
-    process.stdout.write(`## Steps\n\n${stepsMarkdown(view)}\n\n_read from .agent-mut, with no filters_\n`);
+    process.stdout.write(`${stepsTableMarkdown(view)}\n\n_read from .agent-mut, with no filters_\n`);
     return 0;
   } else {
-    const live = await liveSnapshot(port, store.projectDir);
-    views = surfacesOf(live ?? local().surfaces.snapshot());
+    const live = await liveWorkspace(port, store.projectDir);
+    shown = live ?? read(local());
     source = live ? `live from http://127.0.0.1:${port}` : 'read from .agent-mut (the workspace is not running)';
-    if (values.surface !== undefined) views = views.filter((view) => view.surfaceId === values.surface);
+    only = values.surface === undefined ? undefined : [values.surface];
+    const has = (): boolean => surfacesOf(shown.messages).some((view) => only === undefined || only.includes(view.surfaceId));
     // The chat is read from the files when its panel is not open, so that looking at it opens no panel in a browser.
-    if (views.length === 0 && values.surface === CHAT_SURFACE) {
+    if (!has() && values.surface === CHAT_SURFACE) {
       const app = local();
       app.runtime.context.dashboard.openChat();
-      views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === CHAT_SURFACE);
+      shown = read(app);
       source = 'the current conversation, read from .agent-mut';
     }
     // The Health panel when it is not open: its empty state, with *Check again*. Nothing is checked and no panel opens in a browser.
-    if (views.length === 0 && values.surface === HEALTH_SURFACE) {
+    if (!has() && values.surface === HEALTH_SURFACE) {
       const app = local();
       showHealth(app.runtime.context, true);
-      views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === HEALTH_SURFACE);
+      shown = read(app);
       source = 'the Health panel is not open; `agent-mut act doctor.run` runs the checks';
     }
     // The Langfuse panel when it is not open: as it opens, with the prompt status and the links read; no trace is read.
-    if (views.length === 0 && values.surface === LANGFUSE_SURFACE) {
+    if (!has() && values.surface === LANGFUSE_SURFACE) {
       const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined });
       await openLangfusePanel(app.runtime.context);
-      views = surfacesOf(app.surfaces.snapshot()).filter((view) => view.surfaceId === LANGFUSE_SURFACE);
+      shown = read(app);
       source = 'the Langfuse panel is not open; `agent-mut act langfuse.traces \'{"issue":"N"}\'` searches the traces';
     }
-    if (views.length === 0) return refuse(`There is no surface "${values.surface}".`);
+    if (!has()) return refuse(`There is no surface "${values.surface}".`);
   }
+  views = surfacesOf(shown.messages).filter((view) => only === undefined || only.includes(view.surfaceId));
   if (values.data !== undefined) {
     const value = getPointer(views[0]!.dataModel, values.data);
     if (value === undefined) return refuse(`There is no data at ${values.data}.`);
     process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
     return 0;
   }
-  const rendered = views.map((view) => ({ view, ...renderMarkdown(view, { tab, actions: values.actions }) }));
-  if (tab !== undefined && !rendered.some((item) => item.tabFound)) return refuse(`There is no tab "${tab}".`);
+  if (!shown.view) return refuse(OLDER_WORKSPACE);
   // With a tab asked for, the panels beside the main surface are left out.
-  const shown = tab === undefined ? rendered : rendered.filter((item) => item.tabFound);
-  const parts = shown.map((item) =>
-    item.view.surfaceId === APP_SURFACE || shown.length === 1 ? item.markdown : `---\n\n**Panel \`${item.view.surfaceId}\`**\n\n${item.markdown}`,
-  );
+  const written = writtenSurfaces(shown.messages, shown.view, { tab, actions: values.actions, only });
+  if (tab !== undefined && written.length === 0) return refuse(`There is no tab "${tab}".`);
+  const parts = written.map((item) => (item.surface === APP_SURFACE || written.length === 1 ? item.markdown : `---\n\n**Panel \`${item.surface}\`**\n\n${item.markdown}`));
   if (history !== undefined) parts.push(history);
   process.stdout.write(`${parts.join('\n\n')}\n\n_${source}_\n`);
   return 0;
-}
-
-/** A surface without the Spec panel's History section, which `render --spec` prints as a table of its own. */
-function withoutHistory(view: SurfaceView): SurfaceView {
-  const components = view.components.map((component) =>
-    component.id === 'root' && Array.isArray(component.children) ? { ...component, children: component.children.filter((child) => child !== HISTORY_SECTION) } : component,
-  );
-  return { ...view, components };
 }
 
 /**
@@ -661,7 +661,9 @@ export async function run(ctx: CommandContext): Promise<number> {
   const refusal = inputRefusal(`run.${verb}`, context);
   if (refusal) return refuse(inputReason(refusal));
   if (values['dry-run'] && verb !== 'status') return await dryRunCommand(ctx, `run.${verb}`, context);
-  const live = await liveSnapshot(port, store.projectDir);
+  // Only `status` prints from the view, which takes longer to build: `start` and `stop` do not read it.
+  const live: LiveWorkspace | undefined =
+    verb === 'status' ? await liveWorkspace(port, store.projectDir) : await liveSnapshot(port, store.projectDir).then((messages) => messages && { messages });
   if (live) {
     // The running workspace owns the run: start, stop and status are its actions.
     const { report, error } = await postAction(port, APP_SURFACE, `run.${verb}`, context);
@@ -671,7 +673,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     }
     const code = printStatus(report);
     // What each working agent is doing now, from the board as the workspace shows it: only it knows.
-    if (verb === 'status') for (const line of workingLines(liveBoard(live))) process.stdout.write(`${line}\n`);
+    if (verb === 'status' && live.view) for (const line of workingLines(liveBoard(live.view.board))) process.stdout.write(`${line}\n`);
     return code;
   }
   // A run is a peer of its own.
@@ -844,9 +846,10 @@ export async function insightsCommand(ctx: CommandContext): Promise<number> {
 
 export async function status(ctx: CommandContext): Promise<number> {
   const { port, store } = ctx;
-  const live = await liveSnapshot(port, store.projectDir);
+  const live = await liveWorkspace(port, store.projectDir);
   if (live) {
-    printBoard(liveBoard(live));
+    if (!live.view) return refuse(OLDER_WORKSPACE);
+    printBoard(liveBoard(live.view.board));
     return 0;
   }
   printBoard(

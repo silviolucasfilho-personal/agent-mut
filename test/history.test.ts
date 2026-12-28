@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
+import { surfacesOf } from '../src/a2ui/markdown.ts';
 import { ANSWER_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
 import { validateComponents } from '../src/a2ui/catalog.ts';
 import { HISTORY_EMPTY, HISTORY_LEDGER_EMPTY, historyMarkdown, outcomeTone, specHistory, totalsLine } from '../src/core/specHistory.ts';
 import { settle, workspace } from './helpers.ts';
+import { written } from './written.ts';
 
 const at = (minute: number): string => new Date(Date.UTC(2026, 0, 1, 10, minute)).toISOString();
 
@@ -139,14 +140,14 @@ test('the History section shows the rows and the totals, and the empty state wit
   assert.deepEqual(shown.rows.map((row) => row.tone), ['warn', 'warn', 'ok']);
   const editor = surfacesOf(space.surfaces.snapshot()).find((view) => view.surfaceId === EDITOR_SURFACE)!;
   assert.ok(editor.components.some((c) => c.component === 'Badge' && JSON.stringify(c.tone) === '{"@path":"tone"}'));
-  const markdown = renderMarkdown(editor).markdown;
+  const markdown = written(space, EDITOR_SURFACE);
   // Above the comments.
   assert.ok(markdown.indexOf('#### History') < markdown.indexOf('#### Discussion on GitHub'));
 
   space.dashboard.openEditor(other.id);
   const since = 'Recorded since 2026-01-01 10:00:00 UTC';
   assert.deepEqual({ ...history(space), rows: history(space).rows.length }, { totals: '', since, empty: HISTORY_EMPTY, rows: 0, last: [] });
-  const otherMarkdown = renderMarkdown(surfacesOf(space.surfaces.snapshot()).find((view) => view.surfaceId === EDITOR_SURFACE)!).markdown;
+  const otherMarkdown = written(space, EDITOR_SURFACE);
   assert.ok(otherMarkdown.indexOf(since) >= 0 && otherMarkdown.indexOf(since) < otherMarkdown.indexOf(HISTORY_EMPTY));
   assert.doesNotMatch(otherMarkdown, /No agent has worked/);
   assert.deepEqual(validateComponents(surfacesOf(space.surfaces.snapshot()).find((view) => view.surfaceId === EDITOR_SURFACE)!.components, { requireRoot: true }), []);
@@ -157,7 +158,7 @@ test('with an empty ledger the History section says that steps are recorded from
   const spec = space.store.createSpec({ title: 'Login' });
   space.dashboard.openEditor(spec.id);
   assert.deepEqual({ ...history(space), rows: history(space).rows.length }, { totals: '', since: '', empty: HISTORY_LEDGER_EMPTY, rows: 0, last: [] });
-  const markdown = renderMarkdown(surfacesOf(space.surfaces.snapshot()).find((view) => view.surfaceId === EDITOR_SURFACE)!).markdown;
+  const markdown = written(space, EDITOR_SURFACE);
   assert.ok(markdown.includes(HISTORY_LEDGER_EMPTY));
   assert.doesNotMatch(markdown, /Recorded since|No agent has worked/);
 });
@@ -198,7 +199,7 @@ test('the answer form of a spec waiting for a person shows the last step under t
   const last = history(space, ANSWER_SURFACE).last;
   assert.equal(last.length, 1);
   assert.deepEqual([last[0]!.agent, last[0]!.outcome, last[0]!.reason], ['spec-writer', 'human-needed', 'Which provider?']);
-  const markdown = renderMarkdown(surfacesOf(space.surfaces.snapshot()).find((view) => view.surfaceId === ANSWER_SURFACE)!).markdown;
+  const markdown = written(space, ANSWER_SURFACE);
   assert.ok(markdown.indexOf('Why: Which provider?') < markdown.indexOf('`human-needed`'));
   // A later step replaces the row while the form is open.
   space.store.appendStep(step({ spec: spec.id, time: at(2), agent: 'planner', outcome: 'blocked', reason: 'budget' }));

@@ -33,6 +33,8 @@ import { stepRecorder, traceRepo } from './agents/step-trace.ts';
 import { traceSession } from './trace-step.ts';
 import { DEFAULT_CONTENT_MODE, describeContentMode } from './trace-content.ts';
 import { originOf } from './core/activity.ts';
+import { interfaceState } from './markdown/interface.ts';
+import type { InterfaceState } from './markdown/interface.ts';
 import { refusedRequest } from './core/failures.ts';
 import type { ChangeKind, Spec, Store } from './core/store.ts';
 import { AutoSync } from './github/autosync.ts';
@@ -65,6 +67,8 @@ export interface App {
   server: Server;
   runtime: Runtime;
   surfaces: Surfaces;
+  /** The state of the interface as it is now, for the Markdown view (`src/markdown/`). */
+  view(): InterfaceState;
 }
 
 function readBody(request: IncomingMessage): Promise<string> {
@@ -270,6 +274,8 @@ export function createApp(options: {
     langfuseOn: () => langfuse.enabled,
   };
 
+  const view = (): InterfaceState => interfaceState(store, dashboard.held(), dashboard.clock());
+
   // The server acts on GitHub and runs the model for whoever can post to it, so it
   // only answers requests addressed to this machine: a web page elsewhere cannot
   // reach it through DNS rebinding (Host) or a cross-site form or fetch (Origin).
@@ -292,9 +298,12 @@ export function createApp(options: {
       }
 
       // The current surfaces in one answer, for renderers that draw once (`agent-mut render`) and for a page that
-      // recovers.
+      // recovers. With `?view=1`, also the state that `render` and `status` write their answer from.
       if (request.method === 'GET' && url.pathname === '/a2ui/snapshot') {
-        return send(response, 200, JSON.stringify({ project: store.projectDir, ...state, messages: surfaces.snapshot() }));
+        const asked = url.searchParams.get('view') === '1';
+        // As an area does: what another process wrote is read first.
+        if (asked) store.readChanges();
+        return send(response, 200, JSON.stringify({ project: store.projectDir, ...state, messages: surfaces.snapshot(), ...(asked ? { view: view() } : {}) }));
       }
 
       if (request.method === 'GET' && url.pathname === '/api/state') {
@@ -451,5 +460,5 @@ export function createApp(options: {
     void langfuseOf(runtime.context).flush();
   });
 
-  return { autoSync, server, runtime, surfaces };
+  return { autoSync, server, runtime, surfaces, view };
 }

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { validateComponents } from '../src/a2ui/catalog.ts';
-import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component, ServerMessage } from '../src/a2ui/protocol.ts';
 import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { DEFAULT_DEP_PICKER, depBadgeTone, dependencyView, specRef } from '../src/agents/views/data.ts';
@@ -11,6 +10,7 @@ import { Store } from '../src/core/store.ts';
 import { joinIssueBody, splitIssueBody } from '../src/github/spec-block.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, tempProject, until, workspace } from './helpers.ts';
+import { written } from './written.ts';
 
 function board() {
   const store = new Store(tempProject());
@@ -29,7 +29,7 @@ const texts = (components: Component[]): string[] => components.filter((c) => c.
 type Space = ReturnType<typeof workspace>;
 type EditorSpec = { title: string; body: string; columnSel: string[]; depSel: string[]; depPicker: Record<string, unknown>; deps: DependencyView };
 const editor = (space: Space): EditorSpec => (space.surfaces.data(EDITOR_SURFACE) as unknown as { spec: EditorSpec }).spec;
-const markdown = (space: Space): string => renderMarkdown(surfacesOf(space.surfaces.snapshot()).find((v) => v.surfaceId === EDITOR_SURFACE)!).markdown;
+const markdown = (space: Space): string => written(space, EDITOR_SURFACE);
 /** Waits until the board shows `count` cards: the flush of the specs made so far is done. */
 const shown = (space: Space, count: number): Promise<void> =>
   until(() => Object.values((space.surfaces.data(APP_SURFACE) as { board: Record<string, unknown[]> }).board).flat().length === count);

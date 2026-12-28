@@ -3,20 +3,17 @@
 // Markdown files; `memory`: the changes a running process tells of) and builds its answer field by field, so that no
 // configuration or environment object is ever copied whole. Stored free text is wrapped in `free` (see redact.ts).
 
-import { ASSISTANT_HARNESSES, PROVIDER_NAMES } from '../agents/assistant-setting.ts';
-import { CHAT_IDEA, CHAT_SUGGESTIONS, NO_FILES,tracesChoiceLabel } from '../agents/dashboard.ts';
+import { providerChoices } from '../agents/assistant-setting.ts';
+import { CHAT_IDEA, CHAT_SUGGESTIONS, tracesChoiceLabel } from '../agents/dashboard.ts';
 import type { Dashboard } from '../agents/dashboard.ts';
-import { API_KEY_MISSING, HARNESSES, TOOL_HARNESSES, harnessNames, harnessSetting } from '../agents/harness.ts';
+import { API_KEY_MISSING, HARNESSES, TOOL_HARNESSES, harnessNames, harnessSetting, harnessUnavailable } from '../agents/harness.ts';
 import { reportText, runChoice, runReportData } from '../agents/run-report.ts';
 import { describeRun } from '../agents/run.ts';
 import {
   DEFAULT_DEP_PICKER,
   GRAPH_EMPTY,
   agentData,
-  archivedData,
-  boardData,
   conflictData,
-  countData,
   damagedData,
   dependencyView,
   editorData,
@@ -30,14 +27,12 @@ import {
 import type { HealthState } from '../agents/views/data.ts';
 import { TRACE_OUTCOMES } from '../agents/views/panels.ts';
 import { LANGFUSE_OFF } from '../langfuse-commands.ts';
-import { DEFAULT_PERIOD, INSIGHTS_EMPTY, PERIODS, insightsSections, periodSince } from '../agents/views/insights.ts';
-import { ACTIVITY_PAGE, agentNames, filterActivity, formatCount, originSuffix } from '../core/activity.ts';
+import { DEFAULT_PERIOD, PERIODS } from '../agents/views/insights.ts';
+import { activityState, agentChoices, applyLabel, boardState, fileState, filesState, humanNeededState, insightsState } from '../agents/views/state.ts';
+import { ACTIVITY_PAGE } from '../core/activity.ts';
 import { DEFAULT_DONE_MODE, DONE_MODES } from '../core/doneFilter.ts';
-import { FileProblem, FILE_MISSING, listMarkdownFiles, readMarkdownFile } from '../core/files.ts';
+import { FileProblem, FILE_MISSING } from '../core/files.ts';
 import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets } from '../core/flow.ts';
-import { insights } from '../core/insights.ts';
-import { iterationStatus } from '../core/iteration.ts';
-import { questionsToAnswer } from '../core/questions.ts';
 import { STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { ChangeKind, RunRecord, Spec, Store } from '../core/store.ts';
 import { effectiveGuardrails } from '../guardrails/check.ts';
@@ -103,36 +98,16 @@ const titled = <T extends { title: string }>(items: T[]) => items.map((item) => 
  */
 function board({ store }: ApiContext, query: URLSearchParams) {
   const mode = DONE_MODES.find((m) => m.value === query.get('done'))?.value ?? DEFAULT_DONE_MODE;
-  const now = Date.now();
-  const cards = boardData(store, mode, now) as Record<string, Array<Record<string, string>>>;
-  const counts = countData(store, mode, now) as Record<string, string>;
-  const specs = store.specs();
+  const state = boardState(store, mode, Date.now());
   return {
-    done: mode,
-    // The choices of the filter of the closing column, which is offered when a column closes.
-    doneModes: DONE_MODES.map((m) => ({ value: m.value, label: m.label })),
-    columns: store.flow.columns.map((column) => ({
-      id: column.id,
-      title: column.title,
-      agent: column.agent ?? '',
-      wipLimit: column.wipLimit ?? null,
-      closes: column.closes === true,
-      count: counts[column.id],
-      total: specs.filter((spec) => spec.column === column.id).length,
-      cards: cards[column.id]!.map((card) => ({
-        id: card.id,
-        title: free(card.title),
-        ref: card.ref,
-        pr: card.pr,
-        claim: card.claim,
-        state: card.state,
-        tone: card.tone,
-        progress: free(card.progress),
-      })),
+    ...state,
+    columns: state.columns.map((column) => ({
+      ...column,
+      cards: column.cards.map((card) => ({ ...card, title: free(card.title), progress: free(card.progress) })),
     })),
-    archived: (archivedData(store) as Array<Record<string, string>>).map((spec) => ({ id: spec.id, title: free(spec.title), ref: spec.ref, state: spec.state, tone: spec.tone })),
-    iteration: { open: store.iteration !== undefined, status: free(iterationStatus(store)) },
-    run: free(describeRun(store.runs().at(-1), store)),
+    archived: titled(state.archived),
+    iteration: { open: state.iteration.open, status: free(state.iteration.status) },
+    run: free(state.run),
   };
 }
 
@@ -142,7 +117,7 @@ function spec(context: ApiContext, query: URLSearchParams) {
   if (!found) throw new ApiRefusal(404, 'That spec no longer exists.');
   const picker = { ...DEFAULT_DEP_PICKER, filter: query.get('depFilter') ?? '', showDone: query.get('showDone') === 'true' };
   const editor = editorData(store, found, context.traceLink(), picker);
-  const asked = found.humanQuestions;
+  const waiting = humanNeededState(found);
   const fields = specFields(found);
   // The dependencies as the window has selected them and not saved yet; without `depSel`, the saved ones.
   const selected = query.get('depSel');
@@ -176,10 +151,7 @@ function spec(context: ApiContext, query: URLSearchParams) {
     comments: free(editor.comments),
     deps: free(deps),
     history: historyData(store, found.id, context.traceUrl()),
-    humanNeeded:
-      found.humanNeeded === undefined
-        ? null
-        : { reason: free(found.humanNeeded), askedBy: asked?.askedBy ?? null, askedAt: asked?.askedAt ?? null, questions: free(questionsToAnswer(asked)) },
+    humanNeeded: waiting && { ...waiting, reason: free(waiting.reason), questions: free(waiting.questions) },
     canRelease: found.issue !== undefined && context.claimedHere(found.issue),
   };
 }
@@ -191,7 +163,7 @@ function flow(context: ApiContext) {
     name: store.flow.name,
     columns: columnFields(store).map((column) => ({ ...column, titleHidden: hidden(column.title) })),
     // The choices of a column's agent and critics.
-    agents: store.agents().map((agent) => ({ name: agent.name, critic: agent.role === 'critic' })),
+    agents: agentChoices(store),
     defaultCriticRounds: DEFAULT_CRITIC_ROUNDS,
     rules: titled(flowData(store).rules as Array<{ id: string; title: string; restrict: boolean; targets: string[]; criteria: boolean }>),
     checks: checks(context),
@@ -243,7 +215,7 @@ function agents({ store, apiKeySet, admin }: ApiContext) {
       id: harness.id,
       name: harness.name,
       kind: harness.kind,
-      unavailable: harness.unavailable ?? (harness.kind === 'api' && !apiKeySet ? API_KEY_MISSING : null),
+      unavailable: harnessUnavailable(harness, apiKeySet) ?? null,
       tools: TOOL_HARNESSES.includes(harness.id),
     })),
     apiAvailable: apiKeySet,
@@ -261,47 +233,18 @@ function steps({ store }: ApiContext, query: URLSearchParams) {
 
 function insightsArea({ store }: ApiContext, query: URLSearchParams) {
   const period = PERIODS.find((p) => p.value === query.get('period'))?.value ?? DEFAULT_PERIOD;
-  const now = Date.now();
-  const result = insights(store.steps(), { since: periodSince(period, now), now });
-  const sections = result.empty ? [] : insightsSections(result, (issue) => store.specByIssue(issue)?.title);
-  // What "Show steps" of a line sets in the Steps tab: the agent of a "Per agent" line, the outcome of a "What went
-  // wrong" line (as `insightsData` of the app surface); null for a line without the button.
-  const focus = (section: number, line: number) => {
-    const agent = section === 1 && !result.empty ? result.perAgent[line]?.agent : undefined;
-    const outcome = section === 3 && !result.empty ? result.wrong[line]?.outcome : undefined;
-    return agent || outcome ? { agent: agent ?? '', outcome: outcome ?? '' } : null;
-  };
-  return {
-    period,
-    // The choices of the period picker.
-    periods: PERIODS.map((p) => ({ value: p.value, label: p.label })),
-    empty: result.empty ? INSIGHTS_EMPTY : '',
-    sections: sections.map((section, at) => ({
-      title: section.title,
-      lines: section.lines,
-      focus: section.lines.map((_line, line) => focus(at, line)),
-      links: section.links.map((link) => ({ id: link.id, text: free(link.text) })),
-      charts: section.charts,
-    })),
-  };
+  const state = insightsState(store, period, Date.now());
+  return { ...state, sections: state.sections.map((section) => ({ ...section, links: section.links.map((link) => ({ id: link.id, text: free(link.text) })) })) };
 }
 
 function activity({ store }: ApiContext, query: URLSearchParams) {
   const agent = query.get('agent') || undefined;
-  const found = filterActivity(store.activity(), { text: query.get('text') ?? '', agent });
-  const shown = found.slice(0, whole(query.get('shown'), ACTIVITY_PAGE));
+  const state = activityState(store, { text: query.get('text') ?? '', agent, shown: whole(query.get('shown'), ACTIVITY_PAGE) });
   return {
-    entries: shown.map((entry) => ({ time: entry.time, agent: entry.agent, message: free(entry.message), traceId: entry.traceId ?? null, origin: originSuffix(entry) })),
-    total: found.length,
-    // The line under the list: "60 of 187 lines".
-    count: formatCount(shown.length, found.length),
-    agents: agentNames(store.activity()),
-    // What "Copy into <agent>" saves; an item that says `redacted` must not be saved.
-    differs: store.agents().flatMap((one) =>
-      one.langfusePrompt
-        ? [{ name: one.name, version: one.langfusePrompt.version, description: free(one.description), tools: [...one.tools], instructions: free(one.langfusePrompt.text) }]
-        : [],
-    ),
+    ...state,
+    entries: state.entries.map((entry) => ({ ...entry, message: free(entry.message) })),
+    // An item that says `redacted` must not be saved.
+    differs: state.differs.map((one) => ({ ...one, description: free(one.description), instructions: free(one.instructions) })),
   };
 }
 
@@ -309,11 +252,9 @@ function activity({ store }: ApiContext, query: URLSearchParams) {
 function files({ store }: ApiContext, query: URLSearchParams) {
   const path = query.get('path');
   try {
-    if (path === null) {
-      const list = listMarkdownFiles(store.projectDir);
-      return { files: list, empty: list.length === 0 ? NO_FILES : '' };
-    }
-    return { path, content: free(readMarkdownFile(store.projectDir, path)) };
+    if (path === null) return filesState(store);
+    const file = fileState(store, path);
+    return { ...file, content: free(file.content) };
   } catch (error) {
     if (!(error instanceof FileProblem)) throw error;
     throw new ApiRefusal(error.message === FILE_MISSING ? 404 : 403, error.message);
@@ -350,7 +291,7 @@ function chat({ store, dashboard }: ApiContext, query: URLSearchParams) {
         title: free(proposal.title),
         body: free(proposal.body),
         state: proposal.state,
-        apply: proposal.operation ? 'Apply' : `Add to ${first}`,
+        apply: applyLabel(proposal, first),
         card: proposal.card ?? null,
         result: free(proposal.result ?? ''),
         link: proposal.link ? { kind: proposal.link.kind, id: proposal.link.id ?? null } : null,
@@ -420,10 +361,7 @@ function settings(context: ApiContext) {
   return {
     // Says `redacted` when the model must not be saved back.
     assistant: settingsFields(store, apiKeySet),
-    providers: ASSISTANT_HARNESSES.map((id) => {
-      const available = id !== 'anthropic-api' || apiKeySet;
-      return { id, name: PROVIDER_NAMES[id], available, unavailable: available ? null : API_KEY_MISSING };
-    }),
+    providers: providerChoices(apiKeySet, API_KEY_MISSING),
     current: context.settingsLine(),
     autoSync: context.autoSync(),
     project: store.flow.project?.number ?? null,

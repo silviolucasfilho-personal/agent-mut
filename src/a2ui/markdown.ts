@@ -5,6 +5,7 @@
 
 import { FRAME_LABEL, utf8Bytes } from '../../web/html-frame.js';
 import { documentMarkdown } from '../../web/markdown-view.js';
+import { oneLine, plainMarkdown } from '../markdown/text.ts';
 import { getPointer } from './protocol.ts';
 import type { Component, Json, JsonObject, ServerMessage } from './protocol.ts';
 
@@ -37,9 +38,6 @@ export function surfacesOf(messages: ServerMessage[]): SurfaceView[] {
 
 const isObject = (value: unknown): value is JsonObject => value !== null && typeof value === 'object' && !Array.isArray(value);
 const absolute = (pointer: string, scope: string): string => (pointer.startsWith('/') ? pointer : `${scope}/${pointer}`);
-const oneLine = (text: string): string => text.replace(/\s*\n\s*/g, ' ').trim();
-/** Text that must stay plain (it comes from a model): every character with a meaning in Markdown is escaped. */
-const plainMarkdown = (text: string): string => text.replace(/[\\`*_{}[\]<>#|~]/g, '\\$&');
 const HEADINGS: Record<string, number> = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5 };
 const CONTAINERS = new Set(['Row', 'Column', 'List', 'Card', 'KanbanCard']);
 const MAX_DEPTH = 40;

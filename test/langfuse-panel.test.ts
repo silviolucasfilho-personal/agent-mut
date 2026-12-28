@@ -3,7 +3,6 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { validateComponents } from '../src/a2ui/catalog.ts';
-import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { ISSUE_NOT_A_NUMBER, searchFilters } from '../src/agents/actions/langfuse.ts';
 import { APP_SURFACE, LANGFUSE_SURFACE, READING_LANGFUSE, TRACE_TREE_SURFACE } from '../src/agents/dashboard.ts';
@@ -18,6 +17,7 @@ import type { WebOptions } from '../src/langfuse-commands.ts';
 import type { Observation, RootQuery } from '../src/langfuse-read.ts';
 import { runAndReport } from '../src/server.ts';
 import { FakeGitHub, FakeLangfuseReader, RecordingLangfuse, tempProject, until, workspace } from './helpers.ts';
+import { written } from './written.ts';
 
 const REPO = 'owner/project';
 const SECRET = 'sk-lf-secret';
@@ -71,8 +71,6 @@ type Panel = {
   links: { state: string; text: string };
 };
 
-const markdownOf = (surfaces: Surfaces, surfaceId: string, actions = false): string =>
-  renderMarkdown(surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === surfaceId)!, { actions }).markdown;
 const statusOf = (surfaces: Surfaces): string => (surfaces.data(APP_SURFACE) as { status: string }).status;
 const refused = (reason: string): string => refusedRequest({ outcome: 'nothing' }, { reason }).text;
 /** Who wrote each Activity line with exactly this text. */
@@ -88,13 +86,13 @@ function space(reader: FakeLangfuseReader = new FakeLangfuseReader(), options: {
   const ws = workspace({ langfuse: fake, reader, github: options.github });
   ws.dashboard.setTraceReads(panelReads(reader, () => REPO, options.timeoutMs ?? 2000));
   const panel = (): Panel => ws.surfaces.data(LANGFUSE_SURFACE) as Panel;
-  return { ...ws, fake, reader, panel, markdown: (actions = false) => markdownOf(ws.surfaces, LANGFUSE_SURFACE, actions) };
+  return { ...ws, fake, reader, panel, markdown: (actions = false) => written(ws, LANGFUSE_SURFACE, { actions }) };
 }
 
 const urlOf = async (reader: FakeLangfuseReader, options: WebOptions): Promise<string> => (await webCommand(reader, REPO, options)).url!;
 
 test('the header has a Langfuse button that opens the panel; with Langfuse off the panel holds only LANGFUSE_OFF', async () => {
-  const { store, act, surfaces } = workspace();
+  const { store, act, surfaces, dashboard } = workspace();
   const header = appComponents({ store, admin: false, apiKeySet: false });
   assert.deepEqual(validateComponents(header, { requireRoot: true }), []);
   assert.deepEqual(header.find((c) => c.id === 'langfuse_button')!.action, { event: { name: 'langfuse.open', context: {} } });
@@ -103,8 +101,7 @@ test('the header has a Langfuse button that opens the panel; with Langfuse off t
   await act('langfuse.open');
   assert.ok(surfaces.has(LANGFUSE_SURFACE));
   // The sentence is plain text: the Markdown render escapes its underscores.
-  // Then the Customize control that every panel has.
-  assert.equal(markdownOf(surfaces, LANGFUSE_SURFACE), `${LANGFUSE_OFF.replace(/_/g, '\\_')}\n\n[Customize]`);
+  assert.equal(written({ store, dashboard }, LANGFUSE_SURFACE), LANGFUSE_OFF.replace(/_/g, '\\_'));
   await act('langfuse.traces', { issue: '7' });
   assert.equal(statusOf(surfaces), `⚠ ${refused(LANGFUSE_OFF)}`);
   assert.deepEqual(entriesOf(store, refused(LANGFUSE_OFF)), ['langfuse']);

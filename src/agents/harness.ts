@@ -63,6 +63,39 @@ export function toolUnavailable(harnessId: string, tool: Tool): string | undefin
   return `not available on ${harnessById(harnessId)?.name ?? harnessId}: ${TRACES_UNAVAILABLE[harnessId] ?? 'agent-mut cannot provide the tools there'}`;
 }
 
+/**
+ * The choice of the `traces` tool in the Agents tab, with the offered harnesses it is not available on and why each:
+ * "Read Langfuse traces (not available on Pi: …; Google Antigravity: …)".
+ */
+export function tracesChoiceLabel(): string {
+  const without = HARNESSES.filter((harness) => !harness.unavailable && toolUnavailable(harness.id, 'traces') !== undefined).map(
+    (harness) => `${harness.name}: ${TRACES_UNAVAILABLE[harness.id]}`,
+  );
+  return without.length === 0 ? 'Read Langfuse traces' : `Read Langfuse traces (not available on ${without.join('; ')})`;
+}
+
+/** The tools of the Agents tab's picker, in its order. */
+export const toolChoices = (): Array<{ label: string; value: Tool }> => [
+  { label: 'Read the repository', value: 'read' },
+  { label: 'Change files on a branch', value: 'edit' },
+  { label: "Have agent-mut run the project's checks before it publishes", value: 'run' },
+  { label: 'Push the branch and open a pull request', value: 'publish' },
+  { label: "Review the spec's pull request", value: 'review' },
+  { label: 'Merge a pull request it approved', value: 'merge' },
+  { label: tracesChoiceLabel(), value: 'traces' },
+];
+
+/** Why `harness` cannot be chosen now, or undefined when it can; `apiKeySet` says whether an API harness has its key. */
+export const harnessUnavailable = (harness: Harness, apiKeySet: boolean): string | undefined =>
+  harness.unavailable ?? (harness.kind === 'api' && !apiKeySet ? API_KEY_MISSING : undefined);
+
+/** The harnesses of the Agents tab's picker; one that cannot be chosen says why. */
+export const harnessChoices = (apiKeySet: boolean): Array<{ label: string; value: string; disabled?: true }> =>
+  HARNESSES.map((harness) => {
+    const unavailable = harnessUnavailable(harness, apiKeySet);
+    return { label: unavailable ? `${harness.name} (${unavailable})` : harness.name, value: harness.id, ...(unavailable ? { disabled: true as const } : {}) };
+  });
+
 /** Looks a program up on the PATH. Injected in tests, so they do not need the real programs. */
 export type ProgramLookup = (program: string) => boolean;
 

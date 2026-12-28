@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
-import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { readChatLookup } from '../src/agents/chat-lookups.ts';
 import { EDITOR_SURFACE, LANGFUSE_SURFACE, READING_LANGFUSE, TRACE_TREE_SURFACE } from '../src/agents/dashboard.ts';
 import { createTraceTools } from '../src/agents/trace-tools.ts';
@@ -27,6 +25,7 @@ import {
 import { BudgetSpent, COST_CACHE_MS, RateLimited, createLangfuseReader, parseRetryAfter } from '../src/langfuse-read.ts';
 import type { Observation, RootQuery } from '../src/langfuse-read.ts';
 import { FakeLangfuseReader, RecordingLangfuse, tempProject, until, workspace } from './helpers.ts';
+import { written } from './written.ts';
 
 // No test here reaches Langfuse or sleeps: a fake `fetch`, a fake reader, a fake wait and mocked timers only.
 const SECRET = 'sk-lf-secret';
@@ -175,8 +174,6 @@ class SlowReader extends FakeLangfuseReader {
     return super.roots(query);
   }
 }
-
-const markdownOf = (surfaces: Surfaces, surfaceId: string): string => renderMarkdown(surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === surfaceId)!).markdown;
 
 /** A workspace with Langfuse on, the reads of both panels over `reader`, and a spec with issue #7. */
 function space(reader: FakeLangfuseReader) {
@@ -471,14 +468,14 @@ test('Show costs and "Show cost" fill the column and show the note when some cos
   const costed = s.specTraces();
   assert.deepEqual([costed.rows.filter((row) => row.cost === '-').length, costed.rows.filter((row) => row.cost === '$0.5000').length], [3, 17]);
   assert.equal(costed.costs, 'Cost read for 17 of 20 traces. Press Show costs again for the rest.');
-  assert.ok(markdownOf(s.surfaces, EDITOR_SURFACE).includes(costed.costs!));
+  assert.ok(written(s, EDITOR_SURFACE).includes(costed.costs!));
   const plain = await s.search();
   assert.ok(plain.rows.every((row) => !('cost' in row)));
   assert.equal(plain.costs, undefined);
   const panel = await s.search(true);
   assert.equal(panel.rows.filter((row) => row.cost === '-').length, 3);
   assert.equal(panel.costs, 'Cost read for 17 of 20 traces. Press Search again for the rest.');
-  assert.ok(markdownOf(s.surfaces, LANGFUSE_SURFACE).includes(panel.costs!));
+  assert.ok(written(s, LANGFUSE_SURFACE).includes(panel.costs!));
   // "Show cost" is off again when the panel opens.
   const filters = () => (s.surfaces.data(LANGFUSE_SURFACE) as { filters: { showCost: boolean } }).filters;
   assert.equal(filters().showCost, true);
@@ -495,7 +492,7 @@ test('Show costs and "Show cost" fill the column and show the note when some cos
 
   reader.failingCosts.clear();
   assert.equal((await s.search(true)).costs, undefined);
-  assert.doesNotMatch(markdownOf(s.surfaces, LANGFUSE_SURFACE), /Cost read/);
+  assert.doesNotMatch(written(s, LANGFUSE_SURFACE), /Cost read/);
   // No row, no Show costs button.
   reader.rows.length = 0;
   await s.act('spec.traces', { id: s.specId });
@@ -530,7 +527,7 @@ test('the Langfuse panel, the Traces section, the trace tree, the command line, 
   const reader = new LimitedReader();
   const s = space(reader);
   assert.deepEqual(await s.openSpec(), { state: LIMITED, rows: [] });
-  assert.ok(markdownOf(s.surfaces, EDITOR_SURFACE).includes(LIMITED));
+  assert.ok(written(s, EDITOR_SURFACE).includes(LIMITED));
   assert.deepEqual(await s.search(), { state: LIMITED, rows: [] });
   // The failed search is the one Activity entry, with the text of the row.
   assert.deepEqual(s.store.activity().filter((entry) => entry.message === LIMITED).map((entry) => entry.agent), ['langfuse']);

@@ -3,7 +3,6 @@ import { execFile } from 'node:child_process';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import { APP_SURFACE, EDITOR_SURFACE, READING_LANGFUSE, TRACE_TREE_SURFACE } from '../src/agents/dashboard.ts';
 import { recordStep } from '../src/agents/step-trace.ts';
 import { unexpectedFailure } from '../src/core/failures.ts';
@@ -31,6 +30,7 @@ import type { Observation, RootQuery } from '../src/langfuse-read.ts';
 import { createApp } from '../src/server.ts';
 import { seedTraceId } from '../src/trace-step.ts';
 import { FakeLangfuseReader, FakeLlm, RecordingLangfuse, anyProgram, settle, tempProject, workspace } from './helpers.ts';
+import { written } from './written.ts';
 
 const SECRET = 'sk-lf-secret';
 const REPO = 'owner/project';
@@ -269,7 +269,7 @@ test('the Spec panel links to the traces of its issue with the step count, only 
     const local = store.createSpec({ title: 'Draft' });
     const app = createApp({ store, llm: new FakeLlm(), github: undefined, lookup: anyProgram, reader: new FakeLangfuseReader(), ...(connected ? { langfuse: new RecordingLangfuse() } : {}) });
     await settle();
-    const shown = (): string => renderMarkdown(surfacesOf(app.surfaces.snapshot()).find((v) => v.surfaceId === EDITOR_SURFACE)!).markdown;
+    const shown = (): string => written({ store, dashboard: app.runtime.context.dashboard }, EDITOR_SURFACE);
     const panel = (id: string): string => {
       app.runtime.context.dashboard.openSpec(id);
       return shown();
@@ -385,7 +385,7 @@ async function tracesPanel(reader: FakeLangfuseReader, connected = true) {
   const app = createApp({ store, llm: new FakeLlm(), github: undefined, lookup: anyProgram, reader, ...(connected ? { langfuse: new RecordingLangfuse() } : {}) });
   await settle();
   const traces = () => (app.surfaces.data(EDITOR_SURFACE) as { traces: { state: string; rows: Array<Record<string, string>> } }).traces;
-  const shown = (surfaceId = EDITOR_SURFACE): string => renderMarkdown(surfacesOf(app.surfaces.snapshot()).find((v) => v.surfaceId === surfaceId)!).markdown;
+  const shown = (surfaceId = EDITOR_SURFACE): string => written({ store, dashboard: app.runtime.context.dashboard }, surfaceId);
   const act = (name: string, context: Record<string, unknown>) => app.runtime.dispatch({ name, context: context as never });
   return { store, app, spec: store.getSpec(created.id)!, traces, shown, act, repo: basename(store.projectDir) };
 }

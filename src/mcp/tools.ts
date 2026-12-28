@@ -5,7 +5,7 @@
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { resolveRefs, renderMarkdown, surfacesOf } from '../a2ui/markdown.ts';
+import { resolveRefs, surfacesOf } from '../a2ui/markdown.ts';
 import type { JsonObject } from '../a2ui/protocol.ts';
 import { ACTIONS, TOOL_DEFS, actionNames, jsonSchemaOf, refusalMessage, validate } from '../agents/action-registry.ts';
 import type { ActionDef, Problem } from '../agents/action-registry.ts';
@@ -20,7 +20,8 @@ import type { ProgramLookup } from '../agents/harness.ts';
 import { closeNames } from '../cli/actions.ts';
 import { dryRun } from '../cli/change.ts';
 import { configOf, lookup } from '../cli/config.ts';
-import { liveSnapshot, postAction } from '../cli/live.ts';
+import { OLDER_WORKSPACE, liveSnapshot, liveWorkspace, postAction } from '../cli/live.ts';
+import { writtenSurfaces } from '../cli/written.ts';
 import { ACTIVITY_PAGE, filterActivity, originSuffix } from '../core/activity.ts';
 import { filterEntries, formatEntries } from '../core/ledger.ts';
 import type { LedgerFilter } from '../core/ledger.ts';
@@ -290,21 +291,19 @@ export function createTools(options: ToolOptions): Tools {
       return result(lines.join('\n') || 'No activity.', { entries });
     },
     render: async (input) => {
-      let messages = await liveSnapshot(port, projectDir);
-      if (!messages) {
+      let shown = await liveWorkspace(port, projectDir);
+      if (!shown) {
         // Without the web app a read writes nothing: the workspace is opened read-only, and none is made.
         if (!(held && busy()) && !existsSync(join(projectDir, '.agent-mut'))) {
           return result(NO_WORKSPACE, { markdown: NO_WORKSPACE });
         }
         const app = held && busy() ? held.app : createApp({ store: load(), llm: newLlm(), apiKeySet, github, langfuse, reader });
-        messages = app.surfaces.snapshot();
+        shown = { messages: app.surfaces.snapshot(), view: app.view() };
       }
+      if (!shown.view) return refused(OLDER_WORKSPACE);
       const surface = input.surface as string | undefined;
       const tab = input.tab as string | undefined;
-      const rendered = surfacesOf(messages)
-        .filter((view) => surface === undefined || view.surfaceId === surface)
-        .map((view) => renderMarkdown(view, { tab }))
-        .filter((item) => tab === undefined || item.tabFound);
+      const rendered = writtenSurfaces(shown.messages, shown.view, { tab, only: surface === undefined ? undefined : [surface] });
       if (rendered.length === 0) {
         const path = tab === undefined ? 'surface' : 'tab';
         return refused(refusalMessage(`${PREFIX}render`, [{ path, problem: `there is no such ${path}`, expected: `an open ${path}` }]));

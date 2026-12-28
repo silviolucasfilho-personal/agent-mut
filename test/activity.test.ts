@@ -4,12 +4,13 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
+import { surfacesOf } from '../src/a2ui/markdown.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { activityLines, agentNames, filterActivity, formatCount, matchesActivity, parseActivity } from '../src/core/activity.ts';
 import { Store } from '../src/core/store.ts';
 import type { LogEntry } from '../src/core/store.ts';
 import { settle, tempProject, workspace } from './helpers.ts';
+import { written } from './written.ts';
 
 const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
 
@@ -133,7 +134,7 @@ test('the Activity tab shows 60 lines, Show more shows every matching line the l
 
   // The count, the field and the Show more button are drawn in the tab.
   await act('activity.filter', { text: '', agent: [''] });
-  const markdown = renderMarkdown(surfacesOf(space.surfaces.snapshot()).find((view) => view.surfaceId === APP_SURFACE)!, { tab: 'activity', actions: true }).markdown;
+  const markdown = written(space, APP_SURFACE, { tab: 'activity', actions: true });
   assert.match(markdown, /_60 of 200 lines_/);
   assert.match(markdown, /\[Show more → `activity\.more \{\}`\]/);
   assert.match(markdown, /\*\*Agent:\*\* ◉ All ○ builder ○ planner/);
