@@ -122,7 +122,7 @@ test('a workspace with work is written as the converter prints it, under filters
   store.appendStep({ ...step, id: 'external', agent: 'worker', outcome: 'done', host: 'lap_top' });
 
   const tabs = assertSameAsConverter(store, NO_FILTERS);
-  assert.match(tabs.Board!, /claimed by ann, bob .* \(`s1`\) → `spec\.open/);
+  assert.match(tabs.Board!, /claimed by ann, bob \(`s1`\) → `spec\.open/);
   assert.match(tabs.Board!, /End iteration/);
   assert.match(tabs.Activity!, /Copy into tester[\s\S]*Show more/);
   assert.match(tabs.Steps!, /Show more → `steps\.more/);
