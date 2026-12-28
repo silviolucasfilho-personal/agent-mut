@@ -36,12 +36,15 @@ export function createAgents({ drafts, agentDraft, ...deps }) {
   /** What the form of `slot` holds: what is saved, or for a new agent nothing, under the draft. */
   const formOf = (slot, saved) => ({ ...(slot === NEW_AGENT ? EMPTY : saved?.fields), ...drafts.get(slot)?.value });
 
-  /** Keeps `next` as the draft of `slot`; a form that is back to what is saved is no draft. */
+  /**
+   * Keeps `next` as the draft of `slot`; a form that is back to what is saved is no draft, unless a save is on its way:
+   * what is saved is then about to change.
+   */
   function keep(slot, saved, next) {
     // The name of the agent that is edited is no change of it.
     if (slot !== NEW_AGENT && slot === slotOf(next.name)) delete next.name;
     const untouched = slot === NEW_AGENT ? deepEqual(next, EMPTY) : saved !== null && deepEqual(next, saved.fields);
-    if (untouched) drafts.drop(slot);
+    if (untouched && !drafts.busy(slot)) drafts.drop(slot);
     else drafts.edit(slot, slot === NEW_AGENT ? undefined : (saved?.base ?? null), next);
   }
 

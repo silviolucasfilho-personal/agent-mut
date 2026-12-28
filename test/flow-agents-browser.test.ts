@@ -126,6 +126,53 @@ test('a save that does not reach the server keeps the draft and can be pressed a
   });
 });
 
+/** Keeps the next request of the action `name` in the page until `window.release()`. */
+const hold = (tab: Tab, name: string): Promise<unknown> =>
+  tab.run(`(() => { const real = window.fetch; window.release = undefined; window.fetch = (url, options) => {
+    if (!String(options?.body).includes('"${name}"')) return real(url, options);
+    window.fetch = real;
+    return new Promise((resolve) => { window.release = resolve; }).then(() => real(url, options));
+  }; })()`);
+
+test('what is typed back to the old value while a save is on its way is kept', { skip, timeout: 90_000 }, async () => {
+  await inTab(tempProject(), async (tab, store) => {
+    /** The drafts hold `text`: the save is read back, and what it wrote is what the draft was typed against. */
+    const drafted = (text: string) => `JSON.stringify(Object.values(sessionStorage)).includes(${JSON.stringify(JSON.stringify(text).slice(1, -1))})`;
+    const limit = () => store.flow.columns.find((column) => column.id === 'spec')!.wipLimit;
+
+    await show(tab, 'Flow', 'flow_save_button|');
+    await type(tab, 'flow', 'flow_column_limit|spec', '2');
+    await hold(tab, 'flow.save');
+    await click(tab, at('flow', 'flow_save_button|'));
+    await tab.wait('Boolean(window.release)');
+    await type(tab, 'flow', 'flow_column_limit|spec', '');
+    await tab.run('window.release()');
+    await until(() => limit() === 2, { timeoutMs: 10_000 });
+    await tab.wait(drafted('"wipLimit":2'), 10_000);
+    assert.equal(await tab.run(valueIs('flow', 'flow_column_limit|spec', '')), true);
+    assert.equal(await tab.run(has('flow', CHANGED)), false);
+    await click(tab, at('flow', 'flow_save_button|'));
+    await until(() => !limit(), { timeoutMs: 10_000 });
+
+    const before = store.getAgent('planner')!.instructions;
+    await show(tab, 'Agents', 'agents_edit|planner');
+    await click(tab, at('agents', 'agents_edit|planner'));
+    await tab.wait(valueIs('agents', 'agents_name|', 'planner'));
+    await type(tab, 'agents', 'agents_instructions|', 'Saved first.');
+    await hold(tab, 'agent.save');
+    await click(tab, at('agents', 'agents_save|planner'));
+    await tab.wait('Boolean(window.release)');
+    await type(tab, 'agents', 'agents_instructions|', before);
+    await tab.run('window.release()');
+    await until(() => store.getAgent('planner')!.instructions === 'Saved first.', { timeoutMs: 10_000 });
+    await tab.wait(drafted('"instructions":"Saved first."'), 10_000);
+    assert.equal(await tab.run(valueIs('agents', 'agents_instructions|', before)), true);
+    assert.equal(await tab.run(has('agents', CHANGED)), false);
+    await click(tab, at('agents', 'agents_save|planner'));
+    await until(() => store.getAgent('planner')!.instructions === before, { timeoutMs: 10_000 });
+  });
+});
+
 test('Checks and Flow rules changed back to the saved values are no drafts', { skip, timeout: 90_000 }, async () => {
   const dir = tempProject();
   await inTab(dir, async (tab) => {
@@ -301,39 +348,81 @@ test('a hidden text is read-only with its note and cannot be saved', { skip, tim
 test('a drafted critic or rule target that is gone leaves the draft, and the save is not refused', { skip, timeout: 90_000 }, async () => {
   const dir = tempProject();
   const critic = (name: string) => new Store(dir).saveAgent({ name, description: '', instructions: 'Criticize.', tools: ['read'], role: 'critic', dirty: true });
-  critic('zz-critic');
+  const unmark = (name: string) => {
+    const other = new Store(dir);
+    const { role: _role, ...agent } = other.getAgent(name)!;
+    other.saveAgent(agent);
+  };
   await inTab(dir, async (tab, store) => {
-    /** The button `label` in the row of the control `key`. */
-    const inRow = (key: string, label: string) => `[...${at('flow', key)}.closest('.row').querySelectorAll('button')].find((node) => node.textContent === ${JSON.stringify(label)})`;
-    const chip = (name: string) => inRow('flow_column_title|spec', name);
+    /** The button `label` in the row of the control `key`, within the group of chips `group` when given. */
+    const inRow = (key: string, label: string, group?: string) => {
+      const within = group ? `.querySelector('[role="group"][aria-label="${group}"]')` : '';
+      return `[...${at('flow', key)}.closest('.row')${within}.querySelectorAll('button')].find((node) => node.textContent === ${JSON.stringify(label)})`;
+    };
+    // Every agent is also an Agent option, so a chip is looked up in its own group.
+    const chip = (name: string) => inRow('flow_column_title|spec', name, 'Critics (need an agent)');
+    const agentChip = (name: string) => inRow('flow_column_title|spec', name, 'Agent');
     const pressed = (node: string) => `${node}?.getAttribute('aria-pressed') === 'true'`;
     const spec = () => store.flow.columns.find((column) => column.id === 'spec')!;
     const saveLimit = async (limit: number) => {
       await type(tab, 'flow', 'flow_column_limit|spec', String(limit));
       await click(tab, at('flow', 'flow_save_button|'));
       await until(() => spec().wipLimit === limit, { timeoutMs: 10_000 });
+      // The save is read back: no columns draft is left.
+      await tab.wait(`!JSON.stringify(sessionStorage).includes('flow:columns')`, 10_000);
+    };
+    /** Drafts a critic that stays and one that is then removed: the one that stays shows that the draft was sent. */
+    const draftCritics = async (kept: string, gone: string) => {
+      critic(kept);
+      critic(gone);
+      for (const name of [gone, kept]) {
+        await tab.wait(chip(name), 10_000);
+        await click(tab, chip(name));
+        await tab.wait(pressed(chip(name)));
+      }
     };
 
-    // Deleted by this window, on the Agents tab.
     await show(tab, 'Flow', 'flow_save_button|');
-    await click(tab, chip('zz-critic'));
-    await tab.wait(pressed(chip('zz-critic')));
-    await show(tab, 'Agents', 'agents_delete|zz-critic');
-    await click(tab, at('agents', 'agents_delete|zz-critic'));
-    await until(() => !store.getAgent('zz-critic'), { timeoutMs: 10_000 });
+    // A drafted critic deleted by this window, on the Agents tab.
+    await draftCritics('ka-critic', 'za-critic');
+    await show(tab, 'Agents', 'agents_delete|za-critic');
+    await click(tab, at('agents', 'agents_delete|za-critic'));
+    await until(() => !store.getAgent('za-critic'), { timeoutMs: 10_000 });
     await show(tab, 'Flow', 'flow_save_button|');
-    await tab.wait(`!${chip('zz-critic')}`, 10_000);
+    await tab.wait(`!${chip('za-critic')}`, 10_000);
     await saveLimit(2);
+    assert.deepEqual(spec().critics, ['ka-critic']);
 
     // Deleted from outside.
-    critic('yy-critic');
-    await tab.wait(chip('yy-critic'), 10_000);
-    await click(tab, chip('yy-critic'));
-    await tab.wait(pressed(chip('yy-critic')));
-    new Store(dir).deleteAgent('yy-critic');
-    await tab.wait(`!${chip('yy-critic')}`, 10_000);
+    await draftCritics('kb-critic', 'zb-critic');
+    new Store(dir).deleteAgent('zb-critic');
+    await tab.wait(`!${chip('zb-critic')}`, 10_000);
     await saveLimit(3);
-    assert.ok(!spec().critics?.includes('yy-critic'));
+    assert.deepEqual(spec().critics, ['ka-critic', 'kb-critic']);
+
+    // Unmarked as a critic from outside.
+    await draftCritics('kc-critic', 'zc-critic');
+    unmark('zc-critic');
+    await tab.wait(`!${chip('zc-critic')}`, 10_000);
+    await saveLimit(4);
+    assert.deepEqual(spec().critics, ['ka-critic', 'kb-critic', 'kc-critic']);
+
+    // Saved critics deleted or unmarked from outside are left out of what is sent.
+    new Store(dir).deleteAgent('ka-critic');
+    unmark('kb-critic');
+    await tab.wait(`!${chip('ka-critic')} && !${chip('kb-critic')}`, 10_000);
+    await saveLimit(5);
+    assert.deepEqual(spec().critics, ['kc-critic']);
+
+    // A drafted column agent that is deleted from outside.
+    critic('yy-agent');
+    await tab.wait(agentChip('yy-agent'), 10_000);
+    await click(tab, agentChip('yy-agent'));
+    await tab.wait(pressed(agentChip('yy-agent')));
+    new Store(dir).deleteAgent('yy-agent');
+    await tab.wait(`!${agentChip('yy-agent')}`, 10_000);
+    await saveLimit(6);
+    assert.equal(spec().agent, 'spec-writer');
 
     // A drafted rule target whose column is removed from outside.
     await click(tab, at('flow', 'rules_restrict|review'));

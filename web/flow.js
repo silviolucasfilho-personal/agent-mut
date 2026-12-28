@@ -66,8 +66,8 @@ export function createFlow({ drafts, ...deps }) {
     function edit(id, field, value) {
       const next = structuredClone(edits());
       const fields = { ...next[id], [field]: value };
-      // Back to what is saved: not an edit any more.
-      if (JSON.stringify(value) === JSON.stringify(saved.columns.fields[id]?.[field])) delete fields[field];
+      // Back to what is saved: not an edit any more. While a save is on its way, what is saved is about to change.
+      if (!drafts.busy(COLUMNS) && JSON.stringify(value) === JSON.stringify(saved.columns.fields[id]?.[field])) delete fields[field];
       if (Object.keys(fields).length > 0) next[id] = fields;
       else delete next[id];
       if (Object.keys(next).length > 0) drafts.edit(COLUMNS, saved.columns.base, next);
