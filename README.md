@@ -130,9 +130,10 @@ and it is written to the Activity log once the server answers again (see [docs/e
 
 ## Without a browser
 
-The interface is A2UI, so the browser is only one way to draw it. `agent-mut
-render` is a second renderer that writes Markdown, for a terminal or for the
-conversation of a coding agent:
+The browser is only one way to see the workspace. `agent-mut render` writes it as
+Markdown from the workspace's state, for a terminal or for the conversation of a
+coding agent (the Screens tab, saved and generated screens and agent screens are
+converted from their A2UI components):
 
 ```sh
 agent-mut render                  # everything: header, status, the tabs, open panels
@@ -455,7 +456,10 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    closing gives the focus back to the control that opened it. What is typed in them and not saved survives a redraw
    and a restart, and is dropped when the panel is closed. An `agent-mut act` action that opens or closes one of them
    (`spec.open`, `spec.edit`, `settings.open`, `doctor.run`, `langfuse.open`, `run.report`, `spec.tree`,
-   `surface.close`) changes what `agent-mut render` prints, not what a browser window shows. The report of a run that
+   `surface.close`) changes what `agent-mut render` prints, not what a browser window shows. `render` shows the
+   panels that the running app holds, not those of a window: a chat or Settings that a window opens or closes does not
+   change it, and a Health, Langfuse, trace tree or run report panel that a window closed is still printed (see
+   [docs/panel-host.md](docs/panel-host.md)). The report of a run that
    is gone closes its panel, and so does a spec that is deleted or archived elsewhere; the status line says so.
    In a spec's panel, what was typed or picked (title, text, column, dependencies and answers) and is not saved gets
    the notes of the *Flow* and *Agents* tabs (below) when the spec changes outside the window, and keeps the panel of
@@ -2188,7 +2192,10 @@ src/core/insights.ts               the figures of the Insights tab and `agent-mu
 src/agents/views/insights.ts       the Insights tab: period picker, sections, chart, and the same rows as text
 src/core/progress.ts               what a working agent is doing now: the progress of a running spec and its line
 src/a2ui/                          protocol types, the catalog and its validator, surface state
-src/a2ui/markdown.ts               the Markdown renderer behind `agent-mut render`
+src/a2ui/markdown.ts               A2UI components as Markdown: the Screens tab, saved, generated and agent screens
+src/markdown/                      the Markdown of `agent-mut render`, `status` and the MCP render tool, from state
+src/agents/views/state.ts          the state of the views, for the JSON API and `src/markdown/`
+src/cli/written.ts                 joins what `agent-mut render` and the MCP render tool print, surface by surface
 src/core/files.ts                  the Markdown files of the Files tab: which may be read, the list and one file
 web/markdown-view.js               the renderer of a Markdown file, to HTML and to safe Markdown
 web/fields.js                      which typed, unsaved values a redraw keeps
