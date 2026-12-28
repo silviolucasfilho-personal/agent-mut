@@ -289,6 +289,14 @@ body {
   padding: 12px;
 }
 
+/* The note of a draft next to its save button (see draft-note.js). */
+.draft-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 .divider {
   width: 100%;
   border: 0;

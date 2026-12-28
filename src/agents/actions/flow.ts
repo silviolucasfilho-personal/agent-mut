@@ -2,6 +2,7 @@
 // All of them are part of the flow, so they are shared; only an admin changes them.
 
 import type { JsonObject } from '../../a2ui/protocol.ts';
+import { checkBase, checkFields, columnFields, ruleFields } from '../../api/drafted.ts';
 import { missingItem } from '../../core/failures.ts';
 import { effectiveBudgets, emptyRules, normalizeFlow, readBudgets, readChecks, readRules } from '../../core/flow.ts';
 import type { Column, FlowRules } from '../../core/flow.ts';
@@ -100,7 +101,11 @@ function missingColumn(input: JsonObject, context: Context): void {
   failAction(context, 'flow', missingItem({ outcome: 'nothing' }, 'flow column', title));
 }
 
+/** A request of the web app's Flow tab names the columns it was made from (see api/drafted.ts). */
+const checkColumns = (input: JsonObject, context: Context): void => checkBase(context, input.base, () => columnFields(context.store));
+
 function reorder(input: JsonObject, context: Context, step: -1 | 1): void {
+  checkColumns(input, context);
   const shown = Array.isArray(input.shown) ? new Set<unknown>(input.shown) : undefined;
   const columns = columnsFromUi(input);
   if (!columns.some((c) => c.id === input.id)) return missingColumn(input, context);
@@ -120,13 +125,18 @@ export const flowAgent: Agent = {
   name: 'flow',
   description: 'Defines the columns of the board and the agent of each column.',
   actions: {
-    save: adminOnly((input, context) => applyFlow(context, columnsFromUi(input), 'saved the flow')),
+    save: adminOnly((input, context) => {
+      checkColumns(input, context);
+      applyFlow(context, columnsFromUi(input), 'saved the flow');
+    }),
     add: adminOnly((input, context) => {
       const title = textOf(input, 'title', 80);
       if (!title) throw new Refusal('Type a name for the new column.');
+      checkColumns(input, context);
       applyFlow(context, [...columnsFromUi(input), { title }], `added the column "${title}"`);
     }),
     remove: adminOnly((input, context) => {
+      checkColumns(input, context);
       const columns = columnsFromUi(input);
       const removed = columns.find((c) => c.id === input.id);
       if (!removed) return missingColumn(input, context);
@@ -186,6 +196,7 @@ export const rulesAgent: Agent = {
     save: async (input, context) => {
       await requireAdminStep(context, 'change-rules', 'change the flow rules');
       const { store, dashboard } = context;
+      checkBase(context, input.base, () => ruleFields(store.flow.rules));
       // Every column id must belong to this flow; nothing is saved otherwise.
       const rules = readRules(rulesFromInput(input, store.flow.rules), store.flow.columns);
       store.setFlow({ ...store.flow, rules }, { dirty: true });
@@ -235,6 +246,7 @@ export const checksAgent: Agent = {
     save: async (input, context) => {
       await requireAdminStep(context, 'change-checks', 'change the checks');
       const { store, dashboard } = context;
+      checkBase(context, input.base, () => checkFields(store));
       // Parts that are left out keep their value.
       const checks = readChecks(input, store.flow.checks);
       store.setFlow({ ...store.flow, checks }, { dirty: true });

@@ -232,7 +232,7 @@ export function createApp(options: {
       if (text === shownRoles) return;
       shownRoles = text;
       dashboard.setAppData('/roles', text);
-      stream.notify({ areas: ['flow', 'settings'] });
+      stream.notify({ areas: ['flow', 'agents', 'settings'] });
     });
   };
   store.on('change', showRoles);

@@ -5,7 +5,7 @@
 
 import { ASSISTANT_HARNESSES, PROVIDER_NAMES, effectiveAssistant } from '../agents/assistant-setting.ts';
 import { CHAT_SUGGESTIONS, NO_FILES, tracesChoiceLabel } from '../agents/dashboard.ts';
-import { HARNESSES, harnessNames, harnessSetting } from '../agents/harness.ts';
+import { API_KEY_MISSING, HARNESSES, TOOL_HARNESSES, harnessNames, harnessSetting } from '../agents/harness.ts';
 import { runReportData } from '../agents/run-report.ts';
 import { describeRun } from '../agents/run.ts';
 import {
@@ -33,7 +33,8 @@ import { questionsToAnswer } from '../core/questions.ts';
 import { STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { ChangeKind, RunRecord, Spec, Store } from '../core/store.ts';
 import { effectiveGuardrails } from '../guardrails/check.ts';
-import { editable, free } from './redact.ts';
+import { agentFields, checkFields, columnFields } from './drafted.ts';
+import { free, hidden } from './redact.ts';
 
 /** What the areas read besides the store: what only the running app knows. */
 export interface ApiContext {
@@ -154,21 +155,17 @@ function spec(context: ApiContext, query: URLSearchParams) {
   };
 }
 
+/** The Flow tab. `columns`, `rules` and `checks` are also what its drafts are typed against (see drafted.ts). */
 function flow(context: ApiContext) {
   const { store } = context;
   return {
     name: store.flow.name,
-    columns: store.flow.columns.map((column) => ({
-      id: column.id,
-      title: column.title,
-      agent: column.agent ?? '',
-      wipLimit: column.wipLimit ?? null,
-      closes: column.closes === true,
-      critics: [...(column.critics ?? [])],
-      criticRounds: column.criticRounds ?? null,
-    })),
+    columns: columnFields(store).map((column) => ({ ...column, titleHidden: hidden(column.title) })),
+    // The choices of a column's agent and critics.
+    agents: store.agents().map((agent) => ({ name: agent.name, critic: agent.role === 'critic' })),
     defaultCriticRounds: DEFAULT_CRITIC_ROUNDS,
-    rules: (flowData(store).rules as Array<Record<string, unknown>>).map((rule) => ({ ...rule })),
+    rules: titled(flowData(store).rules as Array<{ id: string; title: string; restrict: boolean; targets: string[]; criteria: boolean }>),
+    checks: checks(context),
     roles: context.roles(),
     admin: context.admin(),
   };
@@ -180,9 +177,10 @@ const budgets = ({ store }: ApiContext) => {
 };
 
 function checks({ store }: ApiContext) {
-  const shown = flowData(store).checks as { install: string; commands: string; timeoutSeconds: string; summary: string };
+  const shown = flowData(store).checks as { summary: string };
   // The commands are text a person edits: when redaction changes them the answer says `redacted`, and must not be saved.
-  return { declared: store.flow.checks !== undefined, install: editable(shown.install), commands: editable(shown.commands), timeoutSeconds: shown.timeoutSeconds, summary: shown.summary };
+  const fields = checkFields(store);
+  return { declared: store.flow.checks !== undefined, ...fields, hidden: { install: hidden(fields.install), commands: hidden(fields.commands) }, summary: shown.summary };
 }
 
 function guardrails({ store }: ApiContext) {
@@ -190,27 +188,38 @@ function guardrails({ store }: ApiContext) {
   return { protectedPaths: [...protectedPaths], sizeLimits: { maxFiles: sizeLimits.maxFiles, maxLines: sizeLimits.maxLines } };
 }
 
-function agents({ store, apiKeySet }: ApiContext) {
+function agents({ store, apiKeySet, admin }: ApiContext) {
   const rows = agentData(store) as Array<Record<string, string>>;
   return {
-    agents: store.agents().map((agent, index) => ({
-      name: agent.name,
-      description: free(agent.description),
-      instructions: free(agent.instructions),
-      tools: [...agent.tools],
-      role: agent.role ?? null,
-      external: agent.external === true,
-      harness: harnessSetting(agent) ?? null,
-      harnessNames: harnessNames(agent),
-      model: agent.model ?? '',
-      issue: agent.issue ?? null,
-      state: rows[index]!.state,
-      tone: rows[index]!.tone,
-      source: rows[index]!.instructions,
+    agents: store.agents().map((agent, index) => {
+      const fields = agentFields(agent);
+      return {
+        name: agent.name,
+        description: fields.description,
+        instructions: fields.instructions,
+        tools: fields.tools,
+        role: agent.role ?? null,
+        external: agent.external === true,
+        harness: harnessSetting(agent) ?? null,
+        harnessNames: harnessNames(agent),
+        model: fields.model,
+        issue: agent.issue ?? null,
+        state: rows[index]!.state,
+        tone: rows[index]!.tone,
+        source: rows[index]!.instructions,
+        hidden: { description: hidden(fields.description), instructions: hidden(fields.instructions), model: hidden(fields.model) },
+      };
+    }),
+    harnesses: HARNESSES.map((harness) => ({
+      id: harness.id,
+      name: harness.name,
+      kind: harness.kind,
+      unavailable: harness.unavailable ?? (harness.kind === 'api' && !apiKeySet ? API_KEY_MISSING : null),
+      tools: TOOL_HARNESSES.includes(harness.id),
     })),
-    harnesses: HARNESSES.map((harness) => ({ id: harness.id, name: harness.name, kind: harness.kind, unavailable: harness.unavailable ?? null })),
     apiAvailable: apiKeySet,
     tracesLabel: tracesChoiceLabel(),
+    admin: admin(),
   };
 }
 

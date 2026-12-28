@@ -43,9 +43,9 @@ closes at once, also when the app does not answer. A running app serves the brow
 it started, so an updated checkout takes effect after a restart. After an upgrade from a version without this, reload
 pages that are already open once; the chat state saved by that version is not read.
 
-In the browser the Board, Dependencies, Archived, Activity, Steps, Insights and Files tabs are drawn from the JSON
-API, and a change from an agent or the command line appears on them without a reload. Each window keeps its own tab,
-filters, Insights period, opened file and scroll positions, also through a reload and a restart. These tabs have no
+In the browser the Board, Dependencies, Archived, Flow, Agents, Activity, Steps, Insights and Files tabs are drawn from
+the JSON API, and a change from an agent or the command line appears on them without a reload. Each window keeps its own
+tab, filters, Insights period, opened file, opened agent and scroll positions, also through a reload and a restart. These tabs have no
 *Customize* button in the browser, and a saved customization of them is not applied there; its file stays as it is, and
 `agent-mut render` still applies it. A filter or period picked in the browser does not change what `agent-mut render`
 prints, and one set with `agent-mut act` (`activity.filter`, `steps.filter`, `insights.period`, ...) does not change
@@ -462,9 +462,26 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
 3. **Define your own flow.** In the *Flow* tab, add, rename, reorder and remove
    columns; give a column an agent, a limit, or make it the column that closes the
    issue. Or ask in plain language: *"Use the columns Ideas, Doing and Done."*
+   What you type or pick is saved by *Save flow* (the columns), *Save checks* or
+   *Save rules*. *Add column*, *Remove*, ↑ and ↓ apply at once and save the other
+   column edits with them.
 4. **Build agents.** In the *Agents* tab, describe an agent and let the model
    draft its instructions, or write them yourself. Then assign it to a column.
-   Grant it tools if it should work in the repository (see below).
+   Grant it tools if it should work in the repository (see below). *Edit* opens an
+   agent in the form, under its own name, and *New agent* goes back to the empty
+   form, which only creates: a name that an agent has is refused. (`agent-mut act
+   agent.save` still updates the agent of that name.)
+
+   **Unsaved text and choices in these two tabs** are kept for each window and
+   project, also through a redraw, a change from outside, a reload and a restart of
+   agent-mut. When what you were editing changes outside the window, a note by the
+   save button says `Changed outside this window.` (or `Deleted outside this
+   window.`) and saving is off until you choose *Keep mine* (the next save replaces
+   the outside change) or *Use theirs* (what you typed is discarded). A change to
+   something else raises no note. A text that holds a secret or a local path is
+   shown hidden and read-only, and is not saved back. `agent-mut act agent.edit`
+   loads the form that `agent-mut render` prints; it does not change what a browser
+   window shows.
 5. **Ask for an interface.** *"Show a panel with the specs that are not shared
    yet."* The assistant answers with A2UI components, which are checked against the
    catalog before they reach the screen. Its buttons may only open a spec, sync or save the
@@ -671,8 +688,8 @@ saved screen there are none. A request to change the screen in view ("hide the i
 screen", or a data request such as "show only specs with dependencies here" or "sort the specs by cost here") starts the
 Customize preview of that screen (a saved screen that is open, else the tab) with its **Save**,
 **Try again** and **Discard**; with no tab in view, or the chip removed, the chat asks which screen. "Customize this screen"
-alone opens the request field. With the Board, Dependencies, Archived, Activity, Steps, Insights or Files in view the
-chat refuses: that tab can no longer be customized, nothing is changed, and Customize is being removed with A2UI (#449).
+alone opens the request field. With the Board, Dependencies, Archived, Flow, Agents, Activity, Steps, Insights or Files
+in view the chat refuses: that tab can no longer be customized, nothing is changed, and Customize is being removed with A2UI (#449).
 
 **Context.** Each message is sent with the tab that is open and, when a spec is open, that spec, so "this spec" and
 "here" work. A chip above the field ("About: #92 Chat screens", or "About: Board") shows it; **Remove** drops it for the
