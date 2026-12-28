@@ -191,7 +191,9 @@ test("a panel's own Close button closes it at once, also when the server does no
       if (await tab.run(`!${SPEC}`)) await tab.run(`document.querySelector('.board-host [data-card="${id}"]').click()`);
       await tab.wait(`document.querySelector('[data-key="spec_archive|"]')`);
       await press(tab, 'spec_archive');
-      await tab.wait(ARCHIVE);
+      // The confirmation is on the page before its buttons are, which wait for the read of the spec; a press of a button
+      // that is not there does nothing and says nothing.
+      await tab.wait(`${ARCHIVE}?.querySelector('[data-key="archive_cancel|"]')`);
     };
     const closeBoth = async (): Promise<void> => {
       await press(tab, 'archive_cancel');
