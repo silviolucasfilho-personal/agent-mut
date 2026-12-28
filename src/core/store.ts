@@ -784,7 +784,6 @@ export class Store extends EventEmitter {
       if (remote?.records !== null && typeof remote?.records === 'object') this.remote = remote;
     }
 
-
     const flowFile = join(this.dir, 'flow.json');
     if (this.changedFile('flow', flowFile)) {
       try {

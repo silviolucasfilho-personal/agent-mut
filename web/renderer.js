@@ -102,13 +102,13 @@ const BOARD_AREAS = ['board', 'flow', 'agents', 'runs', 'dependencies', 'setting
 
 /**
  * Sends an action of the browser tab `tab` as the A2UI renderer sends one: `component` and `item` name the control. A
- * failure stands next to the control of the component.
+ * failure stands next to that control.
  */
 function tabAct(tab, component, item, name, context, applied) {
   const app = surfaces.get(APP_SURFACE);
   if (!app) return;
   const id = newActionId();
-  const place = `${APP_SURFACE}|${component}|${tab === 'board' ? item : ''}`;
+  const place = `${APP_SURFACE}|${component}|${item}`;
   tabResults.set(id, { tab, applied });
   failures.act(place);
   drawFailures();

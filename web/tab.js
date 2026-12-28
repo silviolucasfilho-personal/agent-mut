@@ -8,7 +8,8 @@ import { deepEqual } from './redraw.js';
 
 /** The buttons, fields and chips of a tab. Their keys and places are those of the components of the app surface. */
 function createControls({ el, text }) {
-  const place = (id, item = '') => ({ key: `${id}|${item}`, place: `app|${id}|` });
+  // The place names the item, so that the failure of a row's action stands next to that row.
+  const place = (id, item = '') => ({ key: `${id}|${item}`, place: `app|${id}|${item}` });
 
   const button = (id, label, onclick, { variant = 'default', item = '', plain = false, disabled = false, title } = {}) =>
     el('button', { type: 'button', class: `button button-${variant}`, dataset: place(id, item), disabled, title, onclick }, text(label, 'body', plain));

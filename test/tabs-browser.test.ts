@@ -20,6 +20,10 @@ const type = (name: string, key: string, value: string): string =>
   `(() => { const field = ${HOST(name)}.querySelector('[data-key="${key}|"]'); field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event('input')); })()`;
 const enter = (name: string, key: string): string => `${HOST(name)}.querySelector('[data-key="${key}|"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`;
 
+/** The accessibility names of the chip groups of a tab, and the label of one of its fields. */
+const groups = (name: string): string => `[...${HOST(name)}.querySelectorAll('.choices[role=group]')].map((node) => node.getAttribute('aria-label'))`;
+const labelOf = (name: string, key: string): string => `${HOST(name)}.querySelector('[data-key="${key}|"]').closest('label').querySelector('.field-label').textContent`;
+
 /** Selects the tab `title` and waits until its own content holds `text`. */
 async function show(tab: Tab, title: string, text: string): Promise<void> {
   await select(tab, title);
@@ -70,7 +74,8 @@ test('Activity filters by the button and by Enter, and follows a change from out
     await tab.wait(has('activity', 'built the thing'));
     new Store(dir).log('builder', 'built from outside');
     await tab.wait(has('activity', 'built from outside'), 10_000);
-    assert.equal(await tab.run(`${HOST('activity')}.querySelector('[role=group]').getAttribute('aria-label')`), 'Agent');
+    assert.deepEqual(await tab.run(groups('activity')), ['Agent']);
+    assert.equal(await tab.run(labelOf('activity', 'activity_filter')), 'Filter');
     assert.deepEqual(tab.errors, []);
   });
 });
@@ -96,7 +101,7 @@ test("the window's scroll position of a tab survives a tab switch and a reload",
   });
 });
 
-test('Steps filters by a picker,opens a spec and follows a change from outside', { skip, timeout: 60_000 }, async () => {
+test('Steps filters by a picker, opens a spec and follows a change from outside', { skip, timeout: 60_000 }, async () => {
   const dir = tempProject();
   const store = new Store(dir);
   const spec = store.createSpec({ title: 'Login' });
@@ -106,6 +111,8 @@ test('Steps filters by a picker,opens a spec and follows a change from outside',
   await withBrowser([server.stop], async (browser) => {
     const tab = await open(browser, server.url);
     await show(tab, 'Steps', '2 of 2 steps');
+    assert.deepEqual(await tab.run(groups('steps')), ['Agent', 'Outcome', 'Run']);
+    assert.equal(await tab.run(labelOf('steps', 'steps_spec')), 'Spec');
     await tab.run(`${button('steps', 'planner')}.click()`);
     await tab.wait(has('steps', '1 of 1 step'));
     new Store(dir).appendStep(step(spec.id, 'planner', 'done'));
@@ -114,6 +121,46 @@ test('Steps filters by a picker,opens a spec and follows a change from outside',
     await tab.wait(has('steps', '3 of 3 steps'));
     await tab.run(`${HOST('steps')}.querySelector('[data-key="steps_open|0"]').click()`);
     await tab.wait(editorOpen);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('Enter in the Spec field of Steps applies the filter', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  const first = store.createSpec({ title: 'Login' });
+  const second = store.createSpec({ title: 'Export' });
+  store.appendStep(step(first.id, 'builder', 'done', 1000));
+  store.appendStep(step(second.id, 'builder', 'done', 2000));
+  const server = await serve(dir);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    await show(tab, 'Steps', '2 of 2 steps');
+    await tab.run(type('steps', 'steps_spec', second.id));
+    await tab.run(enter('steps', 'steps_spec'));
+    await tab.wait(has('steps', '1 of 1 step'));
+    assert.equal(await tab.run(has('steps', 'Login')), false);
+    await tab.run(type('steps', 'steps_spec', 'nonsense'));
+    await tab.run(enter('steps', 'steps_spec'));
+    await tab.wait(has('steps', 'Enter an issue number or a card id'));
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test("a refused action's message stands next to the row whose button was pressed", { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  for (const title of ['One', 'Two', 'Three']) store.archiveSpec(store.createSpec({ title }).id);
+  const server = await serve(dir);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    await show(tab, 'Archived', 'Three');
+    // The restore is answered with a refusal and does not reach the app.
+    await tab.run(`(() => { const real = window.fetch; window.fetch = (url, options) => String(options?.body).includes('"spec.restore"') ? Promise.resolve(new Response('{"failure":"Not restored."}', { status: 200 })) : real(url, options); })()`);
+    const third = `${HOST('archived')}.querySelectorAll('[data-key^="archived_restore|"]')[2]`;
+    await tab.run(`${third}.click()`);
+    await tab.wait(`${third}.nextElementSibling?.textContent.includes('Not restored.')`);
+    assert.equal(await tab.run(`document.querySelectorAll('.failure-note').length`), 1);
     assert.deepEqual(tab.errors, []);
   });
 });
@@ -127,6 +174,7 @@ test('Insights picks a period, draws the chart, sets the Steps filter and follow
   await withBrowser([server.stop], async (browser) => {
     const tab = await open(browser, server.url);
     await show(tab, 'Insights', 'Steps: 1');
+    assert.deepEqual(await tab.run(groups('insights')), ['Period']);
     await tab.wait(`${HOST('insights')}.querySelector('.mermaid[aria-label="Steps per day"] svg')`, 30_000);
     await tab.run(`${button('insights', '24 hours')}.click()`);
     await tab.wait(has('insights', 'No agent steps in this period.'));

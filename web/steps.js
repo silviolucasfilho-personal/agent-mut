@@ -48,7 +48,7 @@ export function createSteps(deps) {
               ui.text(row.time, 'caption'),
               ui.plain(row.agent),
               ...(row.specId
-                ? [ui.button('steps_open', row.spec, () => tab.act('steps_open', row.specId, 'spec.open', { id: row.specId }), { variant: 'borderless', item: index, plain: true })]
+                ? [ui.button('steps_open', row.spec, () => tab.act('steps_open', index, 'spec.open', { id: row.specId }), { variant: 'borderless', item: index, plain: true })]
                 : []),
               ui.plain(row.column, 'caption'),
               ui.badge(row.outcome, TONES[row.tone]),

@@ -289,7 +289,7 @@ test('activity and steps that another process wrote are answered once each, with
   assert.equal(readFileSync(file, 'utf8'), written);
 });
 
-test('a change of a spec, a Markdown file or the flow names the files and chat areas',async (t) => {
+test('a change of a spec, a Markdown file or the flow names the files and chat areas', async (t) => {
   const { dir, store, listen, spec } = await start(t);
   const stream = await listen();
   const state = join(dir, '.agent-mut');

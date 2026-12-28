@@ -30,7 +30,8 @@ export function createInsights({ diagram, showSteps, ...deps }) {
           ),
           ui.column(
             ...section.links.map((link) =>
-              ui.button('insights_link', link.text, () => tab.act('insights_link', link.id, 'spec.open', { id: link.id }), { variant: 'borderless', item: link.id, plain: true }),
+              // A spec may be listed by more than one section: the item names the section too.
+              ui.button('insights_link', link.text, () => tab.act('insights_link', `${at}.${link.id}`, 'spec.open', { id: link.id }), { variant: 'borderless', item: `${at}.${link.id}`, plain: true }),
             ),
           ),
           ui.column(...section.charts.map((source) => diagram(source, 'Steps per day'))),
