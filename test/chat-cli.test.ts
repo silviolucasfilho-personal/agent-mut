@@ -188,10 +188,10 @@ test('a model failure after a refused Customize change prints both failures and 
   const store = new Store(tempProject());
   const customized = { kind: 'both', changes: [{ op: 'hide', target: 'nowhere' }], workspace: { areas: ['flow'], request: 'add a column QA' } };
   const app = createApp({ store, llm: new FakeLlm([customized, { reply: '' }]), github: undefined, lookup: anyProgram });
-  await app.runtime.dispatch({ name: 'chat.context', context: { tab: 'Board' } });
+  await app.runtime.dispatch({ name: 'chat.context', context: { tab: 'Flow' } });
   const err = sink();
   // With an origin, as in a running workspace: the failure is read from the status line.
-  assert.equal(await store.withOrigin('cli', () => sendOnce(localChat(app), 'hide the iteration row and add a column QA here', {}, sink().stream, err.stream)), 1);
+  assert.equal(await store.withOrigin('cli', () => sendOnce(localChat(app), 'hide the help and add a column QA here', {}, sink().stream, err.stream)), 1);
   const stored = store.chatMessages().at(-1)!.text;
   const [refusal, failure] = stored.split('\n\n');
   assert.match(refusal!, /^The request was refused\./);

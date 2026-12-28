@@ -94,6 +94,11 @@ export function refusedRequest(changed: Changed, { reason, unknownAction }: { re
   return failure('The request was refused.', why, changed, 'Check what you asked for and try again.');
 }
 
+/** A request typed in the chat to customize the Board, which the web app draws without customizations. */
+export function boardNotCustomizable(): Failure {
+  return failure('The request was refused.', 'The Board can no longer be customized.', { outcome: 'nothing' }, 'Customize is being removed with A2UI (#449).');
+}
+
 /**
  * The error that carries the public message of a refusal: a missing item, or a refused request with the refusal's
  * sentence as its reason. The plain message goes to the server log when the public one leaves something out.

@@ -43,6 +43,11 @@ closes at once, also when the app does not answer. A running app serves the brow
 it started, so an updated checkout takes effect after a restart. After an upgrade from a version without this, reload
 pages that are already open once; the chat state saved by that version is not read.
 
+In the browser the Board is drawn from the JSON API, and a change from an agent or the command line appears on it
+without a reload. Each window keeps its own tab, Done filter and Board scroll positions, also through a reload and a
+restart. The Board in the browser has no *Customize* button, and a saved customization of the Board is not applied
+there; its file stays as it is, and `agent-mut render` still applies it.
+
 When something does not work, run `agent-mut doctor` first. It checks, without changing
 anything, what a run needs: Node 22.18 or newer and a git repository; `gh`, the repository and
 your role (a warning "working locally" without a repository or with `--no-github`); the token's scopes, never the token
@@ -663,7 +668,8 @@ saved screen there are none. A request to change the screen in view ("hide the i
 screen", or a data request such as "show only specs with dependencies here" or "sort the specs by cost here") starts the
 Customize preview of that screen (a saved screen that is open, else the tab) with its **Save**,
 **Try again** and **Discard**; with no tab in view, or the chip removed, the chat asks which screen. "Customize this screen"
-alone opens the request field.
+alone opens the request field. With the Board in view the chat refuses: the Board can no longer be customized, nothing is
+changed, and Customize is being removed with A2UI (#449).
 
 **Context.** Each message is sent with the tab that is open and, when a spec is open, that spec, so "this spec" and
 "here" work. A chip above the field ("About: #92 Chat screens", or "About: Board") shows it; **Remove** drops it for the
