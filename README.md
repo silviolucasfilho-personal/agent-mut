@@ -457,7 +457,12 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    is gone closes its panel, and so does a spec that is deleted or archived elsewhere; the status line says so.
    In a spec's panel, what was typed or picked (title, text, column, dependencies and answers) and is not saved gets
    the notes of the *Flow* and *Agents* tabs (below) when the spec changes outside the window, and keeps the panel of
-   a deleted spec open until you choose.
+   a deleted spec open until you choose. The title and the text are one draft: *Keep mine* keeps both as the panel
+   shows them, so the next *Save* also replaces an outside change to the one you did not type in. Typed answers also
+   keep the answer form open when the mark is cleared or the card is moved elsewhere: it says `Deleted outside this
+   window.`, and *Use theirs* closes it. A title or text that holds a secret or a local path is shown hidden and
+   read-only, and is not saved back. A spec's panel has no *Customize* button (see
+   [Customizations](#customizations)).
 2. **Move it across the board.** Drag the card, or pick a column in the panel.
    When a spec enters a column that has an agent, the agent rewrites the spec and
    leaves a comment for the team. The default flow is
@@ -713,8 +718,8 @@ Customize preview of that screen (a saved screen that is open, else the tab) wit
 alone opens the request field. With the Board, Dependencies, Archived, Flow, Agents, Activity, Steps, Insights or Files
 in view the chat refuses: that tab can no longer be customized, nothing is changed, and Customize is being removed with A2UI (#449).
 It refuses in the same way a request that starts by naming one of the browser's panels, whatever follows the name, such as
-"Customize the Settings panel" or "Customize the Health panel: hide the summary" (Settings, Health, Langfuse, Run report
-and Trace tree).
+"Customize the Settings panel" or "Customize the Health panel: hide the summary" (Settings, Health, Langfuse, Run report,
+Trace tree and the spec panel, which is named as "spec panel", "spec editor" or "spec dialog").
 
 **Context.** Each message is sent with the tab that is open and, when a spec is open, that spec, so "this spec" and
 "here" work. A chip above the field ("About: #92 Chat screens", or "About: Board") shows it; **Remove** drops it for the
@@ -846,9 +851,10 @@ label and style properties only) or `add` (components with ids starting `user_`,
 generated screen). A `show` takes back a saved `hide` of the same component: it is never stored, Save removes the hide
 from the file instead. Because the changes sit on top of the built-in tab, a new column or button of agent-mut still shows.
 
-The tabs that the browser draws from the JSON API (see [Start](#start)) and the Settings, Health, Langfuse, Run report
-and Trace tree panels cannot be customized in the browser any more: they have no *Customize* button, and a browser window
-does not apply a stored customization of them, its data views included. The file stays as it is, and `agent-mut render`
+The tabs that the browser draws from the JSON API (see [Start](#start)) and the spec panel (the editor, the answer form
+and the archive confirmation), Settings, Health, Langfuse, Run report and Trace tree panels cannot be customized in the
+browser any more: they have no *Customize* button, and a browser window does not apply a stored customization of them,
+its data views included. The file stays as it is, and `agent-mut render`
 still applies it. What this section says about them holds for `agent-mut render` and for the `screens.*` actions of
 `agent-mut act`.
 
@@ -920,12 +926,12 @@ when it is loaded.
 
 ### Customize a tab, a panel or a saved screen
 
-In the browser, the Screens tab, the spec editor, the answers, chat and archive confirmation panels and every saved
-screen have a **Customize** button (first in the tab, under the content in a panel or a saved screen). The other tabs and
-the Settings, Health, Langfuse, Run report and Trace tree panels have none (see above). A customization of a panel is one
-for all its instances: it is stored as `.agent-mut/views/custom/spec-editor.json` (also `answers`, `chat`, `archive`) and
-applies to every spec opened in the editor. Those of `trace-tree`, `health`, `settings`, `run-report` and `langfuse` are
-stored the same way and show in `agent-mut render` only. **Customize** opens a field, "What should
+In the browser, the Screens tab, the chat panel and every saved screen have a **Customize** button (first in the tab,
+under the content in the panel or a saved screen). The other tabs and the spec, Settings, Health, Langfuse, Run report
+and Trace tree panels have none (see above). A customization of a panel is one for all its instances: that of the chat is
+stored as `.agent-mut/views/custom/chat.json`. Those of `spec-editor`, `answers`, `archive`, `trace-tree`, `health`,
+`settings`, `run-report` and `langfuse` are stored the same way and show in `agent-mut render` only (that of
+`spec-editor` for every spec, as in `agent-mut render --spec s3`). **Customize** opens a field, "What should
 change on this screen?" (for example "hide the iteration row"). Sending it calls the model once, with that screen only:
 its changeable parts with their ids and titles (hidden and filtered-out ones marked) and its data lists with their item
 counts (empty ones marked). The call shows in the usual pill, and if it fails nothing is stored.

@@ -46,6 +46,7 @@ export const BROWSER_PANELS: ReadonlyArray<{ id: string; title: string }> = [
   { id: 'langfuse', title: 'Langfuse' },
   { id: 'run-report', title: 'Run report' },
   { id: 'trace-tree', title: 'Trace tree' },
+  { id: 'spec-editor', title: 'Spec' },
 ];
 
 /** The prefix of the ids of a saved screen's customization: `saved-<file id>`. */

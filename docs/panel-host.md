@@ -37,7 +37,7 @@ Recorded from the surfaces as the renderer drew them; the host does the same.
 | docked chat (wide window) | another panel | the panel is a modal over the page, the chat stays beside the board |
 | a panel | the same panel again | replaces it, on top |
 
-Only the chat docks; the five host panels are always modal. Escape closes the topmost modal only. The renderer's
+Only the chat docks; the host's panels are always modal. Escape closes the topmost modal only. The renderer's
 panels had no Tab trap and no focus return; the host's panels have both.
 
 ## Entry points of the host's panels
@@ -56,8 +56,10 @@ All are also restored from the window's view state after a reload or a restart.
 
 ## Customize
 
-The chat refuses a request to customize Settings, Health, Langfuse, the run report or the trace tree by name. The
-header, the status line and the Ask box never had a Customize control.
+The chat refuses a request to customize Settings, Health, Langfuse, the run report, the trace tree or the spec panel
+("spec panel", "spec editor" or "spec dialog") by name. The header, the status line and the Ask box never had a
+Customize control. A stored customization of one of these panels (for the spec panel `spec-editor`, `answers` and
+`archive`) is not applied in the browser; `agent-mut render` still applies it.
 
 ## The host mark
 
@@ -104,7 +106,8 @@ the id of that action. This is `openSettings` in a chat answer (the Ask box incl
 it is answered. A message that waited in the queue keeps the id of the window that sent it.
 
 The one case that only exists in the chat's own code (part 3d), which stays on the A2UI path: Customize from the chat
-opens the field of an open panel (`openCustomize`).
+(`openCustomize`). It opens the field of the saved screen that is open, else of the tab in view; never of a panel of the
+host.
 
 Not request-driven, so no `view`: a panel whose spec was archived or deleted, or whose mark another process cleared.
 The host has to notice these from what it reads.

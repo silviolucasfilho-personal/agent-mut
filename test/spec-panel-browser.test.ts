@@ -290,6 +290,70 @@ test('the answers of a waiting spec are sent, and a checked box keeps the focus 
   });
 });
 
+test('the filter of the picker narrows the specs offered, and a removed dependency is saved', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  const [accounts, billing, reports] = ['Accounts', 'Billing', 'Reports'].map((title) => store.createSpec({ title }).id) as [string, string, string];
+  const { id } = store.createSpec({ title: 'Login' });
+  store.saveSpec({ ...store.getSpec(id)!, dependencies: [accounts] });
+  const server = await serve(dir);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    await openCard(tab, id);
+    await press(tab, 'spec', 'deps_toggle|');
+    await tab.wait(`${control('spec', `dep_add|${billing}`)} && ${control('spec', `dep_add|${reports}`)}`, 10_000);
+    await type(tab, 'deps_filter|', 'Bill');
+    await press(tab, 'spec', 'deps_apply|');
+    await tab.wait(`${control('spec', `dep_add|${billing}`)} && !${control('spec', `dep_add|${reports}`)}`, 10_000);
+
+    await press(tab, 'spec', `dep_remove|${accounts}`);
+    await tab.wait(`!${control('spec', `dep_remove|${accounts}`)}`, 10_000);
+    assert.deepEqual(new Store(dir).getSpec(id)!.dependencies, [accounts]);
+    await press(tab, 'spec', 'spec_save|');
+    await until(() => (new Store(dir).getSpec(id)!.dependencies ?? []).length === 0);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('Keep mine and Take theirs of a conflict write the chosen side, and Take theirs waits while something is typed', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  const github = new FakeGitHub();
+  const ids = ['One', 'Two'].map((title) => store.createSpec({ title, body: 'v1' }).id) as [string, string];
+  await syncAll(store, github);
+  for (const id of ids) {
+    const spec = store.getSpec(id)!;
+    store.saveSpec({ ...spec, body: 'mine', dirty: true, updatedAt: new Date().toISOString() });
+    await github.editIssue(spec.issue!, { body: 'theirs' });
+  }
+  await syncAll(store, github);
+  const bodies = (id: string): string[] => {
+    const spec = new Store(dir).getSpec(id)!;
+    return [spec.body.trim(), github.issues.find((issue) => issue.number === spec.issue)!.body.trim()];
+  };
+  const [one, two] = ids;
+  const server = await serve(dir, 0, undefined, { github });
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    await openCard(tab, one);
+    await type(tab, 'spec_title|', 'Typed');
+    await press(tab, 'spec', 'conflict_take|');
+    await tab.wait(`${beside('spec', 'conflict_take|')}.includes('Save or discard your edits first')`, 10_000);
+    assert.deepEqual(bodies(one), ['mine', 'theirs']);
+    await type(tab, 'spec_title|', 'One');
+    await press(tab, 'spec', 'conflict_take|');
+    await tab.wait(`${control('spec', 'spec_body|')}?.value.trim() === 'theirs' && !${control('spec', 'conflict_take|')}`, 10_000);
+    assert.deepEqual(bodies(one), ['theirs', 'theirs']);
+    await keyDown(tab, 'Escape');
+
+    await openCard(tab, two);
+    await press(tab, 'spec', 'conflict_keep|');
+    await tab.wait(`${control('spec', 'spec_title|')} && !${control('spec', 'conflict_keep|')}`, 10_000);
+    assert.deepEqual(bodies(two), ['mine', 'mine']);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
 test('the copy of the server sentence is the server one', () => {
   assert.equal(specGone('s9'), missingItem({ outcome: 'nothing' }, 'spec', 's9').text);
 });

@@ -153,6 +153,10 @@ for (const [asked, title] of [
   ['customise the trace tree dialog', 'Trace tree'],
   ['Customize the Health panel: hide the summary', 'Health'],
   ['customize the run report so that it hides the time here', 'Run report'],
+  ['Customize spec panel', 'Spec'],
+  ['Please customise the spec panel so that it hides the history here', 'Spec'],
+  ['customize the spec editor', 'Spec'],
+  ['Customize the spec dialog: history first', 'Spec'],
 ] as const) {
   test(`a chat message that would customize the ${title} panel is refused: no model call, nothing stored`, async () => {
     const dir = tempProject();
@@ -173,6 +177,17 @@ test('a request that names a panel with more words after it starts no preview of
   await act('chat.context', { tab: 'Screens' });
   await act('chat.send', { text: 'Customize the Health panel: hide the summary' });
   assert.match(store.chatMessages()[1]!.text, /The Health panel can no longer be customized/);
+  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom')), false);
+});
+
+test('a request to customize the spec panel from the Screens tab starts no preview', async () => {
+  const { dir } = savedScreens(['Specs']);
+  const llm = new NoModelLlm(() => assert.fail('the model was called'));
+  const { store, surfaces, act } = space({ dir, llm });
+  await act('chat.context', { tab: 'Screens' });
+  await act('chat.send', { text: 'Customize the spec panel: hide the history here' });
+  assert.match(store.chatMessages()[1]!.text, /The Spec panel can no longer be customized/);
+  assert.equal(appOf(surfaces).some((component) => component.id === 'sys_screens_customize_save' || component.id === 'sys_screens_customize_request'), false);
   assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom')), false);
 });
 
