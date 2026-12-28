@@ -139,7 +139,9 @@ test('Enter in the Spec field of Steps applies the filter', { skip, timeout: 60_
     await tab.run(type('steps', 'steps_spec', second.id));
     await tab.run(enter('steps', 'steps_spec'));
     await tab.wait(has('steps', '1 of 1 step'));
-    assert.equal(await tab.run(has('steps', 'Login')), false);
+    // Both steps of the fixture carry the title "Login": a row is told by its card id.
+    assert.equal(await tab.run(has('steps', `${second.id} Login`)), true);
+    assert.equal(await tab.run(has('steps', `${first.id} Login`)), false);
     await tab.run(type('steps', 'steps_spec', 'nonsense'));
     await tab.run(enter('steps', 'steps_spec'));
     await tab.wait(has('steps', 'Enter an issue number or a card id'));
