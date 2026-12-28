@@ -146,6 +146,8 @@ test('a chat message that would customize the Board is refused: no model call, n
 });
 
 for (const [asked, title] of [
+  ['Customize the chat', 'Chat'],
+  ['Please customize the chat so that it hides the time here', 'Chat'],
   ['Customize the Settings panel', 'Settings'],
   ['customize the health panel', 'Health'],
   ['Customize Langfuse', 'Langfuse'],

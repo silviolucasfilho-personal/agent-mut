@@ -192,7 +192,11 @@ export async function openChat(tab: Tab, draft: string): Promise<void> {
   await tab.run(`(() => { const field = ${FIELD}; field.value = ${JSON.stringify(draft)}; field.dispatchEvent(new Event('input')); })()`);
 }
 
-export const closeChat = (tab: Tab): Promise<unknown> => tab.run(`${CHAT}.querySelector('.panel-close').click()`);
+/** Presses Send in the chat, once it is there and enabled. */
+export const sendChat = (tab: Tab): Promise<unknown> =>
+  tab.wait(`(() => { const node = ${CHAT}?.querySelector('[data-key="chat_send|"]'); if (!node || node.disabled) return false; node.click(); return true; })()`, 10_000);
+
+export const closeChat =(tab: Tab): Promise<unknown> => tab.run(`${CHAT}.querySelector('.panel-close').click()`);
 
 /** Marks the app surface on screen, which a page that draws itself again replaces. */
 export const markApp = (tab: Tab): Promise<unknown> => tab.run(`document.querySelector('#app .surface').dataset.old = '1'`);

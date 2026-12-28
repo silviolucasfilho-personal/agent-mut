@@ -36,7 +36,7 @@ export interface ActionViewMessage {
 }
 
 /** A panel that the browser draws itself; `answers` is the spec panel while it shows the answer form. */
-export type PanelName = 'spec' | 'answers' | 'archive' | 'settings' | 'health' | 'langfuse' | 'run_report' | 'trace_tree';
+export type PanelName = 'spec' | 'answers' | 'archive' | 'settings' | 'health' | 'langfuse' | 'run_report' | 'trace_tree' | 'chat';
 
 /**
  * A panel that an applied action opens or closes in the window that sent it, and in no other. `id` is the spec, run or

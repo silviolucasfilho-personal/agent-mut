@@ -321,7 +321,7 @@ test('the button of a generated screen and of an applied proposal of the chat op
     const pressInChat = (find: string): Promise<unknown> =>
       tab.wait(`(() => { const node = [...(${panel('chat')}?.querySelectorAll('button') ?? [])].find((one) => ${find}); if (!node || node.disabled) return false; node.click(); return true; })()`, 10_000);
     await pressInChat(`one.textContent === 'Apply'`);
-    await pressInChat(`one.dataset.key?.startsWith('chat_proposal_added|')`);
+    await pressInChat(`one.dataset.key?.startsWith('chat_open_')`);
     await opened('Export data');
     assert.deepEqual(tab.errors, []);
   });

@@ -14,7 +14,7 @@ import { createTab } from './tab.js';
 export const MOVED_PANELS = new Set(Object.keys(PANEL_VIEWS));
 
 /** The panels that the `view` of an action's answer opens; the others open on the press, so that a late answer cannot bring a closed one back. */
-const OPENED_BY_ANSWER = new Set(['settings', 'run_report', 'spec']);
+const OPENED_BY_ANSWER = new Set(['settings', 'run_report', 'spec', 'chat']);
 
 /** The panels that can be docked beside the board; every other one is always a modal. */
 const DOCKABLE = new Set(['chat']);
@@ -223,8 +223,21 @@ export function createPanelHost(deps) {
   /**
    * Opens a panel on top. `opener` is the key of the control that asked for it; `send` also asks the app to read.
    * `full` shows the editor also for a spec that waits; `told` says that the server knows that the window shows it.
+   * A dockable panel that is open stays as it is, on top when it is a modal. `focus: false` leaves the focus where it
+   * is, but for a modal, which takes it.
    */
-  function open(kind, { id, opener, send = true, full, told } = {}) {
+  function open(kind, { id, opener, send = true, full, told, focus = true } = {}) {
+    const there = DOCKABLE.has(kind) ? mounted.get(kind) : undefined;
+    if (there) {
+      if (there.backdrop && topmostModal(document) !== kind) {
+        document.body.append(there.backdrop);
+        entries = [...entries.filter((entry) => entry !== there.entry), there.entry];
+        there.entry.over = beneath();
+        save();
+      }
+      if (focus || there.backdrop) there.aside.querySelector('.panel-close').focus({ preventScroll: true });
+      return;
+    }
     // Found before the panel of the same kind goes, which may hold the control.
     const from = describe(opener);
     unmount(kind);
@@ -233,7 +246,7 @@ export function createPanelHost(deps) {
     if (DOCKABLE.has(kind)) saveDock(view, storage, { ...dock(), open: true });
     const { closer, panelView } = mount(entry);
     save();
-    closer.focus({ preventScroll: true });
+    if (focus || mounted.get(kind).backdrop) closer.focus({ preventScroll: true });
     if (send) panelView.send?.();
   }
 
@@ -273,7 +286,12 @@ export function createPanelHost(deps) {
     apply(change, opener) {
       if (MOVED_PANELS.has(change.close)) close(change.close, { id: change.id });
       // The server opened its copy of a spec panel itself.
-      if (OPENED_BY_ANSWER.has(change.open)) open(change.open, { id: change.id, opener, send: false, full: change.full, told: change.open === 'spec' });
+      // A docked chat that an answer opens takes no focus from what the person does.
+      if (OPENED_BY_ANSWER.has(change.open)) open(change.open, { id: change.id, opener, send: false, full: change.full, told: change.open === 'spec', focus: change.open !== 'chat' });
+    },
+    /** Puts the focus in the field of the panel `kind`, which is open. */
+    focus(kind) {
+      mounted.get(kind)?.panelView.focus?.();
     },
     openSpec,
     /** Shows again what the window had open; called once, when the app is on the page. */

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CHAT, FIELD, SELECTED, closeChat, drawnAgain, markApp, open, openChat, select, serve, skip, sleep, withBrowser } from './browser.ts';
-import { tempProject, until } from './helpers.ts';
+import { tempProject } from './helpers.ts';
 
 // A page that stays open while the app is restarted. This file and test/browser.ts use nothing that the fix added, so
 // that both can be copied to an earlier version, where "Close panel" leaves the panel on the page.
@@ -26,13 +26,12 @@ for (const width of [800, 1200]) {
       await sleep(2000);
       const selected = await tab.run(SELECTED);
       const draft = await tab.run(`${FIELD}?.value`);
-      const openOnServer = server.app.surfaces.has('chat');
+      const openStill = await tab.run(`!!${CHAT}`);
 
       await closeChat(tab);
       await tab.wait(`!${CHAT}`);
 
-      assert.equal(openOnServer, true, 'the chat was open on the new server');
-      await until(() => !server.app.surfaces.has('chat'));
+      assert.equal(openStill, true, 'the chat was still open after the restart');
       assert.equal(selected, 'Flow');
       assert.equal(draft, 'half a thought');
       for (const title of ['Board', 'Agents', 'Flow']) await select(tab, title);

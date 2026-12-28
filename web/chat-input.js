@@ -1,7 +1,8 @@
-// The keyboard and storage rules of the docked chat, and the chat as a panel of the panel host (`chatPanel`, at the
-// end). Nothing here uses DOM globals, so the rules can be tested. The browser keeps the open state, the width, the
-// draft and the last sent message of the chat that the renderer draws per browser (localStorage) and per project
-// (`projectStorage`); the draft of the panel is the window's own (drafts.js).
+// The keyboard and storage rules of the chat, and the chat as a panel of the panel host (`chatPanel`, at the end).
+// Nothing here uses DOM globals, so the rules can be tested. The browser keeps the open state, the width and the last
+// sent message of the chat per browser (localStorage) and per project (`projectStorage`); the draft is the window's own
+// (drafts.js). `handleFieldKey`, `startingText`, `keepField`, `shouldReopen`, `isDocked` and the draft kept here were
+// those of the chat that the renderer drew: nothing of the app calls them any more.
 
 import { DELETE_QUESTION, NO_CONVERSATIONS, chatRequest, chatView, clearsDraft } from './chat-view.js';
 
@@ -157,18 +158,23 @@ export function chatPanel({ el, drafts, storage, openAgent }, panel) {
   const { entry } = panel;
   /** The conversation that is asked to be deleted. */
   let asked;
-  /** The controls whose action is not answered yet: a second press sends nothing. */
-  const pending = new Set();
+  /**
+   * The controls whose action is not answered yet: a second press sends nothing. By control, the start of the app the
+   * action was sent to: after a restart its answer never comes.
+   */
+  const pending = new Map();
   let list;
   let field;
+  /** Set when the field is to take the focus before it is drawn. */
+  let wantsFocus = false;
 
   const repaint = () => panel.tab().repaint();
   const draft = () => drafts.get(SLOT)?.value ?? '';
   const act = (component, name, context = {}, applied) => panel.act(component, name, context, applied);
 
   function once(component, name, context = {}) {
-    if (pending.has(component)) return;
-    pending.add(component);
+    if (pending.get(component) === panel.startId()) return;
+    pending.set(component, panel.startId());
     panel.act(component, name, context, undefined, () => pending.delete(component));
   }
 
@@ -215,6 +221,11 @@ export function chatPanel({ el, drafts, storage, openAgent }, panel) {
       });
     }
     if (field.value !== draft()) field.value = draft();
+    if (wantsFocus) {
+      wantsFocus = false;
+      // Once it is on the page.
+      queueMicrotask(() => field.focus());
+    }
     return el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Message'), field);
   }
 
@@ -346,6 +357,11 @@ export function chatPanel({ el, drafts, storage, openAgent }, panel) {
 
   return {
     areas: ['chat'],
+    /** Focuses the message field, at once or when it is drawn (`/` and Ctrl/Cmd+K). */
+    focus() {
+      if (field?.isConnected) field.focus();
+      else wantsFocus = true;
+    },
     url: () => `/api/areas/chat?spec=${encodeURIComponent(panel.openSpec())}`,
     draw(data, ui) {
       const view = chatView(data);

@@ -1,7 +1,8 @@
 // What the panels of the browser show (see panels.js): Settings, Health, Langfuse, the trace tree and the run report, as
-// src/agents/views/panels.ts and src/agents/actions/run.ts have them. Each is made for one open panel and answers what
+// src/agents/views/panels.ts and src/agents/actions/run.ts have them; the spec panel and the chat have their own modules. Each is made for one open panel and answers what
 // `createTab` of tab.js takes: the area it reads, how it is drawn, and what an answer of the area asks for.
 
+import { chatPanel } from './chat-input.js';
 import { conflictNote, hiddenNote } from './draft-note.js';
 import { deepEqual } from './redraw.js';
 import { archiveConfirmation, specPanel } from './spec-panel.js';
@@ -383,4 +384,4 @@ function runReport({ el }, panel) {
 }
 
 /** By the id of the surface that the server makes for each. */
-export const PANEL_VIEWS = { settings, health, langfuse, trace_tree: traceTree, run_report: runReport, spec: specPanel, archive: archiveConfirmation };
+export const PANEL_VIEWS = { settings, health, langfuse, trace_tree: traceTree, run_report: runReport, spec: specPanel, archive: archiveConfirmation, chat: chatPanel };

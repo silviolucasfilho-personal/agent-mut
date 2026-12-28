@@ -3,14 +3,15 @@
 // is being typed is never replaced. What is typed in the Ask box and not sent is a draft of the window (drafts.js).
 
 import { createBoardReads } from './board-reads.js';
+import { chatRequest } from './chat-view.js';
 
 /** The slot of the Ask box in the drafts. */
 const ASK = 'ask';
 
 /**
  * `deps` are those of the tabs (see tab.js), with `drafts`, `act(component, name, context, applied, host)`, which sends
- * an action of one of these controls, `open(panel, opener)` of the panel host and `openSpec()`, the id of the spec that
- * is open in this window ('' for none).
+ * an action of one of these controls, `open(panel, opener, options)` of the panel host and `openSpec()`, the id of the
+ * spec that is open in this window ('' for none).
  */
 export function createHeader({ el, text, startId, request, stale, drawn, drafts, act, open, openSpec }) {
   const place = (id) => ({ key: `${id}|`, place: `app|${id}|` });
@@ -38,7 +39,7 @@ export function createHeader({ el, text, startId, request, stale, drawn, drafts,
     // The label says the current state; pressing it switches.
     button('auto_sync', autoSync, () => act('auto_sync', 'sync.auto', {}), 'borderless'),
     button('sync_button', paragraph('body', 'Sync with GitHub'), () => act('sync_button', 'sync.run', {}), 'primary'),
-    button('chat_button', paragraph('body', 'Chat'), () => act('chat_button', 'chat.open', {}), 'borderless'),
+    panelButton('chat_button', paragraph('body', 'Chat'), 'chat'),
     panelButton('settings_button', paragraph('body', 'Settings'), 'settings'),
     panelButton('health_button', health, 'health'),
     panelButton('langfuse_button', paragraph('body', 'Langfuse'), 'langfuse'),
@@ -60,13 +61,15 @@ export function createHeader({ el, text, startId, request, stale, drawn, drafts,
   field.value = drafts.get(ASK)?.value ?? '';
   const ask = () => {
     const sent = field.value;
-    // The text goes only when the message is accepted, and what was typed since stays.
+    // Once the message is accepted the chat opens to show the answer; the text goes, and what was typed since stays.
     const accepted = () => {
+      open('chat', 'ask_button|', { focus: false });
       if (field.value !== sent) return;
       field.value = '';
       drafts.drop(ASK);
     };
-    act('ask_button', 'chat.send', { text: sent, from: 'header', spec: openSpec() }, accepted, true);
+    const request = chatRequest(sent, openSpec(), 'header');
+    act('ask_button', request.name, request.context, accepted, request.host);
   };
   field.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter') return;

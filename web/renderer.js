@@ -17,25 +17,7 @@ import { documentHtml } from './markdown-view.js';
 import { buildMermaidNode, createMermaidEngine, mermaidTheme } from './mermaid.js';
 import { closeTopmostOnEscape, placeSurface } from './modal.js';
 import { MOVED_PANELS, createPanelHost } from './panels.js';
-import {
-  clampWidth,
-  handleFieldKey,
-  isDocked,
-  isFocusShortcut,
-  isTyping,
-  keepField,
-  loadDraft,
-  loadLast,
-  loadOpen,
-  loadWidth,
-  projectStorage,
-  saveDraft,
-  saveLast,
-  saveOpen,
-  saveWidth,
-  shouldReopen,
-  startingText,
-} from './chat-input.js';
+import { isFocusShortcut, isTyping, projectStorage } from './chat-input.js';
 import { STATUS, UNEXPECTED, createFailures, keepNotes } from './failures.js';
 import { fieldValue, forget, forgetSent, keptSpec, leaveTab, listFields, merge, readPage, sentValues } from './fields.js';
 import { DATA_TOO_LARGE, SOURCE_TOO_LARGE, buildFrameNode, dataTooLarge, frameRefusal, replaceKeepingFrames, reportedHeight, sourceTooLarge } from './html-frame.js';
@@ -163,8 +145,8 @@ const HOSTED_SURFACES = new Set([...MOVED_PANELS, ...SPEC_SURFACES, 'archive_con
 const told = new Set();
 
 /**
- * Tells the server which spec this window shows, or that it closed it: the server's copy of the panel follows, and with
- * it the chat's "spec that is open".
+ * Tells the server which spec this window shows, or that it closed it: the server's copy of the panel follows, which
+ * automatic sync leaves alone while it is open, and which unmarked requests are about. The chat names the spec itself.
  */
 function tellSpec(name, context) {
   const app = surfaces.get(APP_SURFACE);
@@ -229,7 +211,7 @@ function makeShell() {
       drawFailures();
     },
   });
-  header = createHeader({ ...deps, drafts, act: headerAct, open: (kind, opener) => panels.open(kind, { opener }), openSpec: () => panels.openSpec() });
+  header = createHeader({ ...deps, drafts, act: headerAct, open: (kind, opener, options) => panels.open(kind, { opener, ...options }), openSpec: () => panels.openSpec() });
   browserTabs = {
     board,
     flow: createFlow({ ...depsOf('flow'), drafts }),
@@ -307,9 +289,8 @@ function mainTabs(component, scope, surface, depth) {
   return node;
 }
 
-// --- The docked chat (see chat-input.js) -------------------------------------
+// --- The chat (a panel of the host, see chat-input.js) -----------------------
 
-const CHAT_SURFACE = 'chat';
 /** A storage of the browser, or one that keeps nothing when it is blocked. */
 function storageNamed(name) {
   try {
@@ -324,49 +305,14 @@ function storageNamed(name) {
 let identity;
 let store;
 let closes;
-let lastSent = '';
-let focusChatWhenOpen = false;
 /** The surfaces closed here whose messages may still come. */
 const closedHere = new Set();
 
-/** A sent message is kept for Arrow up, and the draft is gone. */
-function noteSent(text) {
-  const sent = String(text ?? '').trim();
-  if (!sent) return;
-  lastSent = sent;
-  saveLast(store, sent);
-  saveDraft(store, '');
-}
-
-function chatField() {
-  return surfaces.get(CHAT_SURFACE)?.body.querySelector('[data-key^="chat_input|"]');
-}
-
-/** Focuses the chat field; with the panel closed, asks the agents to open it and focuses the field once it is there. */
+/** Focuses the chat field, and opens the chat first when it is closed. */
 function focusChat() {
-  const field = chatField();
-  if (field) return field.focus();
-  const app = surfaces.get(APP_SURFACE);
-  if (!app) return;
-  focusChatWhenOpen = true;
-  sendAction(app, 'renderer', 'chat.open', {});
-}
-
-/** The drag handle on the left edge of the docked panel: the width follows the pointer and is kept on release. */
-function dockHandle() {
-  const handle = el('div', { class: 'dock-handle', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': 'Resize chat' });
-  handle.addEventListener('pointerdown', (event) => {
-    event.preventDefault();
-    const move = (moveEvent) => panelsHost.style.setProperty('--panel-width', `${clampWidth(window.innerWidth - moveEvent.clientX)}px`);
-    const up = (upEvent) => {
-      document.removeEventListener('pointermove', move);
-      document.removeEventListener('pointerup', up);
-      saveWidth(store, window.innerWidth - upEvent.clientX);
-    };
-    document.addEventListener('pointermove', move);
-    document.addEventListener('pointerup', up);
-  });
-  return handle;
+  if (!surfaces.has(APP_SURFACE)) return;
+  panels.open('chat', { opener: 'chat_button|', focus: false });
+  panels.focus('chat');
 }
 
 // `/` (with no field focused) and Ctrl/Cmd+K focus the chat field from anywhere.
@@ -516,10 +462,7 @@ async function sendAction(surface, sourceComponentId, name, context, id = newAct
   // start's id on an action built from the old content.
   const { startId } = identity;
   // A close that the server has not taken goes first, so that it cannot close what this action opens.
-  if (name !== 'surface.close') {
-    if (name === 'chat.open') closes.remove(CHAT_SURFACE);
-    if (closes.ids(startId).length > 0) await flushCloses();
-  }
+  if (name !== 'surface.close' && closes.ids(startId).length > 0) await flushCloses();
   // Also a close that is sent again: its answer must not close a spec panel that was opened meanwhile.
   if (name === 'surface.close' && SPEC_SURFACES.has(context.surfaceId)) told.add(id);
   const key = `post:${++postCount}`;
@@ -533,8 +476,6 @@ async function sendAction(surface, sourceComponentId, name, context, id = newAct
       if (name === 'surface.close' && !namesAnotherPanel(surface, context.surfaceId)) closes.remove(context.surfaceId, SPEC_SURFACES.has(context.surfaceId) ? context.spec : undefined);
       return;
     }
-    // The Ask box keeps its own text.
-    if (name === 'chat.send' && sourceComponentId !== 'ask_button') restoreChatText(context.text);
     // Not taken, so no result follows: a tab's draft does not wait for one, and can be saved again.
     const unanswered = tabResults.get(id);
     tabResults.delete(id);
@@ -543,17 +484,6 @@ async function sendAction(surface, sourceComponentId, name, context, id = newAct
   } finally {
     requests.endRequest(key);
   }
-}
-
-/** A message that was not taken stays in the field, unless something else was typed since. */
-function restoreChatText(text) {
-  if (typeof text !== 'string' || !text || loadDraft(store)) return;
-  saveDraft(store, text);
-  const surface = surfaces.get(CHAT_SURFACE);
-  const field = chatField();
-  if (!field || field.value) return;
-  field.value = text;
-  surface.data = setPointer(surface.data, '/input', text);
 }
 
 let flushing;
@@ -596,6 +526,7 @@ function fire(action, component, scope, surface, extra = {}) {
   // only sends its action to the agent.
   if (!surface.id.startsWith('agent_')) {
     const opener = keyOf(component, scope);
+    if (eventSpec.name === 'chat.open') return panels.open('chat', { opener });
     if (eventSpec.name === 'settings.open') return panels.open('settings', { opener });
     if (eventSpec.name === 'doctor.run') return panels.open('health', { opener });
     if (eventSpec.name === 'langfuse.open') return panels.open('langfuse', { opener });
@@ -614,8 +545,8 @@ function fire(action, component, scope, surface, extra = {}) {
   failures.act(place);
   drawFailures();
   openers.set(id, keyOf(component, scope));
-  const context ={ ...(resolve(eventSpec.context ?? {}, scope, surface) ?? {}), ...extra };
-  // The chat's button of a saved agent: this window's Agents tab opens that agent.
+  const context = { ...(resolve(eventSpec.context ?? {}, scope, surface) ?? {}), ...extra };
+  // A screen's button of an agent: this window's Agents tab opens that agent.
   if (eventSpec.name === 'agent.edit' && typeof context.name === 'string') browserTabs.agents.changed({ open: context.name });
   sendAction(surface, component.id, eventSpec.name, context, id, place);
 }
@@ -745,13 +676,11 @@ function restoreFields(surface) {
   // Which fields of the app are on screen follows from the window's tab.
   if (surface.id === APP_SURFACE) surface.ui.set('main_tabs|', appTab(surface));
   const { fields, preview } = listFields(surface.components, surface.server, surface.id, (at) => surface.ui.get(at) ?? 0);
-  // The chat's message field keeps its own text (see chat-input.js).
-  const own = fields.filter((field) => !(surface.id === CHAT_SURFACE && field.at.startsWith('chat_input|')));
-  const { values, record } = merge(surface.record, surface.page, own, { temporary: preview });
+  const { values, record } = merge(surface.record, surface.page, fields, { temporary: preview });
   surface.record = record;
   surface.page = values;
-  surface.fieldKeys = new Map(own.map((field) => [field.at, field.key]));
-  for (const field of own) {
+  surface.fieldKeys = new Map(fields.map((field) => [field.at, field.key]));
+  for (const field of fields) {
     if (deepEqual(fieldValue(field.kind, getPointer(surface.data, field.pointer)), values[field.key])) continue;
     surface.data = setPointer(surface.data, field.pointer, structuredClone(values[field.key]));
   }
@@ -921,10 +850,7 @@ const renderers = {
         class: `button button-${variant}`,
         dataset: { key: keyOf(component, scope) },
         disabled: isLocked(component, scope, surface),
-        onclick: () => {
-          if (surface.id === CHAT_SURFACE && component.id === 'chat_send') noteSent(surface.data?.input);
-          fire(component.action, component, scope, surface);
-        },
+        onclick: () => fire(component.action, component, scope, surface),
       },
       renderComponent(component.child, scope, surface, depth),
     );
@@ -943,28 +869,8 @@ const renderers = {
     };
     let input;
     if (variant === 'longText') {
-      const isChat = surface.id === CHAT_SURFACE && component.id === 'chat_input';
-      input = el('textarea', { ...common, rows: isChat ? 4 : 16 });
+      input = el('textarea', { ...common, rows: 16 });
       input.value = value;
-      if (isChat) {
-        // The draft is kept in the browser as it is typed; Enter sends, Shift+Enter adds a line, Arrow up recalls.
-        input.addEventListener('input', () => saveDraft(store, input.value));
-        input.addEventListener('keydown', (event) =>
-          handleFieldKey(event, input, {
-            storage: store,
-            last: lastSent,
-            change: (text) => writeBinding(component, scope, surface, text),
-            send: (text) => {
-              noteSent(text);
-              // As a press of the Send button does, so that a failure stands next to it.
-              const place = placeOf(surface, { id: 'chat_send' }, '');
-              failures.act(place);
-              drawFailures();
-              sendAction(surface, 'chat_send', 'chat.send', { text }, undefined, place);
-            },
-          }),
-        );
-      }
     } else {
       const type = variant === 'number' ? 'number' : variant === 'obscured' ? 'password' : 'text';
       input = el('input', { ...common, type, value, min: type === 'number' ? '1' : undefined });
@@ -1221,7 +1127,6 @@ function render(surface) {
   const active = surface.body.contains(document.activeElement) ? document.activeElement : null;
   const focusKey = active?.dataset.key;
   const caret = active && 'selectionStart' in active && active.type !== 'number' ? [active.selectionStart, active.selectionEnd] : null;
-  const oldField = surface.id === CHAT_SURFACE ? surface.body.querySelector('[data-key^="chat_input|"]') : null;
   const scrolls = [...surface.body.querySelectorAll('[data-key]')].filter((n) => n.scrollTop > 0).map((n) => [n.dataset.key, n.scrollTop]);
   // Measured before the update: whether each list with `stickToEnd` was at (or within a few pixels of) its end.
   const atEnd = new Map([...surface.body.querySelectorAll('[data-stick-end]')].map((n) => [n.dataset.key, { end: isAtEnd(n), left: n.scrollLeft }]));
@@ -1230,8 +1135,6 @@ function render(surface) {
   if (surface.id === APP_SURFACE) for (const tab of Object.values(browserTabs)) tab.capture();
   restoreFields(surface);
   const root = surface.components.has('root') ? renderComponent('root', '', surface) : el('p', { class: 'empty' }, 'Waiting for the agents…');
-  // The chat field that is on screen stays the same node when the panel is drawn again (a refresh of the data).
-  if (oldField) keepField(oldField, root.querySelector?.('[data-key^="chat_input|"]'), getPointer(surface.data, '/input'));
   replaceKeepingFrames(surface.body, root);
   // Before the focus is put back, which may be on the close control of a failure.
   drawFailures();
@@ -1285,12 +1188,6 @@ function createSurface({ surfaceId, catalogId, components = [], dataModel = {} }
   if (surfaceId === APP_SURFACE) {
     host = body;
     appHost.replaceChildren(body);
-  } else if (isDocked(surfaceId, window.innerWidth)) {
-    // The chat sits in the column on the right of the board, which stays usable; other modals open over both.
-    const close = el('button', { type: 'button', class: 'panel-close', 'aria-label': 'Close panel', title: 'Close panel' }, '✕');
-    host = el('aside', { class: 'panel docked-panel', dataset: { surfaceType: surfaceId } }, dockHandle(), close, body);
-    panelsHost.style.setProperty('--panel-width', `${loadWidth(store)}px`);
-    panelsHost.append(host);
   } else {
     // Every other surface is a panel that the user can close, opened as a modal over the board (see modal.js).
     const close = el('button', { type: 'button', class: 'panel-close', 'aria-label': 'Close panel', title: 'Close panel' }, '✕');
@@ -1301,20 +1198,8 @@ function createSurface({ surfaceId, catalogId, components = [], dataModel = {} }
   host.querySelector('.panel-close')?.addEventListener('click', () => closeSurface(surfaceId));
   surfaces.set(surfaceId, surface);
   document.body.classList.toggle('has-panels', panelsHost.childElementCount > 0);
-  if (surfaceId === CHAT_SURFACE) {
-    saveOpen(store, true);
-    // The draft comes back after a reload or a reopen, unless the agents sent a text of their own.
-    const text = startingText(store, surface.data?.input);
-    if (text) surface.data = setPointer(surface.data ?? {}, '/input', text);
-  }
   render(surface);
   if (surfaceId !== APP_SURFACE) panels.raise(surfaceId);
-  // A chat that was open before a reload is opened again as soon as the app is on the page: no timer.
-  if (surfaceId === APP_SURFACE && shouldReopen(loadOpen(store), surfaces.has(CHAT_SURFACE))) sendAction(surface, 'renderer', 'chat.open', {});
-  if (surfaceId === CHAT_SURFACE && focusChatWhenOpen) {
-    focusChatWhenOpen = false;
-    chatField()?.focus();
-  }
 }
 
 function deleteSurface(surfaceId) {
@@ -1323,7 +1208,6 @@ function deleteSurface(surfaceId) {
   surface.host.remove();
   surfaces.delete(surfaceId);
   redraws.forget(surface);
-  if (surfaceId === CHAT_SURFACE) panelsHost.style.removeProperty('--panel-width');
   document.body.classList.toggle('has-panels', panelsHost.childElementCount > 0);
   // Later, so that a surface that is replaced is back before its failures look for their controls.
   queueMicrotask(drawFailures);
@@ -1341,7 +1225,6 @@ function closeSurface(surfaceId, from) {
     if (!from) return;
   }
   const open = surfaces.get(surfaceId);
-  if (surfaceId === CHAT_SURFACE) saveOpen(store, false);
   if (open && surfaceId !== APP_SURFACE) {
     closes.add(surfaceId, identity.startId);
     closedHere.add(surfaceId);
@@ -1481,7 +1364,7 @@ function rebuild({ startId, repo, messages }) {
   if (!sameStart) submitted.clear();
   closedHere.clear();
   for (const id of [...surfaces.keys()]) deleteSurface(id);
-  // The app last: a chat that the server has is there before the app asks to reopen it.
+  // The app last.
   const created = messages
     .map((message) => message.createSurface)
     .filter((surface) => !HOSTED_SURFACES.has(surface.surfaceId))
@@ -1518,17 +1401,14 @@ identity = await waitForState({
 });
 store = projectStorage(storageNamed('localStorage'), identity.repo);
 closes = pendingCloses(storageNamed('sessionStorage'), identity.repo);
-lastSent = loadLast(store);
 makeShell();
 recovery = createRecovery({
   identity: () => identity,
   requestState,
   requestSnapshot: () => getJson('/a2ui/snapshot'),
   rebuild,
-  keepDraft: () => {
-    const field = chatField();
-    if (field) saveDraft(store, field.value);
-  },
+  // A draft is kept as it is typed (see drafts.js): nothing is left to save before a reload.
+  keepDraft: () => {},
   reload: () => window.location.reload(),
   guard: storageNamed('sessionStorage'),
   wait: retryWait,
