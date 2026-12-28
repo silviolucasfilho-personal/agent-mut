@@ -43,6 +43,21 @@ test('a failure of Save stays next to its button after a later unrelated action 
   assert.deepEqual(failures.list(), [{ place: 'save', text: 'The name is taken.' }]);
 });
 
+test('a refusal of the header or the Ask box stands next to its button; the chat shows its own', () => {
+  // The server writes the same text to the status line, which gives it up to the button.
+  for (const place of ['app|ask_button|', 'app|chat_button|']) {
+    const failures = sent('chat.send', place);
+    failures.answer('a', ok);
+    failures.status('⚠ Too long.');
+    failures.result({ id: 'a', applied: false, failure: 'Too long.' });
+    assert.deepEqual(failures.list(), [{ place, text: 'Too long.' }]);
+  }
+  const chat = sent('chat.send', 'chat|chat_send|');
+  chat.answer('a', ok);
+  chat.result({ id: 'a', applied: false, failure: 'Too long.' });
+  assert.equal(shown(chat), 0);
+});
+
 test('a newer failure replaces an older one in the same place only', () => {
   const failures = createFailures();
   failures.report('one', 'first');

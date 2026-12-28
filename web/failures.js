@@ -14,8 +14,14 @@ export const UNEXPECTED = 'Something went wrong. An unexpected error occurred. I
 
 const CUSTOMIZE = ['screens.customize', 'screens.preview', 'screens.retry', 'screens.discard'];
 
+/**
+ * The controls of the header and the Ask box that send an action of the chat (header.js). The chat does not show a
+ * message that it did not take, so a refusal stands next to them.
+ */
+const HEADER_OF_CHAT = ['app|ask_button|', 'app|chat_button|'];
+
 /** The chat and Customize show what came of their actions themselves, but for the Save of a preview (`screens.apply`). */
-const isQuiet = (name) => name.startsWith('chat.') || CUSTOMIZE.includes(name);
+const isQuiet = (name, place) => (name.startsWith('chat.') && !HEADER_OF_CHAT.includes(place)) || CUSTOMIZE.includes(name);
 
 const textIn = (value) => (typeof value === 'string' && value.trim() !== '' ? value : undefined);
 
@@ -154,7 +160,7 @@ export function createFailures() {
 
     /** An action is sent from `place`. */
     send(id, place, name) {
-      actions.set(id, { place, quiet: isQuiet(name), answered: false, resulted: false });
+      actions.set(id, { place, quiet: isQuiet(name, place), answered: false, resulted: false });
     },
 
     /**
