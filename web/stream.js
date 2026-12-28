@@ -20,9 +20,14 @@ export const CHANNEL_NAME = 'agent-mut-stream';
  * (`own`: the stream is this tab's, not passed on by the leader) and `getSnapshot()`, the messages that rebuild the
  * surfaces of this tab. Returns `{ stop }`, which `pagehide` and `beforeunload` call too; a page restored from the
  * back/forward cache starts again.
+ *
+ * With `api` the state stream of the JSON API (`/api/stream`) is held beside it by the same tab, so that the tabs of a
+ * browser still share their connections: `api.url()` is its address now, `api.onEvent(data)` gets the text of each
+ * event, in every tab. An EventSource does not show why a request failed and does not try again after a refusal, so on
+ * any error it is closed, and after `api.wait(attempt)` and `api.failed()` it is opened again.
  */
 export function startStream(deps) {
-  const { EventSource: Source, BroadcastChannel: Channel, locks, target, onMessage, onStatus, getSnapshot } = deps;
+  const { EventSource: Source, BroadcastChannel: Channel, locks, target, onMessage, onStatus, getSnapshot, api } = deps;
   /** The state of the running stream: { source, channel, abort, release, leader, synced, stopped }; null once stopped. */
   let session = null;
 
@@ -50,6 +55,28 @@ export function startStream(deps) {
     return source;
   }
 
+  /** Opens the state stream of the JSON API, and again after each error. */
+  function openApi(current, leader, attempt = 0) {
+    if (!api || current.stopped) return;
+    let failures = attempt;
+    const source = new Source(api.url());
+    current.api = source;
+    source.onmessage = (event) => {
+      if (current.stopped) return;
+      failures = 0;
+      if (leader) send(current, { type: 'api', data: event.data });
+      api.onEvent(event.data);
+    };
+    source.onerror = async () => {
+      source.close();
+      if (current.stopped || current.api !== source) return;
+      await api.wait(failures);
+      if (current.stopped || current.api !== source) return;
+      await api.failed();
+      if (!current.stopped && current.api === source) openApi(current, leader, failures + 1);
+    };
+  }
+
   /** What the other tabs post: the leader answers `hello`; a follower applies the rest. */
   function receive(current, message) {
     if (current.stopped || message === null || typeof message !== 'object') return;
@@ -58,7 +85,8 @@ export function startStream(deps) {
       return;
     }
     if (message.type === 'message' && typeof message.data === 'string') onMessage(message.data);
-    else if (message.type === 'status' && (message.status === 'open' || message.status === 'error')) onStatus(message.status, false);
+    else if (message.type === 'api' && typeof message.data === 'string') api?.onEvent(message.data);
+    else if (message.type === 'status' &&(message.status === 'open' || message.status === 'error')) onStatus(message.status, false);
     else if (message.type === 'snapshot' && !current.synced && Array.isArray(message.messages)) {
       // Only the first snapshot: the later ones answer other new tabs, and this one is already in step.
       current.synced = true;
@@ -68,10 +96,11 @@ export function startStream(deps) {
 
   function start() {
     if (session) return;
-    const current = { source: undefined, channel: undefined, abort: undefined, release: undefined, leader: false, synced: false, stopped: false };
+    const current = { source: undefined, api: undefined, channel: undefined, abort: undefined, release: undefined, leader: false, synced: false, stopped: false };
     session = current;
     if (!Channel || !locks) {
       current.source = open(current, false);
+      openApi(current, false);
       return;
     }
     current.channel = new Channel(CHANNEL_NAME);
@@ -84,6 +113,7 @@ export function startStream(deps) {
         if (current.stopped) return undefined;
         current.leader = true;
         current.source = open(current, true);
+        openApi(current, true);
         // The lock is held until this promise is resolved, by stop().
         return new Promise((resolve) => {
           current.release = resolve;
@@ -101,6 +131,7 @@ export function startStream(deps) {
     session = null;
     current.stopped = true;
     current.source?.close();
+    current.api?.close();
     if (current.release) current.release();
     else current.abort?.abort();
     current.channel?.close();

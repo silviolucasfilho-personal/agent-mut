@@ -43,6 +43,11 @@ closes at once, also when the app does not answer. A running app serves the brow
 it started, so an updated checkout takes effect after a restart. After an upgrade from a version without this, reload
 pages that are already open once; the chat state saved by that version is not read.
 
+In the browser the Board is drawn from the JSON API, and a change from an agent or the command line appears on it
+without a reload. Each window keeps its own tab, Done filter and Board scroll positions, also through a reload and a
+restart. The Board in the browser has no *Customize* button, and a saved customization of the Board is not applied
+there; its file stays as it is, and `agent-mut render` still applies it.
+
 When something does not work, run `agent-mut doctor` first. It checks, without changing
 anything, what a run needs: Node 22.18 or newer and a git repository; `gh`, the repository and
 your role (a warning "working locally" without a repository or with `--no-github`); the token's scopes, never the token

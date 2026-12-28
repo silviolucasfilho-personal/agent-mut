@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createBoardReads } from '../web/board-reads.js';
+import type { BoardAsk } from '../web/board-reads.js';
+import { createViewState } from '../web/view-state.js';
+
+// Which answer of the Board's reads is drawn, and what a window keeps of what it shows.
+
+type Answer = { status: number; body?: string };
+
+/** Reads whose requests are answered by the test, in any order. */
+function reads() {
+  const asked: Array<BoardAsk & { answer: (answer: Answer) => Promise<void> }> = [];
+  const drawn: string[] = [];
+  const state = { done: 'default', startId: 'one', held: false, stale: 0 };
+  const board = createBoardReads<string>({
+    current: () => ({ done: state.done, startId: state.startId }),
+    request: (ask) =>
+      new Promise((resolve) => {
+        const answer = async (given: Answer): Promise<void> => {
+          resolve(given);
+          // The reads go on after the answer in a later microtask.
+          await new Promise((done) => setImmediate(done));
+        };
+        asked.push({ ...ask, answer });
+      }),
+    draw: (body) => drawn.push(body),
+    held: () => state.held,
+    stale: () => state.stale++,
+  });
+  return { board, asked, drawn, state };
+}
+const ok = (body: string): Answer => ({ status: 200, body });
+
+test('an older answer that comes late is not drawn', async () => {
+  const { board, asked, drawn } = reads();
+  void board.read();
+  void board.read();
+  await asked[1]!.answer(ok('newer'));
+  await asked[0]!.answer(ok('older'));
+  assert.deepEqual(drawn, ['newer']);
+});
+
+test("an answer for another Done filter, or for an earlier start, is not drawn", async () => {
+  const { board, asked, drawn, state } = reads();
+  void board.read();
+  state.done = 'all';
+  void board.read();
+  await asked[1]!.answer(ok('all'));
+  await asked[0]!.answer(ok('default'));
+  void board.read();
+  state.startId = 'two';
+  await asked[2]!.answer(ok('old start'));
+  assert.deepEqual(drawn, ['all']);
+});
+
+test('a read asked before an action was answered does not put a moved card back', async () => {
+  const { board, asked, drawn } = reads();
+  void board.read();
+  board.outdate();
+  await asked[0]!.answer(ok('before the move'));
+  void board.read();
+  await asked[1]!.answer(ok('after the move'));
+  assert.deepEqual(drawn, ['after the move']);
+});
+
+test('while a card is dragged only the newest answer waits, and it is drawn at the end', async () => {
+  const { board, asked, drawn, state } = reads();
+  state.held = true;
+  void board.read();
+  void board.read();
+  await asked[0]!.answer(ok('first'));
+  await asked[1]!.answer(ok('second'));
+  assert.deepEqual(drawn, []);
+  state.held = false;
+  board.flush();
+  assert.deepEqual(drawn, ['second']);
+});
+
+test('a 409 is told and draws nothing', async () => {
+  const { board, asked, drawn, state } = reads();
+  void board.read();
+  await asked[0]!.answer({ status: 409 });
+  assert.equal(state.stale, 1);
+  assert.deepEqual(drawn, []);
+});
+
+test('the tab, the Done filter and the scroll positions are read back by a later page of the window', () => {
+  const held = new Map<string, string>();
+  const storage = { getItem: (key: string) => held.get(key) ?? null, setItem: (key: string, value: string) => void held.set(key, value) };
+  const view = createViewState(storage);
+  assert.deepEqual([view.tab(), view.done(), view.scroll()], ['', '', { x: 0, columns: {} }]);
+  view.setTab('Flow');
+  view.setDone('all');
+  view.setScroll({ x: 40, columns: { backlog: 12 } });
+  const again = createViewState(storage);
+  assert.deepEqual([again.tab(), again.done(), again.scroll()], ['Flow', 'all', { x: 40, columns: { backlog: 12 } }]);
+});

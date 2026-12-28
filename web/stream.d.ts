@@ -9,7 +9,8 @@ export type ChannelMessage =
   | { type: 'message'; data: string }
   | { type: 'status'; status: StreamStatus }
   | { type: 'hello' }
-  | { type: 'snapshot'; messages: unknown[] };
+  | { type: 'snapshot'; messages: unknown[] }
+  | { type: 'api'; data: string };
 
 export interface StreamSource {
   onopen: ((event: unknown) => void) | null;
@@ -36,6 +37,13 @@ export interface StreamDeps {
   onMessage(data: string): void;
   onStatus(status: StreamStatus, own: boolean): void;
   getSnapshot(): unknown[];
+  /** The state stream of the JSON API, held by the same tab. */
+  api?: {
+    url(): string;
+    onEvent(data: string): void;
+    failed(): Promise<void>;
+    wait(attempt: number): Promise<void>;
+  };
 }
 
 export function startStream(deps: StreamDeps): { stop(): void };

@@ -2,6 +2,7 @@
 // It keeps no application logic: everything on screen comes from the agents as
 // createSurface / updateComponents / updateDataModel / deleteSurface messages.
 
+import { createBoard } from './board.js';
 import { documentHtml } from './markdown-view.js';
 import { buildMermaidNode, createMermaidEngine, mermaidTheme } from './mermaid.js';
 import { closeTopmostOnEscape, placeSurface } from './modal.js';
@@ -31,8 +32,10 @@ import { EMPTY_TEXT, lookOf } from './look.js';
 import { ANSWER_LIMIT_MS, RETRY_MS, createRecovery, pendingCloses, stateOf, waitForState } from './recover.js';
 import { absolutePointer as absolute, applyUpdate, createRedrawQueue, deepEqual, getPointer, keep, setPointer } from './redraw.js';
 import { createRequestStack } from './requests.js';
+import { BOARD_TAB, createShell } from './shell.js';
 import { startStream } from './stream.js';
 import { toggleExpanded, treeKey, visibleRows } from './tree.js';
+import { createViewState } from './view-state.js';
 import { windowIdOf } from './window-id.js';
 
 const APP_SURFACE = 'app';
@@ -58,7 +61,11 @@ let postCount = 0;
 const redraws = createRedrawQueue({
   schedule: (fn) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(fn) : queueMicrotask(fn)),
   redraw: (surface) => {
-    if (surfaces.get(surface.id) === surface) render(surface);
+    if (surface.draw) return surface.draw();
+    if (surfaces.get(surface.id) !== surface) return;
+    // Drawing the app moves the shell's element: not while a card is dragged.
+    if (surface.id === APP_SURFACE && board?.dragging()) return void (appHeld = surface);
+    render(surface);
   },
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (handle) => clearTimeout(handle),
@@ -66,6 +73,114 @@ const redraws = createRedrawQueue({
 for (const type of ['pointerdown', 'mousedown']) document.addEventListener(type, () => redraws.pressStart(), true);
 for (const type of ['pointerup', 'pointercancel', 'mouseup', 'click', 'dragend', 'drop']) document.addEventListener(type, () => redraws.pressEnd(), true);
 window.addEventListener('blur', () => redraws.pressEnd());
+
+// --- The shell and the Board (see shell.js and board.js) ----------------------
+
+/** What this window shows, the Board and the shell; made once the project is known, before anything is drawn. */
+let view;
+let board;
+let shell;
+/** The Board as the redraw queue takes it, and the app surface that waits for a drag to end. */
+const boardDrawing = { draw: () => board.render() };
+let appHeld;
+/** Action id -> what to do with its result, for the actions of the Board. */
+const boardResults = new Map();
+/** The data of the app whose change means that the Board changed. */
+const BOARD_SIGNALS = ['/board', '/counts', '/run', '/iteration/status'];
+/** The areas of `/api/stream` that the Board reads again for. */
+const BOARD_AREAS = ['board', 'flow', 'agents', 'runs', 'dependencies', 'settings'];
+
+/** Sends an action of the Board as the A2UI renderer sends one: `component` and `item` name the control. */
+function boardAct(component, item, name, context, applied) {
+  const app = surfaces.get(APP_SURFACE);
+  if (!app) return;
+  const id = newActionId();
+  const place = `${APP_SURFACE}|${component}|${item}`;
+  boardResults.set(id, applied);
+  failures.act(place);
+  drawFailures();
+  sendAction(app, component, name, context, id, place);
+}
+
+async function readArea(url) {
+  const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(answerLimit()) });
+  return { status: response.status, body: response.status === 200 ? await response.json() : undefined };
+}
+
+/** The text of a Text component: inline Markdown unless `plain`. */
+function textNode(value, variant = 'body', plain = false) {
+  const text = textOf(value);
+  // Text that comes from a model is plain: no Markdown, no headings, never markup.
+  if (plain) {
+    const node = el(variant.startsWith('h') ? variant : 'p', { class: `text text-${variant}` });
+    node.textContent = text;
+    node.style.whiteSpace = 'pre-wrap';
+    return node;
+  }
+  const heading = /^(#{1,5}) (.*)$/s.exec(text);
+  const tag = heading ? `h${heading[1].length}` : variant.startsWith('h') ? variant : 'p';
+  const node = el(tag, { class: `text text-${variant}` });
+  node.innerHTML = inlineMarkdown(heading ? heading[2] : text);
+  return node;
+}
+
+function makeShell() {
+  view = createViewState(projectStorage(storageNamed('sessionStorage'), identity.repo));
+  board = createBoard({
+    el,
+    text: textNode,
+    view,
+    startId: () => identity.startId,
+    request: readArea,
+    stale: () => recover(),
+    act: boardAct,
+    redraw: () => redraws.mark(boardDrawing),
+    drawn: () => drawFailures(),
+    released: () => {
+      redraws.mark(boardDrawing);
+      if (appHeld) redraws.mark(appHeld);
+      appHeld = undefined;
+    },
+  });
+  shell = createShell({ el, view, board });
+}
+
+/** An event of the state stream: the Board is read again when what it shows may have changed. */
+function stateChanged(data) {
+  const { areas = [], specs = [] } = JSON.parse(data);
+  if (specs.length > 0 || areas.some((area) => BOARD_AREAS.includes(area))) board.refresh();
+}
+
+/** The position of the window's tab among the tabs of the app. */
+function appTab(surface) {
+  const tabs = surface.components.get('main_tabs')?.tabs ?? [];
+  return shell.active(tabs.map((tab) => textOf(resolve(tab.title, '', surface))));
+}
+
+/** The tabs of the app: the shell's element, with the tab bar and the Board, and after it the body of any other tab. */
+function mainTabs(component, scope, surface, depth) {
+  const tabs = Array.isArray(component.tabs) ? component.tabs : [];
+  const key = keyOf(component, scope);
+  const titles = tabs.map((tab) => textOf(resolve(tab.title, scope, surface)));
+  const active = shell.active(titles);
+  const onBoard = tabs[active]?.child === BOARD_TAB;
+  // The chat is sent the tab that is open: told once per change, so that "here" in a message means this tab.
+  if (tabs[active]) reportTab(surface, titles[active]);
+  shell.draw(titles, active, onBoard, key, (index) => {
+    if (index !== active) {
+      // Leaving a tab discards what was typed in it.
+      surface.record = leaveTab(surface.record, tabs[index].child);
+      if (onBoard) board.clearInputs();
+    }
+    board.capture();
+    view.setTab(titles[index]);
+    redraws.now(surface);
+    surface.body.querySelector(`[data-key="${CSS.escape(`${key}|tab${index}`)}"]`)?.focus();
+  });
+  const node = el('div', { class: 'tabs' }, shell.slot);
+  if (tabs[active] && !onBoard) node.append(el('div', { class: 'tabs-panel', role: 'tabpanel' }, renderComponent(tabs[active].child, scope, surface, depth)));
+  return node;
+}
 
 // --- The docked chat (see chat-input.js) -------------------------------------
 
@@ -191,7 +306,11 @@ function placeOf(surface, component, scope) {
   return `${surface.id}|${component.id}|${item?.id ?? scope}`;
 }
 
-const nodeOf = (place) => surfaces.get(place.split('|')[0])?.body.querySelector(`[data-place="${CSS.escape(place)}"]`) ?? undefined;
+/** The control of a failure; not one that is hidden (the Board while another tab is open). */
+function nodeOf(place) {
+  const node = surfaces.get(place.split('|')[0])?.body.querySelector(`[data-place="${CSS.escape(place)}"]`);
+  return node && !node.closest('[hidden]') ? node : undefined;
+}
 
 /** The one element of a failure, next to a control and in the status line. */
 function failureElement({ place, text }) {
@@ -346,6 +465,12 @@ function fire(action, component, scope, surface, extra = {}) {
 
 /** The server's answer to an action: when it was applied, the fields it sent show the server's value again. */
 function applyResult({ id, applied }) {
+  if (boardResults.has(id)) {
+    const then = boardResults.get(id);
+    boardResults.delete(id);
+    if (applied) then?.();
+    return board.answered();
+  }
   const action = submitted.get(id);
   if (!action) return;
   submitted.delete(id);
@@ -450,6 +575,8 @@ function forgetFields(surface, keys) {
 
 /** Before a redraw: puts into the data model the value each field on screen is to show, typed text included. */
 function restoreFields(surface) {
+  // Which fields of the app are on screen follows from the window's tab.
+  if (surface.id === APP_SURFACE) surface.ui.set('main_tabs|', appTab(surface));
   const { fields, preview } = listFields(surface.components, surface.server, surface.id, (at) => surface.ui.get(at) ?? 0);
   // The chat's message field keeps its own text (see chat-input.js).
   const own = fields.filter((field) => !(surface.id === CHAT_SURFACE && field.at.startsWith('chat_input|')));
@@ -540,19 +667,7 @@ const renderers = {
     // A failure in the status line is drawn apart from it (drawFailures), so that no later message overwrites it.
     if (surface.id === APP_SURFACE && component.id === 'status_text' && text.startsWith('⚠')) text = '';
     const look = lookOf(component);
-    const variant = look.variant ?? 'body';
-    // Text that comes from a model is plain: no Markdown, no headings, never markup.
-    if (look.plain) {
-      const node = el(variant.startsWith('h') ? variant : 'p', { class: `text text-${variant}` });
-      node.textContent = text;
-      node.style.whiteSpace = 'pre-wrap';
-      return node;
-    }
-    const heading = /^(#{1,5}) (.*)$/s.exec(text);
-    const tag = heading ? `h${heading[1].length}` : variant.startsWith('h') ? variant : 'p';
-    const node = el(tag, { class: `text text-${variant}` });
-    node.innerHTML = inlineMarkdown(heading ? heading[2] : text);
-    return node;
+    return textNode(text, look.variant ?? 'body', look.plain);
   },
 
   Image(component, scope, surface) {
@@ -586,11 +701,10 @@ const renderers = {
   },
 
   Tabs(component, scope, surface, depth) {
+    if (surface.id === APP_SURFACE && component.id === 'main_tabs') return mainTabs(component, scope, surface, depth);
     const tabs = Array.isArray(component.tabs) ? component.tabs : [];
     const key = keyOf(component, scope);
     const active = Math.min(surface.ui.get(key) ?? 0, Math.max(0, tabs.length - 1));
-    // The chat is sent the tab that is open: told once per change, so that "here" in a message means this tab.
-    if (surface.id === APP_SURFACE && component.id === 'main_tabs' && tabs[active]) reportTab(surface, textOf(resolve(tabs[active].title, scope, surface)));
     const select = (index, focus) => {
       // Leaving a tab discards what was typed in it.
       if (index !== active) surface.record = leaveTab(surface.record, tabs[index].child);
@@ -1029,8 +1143,10 @@ function render(surface) {
   // Measured before the update: whether each list with `stickToEnd` was at (or within a few pixels of) its end.
   const atEnd = new Map([...surface.body.querySelectorAll('[data-stick-end]')].map((n) => [n.dataset.key, { end: isAtEnd(n), left: n.scrollLeft }]));
 
+  // Before the shell's element is moved, which loses its scroll positions.
+  if (surface.id === APP_SURFACE) board.capture();
   restoreFields(surface);
-  const root = surface.components.has('root') ? renderComponent('root', '', surface) : el('p', { class: 'empty' }, 'Waiting for the agents…');
+  const root =surface.components.has('root') ? renderComponent('root', '', surface) : el('p', { class: 'empty' }, 'Waiting for the agents…');
   // The chat field that is on screen stays the same node when the panel is drawn again (a refresh of the data).
   if (oldField) keepField(oldField, root.querySelector?.('[data-key^="chat_input|"]'), getPointer(surface.data, '/input'));
   replaceKeepingFrames(surface.body, root);
@@ -1051,6 +1167,7 @@ function render(surface) {
     } else if (horizontal) node.scrollLeft = node.scrollWidth;
     else node.scrollTop = node.scrollHeight;
   }
+  if (surface.id === APP_SURFACE) board.restore();
   if (focusKey) {
     const node = find(focusKey);
     if (node) {
@@ -1163,7 +1280,10 @@ function handle(message, replayed = false) {
   }
   if (message.createSurface) {
     createSurface(message.createSurface);
-    if (message.createSurface.surfaceId === APP_SURFACE) noteStatus(message.createSurface.dataModel?.status, false);
+    if (message.createSurface.surfaceId === APP_SURFACE) {
+      noteStatus(message.createSurface.dataModel?.status, false);
+      board.refresh();
+    }
     return syncLoader();
   }
   if (message.deleteSurface) {
@@ -1177,6 +1297,8 @@ function handle(message, replayed = false) {
   }
   if (message.updateDataModel?.surfaceId === APP_SURFACE && message.updateDataModel.path === '/status') noteStatus(message.updateDataModel.value, true);
   const update = message.updateComponents ?? message.updateDataModel;
+  // Only a signal: the Board reads its area again.
+  if (update?.surfaceId === APP_SURFACE && (message.updateComponents || BOARD_SIGNALS.includes(update.path))) board.refresh();
   const surface = update && surfaces.get(update.surfaceId);
   if (!surface) {
     // An update of a surface that this page should have: it is out of step with the server.
@@ -1262,6 +1384,8 @@ function rebuild({ startId, repo, messages }) {
   for (const surface of created) createSurface(surface, carried.get(surface.surfaceId));
   noteStatus(surfaces.get(APP_SURFACE)?.data?.status, false);
   syncLoader();
+  if (!sameStart) boardResults.clear();
+  board.refresh();
   // What came during the recovery, but not what an earlier start sent.
   let current = true;
   for (const message of held) {
@@ -1289,6 +1413,7 @@ identity = await waitForState({
 store = projectStorage(storageNamed('localStorage'), identity.repo);
 closes = pendingCloses(storageNamed('sessionStorage'), identity.repo);
 lastSent = loadLast(store);
+makeShell();
 recovery = createRecovery({
   identity: () => identity,
   requestState,
@@ -1332,4 +1457,24 @@ startStream({
     drawFailures();
   },
   getSnapshot,
+  api: {
+    url: () => `/api/stream?startId=${encodeURIComponent(identity.startId)}`,
+    onEvent: (data) => {
+      try {
+        stateChanged(data);
+      } catch (error) {
+        console.error('agent-mut: could not apply a change', error);
+      }
+    },
+    // The error does not say why: a restarted app is told by its start id.
+    failed: async () => {
+      try {
+        if ((await requestState()).startId !== identity.startId) recover();
+      } catch {
+        // Not reachable: the message stream says so.
+      }
+    },
+    // A second or more, as the message stream waits (`retry: 1000`).
+    wait: (attempt) => new Promise((resolve) => setTimeout(resolve, Math.min(RETRY_MS, 1000 * (attempt + 1)))),
+  },
 });
