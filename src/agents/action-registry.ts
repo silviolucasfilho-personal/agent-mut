@@ -224,7 +224,7 @@ export const ACTIONS: Record<string, ActionDef> = {
   // Settings and panels.
   'settings.open': define('Opens the Settings panel.', {}, {}),
   'settings.save': define('Chooses the provider and model of the Ask box, agent drafts and agent screens on this machine.', { harness: picked({ type: 'string', enum: ['claude', 'anthropic-api'] }, 'The provider.'), model: str('The model; "" for its default; no spaces.', { maxLength: 100 }), base }, { harness: 'claude', model: '' }, ['harness']),
-  'surface.close': define('Closes a panel.', { surfaceId: text('The id of the surface.') }, { surfaceId: 'health' }, ['surfaceId']),
+  'surface.close': define('Closes a panel.', { surfaceId: text('The id of the surface.'), spec: { ...str('Sent by the panel host: the spec that its panel shows.'), internal: true } }, { surfaceId: 'health' }, ['surfaceId']),
   'doctor.run': define('Runs the checks of the Health panel.', {}, {}),
   'langfuse.open': define('Opens the Langfuse panel.', {}, {}),
   'langfuse.push': define('Creates the Langfuse prompt of every agent that has none.', {}, {}),

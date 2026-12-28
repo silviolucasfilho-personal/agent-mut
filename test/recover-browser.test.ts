@@ -114,7 +114,8 @@ test('a refused or failed close stays closed through recovery, a restart and a r
 });
 
 const press = (tab: Tab, id: string): Promise<unknown> => tab.run(`document.querySelector('[data-key="${id}|"]').click()`);
-const ARCHIVE = `document.querySelector('[data-surface-type="archive_confirm"]')`;
+const ARCHIVE = `document.querySelector('[data-surface-type="archive"]')`;
+const SPEC = `document.querySelector('[data-surface-type="spec"]')`;
 
 test('a button that closes the app leaves it on the page', { skip, timeout: 60_000 }, async () => {
   let server = await serve(tempProject());
@@ -184,41 +185,45 @@ test("a panel's own Close button closes it at once, also when the server does no
   let server = await serve(dir);
   await withBrowser([() => server.stop()], async (browser) => {
     const tab = await open(browser, server.url);
-    // The archive confirmation, a panel that the renderer draws, over the spec panel.
+    // The archive confirmation over the spec panel. Both are the host's: only the spec panel tells the server.
     const openArchive = async (): Promise<void> => {
       await tab.wait(`document.querySelector('.board-host [data-card="${id}"]')`);
-      if (await tab.run(`!document.querySelector('[data-surface-type="spec_editor"]')`)) await tab.run(`document.querySelector('.board-host [data-card="${id}"]').click()`);
+      if (await tab.run(`!${SPEC}`)) await tab.run(`document.querySelector('.board-host [data-card="${id}"]').click()`);
       await tab.wait(`document.querySelector('[data-key="spec_archive|"]')`);
       await press(tab, 'spec_archive');
       await tab.wait(ARCHIVE);
     };
+    const closeBoth = async (): Promise<void> => {
+      await press(tab, 'archive_cancel');
+      assert.equal(await tab.run(`!${ARCHIVE}`), true, 'at once');
+      await tab.run(`${SPEC}.querySelector('.panel-close').click()`);
+      assert.equal(await tab.run(`!${SPEC}`), true, 'at once');
+    };
 
-    // The close fails: the panel stays closed, and after a reload the server is asked again.
+    // The close fails: the panels stay closed, and after a reload the server is asked again.
     await openArchive();
     await wrapFetch(tab, BREAK_CLOSE);
     await tab.run(`window.mode = 'fail'`);
     await markApp(tab);
-    await press(tab, 'archive_cancel');
-    assert.equal(await tab.run(`!${ARCHIVE}`), true, 'at once');
+    await closeBoth();
     await drawnAgain(tab);
     await sleep(500);
-    assert.equal(await tab.run(`!${ARCHIVE}`), true);
-    assert.equal(server.app.surfaces.has('archive_confirm'), true);
+    assert.equal(await tab.run(`!${ARCHIVE} && !${SPEC}`), true);
+    assert.equal(server.app.surfaces.has('spec_editor'), true);
     await tab.run('window.marker = 1');
     await tab.navigate(server.url);
     await tab.wait(`window.marker === undefined && document.querySelector('#app [role=tablist]')`);
-    await until(() => !server.app.surfaces.has('archive_confirm'));
-    assert.equal(await tab.run(`!${ARCHIVE}`), true);
+    await until(() => !server.app.surfaces.has('spec_editor'));
+    assert.equal(await tab.run(`!${ARCHIVE} && !${SPEC}`), true);
 
     // The server is stopped.
     await openArchive();
     await server.stop();
-    await press(tab, 'archive_cancel');
-    assert.equal(await tab.run(`!${ARCHIVE}`), true, 'at once');
+    await closeBoth();
     await tab.wait(note(CONNECTION_LOST));
     server = await serve(dir, server.port);
     await sleep(2000);
-    assert.equal(await tab.run(`!${ARCHIVE}`), true);
+    assert.equal(await tab.run(`!${ARCHIVE} && !${SPEC}`), true);
     await openArchive();
   });
 });

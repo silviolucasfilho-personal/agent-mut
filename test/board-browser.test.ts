@@ -17,7 +17,7 @@ const column = (id: string): string => `document.querySelector('.board-host [dat
 const inColumn = (id: string, spec: string): string => `${column(id)}?.querySelector('[data-card="${spec}"]')`;
 const chip = (mode: string): string => `document.querySelector('[data-key="board_done_filter|${mode}"]')`;
 const PRESSED = `document.querySelector('.board-host .chip[aria-pressed=true]')?.dataset.key`;
-const editorOpen = `document.querySelector('[data-surface-type="spec_editor"]')`;
+const editorOpen = `document.querySelector('[data-surface-type="spec"]')`;
 
 async function openBoard(browser: Browser, url: string, width = 1200): Promise<Tab> {
   const tab = await open(browser, url, width);

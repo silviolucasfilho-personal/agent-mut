@@ -178,22 +178,22 @@ test('the trace tree opens from the spec panel, over it, and closing it leaves t
   await withBrowser([server.stop], async (browser) => {
     const tab = await open(browser, server.url);
     await click(tab, `.board-host [data-card="${made.spec.id}"]`);
-    const button = `${panel('spec_editor')}?.querySelector('[data-key^="trace_tree_button|"]')`;
+    const button = `${panel('spec')}?.querySelector('[data-key^="trace_tree_button|"]')`;
     await tab.wait(button, 10_000);
     const key = await tab.run(`${button}.dataset.key`);
     await tab.run(`${button}.click()`);
     await tab.wait(`${panel('trace_tree')}?.querySelector('[role=treeitem]')`, 10_000);
     assert.equal(await tab.run(count('trace_tree')), 1);
 
-    // It stays on top through a reload, when the renderer draws the spec panel again.
+    // It stays on top through a reload, when the host shows both panels again.
     await tab.run('window.marker = 1');
     await tab.navigate(server.url);
-    await tab.wait(`window.marker === undefined && ${panel('spec_editor')} && ${panel('trace_tree')}?.querySelector('[role=treeitem]')`, 10_000);
+    await tab.wait(`window.marker === undefined && ${panel('spec')} && ${panel('trace_tree')}?.querySelector('[role=treeitem]')`, 10_000);
     await sleep(500);
     assert.equal(await tab.run(`[...document.body.children].filter((node) => node.classList.contains('modal-backdrop')).at(-1).dataset.surfaceId`), 'trace_tree');
     await escape(tab);
     assert.equal(await tab.run(count('trace_tree')), 0);
-    assert.equal(await tab.run(count('spec_editor')), 1);
+    assert.equal(await tab.run(count('spec')), 1);
     assert.equal(await tab.run(focused), key);
     assert.deepEqual(tab.errors, []);
   });

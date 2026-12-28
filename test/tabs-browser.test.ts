@@ -15,7 +15,7 @@ const HOST = (name: string): string => `document.querySelector('.${name}-host')`
 const textOf = (name: string): string => `${HOST(name)}.textContent`;
 const has = (name: string, text: string): string => `${textOf(name)}.includes(${JSON.stringify(text)})`;
 const button = (name: string, label: string): string => `[...${HOST(name)}.querySelectorAll('button')].find((node) => node.textContent === ${JSON.stringify(label)})`;
-const editorOpen = `document.querySelector('[data-surface-type="spec_editor"]')`;
+const editorOpen = `document.querySelector('[data-surface-type="spec"]')`;
 const type = (name: string, key: string, value: string): string =>
   `(() => { const field = ${HOST(name)}.querySelector('[data-key="${key}|"]'); field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event('input')); })()`;
 const enter = (name: string, key: string): string => `${HOST(name)}.querySelector('[data-key="${key}|"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`;

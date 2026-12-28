@@ -96,6 +96,20 @@ test('spec actions answer with the panel they open or close', async () => {
   assert.deepEqual([refused.applied, refused.view], [false, undefined]);
 });
 
+test("the host's close of its spec panel leaves the server's panel of another spec", async () => {
+  const made = workspace();
+  const { store, surfaces, dashboard } = made;
+  const one = store.createSpec({ title: 'One' });
+  const two = store.createSpec({ title: 'Two' });
+  await made.act('spec.open', { id: two.id });
+
+  assert.equal((await run(made, 'surface.close', { surfaceId: 'spec_editor', spec: one.id }, true)).applied, true);
+  assert.equal(dashboard.editingSpec, two.id);
+  assert.deepEqual((await run(made, 'surface.close', { surfaceId: 'spec_editor', spec: two.id }, true)).view, { close: 'spec', id: two.id });
+  assert.equal(dashboard.editingSpec, undefined);
+  assert.equal(surfaces.has('spec_editor'), false);
+});
+
 test('a confirmed proposal and an answer of the assistant answer with their panels', async () => {
   const llm = new FakeLlm([{ reply: 'Here are the settings.', operations: [{ op: 'openSettings' }] }]);
   const made = workspace({ llm });

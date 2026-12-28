@@ -11,10 +11,10 @@ import { HIDDEN } from '../web/drafts.js';
 import { specGone } from '../web/spec-panel.js';
 import { drawnAgain, markApp, open, select, serve, skip, withBrowser } from './browser.ts';
 import type { Tab } from './browser.ts';
-import { FakeGitHub, FakeLangfuseReader, FakeLlm, RecordingLangfuse, tempProject } from './helpers.ts';
+import { FakeGitHub, FakeLangfuseReader, FakeLlm, RecordingLangfuse, tempProject, until } from './helpers.ts';
 
-// The spec panel of the panel host (web/spec-panel.js). No control of the app opens it yet, so a window is given it as
-// one that it keeps open, which the host shows after a reload.
+// The spec panel of the panel host (web/spec-panel.js). Some tests give a window the panel as one that it keeps open,
+// which the host shows after a reload; the others open it from the app's own controls.
 
 const panel = (kind: string): string => `document.querySelector('[data-surface-type="${kind}"]')`;
 const control = (kind: string, key: string): string => `${panel(kind)}?.querySelector('[data-key="${key}"]')`;
@@ -69,6 +69,226 @@ async function openPanel(tab: Tab, url: string, id: string, first = 'spec_title|
 
 const specFile = (dir: string, id: string): string => join(dir, '.agent-mut', 'specs', `${id}.md`);
 const value = (tab: Tab, key: string): Promise<string> => tab.run(`${control('spec', key)}.value`);
+
+/** Types into a control of the spec panel as a person does: the field has the focus. */
+async function type(tab: Tab, key: string, text: string): Promise<void> {
+  await tab.wait(still('spec', key), 10_000);
+  await tab.run(`(() => { const field = ${control('spec', key)}; field.focus(); field.value = ${JSON.stringify(text)}; field.dispatchEvent(new Event('input')); })()`);
+}
+/** Opens the spec `id` by a click on its card. */
+async function openCard(tab: Tab, id: string): Promise<void> {
+  const card = `document.querySelector('.board-host [data-card="${id}"]')`;
+  await tab.wait(card, 10_000);
+  await tab.clickAt(card);
+}
+const focusedKey = `document.activeElement?.dataset.key`;
+const comment = (body: string) => ({ id: 1, author: 'bea', agent: false, body, createdAt: '2026-01-15T12:00:00.000Z', updatedAt: '2026-01-15T12:00:00.000Z' });
+
+test('a card and New spec open the panel of the host only, and the server knows which spec is open', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const { id } = new Store(dir).createSpec({ title: 'Login' });
+  const server = await serve(dir);
+  const { dashboard } = server.app.runtime.context;
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    await openCard(tab, id);
+    await tab.wait(`${control('spec', 'spec_title|')}?.value === 'Login'`, 10_000);
+    await until(() => dashboard.editingSpec === id);
+    assert.equal(await tab.run(`!!(${panel('spec_editor')} || ${panel('spec_answers')})`), false);
+    await keyDown(tab, 'Escape');
+    assert.equal(await tab.run(`!!${panel('spec')}`), false);
+    await until(() => dashboard.editingSpec === undefined);
+    assert.equal(await tab.run(focusedKey), `board_card|${id}`);
+
+    await tab.run(`(() => { const field = document.querySelector('.board-host [data-input="title"]'); field.value = 'Logout'; field.dispatchEvent(new Event('input')); })()`);
+    await tab.clickAt(`document.querySelector('.board-host [data-key="board_add_spec|"]')`);
+    await tab.wait(`${control('spec', 'spec_title|')}?.value === 'Logout'`, 10_000);
+    assert.equal(dashboard.editingSpec, new Store(dir).specs().find((spec) => spec.title === 'Logout')!.id);
+    assert.equal(await tab.run(`!!${panel('spec_editor')}`), false);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('Save stores the title, text, column and picked dependencies, and a checkbox keeps the focus over a redraw', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  const other = store.createSpec({ title: 'Accounts' });
+  const { id } = store.createSpec({ title: 'Login', body: 'v1' });
+  // The last column has no agent, and without rules a card may be moved there at once.
+  store.setFlow({ ...store.flow, rules: undefined }, { dirty: true });
+  const server = await serve(dir);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    await openCard(tab, id);
+    await type(tab, 'spec_title|', 'Sign in');
+    await type(tab, 'spec_body|', 'v2');
+    await press(tab, 'spec', `spec_column|${store.flow.columns.length - 1}`);
+    await press(tab, 'spec', 'deps_toggle|');
+    await tab.wait(control('spec', 'deps_show_done|'), 10_000);
+    await tab.run(`${control('spec', 'deps_show_done|')}.focus()`);
+    new Store(dir).saveComments(id, [comment('Added elsewhere.')]);
+    await tab.wait(has('spec', 'Added elsewhere.'), 10_000);
+    assert.equal(await tab.run(focusedKey), 'deps_show_done|');
+    await press(tab, 'spec', `dep_add|${other.id}`);
+    await tab.wait(control('spec', `dep_remove|${other.id}`), 10_000);
+    assert.deepEqual(new Store(dir).getSpec(id)!.dependencies ?? [], []);
+
+    await press(tab, 'spec', 'spec_save|');
+    await until(() => new Store(dir).getSpec(id)!.title === 'Sign in');
+    const after = new Store(dir).getSpec(id)!;
+    assert.deepEqual([after.body.trim(), after.column, after.dependencies], ['v2', store.flow.columns.at(-1)!.id, [other.id]]);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('a change from outside keeps what is typed, the focus and the caret, and overwrites nothing before Keep mine or Use theirs', { skip, timeout: 90_000 }, async () => {
+  const dir = tempProject();
+  const { id } = new Store(dir).createSpec({ title: 'Login', body: 'v1' });
+  const outside = (body: string): void => {
+    const store = new Store(dir);
+    store.saveSpec({ ...store.getSpec(id)!, body, updatedAt: new Date().toISOString() });
+  };
+  const stored = (): string => new Store(dir).getSpec(id)!.body.trim();
+  let server = await serve(dir);
+  await withBrowser([() => server.stop()], async (browser) => {
+    const tab = await open(browser, server.url);
+    await openCard(tab, id);
+    await type(tab, 'spec_body|', 'mine');
+    await tab.run(`${control('spec', 'spec_body|')}.setSelectionRange(2, 2)`);
+    outside('theirs');
+    await tab.wait(has('spec', 'Changed outside this window.'), 10_000);
+    assert.deepEqual(await tab.run(`[${focusedKey}, document.activeElement.selectionStart, document.activeElement.value, ${control('spec', 'spec_save|')}.disabled]`), ['spec_body|', 2, 'mine', true]);
+    assert.equal(stored(), 'theirs');
+
+    await markApp(tab);
+    await server.stop();
+    server = await serve(dir, server.port);
+    await drawnAgain(tab);
+    await tab.wait(`${control('spec', 'spec_body|')}?.value === 'mine' && ${has('spec', 'Changed outside this window.')}`, 10_000);
+    await press(tab, 'spec', `draft_keep|spec:${id}`);
+    await press(tab, 'spec', 'spec_save|');
+    await until(() => stored() === 'mine');
+
+    await type(tab, 'spec_body|', 'mine again');
+    outside('theirs again');
+    await press(tab, 'spec', `draft_theirs|spec:${id}`);
+    await tab.wait(`${control('spec', 'spec_body|')}?.value.trim() === 'theirs again'`, 10_000);
+    assert.equal(stored(), 'theirs again');
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('a spec deleted while something is typed stays open until the person chooses', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  const one = store.createSpec({ title: 'One' });
+  const two = store.createSpec({ title: 'Two' });
+  const server = await serve(dir);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    for (const { id } of [one, two]) {
+      await openCard(tab, id);
+      await type(tab, 'spec_title|', 'Typed');
+      rmSync(specFile(dir, id));
+      await tab.wait(has('spec', 'Deleted outside this window.'), 10_000);
+      assert.equal(await tab.run(`${control('spec', 'spec_title|')}.value`), 'Typed');
+      // The first time the person takes the deletion, the second time they close the panel.
+      if (id === one.id) {
+        await press(tab, 'spec', `draft_theirs|spec:${id}`);
+        await tab.wait(`${said(id)} === 1`, 10_000);
+      } else await tab.clickAt(`${panel('spec')}.querySelector('.panel-close')`);
+      await tab.wait(`!${panel('spec')}`, 10_000);
+      assert.equal(new Store(dir).getSpec(id), undefined);
+    }
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('two windows save each their own spec, and a refused or unaccepted Save can be pressed again', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  const one = store.createSpec({ title: 'One' });
+  const two = store.createSpec({ title: 'Two' });
+  const titles = (): string[] => [one, two].map(({ id }) => new Store(dir).getSpec(id)!.title);
+  const server = await serve(dir);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    const other = await open(browser, server.url);
+    await openCard(tab, one.id);
+    await openCard(other, two.id);
+
+    await type(tab, 'spec_title|', '');
+    await press(tab, 'spec', 'spec_save|');
+    await tab.wait(`${beside('spec', 'spec_save|')}.includes('A spec needs a title')`, 10_000);
+    assert.deepEqual(titles(), ['One', 'Two']);
+
+    await type(tab, 'spec_title|', 'First');
+    await refuseNextRequest(tab);
+    await press(tab, 'spec', 'spec_save|');
+    await tab.wait(`${beside('spec', 'spec_save|')} !== ''`, 10_000);
+    assert.deepEqual(titles(), ['One', 'Two']);
+    await press(tab, 'spec', 'spec_save|');
+    await until(() => titles()[0] === 'First');
+
+    await type(other, 'spec_title|', 'Second');
+    await press(other, 'spec', 'spec_save|');
+    await until(() => titles()[1] === 'Second');
+    assert.deepEqual(titles(), ['First', 'Second']);
+  });
+});
+
+test('a redacted text cannot be saved back, and the rest of the form can', { skip, timeout: 60_000 }, async () => {
+  process.env.AGENT_MUT_PANEL_TOKEN = 'panel-secret-value';
+  try {
+    const dir = tempProject();
+    const { id } = new Store(dir).createSpec({ title: 'Login', body: 'Use panel-secret-value.' });
+    const server = await serve(dir);
+    await withBrowser([server.stop], async (browser) => {
+      const tab = await open(browser, server.url);
+      await openCard(tab, id);
+      await tab.wait(control('spec', 'spec_body|'), 10_000);
+      assert.equal(await tab.run(`${control('spec', 'spec_body|')}.readOnly`), true);
+      await type(tab, 'spec_title|', 'Sign in');
+      await press(tab, 'spec', 'spec_save|');
+      await until(() => new Store(dir).getSpec(id)!.title === 'Sign in');
+      assert.equal(new Store(dir).getSpec(id)!.body.trim(), 'Use panel-secret-value.');
+      assert.deepEqual(tab.errors, []);
+    });
+  } finally {
+    delete process.env.AGENT_MUT_PANEL_TOKEN;
+  }
+});
+
+test('the answers of a waiting spec are sent, and a checked box keeps the focus over a redraw', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  const { id } = store.createSpec({ title: 'Export' });
+  const questions = [
+    { id: 'q1', text: 'Which formats?', kind: 'many' as const, options: ['CSV', 'JSON'] },
+    { id: 'q2', text: 'Anything else?', kind: 'text' as const },
+  ];
+  store.setHumanNeeded(id, 'Not decided.', { askedBy: 'planner', askedAt: '2026-01-15T12:00:00.000Z', questions });
+  const server = await serve(dir);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    await openCard(tab, id);
+    await press(tab, 'spec', 'answer_q1_pick|0');
+    await tab.run(`${control('spec', 'answer_q1_pick|0')}.focus()`);
+    await type(tab, 'answer_q2_text|', 'No.');
+    await tab.run(`${control('spec', 'answer_q1_pick|0')}.focus()`);
+    new Store(dir).appendStep({ kind: 'step', id: 'step-1', time: '2026-01-15T12:00:00.000Z', ended: '2026-01-15T12:00:00.000Z', seconds: 3, spec: id, title: 'Export', column: 'build', agent: 'builder', harness: 'claude', attempt: 1, outcome: 'failed', reason: 'checks failed', modelCalls: 2 });
+    await tab.wait(has('spec', 'checks failed'), 10_000);
+    assert.deepEqual(await tab.run(`[${focusedKey}, ${control('spec', 'answer_q1_pick|0')}.checked, ${control('spec', 'answer_q2_text|')}.value]`), ['answer_q1_pick|0', true, 'No.']);
+
+    await press(tab, 'spec', 'answers_send|');
+    await tab.wait(`!${panel('spec')}`, 10_000);
+    const after = new Store(dir).getSpec(id)!;
+    assert.equal(after.humanNeeded, undefined);
+    assert.match(after.body, /A: CSV/);
+    assert.match(after.body, /A: No\./);
+    assert.deepEqual(tab.errors, []);
+  });
+});
 
 test('the copy of the server sentence is the server one', () => {
   assert.equal(specGone('s9'), missingItem({ outcome: 'nothing' }, 'spec', 's9').text);

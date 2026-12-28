@@ -218,6 +218,11 @@ export function createTab({ el, text, view, startId, request, stale, act, redraw
     areas,
     refresh,
     repaint,
+    /** Draws `body` in the place of what was read: of a panel whose item is gone and that stays open. */
+    show(body) {
+      data = body;
+      redraw(drawing);
+    },
     capture,
     restore,
     /** What the window holds of the tab changed: drawn with it at once, and the area is read for it. */

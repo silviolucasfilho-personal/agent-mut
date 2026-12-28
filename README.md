@@ -447,13 +447,17 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    the run report and the generated screens) opens as a dialog centered over the board, so the board keeps its
    full width; a dialog opened from another one stacks above it. ✕, a click outside the dialog or Escape closes the
    topmost dialog only.
-   **Settings, Health, Langfuse, the trace tree and the run report belong to the browser window:** opening or closing
-   one leaves other windows as they were, closing needs no server, and an open one is back after a reload or a restart
-   of the app. In them Tab stays inside the dialog, and closing gives the focus back to the control that opened it.
-   What is typed in them and not saved survives a redraw and a restart, and is dropped when the panel is closed. An
-   `agent-mut act` action that opens or closes one of them (`settings.open`, `doctor.run`, `langfuse.open`,
-   `run.report`, `spec.tree`, `surface.close`) changes what `agent-mut render` prints, not what a browser window
-   shows. The report of a run that is gone closes its panel, and the status line says so.
+   **A spec's panel (editor, answer form and archive confirmation), Settings, Health, Langfuse, the trace tree and the
+   run report belong to the browser window:** opening or closing one leaves other windows as they were, closing needs
+   no server, and an open one is back after a reload or a restart of the app. In them Tab stays inside the dialog, and
+   closing gives the focus back to the control that opened it. What is typed in them and not saved survives a redraw
+   and a restart, and is dropped when the panel is closed. An `agent-mut act` action that opens or closes one of them
+   (`spec.open`, `spec.edit`, `settings.open`, `doctor.run`, `langfuse.open`, `run.report`, `spec.tree`,
+   `surface.close`) changes what `agent-mut render` prints, not what a browser window shows. The report of a run that
+   is gone closes its panel, and so does a spec that is deleted or archived elsewhere; the status line says so.
+   In a spec's panel, what was typed or picked (title, text, column, dependencies and answers) and is not saved gets
+   the notes of the *Flow* and *Agents* tabs (below) when the spec changes outside the window, and keeps the panel of
+   a deleted spec open until you choose.
 2. **Move it across the board.** Drag the card, or pick a column in the panel.
    When a spec enters a column that has an agent, the agent rewrites the spec and
    leaves a comment for the team. The default flow is
@@ -2011,8 +2015,8 @@ is kept and pushed only after you choose a side. From a shell: `agent-mut act sp
 - While in conflict a run leaves the spec alone, the column's agent does not rewrite it, and agent-mut does not move
   its card. Column, labels and comments still sync, also a column changed in the GitHub Project. You can still edit the
   local text; the mark clears by itself when the two sides no longer conflict.
-- *Take theirs* is refused while the panel holds unsaved edits. Saving a panel that holds an older text than the stored
-  one keeps what you typed and marks the spec "conflict".
+- *Take theirs* is refused while the panel holds unsaved edits. The web app does not save over a title or text that
+  changed since you typed: the panel says `Changed outside this window.` and you choose *Keep mine* or *Use theirs*.
 - The first sync after an upgrade, or of a rebuilt `.agent-mut/`, has nothing to compare with and follows the rule
   above once: a change that is not shared yet can then still overwrite an earlier edit of the issue.
 
