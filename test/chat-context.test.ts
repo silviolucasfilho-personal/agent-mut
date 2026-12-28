@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
+import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { validateComponents } from '../src/a2ui/catalog.ts';
@@ -12,6 +12,7 @@ import { Store } from '../src/core/store.ts';
 import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { formatConversations } from '../src/cli/chat.ts';
 import { FakeLlm, NoModelLlm, settle, tempProject, workspace } from './helpers.ts';
+import { written } from './written.ts';
 
 /** A workspace whose `act` waits for the dashboard to flush, so that the panel's data is up to date after each action. */
 function space(options: Parameters<typeof workspace>[0] = {}) {
@@ -54,13 +55,13 @@ test('the components of the chat panel still pass the catalog', () => {
 // Screens in the conversation
 
 test('an answer with a screen has Open screen and Save screen; Save asks for a name, saves without opening a second screen and adds it to the Screens tab', async () => {
-  const { surfaces, act } = space({ llm: new FakeLlm([chatShowing]) });
+  const { store, surfaces, dashboard, act } = space({ llm: new FakeLlm([chatShowing]) });
   await act('chat.open');
   await act('chat.send', { text: 'Show the specs' });
   assert.equal(generatedOf(surfaces).length, 1);
   assert.deepEqual(panelOf(surfaces).messages[1]!.save, [{ message: 1 }]);
   assert.deepEqual(panelOf(surfaces).messages[0]!.save, []);
-  const markdown = renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown;
+  const markdown = written({ store, dashboard }, CHAT_SURFACE, { actions: true });
   assert.ok(markdown.includes('Open screen: Specs'), markdown);
   assert.ok(markdown.includes('Save screen'), markdown);
 
@@ -86,7 +87,7 @@ test('a saved-screen suggestion opens the screen with zero model calls; at most 
 
   const { dir, ids } = savedScreens(['A', 'B', 'C', 'D']);
   const llm = new NoModelLlm(() => assert.fail('the model was called'));
-  const { surfaces, act } = space({ dir, llm });
+  const { store, surfaces, dashboard, act } = space({ dir, llm });
   await act('chat.open');
   assert.equal(panelOf(surfaces).screens.length, 3);
   const a = ids[0]!;
@@ -96,19 +97,19 @@ test('a saved-screen suggestion opens the screen with zero model calls; at most 
   assert.equal(panelOf(surfaces).screens.length, 3);
   assert.equal(llm.calls, 0);
   // The button of the panel is that action.
-  const markdown = renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown;
+  const markdown = written({ store, dashboard }, CHAT_SURFACE, { actions: true });
   assert.ok(markdown.includes(`screens.open ${JSON.stringify({ id: a })}`), markdown);
 });
 
 test('an answer that opened a saved screen shows Open "<name>" and says it is a saved screen, also after a restart', async () => {
   const { dir, ids } = savedScreens(['Specs table']);
   const llm = new FakeLlm([{ reply: 'Here it is.', lookups: [], proposals: [], screen: { title: '', components: [] }, openScreen: 'Specs table' }]);
-  const { surfaces, store, act } = space({ dir, llm });
+  const { surfaces, store, dashboard, act } = space({ dir, llm });
   await act('chat.open');
   await act('chat.send', { text: 'show the specs table' });
   assert.deepEqual(panelOf(surfaces).messages[1]!.opened, [{ id: ids[0], label: 'Open "Specs table"', note: 'This is a saved screen.' }]);
   assert.deepEqual(panelOf(surfaces).messages[1]!.save, []);
-  const markdown = renderMarkdown(viewOf(surfaces, CHAT_SURFACE), { actions: true }).markdown;
+  const markdown = written({ store, dashboard }, CHAT_SURFACE, { actions: true });
   assert.ok(markdown.includes('Open "Specs table"') && markdown.includes('This is a saved screen.'), markdown);
   assert.deepEqual(new Store(store.projectDir).chatMessages()[1]!.opened, { id: ids[0], name: 'Specs table' });
 });

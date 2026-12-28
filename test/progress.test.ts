@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
+import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { workspaceDigest } from '../src/agents/chat.ts';
 import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { DETAIL_LIMIT, cutText, progressLine, toolDetail } from '../src/core/progress.ts';
 import { Store } from '../src/core/store.ts';
 import { settle, tempProject, workspace } from './helpers.ts';
+import { written } from './written.ts';
 
 const at = 1_000_000;
 
@@ -129,10 +130,10 @@ test('a path with Markdown characters is shown literally on the card and in the 
   // Plain Text components: the browser sets them as text, never through its Markdown.
   assert.equal(app.components.find((c) => c.id === 'card_progress')?.plain, true);
   assert.equal(editor.components.find((c) => c.id === 'spec_progress')?.plain, true);
-  // The Markdown renderer escapes every character with a meaning.
+  // `render` escapes every character with a meaning.
   const escaped = 'src/\\*\\*/\\[x\\](http://e.st)\\_\\*b\\*\\_.ts';
-  assert.ok(renderMarkdown(app).markdown.includes(escaped));
-  assert.ok(renderMarkdown(editor).markdown.includes(escaped));
+  assert.ok(written({ store, dashboard }, APP_SURFACE).includes(escaped));
+  assert.ok(written({ store, dashboard }, EDITOR_SURFACE).includes(escaped));
   store.clearProgress(id);
 });
 

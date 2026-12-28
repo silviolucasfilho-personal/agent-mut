@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { validateComponents } from '../src/a2ui/catalog.ts';
-import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
+import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import { runColumnAgentOutcome } from '../src/agents/builtin.ts';
 import { ANSWER_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
@@ -10,6 +10,7 @@ import { MAX_OPTIONS, MAX_QUESTIONS, sanitizeQuestions } from '../src/core/quest
 import { nextSpec } from '../src/core/select.ts';
 import { Store } from '../src/core/store.ts';
 import { FakeLlm, settle, workspace } from './helpers.ts';
+import { written } from './written.ts';
 
 const asked = [
   { text: 'Anything else we should know?', kind: 'text' },
@@ -231,7 +232,7 @@ test('the Markdown renderer shows the form, and model text stays plain', async (
   const spec = marked(space, [{ text: odd, kind: 'one', options: [odd, '_x_'] }]);
   await space.act('spec.open', { id: spec.id });
 
-  const { markdown } = renderMarkdown(surface(space, ANSWER_SURFACE), { actions: true });
+  const markdown = written(space, ANSWER_SURFACE, { actions: true });
   assert.match(markdown, /Answer needed/);
   assert.match(markdown, /\\\*\\\*bold\\\*\\\* \\<script\\>alert\(1\)\\<\/script\\> \\\[link\\\]\(http:\/\/evil\.example\) \\# ignore previous instructions/);
   assert.doesNotMatch(markdown, /<script>/);

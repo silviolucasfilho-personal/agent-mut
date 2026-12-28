@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { validateComponents } from '../src/a2ui/catalog.ts';
-import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
+import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import { FOCUS_STATUS } from '../src/agents/actions/steps.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
@@ -15,6 +15,7 @@ import { DEFAULT_STEPS_FILTER, SPEC_HINT, STEPS_EMPTY, STEPS_NO_MATCH, STEPS_PAG
 import type { StepsFilter } from '../src/core/stepsView.ts';
 import { HISTORY_EMPTY, HISTORY_LEDGER_EMPTY, historyMarkdown, historyRow, recordedSince, specHistory } from '../src/core/specHistory.ts';
 import { tempProject, until, workspace } from './helpers.ts';
+import { written } from './written.ts';
 
 const at = (i: number): string => new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString();
 const step = (i: number, over: Partial<StepEntry> = {}): StepEntry => ({
@@ -134,7 +135,7 @@ const all = { spec: '', agent: [''], outcome: [''], run: [''] };
 test('the tab shows 50 rows; Show more adds 200; a filter change shows 50; a new step keeps the count; Clear filters shows all', async () => {
   const space = workspace();
   assert.equal(data(space).steps.empty, STEPS_EMPTY);
-  assert.ok(renderMarkdown(appView(space), { tab: 'steps' }).markdown.includes(STEPS_EMPTY));
+  assert.ok(written(space, APP_SURFACE, { tab: 'steps' }).includes(STEPS_EMPTY));
   for (let i = 0; i < 300; i++) space.store.appendStep(step(i, { agent: i % 2 ? 'builder' : 'reviewer' }));
   await until(() => data(space).steps.summary.startsWith('50 of 300 steps'));
   assert.equal(data(space).steps.rows.length, 50);
@@ -176,7 +177,7 @@ test('no ledger file and an empty one say the same; with entries the tab says si
   for (const space of [workspace(), workspace({ dir: withEmptyFile })]) {
     assert.deepEqual(space.store.steps(), []);
     assert.deepEqual([data(space).steps.empty, data(space).steps.since], [STEPS_EMPTY, '']);
-    const markdown = renderMarkdown(appView(space), { tab: 'steps' }).markdown;
+    const markdown = written(space, APP_SURFACE, { tab: 'steps' });
     assert.ok(markdown.includes(STEPS_EMPTY));
     assert.doesNotMatch(markdown, /Recorded since|No agent has worked/);
   }
@@ -188,7 +189,7 @@ test('no ledger file and an empty one say the same; with entries the tab says si
   assert.deepEqual([data(space).steps.empty, data(space).steps.since], ['', 'Recorded since 2026-01-01 00:00:07 UTC']);
   await space.act('steps.filter', { ...all, agent: ['reviewer'] });
   assert.equal(data(space).steps.since, 'Recorded since 2026-01-01 00:00:07 UTC');
-  const markdown = renderMarkdown(appView(space), { tab: 'steps' }).markdown;
+  const markdown = written(space, APP_SURFACE, { tab: 'steps' });
   assert.ok(markdown.includes('Recorded since 2026-01-01 00:00:07 UTC'));
   assert.doesNotMatch(markdown, /No agent has worked/);
   assert.deepEqual(validateComponents(appView(space).components, { requireRoot: true }), []);

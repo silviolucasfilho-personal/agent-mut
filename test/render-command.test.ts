@@ -131,6 +131,53 @@ test('render prints what the running workspace holds: the filters of its tabs an
   assert.equal((await run(commands.render, dir, { surface: 'settings', tab: 'board' }, port)).code === 0, false);
 });
 
+test('what a browser window changes of the server’s copy of the open spec, panels and tab shows in the next render', async (t) => {
+  const { dir, store, port, plain } = await workspace(t);
+  const base = `http://127.0.0.1:${port}`;
+  const other = store.specs().find((spec) => spec.title === 'Logout')!.id;
+  const { startId } = (await (await fetch(`${base}/api/state`)).json()) as { startId: string };
+  // As the panel host of a window tells the server (`tellSpec` of web/renderer.js).
+  const tell = async (name: string, context: Record<string, unknown>): Promise<void> => {
+    const body = JSON.stringify({ action: { id: 'a1', name, context, startId, host: true } });
+    const response = await fetch(`${base}/a2ui/message?wait=1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    assert.equal(response.status, 200);
+    assert.equal(((await response.json()) as { failure?: string }).failure, undefined, name);
+    await turn();
+  };
+  const next = async (): Promise<string> => {
+    const { code, out } = await run(commands.render, dir, {}, port);
+    assert.equal(code, 0, out);
+    assert.match(out, /_live from [^\n]*_\n$/);
+    return out;
+  };
+
+  assert.doesNotMatch(await next(), /\*\*Panel/);
+  await tell('spec.open', { id: plain });
+  assert.match(await next(), /\*\*Panel `spec_editor`\*\*[\s\S]*\*\*Title:\*\* Login/);
+
+  await tell('spec.open', { id: other });
+  const switched = await next();
+  assert.match(switched, /\*\*Title:\*\* Logout/);
+  assert.doesNotMatch(switched, /\*\*Title:\*\* Login/);
+
+  // A close that names another spec leaves the server's panel open.
+  await tell('surface.close', { surfaceId: 'spec_editor', spec: plain });
+  assert.match(await next(), /\*\*Title:\*\* Logout/);
+  await tell('surface.close', { surfaceId: 'spec_editor', spec: other });
+  assert.doesNotMatch(await next(), /\*\*Panel|\*\*Title:\*\*/);
+
+  await tell('settings.open', {});
+  await tell('chat.open', {});
+  await tell('chat.context', { tab: 'Flow' });
+  const opened = await next();
+  assert.match(opened, /\*\*Panel `settings`\*\*[\s\S]*\*\*Panel `chat`\*\*[\s\S]*_About: Flow_/);
+  await tell('chat.context', { tab: 'Agents' });
+  await tell('surface.close', { surfaceId: 'settings' });
+  const changed = await next();
+  assert.match(changed, /_About: Agents_/);
+  assert.doesNotMatch(changed, /_About: Flow_|\*\*Panel `settings`\*\*/);
+});
+
 test('render without a running workspace: each option, from the files', async () => {
   const { dir, plain } = renderFixture();
   app(new Store(dir));

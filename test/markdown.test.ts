@@ -6,7 +6,9 @@ import type { Component } from '../src/a2ui/protocol.ts';
 import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { createApp, runAndReport } from '../src/server.ts';
 import { Store } from '../src/core/store.ts';
-import { anyProgram, FakeLlm, settle, tempProject, until, workspace } from './helpers.ts';
+import { anyProgram, FakeLlm, tempProject, workspace } from './helpers.ts';
+import { interfaceMarkdown, interfaceState } from '../src/markdown/interface.ts';
+import { written } from './written.ts';
 
 const view = (surfaces: { snapshot(): Parameters<typeof surfacesOf>[0] }, id: string): SurfaceView => {
   const found = surfacesOf(surfaces.snapshot()).find((surface) => surface.surfaceId === id);
@@ -15,15 +17,12 @@ const view = (surfaces: { snapshot(): Parameters<typeof surfacesOf>[0] }, id: st
 };
 
 test('the board is rendered as Markdown with a heading per column and a line per card', async () => {
-  const { store, surfaces, act } = workspace();
-  const spec = store.createSpec({ title: 'Login' });
-  await act('spec.move', { card: spec.id, column: 'build' });
-  await settle();
-  // Until the dashboard's flush has put the card in its column (issue #143).
-  await until(() => /### Build \(1\/3\)\n\n- Login/.test(renderMarkdown(view(surfaces, APP_SURFACE), { tab: 'Board' }).markdown));
+  const space = workspace();
+  const spec = space.store.createSpec({ title: 'Login' });
+  await space.act('spec.move', { card: spec.id, column: 'build' });
 
-  const { markdown, tabFound } = renderMarkdown(view(surfaces, APP_SURFACE), { tab: 'Board' });
-  assert.equal(tabFound, true);
+  // `written` fails for a tab that does not exist.
+  const markdown = written(space, APP_SURFACE, { tab: 'Board' });
   assert.match(markdown, /^\*\*agent-mut\*\* · _test_ · \[Automatic sync: off\] · \[Sync with GitHub\]/);
   assert.match(markdown, /### Spec · spec-writer \(0\)\n\n_empty_/);
   assert.match(markdown, /### Build \(1\/3\)\n\n- Login · `local` · `not shared` \(`s1`\)/);
@@ -32,21 +31,21 @@ test('the board is rendered as Markdown with a heading per column and a line per
 });
 
 test('every tab is rendered when none is asked for, and an unknown tab is reported', () => {
-  const { surfaces } = workspace();
-  const all = renderMarkdown(view(surfaces, APP_SURFACE));
+  const space = workspace();
+  const all = { markdown: written(space, APP_SURFACE) };
   for (const title of ['Board', 'Flow', 'Agents', 'Activity']) assert.match(all.markdown, new RegExp(`^## ${title}$`, 'm'));
-  assert.match(all.markdown, /- \*\*Column:\*\* Spec · \*\*Agent:\*\* ○ No agent ○ planner ◉ spec-writer · \*\*Critics \(need an agent\):\*\*  · \*\*Critic rounds:\*\* _2_ · \*\*Limit:\*\* _none_ · \[ \] Closes the issue/);
+  assert.match(all.markdown,/- \*\*Column:\*\* Spec · \*\*Agent:\*\* ○ No agent ○ planner ◉ spec-writer · \*\*Critics \(need an agent\):\*\*  · \*\*Critic rounds:\*\* _2_ · \*\*Limit:\*\* _none_ · \[ \] Closes the issue/);
   assert.match(all.markdown, /\*\*Limit:\*\* 3/);
   assert.match(all.markdown, /\[x\] Closes the issue/);
   assert.match(all.markdown, /☐ Read the repository ☐ Change files on a branch/);
-  assert.equal(renderMarkdown(view(surfaces, APP_SURFACE), { tab: 'nope' }).tabFound, false);
+  assert.equal(interfaceMarkdown(interfaceState(space.store, space.dashboard.held(), space.dashboard.clock()), { tab: 'nope' }).tabFound, false);
 });
 
 test('with actions, each control shows what `agent-mut act` can send', () => {
   const { store } = workspace();
   store.createSpec({ title: 'Login' });
   // A second workspace on the same files, as `agent-mut render` is when nothing is running.
-  const { markdown } = renderMarkdown(view(workspace({ dir: store.projectDir }).surfaces, APP_SURFACE), { actions: true });
+  const markdown = written(workspace({ dir: store.projectDir }), APP_SURFACE, { actions: true });
   assert.match(markdown, /\(`s1`\) → `spec\.open \{"id":"s1"\}`/);
   assert.match(markdown, /### Build \(0\/3\) — move a card here → `spec\.move \{"column":"build","card":"<card id>"\}`/);
   assert.match(markdown, /\[Add spec → `spec\.create \{"title":""\}`\]/);
@@ -56,10 +55,10 @@ test('with actions, each control shows what `agent-mut act` can send', () => {
 });
 
 test('a spec is rendered with its text quoted', async () => {
-  const { store, surfaces, act } = workspace();
-  const spec = store.createSpec({ title: 'Login', body: '## Problem\n\nNobody can sign in.' });
-  await act('spec.open', { id: spec.id });
-  const { markdown } = renderMarkdown(view(surfaces, EDITOR_SURFACE));
+  const space = workspace();
+  const spec = space.store.createSpec({ title: 'Login', body: '## Problem\n\nNobody can sign in.' });
+  await space.act('spec.open', { id: spec.id });
+  const markdown = written(space, EDITOR_SURFACE);
   assert.match(markdown, /\*\*Title:\*\* Login/);
   assert.match(markdown, /\*\*Column:\*\* ◉ Backlog ○ Spec/);
   assert.match(markdown, /\*\*Spec \(Markdown\):\*\*\n\n> ## Problem\n>\n> Nobody can sign in\./);
