@@ -757,7 +757,8 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
       }
     }
     if (signal.aborted) throw new Error(CHAT_STOPPED);
-    if (!reply) throw new Error('The model gave no reply.');
+    // A browser window shows no generated screen: of an answer that is only a screen it says so (see chat-view.js).
+    if (!reply && !(named !== undefined && screen)) throw new Error('The model gave no reply.');
     // A saved screen that fits wins over a new one: it is opened as it was saved, and no screen is generated or kept.
     const savedScreen = openName ? dashboard.views.find(openName) : undefined;
     let openedLine = '';
@@ -771,7 +772,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
       if (!reply.toLowerCase().includes(savedScreen.name.toLowerCase())) openedLine = `Opened the saved screen "${savedScreen.name}".`;
     }
     const answered = [...lead, reply, openedLine].filter(Boolean).join('\n\n');
-    const shown = [answered, ...failures.map(({ failure }) => failure.text)].join('\n\n');
+    const shown = [answered, ...failures.map(({ failure }) => failure.text)].filter(Boolean).join('\n\n');
     const opens = savedScreen && refusal === undefined ? savedScreen : undefined;
     // Proposals are only kept: nothing is created until a person adds one.
     store.addChatMessage({
@@ -789,12 +790,13 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
     if (handOff) handOff.replied = true;
     handOff?.answered({ message: store.chatMessages().length - 1, proposal: proposals.length > 0, screen: screen !== undefined, ...(problem ? { problem } : {}), ...(failed ? { failure: failed } : {}) });
     // The screen opens at once, as the Ask box's does; the panel's answering line was its progress, so no
-    // `trackGeneration`. Through `showGenerated` it is checked again and gets the generated panels' data model.
+    // `trackGeneration`. Through `showGenerated` it is checked again and gets the generated panels' data model. Not for
+    // a message of a browser window: the browser shows no generated screen.
     stage = 'screen';
     screenName = screen?.title ?? opens?.name;
     // The command line opens nothing: the screen stays in the message.
     if (!handOff?.quiet) {
-      if (screen) dashboard.showGenerated(screen.components, undefined, { source: 'chat' });
+      if (screen && named === undefined) dashboard.showGenerated(screen.components, undefined, { source: 'chat' });
       if (opens) dashboard.openSavedScreen(opens.id);
       stage = 'apply';
       // Opening the settings changes nothing, so it needs no Apply.

@@ -89,8 +89,8 @@ export async function openBrowser(init?: string) {
       errors: own,
       run,
       /** A key as a person presses it: on a focused button, Enter and Space press it. */
-      async press(key: 'Enter' | ' ') {
-        const event = key === 'Enter' ? { key, code: 'Enter', windowsVirtualKeyCode: 13 } : { key, code: 'Space', windowsVirtualKeyCode: 32 };
+      async press(key: 'Enter' | ' ', { shift = false } = {}) {
+        const event = { ...(key === 'Enter' ? { key, code: 'Enter', windowsVirtualKeyCode: 13 } : { key, code: 'Space', windowsVirtualKeyCode: 32 }), modifiers: shift ? 8 : 0 };
         await send('Input.dispatchKeyEvent', { type: 'keyDown', text: key === 'Enter' ? '\r' : key, ...event }, sessionId);
         await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event }, sessionId);
       },
@@ -98,6 +98,14 @@ export async function openBrowser(init?: string) {
       async clickAt(expression: string) {
         const { x, y } = await run(`(() => { const node = ${expression}; node.scrollIntoView({ block: 'nearest' }); const box = node.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
         for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }, sessionId);
+      },
+      /** A drag of the mouse from near the top of the element that `expression` gives to the column `toX`. */
+      async drag(expression: string, toX: number) {
+        const { x, y } = await run(`(() => { const box = ${expression}.getBoundingClientRect(); return { x: box.x + box.width / 2, y: Math.max(box.y, 0) + 20 }; })()`);
+        const mouse = (type: string, at: number, buttons: number) => send('Input.dispatchMouseEvent', { type, x: at, y, button: 'left', buttons, clickCount: 1 }, sessionId);
+        await mouse('mousePressed', x, 1);
+        await mouse('mouseMoved', toX, 1);
+        await mouse('mouseReleased', toX, 0);
       },
       navigate: (url: string) => send('Page.navigate', { url }, sessionId),
       resize: (width: number) => send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId),
