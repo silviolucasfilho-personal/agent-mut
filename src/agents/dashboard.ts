@@ -16,6 +16,7 @@ import type { IssueTraceRow, QuietRead, TraceReads, TreeNode } from '../langfuse
 import { effectiveAssistant } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import { appComponents } from './views/app.ts';
+import { NO_FILES } from './views/state.ts';
 import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customizeScreen } from './views/custom.ts';
 import type { CustomScreen, CustomizeReply, CustomizeSession } from './views/custom.ts';
 import { applyChanges, resolveShows } from '../core/customize.ts';
@@ -145,8 +146,7 @@ const traceRowData = (row: IssueTraceRow): JsonObject => ({
   open: `[Open](${row.url})`,
 });
 
-/** What the Files tab says when the project has no Markdown file. */
-export const NO_FILES = 'This project has no Markdown files.';
+export { NO_FILES };
 
 /** `/files` of the app: a list, or an open file with its text or the reason there is none. */
 const filesData = (part: JsonObject = {}): JsonObject => ({ rows: [], empty: '', open: [], document: [], error: '', ...part });
