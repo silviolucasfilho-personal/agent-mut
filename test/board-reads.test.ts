@@ -129,3 +129,37 @@ test('the tab, the Done filter and the scroll positions are read back by a later
   const again = createViewState(storage);
   assert.deepEqual([again.tab(), again.done(), again.scroll()], ['Flow', 'all', { x: 40, columns: { backlog: 12 } }]);
 });
+
+test('what a tab holds is kept per window and read back by a later page of it', () => {
+  const held = new Map<string, string>();
+  const storage = { getItem: (key: string) => held.get(key) ?? null, setItem: (key: string, value: string) => void held.set(key, value) };
+  const view = createViewState(storage);
+  assert.deepEqual(view.part('activity'), {});
+  view.setPart('activity', { text: 'sync' });
+  view.setPart('activity', { agent: 'builder' });
+  view.setPart('files', { path: 'a.md' });
+  assert.deepEqual(createViewState(storage).part('activity'), { text: 'sync', agent: 'builder' });
+  assert.deepEqual(createViewState(storage).part('files'), { path: 'a.md' });
+});
+
+test('with `replaces`, a failed read of another question says so in place of the old answer', async () => {
+  let url = 'a';
+  let status = 200;
+  const seen: string[] = [];
+  const asked = createBoardReads<string, { url: string; startId: string }>({
+    current: () => ({ url, startId: '1' }),
+    request: async () => ({ status, body: url }),
+    draw: (body) => seen.push(body),
+    held: () => false,
+    stale: () => {},
+    failed: () => seen.push('failed'),
+    replaces: true,
+  });
+  await asked.read();
+  status = 500;
+  // The same question: what was drawn stays.
+  await asked.read();
+  url = 'b';
+  await asked.read();
+  assert.deepEqual(seen, ['a', 'failed']);
+});

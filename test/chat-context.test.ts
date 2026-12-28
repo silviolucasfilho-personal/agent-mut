@@ -145,20 +145,34 @@ test('a chat message that would customize the Board is refused: no model call, n
   }
 });
 
+test('a chat message that would customize a tab the web app draws itself is refused the way it is for the Board', async () => {
+  for (const title of ['Dependencies', 'Archived', 'Activity', 'Steps', 'Insights', 'Files']) {
+    const dir = tempProject();
+    const llm = new NoModelLlm(() => assert.fail('the model was called'));
+    const { store, surfaces, act } = space({ dir, llm });
+    const id = title.toLowerCase();
+    await act('chat.context', { tab: title });
+    await act('chat.send', { text: 'Customize this screen' });
+    const refusal = `The request was refused. The ${title} tab can no longer be customized. Nothing was changed. Customize is being removed with A2UI (#449).`;
+    assert.equal(store.chatMessages()[1]!.text, refusal, title);
+    assert.deepEqual(store.activity().map((line) => line.message).filter((line) => line === refusal), [refusal], title);
+    assert.equal(appOf(surfaces).some((component) => component.id === `sys_${id}_customize_save` || component.id === `sys_${id}_customize_request`), false, title);
+    assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', `${id}.json`)), false, title);
+  }
+});
+
 test('"show only specs with dependencies here" starts the Customize preview of the tab in view with the request text; nothing is stored', async () => {
   const dir = tempProject();
-  const view = { filter: { field: 'dependencyCount', op: 'gt', value: 0 } };
-  const llm = new FakeLlm([{ changes: [{ op: 'data', target: 'dependencies_graph', prop: 'nodes', view }] }]);
-  // A spec without dependencies, so that the filter changes what the graph shows.
-  new Store(dir).createSpec({ title: 'Alone' });
+  const view = { filter: { field: 'closes', op: 'eq', value: false } };
+  const llm = new FakeLlm([{ changes: [{ op: 'data', target: 'flow_list', prop: 'children', view }] }]);
   const { surfaces, act } = space({ dir, llm });
-  await act('chat.context', { tab: 'Dependencies' });
+  await act('chat.context', { tab: 'Flow' });
   await act('chat.send', { text: 'show only specs with dependencies here' });
   assert.equal(llm.requests.length, 1);
   assert.match(JSON.stringify(llm.requests[0]), /show only specs with dependencies here/);
-  assert.ok(appOf(surfaces).some((component) => component.id === 'sys_dependencies_customize_save'));
-  assert.match(new Store(dir).chatMessages()[1]!.text, /preview on the Dependencies screen/);
-  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'dependencies.json')), false);
+  assert.ok(appOf(surfaces).some((component) => component.id === 'sys_flow_customize_save'));
+  assert.match(new Store(dir).chatMessages()[1]!.text, /preview on the Flow screen/);
+  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'flow.json')), false);
 });
 
 test('data phrasings that end with "here" are customize requests; questions and plain show requests are not', () => {

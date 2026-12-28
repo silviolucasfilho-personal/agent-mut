@@ -94,9 +94,10 @@ export function refusedRequest(changed: Changed, { reason, unknownAction }: { re
   return failure('The request was refused.', why, changed, 'Check what you asked for and try again.');
 }
 
-/** A request typed in the chat to customize the Board, which the web app draws without customizations. */
-export function boardNotCustomizable(): Failure {
-  return failure('The request was refused.', 'The Board can no longer be customized.', { outcome: 'nothing' }, 'Customize is being removed with A2UI (#449).');
+/** A request typed in the chat to customize a tab that the web app draws without customizations; `title` is the tab's. */
+export function tabNotCustomizable(title: string): Failure {
+  const tab = title === 'Board' ? 'The Board' : `The ${title} tab`;
+  return failure('The request was refused.', `${tab} can no longer be customized.`, { outcome: 'nothing' }, 'Customize is being removed with A2UI (#449).');
 }
 
 /**

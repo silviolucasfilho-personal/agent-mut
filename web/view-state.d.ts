@@ -8,6 +8,8 @@ export function createViewState(storage: Pick<Storage, 'getItem' | 'setItem'>): 
   setTab(title: string): void;
   done(): string;
   setDone(mode: string): void;
+  part(name: string): Record<string, unknown>;
+  setPart(name: string, values: Record<string, unknown>): void;
   scroll(): BoardScroll;
   setScroll(scroll: BoardScroll): void;
 };

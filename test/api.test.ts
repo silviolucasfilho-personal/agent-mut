@@ -156,6 +156,32 @@ test('the other areas hold what their screens show, and files keep their limits'
   assert.equal((await read('files', { path: 'docs/none.md' })).status, 404);
 });
 
+test('the areas hold what the browser tabs need besides the lists, redacted like the rest', async (t) => {
+  const { read, store, spec } = await start(t);
+  const time = new Date().toISOString();
+  store.appendStep({ kind: 'step', id: 'step-1', time, ended: time, seconds: 3, spec, title: 'Login', column: 'build', agent: 'builder', harness: 'claude', attempt: 1, outcome: 'failed', reason: 'checks failed', modelCalls: 2 });
+  const agent = store.agents()[0]!;
+  store.saveAgent({ ...agent, description: 'Reads /etc/hosts', tools: ['read'], langfusePrompt: { version: 2, hash: 'h', text: 'Do it.' } });
+  store.log('builder', 'finished a step');
+
+  const { body: insights } = await read('insights');
+  assert.deepEqual(insights.periods.map((period: { value: string }) => period.value), ['24h', '7d', '30d', 'all']);
+  const section = (title: string) => insights.sections.find((one: { title: string }) => one.title === title);
+  assert.deepEqual(section('Per agent').focus, [{ agent: 'builder', outcome: '' }]);
+  assert.deepEqual(section('What went wrong').focus, [{ agent: '', outcome: 'failed' }]);
+  assert.deepEqual(section('Totals').focus, section('Totals').lines.map(() => null));
+
+  const { body: activity } = await read('activity');
+  assert.match(activity.count, /^\d+ of \d+ lines?$/);
+  const [differs] = activity.differs;
+  assert.deepEqual([differs.name, differs.tools, differs.instructions], [agent.name, ['read'], 'Do it.']);
+  assert.equal(differs.description, 'Reads [path]');
+  assert.equal(differs.redacted, true);
+
+  assert.equal((await read('dependencies')).body.empty, 'There are no specs yet.');
+  assert.equal((await read('files')).body.empty, '');
+});
+
 test('a missing or old start id and the page of another project get 409', async (t) => {
   const { base, startId, repo } = await start(t);
   for (const path of ['/api/areas/board', '/api/stream']) {

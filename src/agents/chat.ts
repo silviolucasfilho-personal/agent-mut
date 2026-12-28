@@ -6,7 +6,7 @@
 
 import type { Component, JsonObject } from '../a2ui/protocol.ts';
 import { CHAT_OPERATIONS } from '../core/chatOperations.ts';
-import { boardNotCustomizable, invalidScreen, missingItem,modelFailure, partialRequest, refusedRequest, reportFailure, translateReason, unexpectedFailure } from '../core/failures.ts';
+import { invalidScreen, missingItem,modelFailure, partialRequest, refusedRequest, reportFailure, tabNotCustomizable, translateReason, unexpectedFailure } from '../core/failures.ts';
 import type { Failure } from '../core/failures.ts';
 import { Refusal } from '../core/refusal.ts';
 import { SCREEN_SIZE, screenMessage, screenProblems } from '../core/screen-check.ts';
@@ -25,6 +25,7 @@ import { assistantRequest } from './assistant-setting.ts';
 import { MAX_LOOKUPS, lookupsOf, nameOf, readChatLookup, renderLookupsBlock, specState } from './chat-lookups.ts';
 import type { LookupResult } from './chat-lookups.ts';
 import { describeRun } from './run.ts';
+import { BROWSER_TABS } from './views/custom.ts';
 import { errorMessage, textOf, tracedGeneration } from './runtime.ts';
 import type { Agent, Context } from './runtime.ts';
 import { requireAdminStep, traceRepo } from './step-trace.ts';
@@ -596,10 +597,10 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff): 
       const target = dashboard.customizeTarget(about);
       let answer = CUSTOMIZE_WHICH;
       let workspace: string | undefined;
-      // The web app's Board has no Customize control, so a preview there could not be saved or discarded.
-      if (target === 'board') {
+      // The web app's browser tabs have no Customize control, so a preview there could not be saved or discarded.
+      if (target && BROWSER_TABS.includes(target)) {
         answer = '';
-        failures.push({ failure: boardNotCustomizable() });
+        failures.push({ failure: tabNotCustomizable(dashboard.customizeTitle(target)) });
       } else if (target) {
         const title = dashboard.customizeTitle(target);
         dashboard.openCustomize(target);

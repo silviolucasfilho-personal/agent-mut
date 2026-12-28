@@ -2,7 +2,13 @@
 // It keeps no application logic: everything on screen comes from the agents as
 // createSurface / updateComponents / updateDataModel / deleteSurface messages.
 
+import { createActivity } from './activity.js';
+import { createArchived } from './archived.js';
 import { createBoard } from './board.js';
+import { createDependencies } from './dependencies.js';
+import { drawDependencyGraph } from './dependency-graph.js';
+import { createFiles } from './files.js';
+import { createInsights } from './insights.js';
 import { documentHtml } from './markdown-view.js';
 import { buildMermaidNode, createMermaidEngine, mermaidTheme } from './mermaid.js';
 import { closeTopmostOnEscape, placeSurface } from './modal.js';
@@ -32,7 +38,8 @@ import { EMPTY_TEXT, lookOf } from './look.js';
 import { ANSWER_LIMIT_MS, RETRY_MS, createRecovery, pendingCloses, stateOf, waitForState } from './recover.js';
 import { absolutePointer as absolute, applyUpdate, createRedrawQueue, deepEqual, getPointer, keep, setPointer } from './redraw.js';
 import { createRequestStack } from './requests.js';
-import { BOARD_TAB, createShell } from './shell.js';
+import { BROWSER_TABS, createShell } from './shell.js';
+import { createSteps } from './steps.js';
 import { startStream } from './stream.js';
 import { toggleExpanded, treeKey, visibleRows } from './tree.js';
 import { createViewState } from './view-state.js';
@@ -74,29 +81,35 @@ for (const type of ['pointerdown', 'mousedown']) document.addEventListener(type,
 for (const type of ['pointerup', 'pointercancel', 'mouseup', 'click', 'dragend', 'drop']) document.addEventListener(type, () => redraws.pressEnd(), true);
 window.addEventListener('blur', () => redraws.pressEnd());
 
-// --- The shell and the Board (see shell.js and board.js) ----------------------
+// --- The shell and the browser tabs (see shell.js, board.js and tab.js) -------
 
-/** What this window shows, the Board and the shell; made once the project is known, before anything is drawn. */
+/** What this window shows, the browser tabs and the shell; made once the project is known, before anything is drawn. */
 let view;
 let board;
 let shell;
+/** The browser tabs by name (see shell.js), the Board among them, and the one on screen. */
+let browserTabs = {};
+let shownTab;
 /** The Board as the redraw queue takes it, and the app surface that waits for a drag to end. */
 const boardDrawing = { draw: () => board.render() };
 let appHeld;
-/** Action id -> what to do with its result, for the actions of the Board. */
-const boardResults = new Map();
+/** Action id -> { tab, applied }, for the actions of the browser tabs. */
+const tabResults = new Map();
 /** The data of the app whose change means that the Board changed. */
 const BOARD_SIGNALS = ['/board', '/counts', '/run', '/iteration/status'];
 /** The areas of `/api/stream` that the Board reads again for. */
 const BOARD_AREAS = ['board', 'flow', 'agents', 'runs', 'dependencies', 'settings'];
 
-/** Sends an action of the Board as the A2UI renderer sends one: `component` and `item` name the control. */
-function boardAct(component, item, name, context, applied) {
+/**
+ * Sends an action of the browser tab `tab` as the A2UI renderer sends one: `component` and `item` name the control. A
+ * failure stands next to the control of the component.
+ */
+function tabAct(tab, component, item, name, context, applied) {
   const app = surfaces.get(APP_SURFACE);
   if (!app) return;
   const id = newActionId();
-  const place = `${APP_SURFACE}|${component}|${item}`;
-  boardResults.set(id, applied);
+  const place = `${APP_SURFACE}|${component}|${tab === 'board' ? item : ''}`;
+  tabResults.set(id, { tab, applied });
   failures.act(place);
   drawFailures();
   sendAction(app, component, name, context, id, place);
@@ -104,7 +117,8 @@ function boardAct(component, item, name, context, applied) {
 
 async function readArea(url) {
   const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(answerLimit()) });
-  return { status: response.status, body: response.status === 200 ? await response.json() : undefined };
+  // The body of a refusal says why (the Files tab shows it).
+  return { status: response.status, body: response.status === 200 ? await response.json() : await response.json().catch(() => undefined) };
 }
 
 /** The text of a Text component: inline Markdown unless `plain`. */
@@ -126,29 +140,48 @@ function textNode(value, variant = 'body', plain = false) {
 
 function makeShell() {
   view = createViewState(projectStorage(storageNamed('sessionStorage'), identity.repo));
+  const deps = { el, text: textNode, view, startId: () => identity.startId, request: readArea, stale: () => recover(), drawn: () => drawFailures() };
   board = createBoard({
-    el,
-    text: textNode,
-    view,
-    startId: () => identity.startId,
-    request: readArea,
-    stale: () => recover(),
-    act: boardAct,
+    ...deps,
+    act: (...action) => tabAct('board', ...action),
     redraw: () => redraws.mark(boardDrawing),
-    drawn: () => drawFailures(),
     released: () => {
       redraws.mark(boardDrawing);
       if (appHeld) redraws.mark(appHeld);
       appHeld = undefined;
     },
   });
-  shell = createShell({ el, view, board });
+  const depsOf = (name) => ({ ...deps, act: (...action) => tabAct(name, ...action), redraw: (drawing) => redraws.mark(drawing) });
+  browserTabs = {
+    board,
+    dependencies: createDependencies(depsOf('dependencies')),
+    archived: createArchived(depsOf('archived')),
+    activity: createActivity(depsOf('activity')),
+    steps: createSteps(depsOf('steps')),
+    insights: createInsights({
+      ...depsOf('insights'),
+      diagram: mermaidNode,
+      showSteps: ({ agent, outcome }) => view.setPart('steps', { spec: '', agent, outcome, run: '', count: undefined }),
+    }),
+    files: createFiles(depsOf('files')),
+  };
+  shell = createShell({ el, view, hosts: Object.values(browserTabs).map((tab) => tab.host) });
 }
 
-/** An event of the state stream: the Board is read again when what it shows may have changed. */
+/** A Mermaid diagram of a browser tab, as it is now; the tab is drawn again when it is ready. */
+const mermaidNode = (source, label) => buildMermaidNode(document, mermaidEngine.get(source, mermaidTheme(darkQuery.matches)), { source, label });
+
+/** Reads again what the browser tab on screen shows, and the Board. */
+function refreshTabs() {
+  board.refresh();
+  if (shownTab && shownTab !== board) shownTab.refresh();
+}
+
+/** An event of the state stream: a browser tab is read again when what it shows may have changed. */
 function stateChanged(data) {
   const { areas = [], specs = [] } = JSON.parse(data);
   if (specs.length > 0 || areas.some((area) => BOARD_AREAS.includes(area))) board.refresh();
+  if (shownTab && shownTab !== board && areas.some((area) => shownTab.areas.includes(area))) shownTab.refresh();
 }
 
 /** The position of the window's tab among the tabs of the app. */
@@ -157,28 +190,35 @@ function appTab(surface) {
   return shell.active(tabs.map((tab) => textOf(resolve(tab.title, '', surface))));
 }
 
-/** The tabs of the app: the shell's element, with the tab bar and the Board, and after it the body of any other tab. */
+/** The tabs of the app: the shell's element, with the tab bar and the browser tabs, and after it the body of any other. */
 function mainTabs(component, scope, surface, depth) {
   const tabs = Array.isArray(component.tabs) ? component.tabs : [];
   const key = keyOf(component, scope);
   const titles = tabs.map((tab) => textOf(resolve(tab.title, scope, surface)));
   const active = shell.active(titles);
-  const onBoard = tabs[active]?.child === BOARD_TAB;
+  const own = browserTabs[BROWSER_TABS[tabs[active]?.child]];
   // The chat is sent the tab that is open: told once per change, so that "here" in a message means this tab.
   if (tabs[active]) reportTab(surface, titles[active]);
-  shell.draw(titles, active, onBoard, key, (index) => {
+  shell.draw(titles, active, own?.host, key, (index) => {
     if (index !== active) {
       // Leaving a tab discards what was typed in it.
       surface.record = leaveTab(surface.record, tabs[index].child);
-      if (onBoard) board.clearInputs();
+      own?.clearInputs();
     }
-    board.capture();
+    for (const tab of Object.values(browserTabs)) tab.capture();
     view.setTab(titles[index]);
     redraws.now(surface);
-    surface.body.querySelector(`[data-key="${CSS.escape(`${key}|tab${index}`)}"]`)?.focus();
+    // A browser tab keeps its own scroll position.
+    const preventScroll = BROWSER_TABS[tabs[index].child] !== undefined;
+    surface.body.querySelector(`[data-key="${CSS.escape(`${key}|tab${index}`)}"]`)?.focus({ preventScroll });
   });
+  // A tab that comes on screen is read: it was not while it was hidden.
+  if (own !== shownTab) {
+    shownTab = own;
+    own?.refresh();
+  }
   const node = el('div', { class: 'tabs' }, shell.slot);
-  if (tabs[active] && !onBoard) node.append(el('div', { class: 'tabs-panel', role: 'tabpanel' }, renderComponent(tabs[active].child, scope, surface, depth)));
+  if (tabs[active] && !own) node.append(el('div', { class: 'tabs-panel', role: 'tabpanel' }, renderComponent(tabs[active].child, scope, surface, depth)));
   return node;
 }
 
@@ -465,11 +505,11 @@ function fire(action, component, scope, surface, extra = {}) {
 
 /** The server's answer to an action: when it was applied, the fields it sent show the server's value again. */
 function applyResult({ id, applied }) {
-  if (boardResults.has(id)) {
-    const then = boardResults.get(id);
-    boardResults.delete(id);
+  if (tabResults.has(id)) {
+    const { tab, applied: then } = tabResults.get(id);
+    tabResults.delete(id);
     if (applied) then?.();
-    return board.answered();
+    return browserTabs[tab].answered();
   }
   const action = submitted.get(id);
   if (!action) return;
@@ -610,14 +650,16 @@ const mermaidEngine = createMermaidEngine({
     document.getElementById(id)?.remove();
     document.getElementById(`d${id}`)?.remove();
   },
-  onChange: () => {
-    for (const surface of surfaces.values()) redraws.mark(surface);
-  },
+  onChange: () => redrawDiagrams(),
 });
 
-darkQuery.addEventListener?.('change', () => {
+/** Draws again what may hold a diagram: every surface, and the Insights tab. */
+function redrawDiagrams() {
   for (const surface of surfaces.values()) redraws.mark(surface);
-});
+  browserTabs.insights?.repaint();
+}
+
+darkQuery.addEventListener?.('change', () => redrawDiagrams());
 
 // --- Free HTML pages (see html-frame.js) --------------------------------------
 
@@ -868,7 +910,9 @@ const renderers = {
     }
     // The graph is laid out and drawn again only when what it shows changed; its colors follow the theme through CSS.
     const stamp = JSON.stringify([nodes, edges, component.action ?? null]);
-    return keep(surface.ui, `graph|${keyOf(component, scope)}`, stamp, () => drawDependencyGraph(component, scope, surface, nodes, edges));
+    return keep(surface.ui, `graph|${keyOf(component, scope)}`, stamp, () =>
+      drawDependencyGraph(nodes, edges, { keyPrefix: keyOf(component, scope), open: (id) => fire(component.action, component, scope, surface, { id }) }),
+    );
   },
 
   Tree(component, scope, surface) {
@@ -1007,97 +1051,6 @@ const renderers = {
   },
 };
 
-/** Lays out and draws the graph of dependencies. Called only when its nodes, edges or action changed. */
-function drawDependencyGraph(component, scope, surface, nodes, edges) {
-  const W = 200;
-  const H = 56;
-  const GAP_X = 70;
-  const GAP_Y = 24;
-  const PAD = 16;
-  const links = (Array.isArray(edges) ? edges : []).filter((e) => nodes.some((n) => n.id === e.from) && nodes.some((n) => n.id === e.to));
-  // Layer = longest chain of dependencies below a spec. Bounded passes, so a cycle cannot loop.
-  const layer = new Map(nodes.map((n) => [n.id, 0]));
-  for (let pass = 0; pass < nodes.length; pass++) {
-    let changed = false;
-    for (const link of links) {
-      if (layer.get(link.from) <= layer.get(link.to) && layer.get(link.to) < nodes.length - 1) {
-        layer.set(link.from, layer.get(link.to) + 1);
-        changed = true;
-      }
-    }
-    if (!changed) break;
-  }
-  const rows = new Map();
-  const place = new Map();
-  for (const node of nodes) {
-    const l = layer.get(node.id);
-    const row = rows.get(l) ?? 0;
-    rows.set(l, row + 1);
-    place.set(node.id, { x: PAD + l * (W + GAP_X), y: PAD + row * (H + GAP_Y) });
-  }
-  const width = PAD * 2 + (Math.max(...layer.values()) + 1) * W + Math.max(...layer.values()) * GAP_X;
-  const height = PAD * 2 + Math.max(...rows.values()) * H + (Math.max(...rows.values()) - 1) * GAP_Y;
-
-  const NS = 'http://www.w3.org/2000/svg';
-  const svgEl = (tag, attrs = {}, text) => {
-    const node = document.createElementNS(NS, tag);
-    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
-    if (text !== undefined) node.textContent = text;
-    return node;
-  };
-  const svg = svgEl('svg', { class: 'dep-graph', width, height, viewBox: `0 0 ${width} ${height}`, role: 'group', 'aria-label': 'Dependencies between specs' });
-  const defs = svgEl('defs');
-  const marker = svgEl('marker', { id: 'dep-arrow', viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '8', markerHeight: '8', orient: 'auto-start-reverse' });
-  marker.append(svgEl('path', { d: 'M 0 0 L 10 5 L 0 10 z', class: 'dep-arrowhead' }));
-  defs.append(marker);
-  svg.append(defs);
-
-  // The point where the line from the center of `a` toward the center of `b` leaves a's box.
-  const edgePoint = (a, b) => {
-    const ax = a.x + W / 2;
-    const ay = a.y + H / 2;
-    const dx = b.x + W / 2 - ax;
-    const dy = b.y + H / 2 - ay;
-    if (dx === 0 && dy === 0) return { x: ax, y: ay };
-    const scale = Math.min(dx === 0 ? Infinity : W / 2 / Math.abs(dx), dy === 0 ? Infinity : H / 2 / Math.abs(dy));
-    return { x: ax + dx * scale, y: ay + dy * scale };
-  };
-  for (const link of links) {
-    const from = place.get(link.from);
-    const to = place.get(link.to);
-    const start = edgePoint(from, to);
-    const end = edgePoint(to, from);
-    // The arrowhead is at the dependency: the line runs from the dependent spec to the spec it depends on.
-    svg.append(svgEl('line', { class: link.cycle ? 'dep-edge dep-cycle' : 'dep-edge', x1: start.x, y1: start.y, x2: end.x, y2: end.y, 'marker-end': 'url(#dep-arrow)' }));
-  }
-  const open = (node) => fire(component.action, component, scope, surface, { id: node.id });
-  const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
-  for (const node of nodes) {
-    const { x, y } = place.get(node.id);
-    const classes = ['dep-node', node.missing ? 'dep-missing' : '', node.cycle ? 'dep-cycle' : ''].filter(Boolean).join(' ');
-    const label = `${node.title} (${node.state}${node.cycle ? ', in a cycle' : ''})`;
-    const group = svgEl('g', node.missing
-      ? { class: classes, role: 'img', 'aria-label': label, transform: `translate(${x} ${y})` }
-      : { class: classes, tabindex: '0', role: 'button', 'aria-label': label, transform: `translate(${x} ${y})` });
-    group.dataset.key = `${keyOf(component, scope)}|${node.id}`;
-    group.append(svgEl('rect', { width: W, height: H, rx: 8 }));
-    group.append(svgEl('text', { x: 12, y: 24, class: 'dep-title' }, clip(textOf(node.title), 26)));
-    const state = node.missing ? 'missing' : `${node.id} · ${textOf(node.state)}${node.cycle ? ' · cycle' : ''}`;
-    group.append(svgEl('text', { x: 12, y: 43, class: 'dep-state' }, state));
-    if (!node.missing) {
-      group.addEventListener('click', () => open(node));
-      group.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          open(node);
-        }
-      });
-    }
-    svg.append(group);
-  }
-  return el('div', { class: 'dep-graph-wrap' }, svg);
-}
-
 function renderComponent(id, scope, surface, depth = 0) {
   const component = surface.components.get(id);
   const renderer = component && renderers[component.component];
@@ -1144,7 +1097,7 @@ function render(surface) {
   const atEnd = new Map([...surface.body.querySelectorAll('[data-stick-end]')].map((n) => [n.dataset.key, { end: isAtEnd(n), left: n.scrollLeft }]));
 
   // Before the shell's element is moved, which loses its scroll positions.
-  if (surface.id === APP_SURFACE) board.capture();
+  if (surface.id === APP_SURFACE) for (const tab of Object.values(browserTabs)) tab.capture();
   restoreFields(surface);
   const root = surface.components.has('root') ? renderComponent('root', '', surface) : el('p', { class: 'empty' }, 'Waiting for the agents…');
   // The chat field that is on screen stays the same node when the panel is drawn again (a refresh of the data).
@@ -1167,7 +1120,7 @@ function render(surface) {
     } else if (horizontal) node.scrollLeft = node.scrollWidth;
     else node.scrollTop = node.scrollHeight;
   }
-  if (surface.id === APP_SURFACE) board.restore();
+  if (surface.id === APP_SURFACE) for (const tab of Object.values(browserTabs)) tab.restore();
   if (focusKey) {
     const node = find(focusKey);
     if (node) {
@@ -1282,7 +1235,7 @@ function handle(message, replayed = false) {
     createSurface(message.createSurface);
     if (message.createSurface.surfaceId === APP_SURFACE) {
       noteStatus(message.createSurface.dataModel?.status, false);
-      board.refresh();
+      refreshTabs();
     }
     return syncLoader();
   }
@@ -1384,8 +1337,8 @@ function rebuild({ startId, repo, messages }) {
   for (const surface of created) createSurface(surface, carried.get(surface.surfaceId));
   noteStatus(surfaces.get(APP_SURFACE)?.data?.status, false);
   syncLoader();
-  if (!sameStart) boardResults.clear();
-  board.refresh();
+  if (!sameStart) tabResults.clear();
+  refreshTabs();
   // What came during the recovery, but not what an earlier start sent.
   let current = true;
   for (const message of held) {
