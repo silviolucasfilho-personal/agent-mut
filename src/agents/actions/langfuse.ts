@@ -132,6 +132,8 @@ export const langfuseAgent: Agent = {
   actions: {
     open: (_input, context) => {
       context.show?.({ open: 'langfuse' });
+      // A window's panel opens while the app holds one: what another window searched stays; the prompts are read again.
+      if (context.host && context.surfaces.has(LANGFUSE_SURFACE) && langfuseOf(context).enabled) return readPrompts(context);
       return openLangfusePanel(context);
     },
     // `agent-mut langfuse push`: creates the prompt of every agent that has none, never overwrites one. Admins only.

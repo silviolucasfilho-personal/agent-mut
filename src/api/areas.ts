@@ -367,8 +367,10 @@ const runFields = (run: RunRecord) => ({
 
 /** The runs, newest first, as their files hold them now (another process may run one), and the report of one (`?report=<id>`, else the newest). */
 function runs({ store }: ApiContext, query: URLSearchParams) {
-  const byId = new Map(store.runs().map((run) => [run.id, run]));
-  for (const id of store.runIds()) {
+  const ids = store.runIds();
+  // A run whose file was deleted is gone, also when this process still holds it.
+  const byId = new Map(store.runs().filter((run) => ids.includes(run.id)).map((run) => [run.id, run]));
+  for (const id of ids) {
     const run = store.readRun(id);
     if (run) byId.set(run.id, run);
   }

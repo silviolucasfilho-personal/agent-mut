@@ -1,6 +1,32 @@
 # The panel host: what the server does for it (#460)
 
-The lists that the pull request of #460 names. The server side is in place; the browser's panel host is not built yet.
+The lists that the pull request of #460 names. The browser's panel host (`web/panels.js`) shows Settings, Health,
+Langfuse, the trace tree and the run report; the spec, answer and archive panels are still drawn by the renderer.
+
+## Opening a second panel
+
+Recorded from the surfaces as the renderer drew them; the host does the same.
+
+| Already open | Opened | Result |
+|---|---|---|
+| any modal (spec, answers, archive, a host panel, chat in a narrow window) | another panel | stacks on top |
+| docked chat (wide window) | another panel | the panel is a modal over the page, the chat stays beside the board |
+| a panel | the same panel again | replaces it, on top |
+
+Only the chat docks; the five host panels are always modal. Escape closes the topmost modal only. The renderer's
+panels had no Tab trap and no focus return; the host's panels have both.
+
+## Entry points of the host's panels
+
+| Panel | Entry points |
+|---|---|
+| Settings | header button `settings.open`; the assistant's `openSettings` in an answer to this window |
+| Health | header button `doctor.run` |
+| Langfuse | header button `langfuse.open` |
+| trace tree | *Show the tree* in the spec panel (renderer) and in the Langfuse panel (`spec.tree`) |
+| run report | *Report* on the Board (`run.report`, opened by the `view` of its answer) |
+
+All are also restored from the window's view state after a reload or a restart.
 
 ## The host mark
 
@@ -42,6 +68,8 @@ not on the late `view`, or a panel closed meanwhile would come back.
 Cases that only exist in the chat's own code (part 3d), which stay on the A2UI path:
 
 - `openSettings` in a chat answer (the Ask box included) runs after the message was accepted, so no result carries it.
+  The window that sent the message opens its Settings panel when the server's `settings` surface arrives while the
+  status line says that the chat is answering.
 - Customize from the chat opens the field of an open panel (`openCustomize`).
 
 Not request-driven, so no `view`: a panel whose spec was archived or deleted, or whose mark another process cleared.

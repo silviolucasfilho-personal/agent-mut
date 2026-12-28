@@ -156,8 +156,8 @@ export const stop = (server: Server): Promise<void> =>
   });
 
 /** An app for the project `dir`, on `port` (0: a free one of `listenOnOwnPort`), with a model only when `llm` is one. */
-export async function serve(dir: string, port = 0, llm: Llm = new NoModelLlm()) {
-  const app = createApp({ store: new Store(dir), llm, github: undefined, lookup: anyProgram });
+export async function serve(dir: string, port = 0, llm: Llm = new NoModelLlm(), more: Partial<Parameters<typeof createApp>[0]> = {}) {
+  const app = createApp({ store: new Store(dir), llm, github: undefined, lookup: anyProgram, ...more });
   await (port === 0 ? listenOnOwnPort(app.server) : listen(app.server, port));
   const taken = (app.server.address() as { port: number }).port;
   return { app, port: taken, url: `http://localhost:${taken}/`, stop: () => stop(app.server) };

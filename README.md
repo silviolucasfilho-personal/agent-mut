@@ -79,7 +79,7 @@ checked at 14:03:12", then one row per check with its level, what was found and 
 "this workspace". *Check again* runs them again; a press while they run starts no second run. The button reads
 *Health · N failed* after a check with failures. The checks never run on their own, and the result is kept in memory
 only. `agent-mut act doctor.run` runs them and prints the summary line; `agent-mut render --surface health` prints the
-panel ("Not checked yet." before any check).
+panel ("Not checked yet." before any check). `act` does not open the panel in a browser window.
 
 ```
 agent-mut [serve]            start the workspace
@@ -447,6 +447,13 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    the run report and the panels made by *Ask*) opens as a dialog centered over the board, so the board keeps its
    full width; a dialog opened from another one stacks above it. ✕, a click outside the dialog or Escape closes the
    topmost dialog only.
+   **Settings, Health, Langfuse, the trace tree and the run report belong to the browser window:** opening or closing
+   one leaves other windows as they were, closing needs no server, and an open one is back after a reload or a restart
+   of the app. In them Tab stays inside the dialog, and closing gives the focus back to the control that opened it.
+   What is typed in them and not saved survives a redraw and a restart, and is dropped when the panel is closed. An
+   `agent-mut act` action that opens or closes one of them (`settings.open`, `doctor.run`, `langfuse.open`,
+   `run.report`, `spec.tree`, `surface.close`) changes what `agent-mut render` prints, not what a browser window
+   shows. The report of a run that is gone closes its panel, and the status line says so.
 2. **Move it across the board.** Drag the card, or pick a column in the panel.
    When a spec enters a column that has an agent, the agent rewrites the spec and
    leaves a comment for the team. The default flow is
@@ -1065,7 +1072,8 @@ The Ask box, *Draft with the model* and the actions on the screen of an agent yo
 one provider of their own, chosen per machine: Claude Code (the `claude` CLI) or the Anthropic
 API. Column agents keep their own harness. Without a saved choice it is the API when
 `ANTHROPIC_API_KEY` is set and the CLI when it is not. The *Settings* button in the header opens
-the *Settings* panel, where you choose; `agent-mut act settings.open` opens it too, and so does
+the *Settings* panel, where you choose; `agent-mut act settings.open` opens it for `agent-mut render` (not in a browser
+window), and so does, in the window that asks,
 the box (*"open the settings"*; *"use the Anthropic API for the box"* saves the choice at once). Or save with
 `agent-mut act settings.save '{"harness":"anthropic-api","model":""}'`. The model is optional
 (at most 100 characters, no spaces); empty means the provider's default. The choice is kept in
@@ -1703,7 +1711,9 @@ process and `AGENT_MUT_LANGFUSE` is not `off`. Otherwise nothing is imported, se
 The keys are read from the environment only; they are never stored or shown.
 
 The header's *Langfuse* button, there whether Langfuse is on or off, opens the **Langfuse panel**. When Langfuse is
-off the panel holds only the sentence that says so. Otherwise it has three sections:
+off the panel holds only the sentence that says so. The app keeps one set of results for all its browser windows: a
+window that opens the panel starts with no search, and a later search in any window shows in every open one. Otherwise
+it has three sections:
 
 - **Prompts:** the rows of `agent-mut langfuse status`, read when the panel opens: per agent, the prompt and version
   that is a copy of its instructions, or "local instructions" (with the version that differs, if one does). *Create missing prompts* (admins only) does what `agent-mut langfuse push` does,

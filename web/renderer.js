@@ -15,6 +15,7 @@ import { createInsights } from './insights.js';
 import { documentHtml } from './markdown-view.js';
 import { buildMermaidNode, createMermaidEngine, mermaidTheme } from './mermaid.js';
 import { closeTopmostOnEscape, placeSurface } from './modal.js';
+import { MOVED_PANELS, createPanelHost } from './panels.js';
 import {
   clampWidth,
   handleFieldKey,
@@ -96,8 +97,15 @@ let shownTab;
 /** The Board as the redraw queue takes it, and the app surface that waits for a drag to end. */
 const boardDrawing = { draw: () => board.render() };
 let appHeld;
-/** Action id -> { tab, applied }, for the actions of the browser tabs. */
+/** Action id -> { answered, applied, settled }, for the actions of the browser tabs and panels. */
 const tabResults = new Map();
+/** The panel host (see panels.js), and by action id the key of the control that sent it, for a panel it opens. */
+let panels;
+const openers = new Map();
+/** Set while this window waits for an answer of the assistant, which may open the Settings panel: { opener, answering }. */
+let chatAsked;
+/** A copy of `CHAT_ANSWERING` of src/agents/dashboard.ts: the status line while the chat answers. */
+const CHAT_ANSWERING = 'agent-mut is answering…';
 /** The data of the app whose change means that the Board changed. */
 const BOARD_SIGNALS = ['/board', '/counts', '/run', '/iteration/status'];
 /** The areas of `/api/stream` that the Board reads again for. */
@@ -113,10 +121,24 @@ function tabAct(tab, component, item, name, context, applied, settled) {
   if (!app) return;
   const id = newActionId();
   const place = `${APP_SURFACE}|${component}|${item}`;
-  tabResults.set(id, { tab, applied, settled });
+  tabResults.set(id, { answered: () => browserTabs[tab].answered(), applied, settled });
+  openers.set(id, `${component}|${item}`);
   failures.act(place);
   drawFailures();
   sendAction(app, component, name, context, id, place);
+}
+
+/** As `tabAct`, for the panel `kind` of the panel host: the request says that it is the host's (docs/panel-host.md). */
+function panelAct(kind, component, name, context, applied, settled) {
+  const app = surfaces.get(APP_SURFACE);
+  if (!app) return;
+  const id = newActionId();
+  const place = `panel-${kind}|${component}|`;
+  tabResults.set(id, { answered: () => panels.answered(kind), applied, settled });
+  openers.set(id, `${component}|`);
+  failures.act(place);
+  drawFailures();
+  sendAction(app, component, name, context, id, place, false, true);
 }
 
 async function readArea(url) {
@@ -158,6 +180,16 @@ function makeShell() {
   const depsOf = (name) => ({ ...deps, act: (...action) => tabAct(name, ...action), redraw: (drawing) => redraws.mark(drawing) });
   // What was typed in Flow and Agents and not saved (see drafts.js); the two tabs share it.
   const drafts = createDrafts(projectStorage(storageNamed('sessionStorage'), identity.repo), { startId: deps.startId });
+  panels = createPanelHost({
+    ...deps,
+    drafts,
+    act: panelAct,
+    redraw: (drawing) => redraws.mark(drawing),
+    gone: (message) => {
+      failures.report(STATUS, message);
+      drawFailures();
+    },
+  });
   browserTabs = {
     board,
     flow: createFlow({ ...depsOf('flow'), drafts }),
@@ -184,6 +216,7 @@ const mermaidNode = (source, label) => buildMermaidNode(document, mermaidEngine.
 function refreshTabs() {
   board.refresh();
   if (shownTab && shownTab !== board) shownTab.refresh();
+  panels.refresh();
 }
 
 /** An event of the state stream: a browser tab is read again when what it shows may have changed. */
@@ -191,6 +224,7 @@ function stateChanged(data) {
   const { areas = [], specs = [] } = JSON.parse(data);
   if (specs.length > 0 || areas.some((area) => BOARD_AREAS.includes(area))) board.refresh();
   if (shownTab && shownTab !== board && areas.some((area) => shownTab.areas.includes(area))) shownTab.refresh();
+  panels.stateChanged(areas);
 }
 
 /** The position of the window's tab among the tabs of the app. */
@@ -357,7 +391,10 @@ function placeOf(surface, component, scope) {
 
 /** The control of a failure; not one that is hidden (the Board while another tab is open). */
 function nodeOf(place) {
-  const node = surfaces.get(place.split('|')[0])?.body.querySelector(`[data-place="${CSS.escape(place)}"]`);
+  const surfaceId = place.split('|')[0];
+  // A panel of the panel host is no surface.
+  const root = surfaceId.startsWith('panel-') ? document : surfaces.get(surfaceId)?.body;
+  const node = root?.querySelector(`[data-place="${CSS.escape(place)}"]`);
   return node && !node.closest('[hidden]') ? node : undefined;
 }
 
@@ -431,7 +468,8 @@ const namesAnotherPanel = (surface, target) => surface.id.startsWith('agent_') &
  * Posts an action; a post that takes 300 ms or more shows as a pill until it has returned or failed. An action that
  * gets no answer or is refused starts the recovery, but for a close that is sent again (`again`).
  */
-async function sendAction(surface, sourceComponentId, name, context, id = newActionId(), place = STATUS, again = false) {
+async function sendAction(surface, sourceComponentId, name, context, id = newActionId(), place = STATUS, again = false, host = false) {
+  if (name === 'chat.send' || name === 'chat.retry') chatAsked = { opener: `${sourceComponentId}|`, answering: false };
   // The start the action was made in, read before any wait: a recovery during the wait below must not put the new
   // start's id on an action built from the old content.
   const { startId } = identity;
@@ -444,7 +482,7 @@ async function sendAction(surface, sourceComponentId, name, context, id = newAct
   requests.startRequest(key, name);
   failures.send(id, place, name);
   try {
-    const answer = await post({ action: { name, id, startId, surfaceId: surface.id, sourceComponentId, windowId, timestamp: new Date().toISOString(), context } });
+    const answer = await post({ action: { name, id, startId, surfaceId: surface.id, sourceComponentId, windowId, timestamp: new Date().toISOString(), context, ...(host ? { host: true } : {}) } });
     writeReports(failures.answer(id, answer));
     drawFailures();
     if (answer.reached && answer.status >= 200 && answer.status < 300) {
@@ -504,6 +542,18 @@ function fire(action, component, scope, surface, extra = {}) {
     if (namesAnotherPanel(surface, surfaceId)) return sendAction(surface, component.id, eventSpec.name, context);
     return closeSurface(surfaceId, { surface, componentId: component.id, context });
   }
+  // The panels of the panel host open in this window, and it asks the app for what they read. An agent's own screen
+  // only sends its action to the agent.
+  if (!surface.id.startsWith('agent_')) {
+    const opener = keyOf(component, scope);
+    if (eventSpec.name === 'settings.open') return panels.open('settings', { opener });
+    if (eventSpec.name === 'doctor.run') return panels.open('health', { opener });
+    if (eventSpec.name === 'langfuse.open') return panels.open('langfuse', { opener });
+    if (eventSpec.name === 'spec.tree') {
+      const { trace } = { ...resolve(eventSpec.context ?? {}, scope, surface), ...extra };
+      if (trace) return panels.open('trace_tree', { id: String(trace), opener });
+    }
+  }
   surface.record = readPage(surface.record, surface.page);
   // Cancel and Discard of Customize also discard the request that was typed.
   if (eventSpec.name === 'screens.discard') forgetFields(surface, Object.keys(surface.record).filter((key) => surface.record[key].pointer === '/customize/request'));
@@ -513,21 +563,30 @@ function fire(action, component, scope, surface, extra = {}) {
   const place = placeOf(surface, component, scope);
   failures.act(place);
   drawFailures();
-  const context = { ...(resolve(eventSpec.context ?? {}, scope, surface) ?? {}), ...extra };
+  openers.set(id, keyOf(component, scope));
+  const context ={ ...(resolve(eventSpec.context ?? {}, scope, surface) ?? {}), ...extra };
   // The chat's button of a saved agent: this window's Agents tab opens that agent.
   if (eventSpec.name === 'agent.edit' && typeof context.name === 'string') browserTabs.agents.changed({ open: context.name });
   sendAction(surface, component.id, eventSpec.name, context, id, place);
 }
 
 /** The server's answer to an action: when it was applied, the fields it sent show the server's value again. */
-function applyResult({ id, applied }) {
+function applyResult({ id, applied, view: change }) {
+  // Only the window that sent the action follows the panel it opens or closes; the id names the window.
+  const opener = openers.get(id);
+  openers.delete(id);
+  const follow = () => {
+    if (applied && change && id.startsWith(`${windowId}:`)) panels.apply(change, opener);
+  };
   if (tabResults.has(id)) {
-    const { tab, applied: then, settled } = tabResults.get(id);
+    const { answered, applied: then, settled } = tabResults.get(id);
     tabResults.delete(id);
     if (applied) then?.();
     settled?.(applied);
-    return browserTabs[tab].answered();
+    answered();
+    return follow();
   }
+  follow();
   const action = submitted.get(id);
   if (!action) return;
   submitted.delete(id);
@@ -1195,6 +1254,7 @@ function createSurface({ surfaceId, catalogId, components = [], dataModel = {} }
     if (text) surface.data = setPointer(surface.data ?? {}, '/input', text);
   }
   render(surface);
+  if (surfaceId !== APP_SURFACE) panels.raise(surfaceId);
   // A chat that was open before a reload is opened again as soon as the app is on the page: no timer.
   if (surfaceId === APP_SURFACE && shouldReopen(loadOpen(store), surfaces.has(CHAT_SURFACE))) sendAction(surface, 'renderer', 'chat.open', {});
   if (surfaceId === CHAT_SURFACE && focusChatWhenOpen) {
@@ -1221,6 +1281,11 @@ function deleteSurface(surfaceId) {
  * The app is never taken off the page or recorded as closed: the agents refuse to close it.
  */
 function closeSurface(surfaceId, from) {
+  // A panel of the host closes in this window only, without the server; a surface's button for it also sends its close.
+  if (MOVED_PANELS.has(surfaceId)) {
+    panels.close(surfaceId);
+    if (!from) return;
+  }
   const open = surfaces.get(surfaceId);
   if (surfaceId === CHAT_SURFACE) saveOpen(store, false);
   if (open && surfaceId !== APP_SURFACE) {
@@ -1248,10 +1313,21 @@ function handle(message, replayed = false) {
     if (message.appState.startId !== identity.startId) recover(message);
     return;
   }
+  // The server still builds its copy of a panel of the host, for `agent-mut render`; it is not drawn.
+  const target = (message.createSurface ?? message.deleteSurface ?? message.updateComponents ?? message.updateDataModel)?.surfaceId;
+  if (MOVED_PANELS.has(target)) {
+    // But for the settings that the assistant opens while it answers this window: no action's answer says so.
+    if (message.createSurface && target === 'settings' && chatAsked?.answering) {
+      panels.open('settings', { opener: chatAsked.opener });
+      chatAsked = undefined;
+    }
+    return;
+  }
   if (message.createSurface) {
     createSurface(message.createSurface);
     if (message.createSurface.surfaceId === APP_SURFACE) {
       noteStatus(message.createSurface.dataModel?.status, false);
+      panels.restore();
       refreshTabs();
     }
     return syncLoader();
@@ -1265,7 +1341,11 @@ function handle(message, replayed = false) {
     drawFailures();
     return applyResult(message.actionResult);
   }
-  if (message.updateDataModel?.surfaceId === APP_SURFACE && message.updateDataModel.path === '/status') noteStatus(message.updateDataModel.value, true);
+  if (message.updateDataModel?.surfaceId === APP_SURFACE && message.updateDataModel.path === '/status') {
+    noteStatus(message.updateDataModel.value, true);
+    if (chatAsked && message.updateDataModel.value === CHAT_ANSWERING) chatAsked.answering = true;
+    else if (chatAsked?.answering) chatAsked = undefined;
+  }
   const update = message.updateComponents ?? message.updateDataModel;
   // Only a signal: the Board reads its area again.
   if (update?.surfaceId === APP_SURFACE && (message.updateComponents || BOARD_SIGNALS.includes(update.path))) board.refresh();
@@ -1350,9 +1430,13 @@ function rebuild({ startId, repo, messages }) {
   closedHere.clear();
   for (const id of [...surfaces.keys()]) deleteSurface(id);
   // The app last: a chat that the server has is there before the app asks to reopen it.
-  const created = messages.map((message) => message.createSurface).sort((a, b) => Number(a.surfaceId === APP_SURFACE) - Number(b.surfaceId === APP_SURFACE));
+  const created = messages
+    .map((message) => message.createSurface)
+    .filter((surface) => !MOVED_PANELS.has(surface.surfaceId))
+    .sort((a, b) => Number(a.surfaceId === APP_SURFACE) - Number(b.surfaceId === APP_SURFACE));
   for (const surface of created) createSurface(surface, carried.get(surface.surfaceId));
   noteStatus(surfaces.get(APP_SURFACE)?.data?.status, false);
+  panels.restore();
   syncLoader();
   if (!sameStart) tabResults.clear();
   refreshTabs();
