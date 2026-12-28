@@ -263,7 +263,33 @@ test('a spec, the flow and a chat that another process wrote are answered as the
   assert.equal((await read('chat')).body.messages[1].text, 'Written elsewhere');
 });
 
-test('a change of a spec, a Markdown file or the flow names the files and chat areas', async (t) => {
+test('activity and steps that another process wrote are answered once each, with what this one wrote', async (t) => {
+  const { dir, store, read, spec } = await start(t);
+  const step = (id: string) => {
+    const time = new Date().toISOString();
+    return { kind: 'step' as const, id, time, ended: time, seconds: 1, spec, title: 'Login', column: 'build', agent: 'tester', harness: 'claude', attempt: 1, outcome: 'done' as const, modelCalls: 1 };
+  };
+  store.log('tester', 'from the app');
+  store.appendStep(step('own'));
+  assert.equal((await read('steps')).body.rows.length, 1);
+
+  const other = new Store(dir);
+  other.log('tester', 'from outside');
+  other.appendStep(step('outside'));
+  const file = join(dir, '.agent-mut', 'activity.jsonl');
+  const written = readFileSync(file, 'utf8');
+  for (let i = 0; i < 2; i++) {
+    const activity = (await read('activity')).text;
+    assert.equal(activity.split('from the app').length, 2);
+    assert.equal(activity.split('from outside').length, 2);
+    assert.equal((await read('steps')).body.rows.length, 2);
+    assert.match((await read('insights')).text, /Steps: 2/);
+  }
+  // Reading saves nothing.
+  assert.equal(readFileSync(file, 'utf8'), written);
+});
+
+test('a change of a spec, a Markdown file or the flow names the files and chat areas',async (t) => {
   const { dir, store, listen, spec } = await start(t);
   const stream = await listen();
   const state = join(dir, '.agent-mut');

@@ -15,7 +15,7 @@ export function createDependencies(deps) {
     draw(data, ui) {
       let graph = el('p', { class: 'empty' }, data.empty);
       if (data.nodes.length > 0) {
-        graph = drawDependencyGraph(data.nodes, data.edges, { keyPrefix: 'dependencies_graph|', open: (id) => tab.act('dependencies_graph', '', 'spec.open', { id }) });
+        graph = drawDependencyGraph(data.nodes, data.edges, { keyPrefix: 'dependencies_graph', open: (id) => tab.act('dependencies_graph', '', 'spec.open', { id }) });
         graph.dataset.place = 'app|dependencies_graph|';
       }
       return ui.column(ui.text(HELP, 'caption'), graph);

@@ -584,7 +584,7 @@ export class Store extends EventEmitter {
   private readonly specMap = new Map<string, Spec>();
   /** The mark of each spec file as this store last read or wrote it (see `refresh`). */
   private readonly specFiles = new Map<string, string>();
-  /** The marks of `flow.json`, `meta.json` and the current chat's file as `readChanges` last saw them. */
+  /** The marks of the files that `readChanges` reads again (the specs aside), as it last saw them. */
   private readonly seenFiles = new Map<string, string>();
   private readonly agentMap = new Map<string, AgentDef>();
   private readonly runMap = new Map<string, RunRecord>();
@@ -712,14 +712,7 @@ export class Store extends EventEmitter {
       });
     }
 
-    try {
-      // A line that does not parse (one cut off while it was written) is skipped, not the whole log.
-      this.logEntries = parseActivity(readFileSync(join(this.dir, 'activity.jsonl'), 'utf8'))
-        .slice(-MAX_LOG)
-        .map(({ stored: _stored, ...entry }) => entry);
-    } catch {
-      this.logEntries = [];
-    }
+    this.logEntries = this.readActivity();
 
     const ledger = readLedgerFile(join(this.dir, LEDGER_FILE));
     this.ledger = ledger.entries;
@@ -759,11 +752,39 @@ export class Store extends EventEmitter {
     return mark !== '';
   }
 
+  /** The lines of `activity.jsonl`, the newest `MAX_LOG`; empty when there is no file. */
+  private readActivity(): LogEntry[] {
+    try {
+      // A line that does not parse (one cut off while it was written) is skipped, not the whole log.
+      return parseActivity(readFileSync(join(this.dir, 'activity.jsonl'), 'utf8'))
+        .slice(-MAX_LOG)
+        .map(({ stored: _stored, ...entry }) => entry);
+    } catch {
+      return [];
+    }
+  }
+
   /**
-   * Reads again what another process may have written since: new, changed and removed specs, the flow and the current
-   * chat. Nothing is saved and no `change` is emitted: the JSON API calls it before it answers.
+   * Reads again what another process may have written since: new, changed and removed specs, the flow, the current
+   * chat, the activity log and the steps. Nothing is saved and no `change` is emitted: the JSON API calls it before it
+   * answers.
    */
   readChanges(): void {
+    // Each file holds what this store wrote to it too, so it replaces what is in memory and nothing is there twice.
+    // What only memory holds stays: the lines of a read-only store, and a step whose append failed.
+    if (!this.readOnly && this.changedFile('activity', join(this.dir, 'activity.jsonl'))) this.logEntries = this.readActivity();
+    const ledgerFile = join(this.dir, LEDGER_FILE);
+    if (!this.ledgerFailed && this.changedFile('ledger', ledgerFile)) {
+      this.ledger = readLedgerFile(ledgerFile).entries;
+      this.ledgerIds = undefined;
+    }
+    const remoteFile = join(this.dir, REMOTE_FILE);
+    if (this.changedFile('remoteSteps', remoteFile)) {
+      const remote = readJson(remoteFile) as RemoteSteps | undefined;
+      if (remote?.records !== null && typeof remote?.records === 'object') this.remote = remote;
+    }
+
+
     const flowFile = join(this.dir, 'flow.json');
     if (this.changedFile('flow', flowFile)) {
       try {
