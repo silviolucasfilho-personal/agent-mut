@@ -1022,7 +1022,7 @@ test('a card in a switched-off column starts no agent: a run moves it on, and sp
   for (const external of [false, true]) {
     const made = startsWorkspace();
     const { store, state, act, starts } = made;
-    store.saveAgent({ ...store.getAgent('planner')!, external, dirty: true });
+    store.saveAgent({ ...store.getAgent('planner')!, ...(external ? { external: true as const } : {}), dirty: true });
     switchColumnsOff(store, ['plan']);
     // As after a sync.
     const card = store.createSpec({ title: 'Arrived', column: 'plan' }, { arrived: true }).id;
