@@ -295,11 +295,6 @@ export const specAgent: Agent = {
     move: async (input, context) => {
       const id = specIdOf(context.store, input, 'card');
       const column = textOf(input, 'column', 60);
-      const spec = context.store.getSpec(id);
-      // A drop inside a column whose view sorts it would reorder cards that the view orders: refused. Another column is not.
-      if (spec && spec.column === column && context.dashboard.columnSorted(column)) {
-        throw new Refusal(`The order of this column is fixed by its view (sorted), so "${spec.title}" cannot be reordered in it. Move it to another column, or reset the view.`);
-      }
       await byHand(context, id, column, () => changeSpec(context, id, { column }));
     },
     // The filter of the Done column: a mode, or a one-item list as the picker binds it. Only the display changes.

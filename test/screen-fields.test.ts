@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Llm, LlmRequest, WorkResult } from '../src/agents/llm.ts';
-import { APP_SURFACE, ARCHIVE_SURFACE, CHAT_SURFACE, CUSTOM_MODALS, EDITOR_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE, RUN_REPORT_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, ANSWER_SURFACE } from '../src/agents/dashboard.ts';
+import { APP_SURFACE, ARCHIVE_SURFACE, CHAT_SURFACE, EDITOR_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE, RUN_REPORT_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, ANSWER_SURFACE } from '../src/agents/dashboard.ts';
 import { healthComponents, treeComponents } from '../src/agents/views/panels.ts';
 import { Store } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
@@ -15,6 +15,17 @@ import { anyProgram, settle, tempProject, workspace } from './helpers.ts';
 // text and of an action's answer.
 
 const TABS = ['Board', 'Flow', 'Agents', 'Activity', 'Steps', 'Archived', 'Dependencies', 'Insights', 'Screens', 'Files'];
+const MODALS = [
+  { id: 'spec-editor', surface: EDITOR_SURFACE },
+  { id: 'answers', surface: ANSWER_SURFACE },
+  { id: 'chat', surface: CHAT_SURFACE },
+  { id: 'trace-tree', surface: TRACE_TREE_SURFACE },
+  { id: 'health', surface: HEALTH_SURFACE },
+  { id: 'settings', surface: SETTINGS_SURFACE },
+  { id: 'run-report', surface: RUN_REPORT_SURFACE },
+  { id: 'archive', surface: ARCHIVE_SURFACE },
+  { id: 'langfuse', surface: LANGFUSE_SURFACE },
+];
 
 class AnswerLlm implements Llm {
   readonly name = 'fixed';
@@ -77,7 +88,7 @@ async function fixture() {
   let savedSurface = '';
   const screens: Screen[] = [
     ...TABS.map((title) => ({ id: title.toLowerCase(), surface: APP_SURFACE, tab: title, open: () => undefined })),
-    ...CUSTOM_MODALS.map((modal) => ({ id: modal.id, surface: modal.surface, open: openers[modal.surface]! })),
+    ...MODALS.map((modal) => ({ ...modal, open: openers[modal.surface]! })),
     {
       id: `saved-${saved.id}`,
       get surface() {

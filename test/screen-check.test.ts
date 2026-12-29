@@ -11,6 +11,7 @@ import type { Column } from '../src/core/flow.ts';
 import { SCREEN_SIZE, screenMessage, screenProblems } from '../src/core/screen-check.ts';
 import { absolutePointer, getPointer } from '../web/redraw.js';
 import { FakeLlm, settle, tempProject, workspace } from './helpers.ts';
+import { writeCustomization } from './owner-files.ts';
 
 // The one check of a generated screen on every path, empty views, and the critics of a proposed flow.
 
@@ -203,15 +204,14 @@ test('a saved screen whose inputs are bound to paths without data still opens', 
   assert.equal(generatedOf(surfaces).length, 1);
 });
 
-test('the Screens tab says when its view hides every saved screen, and not when none is saved', async () => {
-  const { surfaces, dashboard, act } = workspace();
-  dashboard.views.saveCustomization('screens', [{ op: 'data', target: 'screens_rows', prop: 'children', view: { filter: { field: 'name', op: 'eq', value: 'none such' } } }]);
-  const line = (): string | undefined => (surfaces.data(APP_SURFACE) as { viewLines?: Record<string, string> }).viewLines?.screens_rows_empty;
-  assert.equal(line(), undefined);
+test('a stored view of the Screens list hides no saved screen', async () => {
+  const dir = tempProject();
+  writeCustomization(join(dir, '.agent-mut'), 'screens', [{ op: 'data', target: 'screens_rows', prop: 'children', view: { filter: { field: 'name', op: 'eq', value: 'none such' } } }]);
+  const { surfaces, dashboard, act } = workspace({ dir });
   const surfaceId = dashboard.showGenerated(text('x') as never, undefined, { source: 'ask' });
   await act('screens.save', { surfaceId, name: 'One' });
   await settle();
-  assert.equal(line(), 'The view hides all 1 items. Show all lists them.');
+  assert.deepEqual((surfaces.data(APP_SURFACE) as { screens: { rows: Array<{ name: string }> } }).screens.rows.map((row) => row.name), ['One']);
 });
 
 const columns: Column[] = [

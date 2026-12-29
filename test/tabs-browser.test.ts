@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Store } from '../src/core/store.ts';
-import { ViewStore, viewsDir } from '../src/core/views.ts';
+import { writeCustomization } from './owner-files.ts';
 import { READ_FAILED } from '../web/board-reads.js';
 import { SELECTED, drawnAgain, markApp, open, select, serve, skip, withBrowser } from './browser.ts';
 import type { Tab } from './browser.ts';
@@ -250,7 +250,7 @@ test('a failed read of a tab shows the standard message in its place', { skip, t
 test('a saved customization of these tabs has no effect in the web app and stays as it was', { skip, timeout: 60_000 }, async () => {
   const dir = tempProject();
   new Store(dir).log('builder', 'built the thing');
-  new ViewStore(viewsDir(join(dir, '.agent-mut'))).saveCustomization('activity', [{ op: 'hide', target: 'activity_count' }]);
+  writeCustomization(join(dir, '.agent-mut'), 'activity', [{ op: 'hide', target: 'activity_count' }]);
   const file = join(dir, '.agent-mut', 'views', 'custom', 'activity.json');
   const before = readFileSync(file, 'utf8');
   const server = await serve(dir);

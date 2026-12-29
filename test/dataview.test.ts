@@ -5,7 +5,6 @@ import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
-import { customizedText } from '../src/agents/views/custom.ts';
 import type { Change } from '../src/core/customize.ts';
 import { activityFields, specFieldsOf } from '../src/agents/views/data.ts';
 import { applyChanges, describeChange, validateChanges } from '../src/core/customize.ts';
@@ -15,8 +14,8 @@ import { defaultFlow } from '../src/core/flow.ts';
 import { dependencyGraph } from '../src/core/select.ts';
 import { Store } from '../src/core/store.ts';
 import type { Spec } from '../src/core/store.ts';
-import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { NoModelLlm, settle, tempProject, workspace } from './helpers.ts';
+import { writeCustomization } from './owner-files.ts';
 
 const spec = (id: string, dependencies?: string[]): Spec => ({ id, title: `Spec ${id}`, body: '', column: 'plan', dirty: false, updatedAt: '2025-01-01T00:00:00.000Z', pendingComments: [], dependencies });
 const graphOf = (specs: Spec[]) => dependencyGraph(specs, defaultFlow());
@@ -137,7 +136,8 @@ test('validateChanges refuses unknown fields and operators, a big limit, deep or
   assert.deepEqual(validateChanges([dataChange({ filter: { field: 'color', op: 'eq', value: 'red' } })], true), []);
 });
 
-// The end to end part: a workspace with specs that depend on each other, and stored views of its lists.
+// The end to end part: a workspace with specs that depend on each other, and stored views of its lists, which nothing
+// applies any more.
 const appOf = (surfaces: Surfaces): Component[] => surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === APP_SURFACE)!.components;
 const graphComponent = (surfaces: Surfaces): Component => appOf(surfaces).find((component) => component.id === 'dependencies_graph')!;
 const shownNodes = (surfaces: Surfaces): string[] => {
@@ -149,7 +149,8 @@ const shownNodes = (surfaces: Surfaces): string[] => {
 // Part 2: the Board's columns, the Archived list and the Activity list.
 type AppData = { board: Record<string, Array<{ id: string }>>; counts: Record<string, string>; archived: Array<{ id: string }>; log: { rows: Array<{ line: string }> }; status: string };
 const appData = (surfaces: Surfaces): AppData => surfaces.data(APP_SURFACE) as unknown as AppData;
-const storeView = (dir: string, screen: string, changes: DataChange[]): void => new ViewStore(viewsDir(join(dir, '.agent-mut'))).saveCustomization(screen, changes);
+/** Stores a view of the screen `screen`, which nothing applies. */
+const storeView = (dir: string, screen: string, changes: DataChange[]): string => writeCustomization(join(dir, '.agent-mut'), screen, changes);
 const noModel = (): NoModelLlm => new NoModelLlm(() => assert.fail('the model was called'));
 
 test('every published field of a spec and of an activity entry is on a real item', () => {
@@ -171,59 +172,55 @@ test('spec fields count dependencies and dependents, and read the cost of its st
   assert.equal(fieldsOf(a!).cost, undefined);
 });
 
-test('a view on a Board column filters and sorts its cards, the count says N of M shown, and the limit counts all', async () => {
+test('a stored view of a Board column hides no card, and a drag, the limit and opening a spec work on the whole column', async () => {
   const dir = tempProject();
   const seed = new Store(dir);
   const [a, b, c, d, e] = ['A', 'B', 'C', 'D', 'E'].map((title) => seed.createSpec({ title, column: 'build' }));
   const review = seed.createSpec({ title: 'R', column: 'review' });
-  // The filter removes the first card (the one at position 0 in the full column).
+  // The filter would remove the first card (the one at position 0 in the full column).
   storeView(dir, 'board', [dataChange({ filter: { field: 'title', op: 'ne', value: 'A' }, sort: [{ field: 'title', direction: 'desc' }] }, 'board_column_build', 'children')]);
   const { store, surfaces, act } = workspace({ dir, llm: noModel() });
   const cards = (column: string): string[] => appData(surfaces).board[column]!.map((card) => card.id);
-  assert.deepEqual(cards('build'), [e, d, c, b].map((one) => one!.id));
-  assert.equal(appData(surfaces).counts.build, '4 of 5 shown · limit 5/3');
-  // The other columns are as they were.
+  assert.deepEqual(cards('build'), [a, b, c, d, e].map((one) => one!.id));
+  assert.equal(appData(surfaces).counts.build, '5/3');
   assert.deepEqual(cards('review'), [review.id]);
   assert.equal(appData(surfaces).counts.review, '1');
 
-  // A drag from the filtered column moves the real spec, not the card at a position.
+  // A drag moves the spec of the card.
   await act('spec.move', { card: e!.id, column: 'review' });
   await settle();
   assert.equal(store.getSpec(e!.id)!.column, 'review');
   assert.equal(store.getSpec(a!.id)!.column, 'build');
-  assert.deepEqual(cards('build'), [d, c, b].map((one) => one!.id));
-  assert.equal(appData(surfaces).counts.build, '3 of 4 shown · limit 4/3');
+  assert.deepEqual(cards('build'), [a, b, c, d].map((one) => one!.id));
+  assert.equal(appData(surfaces).counts.build, '4/3');
 
-  // The limit is judged on the whole column (4 of 3), not on what the view shows.
+  // The limit is judged on the whole column (4 of 3).
   await act('spec.move', { card: review.id, column: 'build' });
   assert.match(appData(surfaces).status, /already holds its limit of 3/);
   assert.equal(store.getSpec(review.id)!.column, 'review');
 
-  // Opening a spec from a filtered list opens that spec.
+  // Opening a card opens that spec.
   await act('spec.open', { id: d!.id });
   assert.equal(store.getSpec(d!.id)!.title, 'D');
 });
 
-test('a drop inside a sorted column is refused with a message, a drop inside a filtered one is not', async () => {
+test('a drop inside a column with a stored sort is not refused', async () => {
   const dir = tempProject();
   const seed = new Store(dir);
   const [a, b] = ['A', 'B'].map((title) => seed.createSpec({ title, column: 'review' }));
   storeView(dir, 'board', [dataChange({ sort: [{ field: 'title', direction: 'desc' }] }, 'board_column_review', 'children'), dataChange({ filter: { field: 'title', op: 'eq', value: 'A' } }, 'board_column_backlog', 'children')]);
-  const { store, surfaces, dashboard, act } = workspace({ dir, llm: noModel() });
+  const { store, surfaces, act } = workspace({ dir, llm: noModel() });
   await act('spec.move', { card: a!.id, column: 'review' });
-  assert.match(appData(surfaces).status, /fixed by its view/);
+  assert.doesNotMatch(appData(surfaces).status, /fixed by its view/);
   assert.equal(store.getSpec(a!.id)!.column, 'review');
-  // Another column still takes the card.
+  // Another column takes a card.
   await act('spec.move', { card: b!.id, column: 'done' });
   assert.equal(store.getSpec(b!.id)!.column, 'done');
   await act('spec.move', { card: a!.id, column: 'backlog' });
   assert.equal(store.getSpec(a!.id)!.column, 'backlog');
-  dashboard.status('Ready.');
-  await act('spec.move', { card: a!.id, column: 'backlog' });
-  assert.doesNotMatch(appData(surfaces).status, /fixed by its view/);
 });
 
-test('views on the Archived and Activity lists filter and sort them, and a new item shows with no model call', async () => {
+test('stored views of the Archived and Activity lists are not applied, and a new item shows with no model call', async () => {
   const dir = tempProject();
   const seed = new Store(dir);
   for (const title of ['A', 'B', 'C']) seed.archiveSpec(seed.createSpec({ title }).id);
@@ -235,16 +232,17 @@ test('views on the Archived and Activity lists filter and sort them, and a new i
   const model = noModel();
   const { store, surfaces } = workspace({ dir, llm: model });
   const titles = (): string[] => appData(surfaces).archived.map((item) => store.getSpec(item.id)!.title);
-  assert.deepEqual(titles(), ['C', 'A']);
-  assert.equal(appData(surfaces).log.rows.length, 2);
-  assert.ok(appData(surfaces).log.rows.every((row) => row.line.includes('**alpha**')));
+  const lines = (): string => appData(surfaces).log.rows.map((row) => row.line).join('\n');
+  assert.deepEqual(titles(), ['A', 'B', 'C']);
+  assert.match(lines(), /\*\*beta\*\* second/);
 
   store.archiveSpec(store.createSpec({ title: 'D' }).id);
   store.log('alpha', 'fourth');
   store.log('beta', 'fifth');
   await settle();
-  assert.deepEqual(titles(), ['D', 'C', 'A']);
-  assert.equal(appData(surfaces).log.rows.length, 3);
+  assert.deepEqual(titles(), ['A', 'B', 'C', 'D']);
+  assert.match(lines(), /\*\*alpha\*\* fourth/);
+  assert.match(lines(), /\*\*beta\*\* fifth/);
   assert.equal(model.calls, 0);
 });
 
@@ -270,17 +268,17 @@ test('hide, set and add work inside the template of a list', () => {
   assert.equal(result.components.find((component) => component.id === 'name')!.variant, 'caption');
 });
 
-test('a stored view with a gone field is skipped with the mark saying so', async () => {
+test('a stored view with a gone field puts no mark on the screen and writes nothing to the log', async () => {
   const dir = tempProject();
   const seed = new Store(dir);
   const [a, b] = ['A', 'B'].map((title) => seed.createSpec({ title }));
 
   // A file written by an older version, with a field that no longer exists.
-  new ViewStore(viewsDir(join(dir, '.agent-mut'))).saveCustomization('dependencies', [dataChange({ filter: { field: 'color', op: 'eq', value: 'red' } })]);
+  storeView(dir, 'dependencies', [dataChange({ filter: { field: 'color', op: 'eq', value: 'red' } })]);
   const stored = workspace({ dir, llm: new NoModelLlm() });
   assert.deepEqual(shownNodes(stored.surfaces), [a!.id, b!.id]);
-  const mark = appOf(stored.surfaces).find((component) => component.id === 'sys_dependencies_mark_text');
-  assert.equal(mark?.text, customizedText(0, 1));
+  assert.equal(appOf(stored.surfaces).find((component) => component.id === 'sys_dependencies_mark_text'), undefined);
+  assert.deepEqual(stored.store.activity().filter((entry) => entry.agent === 'screens' || entry.agent === 'views'), []);
 });
 
 // Part 3: the view in words.

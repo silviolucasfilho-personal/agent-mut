@@ -870,7 +870,7 @@ export const chatAgent: Agent = {
     // The chip of the message being written: removed for that message only.
     removeContext: (_input, { dashboard, windowId }) => dashboard.removeChatContext(windowId),
     // The renderer says which tab is open; the chat sends it with each message.
-    context: (input, { dashboard, windowId }) => dashboard.setViewingTab(textOf(input, 'tab', 40), windowId),
+    context: (input, { dashboard }) => dashboard.setViewingTab(textOf(input, 'tab', 40)),
     // Save screen under an answer: without a `name` it asks for one in the panel; with one it saves, without opening the screen.
     saveScreen: (input, { store, dashboard }) => {
       const { message } = input;

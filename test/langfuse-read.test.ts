@@ -23,13 +23,13 @@ import {
   webCommand,
 } from '../src/langfuse-commands.ts';
 import type { TreeNode } from '../src/langfuse-commands.ts';
-import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { runUrl, sessionUrl, traceUrl, tracesUrl } from '../src/langfuse-links.ts';
 import { createLangfuseReader } from '../src/langfuse-read.ts';
 import type { Observation, RootQuery } from '../src/langfuse-read.ts';
 import { createApp } from '../src/server.ts';
 import { seedTraceId } from '../src/trace-step.ts';
 import { FakeLangfuseReader, FakeLlm, RecordingLangfuse, anyProgram, settle, tempProject, workspace } from './helpers.ts';
+import { writeCustomization } from './owner-files.ts';
 import { written } from './written.ts';
 
 const SECRET = 'sk-lf-secret';
@@ -549,38 +549,19 @@ test('the activity log keeps the trace id of a step and the Activity tab shows i
   assert.match(log[0]!.line, new RegExp(`\\*\\*spec\\*\\* made "Login" · trace \`${id}\`$`));
 });
 
-test('a view on the trace tree is applied when the tree opens: the kept observations and their parents, with the full tree kept for the selection', async () => {
-  const reader = new FakeLangfuseReader();
-  const { store, spec, app, act } = await tracesPanel(reader);
-  buildTrace(reader, 'b1', '2026-01-01T10:00:00.000Z');
-  new ViewStore(viewsDir(join(store.projectDir, '.agent-mut'))).saveCustomization('trace-tree', [
-    { op: 'data', target: 'trace_nodes', prop: 'nodes', view: { filter: { field: 'label', op: 'contains', value: 'run-command' } } },
-  ]);
-  app.runtime.context.dashboard.openSpec(spec.id);
-  await settle();
-  await act('spec.tree', { trace: 'b1' });
-  type Panel = { trace: { nodes: TreeNode[]; view: { nodes: TreeNode[] } } };
-  const panel = app.surfaces.data(TRACE_TREE_SURFACE) as Panel;
-  const ids = (nodes: TreeNode[]): unknown[] => nodes.map((node) => (node.children.length === 0 ? node.id : [node.id, ids(node.children)]));
-  // The match is three levels down: its parents stay, its siblings and the other branches go.
-  assert.deepEqual(ids(panel.trace.view.nodes), [['trace:b1', [['b1a', [['b1d', ['b1e']]]]]]]);
-  // The full nodes are still there for selecting a node.
-  assert.equal(panel.trace.nodes[0]!.children[0]!.children.length, 3);
-});
-
-test('a view that hides the whole trace tree says so', async () => {
-  const reader = new FakeLangfuseReader();
-  const { store, spec, app, act } = await tracesPanel(reader);
-  buildTrace(reader, 'b1', '2026-01-01T10:00:00.000Z');
-  new ViewStore(viewsDir(join(store.projectDir, '.agent-mut'))).saveCustomization('trace-tree', [
-    { op: 'data', target: 'trace_nodes', prop: 'nodes', view: { filter: { field: 'label', op: 'eq', value: 'no such observation' } } },
-  ]);
-  app.runtime.context.dashboard.openSpec(spec.id);
-  await settle();
-  await act('spec.tree', { trace: 'b1' });
-  type Panel = { trace: { view: { nodes: TreeNode[] } }; viewLines: Record<string, string> };
-  const panel = (): Panel => app.surfaces.data(TRACE_TREE_SURFACE) as Panel;
-  assert.match(panel().viewLines.trace_nodes!, /^Showing 0 of \d+: /);
-  assert.match(panel().viewLines.trace_nodes_empty!, /hides all \d+ items/);
-  assert.deepEqual(panel().trace.view.nodes, []);
+test('a stored view of the trace tree hides no observation, also one that would hide the whole tree', async () => {
+  for (const [op, value] of [['contains', 'run-command'], ['eq', 'no such observation']] as const) {
+    const reader = new FakeLangfuseReader();
+    const { store, spec, app, act } = await tracesPanel(reader);
+    buildTrace(reader, 'b1', '2026-01-01T10:00:00.000Z');
+    writeCustomization(join(store.projectDir, '.agent-mut'), 'trace-tree', [{ op: 'data', target: 'trace_nodes', prop: 'nodes', view: { filter: { field: 'label', op, value } } }]);
+    app.runtime.context.dashboard.openSpec(spec.id);
+    await settle();
+    await act('spec.tree', { trace: 'b1' });
+    type Panel = { trace: { nodes: TreeNode[]; view?: unknown }; viewLines?: unknown };
+    const panel = app.surfaces.data(TRACE_TREE_SURFACE) as Panel;
+    assert.equal(panel.trace.nodes[0]!.children[0]!.children.length, 3, op);
+    assert.equal(panel.trace.view, undefined, op);
+    assert.equal(panel.viewLines, undefined, op);
+  }
 });
