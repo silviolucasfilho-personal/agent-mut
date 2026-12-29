@@ -35,6 +35,7 @@ import { jsonBlock, syncAll } from '../src/github/sync.ts';
 import { unsharedState } from '../src/github/unshared.ts';
 import { agent, fakeDeps, fakeState, fakeStore, flowWith, team } from './doctor-fakes.ts';
 import { FakeGitHub, tempProject } from './helpers.ts';
+import { writeStoredCustomization } from './owner-files.ts';
 
 const LANGFUSE = { LANGFUSE_PUBLIC_KEY: 'pk-lf-public-1234', LANGFUSE_SECRET_KEY: 'sk-lf-secret-5678', LANGFUSE_BASE_URL: 'https://cloud.langfuse.com' };
 
@@ -300,22 +301,26 @@ async function synced() {
   return { github, store, dir, rebuild };
 }
 
-test('rebuild: a new and a synced workspace are clean; an edit, a view and a step of no issue are listed', async () => {
+test('rebuild: a new and a synced workspace are clean; an edit and a step of no issue are listed, views are not', async () => {
   const fresh = new Store(tempProject(), { readOnly: true });
   assert.deepEqual(unsharedState(fresh, 'owner/project').filter((kind) => kind.items.length > 0 || kind.problem), []);
 
   const { store, rebuild } = await synced();
   assert.equal(rebuild().level, 'ok');
 
+  // Saved screens and customizations are not synced, so they are no warning.
+  new ViewStore(viewsDir(store.dir)).save({ name: 'Table', source: 'chat', components: [{ id: 'root', component: 'Text', text: '1' }] });
+  writeStoredCustomization(store.dir);
+  assert.equal(rebuild().level, 'ok');
+
   store.createSpec({ title: 'Login' });
-  new ViewStore(viewsDir(store.dir)).putShared('custom/board', { screenId: 'board', changes: [{ op: 'hide', target: 'iteration_row' }] });
-  // `rebuild --push-history` posts neither of these three.
+  // `rebuild --push-history` posts neither of these two.
   store.addUsage('s99', { modelRuns: 1 });
   const result = rebuild();
   assert.equal(result.level, 'warn');
   assert.match(result.found, /cannot be fully rebuilt/);
   assert.match(result.found, /specs: s1 "Login"/);
-  assert.match(result.found, /views: custom\/board/);
+  assert.doesNotMatch(result.found, /view|screen/);
   assert.match(result.found, /steps: 1 record with no issue to go on/);
 });
 

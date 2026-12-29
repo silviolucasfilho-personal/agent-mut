@@ -513,7 +513,7 @@ export function screensTab(ui: Builder): string {
       ui.add(
         'Text',
         {
-          text: 'Screens that the Ask box or the chat made and you saved with Save screen. They open without the model and always show the current specs, columns and settings. They are kept in .agent-mut/views/screens/, and sync shares them through GitHub.',
+          text: 'Screens that the Ask box or the chat made and you saved with Save screen. They open without the model and always show the current specs, columns and settings. They are kept in .agent-mut/views/screens/.',
           variant: 'caption',
         },
         'screens_intro',

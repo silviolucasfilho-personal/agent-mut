@@ -232,7 +232,7 @@ export interface LogEntry {
 /** `cli` is a command of the command line; `mcp:<harness>` a harness that came over MCP. */
 export type Origin = 'cli' | `mcp:${string}`;
 
-export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings' | 'runs' | 'assistant' | 'chat' | 'steps' | 'views';
+export type ChangeKind = 'flow' | 'specs' | 'agents' | 'log' | 'settings' | 'runs' | 'assistant' | 'chat' | 'steps';
 
 /**
  * The state of the chat's current answer (in memory only): `running` with the step it is at, `stopped` by the user, or
@@ -1194,11 +1194,6 @@ export class Store extends EventEmitter {
     this.remoteRunsValue = next;
     writeAtomic(join(this.dir, REMOTE_RUNS_FILE), JSON.stringify(next) + '\n');
     this.emit('change', 'runs');
-  }
-
-  /** Tells the interface that a sync changed the files of the views, which `ViewStore` reads and writes. */
-  viewsChanged(): void {
-    this.emit('change', 'views');
   }
 
   saveRun(run: RunRecord): void {
