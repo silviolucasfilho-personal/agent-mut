@@ -40,7 +40,7 @@ export function agentRules(words: RuleWords): string[] {
   const costly = either([...COSTLY, ...(words.alsoCostly ? [words.alsoCostly] : [])]);
   return [
     `**Read first.** ${words.read} before you change anything. ${words.schema} shows the input of one action as a schema with an example.`,
-    `**Removals ask first.** Before a change that removes something (a column, an agent, a saved screen), ${words.dryRun}, show the user the result, and apply it only after the user says yes.`,
+    `**Removals ask first.** Before a change that removes something (a column, an agent), ${words.dryRun}, show the user the result, and apply it only after the user says yes.`,
     '**Other changes are applied at once.** Do not ask for confirmation for a change that removes nothing and that the user asked for.',
     `**Prefer direct commands.** Use ${words.direct}. Do not use ${costly} for something you already understood: they cost a model call of agent-mut's own and may do something else than what was asked. They are for a question about the board, or when the user asks for them.`,
   ];
