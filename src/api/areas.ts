@@ -190,11 +190,20 @@ function guardrails({ store }: ApiContext) {
   return { protectedPaths: [...protectedPaths], sizeLimits: { maxFiles: sizeLimits.maxFiles, maxLines: sizeLimits.maxLines } };
 }
 
+/** What "Draft with the model" wrote last, for the form it was pressed in; `hidden` says which texts must not be saved. */
+function agentDraft(dashboard: Dashboard | undefined) {
+  const draft = dashboard?.agentDraft() as Record<string, unknown> | null | undefined;
+  if (!draft) return null;
+  return {
+    ...Object.fromEntries(Object.entries(draft).map(([key, value]) => [key, free(value)])),
+    hidden: Object.fromEntries(['name', 'description', 'instructions', 'model'].map((key) => [key, hidden(free(draft[key]))])),
+  };
+}
+
 function agents({ store, apiKeySet, admin, dashboard }: ApiContext) {
   const rows = agentData(store) as Array<Record<string, string>>;
   return {
-    // What "Draft with the model" wrote last, for the form it was pressed in.
-    draft: free(dashboard?.agentDraft() ?? null),
+    draft: agentDraft(dashboard),
     agents: store.agents().map((agent, index) => {
       const fields = agentFields(agent);
       return {

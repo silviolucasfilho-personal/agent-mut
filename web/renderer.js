@@ -220,7 +220,16 @@ function makeShell() {
     board,
     flow: createFlow({ ...depsOf('flow'), drafts }),
     // "Draft with the model" answers in the `agents` area.
-    agents: createAgents({ ...depsOf('agents'), drafts, agentDraft: readAgentDraft }),
+    agents: createAgents({
+      ...depsOf('agents'),
+      drafts,
+      agentDraft: readAgentDraft,
+      report: (place, message) => {
+        failures.report(place, message);
+        drawFailures();
+      },
+      withhold: (line) => header.withhold(line),
+    }),
     dependencies: createDependencies(depsOf('dependencies')),
     archived: createArchived(depsOf('archived')),
     activity: createActivity(depsOf('activity')),
@@ -370,8 +379,8 @@ const requestState = async () => stateOf(await getJson('/api/state'));
 /** The tabs of the app as the start `startId` of it has them. */
 const readTabs = async (startId) => (await getJson(`/api/areas/app?startId=${encodeURIComponent(startId)}`)).tabs;
 
-/** The draft of an agent that the model wrote last; undefined when it cannot be read. */
-const readAgentDraft = async () => (await readArea(`/api/areas/agents?startId=${encodeURIComponent(identity.startId)}`).catch(() => undefined))?.body?.draft;
+/** The `agents` area, which holds the draft of an agent that the model wrote last. */
+const readAgentDraft = () => readArea(`/api/areas/agents?startId=${encodeURIComponent(identity.startId)}`);
 
 /** Posts a message and says what came back, in the shape that failures.js reads. */
 function post(message) {

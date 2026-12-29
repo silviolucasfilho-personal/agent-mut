@@ -3,6 +3,7 @@
 // drafts.js). The New agent form only creates, and so does an editor under another name, which makes a copy: a name
 // that is taken is refused.
 
+import { READ_FAILED, READ_LOST } from './board-reads.js';
 import { conflictNote, hiddenNote } from './draft-note.js';
 import { DELETED, agentForm } from './drafts.js';
 import { deepEqual } from './redraw.js';
@@ -22,14 +23,26 @@ const TOOL_OPTIONS = [
   { label: 'Merge a pull request it approved', value: 'merge' },
 ];
 
+/** The status line of a successful `agent.draft` (src/agents/actions/agents.ts): not true when the draft cannot be read. */
+const DRAFT_IN_FORM = 'The draft is in the form. Review it, then save the agent.';
+
 const savedOf = (agent) => {
   if (!agent) return null;
   const form = agentForm(agent);
   return { base: form, fields: form };
 };
 
-export function createAgents({ drafts, agentDraft, ...deps }) {
+/**
+ * `agentDraft()` reads the `agents` area and answers `{ status, body }`; `report(place, text)` shows a failure;
+ * `withhold(line)` keeps `line` out of the status line ('' for none).
+ */
+export function createAgents({ drafts, agentDraft, report, withhold, ...deps }) {
   const { el, view } = deps;
+  /**
+   * By slot, a draft of the model of which a text is hidden: `{ form, hidden }`. It is shown read-only and never kept in
+   * the drafts, so that what stands for the hidden text is not saved.
+   */
+  const unsavable = new Map();
   /** The name of the agent whose editor is open; '' for the New agent form. */
   const opened = () => view.part('agents').open ?? '';
 
@@ -82,13 +95,41 @@ export function createAgents({ drafts, agentDraft, ...deps }) {
     const slot = slotOf(name);
     const { name: typed = name, description } = formOf(slot, saved);
     tab.act('agents_draft', name, 'agent.draft', { name: name || typed, description }, async () => {
-      const drafted = await agentDraft();
-      if (!drafted) return;
+      const unread = (message) => {
+        withhold(DRAFT_IN_FORM);
+        report(`app|agents_draft|${name}`, message);
+      };
+      let answer;
+      try {
+        answer = await agentDraft();
+      } catch {
+        return unread(READ_LOST);
+      }
+      if (answer.status === 409) {
+        withhold(DRAFT_IN_FORM);
+        return deps.stale();
+      }
+      const drafted = answer.status === 200 ? answer.body?.draft : undefined;
+      if (!drafted) return unread(READ_FAILED);
+      withhold('');
       const filled = { description: drafted.description, instructions: drafted.instructions, tools: [], harness: drafted.harness, model: drafted.model };
       const next = slot === NEW_AGENT ? { ...EMPTY, ...filled, name: drafted.name } : { ...formOf(slot, saved), ...filled };
-      keep(slot, saved, structuredClone(next));
+      // The name of an agent that is edited is not taken from the draft.
+      const hidden = { ...drafted.hidden, ...(slot === NEW_AGENT ? {} : { name: false }) };
+      if (Object.values(hidden).includes(true)) unsavable.set(slot, { form: structuredClone(next), hidden });
+      else {
+        unsavable.delete(slot);
+        keep(slot, saved, structuredClone(next));
+      }
       tab.repaint();
     });
+  }
+
+  /** Opens the editor of `name`, or the New agent form for ''; a draft that cannot be saved goes. */
+  function open(name) {
+    unsavable.delete(slotOf(opened()));
+    unsavable.delete(slotOf(name));
+    tab.changed({ open: name });
   }
 
   function remove(name) {
@@ -102,6 +143,7 @@ export function createAgents({ drafts, agentDraft, ...deps }) {
       'agent.delete',
       { name },
       () => {
+        unsavable.delete(slot);
         drafts.deletedAgent(name);
         if (opened() === name) view.setPart('agents', { open: '' });
       },
@@ -125,7 +167,7 @@ export function createAgents({ drafts, agentDraft, ...deps }) {
           ui.badge(agent.harnessNames),
           ui.badge(agent.tools.length > 0 ? `tools: ${agent.tools.join(', ')}` : 'no tools', tone),
           ui.badge(agent.state, agent.tone),
-          ui.button('agents_edit', 'Edit', () => tab.changed({ open: agent.name }), { variant: 'borderless', item: agent.name }),
+          ui.button('agents_edit', 'Edit', () => open(agent.name), { variant: 'borderless', item: agent.name }),
           ui.button('agents_delete', 'Delete', () => remove(agent.name), { variant: 'borderless', item: agent.name }),
         ),
       );
@@ -142,7 +184,7 @@ export function createAgents({ drafts, agentDraft, ...deps }) {
             'center',
             ui.text(name, 'h4'),
             ...(drafts.get(slotOf(name)).base === null ? [] : [ui.plain(DELETED, 'caption')]),
-            ui.button('agents_edit', 'Edit', () => tab.changed({ open: name }), { variant: 'borderless', item: name }),
+            ui.button('agents_edit', 'Edit', () => open(name), { variant: 'borderless', item: name }),
           ),
         ),
       );
@@ -154,12 +196,15 @@ export function createAgents({ drafts, agentDraft, ...deps }) {
     const slot = slotOf(name);
     const agent = data.agents.find((one) => one.name === name);
     const saved = savedOf(agent);
-    const form = formOf(slot, saved);
+    const drafted = unsavable.get(slot);
+    const form = drafted?.form ?? formOf(slot, saved);
     // A deletion of this window's own, not yet answered.
     if (name && !agent && !drafts.get(slot)) return [];
-    const hidden = agent?.hidden ?? {};
+    const stored = agent?.hidden ?? {};
     // The draft and the save hold every field, so while a text is hidden no field is typed in or picked.
-    const locked = hidden.description || hidden.instructions || hidden.model || false;
+    const storedLocked = stored.description || stored.instructions || stored.model || false;
+    const hidden = drafted?.hidden ?? stored;
+    const locked = storedLocked || drafted !== undefined;
     const status = name ? drafts.status(slot, saved) : 'ok';
 
     const set = (field, value) => keep(slot, saved, { ...formOf(slot, saved), [field]: value });
@@ -180,6 +225,7 @@ export function createAgents({ drafts, agentDraft, ...deps }) {
 
     return [
       ui.field('agents_name', { label: 'Name', placeholder: 'e.g. test-designer', value: form.name ?? name, grow: 0, readOnly: locked, input: (value) => set('name', value) }),
+      ...(hidden.name ? [hiddenNote(el)] : []),
       ...field('agents_description', 'description', { label: 'What it does' }),
       ...field('agents_instructions', 'instructions', { label: 'Instructions', variant: 'longText' }),
       ui.chips('agents_harness', 'Harness', harnesses, form.harness, (value) => pick('harness', [value]), { disabled: locked }),
@@ -208,15 +254,17 @@ export function createAgents({ drafts, agentDraft, ...deps }) {
       ),
       ui.row(
         '',
-        ui.button('agents_draft', 'Draft with the model', () => draftWithModel(name, saved), { item: name, disabled: locked }),
+        // Also with a draft that cannot be saved: another one takes its place.
+        ui.button('agents_draft', 'Draft with the model', () => draftWithModel(name, saved), { item: name, disabled: storedLocked }),
         ui.button('agents_save', 'Save agent', () => save(name, saved), { variant: 'primary', item: name, disabled: locked || status === 'changed' || status === 'deleted' }),
-        ...(name ? [ui.button('agents_new', 'New agent', () => tab.changed({ open: '' }), { variant: 'borderless' })] : []),
+        ...(name || drafted ? [ui.button('agents_new', 'New agent', () => open(''), { variant: 'borderless' })] : []),
         conflictNote(el, slot, status, {
           keep: () => {
             drafts.keepMine(slot, saved);
             tab.repaint();
           },
           theirs: () => {
+            unsavable.delete(slot);
             drafts.drop(slot);
             if (!agent) view.setPart('agents', { open: '' });
             tab.repaint();

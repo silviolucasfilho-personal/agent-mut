@@ -51,6 +51,11 @@ export function createHeader({ el, text, startId, request, stale, drawn, drafts,
   status.setAttribute('aria-live', 'polite');
   status.dataset.place = 'app|status_text|';
   const problem = el('p', { class: 'render-error', role: 'alert', hidden: true });
+  /** The line of the server, and one that is not to be shown. */
+  let line = '';
+  let withheld = '';
+  // A failure is drawn apart from the status line (see failures.js), so that no later message overwrites it.
+  const showLine = () => put(status, line.startsWith('⚠') || line === withheld ? '' : line);
 
   const field = el('input', {
     class: 'input',
@@ -93,8 +98,8 @@ export function createHeader({ el, text, startId, request, stale, drawn, drafts,
       put(info, data.info);
       put(autoSync, data.autoSync.label);
       put(health, data.health);
-      // A failure is drawn apart from the status line (see failures.js), so that no later message overwrites it.
-      put(status, data.status.startsWith('⚠') ? '' : data.status);
+      line = data.status;
+      showLine();
       shown(data);
       drawn();
     },
@@ -120,6 +125,11 @@ export function createHeader({ el, text, startId, request, stale, drawn, drafts,
   return {
     node,
     refresh,
+    /** Keeps `text` out of the status line, also when it is there now; '' for none. */
+    withhold(text) {
+      withheld = text;
+      showLine();
+    },
     /** An action was answered: what was read before it is not drawn, and the area is read again. */
     answered() {
       reads.outdate();
