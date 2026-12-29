@@ -93,7 +93,8 @@ test('a request to customize, in the chat or the Ask box, is answered that nothi
   ];
   // The Ask box is a message of a browser window from the header.
   for (const askBox of [false, true]) {
-    const { dir } = savedScreens(['Specs']);
+    const dir = tempProject();
+    writeSavedScreen(join(dir, '.agent-mut'));
     const llm = new NoModelLlm(() => assert.fail('the model was called'));
     const { store, surfaces, runtime } = space({ dir, llm });
     await runtime.dispatch({ name: 'chat.context', context: { tab: 'Files' } });
