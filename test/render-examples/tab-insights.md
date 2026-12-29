@@ -2,7 +2,7 @@
 
 Ready.
 
-**Ask the agents:** _e.g. "Use the columns Ideas, Doing, Done" or "Show a table of the specs that are not shared"_ · [Ask]
+**Ask the agents:** _e.g. "Use the columns Ideas, Doing, Done" or "Which specs are not shared yet?"_ · [Ask]
 
 ## Insights
 

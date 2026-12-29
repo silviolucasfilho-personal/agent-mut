@@ -51,7 +51,7 @@ export function appComponents(ctx: AppContext): Component[] {
     [
       ui.add('TextField', {
         label: 'Ask the agents',
-        placeholder: 'e.g. "Use the columns Ideas, Doing, Done" or "Show a table of the specs that are not shared"',
+        placeholder: 'e.g. "Use the columns Ideas, Doing, Done" or "Which specs are not shared yet?"',
         value: bind('/prompt'),
         weight: 1,
       }, 'ask_prompt'),

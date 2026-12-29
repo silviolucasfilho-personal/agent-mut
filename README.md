@@ -1,11 +1,10 @@
 # agent-mut
 
-A workspace where agents run a spec-driven development flow and generate
-their own interface.
+A workspace where agents run a spec-driven development flow.
 
 - **Spec driven.** Work is a spec that moves across the columns of a board.
-- **Agent driven.** Agents do the work of the columns, and describe the interface as
-  [A2UI](https://a2ui.org) v1.0 messages that the browser only renders.
+- **Agent driven.** Agents do the work of the columns. You see it in the browser, or as
+  Markdown in a terminal or a conversation.
 - **No backend but GitHub.** Issues and a GitHub Project hold the shared state.
   `.agent-mut/` in the project is a cache that can be rebuilt from them, plus a few
   things that stay on your machine.
@@ -129,12 +128,11 @@ and it is written to the Activity log once the server answers again (see [docs/e
 
 The browser is only one way to see the workspace. `agent-mut render` writes it as
 Markdown from the workspace's state, for a terminal or for the conversation of a
-coding agent (the Screens tab and saved and generated screens are converted from
-their A2UI components):
+coding agent:
 
 ```sh
 agent-mut render                  # everything: header, status, the tabs, open panels
-agent-mut render --tab board      # one tab: board, flow, agents, activity, insights, screens or files
+agent-mut render --tab board      # one tab: board, dependencies, archived, flow, agents, activity, steps, insights or files
 agent-mut render --file docs/protocol.md   # one Markdown file of the project (see "Files")
 agent-mut render --spec 6         # one spec, by issue number (or '#6') or by card id (s3), with its history as a table
 agent-mut render --actions        # also what every button, card and column sends
@@ -189,8 +187,7 @@ agent-mut act flow.remove '{"id":"done","columns":[…]}' --dry-run
 named like a secret is shown as `{"set": true}`. `config set` changes `flow.columns`, `rules`, `budgets`, `checks`,
 `guardrails`, `agents.<name>` or `settings.assistant` by sending the action that the web app sends for that part (`flow.save`,
 `budget.save`, …), so the checks are the web app's; a wrong value is refused with exit 1, nothing is changed, and the
-message names the field and what was expected, with an example value. Saved screens (`views`) are read here and changed with
-`act screens.rename` and `screens.delete`.
+message names the field and what was expected, with an example value.
 
 `--dry-run` is accepted by `config set`, `act`, `spec new`, `sync`, `run start|stop`, `iteration start|end` and
 `langfuse push`. It runs the checks and changes nothing: no file, no Activity line, no browser update. For an action that
@@ -214,8 +211,7 @@ agent-mut act chat.accept '{"message":3,"proposal":0}'    # adds a proposal; the
 agent-mut chat                                            # on a terminal: a conversation
 ```
 
-It prints the reply, then "Read: …" when the chat looked something up, then
-`Screen: <title>` when the answer rendered a screen (the command line does not open it), then each
+It prints the reply, then "Read: …" when the chat looked something up, then each
 proposal with its title, its body and the `agent-mut act chat.accept` command that adds
 it. It exits with 1 and the reason on stderr when the chat fails, and with 1 and the
 usage when there is no message and no terminal. Several arguments are one message; a
@@ -441,9 +437,8 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
 ## The flow
 
 1. **Write a spec.** Type a title in *New spec*, then write the spec in the panel. Every panel (a spec's
-   editor, its answer form and the archive confirmation, but also Settings, Health, Langfuse, the trace tree,
-   the run report and the generated screens) opens as a dialog centered over the board, so the board keeps its
-   full width; a dialog opened from another one stacks above it. ✕, a click outside the dialog or Escape closes the
+   editor, its answer form and the archive confirmation, but also Settings, Health, Langfuse, the trace tree and
+   the run report) opens as a dialog centered over the board, so the board keeps its full width; a dialog opened from another one stacks above it. ✕, a click outside the dialog or Escape closes the
    topmost dialog only. The [chat](#chat) is the exception: on a wide window it is docked beside the board, unless
    you open it as a dialog.
    **A spec's panel (editor, answer form and archive confirmation), Settings, Health, Langfuse, the trace tree and the
@@ -503,9 +498,8 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    loads the form that `agent-mut render` prints; it does not change what a browser
    window shows.
 5. **Ask the agents.** *"Which specs are not shared yet?"* in the header's *Ask the agents* field, in the chat, or
-   with `agent-mut chat` or `agent-mut act assistant.prompt`. Screens are being removed (#449): a request for one,
-   such as *"Show me a dashboard"* or *"Make a screen of the blocked specs"*, is answered "Screens can no longer be
-   made. Nothing was changed.", without a model call (see *Screens in the chat*).
+   with `agent-mut chat` or `agent-mut act assistant.prompt`. The answers are text and proposed changes (see
+   *Requests for a screen*).
 
    **The header, the status line and the Ask box** show what is saved and follow changes made in another
    window or process. What is typed in *Ask the agents* and not sent is kept for each window and project,
@@ -577,7 +571,7 @@ Pressing *Chat* again keeps the one panel. The panel shows the messages oldest f
 "agent-mut") and the time; your text is shown as you typed it, the answer as Markdown.
 The list keeps the newest message in view unless you scrolled up. Type in *Message* and
 press *Send*: the field empties, and a live line with the current step ("Asking the
-model…", "Reading spec #92…", "Building a screen…") shows under the last message until
+model…", "Reading spec #92…") shows under the last message until
 the answer comes, with a *Stop* button (`chat.stop`) that cancels the answer: it is marked
 "Stopped", nothing it proposed is kept or applied, and it has no *Try again*. A failure
 is the chat's answer: a message that says what happened, why, what was or was not changed
@@ -641,15 +635,12 @@ agent-mut render --data /chat                           # the conversation: {mes
   current conversation and the chat opens to show the answer. The chat can change the flow, create or update a
   spec and save an agent (and choose the provider of the Ask box), but only as a proposal card with **Apply** and
   **Dismiss**: nothing changes until you press **Apply**. An applied card says what was done ("Added the column
-  Test after Build") and, for a spec or an agent, keeps a button that opens it. Opening the settings or a screen
-  changes nothing and needs no Apply. **The Ask box answers in text:** it proposes changes and can open a saved
-  screen, but it generates no screen; a request that only a new screen could meet is answered "Screens can no
-  longer be made. Nothing was changed.", with nothing else kept of that answer, also on *Try again*. `agent-mut chat` prints such a proposal with its state and the
+  Test after Build") and, for a spec or an agent, keeps a button that opens it. Opening the settings
+  changes nothing and needs no Apply. **The Ask box answers in text** and proposes changes, as the chat does.
+  `agent-mut chat` prints such a proposal with its state and the
   `agent-mut act chat.accept` command that applies it. The one action that still applies at once, with no
-  proposal, is `agent-mut act assistant.prompt` (a command-line and API path, which generates no screen either;
-  the header field does not use it).
-  An applied flow change names the Flow tab in text only. Stop, history and saved-screen
-  buttons of the same spec are not built yet.
+  proposal, is `agent-mut act assistant.prompt` (a command-line and API path; the header field does not use it).
+  An applied flow change names the Flow tab in text only.
 - **It changes nothing by itself.** It creates, changes and moves no spec, column or agent until you press
   **Apply** or *Add to Backlog*. A spec it proposes exists only once you add it (see below). Its calls run on the provider of the Ask box (a Langfuse trace
   named `chat`) and count against no spec's budget. One answer at a time: a message
@@ -684,51 +675,22 @@ agent-mut act chat.accept '{"message":3,"proposal":0}'     # adds the first prop
 agent-mut act chat.dismiss '{"message":3,"proposal":1}'
 ```
 
-### Screens in the chat
+### Requests for a screen
 
-**The chat in the browser answers in text and proposes changes; it shows no generated screen** (screens are being
-removed, #449). An answer with a screen shows its text, and one that is only a screen says "Screens are being removed,
-so this answer has nothing to show.", also in an earlier conversation opened from *History*. There is no *Open screen*
-or *Save screen* there. What follows is about `agent-mut chat`, `agent-mut act chat.send` and MCP, whose screens open
-in the browser windows of a running workspace and are printed by `agent-mut render`.
+agent-mut answers in text and proposes changes. A request for a screen in so many words ("show me a dashboard", "make a
+screen of the blocked specs") is answered "Screens can no longer be made. Nothing was changed.", and a request to open a
+saved screen ("open my saved screen") "Saved screens can no longer be opened. Their files are kept on disk. Nothing was
+changed.": in the chat, the Ask box, `agent-mut chat`, `act chat.send`, MCP and `assistant.prompt`, without a model call.
+An answer from an earlier version that had a screen shows only its text, and one that had no text says "Screens are being
+removed, so this answer has nothing to show.".
 
-A request for a screen in so many words ("show me a dashboard", "make a screen of the blocked specs") is answered
-"Screens can no longer be made. Nothing was changed.", by every entry point and without a model call. They can still
-render a screen for another request (the header's Ask box cannot): *"Show the specs in Review as a table"*.
-When you ask it to see, list, tabulate or summarise visually
-something, or when the answer is clearer as a screen than as text, the answer brings A2UI
-components with a title, and the screen opens at once over the board (the panel's answering
-line is its progress; there is no full-screen loader). The reply still says in a sentence or
-two what the screen shows. The model gets these rules: the catalog, the data
-model of a generated panel and the actions its buttons may send (`spec.open`, `sync.run`,
-`settings.save`); the screen goes through the same path, so a screen changes
-nothing by itself: changes come only as proposals with **Apply**. This limit is checked: a generated screen of the chat
-may send only these three actions and `surface.close` (closing it), besides `screens.save` from the *Save
-screen* button that agent-mut adds under it (see *Saved screens*). Any other action from
-it changes nothing, is logged in the activity log, and the status line says "This screen may not
-send the action "…"."
-
-A screen that an earlier version kept with an answer cannot be opened or saved; the answer shows its text.
-
-**One check for every generated screen.** The chat, *Save screen* and reopening a
-saved screen check the same things: the catalog (component names, properties, references and `root`), at most 60,000
-characters of components as JSON, no id that starts with `sys_`, only the actions above, and that every binding's path is
-in the data the screen gets (an empty value is fine, and so is a new path that an input of the screen writes; inside a
-list row the path must be in at least one row, and is not checked without rows). A screen that fails is not shown or saved, and one message names every problem, such as "The
-screen could not be built: too large.". In the chat the reply is kept and followed by the chat's failure message, which gives
-the reason in plain words (see *Chat*).
-
-A screen made by the chat may also carry a **view** on a List, Row or Column that lists `/specs`: a
-filter, a sort and a limit over the fields of a spec (`column`, `title`, `issue`, `shared`, `humanNeeded`,
-`agentWorking`, `dependencyCount`, `dependentCount`, `inCycle`, `cost`, `iteration`, `updatedAt`, `archived`). Only the
-matching rows are shown, in the order of the view, and they follow the specs. There is no code or regular expression. A
-view with an unknown field or operator rejects the screen with the reason. A saved screen keeps its view and shows it
-after a restart without the model. The screen of a user-built agent cannot carry a view: it is rejected with the reason.
+Files that an earlier version wrote in `.agent-mut/views/` stay on this machine as they are: agent-mut never opens,
+changes, shares or deletes them, and an issue labelled `agent-mut:views` is neither read nor written.
 
 A flow change that the chat or the Ask box proposes keeps the critics and critic rounds that it leaves out (or gives as
 null) for each column; `"critics":[]` removes them. A column that the change leaves without an agent loses its critics.
 
-An answer of an earlier version that opened a saved screen shows only its text. Screens can no longer be customized: a request to change the screen in view ("hide the
+Screens can no longer be customized: a request to change the screen in view ("hide the
 iteration row here", "customize this screen", or a data request such as "show only specs with dependencies here" or "sort
 the specs by cost here"), or one that starts by naming a tab or a panel ("Customize the board: hide the iteration row",
 "Customize the Settings panel"), is answered "Screens can no longer be customized. Nothing was changed.", in the chat, in
@@ -750,47 +712,6 @@ agent-mut act chat.history                              # opens or closes the Hi
 agent-mut act chat.reopen '{"id":"20261219-101500"}'    # continues an earlier conversation
 agent-mut act chat.delete '{"id":"20261219-101500","confirm":true}'
 ```
-
-## Saved screens
-
-Use the model to design a screen once, then keep it. Under every screen that `agent-mut chat` or
-`act chat.send` generates (the chat in the browser generates none) there is
-a field *Save as* and a **Save screen** button: type a name and press it. The name is trimmed, required, at most 60
-characters, and unique with case ignored ("specs table" and "Specs table" are the same name); an empty, too long or
-taken name is refused with a message next to the button (see [`docs/errors.md`](docs/errors.md)), and nothing is stored.
-A screen is saved only when you press the button: a screen you close without saving leaves nothing behind.
-
-The **Screens** tab, after the other tabs, lists the saved screens, the oldest first: the name, when it was saved and
-where it came from (the Ask box or the chat), with **Open**, **Rename** (type the new name in *New name*, then press
-*Rename* on the screen; the same name rules) and **Delete** (it asks for a confirmation, *Delete* or *Keep*; deleting a
-screen that is open closes it).
-
-- **Open makes no model call.** The screen opens at once, as it was saved, without the "generating" pill. It binds to
-  the same live data as a generated screen (`/specs`, `/columns`, `/settings`), so it shows the board as it is now and
-  follows it while it is open: a moved spec shows its new column at once.
-- **The Ask box and the chat do not open them,** and their requests to the model do not name them.
-- **The same limits as a generated screen.** A saved screen may only send `spec.open`, `sync.run`, `settings.save` and
-  `surface.close`. A saved screen has no *Save screen* button of its own, and a button the model made may not send
-  `screens.save`: only agent-mut's button under the screen may.
-- **Where they are kept:** one JSON file per screen in `.agent-mut/views/screens/<id>.json`
-  (`{id, name, source, savedAt, components}`; the file is named by an id, not by the name). They survive a restart, are
-  the same in every browser tab (a tab sees a change the next time the list is drawn). They stay on this machine: sync
-  does not share them, and an issue labelled `agent-mut:views` that an earlier version wrote is neither read nor written.
-  Files that an earlier version stored in `.agent-mut/views/custom/` are left as they are: agent-mut never opens them.
-- **A file is checked each time it is read**, with the check of a generated screen (see *Screens in the chat*). A file
-  that is not JSON, or whose components fail, stays in the list with a one-line note ("The screen "…" could not be
-  built. …", worded as in [docs/errors.md](docs/errors.md)) and without *Open*, and the same text is written once to the
-  activity log (agent `views`); the file name and the technical reason go to the server log. The workspace starts
-  and works as usual. *Delete* removes such a file; so does deleting the file by hand. Bindings need the data, so
-  they are checked on *Open*: a screen with a missing path shows the message instead, and is kept.
-- **A view that hides everything says so**, on a list of a generated or saved screen: "The view hides all 3 items.".
-
-```sh
-agent-mut act screens.open '{"id":"<id>"}'      # also screens.rename {"id","name"}, screens.delete {"id","confirm":true}
-```
-
-When `assistant.prompt` cannot open a screen, the status line shows that failure instead of the reply, and it names what the
-rest of the request changed.
 
 ## The web app's policy
 
@@ -828,7 +749,7 @@ escaping path, no `.git`, no write through a symlink, no shell and no network. T
 reports no cost, so only tokens are recorded.
 
 Through the API, a part of an answer that is a free-form object (an object schema with no
-`properties`, such as the components of a generated screen) is asked for as a string that holds
+`properties`) is asked for as a string that holds
 the JSON object, because the API's strict output format cannot describe free keys; agent-mut
 decodes it back. A string that is not a JSON object fails the call, naming the field. Schemas
 without such parts are sent unchanged; the CLIs always get the original schema.
@@ -885,8 +806,7 @@ the box (*"open the settings"*; *"use the Anthropic API for the box"* saves the 
 "Anthropic API is not available: ANTHROPIC_API_KEY is not set"; it never falls back to the CLI.
 Through the API these calls are billed per token on your key; through the CLI they count
 against its usage limit. The header shows `Ask box: Anthropic API · <model>` when the API
-answers. Screens the assistant generates can bind to `/settings` (`harness`, `model`,
-`apiAvailable`) and save with the `settings.save` action.
+answers.
 
 ## Critics
 
@@ -1036,9 +956,8 @@ An agent has no tools unless you grant them in the *Agents* tab.
 - Tools are shared with the agent: an admin's edit of them on GitHub applies on
   every machine at the next sync, so an admin can grant a tool to your copy. An
   agent saved by the assistant has no tools.
-- An agent has no screen of its own: `agent.save` refuses an `interface`. An agent
-  whose definition holds one from an earlier version keeps it, unchanged, and
-  works and answers in text.
+- `agent.save` refuses an `interface`. An agent whose definition holds one from an
+  earlier version keeps it, unchanged, and works and answers in text.
 
 ### Agents that read traces
 
@@ -1342,10 +1261,9 @@ earlier work is.
   started is a `blocked` line with no tokens, `modelCalls: 0` and `seconds: 0`.
   The line of a hand-in by a session also has `peer` and `host`; its `modelCalls` is 0, its `seconds` are those of the
   hand-in, and `tokens` and `cost` are what the session reported.
-- A **call** line (the Ask box, the chat, an agent draft, an action on an agent's
-  screen): `kind: "call"`, `time`, `seconds`, `name` (`assistant`, `chat`,
-  `agent-draft`, `agent-action`), `harness`, `model`, `outcome` (`done` or
-  `failed`), `tokens` and `cost`.
+- A **call** line (the Ask box, the chat, an agent draft): `kind: "call"`, `time`, `seconds`, `name` (`assistant`,
+  `chat`, `agent-draft`, or `agent-action` in a line that an earlier version wrote), `harness`, `model`, `outcome`
+  (`done` or `failed`), `tokens` and `cost`.
 - A part the harness does not report is left out: Pi reports nothing, the
   Anthropic API and Google Antigravity no cost. No text of a spec, a prompt or an answer is written,
   only names, ids, numbers, outcomes and reasons.
@@ -1412,7 +1330,7 @@ agent-mut render --tab files          # the list
 agent-mut render --file README.md     # one file
 ```
 
-`--file` cannot be combined with `--spec`, `--screen` or a `--tab` other than `files`.
+`--file` cannot be combined with `--spec` or a `--tab` other than `files`.
 
 ### Insights
 
@@ -1714,8 +1632,7 @@ name is needed: that of the clone, `--repo <owner/name>`, or the one kept in `.a
 - **Kept:** `rebuild` clears nothing. The activity log, chats, records not posted yet and old history stay as they are.
   Like a sync, it also shares local changes and posts waiting records.
 - **Local only:** the activity log and the chats are a view of this machine, not workspace state. They are never
-  shared or restored, and nothing a run or an agent needs depends on them. Saved screens are not shared or restored
-  either: they are only in the files of this machine.
+  shared or restored, and nothing a run or an agent needs depends on them.
 - It does not run while the workspace is running: stop it first.
 
 **Old history.** Step and run records written before they were posted on GitHub stay on their machine, and are lost
@@ -1894,7 +1811,7 @@ src/agents/steps/column.ts         the column step: picks the kind of work, coun
 src/agents/assistant-setting.ts    the provider of the Ask box and agent drafts
 src/agents/dashboard.ts            generates the interface from the flow, specs and agents
 src/agents/views/app.ts            the components of the main `app` surface: header, status, Ask box and the tabs
-src/agents/views/data.ts           the data models of the board, the tabs, the spec editor and the generated screens
+src/agents/views/data.ts           the data models of the board, the tabs and the spec editor
 src/agents/views/panels.ts         the components of the panels: chat, trace tree, answer form, spec editor, archive and settings
 src/agents/harness.ts              the harnesses, the install check, the save check and the fallback along an agent's list
 src/agents/anthropic-api.ts        the Anthropic API provider: one request, or the tool loop
@@ -1930,7 +1847,7 @@ src/core/insights.ts               the figures of the Insights tab and `agent-mu
 src/agents/views/insights.ts       the Insights tab: period picker, sections, chart, and the same rows as text
 src/core/progress.ts               what a working agent is doing now: the progress of a running spec and its line
 src/a2ui/                          protocol types, the catalog and its validator, surface state
-src/a2ui/markdown.ts               A2UI components as Markdown: the Screens tab, saved and generated screens
+src/a2ui/markdown.ts               the surfaces a list of A2UI messages leaves, and their components as Markdown
 src/markdown/                      the Markdown of `agent-mut render`, `status` and the MCP render tool, from state
 src/agents/views/state.ts          the state of the views, for the JSON API and `src/markdown/`
 src/cli/written.ts                 joins what `agent-mut render` and the MCP render tool print, surface by surface
@@ -1986,8 +1903,7 @@ message. Example:
 - Agents that use the model have no tools by default. They return JSON; agent-mut
   validates it and decides what to do with it. Spec text that comes from GitHub is
   passed to them as data. Granted tools are limited to files in a separate worktree.
-- Generated interfaces can only use catalog components. Text is escaped before it
-  is rendered.
+- Text is escaped before it is rendered.
 
 ## Development
 

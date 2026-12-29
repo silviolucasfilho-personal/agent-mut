@@ -18,18 +18,11 @@ close that the server did not take is sent again.
 The header, the status line and the Ask box are the shell's (`web/header.js`): they read the `header` area, and the
 renderer does not draw the server's copy of them.
 
-## The Ask box and screens
+## The Ask box
 
-The header's Ask box sends `chat.send` with `from: "header"` and the host mark. Those two together make a message
-text-only: the model is offered no screen (no screen rules, no `screen` in the schema) and has `screenOnly` instead.
-`screenOnly`, or a screen returned anyway, is answered "Screens can no longer be made. Nothing was changed.", and
-nothing else of that answer is kept. The mark stays with a message that waits in the queue and on *Try again*. The
-answer and its proposals, with *Apply* and *Dismiss*, are in the chat panel. A message that asks for a screen in so many
-words ("show me a dashboard") gets the same answer from every caller, without a model call.
-
-The chat panel's field and suggestions send the host mark without `from: "header"`: the model may answer with a screen,
-which is kept in the conversation, but none is opened and the panel shows none. Callers whose screens still open:
-`agent-mut act chat.send` and `agent-mut chat` (also with `from: "header"`), MCP, and `assistant.prompt`.
+The header's Ask box sends `chat.send` with `from: "header"` and the host mark. The answer and its proposals, with
+*Apply* and *Dismiss*, are in the chat panel. Every caller gets text and proposals: a request for a screen is refused
+(see *Requests for a screen* in the README).
 
 ## Opening a second panel
 
@@ -63,7 +56,7 @@ shows, and are refused when that is no longer the current one.
 | Settings | header button `settings.open`; the assistant's `openSettings` in an answer to this window |
 | Health | header button `doctor.run` |
 | Langfuse | header button `langfuse.open` |
-| spec | a Board card and *Add spec*; the Dependencies, Steps and Insights tabs; a dependency's *Open*; the chat's and a generated screen's buttons (all by the `view` of the answer, but a dependency's link) |
+| spec | a Board card and *Add spec*; the Dependencies, Steps and Insights tabs; a dependency's *Open*; the chat's buttons (all by the `view` of the answer, but a dependency's link) |
 | archive confirmation | *Archive* in the spec panel |
 | trace tree | *Show the tree* in the spec panel and in the Langfuse panel (`spec.tree`) |
 | run report | *Report* on the Board (`run.report`, opened by the `view` of its answer) |
@@ -119,8 +112,7 @@ it is answered. A message that waited in the queue keeps the id of the window th
 Not request-driven, so no `view`: a panel whose spec was archived or deleted, or whose mark another process cleared.
 The host has to notice these from what it reads.
 
-Not panels of this list: the Screens tab, and saved and generated screens. The chat
-opens by `view` `chat` or on the press.
+The chat opens by `view` `chat` or on the press.
 There is no "iteration panel" in the code: an iteration is started and ended in the Board's row.
 
 ## The server's selected spec, panel or trace, and how the id now arrives
@@ -167,8 +159,7 @@ with `?wait=1` holds the action's `result { applied, failure? }`. They request n
 
 `src/markdown/` writes the header, the tabs and the panels from the workspace's state, with the functions of
 `src/agents/views/state.ts` that the areas of the JSON API use. `Dashboard.held` hands it what only the running process
-knows. The Screens tab and saved and generated screens are still converted from the server's components
-(`src/a2ui/markdown.ts`, joined in `src/cli/written.ts`).
+knows.
 
 The panels are the server's copy, not the state of a browser window:
 
@@ -213,7 +204,7 @@ connection reads it. The A2UI stream still carries `actionResult` for `agent-mut
 `lines`, `settings` gained `current` and each provider's `unavailable`, `spec` takes `depSel`. The text answer and the
 proposals of the Ask box are in the `chat` area, which already had them. For the chat component (part 3d), `chat` also
 takes `?spec=` and gained `about` (the context of that window's next message), `idea` and, per message, `hadScreen`
-(the answer had a generated screen, which the area does not hold).
+(an answer of an earlier version had a screen, which the area does not hold).
 
 Drafted saves: `spec.save`, `spec.answer` and `settings.save` take `base`. `createOnly`: none to add, since the only
 drafted form that creates a named item is New agent, which has it.

@@ -7,7 +7,10 @@ export const NO_CUSTOMIZE = 'Screens can no longer be customized. Nothing was ch
 /** What every entry point answers to a request for a screen. */
 export const NO_SCREENS = 'Screens can no longer be made. Nothing was changed.';
 
-const BARE_CUSTOMIZE = /^(please\s+)?customi[sz]e\s+(this|the current)\s+(screen|tab)\s*[.!]?$/i;
+/** What every entry point answers to a request to open a saved screen. */
+export const NO_SAVED_SCREENS = 'Saved screens can no longer be opened. Their files are kept on disk. Nothing was changed.';
+
+const BARE_CUSTOMIZE= /^(please\s+)?customi[sz]e\s+(this|the current)\s+(screen|tab)\s*[.!]?$/i;
 const CUSTOMIZE_VERB = /^(please\s+)?(hide|remove|move|rename)\b[^?\n]*\b(here|this\s+(screen|tab))\s*[.!]?$/i;
 
 // A data request: show, display, list or keep with a word that narrows or orders ("only", "just", "sorted", "newest",
@@ -26,6 +29,7 @@ const SHOW_SCREEN = new RegExp(`${ASKING}(show|display|render|draw|give)${A_SCRE
 // request ends at the screen, or says what it shows.
 const MAKE_SCREEN = new RegExp(`${ASKING}(make|create|generate|build|design)${A_SCREEN}${String.raw`(\s+(of|with|showing|listing|that\s+(shows|lists))\b|\s*[.!?]?$)`}`, 'i');
 const AS_SCREEN = new RegExp(`${ASKING}${String.raw`(show|display|render|list|summari[sz]e|visuali[sz]e)\b[^?\n]*\bas\s+a\s+(screen|dashboard)\s*[.!?]?$`}`, 'i');
+const OPEN_SAVED = new RegExp(`${ASKING}${String.raw`(open|reopen|show|load|display)(\s+me)?(\s+(my|the|a|our|that))?\s+saved\s+(screen|dashboard)s?(?![\w-])`}`, 'i');
 
 /**
  * Whether a message asks to customize a screen or a panel: "customize this screen", "customize the board" or
@@ -40,5 +44,9 @@ export const isCustomizeRequest = (text: string): boolean => [BARE_CUSTOMIZE, CU
  */
 export const isScreenRequest = (text: string): boolean => [SHOW_SCREEN, MAKE_SCREEN, AS_SCREEN].some((pattern) => pattern.test(text.trim()));
 
+/** Whether a message asks to open a saved screen: "open my saved screen" or "show the saved screens". */
+export const isSavedScreenRequest = (text: string): boolean => OPEN_SAVED.test(text.trim());
+
 /** The answer to a request that is refused without a model call; undefined for any other message. */
-export const screenRefusal = (text: string): string | undefined => (isCustomizeRequest(text) ? NO_CUSTOMIZE : isScreenRequest(text) ? NO_SCREENS : undefined);
+export const screenRefusal = (text: string): string | undefined =>
+  isCustomizeRequest(text) ? NO_CUSTOMIZE : isSavedScreenRequest(text) ? NO_SAVED_SCREENS : isScreenRequest(text) ? NO_SCREENS : undefined;

@@ -108,7 +108,7 @@ function headerMarkdown(header: InterfaceState['header'], options: WriteOptions)
     ),
     header.status.trim(),
     inline(
-      field('Ask the agents', header.prompt, 'e.g. "Use the columns Ideas, Doing, Done" or "Show a table of the specs that are not shared"'),
+      field('Ask the agents', header.prompt, 'e.g. "Use the columns Ideas, Doing, Done" or "Which specs are not shared yet?"'),
       button(options, 'Ask', 'chat.send', { text: header.prompt, from: 'header' }),
     ),
   );

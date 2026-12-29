@@ -7,6 +7,7 @@ import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { validateComponents } from '../src/a2ui/catalog.ts';
 import { NO_CUSTOMIZE, NO_SCREENS, isCustomizeRequest, isScreenRequest } from '../src/agents/chat.ts';
+import { isSavedScreenRequest, screenRefusal } from '../src/agents/no-customize.ts';
 import { APP_SURFACE, CHAT_SURFACE, chatComponents } from '../src/agents/dashboard.ts';
 import { Store } from '../src/core/store.ts';
 import { formatConversations } from '../src/cli/chat.ts';
@@ -194,6 +195,37 @@ test('a request for a screen, in the chat, the Ask box or assistant.prompt, gets
   assert.deepEqual(store.steps(), []);
   assert.deepEqual(generatedOf(surfaces), []);
   assert.deepEqual(store.specs().map((one) => one.title), [spec.title]);
+});
+
+test('a request to open a saved screen is answered that its file is kept: no model call, nothing changed', async () => {
+  const llm = new NoModelLlm(() => assert.fail('the model was called'));
+  const { store, surfaces, runtime, dashboard } = space({ llm });
+  const said = 'Saved screens can no longer be opened. Their files are kept on disk. Nothing was changed.';
+  for (const text of ['open my saved screen', 'Can you show me the saved screens?', 'Please reopen the saved dashboard "Specs".']) {
+    for (const context of [{ text }, { text, from: 'header' }] as Array<Record<string, string>>) {
+      await runtime.dispatch({ name: 'chat.send', context, host: context.from !== undefined });
+      await settle();
+      assert.equal(store.chatMessages().at(-1)!.text, said, text);
+    }
+    dashboard.status('');
+    await runtime.dispatch({ name: 'assistant.prompt', context: { prompt: text } });
+    await settle();
+    assert.equal((surfaces.data(APP_SURFACE) as { status: string }).status, said, text);
+  }
+  assert.equal(llm.calls, 0);
+  assert.deepEqual(store.steps(), []);
+  for (const text of ['Why were saved screens removed?', 'open the spec about saved screens', 'Where are my saved screens kept?']) assert.equal(isSavedScreenRequest(text), false, text);
+});
+
+test('every example of the Ask box can still be answered, and the three places show the same ones', () => {
+  const places = ['web/header.js', 'src/agents/views/app.ts', 'src/markdown/interface.ts'];
+  const examples = places.map((path) => /'e\.g\. ([^']+)'/.exec(readFileSync(new URL(`../${path}`, import.meta.url), 'utf8'))?.[1]);
+  assert.equal(new Set(examples).size, 1, JSON.stringify(examples));
+  const quoted = [...examples[0]!.matchAll(/"([^"]+)"/g)].map((match) => match[1]!);
+  assert.equal(quoted.length, 2);
+  for (const text of quoted) assert.equal(screenRefusal(text), undefined, text);
+  // What `isScreenRequest` does not catch and only a screen could answer.
+  for (const text of quoted) assert.doesNotMatch(text, /\b(table|screen|dashboard|chart)\b/i);
 });
 
 test('a message that only mentions a screen is not a request for one', () => {
