@@ -7,7 +7,6 @@ import type { JsonObject } from '../../a2ui/protocol.ts';
 import { costText, stepsPerDayChart } from '../../core/insights.ts';
 import type { Insights } from '../../core/insights.ts';
 import { formatDuration, formatTokens } from '../../core/format.ts';
-import { viewList } from './data.ts';
 
 /** The periods the picker offers, with their length in days ("All" has none). */
 export const PERIODS = [
@@ -85,7 +84,7 @@ export function insightsSections(result: Insights, title: (issue: number) => str
 }
 
 /** The data of the tab at `/insights`: the period as the picker binds it, and the sections or the empty sentence. */
-export function insightsData(result: Insights, title: (issue: number) => string | undefined, period: Period, changes: Array<{ op: string }> = []): JsonObject {
+export function insightsData(result: Insights, title: (issue: number) => string | undefined, period: Period): JsonObject {
   if (result.empty) return { period: [period], empty: [{ text: INSIGHTS_EMPTY }], sections: [] };
   // A per-agent row and a "what went wrong" row carry the filter their *Show steps* button sets in the Steps tab.
   const focus = (section: number, index: number): JsonObject[] => {
@@ -93,31 +92,14 @@ export function insightsData(result: Insights, title: (issue: number) => string 
     const outcome = section === 3 ? result.wrong[index]?.outcome : undefined;
     return agent || outcome ? [{ agent: agent ?? '', outcome: outcome ?? '' }] : [];
   };
-  const rows = insightsSections(result, title).map((s, section) => ({
-    section: s,
-    row: {
-      title: s.title,
-      lines: s.lines.map((text, index) => ({ text, steps: focus(section, index) })),
-      links: s.links,
-      charts: s.charts.map((source) => ({ source })),
-    },
+  const sections = insightsSections(result, title).map((s, section) => ({
+    title: s.title,
+    lines: s.lines.map((text, index) => ({ text, steps: focus(section, index) })),
+    links: s.links,
+    charts: s.charts.map((source) => ({ source })),
   }));
-  // A `data` change on `insights_sections` keeps some of the sections, in its order; the rows were built with their own positions first.
-  const sections = viewList(rows, changes, 'insights_sections', 'insightsSection', ({ section: s }) => insightsSectionFields(s)).map((one) => one.row);
   return { period: [period], empty: [], sections };
 }
-
-/** The fields of a section of the Insights tab (`FIELDS.insightsSection`). */
-export const insightsSectionFields = (s: InsightsSection): Record<string, unknown> => ({
-  title: s.title,
-  text: [...s.lines, ...s.links.map((link) => link.text)].join('\n'),
-  lineCount: s.lines.length,
-  linkCount: s.links.length,
-});
-
-/** The fields of every section of the tab, before any view; none for an empty period. */
-export const insightsRows = (result: Insights, title: (issue: number) => string | undefined): Array<Record<string, unknown>> =>
-  result.empty ? [] : insightsSections(result, title).map(insightsSectionFields);
 
 /** The same figures as text, for `agent-mut insights`:each heading, then its rows indented. */
 export function insightsText(result: Insights, title: (issue: number) => string | undefined): string {

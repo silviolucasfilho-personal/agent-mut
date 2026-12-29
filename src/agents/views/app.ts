@@ -254,8 +254,6 @@ export function flowTab(ui: Builder, ctx: AppContext): string {
       'caption',
       'flow_help',
     ),
-    // Empty, and so hidden, unless the view sorts the columns.
-    ui.add('Text', { text: bind('/flow/sortNote'), variant: 'caption' }, 'flow_sort_note'),
     ui.add('List', { children: { ...each('/flow/columns', flowRow), order: '/flow/order' } }, 'flow_list'),
     ui.row(
       [

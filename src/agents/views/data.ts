@@ -5,10 +5,10 @@
 import type { Component, Json, JsonObject } from '../../a2ui/protocol.ts';
 import type { Check, Level } from '../../cli/doctor.ts';
 import type { Outcome } from '../../trace-step.ts';
-import type { LogEntry, Spec, Store } from '../../core/store.ts';
+import type { Spec, Store } from '../../core/store.ts';
 import { ACTIVITY_PAGE, filterActivity, formatCount, originSuffix } from '../../core/activity.ts';
 import { describeSpecUsage } from '../../core/budget.ts';
-import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyGraphView, applyTreeView, applyView, describeView } from '../../core/dataview.ts';
+import { FIELDS, applyView } from '../../core/dataview.ts';
 import type { DataView } from '../../core/dataview.ts';
 import { DEFAULT_DONE_MODE, filterDone } from '../../core/doneFilter.ts';
 import type { DoneMode } from '../../core/doneFilter.ts';
@@ -20,14 +20,11 @@ import { questionsToAnswer } from '../../core/questions.ts';
 import { dependencyGraph, dependencyTarget, effectiveDependencies, pullRequestToShow } from '../../core/select.ts';
 import { specHistory, totalsLine } from '../../core/specHistory.ts';
 import type { HistoryRow, OutcomeTone } from '../../core/specHistory.ts';
-import { DEFAULT_STEPS_FILTER, buildStepsView } from '../../core/stepsView.ts';
-import type { StepsFilter, StepsView } from '../../core/stepsView.ts';
-import { sourceLabel } from '../../core/views.ts';
-import type { ScreenEntry } from '../../core/views.ts';
+import type { StepsView } from '../../core/stepsView.ts';
 import { FIELD_NAMES } from '../../github/block-merge.ts';
 import { describeDifference } from '../../langfuse.ts';
 import { DEFAULT_TRACE_LIMIT, costNote } from '../../langfuse-commands.ts';
-import type { IssueTraceRow, NotePlace, PanelLink, TraceList, TreeNode } from '../../langfuse-commands.ts';
+import type { IssueTraceRow, NotePlace, PanelLink, TraceList } from '../../langfuse-commands.ts';
 import { effectiveAssistant } from '../assistant-setting.ts';
 import { harnessNames } from '../harness.ts';
 import { describeRun } from '../run.ts';
@@ -114,10 +111,6 @@ export function settingsData(store: Store, apiKeySet: boolean): JsonObject {
   return { harness: [harness], model: model ?? '', apiAvailable: apiKeySet };
 }
 
-/** The `data` change that views the list `target` (a component shown by a built-in tab), if the changes hold one. */
-const viewOf = (changes: Array<{ op: string }>, target: string, prop = 'children'): DataView | undefined =>
-  activeViews(changes).find((change) => change.target === target && change.prop === prop)?.view;
-
 /**
  * The fields of `FIELDS.spec` for each spec, as a function: read from the store once, so that a view over many specs is
  * cheap. The cost is what the steps of the spec reported; it is absent when none did.
@@ -150,69 +143,25 @@ export function specFieldsOf(store: Store): (spec: Spec) => Record<string, unkno
   });
 }
 
-/** The fields of an Activity entry (`FIELDS.activity`): a line that a step wrote has a trace id and is a `step`, the others are `note`s. */
-export const activityFields = (entry: LogEntry): Record<string, unknown> => ({ agent: entry.agent, kind: entry.traceId ? 'step' : 'note', date: entry.time });
-
-/** `items` with the view of `target` applied (filter, sort, limit), in the order of the view; `items` as they were when no change views `target`. */
-export function viewList<T>(items: T[], changes: Array<{ op: string }>, target: string, kind: keyof typeof FIELDS, fieldsOf: (item: T) => Record<string, unknown>): T[] {
-  const view = viewOf(changes, target);
-  if (!view) return items;
-  return applyView(items.map((item) => ({ ...fieldsOf(item), item })), view, FIELDS[kind]).items.map((one) => one.item);
-}
-
-/** The fields of an agent of the Agents tab (`FIELDS.agent`). */
-export const agentFields = (agent: ReturnType<Store['agents']>[number]): Record<string, unknown> => ({
-  name: agent.name,
-  description: agent.description,
-  toolCount: agent.tools.length,
-  canPublish: agent.tools.includes('publish') || agent.tools.includes('merge'),
-  harness: harnessNames(agent),
-  shared: !(agent.dirty || agent.issue === undefined),
-});
-
-/** The fields of a column of the Flow tab (`FIELDS.flowColumn`). */
-export const flowColumnFields = (column: Store['flow']['columns'][number]): Record<string, unknown> => ({
-  id: column.id,
-  title: column.title,
-  agent: column.agent ?? '',
-  wipLimit: column.wipLimit,
-  closes: column.closes === true,
-});
-
-/** `specs` with the view of `target` applied, in the order of the view; `specs` as they were when no change views `target`. */
-function viewSpecs(store: Store, specs: Spec[], changes: Array<{ op: string }>, target: string): Spec[] {
-  const view = viewOf(changes, target);
-  if (!view) return specs;
-  const fieldsOf = specFieldsOf(store);
-  return applyView(specs.map((spec) => ({ ...fieldsOf(spec), spec })), view, FIELDS.spec).items.map((item) => item.spec);
-}
-
 /**
  * The specs of each column that the board shows: the closing columns are filtered and sorted newest completion first;
- * the rest are as they were. A column with a view (`board_column_<id>`) shows the view of all its specs instead, and
- * `viewed` says so. `total` is always the whole column, which is what the limit counts.
+ * the rest are as they were. `total` is always the whole column, which is what the limit counts.
  */
-function shownByColumn(store: Store, mode: DoneMode, now: number, changes: Array<{ op: string }> = []): Map<string, { shown: Spec[]; total: number; viewed: boolean }> {
+function shownByColumn(store: Store, mode: DoneMode, now: number): Map<string, { shown: Spec[]; total: number }> {
   const specs = store.specs().sort(specOrder);
-  const result = new Map<string, { shown: Spec[]; total: number; viewed: boolean }>();
+  const result = new Map<string, { shown: Spec[]; total: number }>();
   for (const column of store.flow.columns) {
     const inColumn = specs.filter((spec) => spec.column === column.id);
-    if (viewOf(changes, `${BOARD_COLUMN_PREFIX}${column.id}`)) {
-      const ordered = column.closes ? filterDone(inColumn, 'all', now).shown : inColumn;
-      result.set(column.id, { shown: viewSpecs(store, ordered, changes, `${BOARD_COLUMN_PREFIX}${column.id}`), total: inColumn.length, viewed: true });
-    } else result.set(column.id, { ...(column.closes ? filterDone(inColumn, mode, now) : { shown: inColumn, total: inColumn.length }), viewed: false });
+    result.set(column.id, column.closes ? filterDone(inColumn, mode, now) : { shown: inColumn, total: inColumn.length });
   }
   return result;
 }
 
-/**
- * The board. `changes` are the `data` changes of the Board tab: a column with one shows the cards
- * its view keeps, in its order. Every card keeps the id of its spec.
- */
-export function boardData(store: Store, mode: DoneMode = DEFAULT_DONE_MODE, now: number = Date.now(), changes: Array<{ op: string }> = []): JsonObject {
+/** The board: the cards of each column, each with the id of its spec. */
+export function boardData(store: Store, mode: DoneMode = DEFAULT_DONE_MODE, now: number = Date.now()): JsonObject {
   const board: JsonObject = {};
   for (const column of store.flow.columns) board[column.id] = [];
-  for (const spec of [...shownByColumn(store, mode, now, changes).values()].flatMap((entry) => entry.shown)) {
+  for (const spec of [...shownByColumn(store, mode, now).values()].flatMap((entry) => entry.shown)) {
     const cards = board[spec.column];
     if (!Array.isArray(cards)) continue;
     const running = store.running.has(spec.id);
@@ -240,29 +189,9 @@ export function boardData(store: Store, mode: DoneMode = DEFAULT_DONE_MODE, now:
   return board;
 }
 
-/** The fields of a saved screen of the Screens tab (`FIELDS.screen`). */
-export const screenFields = (entry: ScreenEntry): Record<string, unknown> => ({
-  name: entry.name,
-  source: sourceLabel(entry.source),
-  savedAt: entry.savedAt,
-  openable: entry.components !== undefined,
-});
-
-/** The fields of an observation of the trace tree (`FIELDS.traceNode`); `depth` is 0 for the root. */
-export const traceNodeFields = (node: TreeNode, depth: number): Record<string, unknown> => ({ label: node.label, detail: node.detail, depth, childCount: node.children.length });
-
-/**
- * The trace tree as a `data` change on `trace_nodes` (`changes`) shows it: `{ view: { nodes } }` with the observations
- * the view keeps and their parents, or `{}` without a change. The full `nodes` stay for the selection and its detail.
- */
-export function traceView(nodes: TreeNode[], changes: Array<{ op: string }>): JsonObject {
-  const view = viewOf(changes, 'trace_nodes', 'nodes');
-  return view ? { view: { nodes: applyTreeView(nodes, view, FIELDS.traceNode, traceNodeFields).nodes } } : {};
-}
-
-/** The Archived list; with a `data` change on `archived_list` (`changes`), the specs its view keeps, in its order. */
-export function archivedData(store: Store, changes: Array<{ op: string }> = []): Json {
-  return viewSpecs(store, store.archivedSpecs().sort(specOrder), changes, 'archived_list').map((spec) => ({
+/** The Archived list. */
+export function archivedData(store: Store): Json {
+  return store.archivedSpecs().sort(specOrder).map((spec) => ({
     id: spec.id,
     title: spec.title,
     ref: spec.issue === undefined ? 'local' : `#${spec.issue}`,
@@ -271,163 +200,31 @@ export function archivedData(store: Store, changes: Array<{ op: string }> = []):
   }));
 }
 
-/**
- * The graph of the Dependencies tab. With a `data` change on the graph's `nodes` (`changes`), `view`
- * is the graph as that change shows it; the full `nodes` and `edges` stay for everything else. No model is called.
- */
-export function graphData(store: Store, changes: Array<{ op: string }> = []): JsonObject {
+/** The graph of the Dependencies tab. */
+export function graphData(store: Store): JsonObject {
   const graph = dependencyGraph(store.specs().sort(specOrder), store.flow);
-  const change = activeViews(changes).find((one) => one.target === 'dependencies_graph' && one.prop === 'nodes');
-  if (!change) return { nodes: graph.nodes, edges: graph.edges };
-  const { nodes, edges } = applyGraphView(graph, change.view);
-  return { nodes: graph.nodes, edges: graph.edges, view: { nodes, edges } };
+  return { nodes: graph.nodes, edges: graph.edges };
 }
 
 /** What the Dependencies graph says without a spec. */
 export const GRAPH_EMPTY = 'There are no specs yet.';
 
-/** The screen of each list that shows the line "Showing N of M" (the Board's columns have their count instead). */
-export const VIEW_LINE_SCREENS: Record<string, string> = {
-  dependencies_graph: 'dependencies',
-  archived_list: 'archived',
-  activity_list: 'activity',
-  steps_rows: 'steps',
-  agents_list: 'agents',
-  flow_list: 'flow',
-  flow_rules_list: 'flow',
-  screens_rows: 'screens',
-  insights_sections: 'insights',
-  traces_list: 'spec-editor',
-  history_rows: 'spec-editor',
-  trace_nodes: 'trace-tree',
-};
-
-export interface ViewCount {
-  shown: number;
-  total: number;
-}
-
-/** The count of a list whose items the caller holds, by their published fields. */
-export const rowCount = (rows: Array<Record<string, unknown>>, view: DataView, kind: keyof typeof FIELDS): ViewCount => ({
-  shown: applyView(rows, view, FIELDS[kind]).items.length,
-  total: rows.length,
-});
-
-/** The count of the trace tree: the observations the view draws, the parents of the kept ones included. */
-export function treeCount(nodes: TreeNode[], view: DataView): ViewCount {
-  const size = (list: TreeNode[]): number => list.reduce((sum, node) => sum + 1 + size(node.children), 0);
-  return { shown: size(applyTreeView(nodes, view, FIELDS.traceNode, traceNodeFields).nodes), total: size(nodes) };
-}
-
-/** Counts a list that is not in the store (`insights_sections` and the lists of the panels); undefined when it has none now. */
-export type HeldCount = (target: string, view: DataView) => ViewCount | undefined;
-
-/**
- * How many items the view of `target` keeps (`shown`) of what the list holds before it (`total`). For the graph these
- * are the specs the view matches, not the neighbors it adds. Undefined for a list that cannot be counted.
- */
-function viewCount(store: Store, view: DataView, target: string, activity: ActivityView, steps: StepsFilter, screens: () => ScreenEntry[], held: HeldCount): ViewCount | undefined {
-  if (target === 'flow_rules_list') {
-    const rules = flowRuleRows(store);
-    return { shown: applyView(rules.map(flowRuleFields), view, FIELDS.flowRule).items.length, total: rules.length };
-  }
-  if (target === 'screens_rows') {
-    const entries = screens();
-    return { shown: applyView(entries.map(screenFields), view, FIELDS.screen).items.length, total: entries.length };
-  }
-  if (target === 'steps_rows') return { shown: buildStepsView(store.steps(), steps, 0, view).total, total: buildStepsView(store.steps(), steps, 0).total };
-  if (target === 'agents_list') {
-    const agents = store.agents();
-    return { shown: applyView(agents.map(agentFields), view, FIELDS.agent).items.length, total: agents.length };
-  }
-  if (target === 'flow_list') {
-    const columns = store.flow.columns;
-    return { shown: applyView(columns.map(flowColumnFields), view, FIELDS.flowColumn).items.length, total: columns.length };
-  }
-  if (target === 'dependencies_graph') {
-    const graph = dependencyGraph(store.specs(), store.flow);
-    // What the graph draws: with `withNeighbors`, the specs next to the matching ones count too.
-    return { shown: applyGraphView(graph, view).nodes.length, total: graph.nodes.length };
-  }
-  if (target === 'archived_list') {
-    const specs = store.archivedSpecs();
-    const fieldsOf = specFieldsOf(store);
-    return { shown: applyView(specs.map((spec) => fieldsOf(spec)), view, FIELDS.spec).items.length, total: specs.length };
-  }
-  if (target === 'activity_list') {
-    const found = filterActivity(store.activity(), activity);
-    return { shown: applyView(found.map((entry) => activityFields(entry)), view, FIELDS.activity).items.length, total: found.length };
-  }
-  return held(target, view);
-}
-
-/**
- * The line above each list that a `data` change (`changes`) views, by target: "Showing 4 of 31: <the view in words>",
- * or, for a list in `showAll`, "Showing all 31 (not applied: <the view in words>)". A view that hides every item also
- * has `<target>_empty`, the message shown in place of the blank list; a list that is empty by itself has its own
- * message there (the graph's, or one a `set` change gives), since its `emptyText` is bound to it. `screens` reads the
- * saved screens, `held` counts the lists that are not in the store. No model is called.
- */
-export function viewLines(
-  store: Store,
-  changes: Array<{ op: string }>,
-  showAll: ReadonlySet<string> = new Set(),
-  activity: ActivityView = DEFAULT_ACTIVITY_VIEW,
-  steps: StepsFilter = DEFAULT_STEPS_FILTER,
-  screens: () => ScreenEntry[] = () => [],
-  held: HeldCount = () => undefined,
-): JsonObject {
-  const lines: JsonObject = {};
-  for (const change of activeViews(changes)) {
-    // The list's own message: the last `set` of its `emptyText`, else the one it is built with.
-    let own: unknown = change.target === 'dependencies_graph' ? GRAPH_EMPTY : undefined;
-    for (const other of changes as Array<{ op: string; target?: string; props?: Record<string, unknown> }>) {
-      if (other.op === 'set' && other.target === change.target && other.props?.emptyText !== undefined) own = other.props.emptyText;
-    }
-    const count = viewCount(store, change.view, change.target, activity, steps, screens, held);
-    // Without a count (the rows are being read) only the list's own message is left.
-    if (!count) {
-      if (own !== undefined) lines[`${change.target}_empty`] = String(own);
-      continue;
-    }
-    const words = describeView(change.view);
-    const all = showAll.has(change.target);
-    lines[change.target] = all ? `Showing all ${count.total} (not applied: ${words})` : `Showing ${count.shown} of ${count.total}: ${words}`;
-    if (!all && count.shown === 0 && count.total > 0) lines[`${change.target}_empty`] = `The view hides all ${count.total} items. Show all lists them.`;
-    else if ((all ? count.total : count.shown) === 0 && own !== undefined) lines[`${change.target}_empty`] = String(own);
-  }
-  return lines;
-}
-
 export function runData(store: Store): JsonObject {
   return { summary: describeRun(store.runs().at(-1), store) };
 }
 
-/**
- * The count of each column. A column whose view hides specs says "4 of 31 shown", and the limit of the column still
- * counts all of its specs: "4 of 31 shown · limit 31/3".
- */
-export function countData(store: Store, mode: DoneMode = DEFAULT_DONE_MODE, now: number = Date.now(), changes: Array<{ op: string }> = []): JsonObject {
+/** The count of each column, with its limit when it has one. */
+export function countData(store: Store, mode: DoneMode = DEFAULT_DONE_MODE, now: number = Date.now()): JsonObject {
   const counts: JsonObject = {};
-  const columns = shownByColumn(store, mode, now, changes);
+  const columns = shownByColumn(store, mode, now);
   for (const column of store.flow.columns) {
-    const { shown, total, viewed } = columns.get(column.id)!;
-    if (viewed && shown.length < total) counts[column.id] = `${shown.length} of ${total} shown${column.wipLimit ? ` · limit ${total}/${column.wipLimit}` : ''}`;
+    const { shown, total } = columns.get(column.id)!;
     // A closing column says how many of its specs are shown, e.g. "50 of 212".
-    else if (column.closes) counts[column.id] = `${shown.length} of ${total}`;
+    if (column.closes) counts[column.id] = `${shown.length} of ${total}`;
     else counts[column.id] = column.wipLimit ? `${total}/${column.wipLimit}` : String(total);
   }
   return counts;
 }
-
-/** The fields of a row of the flow rules (`FIELDS.flowRule`): the row the Flow tab binds, with the number of its targets. */
-export const flowRuleFields = (rule: { id: string; title: string; restrict: boolean; targets: string[]; criteria: boolean }): Record<string, unknown> => ({
-  id: rule.id,
-  title: rule.title,
-  restrict: rule.restrict,
-  targetCount: rule.targets.length,
-  criteria: rule.criteria,
-});
 
 /** The rows of the flow rules editor, one per column. */
 function flowRuleRows(store: Store): Array<{ id: string; title: string; restrict: boolean; targets: string[]; criteria: boolean }> {
@@ -441,20 +238,14 @@ function flowRuleRows(store: Store): Array<{ id: string; title: string; restrict
   }));
 }
 
-/** What the Flow tab says while the view of its columns sorts them. */
-export const FLOW_SORTED_NOTE = 'The list is sorted by the view, so ↑ and ↓ are off.';
-
 /**
- * The Flow tab. `columns` is always the whole flow in its saved order: the tab's buttons send it back. With a `data`
- * change on `flow_list` (`changes`), `order` (positions in `columns`) and `shown` (ids) say which columns the list
- * draws, in the order of the view; `upOff` and `downOff` of a column switch its ↑ and ↓ off.
+ * The Flow tab. `columns` is the whole flow in its saved order: the tab's buttons send it back. `order` (positions in
+ * `columns`) and `shown` (ids) say which columns the list draws; `upOff` and `downOff` of a column switch its ↑ and ↓
+ * off.
  */
-export function flowData(store: Store, changes: Array<{ op: string }> = []): JsonObject {
+export function flowData(store: Store): JsonObject {
   const checks = store.flow.checks;
   const columns = store.flow.columns;
-  const drawn = viewList(columns, changes, 'flow_list', 'flowColumn', flowColumnFields);
-  // A sort on a field that is gone is skipped, as in `applyView`: the list is then not sorted.
-  const sorted = viewOf(changes, 'flow_list')?.sort?.some((entry) => FIELDS.flowColumn.some((field) => field.name === entry.field)) === true;
   // One command per line; a command with an argument that holds a space is written as a JSON list.
   const lines = (commands: string[][] = []): string => commands.map((c) => (c.some((arg) => /\s/.test(arg)) ? JSON.stringify(c) : c.join(' '))).join('\n');
   return {
@@ -467,15 +258,13 @@ export function flowData(store: Store, changes: Array<{ op: string }> = []): Jso
         ? `Install: ${lines(checks.install).split('\n').filter(Boolean).join('; ') || 'none'}. Checks: ${lines(checks.commands).split('\n').filter(Boolean).join('; ') || 'none'}. Time limit ${checks.timeoutSeconds} seconds per command.`
         : 'No checks are declared: an agent with the run tool publishes without any check.',
     },
-    // A `data` change on `flow_rules_list` keeps some of the rows; saving the rules keeps the rules of the others.
-    rules: viewList(flowRuleRows(store), changes, 'flow_rules_list', 'flowRule', flowRuleFields),
-    order: drawn.map((column) => columns.indexOf(column)),
-    shown: drawn.map((column) => column.id),
-    sortNote: sorted ? FLOW_SORTED_NOTE : '',
+    rules: flowRuleRows(store),
+    order: columns.map((_column, index) => index),
+    shown: columns.map((column) => column.id),
     columns: columns.map((column) => ({
       id: column.id,
-      upOff: sorted || column === drawn[0] ? 'off' : '',
-      downOff: sorted || column === drawn.at(-1) ? 'off' : '',
+      upOff: column === columns[0] ? 'off' : '',
+      downOff: column === columns.at(-1) ? 'off' : '',
       title: column.title,
       agentSel: [column.agent ?? 'none'],
       wip: column.wipLimit ? String(column.wipLimit) : '',
@@ -488,9 +277,9 @@ export function flowData(store: Store, changes: Array<{ op: string }> = []): Jso
   };
 }
 
-/** The Agents tab; with a `data` change on `agents_list` (`changes`), the agents its view keeps, in its order. */
-export function agentData(store: Store, changes: Array<{ op: string }> = []): Json {
-  return viewList(store.agents(), changes, 'agents_list', 'agent', agentFields).map((agent) => ({
+/** The Agents tab. */
+export function agentData(store: Store): Json {
+  return store.agents().map((agent) => ({
     name: agent.name,
     description: agent.description || 'No description.',
     tools: agent.tools.length > 0 ? `tools: ${agent.tools.join(', ')}` : 'no tools',
@@ -516,11 +305,8 @@ export const DEFAULT_ACTIVITY_VIEW: ActivityView = { text: '', shown: ACTIVITY_P
  * The Activity tab: the lines that match the filter, newest first, as many as `view.shown`; the count line
  * ("60 of 187 lines": shown, and matching); and `showMore`, one item while matching lines are left to show.
  */
-export function logData(store: Store, view: ActivityView = DEFAULT_ACTIVITY_VIEW, changes: Array<{ op: string }> = []): JsonObject {
-  const found = filterActivity(store.activity(), view);
-  // A `data` change on `activity_list` is applied to the lines the filter keeps, before the page is cut.
-  const custom = viewOf(changes, 'activity_list');
-  const matching = custom ? applyView(found.map((entry) => ({ ...activityFields(entry), entry })), custom, FIELDS.activity).items.map((item) => item.entry) : found;
+export function logData(store: Store, view: ActivityView = DEFAULT_ACTIVITY_VIEW): JsonObject {
+  const matching = filterActivity(store.activity(), view);
   const shown = matching.slice(0, view.shown);
   return {
     rows: shown.map((entry) => {
@@ -721,37 +507,11 @@ export function stepsData(view: StepsView): JsonObject {
  * an empty ledger), the empty-state sentence (empty with steps), the rows, newest first, and `last`, the newest row
  * alone, for the answer form. Read from the step ledger.
  */
-export function historyData(store: Store, specId: string, traceUrl: ((traceId: string) => string) | undefined, changes: Array<{ op: string }> = []): JsonObject {
+export function historyData(store: Store, specId: string, traceUrl: ((traceId: string) => string) | undefined): JsonObject {
   const history = specHistory(store.steps(), specId);
-  const all = history.rows.map((row) => historyRowData(row, traceUrl));
-  // A `data` change on `history_rows` views the rows; `last`, for the answer form, is always the newest step.
-  const rows = viewList(history.rows, changes, 'history_rows', 'historyRow', historyRowFields).map((row) => historyRowData(row, traceUrl));
-  return { totals: history.totals ? totalsLine(history.totals) : '', since: history.since, empty: history.empty, rows, last: all.slice(0, 1) };
+  const rows = history.rows.map((row) => historyRowData(row, traceUrl));
+  return { totals: history.totals ? totalsLine(history.totals) : '', since: history.since, empty: history.empty, rows, last: rows.slice(0, 1) };
 }
-
-/** The fields of a row of the History section (`FIELDS.historyRow`). */
-export const historyRowFields = (row: HistoryRow): Record<string, unknown> => ({
-  time: row.time,
-  agent: row.agent,
-  column: row.column,
-  outcome: row.outcome,
-  duration: row.duration,
-  reason: row.reason,
-  traceId: row.traceId,
-});
-
-/** The fields of a row of a spec's Traces section (`FIELDS.issueTrace`), read from the row as the panel gets it. */
-export const traceRowFields = (row: JsonObject): Record<string, unknown> => ({
-  time: row.time,
-  step: row.step,
-  outcome: row.outcome,
-  duration: row.duration,
-  cost: row.cost,
-  traceId: row.traceId,
-});
-
-/** The rows of a spec's Traces section with the view of `traces_list` applied; the rows as they were without one. The Langfuse panel's list is another component. */
-export const viewTraceRows = (rows: JsonObject[], changes: Array<{ op: string }>): JsonObject[] => viewList(rows, changes, 'traces_list', 'issueTrace', traceRowFields);
 
 /** What the Health panel shows before any check has run in this workspace. */
 export const HEALTH_NOT_CHECKED = 'Not checked yet.';

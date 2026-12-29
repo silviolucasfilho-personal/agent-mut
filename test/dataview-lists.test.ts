@@ -2,32 +2,22 @@ import assert from 'node:assert/strict';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
-import { agentData, agentFields, flowColumnFields, flowData, flowRuleFields, historyRowFields, screenFields, traceNodeFields, traceRowFields, traceView } from '../src/agents/views/data.ts';
-import { insightsSectionFields } from '../src/agents/views/insights.ts';
-import type { InsightsSection } from '../src/agents/views/insights.ts';
-import { FIELDS, applyTreeView, applyView, dataTarget, validateView } from '../src/core/dataview.ts';
-import type { DataChange, DataView } from '../src/core/dataview.ts';
-import { defaultFlow } from '../src/core/flow.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
-import { DEFAULT_STEPS_FILTER, buildStepsView, stepFields } from '../src/core/stepsView.ts';
+import { DEFAULT_STEPS_FILTER, buildStepsView } from '../src/core/stepsView.ts';
 import { Store } from '../src/core/store.ts';
 import { ViewStore, viewsDir } from '../src/core/views.ts';
-import type { ScreenEntry } from '../src/core/views.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
-import type { TreeNode } from '../src/langfuse-commands.ts';
 import type { Observation } from '../src/langfuse-read.ts';
 import { createApp } from '../src/server.ts';
-import { historyRow, specHistory } from '../src/core/specHistory.ts';
+import { specHistory } from '../src/core/specHistory.ts';
 import { surfacesOf } from '../src/a2ui/markdown.ts';
 import { GRAPH_EMPTY } from '../src/agents/views/data.ts';
 import { FakeLangfuseReader, NoModelLlm, RecordingLangfuse, anyProgram, settle, tempProject, workspace } from './helpers.ts';
 import { writeCustomization } from './owner-files.ts';
 import { written } from './written.ts';
 
-// Part 2b: the Steps list, the Agents and Flow lists, the Screens list and the trace tree.
-const dataChange = (view: DataView, target: string, prop = 'children'): DataChange => ({ op: 'data', target, prop, view });
-/** Why the list `target` cannot show `view`; empty when it can. */
-const refusedOf = (view: DataView, target: string): string => validateView(view, FIELDS[dataTarget(target)!.kind])[0] ?? '';
+// Stored views of the lists of the tabs and panels, which nothing applies.
+const dataChange = (view: Record<string, unknown>, target: string, prop = 'children') => ({ op: 'data', target, prop, view });
 const step = (agent: string, seconds: number, outcome: StepEntry['outcome'], time: string): StepEntry => ({
   kind: 'step',
   time,
@@ -49,101 +39,6 @@ const entries = [
   step('a2', 10, 'done', '2026-01-01T11:00:00.000Z'),
   step('a3', 20, 'failed', '2026-01-01T12:00:00.000Z'),
 ];
-const leaf = (label: string, detail = '', children: TreeNode[] = []): TreeNode => ({ id: label, label, detail, children });
-
-const published = (kind: keyof typeof FIELDS, record: Record<string, unknown>): void => {
-  assert.ok(FIELDS[kind].length > 0, kind);
-  for (const field of FIELDS[kind]) {
-    assert.ok(field.meaning.length > 0, `${kind}.${field.name} has a meaning`);
-    assert.ok(field.name in record, `${kind}.${field.name}`);
-  }
-};
-
-test('every published field of a step, an agent, a flow column, a saved screen and a trace node is on a real item', () => {
-  published('step', stepFields(entries[0]!));
-  published('agent', agentFields(new Store(tempProject()).agents()[0]!));
-  published('flowColumn', flowColumnFields(defaultFlow().columns[0]!));
-  const saved: ScreenEntry = { id: 'x', name: 'N', source: 'ask', savedAt: '2026-01-01T00:00:00.000Z', components: [] };
-  published('screen', screenFields(saved));
-  published('traceNode', traceNodeFields(leaf('root'), 0));
-});
-
-test('a view filters, sorts and limits the Steps list, and the total and the summary follow it', () => {
-  const agents = (view?: DataView): string[] => buildStepsView(entries, DEFAULT_STEPS_FILTER, 50, view).rows.map((row) => row.agent);
-  assert.deepEqual(agents().sort(), ['a1', 'a2', 'a3']);
-  const view: DataView = { filter: { field: 'outcome', op: 'ne', value: 'failed' }, sort: [{ field: 'seconds', direction: 'asc' }] };
-  assert.deepEqual(agents(view), ['a2', 'a1']);
-  assert.deepEqual(agents({ ...view, limit: 1 }), ['a2']);
-  assert.deepEqual(agents({ sort: [{ field: 'cost', direction: 'desc' }], limit: 2 }), ['a1', 'a3']);
-  const shown = buildStepsView(entries, DEFAULT_STEPS_FILTER, 50, view);
-  assert.equal(shown.total, 2);
-  assert.match(shown.summary, /^2 of /);
-});
-
-test('a view filters, sorts and limits the Agents list, the Flow columns and the Screens list', () => {
-  const store = new Store(tempProject());
-  const named = agentData(store, [dataChange({ sort: [{ field: 'name', direction: 'desc' }], limit: 1 }, 'agents_list')]) as Array<{ name: string }>;
-  assert.equal(named.length, 1);
-  assert.equal(named[0]!.name, store.agents().map((agent) => agent.name).sort().at(-1));
-  const closing = store.flow.columns.filter((column) => column.closes).length;
-  assert.ok(closing > 0 && closing < store.flow.columns.length);
-  const viewed = flowData(store, [dataChange({ filter: { field: 'closes', op: 'eq', value: true } }, 'flow_list')]) as { columns: unknown[]; order: number[] };
-  assert.equal(viewed.order.length, closing);
-  // The list the buttons send back is always the whole flow.
-  assert.equal(viewed.columns.length, store.flow.columns.length);
-
-  const saved = (name: string, source: 'ask' | 'chat', savedAt: string): ScreenEntry => ({ id: name, name, source, savedAt, components: [] });
-  const screens = [saved('b', 'ask', '2026-01-02T00:00:00.000Z'), saved('a', 'chat', '2026-01-03T00:00:00.000Z'), saved('c', 'ask', '2026-01-01T00:00:00.000Z')];
-  const names = (view: DataView): string[] => applyView(screens.map((entry) => ({ ...screenFields(entry), entry })), view, FIELDS.screen).items.map((item) => item.entry.name);
-  assert.deepEqual(names({ filter: { field: 'source', op: 'eq', value: 'the Ask box' }, sort: [{ field: 'name', direction: 'desc' }] }), ['c', 'b']);
-  assert.deepEqual(names({ sort: [{ field: 'savedAt', direction: 'desc' }], limit: 1 }), ['a']);
-});
-
-const tree = (): TreeNode[] => [
-  leaf('root', '', [leaf('agent', '', [leaf('generation', 'x')]), leaf('other'), leaf('zeta', '', [leaf('generation two', 'y')])]),
-];
-const labels = (nodes: TreeNode[]): unknown[] => nodes.map((node) => (node.children.length === 0 ? node.label : [node.label, labels(node.children)]));
-const viewTree = (view: DataView, nodes = tree()): TreeNode[] => applyTreeView(nodes, view, FIELDS.traceNode, traceNodeFields).nodes;
-
-test('a view on a tree keeps the parents of the kept items, sorts among siblings, and the limit counts only matches', () => {
-  const match: DataView = { filter: { field: 'label', op: 'contains', value: 'generation' } };
-  assert.deepEqual(labels(viewTree(match)), [['root', [['agent', ['generation']], ['zeta', ['generation two']]]]]);
-  assert.deepEqual(labels(viewTree({ ...match, sort: [{ field: 'label', direction: 'desc' }] })), [['root', [['zeta', ['generation two']], ['agent', ['generation']]]]]);
-  // The limit counts the matching items (one), not the parents kept for them (two).
-  assert.deepEqual(labels(viewTree({ ...match, limit: 1 })), [['root', [['agent', ['generation']]]]]);
-  assert.deepEqual(labels(viewTree({ filter: { field: 'detail', op: 'eq', value: 'y' } })), [['root', [['zeta', ['generation two']]]]]);
-  assert.deepEqual(labels(viewTree({ filter: { field: 'depth', op: 'eq', value: 0 } })), ['root']);
-  assert.deepEqual(viewTree({ filter: { field: 'label', op: 'eq', value: 'nothing' } }), []);
-  // The input is not changed, and a view of nothing is the tree as it was.
-  const original = tree();
-  viewTree(match, original);
-  assert.deepEqual(original, tree());
-  assert.deepEqual(viewTree({}), tree());
-  // Two nodes with the same id are both kept: the parents are followed by position in the tree, not by id.
-  const twins = [leaf('root', '', [leaf('same', 'p'), leaf('same', 'q', [leaf('child', 'q')])])];
-  assert.deepEqual(labels(viewTree({ filter: { field: 'detail', op: 'eq', value: 'q' } }, twins)), [['root', [['same', ['child']]]]]);
-  assert.deepEqual(labels(viewTree({ filter: { field: 'label', op: 'eq', value: 'same' } }, twins)), [['root', ['same', 'same']]]);
-});
-
-test('traceView gives the viewed nodes for a change on the trace tree, and nothing without one', () => {
-  assert.deepEqual(traceView(tree(), []), {});
-  const viewed = traceView(tree(), [dataChange({ filter: { field: 'detail', op: 'eq', value: 'x' } }, 'trace_nodes', 'nodes')]) as { view: { nodes: TreeNode[] } };
-  assert.deepEqual(labels(viewed.view.nodes), [['root', [['agent', ['generation']]]]]);
-});
-
-test('a view with a field the kind of item does not publish is refused with a reason', () => {
-  const unknown: DataView = { filter: { field: 'color', op: 'eq', value: 'red' } };
-  assert.match(refusedOf(unknown, 'steps_rows'), /unknown field "color" \(use: time, agent, spec/);
-  assert.match(refusedOf({ sort: [{ field: 'color', direction: 'asc' }] }, 'agents_list'), /unknown field "color"/);
-  assert.match(refusedOf(unknown, 'flow_list'), /unknown field "color"/);
-  assert.match(refusedOf(unknown, 'screens_rows'), /unknown field "color"/);
-  assert.match(refusedOf(unknown, 'trace_nodes'), /unknown field "color" \(use: label, detail, depth, childCount\)/);
-  // A field of another kind is unknown too: a step has no `label`.
-  assert.match(refusedOf({ filter: { field: 'label', op: 'eq', value: 'x' } }, 'steps_rows'), /unknown field "label"/);
-  assert.equal(refusedOf({ filter: { field: 'outcome', op: 'eq', value: 'done' } }, 'steps_rows'), '');
-  assert.equal(refusedOf({ limit: 3 }, 'trace_nodes'), '');
-  assert.equal(dataTarget('trace_nodes')!.prop, 'nodes');
-});
 
 type StepsData = { steps: { rows: Array<{ agent: string }> }; viewLines?: unknown };
 const stepsOf = (data: unknown): StepsData => data as StepsData;
@@ -193,30 +88,6 @@ test('a stored view of the Screens list is not applied: every saved screen is li
   assert.equal(model.calls, 0);
 });
 
-// Part 2c: the Insights sections, the flow rules, the traces of a spec and its run history.
-test('every published field of an Insights section, a flow rule, a trace row and a history row is on a real item', () => {
-  const section: InsightsSection = { title: 'Totals', lines: ['Steps: 1'], links: [], charts: [] };
-  published('insightsSection', insightsSectionFields(section));
-  published('flowRule', flowRuleFields({ id: 'a', title: 'A', restrict: true, targets: ['b'], criteria: false }));
-  published('issueTrace', traceRowFields({ traceId: 't1', time: '2026-01-01 10:00:00', step: 'move-card', outcome: 'done', duration: '2.0s' }));
-  published('historyRow', historyRowFields(historyRow(entries[0]!)));
-});
-
-test('a view with a field the new lists do not publish is refused with a reason, and the other lists stay out', () => {
-  const refused = (target: string): string => refusedOf({ filter: { field: 'color', op: 'eq', value: 'red' } }, target);
-  assert.match(refused('insights_sections'), /unknown field "color" \(use: title, text, lineCount, linkCount\)/);
-  assert.match(refused('flow_rules_list'), /unknown field "color" \(use: id, title, restrict, targetCount, criteria\)/);
-  assert.match(refused('traces_list'), /unknown field "color" \(use: time, step, outcome, duration, cost, traceId\)/);
-  assert.match(refused('history_rows'), /unknown field "color" \(use: time, agent, column, outcome, duration, reason, traceId\)/);
-  // A field of another kind is unknown too: a section has no `outcome`.
-  assert.match(refusedOf({ sort: [{ field: 'outcome', direction: 'asc' }] }, 'insights_sections'), /unknown field "outcome"/);
-  assert.equal(refusedOf({ filter: { field: 'outcome', op: 'eq', value: 'done' }, limit: 3 }, 'traces_list'), '');
-  // Left out on purpose: the health rows, the chat history, the Langfuse panel's lists and the dependency pickers.
-  for (const id of ['health_rows', 'chat_history', 'langfuse_traces', 'langfuse_prompts', 'deps_candidates', 'deps_selected']) {
-    assert.equal(dataTarget(id), undefined, id);
-  }
-});
-
 type InsightsData = { insights: { sections: Array<{ title: string; lines: Array<{ steps: unknown[] }> }> } };
 
 test('a stored view of the Insights sections is not applied: every section is there, with its Show steps buttons, and no model call', async () => {
@@ -236,7 +107,7 @@ test('a stored view of the Insights sections is not applied: every section is th
   assert.equal(store.steps().length, entries.length);
 });
 
-const hideAll = (field: string, target: string): DataChange => dataChange({ filter: { field, op: 'eq', value: 'none such' } }, target);
+const hideAll = (field: string, target: string) => dataChange({ filter: { field, op: 'eq', value: 'none such' } }, target);
 type Lines = { viewLines?: unknown };
 
 test('a stored view that would hide every Insights section hides none', async () => {
@@ -344,7 +215,7 @@ test('a stored view of the run history of a spec is not applied; the answer form
   const before = JSON.stringify([store.specs(), store.flow]);
   dashboard.openSpec(spec.id);
   const history = (): { rows: Array<{ agent: string }>; last: Array<{ agent: string }> } => (surfaces.data(EDITOR_SURFACE) as { history: { rows: Array<{ agent: string }>; last: Array<{ agent: string }> } }).history;
-  const all = (): string[] => specHistory(store.steps(), spec.id).rows.map((row) => historyRowFields(row).agent as string);
+  const all = (): string[] => specHistory(store.steps(), spec.id).rows.map((row) => row.agent);
   assert.equal(history().rows.length, 3);
   assert.deepEqual(history().rows.map((row) => row.agent), all());
   assert.deepEqual(history().last.map((row) => row.agent), ['a3']);

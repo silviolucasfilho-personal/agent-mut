@@ -8,13 +8,13 @@ import type { Component, Json } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { movedColumns } from '../src/agents/actions/flow.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
-import type { DataChange, DataView } from '../src/core/dataview.ts';
+import type { DataView } from '../src/core/dataview.ts';
 import type { Column } from '../src/core/flow.ts';
 import { Store } from '../src/core/store.ts';
 import { settle, tempProject, workspace } from './helpers.ts';
 import { writeCustomization } from './owner-files.ts';
 
-const dataChange = (view: DataView, target: string): DataChange => ({ op: 'data', target, prop: 'children', view });
+const dataChange = (view: DataView, target: string) => ({ op: 'data', target, prop: 'children', view });
 const titled = (...titles: string[]): DataView => ({ filter: { field: 'title', op: 'in', value: titles } });
 
 const EIGHT: Column[] = [
@@ -32,7 +32,7 @@ const HALF = titled('B', 'D', 'F', 'G');
 const FOUR: Column[] = ['A', 'B', 'C', 'D'].map((title) => ({ id: title.toLowerCase(), title }));
 
 /** A workspace with `columns`, one spec in each, and a stored view of the Flow tab with `changes`. */
-async function flowSpace(columns: Column[], changes: DataChange[]) {
+async function flowSpace(columns: Column[], changes: unknown[]) {
   const dir = tempProject();
   const seed = new Store(dir);
   seed.saveAgent({ name: 'judge', description: 'Criticizes.', instructions: 'Judge it.', tools: ['read'], role: 'critic', dirty: true });
@@ -49,7 +49,7 @@ async function flowSpace(columns: Column[], changes: DataChange[]) {
 
 const appOf = (surfaces: Surfaces) => surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === APP_SURFACE)!;
 const component = (surfaces: Surfaces, id: string): Component | undefined => appOf(surfaces).components.find((one) => one.id === id);
-type FlowModel = { columns: Array<{ id: string; upOff: string; downOff: string }>; shown: string[]; order: number[]; sortNote: string };
+type FlowModel = { columns: Array<{ id: string; upOff: string; downOff: string }>; shown: string[]; order: number[] };
 const flowOf = (surfaces: Surfaces): FlowModel => (appOf(surfaces).dataModel as unknown as { flow: FlowModel }).flow;
 const linesOf = (surfaces: Surfaces): unknown => (appOf(surfaces).dataModel as unknown as { viewLines?: unknown }).viewLines;
 
@@ -155,7 +155,6 @@ test('↑ is off on the first column and ↓ on the last, also with a stored sor
   const sorted = await flowSpace(EIGHT, [dataChange({ sort: [{ field: 'title', direction: 'desc' }] }, 'flow_list')]);
   const off = (prop: 'upOff' | 'downOff'): string[] => flowOf(sorted.surfaces).columns.filter((row) => row[prop] === 'off').map((row) => row.id);
   assert.deepEqual([off('upOff'), off('downOff')], [['a'], ['h']]);
-  assert.equal(flowOf(sorted.surfaces).sortNote, '');
   const { markdown } = renderMarkdown(appOf(sorted.surfaces), { tab: 'Flow', actions: true });
   assert.match(markdown, /\[↑ \(disabled\)\]/);
   assert.ok(markdown.indexOf('**Column:** A') < markdown.indexOf('**Column:** H'), 'drawn in the order of the flow');

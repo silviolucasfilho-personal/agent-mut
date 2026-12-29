@@ -5,9 +5,9 @@ import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
-import { activityFields, specFieldsOf } from '../src/agents/views/data.ts';
-import { FIELDS, MAX_CONDITIONS, applyGraphView, applyView, dataTarget, describeView, validateView } from '../src/core/dataview.ts';
-import type { DataChange, DataView, Filter } from '../src/core/dataview.ts';
+import { specFieldsOf } from '../src/agents/views/data.ts';
+import { FIELDS, MAX_CONDITIONS, applyView, validateView } from '../src/core/dataview.ts';
+import type { DataView, Filter } from '../src/core/dataview.ts';
 import { defaultFlow } from '../src/core/flow.ts';
 import { dependencyGraph } from '../src/core/select.ts';
 import { Store } from '../src/core/store.ts';
@@ -17,7 +17,6 @@ import { writeCustomization } from './owner-files.ts';
 
 const spec = (id: string, dependencies?: string[]): Spec => ({ id, title: `Spec ${id}`, body: '', column: 'plan', dirty: false, updatedAt: '2025-01-01T00:00:00.000Z', pendingComments: [], dependencies });
 const graphOf = (specs: Spec[]) => dependencyGraph(specs, defaultFlow());
-const fields = FIELDS.graphNode;
 const items = [
   { id: 's1', title: 'Alpha', n: 3, ok: true, note: 'x' },
   { id: 's2', title: 'beta', n: 1, ok: false, note: '' },
@@ -31,16 +30,15 @@ const itemFields = [
   { name: 'note', type: 'text' as const, meaning: '' },
 ];
 const ids = (view: DataView): string[] => applyView(items, view, itemFields).items.map((item) => item.id);
-const dataChange = (view: DataView, target = 'dependencies_graph', prop = 'nodes'): DataChange => ({ op: 'data', target, prop, view });
+const dataChange = (view: DataView, target = 'dependencies_graph', prop = 'nodes') => ({ op: 'data', target, prop, view });
 const hasDependency: Filter = { any: [{ field: 'dependencyCount', op: 'gt', value: 0 }, { field: 'dependentCount', op: 'gt', value: 0 }] };
 
-test('graph nodes count their dependencies and dependents, and every registry field is on a real node', () => {
+test('graph nodes count their dependencies and dependents', () => {
   const { nodes } = graphOf([spec('s1', ['s2', 's9']), spec('s2'), spec('s3', ['s2'])]);
   const count = (id: string) => nodes.find((node) => node.id === id)!;
   assert.deepEqual([count('s1').dependencyCount, count('s1').dependentCount], [2, 0]);
   assert.deepEqual([count('s2').dependencyCount, count('s2').dependentCount], [0, 2]);
   assert.deepEqual([count('s9').dependencyCount, count('s9').dependentCount], [0, 1]);
-  for (const field of fields) assert.ok(field.name in count('s1'), field.name);
 });
 
 test('applyView filters with all the operators, all / any / not', () => {
@@ -77,61 +75,23 @@ test('applyView skips a condition or a sort on a field that is gone, and counts 
   assert.deepEqual(applyView(items, { filter: { field: 'gone', op: 'eq', value: 1 } }, itemFields), { items, skipped: 1 });
 });
 
-test('the owner\'s example: only specs with a dependency or a dependent, and the arrows between them', () => {
-  const graph = graphOf([spec('s1', ['s2']), spec('s2'), spec('s3'), spec('s4', ['s2'])]);
-  const shown = applyGraphView(graph, { filter: hasDependency });
-  assert.deepEqual(shown.nodes.map((node) => node.id), ['s1', 's2', 's4']);
-  assert.deepEqual(shown.edges.map((edge) => `${edge.from}>${edge.to}`), ['s1>s2', 's4>s2']);
-  assert.equal(graph.nodes.length, 4);
-});
-
-test('a filter drops the edges that lose an end, and withNeighbors keeps the specs one step away', () => {
-  const graph = graphOf([spec('s1', ['s2']), spec('s2', ['s3']), spec('s3'), spec('s4')]);
-  const view: DataView = { filter: { field: 'id', op: 'eq', value: 's2' } };
-  const alone = applyGraphView(graph, view);
-  assert.deepEqual(alone.nodes.map((node) => node.id), ['s2']);
-  assert.deepEqual(alone.edges, []);
-  const near = applyGraphView(graph, { ...view, withNeighbors: true });
-  assert.deepEqual(near.nodes.map((node) => node.id).sort(), ['s1', 's2', 's3']);
-  assert.equal(near.edges.length, 2);
-});
-
-test('withNeighbors goes one step only, whatever the order of the edges', () => {
-  // A chain s1 > s2 > s3 > s4: only s1 matches, so only s2 joins it.
-  const graph = graphOf([spec('s1', ['s2']), spec('s2', ['s3']), spec('s3', ['s4']), spec('s4')]);
-  const view: DataView = { filter: { field: 'id', op: 'eq', value: 's1' }, withNeighbors: true };
-  for (const edges of [graph.edges, [...graph.edges].reverse()]) {
-    const near = applyGraphView({ nodes: graph.nodes, edges }, view);
-    assert.deepEqual(near.nodes.map((node) => node.id).sort(), ['s1', 's2']);
-    assert.deepEqual(near.edges.map((edge) => `${edge.from}>${edge.to}`), ['s1>s2']);
-  }
-  // From the other end of the chain: s4 matches, so only s3 joins it.
-  const end = applyGraphView(graph, { filter: { field: 'id', op: 'eq', value: 's4' }, withNeighbors: true });
-  assert.deepEqual(end.nodes.map((node) => node.id).sort(), ['s3', 's4']);
-});
-
-test('validateView refuses unknown fields and operators, a big limit and deep or big filters; only some lists can show a view', () => {
-  const refused = (view: unknown, target = 'dependencies_graph'): string => validateView(view, FIELDS[dataTarget(target)!.kind])[0] ?? '';
+test('validateView refuses unknown fields and operators, a big limit and deep or big filters', () => {
+  const refused = (view: unknown): string => validateView(view, FIELDS.spec)[0] ?? '';
   assert.equal(refused({ filter: hasDependency, sort: [{ field: 'title', direction: 'asc' }], limit: 10, withNeighbors: true }), '');
+  assert.equal(refused({ sort: [{ field: 'cost', direction: 'desc' }] }), '');
   assert.match(refused({ filter: { field: 'color', op: 'eq', value: 'red' } }), /unknown field "color"/);
   assert.match(refused({ sort: [{ field: 'color', direction: 'asc' }] }), /unknown field "color"/);
   assert.match(refused({ filter: { field: 'title', op: 'matches', value: '.*' } }), /unknown operator "matches"/);
   assert.match(refused({ limit: 501 }), /limit must be/);
   assert.match(refused({ limit: 1.5 }), /limit must be/);
   assert.match(refused({ filter: { field: 'title', op: 'gt', value: 'a' } }), /number and date/);
-  assert.match(refused({ filter: { field: 'cycle', op: 'contains', value: 'a' } }), /contains/);
+  assert.match(refused({ filter: { field: 'inCycle', op: 'contains', value: 'a' } }), /contains/);
   assert.match(refused({ filter: { field: 'dependencyCount', op: 'eq', value: 'two' } }), /number value/);
-  assert.match(refused({ filter: { not: { not: { not: { not: { not: { field: 'cycle', op: 'eq', value: true } } } } } } }), /nested deeper/);
-  const many: Filter = { any: Array.from({ length: MAX_CONDITIONS + 1 }, () => ({ field: 'cycle', op: 'eq' as const, value: true })) };
+  assert.match(refused({ filter: { not: { not: { not: { not: { not: { field: 'inCycle', op: 'eq', value: true } } } } } } }), /nested deeper/);
+  const many: Filter = { any: Array.from({ length: MAX_CONDITIONS + 1 }, () => ({ field: 'inCycle', op: 'eq' as const, value: true })) };
   assert.match(refused({ filter: many }), /more than/);
-  assert.equal(dataTarget('board_column_plan')!.prop, 'children');
-  assert.equal(dataTarget('dependencies_graph')!.prop, 'nodes');
-  assert.equal(dataTarget('flow_tab'), undefined);
-  assert.equal(refused({ sort: [{ field: 'cost', direction: 'desc' }] }, 'board_column_plan'), '');
-  assert.match(refused({ filter: { field: 'color', op: 'eq', value: 'red' } }, 'archived_list'), /unknown field "color"/);
-  assert.match(refused({ sort: [{ field: 'color', direction: 'asc' }] }, 'activity_list'), /unknown field "color"/);
   // A view whose field is gone is accepted where unknown fields are not checked, to be skipped when applied.
-  assert.deepEqual(validateView({ filter: { field: 'color', op: 'eq', value: 'red' } }, fields, false), []);
+  assert.deepEqual(validateView({ filter: { field: 'color', op: 'eq', value: 'red' } }, FIELDS.spec, false), []);
 });
 
 // The end to end part: a workspace with specs that depend on each other, and stored views of its lists, which nothing
@@ -148,16 +108,13 @@ const shownNodes = (surfaces: Surfaces): string[] => {
 type AppData = { board: Record<string, Array<{ id: string }>>; counts: Record<string, string>; archived: Array<{ id: string }>; log: { rows: Array<{ line: string }> }; status: string };
 const appData = (surfaces: Surfaces): AppData => surfaces.data(APP_SURFACE) as unknown as AppData;
 /** Stores a view of the screen `screen`, which nothing applies. */
-const storeView = (dir: string, screen: string, changes: DataChange[]): string => writeCustomization(join(dir, '.agent-mut'), screen, changes);
+const storeView = (dir: string, screen: string, changes: unknown[]): string => writeCustomization(join(dir, '.agent-mut'), screen, changes);
 const noModel = (): NoModelLlm => new NoModelLlm(() => assert.fail('the model was called'));
 
-test('every published field of a spec and of an activity entry is on a real item', () => {
+test('every published field of a spec is on a real item', () => {
   const store = new Store(tempProject());
   const record = specFieldsOf(store)(store.createSpec({ title: 'A' }));
   for (const field of FIELDS.spec) assert.ok(field.name in record, field.name);
-  const entry = activityFields({ time: '2025-01-01T00:00:00.000Z', agent: 'a', message: 'm', traceId: 't' });
-  for (const field of FIELDS.activity) assert.ok(field.name in entry, field.name);
-  assert.equal(entry.kind, 'step');
 });
 
 test('spec fields count dependencies and dependents, and read the cost of its steps', () => {
@@ -255,18 +212,4 @@ test('a stored view with a gone field puts no mark on the screen and writes noth
   assert.deepEqual(shownNodes(stored.surfaces), [a!.id, b!.id]);
   assert.equal(appOf(stored.surfaces).find((component) => component.id === 'sys_dependencies_mark_text'), undefined);
   assert.deepEqual(stored.store.activity().filter((entry) => entry.agent === 'screens' || entry.agent === 'views'), []);
-});
-
-// Part 3: the view in words.
-const DEPENDS = 'dependency count is more than 0 or dependent count is more than 0';
-
-test('describeView says the filter, the sort in order with direction, the limit and the neighbors', () => {
-  assert.equal(describeView({ filter: { field: 'dependencyCount', op: 'gt', value: 0 }, sort: [{ field: 'title', direction: 'asc' }] }), 'dependency count is more than 0, sorted by title');
-  assert.equal(describeView({ filter: hasDependency }), DEPENDS);
-  assert.equal(describeView({ sort: [{ field: 'cost', direction: 'desc' }, { field: 'title', direction: 'asc' }], limit: 10 }), 'sorted by cost descending, then title, first 10');
-  assert.equal(
-    describeView({ filter: { all: [{ field: 'inCycle', op: 'eq', value: false }, { any: [{ field: 'column', op: 'in', value: ['Review', 'Done'] }, { not: { field: 'issue', op: 'empty' } }] }] }, withNeighbors: true }),
-    'not in cycle and (column is one of Review, Done or not (issue is empty)), with the specs next to them',
-  );
-  assert.equal(describeView({}), 'no filter');
 });
