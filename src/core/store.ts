@@ -12,7 +12,7 @@ import type { Mark, Seen } from './conflict.ts';
 import { BLOCK_FIELDS } from '../github/block-merge.ts';
 import type { BlockBase } from '../github/block-merge.ts';
 import { readBlockFields } from '../github/spec-block.ts';
-import { defaultFlow, fallbackColumn, normalizeFlow } from './flow.ts';
+import { defaultFlow, fallbackColumn, normalizeFlow, switchedOffRefusal } from './flow.ts';
 import { Refusal } from './refusal.ts';
 import type { Flow } from './flow.ts';
 import { parseActivity } from './activity.ts';
@@ -966,12 +966,24 @@ export class Store extends EventEmitter {
     return issue === undefined ? this.getSpec(text) : this.specByIssue(Number(issue));
   }
 
-  createSpec(input: { title: string; body?: string; column?: string; issue?: number }): Spec {
+  /**
+   * Refuses to put a card into an inactive column. Every write of a card's column comes through `createSpec` or
+   * `saveSpec`; only what `arrived` through a sync or a rebuild is taken as it is.
+   */
+  private takesCard(columnId: string): void {
+    const refusal = switchedOffRefusal(this.flowValue, columnId);
+    if (refusal) throw new Refusal(refusal);
+  }
+
+  createSpec(input: { title: string; body?: string; column?: string; issue?: number }, { arrived = false } = {}): Spec {
+    const column = input.column ?? fallbackColumn(this.flowValue);
+    // Before the number is taken: a refusal writes nothing.
+    if (!arrived) this.takesCard(column);
     const spec: Spec = {
       id: `s${this.meta.nextSpec++}`,
       title: input.title,
       body: input.body ?? '',
-      column: input.column ?? fallbackColumn(this.flowValue),
+      column,
       issue: input.issue,
       dirty: true,
       updatedAt: new Date().toISOString(),
@@ -982,11 +994,13 @@ export class Store extends EventEmitter {
     return spec;
   }
 
-  saveSpec(spec: Spec): void {
+  saveSpec(spec: Spec, { arrived = false } = {}): void {
     if (!SAFE_ID.test(spec.id)) throw new Error(`Invalid spec id: ${spec.id}`);
     // The time a spec enters a closing column is recorded here, where every move passes; leaving the column clears it.
     const before = this.specMap.get(spec.id);
     if (before && before.column !== spec.column) {
+      // Only the column a card goes to counts: a card can always be saved where it is, and moved out.
+      if (!arrived) this.takesCard(spec.column);
       const closes = this.flowValue.columns.find((c) => c.id === spec.column)?.closes === true;
       spec = { ...spec, completedAt: closes ? new Date().toISOString() : undefined };
     }

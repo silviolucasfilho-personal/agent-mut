@@ -5,6 +5,7 @@ import { HeldError, LEASE_MINUTES, LeaseError, LeaseLostError, startHeartbeat } 
 import type { Bus, Lease } from '../bus/bus.ts';
 import { planFiles } from '../bus/paths.ts';
 import { reportFailure } from '../core/failures.ts';
+import { switchedOffRefusal } from '../core/flow.ts';
 import { Refusal } from '../core/refusal.ts';
 import { problemMessage } from './problems.ts';
 import type { AgentOutcome } from './run.ts';
@@ -157,7 +158,8 @@ export async function withClaim(context: Context, specId: string, step: (context
 export function byHand<T>(context: Context, id: string, column: string | undefined, change: () => T): T | Promise<T> {
   const { store, bus } = context;
   const spec = store.getSpec(id);
-  if (!bus || spec?.issue === undefined || column === spec.column || !store.flow.columns.some((c) => c.id === column)) return change();
+  // A move into an inactive column is refused by `change` itself, so nothing is claimed for it.
+  if (!bus || spec?.issue === undefined || column === spec.column || !store.flow.columns.some((c) => c.id === column) || switchedOffRefusal(store.flow, column!)) return change();
   return claimedMove(context, bus, id, spec.issue, column!, change);
 }
 

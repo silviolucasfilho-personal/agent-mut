@@ -9,7 +9,7 @@ import type { Bus, Delegation } from '../bus/bus.ts';
 import { BudgetStop, runLimitReached, specLimitReached } from '../core/budget.ts';
 import { FailureError, alsoBecause, changedBy, delegatedStopped, logDetail, modelFailure, modelUnavailable, refusalError, refusedRequest, reportFailure, unexpectedFailure } from '../core/failures.ts';
 import type { Changed, Failure } from '../core/failures.ts';
-import { effectiveBudgets } from '../core/flow.ts';
+import { effectiveBudgets, isActiveColumn, previousActiveColumn } from '../core/flow.ts';
 import type { Critique } from '../core/critic.ts';
 import type { HumanQuestion } from '../core/questions.ts';
 import { PlainRefusal, Refusal, UnsettledRefusal } from '../core/refusal.ts';
@@ -592,7 +592,9 @@ export class RunController {
   private rewind(runId: string, specId: string, expected: string | undefined, origin: string | undefined): void {
     const { store } = this.context;
     const latest = store.getSpec(specId);
-    const target = store.flow.columns.find((c) => c.id === origin);
+    const from = store.flow.columns.find((c) => c.id === origin);
+    // A column that was switched off meanwhile takes no card: the card goes to the nearest active one before it.
+    const target = from && (isActiveColumn(store.flow, from) ? from : previousActiveColumn(store.flow, from.id));
     if (latest && target && expected !== undefined && latest.column === expected && latest.humanNeeded === undefined && !latest.theirs) {
       store.saveSpec({ ...latest, column: target.id, dirty: true, updatedAt: now() });
       void recordStep(this.context, latest, 'move-card', {

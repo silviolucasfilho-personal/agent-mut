@@ -5,12 +5,13 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { moveCard } from '../src/agents/pipeline.ts';
 import { dryRun } from '../src/cli/change.ts';
 import { activeColumns, checkSwitchOff, defaultFlow,isActiveColumn, nextActiveColumn, normalizeFlow, previousActiveColumn } from '../src/core/flow.ts';
 import type { Flow } from '../src/core/flow.ts';
 import { encodeDoc, Store } from '../src/core/store.ts';
 import { parseAgentIssue } from '../src/github/agent-issue.ts';
-import { AGENT_ISSUE_LABEL, syncAll } from '../src/github/sync.ts';
+import { AGENT_ISSUE_LABEL, connectProject, syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, FakeLlm, tempProject, workspace } from './helpers.ts';
 
 /** A workspace written by hand, as one from before columns and agents could be switched off. */
@@ -368,8 +369,9 @@ test('config set refuses what would switch a column off', async () => {
 
 test('an unrelated save passes on a flow that has inactive columns first, closing and with cards', async () => {
   const { store, act } = workspace();
-  switchColumnsOff(store, ['backlog', 'plan', 'done']);
+  // The cards are there before the columns are switched off: an inactive column takes none.
   const cards = ['backlog', 'plan', 'done'].map((column) => store.createSpec({ title: column, column }).id);
+  switchColumnsOff(store, ['backlog', 'plan', 'done']);
   await act('flow.save', { columns: tabRows(store).map((row) => (row.id === 'spec' ? { ...row, title: 'Draft' } : row)), fromTab: true });
   assert.equal(store.flow.columns[1]!.title, 'Draft');
   assert.deepEqual(switchedOff(store.projectDir).columns, ['backlog', 'plan', 'done']);
@@ -476,6 +478,99 @@ test('a dry run of the agent switch says what would change and writes nothing', 
   assert.equal(outcome.code, 0, outcome.text);
   assert.match(outcome.text, /adds agents\.planner\.active: false/);
   assert.deepEqual(files(project), before);
+});
+
+// An inactive column takes no card, by any route but a sync and a rebuild (tested above and below).
+
+const PLAN_TAKES_NONE = /"Plan" is switched off, so it takes no card\. Switch "Plan" on first, with the action flow\.switchColumn\./;
+
+/** The cards as they are stored: what a refusal leaves as it was. */
+const cardsOf = (store: Store): unknown => new Store(store.projectDir).specs().map(({ id, title, body, column }) => [id, title, body, column]);
+
+test('a move and a save refuse an inactive column, forward and backward, and write nothing', async () => {
+  const { store, state, act } = workspace();
+  const early = store.createSpec({ title: 'Early', column: 'spec' });
+  const late = store.createSpec({ title: 'Late', column: 'build' });
+  switchColumnsOff(store, ['plan']);
+  const before = cardsOf(store);
+  for (const { id } of [early, late]) {
+    await act('spec.move', { card: id, column: 'plan' });
+    assert.match((state.data('app') as { status: string }).status, PLAN_TAKES_NONE);
+    assert.deepEqual(cardsOf(store), before);
+  }
+  await act('spec.save', { id: early.id, title: 'Renamed', body: 'New.', column: 'plan' });
+  assert.match((state.data('app') as { status: string }).status, PLAN_TAKES_NONE);
+  assert.deepEqual(cardsOf(store), before);
+});
+
+test("the Ask box's card operations refuse an inactive column and write nothing", async () => {
+  const operations = [
+    { op: 'createSpec', title: 'New', column: 'plan' },
+    { op: 'updateSpec', id: 's1', title: 'Renamed', column: 'plan' },
+  ];
+  const { store, state, act } = workspace({ llm: new FakeLlm([{ reply: 'I will.', lookups: [], proposals: [], operations }]) });
+  store.createSpec({ title: 'Early', column: 'spec' });
+  switchColumnsOff(store, ['plan']);
+  const before = cardsOf(store);
+  await act('chat.send', { text: 'add a card to Plan and move the other there' });
+  for (const proposal of [0, 1]) {
+    await act('chat.accept', { message: 1, proposal });
+    assert.match((state.data('app') as { status: string }).status, PLAN_TAKES_NONE);
+    assert.deepEqual(cardsOf(store), before);
+  }
+  // Not even a number was taken for the refused card.
+  assert.equal(store.createSpec({ title: 'Next' }).id, 's2');
+});
+
+test('the store puts no card into an inactive column, but saves one that is in it and lets it out', () => {
+  const { store, runtime } = workspace();
+  const card = store.createSpec({ title: 'Early', column: 'spec' });
+  switchColumnsOff(store, ['plan']);
+  assert.throws(() => store.createSpec({ title: 'New', column: 'plan' }), PLAN_TAKES_NONE);
+  assert.throws(() => store.saveSpec({ ...card, column: 'plan' }), PLAN_TAKES_NONE);
+  // As a run and a hand-in move a card.
+  const refused = moveCard(runtime.context, card.id, 'spec', store.flow.columns[2]!, { actor: 'run' });
+  assert.match(refused!.message, /^was not moved to Plan: "Plan" is switched off/);
+  assert.equal(store.getSpec(card.id)!.column, 'spec');
+
+  // A card that arrived there through a sync.
+  const arrived = store.createSpec({ title: 'Arrived', column: 'plan' }, { arrived: true });
+  store.saveSpec({ ...arrived, title: 'Still there' });
+  assert.equal(store.getSpec(arrived.id)!.column, 'plan');
+  store.saveSpec({ ...store.getSpec(arrived.id)!, column: 'spec' });
+  assert.equal(store.getSpec(arrived.id)!.column, 'spec');
+});
+
+test('a move on the GitHub Project into an inactive column is undone', async () => {
+  const github = new FakeGitHub();
+  const store = new Store(tempProject());
+  await connectProject(store, github);
+  const card = store.createSpec({ title: 'Login', column: 'build' });
+  await syncAll(store, github);
+  switchColumnsOff(store, ['plan']);
+  await syncAll(store, github);
+
+  const project = github.projects.get(1)!;
+  const option = (name: string): string => project.status.options.find((o) => o.name === name)!.id;
+  project.items[0]!.optionId = option('Plan');
+  project.items[0]!.setBy = 'bob';
+  await syncAll(store, github, { move: (id, column) => store.saveSpec({ ...store.getSpec(id)!, column }) });
+  assert.equal(store.getSpec(card.id)!.column, 'build');
+  assert.equal(project.items[0]!.optionId, option('Build'));
+  assert.match(github.comments.at(-1)!.body, /The move was undone: "Plan" is switched off/);
+});
+
+test('a sync pulls a move into a column that is switched off here', async () => {
+  const github = new FakeGitHub();
+  const store = new Store(tempProject());
+  const card = store.createSpec({ title: 'Login', column: 'build' });
+  await syncAll(store, github);
+  switchColumnsOff(store, ['plan']);
+  await syncAll(store, github);
+
+  await github.editIssue(store.getSpec(card.id)!.issue!, { addLabels: ['flow:plan'], removeLabels: ['flow:build'] });
+  await syncAll(store, github);
+  assert.equal(store.getSpec(card.id)!.column, 'plan');
 });
 
 test('only an explicit false switches a column or an agent off', () => {

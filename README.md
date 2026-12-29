@@ -484,6 +484,8 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    critics, limit or rules: `agent-mut act flow.switchColumn
    '{"id":"plan","active":false}'` (admins only; `--dry-run` tries it). The first
    column, the closing column and a column that holds cards cannot be switched off.
+   A column that is switched off takes no card: a move or a new card that names it
+   is refused. A card that a sync or `rebuild` brings into it can be moved out.
 4. **Build agents.** In the *Agents* tab, describe an agent and let the model
    draft its instructions, or write them yourself. Then assign it to a column.
    Grant it tools if it should work in the repository (see below). *Edit* opens an

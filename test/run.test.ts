@@ -501,6 +501,26 @@ test('stopping ends the agent and puts the card in the column that matches its s
   assert.equal(await controller.stop(), false);
 });
 
+test('a stop does not put the card back into a column that was switched off meanwhile', async () => {
+  const space = board();
+  let enter!: () => void;
+  const entered = new Promise<void>((resolve) => (enter = resolve));
+  const controller = new RunController(space.runtime.context, async (id, run) => {
+    if (space.store.getSpec(id)!.column !== 'build') return { ok: true, denied: [], commands: [] };
+    enter();
+    await new Promise((resolve) => run.signal!.addEventListener('abort', resolve));
+    return { ok: false, reason: 'stopped', denied: [], commands: [] };
+  });
+  const spec = space.add('Stopped');
+  controller.start();
+  await entered;
+  space.store.setFlow({ ...space.store.flow, columns: space.store.flow.columns.map((column) => (column.id === 'plan' ? { ...column, active: false as const } : column)) }, { dirty: true });
+  assert.equal(await controller.stop(), true);
+
+  assert.equal(space.column(spec.id), 'spec');
+  assert.match(space.store.getSpec(spec.id)!.pendingComments.join('\n'), /moved back to Spec/);
+});
+
 test('only one run goes at a time', async () => {
   const space = board();
   space.add('One');

@@ -165,7 +165,7 @@ export function readRules(input: unknown, columns: Column[], lenient = false): F
   return rules;
 }
 
-export type MoveCheck = { allowed: true } | { allowed: false; rule: 'allowed_moves' | Condition; message: string };
+export type MoveCheck = { allowed: true } | { allowed: false; rule: 'inactive_column' | 'allowed_moves' | Condition; message: string };
 
 /** The acceptance criteria of a spec body: the checklist items under its "Acceptance criteria" heading. */
 export function acceptanceCriteria(body: string): { checked: number; total: number } {
@@ -188,12 +188,15 @@ export function acceptanceCriteria(body: string): { checked: number; total: numb
 }
 
 /**
- * Checks a move against the rules of this flow: allowed moves first, then required conditions.
- * Unknown column ids are ignored. A refusal names the broken rule.
+ * Checks a move against this flow: an inactive column takes no card, then its rules: allowed moves first, then required
+ * conditions. Unknown column ids are ignored. A refusal names the broken rule.
  */
 export function checkMove(flow: Flow, spec: { body: string }, fromColumn: string, toColumn: string): MoveCheck {
+  if (fromColumn === toColumn) return { allowed: true };
+  const off = switchedOffRefusal(flow, toColumn);
+  if (off) return { allowed: false, rule: 'inactive_column', message: off };
   const rules = flow.rules;
-  if (!rules || fromColumn === toColumn) return { allowed: true };
+  if (!rules) return { allowed: true };
   const title = (id: string): string => flow.columns.find((c) => c.id === id)?.title ?? id;
   const known = (id: string): boolean => flow.columns.some((c) => c.id === id);
   const allowed = rules.allowedMoves[fromColumn];
@@ -419,6 +422,13 @@ export function keepCritics(proposed: unknown[], current: readonly Column[]): un
  */
 export function isActiveColumn(flow: Flow, column: Column): boolean {
   return column.active !== false || column.closes === true || column.id === flow.columns[0]?.id;
+}
+
+/** Why the column takes no card; undefined when it takes one, and for an id that no column has. */
+export function switchedOffRefusal(flow: Flow, columnId: string): string | undefined {
+  const column = flow.columns.find((c) => c.id === columnId);
+  if (!column || isActiveColumn(flow, column)) return undefined;
+  return `"${column.title}" is switched off, so it takes no card. Switch "${column.title}" on first, with the action flow.switchColumn.`;
 }
 
 /** The columns that are active in effect, in the order of the flow. */

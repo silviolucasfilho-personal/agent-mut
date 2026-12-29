@@ -811,7 +811,8 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
 
     if (!local) {
       if (remote.state === 'closed' && !hasClosingColumn && !archived) continue;
-      const created = store.createSpec({ title, body, column, issue: remote.number });
+      // The column is the one the issue has, also when it is switched off here: the card stays visible and can be moved out.
+      const created = store.createSpec({ title, body, column, issue: remote.number }, { arrived: true });
       const humanNeeded = remote.labels.includes(HUMAN_LABEL) ? MARKED_ON_GITHUB : undefined;
       const saved: Spec = { ...created, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt, humanNeeded, archived, assignees: remote.assignees.length > 0 ? remote.assignees : undefined, seen: seenAs({ title, body }), seenRest: restOf(column, archived === true, humanNeeded !== undefined) };
       store.saveSpec(saved);
@@ -850,7 +851,7 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
         const changed =
           current.title !== next.title || current.body !== next.body || current.column !== next.column || current.humanNeeded !== next.humanNeeded || current.archived !== next.archived;
         if (changed) next.updatedAt = new Date().toISOString();
-        store.saveSpec(next);
+        store.saveSpec(next, { arrived: true });
         changes.note(local.id, changedFields(specState(current, flow), specState(next, flow)));
         if (changed) report.pulled++;
         pulled = changed;
