@@ -88,7 +88,7 @@ export function createAgents({ drafts, agentDraft, report, withhold, ...deps }) 
       context,
       () => {
         if (name && !copy && form.critic === false) drafts.unmarkedCritic(name);
-        // What was typed since the press stays; else the form is empty again, as after a save of the app surface.
+        // What was typed since the press stays; else the form is empty again.
         if (!deepEqual(drafts.get(slot)?.value, sent)) return;
         drafts.drop(slot);
         if (opened() === name) view.setPart('agents', { open: '' });
@@ -100,7 +100,7 @@ export function createAgents({ drafts, agentDraft, report, withhold, ...deps }) 
     );
   }
 
-  /** "Draft with the model" fills the form it was pressed in, as it fills the form of the app surface. */
+  /** "Draft with the model" fills the form it was pressed in. */
   function draftWithModel(name, saved) {
     const slot = slotOf(name);
     const { name: typed = name, description } = formOf(slot, saved);

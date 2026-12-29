@@ -1593,7 +1593,7 @@ export class Store extends EventEmitter {
     const entry: LogEntry = { time: new Date().toISOString(), agent, message, ...(traceId ? { traceId } : {}), ...(origin ? { origin } : {}) };
     this.logEntries.push(entry);
     if (this.logEntries.length > MAX_LOG) this.logEntries = this.logEntries.slice(-MAX_LOG);
-    // Drawing a screen may note a refused file: a read-only store does not write it.
+    // A read may note a refused file: a read-only store does not write it.
     if (!this.readOnly) writeAtomic(join(this.dir, 'activity.jsonl'), this.logEntries.map((e) => JSON.stringify(e)).join('\n') + '\n');
     this.emit('change', 'log');
   }

@@ -91,7 +91,7 @@ export function insightsState(store: Store, period: Period, now: number) {
   const result = insights(store.steps(), { since: periodSince(period, now), now });
   const sections = result.empty ? [] : insightsSections(result, (issue) => store.specByIssue(issue)?.title);
   // What "Show steps" of a line sets in the Steps tab: the agent of a "Per agent" line, the outcome of a "What went
-  // wrong" line (as `insightsData` of the app surface); null for a line without the button.
+  // wrong" line (as `insightsData` has it); null for a line without the button.
   const focus = (section: number, line: number) => {
     const agent = section === 1 && !result.empty ? result.perAgent[line]?.agent : undefined;
     const outcome = section === 3 && !result.empty ? result.wrong[line]?.outcome : undefined;

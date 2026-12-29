@@ -22,7 +22,7 @@ export function createInsights({ diagram, showSteps, ...deps }) {
               const focus = section.focus[index];
               const show = () => {
                 showSteps(focus);
-                // As the button of the app surface: the status line says that the filter is set.
+                // The status line says that the filter is set.
                 tab.act('insights_steps', `${at}.${index}`, 'steps.focus', focus);
               };
               return ui.row('center', ui.plain(line), ...(focus ? [ui.button('insights_steps', 'Show steps', show, { variant: 'borderless', item: `${at}.${index}` })] : []));

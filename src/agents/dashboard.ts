@@ -492,7 +492,7 @@ export class Dashboard {
   }
 
   private showActions(): void {
-    // An action may come before the app surface exists; then there is nothing to show it on.
+    // An action may come before the app's data is in `state`; then there is nothing to show it on.
     if (this.state.has(APP_SURFACE)) this.state.set(APP_SURFACE, '/pendingActions', [...this.actions.values()]);
     this.panelListener(['header']);
   }

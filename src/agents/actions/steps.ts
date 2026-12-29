@@ -5,7 +5,7 @@ import { DEFAULT_STEPS_FILTER } from '../../core/stepsView.ts';
 import { textOf } from '../runtime.ts';
 import type { Agent } from '../runtime.ts';
 
-/** The status line after an Insights button: the `Tabs` component cannot be switched from the server. */
+/** The status line after an Insights button: the server cannot switch the tab of a window. */
 export const FOCUS_STATUS = 'Filter set: open the Steps tab.';
 
 /** A picker's value: a text, or a one-item list as the picker binds it. Empty and "All" are every value (''). */

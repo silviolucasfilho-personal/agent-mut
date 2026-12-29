@@ -7,7 +7,7 @@ import { createTab } from './tab.js';
 /** What "Show more" asks for: every line the log holds (`MAX_LOG` of src/core/store.ts). */
 const ALL_LINES = 200;
 
-/** A line as the app surface writes it (`logData` of src/agents/views/data.ts), as inline Markdown. */
+/** A line as `logData` of src/agents/views/data.ts writes it, as inline Markdown. */
 function lineOf(entry) {
   // The trace id of a step is shown as code, so that it reads (and copies) as one word.
   const suffix = entry.traceId ? ` · trace ${entry.traceId}` : '';

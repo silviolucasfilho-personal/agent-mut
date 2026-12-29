@@ -42,12 +42,12 @@ closes at once, also when the app does not answer. A running app serves the brow
 it started, so an updated checkout takes effect after a restart. After an upgrade from a version without this, reload
 pages that are already open once; the chat state saved by that version is not read.
 
-In the browser the Board, Dependencies, Archived, Flow, Agents, Activity, Steps, Insights and Files tabs are drawn from
-the JSON API, and a change from an agent or the command line appears on them without a reload. Each window keeps its own
-tab, filters, Insights period, opened file, opened agent and scroll positions, also through a reload and a restart. A
-filter or period picked in the browser does not change what `agent-mut render` prints, and one set with `agent-mut act`
-(`activity.filter`, `steps.filter`, `insights.period`, ...) does not change what a browser window shows. The header, the
-panels and the [chat](#chat) are drawn from the JSON API in the same way.
+The web app is an ordinary web application on a JSON API with a state stream (see
+[docs/architecture.md](docs/architecture.md#the-interface)): a change from an agent or the command line appears without
+a reload. Each window keeps its own tab, filters, Insights period, opened file, opened agent and scroll positions, also
+through a reload and a restart. A filter or period picked in the browser does not change what `agent-mut render` prints,
+and one set with `agent-mut act` (`activity.filter`, `steps.filter`, `insights.period`, ...) does not change what a
+browser window shows.
 
 When something does not work, run `agent-mut doctor` first. It checks, without changing
 anything, what a run needs: Node 22.18 or newer and a git repository; `gh`, the repository and
@@ -679,21 +679,18 @@ agent-mut act chat.dismiss '{"message":3,"proposal":1}'
 
 agent-mut answers in text and proposes changes. A request for a screen in so many words ("show me a dashboard", "make a
 screen of the blocked specs", "save this as a screen") is answered "Screens can no longer be made. Nothing was
-changed.", and a request to open a saved screen ("open my saved screen") "Saved screens can no longer be opened. Their
+changed.", and a request to open one that an earlier version kept "Saved screens can no longer be opened. Their
 files are kept on disk. Nothing was changed.": in the chat, the Ask box, `agent-mut chat`, `act chat.send`, MCP and
 `assistant.prompt`, without a model call. In the browser, an answer from an earlier version that had a screen shows only
-its text, and one that had no text says "Screens were removed, so this answer has nothing to show.".
-
-Files that an earlier version wrote in `.agent-mut/views/` stay on this machine as they are: agent-mut never opens,
-changes, shares or deletes them, and an issue labelled `agent-mut:views` is neither read nor written.
+its text, and one that had no text says "Screens were removed, so this answer has nothing to show.". What was removed,
+and what happens to its files, is in [docs/architecture.md](docs/architecture.md#what-was-removed).
 
 A flow change that the chat or the Ask box proposes keeps the critics and critic rounds that it leaves out (or gives as
 null) for each column; `"critics":[]` removes them. A column that the change leaves without an agent loses its critics.
 
-Screens can no longer be customized: a request to change the screen in view ("hide the
-iteration row here", "customize this screen", or a data request such as "show only specs with dependencies here" or "sort
-the specs by cost here"), or one that starts by naming a tab or a panel ("Customize the board: hide the iteration row",
-"Customize the Settings panel"), is answered "Screens can no longer be customized. Nothing was changed.", in the chat, in
+A request to change the screen in view ("hide the iteration row here", or a data request such as "show only specs with
+dependencies here" or "sort the specs by cost here"), or to change a tab or a panel named in one of the wordings of
+`src/agents/no-customize.ts`, is answered "Screens can no longer be customized. Nothing was changed.", in the chat, in
 the Ask box and by `assistant.prompt`, without a model call.
 
 **Context.** Each message is sent with the tab that is open and, when a spec is open, that spec, so "this spec" and
@@ -1478,8 +1475,8 @@ step keep their 5 seconds.
   (one `run-command` per command, with `exit_code`, `duration_ms` and the last 4 KB of its output),
   `publish-branch` and `open-pull-request`; for a review `fetch-pull-request`, `merge-pull-request`,
   `retarget-stacked-pull-requests` (when stacked pull requests were moved) and `post-review`. The
-  assistant, an agent draft and a user agent's action are single generations named
-  `assistant`, `agent-draft` and `agent-action`, with the `harness` and `model` they ran on. All traces of a spec share the session
+  assistant and an agent draft are single generations named
+  `assistant` and `agent-draft`, with the `harness` and `model` they ran on. All traces of a spec share the session
   `<owner>/<repo>#<issue>` (`<repo>:<card id>` before it has an issue) and the tag `agent-mut`; steps
   of an autonomous run also have the tag `autonomous`. The metadata values are strings, so each one is a
   filter: `step`, `card` (and the older `spec`), `issue`, `column`, `actor` (`agent:<name>`), `run`,
@@ -1782,91 +1779,16 @@ public as the repository's issues are.
 - **Without a running workspace,** `agent-mut act` and `agent-mut spec new` sync
   right after the change they make, unless automatic sync is off.
 
-## Source layout
+## How it is built
 
-Where the shared state lives is in [docs/architecture.md](docs/architecture.md).
-
-```
-browser (web/app.js)               draws the app from the JSON API: no application logic
-   ▲  GET /api/areas/<name>, and server-sent events from /api/stream that name what changed
-   ▼  POST /api/message: {"action":{name, startId, surfaceId, sourceComponentId, timestamp, context}}
-src/server.ts                      loopback HTTP server
-src/agents/runtime.ts              routes each action `<agent>.<verb>` to its agent
-src/agents/builtin.ts              the list of the built-in agents, in the order they are registered
-src/agents/actions/flow.ts         the flow agents: columns, budgets, rules, guardrails and checks
-src/agents/actions/spec.ts         the spec agent and `changeSpec`: create, edit, move, answer, archive, restore
-src/agents/actions/run.ts          the run agent and the run controller of each workspace
-src/agents/actions/agents.ts       the agent builder: draft, save, edit and delete the agents of the columns
-src/agents/actions/sync.ts         the sync agent: sync with GitHub, automatic sync on or off
-src/agents/actions/activity.ts     the activity agent: the filter and *Show more* of the Activity tab
-src/agents/actions/insights.ts     the insights agent: the period of the Insights tab
-src/agents/actions/settings.ts     the settings agent (provider and model of the Ask box) and the surface agent
-src/agents/actions/assistant.ts    the assistant agent behind the Ask box: operations
-src/agents/actions/langfuse.ts     the langfuse agent: the Langfuse panel's prompt status, push, trace search and links
-src/agents/steps/shared.ts         what the steps of a column agent share: question schemas, the spec prompt, outcomes
-src/agents/steps/rewrite.ts        the rewrite step of a column agent with no tools or `read`
-src/agents/steps/build.ts          the build step of a column agent with `edit`: commit, checks, publish
-src/agents/steps/review.ts         the review step of a column agent with `review`: merge the base, review, merge, label
-src/agents/steps/column.ts         the column step: picks the kind of work, counts it against the budgets, records the outcome
-src/agents/assistant-setting.ts    the provider of the Ask box and agent drafts
-src/agents/dashboard.ts            keeps the data of the app and the open panels up to date from the flow, specs and agents
-src/agents/views/data.ts           the data models of the board, the tabs and the spec editor
-src/agents/views/panels.ts         the ids of the panels, and what the spec panel keeps of its dependencies
-src/agents/harness.ts              the harnesses, the install check, the save check and the fallback along an agent's list
-src/agents/anthropic-api.ts        the Anthropic API provider: one request, or the tool loop
-src/agents/api-tools.ts            the confined file tools of an agent on an API
-src/agents/agent-rules.ts          the rules of the generated skill and of the MCP server instructions
-src/agents/trace-tools.ts          the read-only Langfuse tools of an agent granted `traces`
-src/agents/trace-definitions.ts    their names, descriptions and input schemas; loads no key and no code
-src/agents/trace-bridge.ts         the socket through which a harness CLI calls them, one per step
-src/agents/trace-server.ts         the MCP server a harness CLI starts, which only forwards to that socket
-src/agents/llm.ts                  the model, through `claude -p` or `pi`; no tools unless a Claude Code agent was granted them
-src/agents/repo.ts                 git worktree, commit and push for agents with tools
-src/agents/run.ts                  the autonomous run: loop, limits, stop and the run record
-src/agents/run-report.ts           the report of a run: its data, the Markdown and the panel's plain lines
-src/agents/step-trace.ts           the Langfuse traces of the steps of a spec that make no model call
-src/langfuse-read.ts               reads traces back from Langfuse (v2 observations, project id)
-src/langfuse-links.ts              the Langfuse pages of a trace, a session and a run
-src/langfuse-commands.ts           `agent-mut langfuse traces | show | web`, and the reads of the Spec panel's Traces section
-src/cli/commands.ts                the commands, one function each: a new command goes here and is wired into the `switch` in bin/agent-mut.ts
-src/cli/doctor.ts                  `agent-mut doctor`: the read-only checks of the workspace, run before the shared set-up
-src/cli/mcp-install.ts             `agent-mut mcp install | uninstall`: the edits of the harnesses' files, and where the server is registered
-src/mcp/harnesses.ts               the MCP files and entry of each harness; `config-json.ts` and `config-toml.ts` edit them in place
-src/mcp/entry.ts                   the command of that entry: `agent-mut`, or this Node with this checkout's `bin/agent-mut.ts`
-src/cli/                           helpers of bin/agent-mut.ts: help text and options, the Anthropic API and GitHub connections, the client of the running workspace
-src/bus/                           peers and messages on GitHub: the markers, the bus and the operations of MCP and `agent-mut bus`
-src/core/select.ts                 which spec a run takes next, and "Depends on" parsing
-src/core/activity.ts               the matching of the activity log, shared by the Activity tab and `agent-mut activity`
-src/core/local-paths.ts            replaces this machine's local paths in what is posted to GitHub (`src/github/pathless.ts` applies it)
-src/core/ledger.ts                 the step ledger `.agent-mut/steps.jsonl`: its entries, read, append, merge with the shared ones, filters and table
-src/core/specHistory.ts            the history of a spec from the ledger: rows, totals, totals line and Markdown
-src/core/doneFilter.ts             the filter of the Done column: sort by completion time, the modes, the total
-src/core/format.ts                 how the observability views write token counts, durations and cost
-src/core/insights.ts               the figures of the Insights tab and `agent-mut insights`, from the ledger
-src/agents/views/insights.ts       the data of the Insights tab: the period, sections and chart, and the same rows as text
-src/core/progress.ts               what a working agent is doing now: the progress of a running spec and its line
-src/agents/open-state.ts           the server's copy of what is open: the data of the app and of each open panel
-src/markdown/                      the Markdown of `agent-mut render`, `status` and the MCP render tool, from state
-src/agents/views/state.ts          the state of the views, for the JSON API and `src/markdown/`
-src/cli/written.ts                 joins what `agent-mut render` and the MCP render tool print, surface by surface
-src/core/files.ts                  the Markdown files of the Files tab: which may be read, the list and one file
-web/markdown-view.js               the renderer of a Markdown file, to HTML and to safe Markdown
-src/core/                          the flow model and the local store
-src/github/                        `gh` wrapper, the issue sync and its automatic schedule
-```
-
-The tabs of one browser share one stream (`web/stream.js`): the tab that holds the Web Lock `agent-mut-state` opens
-`/api/stream`, which names what changed and carries the results of actions and the status line (see
-[docs/panel-host.md](docs/panel-host.md)), and passes each event to the other tabs over the `BroadcastChannel`
-`agent-mut-state`. So many open tabs do not use up the 6 connections a browser opens to the workspace, and reloads and
-clicks do not wait. When that tab closes or reloads, it closes its stream and another open tab takes over. A browser
-without `BroadcastChannel` or Web Locks opens one stream per tab.
+[docs/architecture.md](docs/architecture.md#the-interface) describes the browser modules, the JSON API and its state
+stream, the Markdown view and the source layout.
 
 In the trace tree, clicking a node's arrow opens or closes it and clicking its label selects it; with the keyboard,
 the arrow keys open, close and move, and Enter selects. `agent-mut render` prints it as an indented list with `▸`/`▾`
 and the selected node in bold.
 
-Diagrams are drawn with the `mermaid` library, loaded on first use, in strict security mode, following the light or
+The *Steps per day* chart of the *Insights* tab is drawn with the `mermaid` library, loaded on first use, in strict security mode, following the light or
 dark colour scheme of the browser. An invalid source is shown as text with an error message.
 
 ### Safety

@@ -99,7 +99,7 @@ it does not repeat the rows that share their code (`langfuse.push`, a move by `a
 | `settings.save` | closes Settings | close `settings` |
 | `doctor.run` | `showHealth` | open `health` |
 | `langfuse.open`; `langfuse.push`, `langfuse.traces` while closed and without the host mark | `openLangfuse` | open `langfuse` |
-| `run.report` | creates the report surface | open `run_report` |
+| `run.report` | opens the run report | open `run_report` |
 | `surface.close` of a panel | `closeSurface` | close that panel |
 
 `doctor.run` and `langfuse.open` answer when their checks or reads end. The host has to open these two on the press and
@@ -149,22 +149,18 @@ There is no "iteration panel" in the code: an iteration is started and ended in 
 `tellSpec` (`web/app.js`) is still there, against the spec of part 3d, which asked to remove it: it opens and closes
 the server's copy after a restart, a dependency link and a close, which automatic sync goes by. The chat no longer needs it.
 
-The server's copy of what is open is plain state (`src/agents/open-state.ts`), and the dashboard writes to it directly.
-The command line and MCP read it
-from `GET /api/snapshot` (`open`: each id with its data, in the order opened) and send their actions to
+The server's copy of what is open is plain state (see [What is open](architecture.md#what-is-open)). The command line
+and MCP read it from `GET /api/snapshot` (`open`: each id with its data, in the order opened) and send their actions to
 `POST /api/message`, whose answer with `?wait=1` holds the action's `result { applied, failure? }`. A workspace that
 has no `/api/snapshot`, or gives no `open` there, is of an earlier version and they say to restart it where they need
 what it holds. An earlier one is known by its `/api/steps` or, without that path, by its old snapshot
 (`OLD_SNAPSHOT`, `src/old-client.ts`), the only request they make of an old path. The snapshot's `messages` is only
-for a command of the version before, and holds the screen that says to restart. Automatic sync counts a page connected to `/api/stream`.
+for a command of the version before, and holds the text that says to restart. Automatic sync counts a page connected to `/api/stream`.
 
 ## What `agent-mut render` shows
 
-`src/markdown/` writes the header, the tabs and the panels from the workspace's state, with the functions of
-`src/agents/views/state.ts` that the areas of the JSON API use. `Dashboard.held` hands it what only the running process
-knows.
-
-The panels are the server's copy, not the state of a browser window:
+The Markdown is written from state (see [The Markdown view](architecture.md#the-markdown-view)); `Dashboard.held` hands
+it what only the running process knows. The panels are the server's copy, not the state of a browser window:
 
 | In a browser window | `agent-mut render` |
 |---|---|
@@ -179,7 +175,7 @@ windows, the server's copy is what the last one that told it something left.
 
 ## What the browser requests
 
-The server sends no components: the browser draws everything itself from the JSON API. Its actions go to `POST /api/message`. It draws the app once it has read
+The routes are in [architecture.md](architecture.md#the-json-api-and-the-state-stream). The page draws the app once it has read
 `GET /api/state` and the `app` area, and reads both again to recover. `GET /api/stream` tells that the connection is lost
 or back; it refuses the start id of an app that was restarted, and the page then asks `GET /api/state`. One tab of a
 browser holds the stream and passes its events and changes of the connection to the other tabs, which ask for the start

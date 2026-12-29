@@ -1,5 +1,5 @@
-// Lays out and draws the graph of dependencies, for the Dependencies tab and for the DependencyGraph component of a
-// screen. An arrow points from a spec to the spec it depends on.
+// Lays out and draws the graph of dependencies, for the Dependencies tab. An arrow points from a spec to the spec it
+// depends on.
 
 /**
  * `nodes` are `{ id, title, state, missing, cycle }`, `edges` `{ from, to, cycle }`; `keyPrefix` starts the key of each
