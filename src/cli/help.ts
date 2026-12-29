@@ -1,7 +1,7 @@
 // The help text of the agent-mut command line and the definitions of its options, as `parseArgs` takes them.
 // `bin/agent-mut.ts` prints the one and parses with the other.
 
-export const HELP = `agent-mut - spec-driven flows on GitHub issues, with agent-generated interfaces
+export const HELP = `agent-mut - spec-driven flows on GitHub issues
 
 Usage:
   agent-mut [serve]              Start the local workspace and print its address

@@ -91,7 +91,7 @@ const SLOT = 'chat';
 const STICK_SLACK = 8;
 
 /**
- * The chat, with what `chatPanelData` of src/agents/dashboard.ts shows but no generated screen, read from the `chat`
+ * The chat, with what `chatPanelData` of src/agents/dashboard.ts shows, read from the `chat`
  * area. `drafts` keeps the message, `storage` (`projectStorage` of localStorage) the last sent one, `openAgent(name)`
  * shows an agent in this window's Agents tab, `windowId` names the window, whose removed "About" chip is its own. Of `panel`, `openSpec()` is the spec that is open in this window and
  * `entry.history` whether the list of earlier conversations is open.

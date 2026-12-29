@@ -1,6 +1,5 @@
 // What the chat component (chatPanel of chat-input.js) shows of the `chat` area, and what it sends, kept free of DOM
-// globals so it can be tested. The texts are those of `chatPanelData` of src/agents/dashboard.ts, but that no generated
-// screen is shown.
+// globals so it can be tested. The texts are those of `chatPanelData` of src/agents/dashboard.ts.
 
 /** What an answer says that has a screen and no text. */
 export const SCREEN_ONLY = 'Screens are being removed, so this answer has nothing to show.';

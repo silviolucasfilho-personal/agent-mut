@@ -233,7 +233,7 @@ body {
   color: var(--text);
 }
 
-/* Every panel (spec, chat, settings, health, Langfuse, trace tree, report, generated panels) opens as a centered modal
+/* Every panel (spec, chat, settings, health, Langfuse, trace tree, report) opens as a centered modal
    over the board, so #panels stays empty and hidden. */
 .modal-backdrop {
   position: fixed;

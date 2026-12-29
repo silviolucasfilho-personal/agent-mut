@@ -83,7 +83,7 @@ export class Dashboard {
   private deps: EditorDeps = { sel: [], picker: DEFAULT_DEP_PICKER };
   /** The spec whose answer form is open. */
   private answering: string | undefined;
-  /** Screen generations that are running now; the renderer shows one loader while this is above zero. */
+  /** Generations that are running now; the renderer shows one loader while this is above zero. */
   private generating = 0;
   /** Whether the user is an admin; unknown counts as a member. */
   private admin = false;
@@ -196,7 +196,7 @@ export class Dashboard {
   /** Told which areas of the JSON API changed in memory only; the server sets it for the state stream. */
   panelListener: (areas: string[]) => void = () => {};
 
-  /** What the header of the app holds only in this process: the status line, screen generations and running actions. */
+  /** What the header of the app holds only in this process: the status line, generations and running actions. */
   headerData(): { status: string; generating: number; pendingActions: Array<{ id: number; name: string; startedAt: number }> } {
     const data = (this.state.data(APP_SURFACE) ?? {}) as { status?: string };
     return { status: data.status ?? '', generating: this.generating, pendingActions: [...this.actions.values()] };
@@ -458,7 +458,7 @@ export class Dashboard {
     this.surfaces.setData(APP_SURFACE, '/counts', this.countModel(mode));
   }
 
-  /** Runs a screen generation and keeps the count of pending ones, also when it fails. */
+  /** Runs a generation and keeps the count of pending ones, also when it fails. */
   async trackGeneration<T>(work: () => Promise<T>): Promise<T> {
     this.setGenerating(this.generating + 1);
     try {

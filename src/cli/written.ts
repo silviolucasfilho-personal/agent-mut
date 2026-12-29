@@ -1,6 +1,6 @@
 // What `agent-mut render` and the MCP render tool print, surface by surface, in the order the surfaces were opened: the
-// app and the panels written from the workspace's state (`src/markdown/`), and what is still drawn from server
-// components (generated screens) by the converter of the A2UI surfaces.
+// app and the panels written from the workspace's state (`src/markdown/`), and any surface the state does not hold by
+// the converter of the A2UI surfaces.
 
 import { renderMarkdown, surfacesOf } from '../a2ui/markdown.ts';
 import type { ServerMessage } from '../a2ui/protocol.ts';

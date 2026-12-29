@@ -383,7 +383,7 @@ export function createApp(options: {
         // `line` is the status line of a refusal that has no failure message: the page needs its text either way.
         // After the next turn, so that the data the action changed (flushed with setImmediate) is on the stream first.
         // `view` goes with the answer: only the window that knows the id applies it. The state stream carries it for the
-        // web app; the A2UI stream still does for `agent-mut act` and the forms of the screens drawn from it.
+        // web app; the A2UI stream still does for `agent-mut act`.
         const answer = (applied: boolean, failure?: string, line?: string, view?: PanelView): void =>
           void setImmediate(() => {
             const text = failure ?? line;
