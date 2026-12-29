@@ -4,8 +4,7 @@ How agent-mut words a failure, and where it shows and logs it. The messages are 
 The chat and the requests that would otherwise fail silently (an unusable answer of a model, an unknown
 action, a missing item, a failure after some changes) follow this standard, and so do saving a screen and opening a
 saved screen, and the refusals of the `spec`, `flow` (with budgets, rules, guardrails and checks),
-`agents`, `assistant`, `chat` and settings actions, and so do a failed step of a column's agent or of a critic and a
-failed action on an agent's screen. So do a member's refusal for lack of permission, a failure of GitHub in an action or
+`agents`, `assistant`, `chat` and settings actions, and so do a failed step of a column's agent or of a critic. So do a member's refusal for lack of permission, a failure of GitHub in an action or
 in a step of the Ask box, the `iteration` actions, the refusals of `sync` without a repository and of an action that a
 generated screen may not send. So do the refusals of `agent-mut work`, and, over MCP too, the refusal of a hand-in
 whose `inSession` differs from its take. So does a screen that cannot be opened in the listing of `agent-mut screens`.

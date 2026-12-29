@@ -551,7 +551,7 @@ export class Dashboard {
 
   /**
    * What is held here only: the header's texts, what the tabs are filtered by, and the open panels in the order they
-   * were opened. Generated screens and the screens of agents are not among them.
+   * were opened. Generated screens are not among them.
    */
   held(): HeldInterface {
     const app = this.state.data(APP_SURFACE) as unknown as {

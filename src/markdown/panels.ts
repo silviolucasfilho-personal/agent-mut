@@ -131,7 +131,7 @@ export function settingsMarkdown(state: { providers: ReturnType<typeof providerC
   const providers = state.providers.map((one) => ({ value: one.id, label: one.unavailable ? `${one.name} (${one.unavailable})` : one.name }));
   return paragraphs(
     '### Settings',
-    '_The provider of the Ask box, of "Draft with the model" and of the screens of the agents you build. Column agents keep their own harness._',
+    '_The provider of the Ask box and of "Draft with the model". Column agents keep their own harness._',
     picker('Provider', providers, state.harness),
     '_Through the Anthropic API these calls are billed per token on your key; through the Claude Code CLI they count against its usage limit._',
     field("Model (optional; empty means the provider's default)", state.model, 'empty'),

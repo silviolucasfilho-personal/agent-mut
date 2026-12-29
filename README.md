@@ -708,8 +708,7 @@ nothing by itself: changes come only as proposals with **Apply**. This limit is 
 may send only these three actions and `surface.close` (closing it), besides `screens.save` from the *Save
 screen* button that agent-mut adds under it (see *Saved screens*). Any other action from
 it changes nothing, is logged in the activity log, and the status line says "This screen may not
-send the action "…"." Screens of agents you built are not limited this way: their actions go to
-that agent.
+send the action "…"."
 
 The screen is kept with the answer, also after a restart, and an *Open screen: …* button (with its title)
 under the answer opens it again (`chat.screen` with the message's index). For a message
@@ -939,7 +938,7 @@ Agents tab has no control for it and keeps what is set.
 
 ### The provider of the Ask box
 
-The Ask box, *Draft with the model* and the actions on the screen of an agent you built run on
+The Ask box and *Draft with the model* run on
 one provider of their own, chosen per machine: Claude Code (the `claude` CLI) or the Anthropic
 API. Column agents keep their own harness. Without a saved choice it is the API when
 `ANTHROPIC_API_KEY` is set and the CLI when it is not. The *Settings* button in the header opens

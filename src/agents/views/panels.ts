@@ -611,7 +611,7 @@ export function settingsComponents(apiKeySet: boolean): Component[] {
   ui.column(
     [
       ui.text('Settings', 'h3'),
-      ui.text('The provider of the Ask box, of "Draft with the model" and of the screens of the agents you build. Column agents keep their own harness.', 'caption'),
+      ui.text('The provider of the Ask box and of "Draft with the model". Column agents keep their own harness.', 'caption'),
       ui.add('ChoicePicker', {
         label: 'Provider',
         options: ASSISTANT_HARNESSES.map((id) => {
