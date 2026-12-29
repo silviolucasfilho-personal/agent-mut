@@ -1,4 +1,4 @@
-// The pure part of the Tree component of the web renderer, kept free of DOM globals so it can be tested.
+// The pure part of the Tree component of the web app, kept free of DOM globals so it can be tested.
 // A node is {id, label, detail?, children?}; `expanded` is the list of ids whose children are shown.
 
 const childrenOf = (node) => (Array.isArray(node?.children) ? node.children : []);

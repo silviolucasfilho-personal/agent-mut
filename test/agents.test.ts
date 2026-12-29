@@ -280,7 +280,7 @@ test('the server streams A2UI, takes actions and refuses other sites', async (t)
   assert.deepEqual(messages.map((m) => [m.version, m.createSurface.surfaceId]), [['1.0', 'app'], ['1.0', 'spec_editor']]);
   assert.equal(messages[1].createSurface.dataModel.spec.title, 'Login');
 
-  assert.match(await (await fetch(base)).text(), /renderer\.js/);
+  assert.match(await (await fetch(base)).text(), /app\.js/);
   const catalog = await (await fetch(`${base}/a2ui/catalog.json`)).json();
   assert.equal(catalog.catalogId, 'urn:agent-mut:catalog:v1');
   assert.ok(catalog.components.List.optional.includes('stickToEnd'));

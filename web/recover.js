@@ -1,6 +1,6 @@
 // How a page gets back in step with the app, kept free of DOM globals so it can be tested. Every page learns the
 // repository name and the id of this start of the app before anything else (`GET /api/state`) and sends the id with
-// each action; a server with another id refuses it. web/renderer.js then rebuilds the page from the server, and
+// each action; a server with another id refuses it. web/app.js then rebuilds the page from the server, and
 // reloads it only when that fails, at most once per start of the app. A panel closed on the page stays closed until
 // the server has closed it too.
 

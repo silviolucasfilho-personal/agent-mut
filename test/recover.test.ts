@@ -63,11 +63,11 @@ test('an action of a page of another start is refused and changes nothing', asyn
 
 test('a running app serves the files of web/ as they were when it started', async (t) => {
   const webDir = mkdtempSync(join(tempProject(), 'web-'));
-  writeFileSync(join(webDir, 'renderer.js'), 'before');
+  writeFileSync(join(webDir, 'app.js'), 'before');
   const { base } = await serve(t, { webDir });
-  writeFileSync(join(webDir, 'renderer.js'), 'after');
+  writeFileSync(join(webDir, 'app.js'), 'after');
   writeFileSync(join(webDir, 'new.js'), 'new');
-  assert.equal(await (await fetch(`${base}/renderer.js`)).text(), 'before');
+  assert.equal(await (await fetch(`${base}/app.js`)).text(), 'before');
   assert.equal((await fetch(`${base}/new.js`)).status, 404);
 });
 

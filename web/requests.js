@@ -1,7 +1,7 @@
 // The pills of slow requests, kept free of DOM globals so they can be tested. An action that runs 300 ms or more shows
 // as a pill in #request-stack, at the bottom right, with a spinner, its name and the seconds it has run, until it has
 // finished. The actions come from the app's `/pendingActions` (they run on the workspace after the POST has
-// returned) and from the renderer's own posts.
+// returned) and from the page's own posts.
 
 /** How long a request runs before it shows: a fast click never flashes a pill. */
 export const SLOW_AFTER_MS = 300;

@@ -171,8 +171,8 @@ test('a failure that did not change keeps its element; only what differs is remo
 });
 
 test('the close control keeps Enter and Space from the control around it', async () => {
-  const renderer = await readFile(new URL('../web/renderer.js', import.meta.url), 'utf8');
-  const element = renderer.slice(renderer.indexOf('function failureElement('), renderer.indexOf('function drawFailures('));
+  const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
+  const element = app.slice(app.indexOf('function failureElement('), app.indexOf('function drawFailures('));
   assert.match(element, /onkeydown: \(event\) => \{\s*if \(event\.key === 'Enter' \|\| event\.key === ' '\) event\.stopPropagation\(\);/);
 });
 

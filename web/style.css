@@ -292,7 +292,7 @@ body {
   overflow-x: auto;
 }
 
-/* A list with stickToEnd scrolls on its own, so that the renderer can keep its end in view. */
+/* A list with stickToEnd scrolls on its own, so that the page can keep its end in view. */
 .list-stick:not(.list-horizontal) {
   max-height: 60vh;
   overflow-y: auto;
@@ -588,7 +588,7 @@ a {
   align-items: baseline;
   gap: 4px;
   border-radius: 4px;
-  /* Not the padding shorthand: the renderer indents each level with an inline padding-left. */
+  /* Not the padding shorthand: the tree indents each level with an inline padding-left. */
   padding-top: 4px;
   padding-bottom: 4px;
   line-height: 1.4;

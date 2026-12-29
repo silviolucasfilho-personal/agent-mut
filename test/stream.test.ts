@@ -399,11 +399,11 @@ test('a status change reaches every tab and says whether the stream is the tab\'
   assert.deepEqual([leader.owns, follower.owns], [[true, true], [false, false]]);
 });
 
-test('the renderer starts the shared stream, opens no EventSource itself, and replaces the app it draws again', async () => {
-  const renderer = await readFile(new URL('../web/renderer.js', import.meta.url), 'utf8');
-  assert.match(renderer, /import \{ startStream \} from '\.\/stream\.js'/);
-  assert.doesNotMatch(renderer, /new EventSource\(/);
-  assert.ok(renderer.includes('startStream({'));
+test('the app starts the shared stream, opens no EventSource itself, and replaces the app it draws again', async () => {
+  const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
+  assert.match(app, /import \{ startStream \} from '\.\/stream\.js'/);
+  assert.doesNotMatch(app, /new EventSource\(/);
+  assert.ok(app.includes('startStream({'));
   // The app on the page is removed before anything is drawn; only comments come first.
-  assert.match(renderer, /function drawApp\([^\n]*\) \{\n(\s*\/\/[^\n]*\n)*\s*removeApp\(\);/, 'drawApp replaces the app on the page');
+  assert.match(app,/function drawApp\([^\n]*\) \{\n(\s*\/\/[^\n]*\n)*\s*removeApp\(\);/, 'drawApp replaces the app on the page');
 });

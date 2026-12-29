@@ -1787,7 +1787,7 @@ public as the repository's issues are.
 Where the shared state lives is in [docs/architecture.md](docs/architecture.md).
 
 ```
-browser (web/renderer.js)          draws the app from the JSON API: no application logic
+browser (web/app.js)               draws the app from the JSON API: no application logic
    ▲  GET /api/areas/<name>, and server-sent events from /api/stream that name what changed
    ▼  POST /api/message: {"action":{name, startId, surfaceId, sourceComponentId, timestamp, context}}
 src/server.ts                      loopback HTTP server

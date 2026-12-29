@@ -1,4 +1,4 @@
-// When the renderer redraws a surface, kept free of DOM globals so it can be tested.
+// When the page redraws, kept free of DOM globals so it can be tested.
 // Messages only mark a surface dirty; one redraw per surface runs per frame, and not while a press is in progress
 // (a node that is replaced between the press and the release of the mouse gets no click).
 

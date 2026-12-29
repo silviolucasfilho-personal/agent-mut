@@ -430,7 +430,7 @@ export function createApp(options: {
       }
 
       if (request.method === 'GET') {
-        // The mermaid library is served from node_modules; the renderer imports it on first use.
+        // The mermaid library is served from node_modules; the page imports it on first use.
         const vendored = url.pathname.startsWith('/vendor/mermaid/');
         if (!vendored) {
           const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
