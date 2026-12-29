@@ -292,8 +292,8 @@ export function createApp(options: {
         return;
       }
 
-      // The current surfaces in one answer: `/api/snapshot` for the command line, `/a2ui/snapshot` for a page that
-      // recovers. With `?view=1`, also the state that `render` and `status` write their answer from. `project` tells the
+      // The current surfaces in one answer: `/api/snapshot` for the command line; the web app requests no `/a2ui/`
+      // path. With `?view=1`, also the state that `render` and `status` write their answer from. `project` tells the
       // command line whose workspace this is.
       if (request.method === 'GET' && (url.pathname === '/api/snapshot' || url.pathname === '/a2ui/snapshot')) {
         const asked = url.searchParams.get('view') === '1';
@@ -338,7 +338,7 @@ export function createApp(options: {
         return send(response, 200, JSON.stringify(catalogDocument(), null, 2));
       }
 
-      // `/api/message` takes the actions of the command line and MCP, `/a2ui/message` those of a page.
+      // `/api/message` takes the actions of the page, the command line and MCP; `/a2ui/message` is the same handler.
       // `/api/activity`: what the page reported while it could not reach the server, logged with the text it showed.
       if (request.method === 'POST' && (url.pathname === '/api/message' || url.pathname === '/a2ui/message' || url.pathname === '/api/activity')) {
         const origin = request.headers.origin;

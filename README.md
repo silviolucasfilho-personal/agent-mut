@@ -1788,8 +1788,8 @@ Where the shared state lives is in [docs/architecture.md](docs/architecture.md).
 
 ```
 browser (web/renderer.js)          draws the app from the JSON API: no application logic
-   ▲  server-sent events: createSurface / updateComponents / updateDataModel / deleteSurface
-   ▼  POST /a2ui/message: {"version":"1.0","action":{name, surfaceId, sourceComponentId, timestamp, context}}
+   ▲  GET /api/areas/<name>, and server-sent events from /api/stream that name what changed
+   ▼  POST /api/message: {"action":{name, startId, surfaceId, sourceComponentId, timestamp, context}}
 src/server.ts                      loopback HTTP server
 src/agents/runtime.ts              routes each action `<agent>.<verb>` to its agent
 src/agents/builtin.ts              the list of the built-in agents, in the order they are registered
@@ -1857,13 +1857,12 @@ src/core/                          the flow model and the local store
 src/github/                        `gh` wrapper, the issue sync and its automatic schedule
 ```
 
-The tabs of one browser share one stream (`web/stream.js`): the tab that holds the Web Lock `agent-mut-stream` opens
-`/a2ui/stream` and passes each message to the other tabs over the `BroadcastChannel` `agent-mut-stream`, and a new tab
-shows the open surfaces at once from that tab's state. So many open tabs do not use up the 6 connections a browser
-opens to the workspace, and reloads and clicks do not wait. When that tab closes or reloads, it closes its stream and
-another open tab takes over. A browser without `BroadcastChannel` or Web Locks opens one stream per tab, as before.
-The same tab holds the stream of the JSON API (`/api/stream`), which names what changed and carries the results of
-actions and the status line (see [docs/panel-host.md](docs/panel-host.md)).
+The tabs of one browser share one stream (`web/stream.js`): the tab that holds the Web Lock `agent-mut-state` opens
+`/api/stream`, which names what changed and carries the results of actions and the status line (see
+[docs/panel-host.md](docs/panel-host.md)), and passes each event to the other tabs over the `BroadcastChannel`
+`agent-mut-state`. So many open tabs do not use up the 6 connections a browser opens to the workspace, and reloads and
+clicks do not wait. When that tab closes or reloads, it closes its stream and another open tab takes over. A browser
+without `BroadcastChannel` or Web Locks opens one stream per tab.
 
 The catalog (`GET /a2ui/catalog.json`) is a subset of the A2UI basic catalog —
 Text, Image, Row, Column, List, Card, Tabs, Divider, Button, TextField, CheckBox,

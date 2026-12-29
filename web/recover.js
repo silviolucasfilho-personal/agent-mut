@@ -37,7 +37,7 @@ export async function waitForState({ requestState, wait, unanswered, answered })
 
 /**
  * The recovery of a page. `identity()` is what the page holds, `requestState` and `requestSnapshot` ask the server and
- * throw when it does not answer, `rebuild(snapshot)` draws the page again from the server's surfaces, `keepDraft`
+ * throw when it does not answer, `rebuild(snapshot)` draws the page again from what was read, `keepDraft`
  * saves the chat draft before a reload, `guard` is the sessionStorage, `unanswered` and `failed` tell the person.
  * `start()` runs one recovery at a time. The page is never reloaded while the server does not answer.
  */

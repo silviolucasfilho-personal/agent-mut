@@ -66,7 +66,7 @@ All are also restored from the window's view state after a reload or a restart.
 ## The host mark
 
 A request of the panel host, and of the Ask box, is an action with `"host": true` beside `name` and `context` in
-`POST /a2ui/message`. The command line, MCP and the A2UI controls never send it. An id in `context` is not the mark. Without it, every action
+`POST /api/message`. The command line, MCP and the A2UI controls never send it. An id in `context` is not the mark. Without it, every action
 behaves as before.
 
 A refusal of a spec action, `chat.accept` or `chat.dismiss` with the mark and an `id` (nothing applied) goes to the
@@ -153,7 +153,7 @@ The server's copy of what is open is plain state (`src/agents/open-state.ts`); t
 it. The command line and MCP read it from `GET /api/snapshot` and send their actions to `POST /api/message`, whose answer
 with `?wait=1` holds the action's `result { applied, failure? }`. They request no `/a2ui/` path; a workspace that has no
 `/api/snapshot` is of an earlier version and they say to restart it. Automatic sync counts a page connected to
-`/api/stream` or to the A2UI stream.
+`/api/stream` (or a client of the A2UI stream).
 
 ## What `agent-mut render` shows
 
@@ -178,9 +178,11 @@ windows, the server's copy is what the last one that told it something left.
 
 Nothing: `web/renderer.js` draws no server component.
 
-From the A2UI stream and snapshot the browser still takes: that the app is there (`createSurface` of `app`), the news that
-the connection is lost or back, and the start id of a restarted app. Its actions still go to `POST /a2ui/message`.
-Removing these has to replace them.
+The browser requests no `/a2ui/` path. Its actions go to `POST /api/message`. It draws the app once it has read
+`GET /api/state` and the `app` area, and reads both again to recover. `GET /api/stream` tells that the connection is lost
+or back; it refuses the start id of an app that was restarted, and the page then asks `GET /api/state`. One tab of a
+browser holds the stream and passes its events and changes of the connection to the other tabs, which ask for the start
+id when it is connected again.
 
 ## What the browser takes from the JSON API's stream
 
@@ -196,7 +198,7 @@ Removing these has to replace them.
 
 The events of actions are kept for a minute and sent again to a new connection, so that an action posted while the
 stream is being opened again is still answered; a page takes each once. The status line is not sent again: a new
-connection reads it. The A2UI stream still carries `actionResult` for `agent-mut act`.
+connection reads it. The A2UI stream still carries `actionResult`.
 
 ## Areas added
 

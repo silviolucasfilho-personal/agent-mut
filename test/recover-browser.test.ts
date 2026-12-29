@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { Store } from '../src/core/store.ts';
 import { STALE_PAGE } from '../src/server.ts';
-import { CONNECTION_LOST, UNEXPECTED } from '../web/failures.js';
+import { CONNECTION_LOST } from '../web/failures.js';
 import { CHAT, FIELD, SELECTED, closeChat, drawnAgain, listen, markApp, open, openChat, select, sendChat, serve, skip, sleep, stop, withBrowser } from './browser.ts';
 import type { Tab } from './browser.ts';
 import { FakeLlm, tempProject, until } from './helpers.ts';
@@ -22,7 +22,7 @@ const wrapFetch = (tab: Tab, handle: string): Promise<unknown> =>
     const real = window.fetch.bind(window);
     window.posted = [];
     window.fetch = (url, options) => {
-      const action = url === '/a2ui/message' ? JSON.parse(options.body).action : undefined;
+      const action = url === '/api/message' ? JSON.parse(options.body).action : undefined;
       if (action) window.posted.push(action);
       return (${handle})(real, url, options, action);
     };
@@ -224,7 +224,7 @@ test('a slow answer that is in time starts no recovery', { skip, timeout: 60_000
   });
 });
 
-// The first tab holds the stream; the second gets its messages from it.
+// The first tab holds the stream; the second gets its events from it.
 test('a second tab notices a restart without a click', { skip, timeout: 60_000 }, async () => {
   const dir = tempProject();
   let server = await serve(dir);
@@ -333,15 +333,6 @@ test('a server that does not answer is said, the page is kept, and it recovers w
     await until(() => chatSaid(dir, 'waiting'), { timeoutMs: 10_000 });
     assert.equal(await tab.run(SELECTED), 'Flow');
     assert.equal(await tab.run('window.marker'), 1);
-  });
-});
-
-test('an update of a surface the page does not have is said', { skip, timeout: 60_000 }, async () => {
-  const server = await serve(tempProject());
-  await withBrowser([() => server.stop()], async (browser) => {
-    const tab = await open(browser, server.url);
-    server.app.surfaces.emit('message', { version: '1.0', updateDataModel: { surfaceId: 'ghost', path: '/', value: {} } });
-    await tab.wait(note(UNEXPECTED));
   });
 });
 

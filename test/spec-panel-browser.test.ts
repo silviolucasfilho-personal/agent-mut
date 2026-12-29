@@ -46,7 +46,7 @@ const notes = `document.querySelectorAll('.failure-note').length`;
 const keyDown = (tab: Tab, key: string): Promise<unknown> => tab.run(`(document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', bubbles: true, cancelable: true }))`);
 /** The next action of the page is answered with an error, and never reaches the app. */
 const refuseNextRequest = (tab: Tab): Promise<unknown> =>
-  tab.run(`(() => { const real = window.fetch; window.fetch = (url, options) => { if (!String(url).includes('/a2ui/message')) return real(url, options); window.fetch = real; return Promise.resolve(new Response('{}', { status: 500 })); }; })()`);
+  tab.run(`(() => { const real = window.fetch; window.fetch = (url, options) => { if (!String(url).includes('/api/message')) return real(url, options); window.fetch = real; return Promise.resolve(new Response('{}', { status: 500 })); }; })()`);
 
 /** Gives the window the spec `id` as an open panel, and waits for the control `first` of it. */
 async function openPanel(tab: Tab, url: string, id: string, first = 'spec_title|'): Promise<void> {
@@ -276,7 +276,7 @@ test('a close that failed is sent again with its spec, and leaves the spec of an
     const other = await open(browser, server.url);
     await openCard(tab, one.id);
     await until(() => dashboard.editingSpec === one.id);
-    await tab.run(`(() => { const real = window.fetch; window.fetch = (url, options) => String(url).includes('/a2ui/message') && JSON.parse(options.body).action.name === 'surface.close' ? Promise.reject(new TypeError('offline')) : real(url, options); })()`);
+    await tab.run(`(() => { const real = window.fetch; window.fetch = (url, options) => String(url).includes('/api/message') && JSON.parse(options.body).action.name === 'surface.close' ? Promise.reject(new TypeError('offline')) : real(url, options); })()`);
     await keyDown(tab, 'Escape');
     await openCard(other, two.id);
     await until(() => dashboard.editingSpec === two.id);

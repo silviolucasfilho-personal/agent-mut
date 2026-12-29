@@ -80,9 +80,9 @@ test('deepEqual compares JSON values', () => {
   assert.equal(deepEqual(undefined, null), false);
 });
 
-// The tests below drive what the browser runs for a message: `applyUpdate` (the renderer's `handle` calls it and
-// marks the surface when it answers true), the redraw queue, and `keep` (the graph's node). The messages are the
-// ones a real workspace sends. Only the drawing itself (DOM) is stood in for.
+// The tests below drive web/redraw.js as a copy of a surface does: `applyUpdate` (the surface is marked when it
+// answers true), the redraw queue, and `keep` (the graph's node). The messages are the ones a real workspace sends.
+// Only the drawing itself (DOM) is stood in for.
 
 interface Drawn {
   tab: string;
@@ -132,7 +132,7 @@ function browser(space: ReturnType<typeof workspace>) {
     },
   });
   const sent: ServerMessage[] = [];
-  /** What the renderer's `handle` does with an update of the app surface. */
+  /** An update of the app surface is applied, and marks it when something changed. */
   const receive = (message: ServerMessage): void => {
     const update = 'updateComponents' in message ? message.updateComponents : 'updateDataModel' in message ? message.updateDataModel : undefined;
     if (!update || update.surfaceId !== APP_SURFACE) return;

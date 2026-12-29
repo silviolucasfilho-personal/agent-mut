@@ -1,6 +1,5 @@
 // The page's entry point. The app's frame, the header, the browser tabs and the panels are drawn from the JSON API and
-// its stream; nothing is drawn from the server's components. The A2UI v1.0 stream still tells that the app is there
-// (createSurface of `app`), which start of it speaks and that the connection is lost or back.
+// its stream, which also tells that the connection is lost or back.
 
 import { createActivity } from './activity.js';
 import { createAgents } from './agents.js';
@@ -14,11 +13,11 @@ import { createHeader } from './header.js';
 import { createInsights } from './insights.js';
 import { buildMermaidNode, createMermaidEngine, mermaidTheme } from './mermaid.js';
 import { closeTopmostOnEscape } from './modal.js';
-import { MOVED_PANELS, createPanelHost } from './panels.js';
+import { createPanelHost } from './panels.js';
 import { isFocusShortcut, isTyping, projectStorage } from './chat-input.js';
 import { STATUS, UNEXPECTED, createFailures, keepNotes } from './failures.js';
 import { ANSWER_LIMIT_MS, RETRY_MS, createRecovery, pendingCloses, stateOf, waitForState } from './recover.js';
-import { applyUpdate, createRedrawQueue } from './redraw.js';
+import { createRedrawQueue } from './redraw.js';
 import { createRequestStack } from './requests.js';
 import { BROWSER_TABS, createShell } from './shell.js';
 import { createSteps } from './steps.js';
@@ -28,7 +27,7 @@ import { windowIdOf } from './window-id.js';
 
 const APP_SURFACE = 'app';
 
-/** The app, while it is on the page: { id, catalogId, components: Map, data, body }. */
+/** The app, while it is on the page: { id, body }. */
 let app;
 const appHost = document.getElementById('app');
 const generating = document.getElementById('generating');
@@ -44,8 +43,6 @@ const redraws = createRedrawQueue({
   redraw: (drawing) => {
     if (drawing.draw) return drawing.draw();
     if (drawing !== app) return;
-    // Drawing the app moves the shell's element: not while a card is dragged.
-    if (board?.dragging()) return void (appHeld = drawing);
     render();
   },
   setTimer: (fn, ms) => setTimeout(fn, ms),
@@ -66,9 +63,8 @@ let header;
 /** The browser tabs by name (see shell.js), the Board among them, and the one on screen. */
 let browserTabs = {};
 let shownTab;
-/** The Board as the redraw queue takes it, and the app that waits for a drag to end. */
+/** The Board as the redraw queue takes it. */
 const boardDrawing = { draw: () => board.render() };
-let appHeld;
 /** Action id -> { answered, applied, settled }, for the actions of the browser tabs and panels. */
 const tabResults = new Map();
 /** The panel host (see panels.js), and by action id the key of the control that sent it, for a panel it opens. */
@@ -125,8 +121,6 @@ function headerAct(component, name, context, applied, host = false) {
 
 /** The server's copies of the spec panel. */
 const SPEC_SURFACES = new Set(['spec_editor', 'spec_answers']);
-/** The surfaces of the server that the panel host shows as its panels: their messages are not read. */
-const HOSTED_SURFACES = new Set([...MOVED_PANELS, ...SPEC_SURFACES, 'archive_confirm']);
 /** The ids of the actions that only tell the server what this window shows: their answers open and close nothing here. */
 const told = new Set();
 
@@ -175,11 +169,7 @@ function makeShell() {
     ...deps,
     act: (...action) => tabAct('board', ...action),
     redraw: () => redraws.mark(boardDrawing),
-    released: () => {
-      redraws.mark(boardDrawing);
-      if (appHeld) redraws.mark(appHeld);
-      appHeld = undefined;
-    },
+    released: () => redraws.mark(boardDrawing),
   });
   const depsOf = (name) => ({ ...deps, act: (...action) => tabAct(name, ...action), redraw: (drawing) => redraws.mark(drawing) });
   // What was typed in Flow and Agents and not saved (see drafts.js); the two tabs share it.
@@ -345,7 +335,7 @@ const readAgentDraft = () => readArea(`/api/areas/agents?startId=${encodeURIComp
 
 /** Posts a message and says what came back, in the shape that failures.js reads. */
 function post(message) {
-  return postJson('/a2ui/message', { version: '1.0', ...message }).then(
+  return postJson('/api/message', message).then(
     async (response) => ({ reached: true, status: response.status, body: await response.json().catch(() => undefined) }),
     () => ({ reached: false }),
   );
@@ -610,12 +600,12 @@ function render() {
   }
 }
 
-function drawApp({ surfaceId, catalogId, components = [], dataModel = {} }) {
-  // An app that is already on the page is replaced, never shown twice (a snapshot or a new stream sends it again).
+function drawApp() {
+  // An app that is already on the page is replaced, never shown twice (a recovery draws it again).
   removeApp();
   const body = el('div', { class: 'surface' });
   appHost.replaceChildren(body);
-  app = { id: surfaceId, catalogId, components: new Map(components.map((c) => [c.id, c])), data: dataModel ?? {}, body };
+  app = { id: APP_SURFACE, body };
   render();
 }
 
@@ -636,44 +626,6 @@ function noteStatus(line, written) {
   drawFailures();
 }
 
-/** `replayed`: the message was held during a recovery, so what it names may well be gone. */
-function handle(message, replayed = false) {
-  if (buffered) return void buffered.push(message);
-  // The first message of a stream and of a snapshot says which start of the app it comes from.
-  if (message.appState) {
-    if (message.appState.startId !== identity.startId) recover(message);
-    return;
-  }
-  // The server still builds its copy of a panel of the host, for `agent-mut render`; it is not drawn.
-  const target = (message.createSurface ?? message.deleteSurface ?? message.updateComponents ?? message.updateDataModel)?.surfaceId;
-  if (HOSTED_SURFACES.has(target)) return;
-  if (message.createSurface) {
-    if (target !== APP_SURFACE) return;
-    drawApp(message.createSurface);
-    panels.restore();
-    refreshTabs();
-    return;
-  }
-  if (message.deleteSurface) {
-    if (target === APP_SURFACE) removeApp();
-    return;
-  }
-  // Results and views are taken from the state stream.
-  const update = message.updateComponents ?? message.updateDataModel;
-  if (!update) return;
-  if (target !== APP_SURFACE || !app) {
-    // An update of something that this page should have: it is out of step with the server.
-    if (!replayed && app) {
-      failures.report(STATUS, UNEXPECTED);
-      drawFailures();
-      recover();
-    }
-    return;
-  }
-  // A message that changes nothing marks nothing: no redraw.
-  if (applyUpdate(app, message)) redraws.mark(app);
-}
-
 /**
  * What a read of the `header` area says besides the header's texts: a failure in the status line, one loader while
  * generations are running, and the pills of the actions that the workspace runs now (`pendingActions`).
@@ -684,55 +636,41 @@ function showRunning(data) {
   requests.syncPendingActions(data.pendingActions);
 }
 
-/** The app's start this page holds, then the createSurface message of the app, in the shape the server sends. */
-function getSnapshot() {
-  return [
-    { version: '1.0', appState: identity },
-    ...(app ? [{ version: '1.0', createSurface: { surfaceId: app.id, catalogId: app.catalogId, components: [...app.components.values()], dataModel: app.data } }] : []),
-  ];
-}
-
 // --- Recovery (see recover.js) -------------------------------------------------
 
-/** The messages that arrive while the page recovers; undefined otherwise. */
-let buffered;
 let recovery;
 
-function recover(trigger) {
-  buffered ??= trigger ? [trigger] : [];
+function recover() {
   recovery.start();
 }
 
+/** Recovers when the app was restarted, as the state request tells. */
+async function checkStart() {
+  try {
+    if ((await requestState()).startId !== identity.startId) recover();
+  } catch {
+    // Not reachable: the stream says so.
+  }
+}
+
 /**
- * Draws the page again from the server's snapshot and takes over its start id, all in one go, so that nothing old can
- * act under the new id. The open tab and what was typed in the browser tabs and panels stay, as their modules keep it.
+ * Draws the page again from the server and takes over its start id, all in one go, so that nothing old can act under
+ * the new id. The open tab and what was typed in the browser tabs and panels stay, as their modules keep it.
  */
-function rebuild({ startId, repo, messages, tabs }) {
+function rebuild({ startId, repo, tabs }) {
   frameTabs = tabs;
-  const held = buffered ?? [];
-  buffered = undefined;
   const sameStart = startId === identity.startId;
   identity = { startId, repo };
   reportedTab = '';
-  removeApp();
-  const created = messages.map((message) => message.createSurface).find((surface) => surface?.surfaceId === APP_SURFACE);
-  if (created) drawApp(created);
+  drawApp();
   panels.restore();
   if (!sameStart) {
     tabResults.clear();
-    // The state stream of the new start, at once: what it tells of actions from now on is not waited for.
-    stream?.reopenApi();
+    // The stream of the new start, at once: what it tells of actions from now on is not waited for.
+    stream?.reopen();
   }
   refreshTabs();
-  // What came during the recovery, but not what an earlier start sent.
-  let current = true;
-  for (const message of held) {
-    if (message.appState) current = message.appState.startId === startId;
-    else if (current) handle(message, true);
-  }
   flushCloses();
-  // The last word was another start's (a tab that had not recovered yet, or one more restart): look once more.
-  if (!current) setTimeout(() => recover(), RETRY_MS);
 }
 
 /** The stream of this tab (see stream.js), once it has started. */
@@ -763,8 +701,8 @@ recovery = createRecovery({
   identity: () => identity,
   requestState,
   requestSnapshot: async () => {
-    const snapshot = await getJson('/a2ui/snapshot');
-    return { ...snapshot, tabs: await readTabs(snapshot.startId) };
+    const state = await requestState();
+    return { ...state, tabs: await readTabs(state.startId) };
   },
   rebuild,
   // A draft is kept as it is typed (see drafts.js): nothing is left to save before a reload.
@@ -777,7 +715,6 @@ recovery = createRecovery({
     drawFailures();
   },
   failed: () => {
-    buffered = undefined;
     failures.report(STATUS, UNEXPECTED);
     drawFailures();
   },
@@ -790,37 +727,34 @@ stream = startStream({
   BroadcastChannel: typeof BroadcastChannel === 'function' ? BroadcastChannel : undefined,
   locks: typeof navigator !== 'undefined' && navigator.locks ? navigator.locks : undefined,
   target: window,
-  onMessage: (data) => {
+  url: () => `/api/stream?startId=${encodeURIComponent(identity.startId)}`,
+  onEvent: (data) => {
     try {
-      handle(JSON.parse(data));
+      stateChanged(data);
     } catch (error) {
-      console.error('agent-mut: could not apply a message', error);
+      console.error('agent-mut: could not apply a change', error);
     }
   },
   onStatus: (status, own) => {
     if (status === 'open') writeReports(failures.streamOpen());
     else failures.streamError(own);
     drawFailures();
+    // The tab with the stream is connected again: a tab without one learns here of a restart.
+    if (status === 'open' && !own) checkStart();
   },
-  getSnapshot,
-  api: {
-    url: () => `/api/stream?startId=${encodeURIComponent(identity.startId)}`,
-    onEvent: (data) => {
-      try {
-        stateChanged(data);
-      } catch (error) {
-        console.error('agent-mut: could not apply a change', error);
-      }
-    },
-    // The error does not say why: a restarted app is told by its start id.
-    failed: async () => {
-      try {
-        if ((await requestState()).startId !== identity.startId) recover();
-      } catch {
-        // Not reachable: the message stream says so.
-      }
-    },
-    // A second or more, as the message stream waits (`retry: 1000`).
-    wait: (attempt) => new Promise((resolve) => setTimeout(resolve, Math.min(RETRY_MS, 1000 * (attempt + 1)))),
-  },
+  // The error does not say why: a restarted app is told by its start id.
+  failed: checkStart,
+  // A restart is noticed within a second of the app being back.
+  wait: () => new Promise((resolve) => setTimeout(resolve, 1000)),
 });
+
+// A page restored from the back/forward cache may have slept through a restart, which a tab without the stream would
+// not be told of.
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) checkStart();
+});
+
+// The stream is listened to before the first reads, so that no change falls in between.
+drawApp();
+panels.restore();
+refreshTabs();
