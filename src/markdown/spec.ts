@@ -1,6 +1,5 @@
 // A spec as Markdown: the Spec panel, and the answer form of a spec that waits for a person, from the state of
-// `src/agents/views/state.ts`. Stored customizations are not applied.
-
+// `src/agents/views/state.ts`.
 import type { AnswerState, HistoryState, SpecState, StepRowState, TracesState } from '../agents/views/state.ts';
 import { historyMarkdown } from '../core/specHistory.ts';
 import type { SpecHistory } from '../core/specHistory.ts';

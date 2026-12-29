@@ -10,7 +10,7 @@ import type { FieldRecord, FieldValue, FieldValues } from '../web/fields.js';
 const field = (key: string, value: FieldValue) => ({ key, value, pointer: `/${key}` });
 type Page = { record: FieldRecord; values: FieldValues };
 const first = (fields: ReturnType<typeof field>[]): Page => merge({}, {}, fields);
-const redraw = (page: Page, fields: ReturnType<typeof field>[], temporary = false): Page => merge(page.record, page.values, fields, { temporary });
+const redraw = (page: Page, fields: ReturnType<typeof field>[]): Page => merge(page.record, page.values, fields);
 const type = (page: Page, key: string, value: FieldValue): Page => ({ record: page.record, values: { ...page.values, [key]: value } });
 
 test('a typed value is kept over two redraws, and an untouched field takes the new value', () => {
@@ -44,31 +44,19 @@ test('checkboxes and pickers are kept as their values', () => {
   assert.deepEqual(page.values, { box: true, pick: ['x'] });
 });
 
-test('a preview with a new value, then cancelled, shows the original of an untouched field and the text of a typed one', () => {
+test('a typed value that the server changed over does not come back when the old server value does', () => {
   const drawn = [field('a', 'original'), field('b', 'original')];
-  let page = type(first(drawn), 'b', 'typed');
-  page = redraw(page, [field('a', 'previewed'), field('b', 'previewed')], true);
-  assert.deepEqual(page.values, { a: 'previewed', b: 'previewed' });
+  let page = redraw(type(first(drawn), 'b', 'typed'), [field('a', 'changed'), field('b', 'changed')]);
+  assert.deepEqual(page.values, { a: 'changed', b: 'changed' });
   page = redraw(page, drawn);
-  assert.deepEqual(page.values, { a: 'original', b: 'typed' });
+  assert.deepEqual(page.values, { a: 'original', b: 'original' });
 });
 
-test('typed text is kept across open, preview and cancel, and what is typed during a preview is kept on cancel', () => {
+test('what is typed between redraws is kept together with what was typed before them', () => {
   const drawn = [field('a', ''), field('b', '')];
-  let page = redraw(type(first(drawn), 'a', 'before'), drawn);
-  page = redraw(redraw(page, drawn, true), drawn, true);
-  assert.equal(page.values.a, 'before');
-  page = redraw(type(page, 'b', 'during'), drawn, true);
-  assert.deepEqual(redraw(page, drawn).values, { a: 'before', b: 'during' });
-});
-
-test('a field that a preview hides keeps its text when the preview is cancelled, and loses it when it is applied', () => {
-  const drawn = [field('a', '')];
-  const hidden = redraw(type(first(drawn), 'a', 'typed'), [], true);
-  assert.deepEqual(redraw(hidden, drawn).values, { a: 'typed' });
-  const applied = redraw(hidden, []);
-  assert.deepEqual(applied.record, {});
-  assert.deepEqual(redraw(applied, drawn).values, { a: '' });
+  let page = redraw(redraw(type(first(drawn), 'a', 'before'), drawn), drawn);
+  page = redraw(type(page, 'b', 'later'), drawn);
+  assert.deepEqual(redraw(page, drawn).values, { a: 'before', b: 'later' });
 });
 
 test('a submitted field comes back empty, and text typed in it afterwards is kept', () => {
@@ -94,9 +82,9 @@ test('an applied action forgets what it sent, and keeps what was typed after it'
   assert.deepEqual(forgetSent(readPage(record, { a: 'typed more' }), sent).values, {});
 });
 
-test('the request of a preview stays typed, for Try again', () => {
-  const page = type(first([{ key: 'a', value: '', pointer: '/customize/request' }]), 'a', 'hide it');
-  const action = { event: { name: 'screens.preview', context: { request: { '@path': '/customize/request' } } } };
+test("the Spec panel's edits stay typed after Keep mine", () => {
+  const page = type(first([{ key: 'a', value: '', pointer: '/spec/title' }]), 'a', 'mine');
+  const action = { event: { name: 'spec.keepMine', context: { title: { '@path': '/spec/title' } } } };
   assert.deepEqual(sentValues(readPage(page.record, page.values), action, ''), {});
 });
 
@@ -106,8 +94,7 @@ test('the paths of an action are its bindings in their scope, and the form that 
   assert.deepEqual(submittedPaths({ event: { name: 'agent.edit', context: {} } }, ''), ['/agentDraft']);
 });
 
-// The actions that write no form field they are not sent. `screens.discard` empties the request of Customize, which
-// web/renderer.js forgets at the press.
+// The actions that write no form field they are not sent.
 const RESETS_NOTHING = `
   activity.filter activity.more agent.delete assistant.prompt budget.save
   chat.accept chat.context chat.delete chat.dismiss chat.fill chat.history chat.new chat.open chat.removeContext

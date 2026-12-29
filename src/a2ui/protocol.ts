@@ -82,7 +82,7 @@ export class Builder {
     return componentId;
   }
 
-  /** A Text; a fixed `id` makes it targetable by a customization, without it the id is a counter and moves with the screen. */
+  /** A Text; a fixed `id` names it, without it the id is a counter and moves with the screen. */
   text(text: Json, variant?: string, id?: string): string {
     return this.add('Text', variant ? { text, variant } : { text }, id);
   }

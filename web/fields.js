@@ -7,8 +7,6 @@
 import { deepEqual, getPointer } from './redraw.js';
 
 const INPUTS = new Set(['TextField', 'CheckBox', 'ChoicePicker']);
-/** The banner of a Customize preview: a screen that shows one is temporary, and drops no field. */
-const PREVIEW_BANNER = /^sys_.*_customize_banner$/;
 /** As the renderer: components that nest deeper are not drawn. */
 const MAX_DEPTH = 40;
 /**
@@ -26,8 +24,8 @@ export const FILLS = {
   'chat.saveScreen': ['/saveName'],
   'chat.keep': ['/saveName'],
 };
-/** Fields that an action reads and does not submit: the request of a preview stays for Try again, as do the Spec panel's edits. */
-const KEEPS = { 'screens.preview': ['/customize/request'], 'spec.keepMine': ['/spec/title', '/spec/body'] };
+/** Fields that an action reads and does not submit: the Spec panel's edits stay typed. */
+const KEEPS = { 'spec.keepMine': ['/spec/title', '/spec/body'] };
 
 const absolute = (pointer, scope) => (pointer.startsWith('/') ? pointer : `${scope}/${pointer}`);
 
@@ -39,7 +37,7 @@ export function fieldValue(kind, value) {
 }
 
 /**
- * The bound fields that a screen draws, from its components and data only, and whether it shows a Customize preview.
+ * The bound fields that a screen draws, from its components and data only.
  * A key is made of the screen, the component and the ids of the rows around it, never of a position or a label.
  * `at` is `<component id>|<data scope>`, as the renderer names a component it draws; `pointer` is where its value is
  * in the data; `tab` the top component of the tab it is in. `activeTab(at)` is the open tab of a `Tabs`.
@@ -47,7 +45,6 @@ export function fieldValue(kind, value) {
 export function listFields(components, data, surfaceId, activeTab = () => 0) {
   const fields = [];
   const keys = new Set();
-  let preview = false;
   const unique = (wanted) => {
     let key = wanted;
     for (let count = 2; keys.has(key); count++) key = `${wanted}#${count}`;
@@ -57,7 +54,6 @@ export function listFields(components, data, surfaceId, activeTab = () => 0) {
   const walk = (id, scope, rows, tab, depth) => {
     const component = components.get(id);
     if (!component || depth > MAX_DEPTH) return;
-    if (PREVIEW_BANNER.test(id)) preview = true;
     const path = component.value?.['@path'];
     if (INPUTS.has(component.component) && typeof path === 'string') {
       const pointer = absolute(path, scope);
@@ -92,7 +88,7 @@ export function listFields(components, data, surfaceId, activeTab = () => 0) {
     }
   };
   walk('root', '', [], undefined, 0);
-  return { fields, preview };
+  return { fields };
 }
 
 /**
@@ -112,29 +108,21 @@ export function readPage(record, current) {
 
 /**
  * The value each field of the new render (`fields`, with the server's values) shows, and the updated record. A typed
- * value stays unless the server's value changed since the last drawn one. A temporary render (a Customize preview)
- * drops no field and replaces no drawn value; a normal one drops the fields that are not there.
+ * value stays unless the server's value changed since the last drawn one. The fields that are not there are dropped.
  */
-export function merge(record, current, fields, { temporary = false } = {}) {
+export function merge(record, current, fields) {
   const read = readPage(record, current);
-  const next = temporary ? { ...read } : {};
+  const next = {};
   const values = {};
   for (const { key, value, pointer, tab } of fields) {
     const held = read[key];
     const where = { pointer, ...(tab === undefined ? {} : { tab }) };
     const typed = held?.typed !== undefined && !deepEqual(held.typed, value) ? { typed: held.typed } : {};
     const same = !held || deepEqual(value, held.drawn);
-    if (temporary) {
-      const drawn = held ? held.drawn : value;
-      const shown = same && held?.typed !== undefined ? held.typed : value;
-      next[key] = { ...held, ...where, drawn, shown };
-      values[key] = shown;
-    } else {
-      const kept = same ? typed : {};
-      const shown = kept.typed ?? value;
-      next[key] = { ...where, drawn: value, shown, ...kept };
-      values[key] = shown;
-    }
+    const kept = same ? typed : {};
+    const shown = kept.typed ?? value;
+    next[key] = { ...where, drawn: value, shown, ...kept };
+    values[key] = shown;
   }
   return { values, record: next };
 }

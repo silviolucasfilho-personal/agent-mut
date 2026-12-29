@@ -424,7 +424,7 @@ function describeFilter(filter: Filter, top = true): string {
 }
 
 /**
- * A view in a short phrase, for the line above a list and for the preview banner: the filter, the sort (fields in
+ * A view in a short phrase, for the line above a list: the filter, the sort (fields in
  * order, with the direction), the limit and the neighbors. For example "dependency count is more than 0, sorted by title".
  */
 export function describeView(view: DataView): string {

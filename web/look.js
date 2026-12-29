@@ -1,5 +1,5 @@
 // How a component's style properties are read when it is drawn, kept free of DOM globals: the web renderer draws with
-// it, and Customize compares screens with it. A value that draws as the default, or that is ignored, is left out.
+// it. A value that draws as the default, or that is ignored, is left out.
 
 const FLEX = { start: 'flex-start', center: 'center', end: 'flex-end', stretch: 'stretch', spaceBetween: 'space-between', spaceAround: 'space-around', spaceEvenly: 'space-evenly' };
 /** What a Row, Column or List does without `justify` or `align` (web/style.css): these draw the same as nothing. */

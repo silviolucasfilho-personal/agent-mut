@@ -2,7 +2,7 @@
 //   spec   <-> an issue labelled `spec`; its column is the label `flow:<column id>`
 //   flow   <-> one issue labelled `agent-mut:flow` with the definition in a JSON block
 //   agent  <-> an issue labelled `agent-mut:agent` with the whole agent (see `agent-issue.ts`)
-// Saved screens and customizations are not synced: an issue labelled `agent-mut:views` is never read or written.
+// Saved screens are not synced: an issue labelled `agent-mut:views` is never read or written.
 // A local change that has not been shared yet (dirty) wins over the remote copy, except for a spec's title and body:
 // those are compared with what was last seen of each side, and an edit of both is a conflict (see `core/conflict.ts`).
 // An agent's tools, role and interface are shared too, and like the rest only an admin's edit of them is applied.

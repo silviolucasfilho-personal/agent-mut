@@ -1,7 +1,6 @@
 // The whole interface as Markdown (`agent-mut render`): the header, the status line, the Ask box, the tabs and the open
 // panels. What is stored comes from the store; what only the running workspace knows (the server's copy of what is open)
-// is passed in, and has the value of a fresh workspace where it is left out. Stored customizations are not applied.
-
+// is passed in, and has the value of a fresh workspace where it is left out.
 import { providerChoices } from '../agents/assistant-setting.ts';
 import { API_KEY_MISSING } from '../agents/harness.ts';
 import { healthLabel } from '../agents/views/data.ts';

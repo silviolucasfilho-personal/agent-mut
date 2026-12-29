@@ -122,7 +122,7 @@ function variants(changed: Changed): Failure[] {
     ...reasons.map((reason) => refusedRequest(changed, { reason })),
     refusedRequest(changed, { unknownAction: true }),
     ...[undefined, 'Specs table'].flatMap((name) => reasons.map((reason) => invalidScreen(changed, { name, reason }))),
-    ...(['screen', 'flow column', 'preview', 'run'] as const).flatMap((item) => [missingItem(changed, item), missingItem(changed, item, 'Review')]),
+    ...(['screen', 'flow column', 'run'] as const).flatMap((item) => [missingItem(changed, item), missingItem(changed, item, 'Review')]),
     modelTimeout(changed, 300_000),
     modelTimeout(changed, 30_000),
     modelTimeout(changed),

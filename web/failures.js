@@ -12,8 +12,6 @@ export const CONNECTION_LOST =
 /** A copy of `unexpectedFailure({ outcome: 'unknown' }).text` of src/core/failures.ts; a test checks that they match. */
 export const UNEXPECTED = 'Something went wrong. An unexpected error occurred. It is not known whether anything changed. Try again, and check the server log if it happens again.';
 
-const CUSTOMIZE = ['screens.customize', 'screens.preview', 'screens.retry', 'screens.discard'];
-
 /**
  * The controls of the header and the Ask box that send an action of the chat (header.js). The chat does not show a
  * message that it did not take, so a refusal stands next to them.
@@ -23,8 +21,8 @@ const HEADER_OF_CHAT = ['app|ask_button|', 'app|chat_button|'];
 /** The chat of the panel host (chat-input.js) explains a refusal beside the pressed control, as every panel does. */
 const inChatPanel = (place) => place.startsWith('panel-chat|');
 
-/** The chat and Customize show what came of their actions themselves, but for the Save of a preview (`screens.apply`). */
-const isQuiet = (name, place) => (name.startsWith('chat.') && !HEADER_OF_CHAT.includes(place) && !inChatPanel(place)) || CUSTOMIZE.includes(name);
+/** The chat shows what came of its actions itself. */
+const isQuiet = (name, place) => name.startsWith('chat.') && !HEADER_OF_CHAT.includes(place) && !inChatPanel(place);
 
 const textIn = (value) => (typeof value === 'string' && value.trim() !== '' ? value : undefined);
 

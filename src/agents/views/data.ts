@@ -206,7 +206,7 @@ function shownByColumn(store: Store, mode: DoneMode, now: number, changes: Array
 }
 
 /**
- * The board. `changes` are the `data` changes of the Board tab (stored, and previewed): a column with one shows the cards
+ * The board. `changes` are the `data` changes of the Board tab: a column with one shows the cards
  * its view keeps, in its order. Every card keeps the id of its spec.
  */
 export function boardData(store: Store, mode: DoneMode = DEFAULT_DONE_MODE, now: number = Date.now(), changes: Array<{ op: string }> = []): JsonObject {
@@ -272,7 +272,7 @@ export function archivedData(store: Store, changes: Array<{ op: string }> = []):
 }
 
 /**
- * The graph of the Dependencies tab. With a stored or previewed `data` change on the graph's `nodes` (`changes`), `view`
+ * The graph of the Dependencies tab. With a `data` change on the graph's `nodes` (`changes`), `view`
  * is the graph as that change shows it; the full `nodes` and `edges` stay for everything else. No model is called.
  */
 export function graphData(store: Store, changes: Array<{ op: string }> = []): JsonObject {
@@ -365,7 +365,7 @@ function viewCount(store: Store, view: DataView, target: string, activity: Activ
  * The line above each list that a `data` change (`changes`) views, by target: "Showing 4 of 31: <the view in words>",
  * or, for a list in `showAll`, "Showing all 31 (not applied: <the view in words>)". A view that hides every item also
  * has `<target>_empty`, the message shown in place of the blank list; a list that is empty by itself has its own
- * message there (the graph's, or one a customization sets), since its `emptyText` is bound to it. `screens` reads the
+ * message there (the graph's, or one a `set` change gives), since its `emptyText` is bound to it. `screens` reads the
  * saved screens, `held` counts the lists that are not in the store. No model is called.
  */
 export function viewLines(
