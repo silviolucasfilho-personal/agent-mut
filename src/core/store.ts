@@ -200,6 +200,8 @@ export interface AgentDef {
    * neither a critic nor a reviewer. Absent for every other agent.
    */
   external?: true;
+  /** `false` marks an agent that is switched off; it keeps its instructions and settings. Absent means active. */
+  active?: false;
   /** The coding harness the agent runs on: an id of `agents/harness.ts`. Undefined means Claude Code. */
   harness?: string;
   /** The harnesses tried after `harness`, in order, when it is not available. Absent for an agent with one harness. */
@@ -735,6 +737,8 @@ export class Store extends EventEmitter {
       tools: normalizeTools(meta.tools),
       ...(meta.role === 'critic' ? { role: 'critic' as const } : {}),
       ...(external ? { external: true as const } : {}),
+      // Only an explicit `false` switches an agent off.
+      ...(meta.active === false ? { active: false as const } : {}),
       harness: usable(meta.harness) ? meta.harness : undefined,
       ...(Array.isArray(meta.fallbacks) && meta.fallbacks.some(usable) ? { fallbacks: meta.fallbacks.filter(usable) } : {}),
       model: typeof meta.model === 'string' && meta.model.trim() ? meta.model.trim() : undefined,

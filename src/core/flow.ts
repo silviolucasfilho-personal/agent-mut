@@ -19,6 +19,8 @@ export interface Column {
   critics?: string[];
   /** How many times the critics may send the work back in this column; absent means the default (2). */
   criticRounds?: number;
+  /** `false` marks a column that is switched off; it keeps its configuration. Absent means active. */
+  active?: false;
 }
 
 /** The critic rounds that apply to a column that does not set its own. */
@@ -326,6 +328,8 @@ export function normalizeFlow(input: unknown): Flow {
     }
     const rounds = item?.criticRounds;
     if (typeof rounds === 'number' && Number.isInteger(rounds) && rounds >= 0) column.criticRounds = rounds;
+    // Only an explicit `false` switches a column off, so a flow without the field stays as it was.
+    if (item?.active === false) column.active = false;
     return column;
   });
 
