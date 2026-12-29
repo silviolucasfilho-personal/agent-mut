@@ -16,11 +16,14 @@ import type { Execute } from '../src/agents/run.ts';
 import { runColumnAgentOutcome } from '../src/agents/steps/column.ts';
 import type { RunLimits } from '../src/core/store.ts';
 import { dryRun } from '../src/cli/change.ts';
+import { rebuild } from '../src/cli/commands.ts';
+import type { CommandContext } from '../src/cli/commands.ts';
+import { noopLangfuse } from '../src/langfuse.ts';
 import { activeColumns, checkSwitchOff, defaultFlow,isActiveColumn, nextActiveColumn, normalizeFlow, previousActiveColumn } from '../src/core/flow.ts';
 import type { Flow } from '../src/core/flow.ts';
 import { encodeDoc, Store } from '../src/core/store.ts';
 import { parseAgentIssue } from '../src/github/agent-issue.ts';
-import { AGENT_ISSUE_LABEL, connectProject, syncAll } from '../src/github/sync.ts';
+import { AGENT_ISSUE_LABEL, connectProject, extractJsonBlock, FLOW_ISSUE_LABEL, syncAll } from '../src/github/sync.ts';
 import { anyProgram, FakeGitHub, FakeLlm, settle, tempProject, until, workspace } from './helpers.ts';
 
 /** A workspace written by hand, as one from before columns and agents could be switched off. */
@@ -262,17 +265,64 @@ test('an agent issue in the old format keeps the local switch and is written wit
   assert.equal(parsed.kind === 'valid' && parsed.agent.active, false);
 });
 
-test('rebuild restores the switches', async () => {
-  const github = new FakeGitHub();
-  const store = new Store(tempProject());
-  switchOff(store);
-  await syncAll(store, github);
+/** Whether the flow issue has the Plan column and the planner's issue has the planner switched off, as GitHub holds them. */
+function sharedOff(github: FakeGitHub): { column: unknown; agent: unknown } {
+  const flow = extractJsonBlock(github.issues.find((issue) => issue.labels.includes(FLOW_ISSUE_LABEL))!.body) as Flow;
+  const planner = parseAgentIssue(github.issues.find((issue) => issue.title === 'agent: planner')!.body);
+  assert.ok(planner.kind === 'valid');
+  return { column: flow.columns.find((column) => column.id === 'plan')!.active, agent: planner.agent.active };
+}
 
-  rmSync(store.dir, { recursive: true });
-  mkdirSync(store.dir);
-  writeFileSync(join(store.dir, 'meta.json'), JSON.stringify({ repo: github.repo }));
-  await syncAll(new Store(store.projectDir), github, { restore: true });
+/** Empties the workspace of the project down to the repository name and runs `agent-mut rebuild` in it. */
+async function rebuildEmptied(project: string, github: FakeGitHub): Promise<Store> {
+  const dir = join(project, '.agent-mut');
+  rmSync(dir, { recursive: true });
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'meta.json'), JSON.stringify({ repo: github.repo }));
+  const ctx = { values: {}, positionals: ['rebuild'], port: 1, store: new Store(project), github, langfuse: noopLangfuse, safeLangfuse: () => noopLangfuse } as unknown as CommandContext;
+  assert.equal(await rebuild(ctx), 0);
+  return new Store(project);
+}
+
+/** The Plan column with its flow, and the planner with its instructions and settings. */
+function configured(store: Store) {
+  const { description, instructions, tools, model, role, active } = store.getAgent('planner')!;
+  // A push of a changed flow writes the default budget limits out, which is not what this compares.
+  const { budgets: _budgets, ...flow } = store.flow;
+  return { flow, planner: { description, instructions, tools, model, role, active } };
+}
+
+test('the switches of the actions are shared, and agent-mut rebuild restores them with the configuration', async () => {
+  const github = new FakeGitHub();
+  const { store, act } = workspace();
+  store.saveAgent({ name: 'checker', description: 'Checks', instructions: 'Check.', tools: ['read'], role: 'critic', dirty: true });
+  store.saveAgent({ ...store.getAgent('planner')!, instructions: 'Plan it well.', tools: ['read'], model: 'm1', dirty: true });
+  const columns = store.flow.columns.map((column) => (column.id === 'plan' ? { ...column, wipLimit: 3, critics: ['checker'], criticRounds: 1 } : column));
+  store.setFlow({ ...store.flow, columns, rules: { allowedMoves: { plan: ['build'] }, requiredConditions: { plan: ['all_criteria_checked'] } } }, { dirty: true });
+  // Shared once while on, so that the switches alone have to reach GitHub.
+  await syncAll(store, github);
+  const on = configured(store);
+
+  await act('flow.switchColumn', { id: 'plan', active: false });
+  await act('agent.switch', { name: 'planner', active: false });
+  const off = configured(store);
+  await syncAll(store, github);
+  assert.deepEqual(sharedOff(github), { column: false, agent: false });
+
+  const restored = await rebuildEmptied(store.projectDir, github);
   assert.deepEqual(switchedOff(store.projectDir), PLAN_OFF);
+  assert.deepEqual(configured(restored), off);
+
+  // On again from the rebuilt workspace: that is shared and restored too.
+  const again = workspace({ dir: store.projectDir });
+  await again.act('flow.switchColumn', { id: 'plan', active: true });
+  await again.act('agent.switch', { name: 'planner', active: true });
+  await syncAll(again.store, github);
+  assert.deepEqual(sharedOff(github), { column: undefined, agent: undefined });
+
+  const last = await rebuildEmptied(store.projectDir, github);
+  assert.deepEqual(switchedOff(store.projectDir), { columns: [], agents: [] });
+  assert.deepEqual(configured(last), on);
 });
 
 // The switch-off rules: every change of the columns by a person is checked, a sync and a rebuild are not.
