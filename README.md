@@ -45,12 +45,10 @@ pages that are already open once; the chat state saved by that version is not re
 
 In the browser the Board, Dependencies, Archived, Flow, Agents, Activity, Steps, Insights and Files tabs are drawn from
 the JSON API, and a change from an agent or the command line appears on them without a reload. Each window keeps its own
-tab, filters, Insights period, opened file, opened agent and scroll positions, also through a reload and a restart. These tabs have no
-*Customize* button in the browser, and a saved customization of them is not applied there; its file stays as it is, and
-`agent-mut render`, `agent-mut status` and the MCP render tool do not apply it either: they show the default view. A filter or period picked in the browser does not change what `agent-mut render`
-prints, and one set with `agent-mut act` (`activity.filter`, `steps.filter`, `insights.period`, ...) does not change
-what a browser window shows. The header, the panels and the [chat](#chat) are drawn from the JSON API in the same way,
-and have no *Customize* button either.
+tab, filters, Insights period, opened file, opened agent and scroll positions, also through a reload and a restart. A
+filter or period picked in the browser does not change what `agent-mut render` prints, and one set with `agent-mut act`
+(`activity.filter`, `steps.filter`, `insights.period`, ...) does not change what a browser window shows. The header, the
+panels and the [chat](#chat) are drawn from the JSON API in the same way.
 
 When something does not work, run `agent-mut doctor` first. It checks, without changing
 anything, what a run needs: Node 22.18 or newer and a git repository; `gh`, the repository and
@@ -65,7 +63,7 @@ macOS, `bwrap` on Linux) when checks are declared; Langfuse; the workspace (port
 sync, changes not shared); and that the files in `.agent-mut/` can be read, the step ledger
 `steps.jsonl` included; and where the MCP server is registered, per harness (see *MCP server*; not
 being registered is fine); and whether the workspace can be rebuilt from GitHub: it lists what is not shared yet
-(specs, one whose hidden block is damaged included, the flow, agents, views, step and run records, and releases of
+(specs, one whose hidden block is damaged included, the flow, agents, step and run records, and releases of
 claims, leases and task claims that failed), by these records of this machine. When `.agent-mut/` cannot be loaded,
 the checks that do not need it still run and the others are unknown. It prints one line per check, `ok`, `warn`, `fail` or `unknown` (it cannot be determined,
 and the line says why; the other checks still run), with an indented
@@ -469,8 +467,7 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    shows them, so the next *Save* also replaces an outside change to the one you did not type in. Typed answers also
    keep the answer form open when the mark is cleared or the card is moved elsewhere: it says `Deleted outside this
    window.`, and *Use theirs* closes it. A title or text that holds a secret or a local path is shown hidden and
-   read-only, and is not saved back. A spec's panel has no *Customize* button (see
-   [Customizations](#customizations)).
+   read-only, and is not saved back.
 2. **Move it across the board.** Drag the card, or pick a column in the panel.
    When a spec enters a column that has an agent, the agent rewrites the spec and
    leaves a comment for the team. The default flow is
@@ -571,8 +568,7 @@ are back after a reload or a restart of the app. A new window starts with the op
 They are kept per project (the repository, or the project's folder without one), so a port
 that another project used before does not bring its chat along. The text in the field goes only when the message is
 accepted: a refused or unanswered one stays, and *Send* works again at once. A refused *Apply* or *Dismiss* is
-explained beside the button that was pressed, in that window only. The chat has no *Customize* button, and a stored
-customization of it is applied neither in the browser nor by `agent-mut render`.
+explained beside the button that was pressed, in that window only.
 
 In the field, **Enter** sends and **Shift+Enter** adds a line; **Arrow up** in
 an empty field brings back the last message you sent; `/` (when no field has focus) and
@@ -728,6 +724,13 @@ list row the path must be in at least one row, and is not checked without rows).
 screen could not be built: too large.". In the chat the reply is kept and followed by the chat's failure message, which gives
 the reason in plain words (see *Chat*).
 
+A screen made by `assistant.prompt` or the chat may also carry a **view** on a List, Row or Column that lists `/specs`: a
+filter, a sort and a limit over the fields of a spec (`column`, `title`, `issue`, `shared`, `humanNeeded`,
+`agentWorking`, `dependencyCount`, `dependentCount`, `inCycle`, `cost`, `iteration`, `updatedAt`, `archived`). Only the
+matching rows are shown, in the order of the view, and they follow the specs. There is no code or regular expression. A
+view with an unknown field or operator rejects the screen with the reason. A saved screen keeps its view and shows it
+after a restart without the model. The screen of a user-built agent cannot carry a view: it is rejected with the reason.
+
 A flow change that the chat or the Ask box proposes keeps the critics and critic rounds that it leaves out (or gives as
 null) for each column; `"critics":[]` removes them. A column that the change leaves without an agent loses its critics.
 
@@ -786,16 +789,16 @@ screen that is open closes it).
   `screens.save`: only agent-mut's button under the screen may.
 - **Where they are kept:** one JSON file per screen in `.agent-mut/views/screens/<id>.json`
   (`{id, name, source, savedAt, components}`; the file is named by an id, not by the name). They survive a restart, are
-  the same in every browser tab (a tab sees a change the next time the list is drawn) and are shared by sync (see
-  [Shared views](#shared-views)).
+  the same in every browser tab (a tab sees a change the next time the list is drawn). They stay on this machine: sync
+  does not share them, and an issue labelled `agent-mut:views` that an earlier version wrote is neither read nor written.
+  Files that an earlier version stored in `.agent-mut/views/custom/` are left as they are: agent-mut never opens them.
 - **A file is checked each time it is read**, with the check of a generated screen (see *Screens in the chat*). A file
   that is not JSON, or whose components fail, stays in the list with a one-line note ("The screen "…" could not be
   built. …", worded as in [docs/errors.md](docs/errors.md)) and without *Open*, and the same text is written once to the
   activity log (agent `views`); the file name and the technical reason go to the server log. The workspace starts
   and works as usual. *Delete* removes such a file; so does deleting the file by hand. Bindings need the data, so
   they are checked on *Open*: a screen with a missing path shows the message instead, and is kept.
-- **A view that hides everything says so**, on the Screens tab and on a list of a generated screen: "The view hides all
-  3 items.".
+- **A view that hides everything says so**, on a list of a generated or saved screen: "The view hides all 3 items.".
 
 ```sh
 agent-mut screens                               # name, saved at, source; one line each
@@ -812,8 +815,7 @@ rest of the request changed.
 
 The catalog component `HtmlFrame` shows a whole HTML document of your own inside a screen: a report with its own design,
 a chart drawn with script, a dashboard. The model of the assistant and the chat is told to use it only when you ask for a free HTML page. It
-also comes from the command line (an `add` change of `screens.apply`) or a saved screen's file, and whoever can save a
-screen can save one.
+also comes from a saved screen's file, and whoever can save a screen can save one.
 
 | Property | Meaning |
 | --- | --- |
@@ -859,191 +861,6 @@ The page is not trusted: it may come from a model, or from issue text that other
 of the web app carries `Content-Security-Policy: frame-src 'none'`. It restricts frames only: the web app can load no
 `iframe`, `frame`, `object` or `embed` from an address, this machine's included. It used none before. Every response
 also carries `x-dns-prefetch-control: off`.
-
-The HTML of a saved screen is shared like the rest of it (see [Shared views](#shared-views)); all views together must
-fit in an issue body of 65,536 characters, so one large page keeps every view on this machine, which the sync says.
-
-## Customizations
-
-A customization is a list of changes on top of one built-in tab (Board, Flow, Agents, Activity, Steps, Archived,
-Dependencies, Insights, Screens), kept in `.agent-mut/views/custom/<tab>.json` as `{"screenId","changes"}`. It is shared
-by sync (see [Shared views](#shared-views)) and is shown without the model, on the Screens tab only (see below). Each change aims at
-a component by a stable id (for example `iteration_row` on the Board tab) and is one of `hide`, `move`, `set` (text,
-label and style properties only) or `add` (components with ids starting `user_`, sending only the actions of a
-generated screen). A `show` takes back a saved `hide` of the same component: it is never stored, Save removes the hide
-from the file instead. Because the changes sit on top of the built-in tab, a new column or button of agent-mut still shows.
-
-The tabs that the browser draws from the JSON API (see [Start](#start)), the chat, the spec panel (the editor, the answer
-form and the archive confirmation), Settings, Health, Langfuse, Run report and Trace tree panels cannot be customized in the
-browser any more: they have no *Customize* button, and neither a browser window nor `agent-mut render`,
-`agent-mut status` or the MCP render tool applies a stored customization of them, its data views included. The file
-stays as it is. What this section says about them holds only for the `screens.*` actions of `agent-mut act` and for
-`agent-mut render --data`, which prints the workspace's data with the data views applied.
-
-- **Data views.** A fifth change, `{"op":"data","target","prop","view"}`, changes which items a list shows, never the
-  data itself (no spec, flow or stored state is edited). `view` has `filter` (conditions on fields of an item with
-  `eq`, `ne`, `in`, `contains`, `gt`, `gte`, `lt`, `lte`, `exists`, `empty` (an empty text is no value: `exists`
-  leaves it out and `empty` keeps it), combined with `all`, `any`, `not`), `sort`
-  (`[{"field","direction":"asc"|"desc"}]`), `limit` (up to 500, applied after filter and sort) and, for the graph,
-  `withNeighbors` (also keep the specs one step from a kept spec). There is no code or regular expression. It is
-  applied by agent-mut on every data update, without the model; the model is called only by the Customize request that
-  makes the change. The Dependencies graph (`dependencies_graph`, `nodes`) accepts it, with the fields `id`,
-  `title`, `state`, `missing`, `cycle`, `dependencyCount` and `dependentCount`; a filter on the nodes also drops the
-  arrows that lose an end. So do the cards of a Board column (`board_column_<column id>`, `children`), the Archived
-  list (`archived_list`) and the Activity list (`activity_list`, applied to the lines the Activity filter keeps, before
-  *Show more*). Cards and archived specs have the fields `column`, `title`, `issue`, `shared`, `humanNeeded`,
-  `agentWorking`, `dependencyCount`, `dependentCount`, `inCycle`, `cost`, `iteration`, `updatedAt` and `archived`;
-  Activity lines have `agent`, `kind` (`step` for a line with a trace id, else `note`) and `date`. A column whose view
-  hides cards says "4 of 31 shown", and its limit still counts all its specs (`· limit 31/3`). Dragging, opening a spec
-  and the editor act on the real spec. A drop inside a column that a view sorts is refused with a message; moving a card
-  to another column still works. More
-  lists take a view, each with its own fields: the Steps list (`steps_rows`: `time`, `agent`, `spec`, `column`,
-  `outcome`, `seconds`, `modelCalls`, `tokensIn`, `tokensOut`, `cost`, `reason`; applied to the entries the Steps filters
-  keep, before *Show more*), the Agents list (`agents_list`: `name`, `description`, `toolCount`, `canPublish`,
-  `harness`, `shared`), the Flow columns (`flow_list`: `id`, `title`, `agent`, `wipLimit`, `closes`), the Screens list
-  (`screens_rows`: `name`, `source`, `savedAt`, `openable`) and the trace tree (`trace_nodes`, `nodes`: `label`,
-  `detail`, `depth`, `childCount`; the browser's Trace tree panel and `agent-mut render` show every node). A
-  tree keeps the parents of every kept item so that it stays reachable; the limit counts the matching items only.
-  A view on the Flow columns changes what is drawn only: *Save flow*, *Add
-  column* and *Remove* keep the hidden columns, with their settings and places, as with no view. ↑ puts a column
-  directly before the previous shown one and ↓ directly after the next shown one (off on the first and last shown
-  column); while the view sorts the columns both are off, and the tab says so. More lists take a view: the flow rules
-  (`flow_rules_list`: `id`, `title`, `restrict`, `targetCount`, `criteria`; *Save rules* keeps the rules of the columns
-  a view hides), the Insights sections
-  (`insights_sections`: `title`, `text`, `lineCount`, `linkCount`), the Traces of a spec
-  (`traces_list`: `time`, `step`, `outcome`, `duration`, `cost`, `traceId`) and its History (`history_rows`: `time`,
-  `agent`, `column`, `outcome`, `duration`, `reason`, `traceId`), the last two in the Spec editor's customization. The
-  health rows, the chat history, the Langfuse panel's lists and the dependency pickers do not take a view: a view adds
-  little on the first three, and a picker that hides a spec stops you from choosing it. Any other
-  target, an unknown field or operator is refused with a reason and nothing is previewed. A stored view whose field no
-  longer exists is skipped for that part and counted in
-  the mark.
-- **The line and Show all.** Above the Dependencies graph, the Archived, Activity, Steps, Agents, Flow, flow rules,
-  Screens and Insights lists, the Traces and History of a spec and the trace tree, a view that hides every item says so
-  in place of the list, and every view shows a
-  line in words, for example "Showing 4 of 31: dependency count is more than 0, sorted by title" (on the graph, N counts
-  the specs the filter matches, not the neighbors `withNeighbors` adds). *Show all* shows the full data for now: it is
-  kept in memory only, stores nothing, and the line then says "Showing all 31 (not applied: …)" with *Back to the
-  view*. A new preview, Save or Reset on the tab, or a restart of agent-mut, shows the view again. The preview banner
-  lists each change in words, data changes included.
-- **The mark.** A customized tab starts with *Customized*, and says in a failure message how many customized parts are
-  not on the screen right now (a component that agent-mut no longer has, or one that the current data does not build), naming those
-  that have a name. It is written to the activity log once per run of agent-mut for each different message, not on every
-  opening. They are matched
-  against the screen without its customization, so a part that your own hide or filter removes is not counted; neither
-  is a hide or set of a list that is not built because it is empty. They stay stored and apply again when the part
-  returns; only **Reset to default** removes them.
-- **Reset to default.** The mark's *Reset to default* asks first, then deletes the file and brings the built-in tab
-  back. Deleting the file by hand does the same.
-- **A file is checked each time it is read.** A file that is not JSON, or whose changes are refused (an action change, a
-  binding change, a change to the Customize or Reset controls, a button with an action a screen may not send), is
-  ignored: the built-in tab is shown with a note that says what happened and why, and the same text is written once to
-  the activity log (agent `views`); the technical reason goes to the server log. The workspace starts as usual.
-
-Every tab and every panel (spec editor, answers, chat, trace tree, Health, Settings, run report, archive confirmation,
-Langfuse) gives its buttons, fields and pickers ids made of the screen and a role (`spec_save`, `answers_send`), never a
-counter, so that they are the same after a restart or a change of data. Reserved ids start with `sys_` and added
-components with `user_` (underscore, not a dot). A saved screen that uses a `sys_` id is refused, when it is saved and
-when it is loaded.
-
-### Customize a tab, a panel or a saved screen
-
-No screen has a **Customize** button any more; `agent-mut act screens.customize` still opens the request field
-(first in a tab, under the content in a saved screen). A customization of a panel is one for all its instances, stored as
-`.agent-mut/views/custom/<panel>.json`. Those of `chat`, `spec-editor`, `answers`, `archive`, `trace-tree`, `health`,
-`settings`, `run-report` and `langfuse` are stored the same way and are shown nowhere. **Customize** opens a field, "What should
-change on this screen?" (for example "hide the iteration row"). Sending it calls the model once, with that screen only:
-its changeable parts with their ids and titles (hidden and filtered-out ones marked) and its data lists with their item
-counts (empty ones marked). The call shows in the usual pill, and if it fails nothing is stored.
-
-A failure (a refused change, a resulting screen that does not pass the checks, a model call that fails or gives no
-usable answer) says what happened, why, what was changed and what to do next (see [docs/errors.md](docs/errors.md)). It
-is shown directly under the field, not in the status line, and stays until you use Customize on that screen again or
-cancel it. A preview that cannot be saved says so next to its **Save** button. When only some changes can be made, the preview or save goes ahead and the message says what was left out.
-The command line prints a failure to stderr, and exits 1 only when nothing was applied.
-
-The answer may also say what cannot be done (`cannotDo`): a part the screen does not have ("The Flow tab has no
-guardrails section"), one that cannot be changed ("The rows of the screens list cannot be changed"), or an empty list
-("…is empty, so there is nothing to change yet", also the answer to a typed request whose filter or sort of an empty list is
-refused). The message under the preview gives these, and the refused changes, each once (a preview that the chat asked for
-lists them in the banner under **Not applied**);
-a change that alters nothing you see now is marked "no visible effect right now".
-
-Each change of the answer is judged on its own. One is refused when its part cannot be changed (a row of a list, a text
-that shows data, the content of a card or a button), is not on the screen or is hidden right now, or when the property
-is not valid for it. **Save** is offered only when the accepted changes alter what you see now with the current data. The
-preview of the screen then holds the accepted changes only, in a banner at the top of the tab, marked "Preview, not
-saved", with one line for each change ("Hidden: a row without a title"). Otherwise there is no preview: the field stays open with
-your text, and the answer says that nothing was changed, with a reason for each change (for example "nothing to show
-yet" for a filter on an empty list, or "already looks as requested"). An answer with no changes and no `cannotDo`
-entry says that no change could be worked out. An answer that is not a failure is shown directly under the field (the
-pill repeats it) until you send another request, press **Cancel**, or leave the tab (for a panel or a saved screen:
-close it).
-
-A request to change the workspace itself, for example "add a new column", is **handed to the chat**: a change that the
-chat may propose (the columns of the flow, their limits and agents, specs, agents, the assistant's settings; not the flow
-rules or budgets). It goes to the chat as your message, with the screen as context, the chat opens, and it answers with a
-proposal with **Apply** and **Dismiss**; nothing changes until Apply. The text under the field says so and has a button
-that opens the chat. Once the chat has answered, the text says what became of it: proposed, a failure message
-("Failed: cancelled" after Stop), or nothing to propose. It costs two model calls: one to say what the request is, one for the chat. A mixed request ("add a
-column QA and hide the rules") is previewed for the layout part and handed over for the rest, and a part that neither can
-do is named with its reason. `agent-mut act screens.preview` answers with the same words, waits for the chat and names the
-chat message that holds the proposal; it opens nothing in the browser. An empty customization is never stored, and a
-stored one with no changes is ignored and removed:
-
-- **Save** appends the changes to the ones already stored for the tab or panel (`.agent-mut/views/custom/<screen>.json`);
-  from then on it shows them with no model call. For a saved screen, Save overwrites the saved screen itself
-  (`.agent-mut/views/screens/`): it is a screen of its own, so it has no Reset; change it again or delete it.
-- **Try again** reopens the field with the same request.
-- **Discard** closes the preview. Nothing is stored.
-
-Text that you typed in a field and did not save stays while you open, preview or cancel Customize, on tabs, panels and
-saved screens. It is dropped when the value of that field changes for another reason (the new value is shown), when
-a save or submit of it succeeds, and when you close the panel or leave the tab. A refused or failed submit keeps it.
-It is not kept across a reload of the page.
-
-From a shell or a coding harness the list of changes can be written directly, with no model call:
-`agent-mut act screens.apply '{"screen":"board","changes":[{"op":"hide","target":"iteration_row"}]}'`. It goes through the
-same evaluation as a model-written one: only the accepted changes are stored, and a list that would change nothing you
-can see is refused with the reasons (a refused filter or sort says what is wrong with it, even on an empty list). It takes the same optional `cannotDo` list, which is named in the answer with the
-changes and never saved. `act screens.reset
-'{"screen":"board","confirm":true}'` removes it, and both accept `--dry-run`. `config get views.customizations` shows the stored changes.
-
-A screen made by the Ask box or the chat may also carry a **view** on a List, Row or Column that lists `/specs`: a filter, a
-sort and a limit over the fields of a spec. Only the matching rows are shown, in the order of the view, and they follow the
-specs. A view with an unknown field or operator rejects the screen with the reason. A saved screen keeps its view and shows
-it after a restart without the model.
-
-The screen of a user-built agent cannot carry a view: it is rejected with the reason. A filter, sort or limit asked through
-**Customize** works where its list is: on a tab or a modal that does not have that list, the change is refused
-with the reason. A filter on a saved screen is always refused: ask the chat for a new screen with that filter. The other
-changes of the same request are still previewed.
-
-Changes that are refused (an action or binding change, the Customize or Reset controls, a button with an action a screen
-may not send) are never previewed or saved; when no other change is visible, a message says why. To go back to the built-in tab, use **Reset to default** in the
-mark; it is on tabs and panels only. A screen that is open in another browser tab shows a saved customization the next
-time it loads that screen; when two tabs save the same screen, the last write wins.
-
-## Shared views
-
-Saved screens and customizations are kept in one issue labelled `agent-mut:views` (the lowest number if there are
-several), made when there is first a view to share. Its body holds one JSON block per view. It is no spec and is not
-added to the Project.
-
-- A sync carries added, changed and deleted views both ways, view by view. A change is shared at the next scheduled
-  or manual sync.
-- **A conflict loses no view.** A view changed on one side and deleted on the other is kept. A view changed on both
-  sides takes GitHub's version, and the local one is first copied to
-  `.agent-mut/views/conflicts/<kind>-<id>-<time>.json`, which is never shared. The activity log says both.
-- **Only an admin's edit is applied**, so only an admin's workspace writes the issue: a member's own screens and
-  customizations stay on the member's machine, which the activity log says.
-- When the last edit of the issue is not an admin's, or the editor's role cannot be checked, no view is changed here
-  or on GitHub and the sync says why. An admin gets past it by editing or re-saving the issue on GitHub.
-- When the views no longer fit in the body of an issue (65,536 characters), nothing is written, the sync says so, and
-  the views stay local.
-- An issue body that cannot be read whole (a damaged block) is left as it is and changes nothing here.
-- A view file that cannot be read (not valid JSON) is never replaced or deleted by a sync, which names the file.
-- A sync that changes or deletes a saved screen closes the copies of it that are open.
 
 ## Harnesses
 
@@ -1936,7 +1753,6 @@ machines can give two steps the same id: such a trace shows two root observation
 | The flow | One issue labelled `agent-mut:flow`, with the definition in a JSON block |
 | An agent | An issue labelled `agent-mut:agent`: description and instructions as Markdown, the settings in a JSON block |
 | An autonomous run | An issue labelled `agent-mut:run`, closed when the run ends (see [Autonomous run](#autonomous-run)) |
-| Saved screens and customizations | One issue labelled `agent-mut:views`, a JSON block per view (see [Shared views](#shared-views)) |
 | A step of an agent or a session | A comment on the spec's issue (see [The step ledger](#the-step-ledger)) |
 | Peers, messages, claims, leases and tasks | Comments on the bus issue and on spec issues, and task sub-issues (see [Peers and messages](#peers-and-messages)) |
 
@@ -1960,14 +1776,15 @@ changes nothing. See [docs/architecture.md](docs/architecture.md) for what is an
 `agent-mut rebuild`, and the first sync of an empty project, recreate the workspace from GitHub. Only the repository
 name is needed: that of the clone, `--repo <owner/name>`, or the one kept in `.agent-mut/meta.json`.
 
-- **Restored:** specs, the flow with its budget limits, agents with their tools and roles, saved screens and
-  customizations, the posted steps (so the Steps tab, Insights and budget usage count them) and the records of runs.
+- **Restored:** specs, the flow with its budget limits, agents with their tools and roles, the posted steps (so the
+  Steps tab, Insights and budget usage count them) and the records of runs.
   A restored run has its times, state, specs and totals, but no step messages or stop reason: those are never posted.
   Agents are those of GitHub: a default agent that is not there is not added again.
 - **Kept:** `rebuild` clears nothing. The activity log, chats, records not posted yet and old history stay as they are.
   Like a sync, it also shares local changes and posts waiting records.
 - **Local only:** the activity log and the chats are a view of this machine, not workspace state. They are never
-  shared or restored, and nothing a run or an agent needs depends on them.
+  shared or restored, and nothing a run or an agent needs depends on them. Saved screens are not shared or restored
+  either: they are only in the files of this machine.
 - It does not run while the workspace is running: stop it first.
 
 **Old history.** Step and run records written before they were posted on GitHub stay on their machine, and are lost
@@ -2139,8 +1956,7 @@ src/agents/actions/settings.ts     the settings agent (provider and model of the
 src/agents/actions/assistant.ts    the assistant agent behind the Ask box: operations and generated panels
 src/agents/actions/screen.ts       the rules of a generated screen and the actions its buttons may send
 src/agents/actions/screens.ts      the screens agent: save a generated screen, open, rename and delete saved screens
-src/core/views.ts                  the saved screens in `.agent-mut/views/screens/` and the customizations in `.agent-mut/views/custom/`: names, atomic writes, checks on every read
-src/core/customize.ts              the changes of a customization: `validateChanges` and `applyChanges`, both pure
+src/core/views.ts                  the saved screens in `.agent-mut/views/screens/`: names, atomic writes, checks on every read
 src/agents/actions/langfuse.ts     the langfuse agent: the Langfuse panel's prompt status, push, trace search and links
 src/agents/steps/shared.ts         what the steps of a column agent share: question schemas, the spec prompt, outcomes
 src/agents/steps/rewrite.ts        the rewrite step of a column agent with no tools or `read`
