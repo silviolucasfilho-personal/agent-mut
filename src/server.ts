@@ -273,7 +273,7 @@ export function createApp(options: {
       if (OLD_PATHS.has(url.pathname)) {
         const origin = request.headers.origin;
         if (origin !== undefined && !allowedOrigins.includes(origin)) return send(response, 403, '{"error":"forbidden origin"}');
-        return refuseOldClient(response, url, store.projectDir);
+        return refuseOldClient(response, url, store.projectDir, state);
       }
 
       // What is open in one answer, for the command line. With `?view=1`, also the state that `render` and `status` write

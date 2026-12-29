@@ -6,6 +6,9 @@ import { olderClient } from './core/failures.ts';
 
 export const OLD_CLIENT = olderClient().text;
 
+/** Which start of which project the app is (`GET /api/state`). */
+type AppState = { startId: string; repo: string };
+
 /** The snapshot path of an earlier version: the command line also asks it of an app that is too old to have `/api/`. */
 export const OLD_SNAPSHOT = '/a2ui/snapshot';
 
@@ -37,17 +40,21 @@ export function restartMessages(): unknown[] {
  * The snapshot as an earlier command reads it. It takes anything but a 2xx with its `project` and a list of messages
  * for "not running", and would then act on the files itself: so the refusal is a screen that holds its text. With
  * `?view=1`, `render` writes that screen and `status` prints the board, whose one column is the text.
+ *
+ * `state` is what `GET /api/state` gives. An earlier page asks for it, then for this snapshot, and asks for both again
+ * at once, without end, until the two have the same `startId`.
  */
-function oldSnapshot(projectDir: string, view: boolean): unknown {
+function oldSnapshot(projectDir: string, state: AppState, view: boolean): unknown {
   return {
     project: projectDir,
+    ...state,
     messages: restartMessages(),
     ...(view ? { view: { apiKeySet: false, panels: [], board: { columns: [{ title: OLD_CLIENT, cards: [] }] } } } : {}),
   };
 }
 
 /** Answers a request for one of `OLD_PATHS`, whatever its method. */
-export function refuseOldClient(response: ServerResponse, url: URL, projectDir: string): void {
+export function refuseOldClient(response: ServerResponse, url: URL, projectDir: string, state: AppState): void {
   const head = (status: number, type: string): void => {
     response.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
   };
@@ -55,7 +62,7 @@ export function refuseOldClient(response: ServerResponse, url: URL, projectDir: 
     head(status, 'application/json');
     response.end(JSON.stringify(body));
   };
-  if (url.pathname === OLD_SNAPSHOT) return json(200, oldSnapshot(projectDir, url.searchParams.get('view') === '1'));
+  if (url.pathname === OLD_SNAPSHOT) return json(200, oldSnapshot(projectDir, state, url.searchParams.get('view') === '1'));
   if (url.pathname !== '/a2ui/stream') return json(410, { error: OLD_CLIENT });
   // An earlier `act` opens the stream, posts the action, and takes a stream that ends before the answer of the post for
   // a lost connection. So the stream is neither refused nor ended: the client closes it once it has read the refusal.

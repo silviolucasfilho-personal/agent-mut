@@ -24,7 +24,8 @@ async function start(t: TestContext) {
   assert.ok(address && typeof address === 'object');
   const base = `http://127.0.0.1:${address.port}`;
   const { startId } = (await (await fetch(`${base}/api/state`)).json()) as { startId: string };
-  return { store, app, base, startId };
+  // Without a GitHub repository, `repo` is the project's directory.
+  return { store, app, base, startId, state: { startId, repo: store.projectDir } };
 }
 
 const OLD_TABS = ['Board', 'Dependencies', 'Archived', 'Flow', 'Agents', 'Activity', 'Steps', 'Insights', 'Files', 'Screens'];
@@ -42,11 +43,11 @@ function screen() {
 }
 
 /** What each path answers: the status, the type and the body (of the stream, what it holds while it is open). */
-function expected(path: string, project: string, view = false): { status: number; type: string; body: unknown } {
+function expected(path: string, state: { startId: string; repo: string }, view = false): { status: number; type: string; body: unknown } {
   if (path === '/a2ui/message') return { status: 410, type: 'application/json', body: { error: TEXT } };
   if (path === '/a2ui/stream') return { status: 200, type: 'text/event-stream', body: `: ${TEXT}\n\n` };
   const shown = view ? { view: { apiKeySet: false, panels: [], board: { columns: [{ title: TEXT, cards: [] }] } } } : {};
-  return { status: 200, type: 'application/json', body: { project, messages: screen(), ...shown } };
+  return { status: 200, type: 'application/json', body: { project: state.repo, ...state, messages: screen(), ...shown } };
 }
 
 /** The body of an answer; of a stream, which stays open, its first event or comment, after which it is closed. */
@@ -65,7 +66,7 @@ async function bodyText(response: Response): Promise<string> {
 }
 
 test('the old paths only say to restart, for every method, with or without a start id, and act on nothing', async (t) => {
-  const { store, app, base, startId } = await start(t);
+  const { store, app, base, startId, state } = await start(t);
   // A copy: the snapshot holds the data that an action would change.
   const before = { activity: store.activity().length, open: structuredClone(app.state.all()) };
   const action = { id: 'a1', name: 'spec.create', surfaceId: 'app', context: { title: 'Login', open: false } };
@@ -77,7 +78,7 @@ test('the old paths only say to restart, for every method, with or without a sta
         const body = method === 'GET' ? undefined : JSON.stringify({ version: '1.0', action: { ...action, ...(id ? { startId: id } : {}) } });
         const response = await fetch(`${base}${path}?${query}`, { method, headers: { 'content-type': 'application/json' }, body });
         const text = await bodyText(response);
-        const want = expected(path, store.projectDir);
+        const want = expected(path, state);
         const label = `${method} ${path} ${id ?? 'without a start id'}`;
         assert.equal(response.status, want.status, label);
         assert.equal(response.headers.get('content-type'), want.type, label);
@@ -85,7 +86,7 @@ test('the old paths only say to restart, for every method, with or without a sta
       }
     }
   }
-  assert.deepEqual(await (await fetch(`${base}/a2ui/snapshot?view=1`)).json(), expected('/a2ui/snapshot', store.projectDir, true).body);
+  assert.deepEqual(await (await fetch(`${base}/a2ui/snapshot?view=1`)).json(), expected('/a2ui/snapshot', state, true).body);
 
   await settle();
   assert.deepEqual(store.specs(), []);
@@ -150,10 +151,29 @@ test('an earlier render finds the refusal in the screen, also under each old tab
 });
 
 test('the snapshot gives what is open, and the screen that says to restart to a command that reads messages', async (t) => {
-  const { store, base } = await start(t);
+  const { base, state } = await start(t);
   const { open, messages } = (await (await fetch(`${base}/api/snapshot`)).json()) as { open: Array<{ id: string }>; messages: unknown };
   assert.deepEqual(open.map((entry) => entry.id), ['app']);
-  assert.deepEqual(messages, (expected('/a2ui/snapshot', store.projectDir).body as { messages: unknown }).messages);
+  assert.deepEqual(messages, (expected('/a2ui/snapshot', state).body as { messages: unknown }).messages);
+});
+
+// The loop of an earlier page after the app was replaced: the state, then the old snapshot, and both again at once,
+// with no wait, for as long as their start ids differ.
+test('an earlier page leaves its recovery loop with the first snapshot', async (t) => {
+  const { base, state } = await start(t);
+  const json = async (path: string) => (await (await fetch(`${base}${path}`)).json()) as { startId?: string; repo?: string; messages?: unknown };
+  let rounds = 0;
+  let snapshot;
+  let answered;
+  do {
+    rounds += 1;
+    answered = await json('/api/state');
+    snapshot = await json('/a2ui/snapshot');
+  } while (snapshot.startId !== answered.startId && rounds < 5);
+
+  assert.equal(rounds, 1);
+  assert.deepEqual({ startId: snapshot.startId, repo: snapshot.repo }, state);
+  assert.deepEqual(snapshot.messages, screen());
 });
 
 test('the old paths keep the checks of the host and the origin', async (t) => {

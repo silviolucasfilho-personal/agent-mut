@@ -166,7 +166,8 @@ acts on nothing (`src/old-client.ts`):
 
 `message` answers HTTP 410 with the text as `error`. `snapshot` and `stream` answer HTTP 200, because an earlier client
 reads anything else there as "not running" or as a lost connection. The snapshot holds a screen with the text, also
-under each tab of the earlier version. The stream holds it in a comment and stays open until the client closes it, or
+under each tab of the earlier version, and the `startId` and `repo` of `GET /api/state`: an earlier page asks for the
+two again and again, without a pause, until their `startId` is the same. The stream holds it in a comment and stays open until the client closes it, or
 for 30 seconds: an earlier `act` takes a stream that ends before the answer of `message` for a lost connection.
 
 ## Full and partial failures
