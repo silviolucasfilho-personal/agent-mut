@@ -1,0 +1,188 @@
+**agent-mut** · _local only (no GitHub repository) · model: fake_ · [Automatic sync: off] · [Sync with GitHub] · [Chat] · [Settings] · [Health] · [Langfuse]
+
+Ready.
+
+**Ask the agents:** _e.g. "Use the columns Ideas, Doing, Done" or "Which specs are not shared yet?"_ · [Ask]
+
+## Board
+
+No run yet. Start one to let the agents work through the board. · [Start run] · [Stop run] · [Report]
+
+No iteration is open. · **Iteration:** _What are you working on outside the board?_ · [Start iteration]
+
+**New spec:** _What should be built?_ · [Add spec]
+
+**Done column:** ◉ Last 7 days or 50 issues ○ Last 7 days ○ Last 50 issues ○ All
+
+### Backlog (1)
+
+- Login · `#1` · `shared` (`s1`)
+
+### Spec · spec-writer (0)
+
+_empty_
+
+### Plan · planner (1)
+
+- Export · `local` · `human needed · 2 questions` (`s2`)
+
+### Build (1/3)
+
+- Logout · `local` · `not shared` (`s3`)
+
+### Review (0)
+
+_empty_
+
+### Done (1 of 1)
+
+- Setup · `local` · `not shared` (`s4`)
+
+## Dependencies
+
+_Every spec, in every column. An arrow points from a spec to the spec it depends on. Specs in a dependency cycle are marked in red; a dependency on a deleted spec is shown as "missing". Select a spec to open it._
+
+## Archived
+
+_Archived specs are closed as "not planned" on GitHub. Restore one to put it back in the first column of the board._
+
+- Old idea · `local` · `not shared` · [Restore]
+
+## Flow
+
+_Your role: reading from GitHub…_
+
+_Each column is a step of the flow and a `flow:` label on GitHub. A spec that enters a column with an agent is handed to that agent._
+
+- **Column:** Backlog · **Agent:** ◉ No agent ○ planner ○ spec-writer · **Critics (need an agent):**  · **Critic rounds:** _2_ (disabled) · **Limit:** _none_ · [ ] Closes the issue · [↑ (disabled)] · [↓] · [Remove]
+- **Column:** Spec · **Agent:** ○ No agent ○ planner ◉ spec-writer · **Critics (need an agent):**  · **Critic rounds:** _2_ · **Limit:** _none_ · [ ] Closes the issue · [↑] · [↓] · [Remove]
+- **Column:** Plan · **Agent:** ○ No agent ◉ planner ○ spec-writer · **Critics (need an agent):**  · **Critic rounds:** _2_ · **Limit:** _none_ · [ ] Closes the issue · [↑] · [↓] · [Remove]
+- **Column:** Build · **Agent:** ◉ No agent ○ planner ○ spec-writer · **Critics (need an agent):**  · **Critic rounds:** _2_ (disabled) · **Limit:** 3 · [ ] Closes the issue · [↑] · [↓] · [Remove]
+- **Column:** Review · **Agent:** ◉ No agent ○ planner ○ spec-writer · **Critics (need an agent):**  · **Critic rounds:** _2_ (disabled) · **Limit:** _none_ · [ ] Closes the issue · [↑] · [↓] · [Remove]
+- **Column:** Done · **Agent:** ◉ No agent ○ planner ○ spec-writer · **Critics (need an agent):**  · **Critic rounds:** _2_ (disabled) · **Limit:** _none_ · [x] Closes the issue · [↑] · [↓ (disabled)] · [Remove]
+
+**New column:** _empty_ · [Add column] · [Save flow]
+
+#### Checks
+
+_No checks are declared: an agent with the run tool publishes without any check._
+
+## Agents
+
+_Only an admin can change agents. You can still change the tools of an agent here; others apply a change you share only once an admin edits the issue of the agent._
+
+- **planner** · Adds an implementation plan and a task list to a spec. · _Instructions: local_ · `Claude Code` · `no tools` · `not shared` · [Edit] · [Delete]
+- **spec-writer** · Turns an idea into a spec with requirements and acceptance criteria. · _Instructions: local_ · `Claude Code` · `no tools` · `not shared` · [Edit] · [Delete]
+
+---
+
+#### Build an agent
+
+_Describe what the agent should do and let the model draft its instructions, or write them yourself._
+
+**Name:** _e.g. test-designer_
+
+**What it does:** _empty_
+
+**Instructions:** _empty_
+
+**Harness:** ◉ Claude Code ○ Pi ○ Anthropic API (not available: ANTHROPIC\_API\_KEY is not set) ○ Codex CLI (not available yet: its tools cannot be switched off) ○ Google Antigravity ○ OpenCode (not available yet: its tools cannot be switched off) ○ Grok (not available yet: its tools cannot be switched off) ○ Muse Code (not available yet: its tools cannot be switched off) ○ Cursor CLI (not available yet: its tools cannot be switched off)
+
+**Model (optional, passed to the harness as it is):** _empty_
+
+[ ] Critic: criticizes the output of a step (it may only have the Read tool)
+
+**Tools (shared with the agent; none by default):** ☐ Read the repository ☐ Change files on a branch ☐ Have agent-mut run the project's checks before it publishes ☐ Push the branch and open a pull request ☐ Review the spec's pull request ☐ Merge a pull request it approved ☐ Read Langfuse traces (not available on Pi: one trace server per call, without the user's configuration, is not possible; Google Antigravity: its help shows no per-call MCP option, and whether --settings can give one was not determined)
+
+_Tools are for Claude Code, Google Antigravity and Anthropic API: on Pi an agent has no tools, so this picker is switched off._
+
+_Reading Langfuse traces gives the agent two read-only tools, list_traces and get_trace. Trace text holds spec text and model output that anybody may have written: grant it with care next to the tools that change files, publish or merge._
+
+_Without tools an agent only rewrites the spec. With tools it works in a separate checkout and never runs commands; agent-mut makes the commit, pushes only for an agent that may publish, and merges only for an agent that may merge._
+
+[Draft with the model] · [Save agent]
+
+## Activity
+
+**Agent:** ◉ All ○ planner
+
+**Filter:** _Text in the agent, the message or the trace id_ · [Apply filter]
+
+- `12:00:00` **planner** asked for a person
+
+_1 of 1 line_
+
+## Steps
+
+**Spec:** _An issue number (121 or #121) or a card id (s62)_ · [Apply] · [Clear filters]
+
+**Agent:** ◉ All
+
+**Outcome:** ◉ All
+
+**Run:** ◉ All
+
+No step has been recorded yet. Steps are recorded from the first start of a workspace that has the step ledger; earlier work is in the Activity tab (the newest 200 lines) and, with Langfuse connected, in the Langfuse panel.
+
+## Insights
+
+**Period:** ○ 24 hours ◉ 7 days ○ 30 days ○ All
+
+No agent steps in this period.
+
+## Files
+
+---
+
+**Panel `chat`**
+
+### Chat
+
+[15/01/2026 12:00:00 · What \*is\* blocked? And why (current)]
+
+_Delete this conversation? This cannot be undone._ · [Delete] · [Cancel]
+
+**You** · _12:00:00_
+
+---
+
+What \*is\* blocked?
+And why
+
+_About: \#1 Login_
+
+**agent-mut** · _12:00:00_
+
+---
+
+**Export** waits.
+
+- a person
+
+_Read: spec \#1, run run-1_
+
+#### Add \*one\*
+
+Body with `code`.
+
+[Add to Backlog] · [Dismiss]
+
+#### Done
+
+x
+
+[Added as s1]
+
+#### No
+
+y
+
+_Dismissed_
+
+_About: Board_ · [Remove]
+
+**Message:**
+
+> I have an idea:
+
+[Send] · [New conversation] · [History]

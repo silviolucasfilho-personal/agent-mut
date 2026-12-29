@@ -1,0 +1,15 @@
+**agent-mut** · _local only (no GitHub repository) · model: fake_ · [Automatic sync: off] · [Sync with GitHub] · [Chat] · [Settings] · [Health] · [Langfuse]
+
+Ready.
+
+**Ask the agents:** _e.g. "Use the columns Ideas, Doing, Done" or "Which specs are not shared yet?"_ · [Ask]
+
+## Activity
+
+**Agent:** ◉ All ○ planner
+
+**Filter:** _Text in the agent, the message or the trace id_ · [Apply filter]
+
+- `12:00:00` **planner** asked for a person
+
+_1 of 1 line_
