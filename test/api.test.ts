@@ -18,7 +18,7 @@ import { fakeDeps } from './doctor-fakes.ts';
 import { anyProgram, FakeLlm, settle, tempProject, until } from './helpers.ts';
 
 const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
-const NAMES = ['board', 'spec', 'flow', 'budgets', 'checks', 'guardrails', 'agents', 'steps', 'insights', 'activity', 'files', 'dependencies', 'chat', 'runs', 'settings', 'header', 'health', 'langfuse', 'issueTraces', 'traceTree'];
+const NAMES = ['board', 'spec', 'flow', 'budgets', 'checks', 'guardrails', 'agents', 'steps', 'insights', 'activity', 'files', 'dependencies', 'chat', 'runs', 'settings', 'header', 'health', 'langfuse', 'issueTraces', 'traceTree', 'app'];
 const POLL = 50;
 
 async function start(t: TestContext) {

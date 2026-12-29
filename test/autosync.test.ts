@@ -8,7 +8,7 @@ import { Store } from '../src/core/store.ts';
 import { githubUnreachable, refusedRequest } from '../src/core/failures.ts';
 import { ghError } from '../src/github/gh.ts';
 import { createApp } from '../src/server.ts';
-import { APP_SURFACE } from '../src/agents/dashboard.ts';
+import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { anyProgram, FakeGitHub, FakeLlm, tempProject, until } from './helpers.ts';
 
 const specIssues = (github: FakeGitHub) => github.issues.filter((issue) => issue.labels.includes('spec'));
@@ -287,6 +287,34 @@ test('a spec opened in the editor while a sync is already running keeps its text
   github.listIssues = list;
   await syncAll(store, github);
   assert.equal(store.getSpec(spec.id)!.body, 'text from GitHub');
+});
+
+test('in the workspace, the open spec keeps its text while a page is connected to the state stream', async (t) => {
+  const store = new Store(tempProject());
+  const github = new FakeGitHub();
+  const spec = store.createSpec({ title: 'Login', body: 'local text' });
+  await syncAll(store, github);
+  const issue = store.getSpec(spec.id)!.issue!;
+  const app = createApp({ store, llm: new FakeLlm(), github, lookup: anyProgram, autoSync: { intervalMs: 20, settleMs: 10 } });
+  await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    app.autoSync?.stop();
+    app.server.closeAllConnections();
+    app.server.close();
+  });
+  const base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
+  const { startId } = (await (await fetch(`${base}/api/state`)).json()) as { startId: string };
+  assert.equal((await fetch(`${base}/api/stream?startId=${startId}`)).status, 200);
+
+  app.runtime.context.dashboard.openSpec(spec.id);
+  await github.editIssue(issue, { body: 'text from GitHub' });
+  app.autoSync!.start();
+  // The deadlines are only reached when the test is failing.
+  await until(() => app.autoSync!.runs >= 3, { timeoutMs: 30_000 });
+  assert.equal(store.getSpec(spec.id)!.body, 'local text');
+
+  app.runtime.context.dashboard.closeSurface(EDITOR_SURFACE);
+  await until(() => store.getSpec(spec.id)!.body === 'text from GitHub', { timeoutMs: 30_000 });
 });
 
 test('the workspace shows the state and the button switches it', async (t) => {

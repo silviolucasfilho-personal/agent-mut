@@ -12,14 +12,14 @@ import type { ActionResultMessage, ActionViewMessage, PanelView, ServerMessage, 
 import { Surfaces } from './a2ui/surfaces.ts';
 import { AREAS, ApiRefusal, autoSyncLabel } from './api/areas.ts';
 import type { ApiContext } from './api/areas.ts';
-import { createRedactor } from './api/redact.ts';
+import { createRedactor, free } from './api/redact.ts';
 import { StateStream } from './api/stream.ts';
 import { healthState } from './agents/actions/doctor.ts';
 import { settingsLine } from './agents/actions/settings.ts';
 import { builtinAgents, changeSpec } from './agents/builtin.ts';
 import type { Bus } from './bus/bus.ts';
 import { describeAssistant, effectiveAssistant } from './agents/assistant-setting.ts';
-import { APP_SURFACE, Dashboard } from './agents/dashboard.ts';
+import { Dashboard } from './agents/dashboard.ts';
 import type { ProgramLookup } from './agents/harness.ts';
 import type { Llm } from './agents/llm.ts';
 import { Runtime, langfuseOf } from './agents/runtime.ts';
@@ -116,11 +116,8 @@ export async function runAndReport(
   action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string; host?: boolean },
   onResult?: (applied: boolean, failure?: string, line?: string, view?: PanelView) => void,
 ): Promise<ActionReport> {
-  const { surfaces, dashboard, store } = runtime.context;
-  const read = (): string => {
-    const status = (surfaces.data(APP_SURFACE) as { status?: unknown } | undefined)?.status;
-    return typeof status === 'string' ? status : '';
-  };
+  const { dashboard, store } = runtime.context;
+  const read = (): string => dashboard.headerData().status;
   // Cleared first, so that an answer equal to the previous one still counts as an answer.
   const before = read();
   dashboard.status('');
@@ -181,6 +178,8 @@ export function createApp(options: {
   dashboard.claimListener = () => stream.notify({ areas: ['spec'] });
   // What only this process holds: the status line and what the panels read.
   dashboard.panelListener = (areas) => stream.notify({ areas });
+  // Each write, also of the text that is there already: a page reports a failure that came again.
+  dashboard.statusListener = (text) => stream.send({ status: free(text) });
   let traceLink: ((spec: Spec) => string | undefined) | undefined;
   let traceLinkOf: ((traceId: string) => string) | undefined;
   let admin = false;
@@ -195,7 +194,7 @@ export function createApp(options: {
         github,
         {
           // Somebody can only be typing in the editor while a renderer is connected.
-          editing: () => (clients.size > 0 ? dashboard.editingSpec : undefined),
+          editing: () => (clients.size > 0 || stream.watched ? dashboard.editingSpec : undefined),
           changed: showAutoSync,
           problem: (text) => dashboard.status(`⚠ ${text}`),
           // The no-op when Langfuse is off: the sync then behaves as before.
@@ -297,9 +296,10 @@ export function createApp(options: {
         return;
       }
 
-      // The current surfaces in one answer, for renderers that draw once (`agent-mut render`) and for a page that
-      // recovers. With `?view=1`, also the state that `render` and `status` write their answer from.
-      if (request.method === 'GET' && url.pathname === '/a2ui/snapshot') {
+      // The current surfaces in one answer: `/api/snapshot` for the command line, `/a2ui/snapshot` for a page that
+      // recovers. With `?view=1`, also the state that `render` and `status` write their answer from. `project` tells the
+      // command line whose workspace this is.
+      if (request.method === 'GET' && (url.pathname === '/api/snapshot' || url.pathname === '/a2ui/snapshot')) {
         const asked = url.searchParams.get('view') === '1';
         // As an area does: what another process wrote is read first.
         if (asked) store.readChanges();
@@ -342,8 +342,9 @@ export function createApp(options: {
         return send(response, 200, JSON.stringify(catalogDocument(), null, 2));
       }
 
+      // `/api/message` takes the actions of the command line and MCP, `/a2ui/message` those of a page.
       // `/api/activity`: what the page reported while it could not reach the server, logged with the text it showed.
-      if (request.method === 'POST' && (url.pathname === '/a2ui/message' || url.pathname === '/api/activity')) {
+      if (request.method === 'POST' && (url.pathname === '/api/message' || url.pathname === '/a2ui/message' || url.pathname === '/api/activity')) {
         const origin = request.headers.origin;
         if (origin !== undefined && !allowedOrigins.includes(origin)) return send(response, 403, '{"error":"forbidden origin"}');
         if (!(request.headers['content-type'] ?? '').startsWith('application/json')) {
@@ -385,19 +386,23 @@ export function createApp(options: {
         const host = action.host === true;
         // `line` is the status line of a refusal that has no failure message: the page needs its text either way.
         // After the next turn, so that the data the action changed (flushed with setImmediate) is on the stream first.
-        // `view` goes with the answer: only the window that knows the id applies it.
+        // `view` goes with the answer: only the window that knows the id applies it. The state stream carries it for the
+        // web app; the A2UI stream still does for `agent-mut act` and the forms of the screens drawn from it.
         const answer = (applied: boolean, failure?: string, line?: string, view?: PanelView): void =>
           void setImmediate(() => {
             const text = failure ?? line;
-            for (const client of clients) write(client, { version: '1.0', actionResult: { id: id!, applied, ...(text ? { failure: text } : {}), ...(view ? { view } : {}) } });
+            const result = { id: id!, applied, ...(view ? { view } : {}) };
+            stream.send({ actionResult: { ...result, ...(text ? { failure: free(text) } : {}) } }, true);
+            for (const client of clients) write(client, { version: '1.0', actionResult: { ...result, ...(text ? { failure: text } : {}) } });
           });
         // A view of an action that was answered before its work ended.
         const lateView = (view: PanelView): void =>
           void setImmediate(() => {
+            stream.send({ actionView: { id: id!, view } }, true);
             for (const client of clients) write(client, { version: '1.0', actionView: { id: id!, view } });
           });
         // `?wait=1` is for a caller that needs the status line once the action has run (`agent-mut act`, the other
-        // commands and the MCP server). With an id, `actionResult` goes on the stream too, and `answered` says so.
+        // commands and the MCP server). With an id, the answer also holds `result`, what `actionResult` says on the stream.
         if (url.searchParams.get('wait') === '1') {
           if (!runtime.has(action.name) && (surfaceId === undefined || surfaces.ownerOf(surfaceId) === undefined)) {
             return send(response, 404, JSON.stringify({ error: `unknown action: ${action.name.slice(0, 80)}` }));
@@ -406,7 +411,7 @@ export function createApp(options: {
           // Activity log say so.
           const from = originOf(url.searchParams.get('origin'));
           const actionName: string = action.name;
-          let answered = false;
+          let result: { applied: boolean; failure?: string } | undefined;
           const report = await store.withOrigin(from, () =>
             runAndReport(
               runtime,
@@ -414,12 +419,13 @@ export function createApp(options: {
               id === undefined
                 ? undefined
                 : (applied, failure, line, view) => {
-                    answered = true;
+                    const text = failure ?? line;
+                    result = { applied, ...(text ? { failure: text } : {}) };
                     answer(applied, failure, line, view);
                   },
             ),
           );
-          return send(response, 200, JSON.stringify({ ...report, ...(answered ? { answered } : {}) }));
+          return send(response, 200, JSON.stringify({ ...report, ...(result ? { answered: true, result } : {}) }));
         }
         // Answer at once; the agents report through the surfaces.
         send(response, 202, '{}');

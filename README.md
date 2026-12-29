@@ -548,8 +548,8 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
 An action that runs 300 ms or more (a sync, a read from Langfuse, a chat message, the checks of *Health*…) shows as
 a pill at the bottom right, above any open dialog: a spinner, the action's name and the seconds it has run, such as
 `sync.run · 4s`. Several stack, the newest on top, and each goes when its action has finished, whether it worked or
-failed; a faster click shows nothing. The pills follow the actions that the workspace runs (`/pendingActions` of the
-app's data, `[{ id, name, startedAt }]`), not the request that sent them, which returns at once.
+failed; a faster click shows nothing. The pills follow the actions that the workspace runs (`pendingActions` of the
+`header` area of the JSON API, `[{ id, name, startedAt }]`), not the request that sent them, which returns at once.
 
 ## Chat
 
@@ -2208,6 +2208,8 @@ The tabs of one browser share one stream (`web/stream.js`): the tab that holds t
 shows the open surfaces at once from that tab's state. So many open tabs do not use up the 6 connections a browser
 opens to the workspace, and reloads and clicks do not wait. When that tab closes or reloads, it closes its stream and
 another open tab takes over. A browser without `BroadcastChannel` or Web Locks opens one stream per tab, as before.
+The same tab holds the stream of the JSON API (`/api/stream`), which names what changed and carries the results of
+actions and the status line (see [docs/panel-host.md](docs/panel-host.md)).
 
 The catalog (`GET /a2ui/catalog.json`) is a subset of the A2UI basic catalog —
 Text, Image, Row, Column, List, Card, Tabs, Divider, Button, TextField, CheckBox,

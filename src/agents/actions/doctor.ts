@@ -62,7 +62,7 @@ export function showHealth(context: Context, open: boolean): void {
   const { surfaces, dashboard, store } = context;
   const state = healthState(store);
   const data = healthData(state);
-  if (surfaces.has(HEALTH_SURFACE)) surfaces.setData(HEALTH_SURFACE, '/health', data);
+  if (dashboard.isOpen(HEALTH_SURFACE)) surfaces.setData(HEALTH_SURFACE, '/health', data);
   else if (open) surfaces.create(HEALTH_SURFACE, healthComponents(), { health: data });
   dashboard.setAppData('/healthLabel', healthLabel(state.last?.checks));
   dashboard.panelListener(['health']);

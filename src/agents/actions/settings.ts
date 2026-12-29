@@ -72,7 +72,7 @@ export const surfaceAgent: Agent = {
   description: 'Closes panels.',
   actions: {
     close: (input, context) => {
-      const { dashboard, surfaces } = context;
+      const { dashboard } = context;
       const id = textOf(input, 'surfaceId', 80);
       // Read first: closing forgets which spec it showed.
       const spec = id === 'spec_editor' ? dashboard.editingSpec : id === 'spec_answers' ? dashboard.answeringSpec : undefined;
@@ -81,7 +81,7 @@ export const surfaceAgent: Agent = {
       if (named && named !== spec) return;
       dashboard.closeSurface(id);
       // A surface that is still there is one that cannot be closed; one that was never there is closed already.
-      if (surfaces.has(id)) return failAction(context, 'surface', refusedRequest({ outcome: 'nothing' }, { reason: 'This part of the app cannot be closed.' }));
+      if (dashboard.isOpen(id)) return failAction(context, 'surface', refusedRequest({ outcome: 'nothing' }, { reason: 'This part of the app cannot be closed.' }));
       if (Object.hasOwn(PANELS, id)) context.show?.({ close: PANELS[id]!, ...(spec ? { id: spec } : {}) });
     },
   },

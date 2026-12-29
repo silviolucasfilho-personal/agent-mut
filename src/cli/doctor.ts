@@ -21,7 +21,7 @@ import type { KindState } from '../github/unshared.ts';
 import { hostOf, langfuseConfig, scrubSecrets } from '../langfuse.ts';
 import { formOf } from '../mcp/entry.ts';
 import type { Launch } from '../mcp/harnesses.ts';
-import { liveSnapshot } from './live.ts';
+import { OlderWorkspace, liveSnapshot } from './live.ts';
 import { mcpRegistrations } from './mcp-install.ts';
 
 export type Level = 'ok' | 'warn' | 'fail' | 'unknown';
@@ -547,7 +547,15 @@ export async function doctor(options: { cwd: string; port: number; repo?: string
     nodeVersion: process.versions.node,
     gitRepo: () => gitRepoAt(options.cwd),
     fetch: (url, init) => fetch(url, init),
-    workspace: { port: options.port, running: async () => (await liveSnapshot(options.port, options.cwd)) !== undefined },
+    // A workspace of an earlier version runs too.
+    workspace: {
+      port: options.port,
+      running: async () =>
+        await liveSnapshot(options.port, options.cwd).then(
+          (messages) => messages !== undefined,
+          (error: unknown) => error instanceof OlderWorkspace,
+        ),
+    },
     mcp: { cwd: options.cwd, home: homedir() },
     ...overrides,
   };

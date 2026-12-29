@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { request } from 'node:http';
 import type { IncomingMessage } from 'node:http';
-import { logDetail, refusedRequest, unexpectedFailure } from '../core/failures.ts';
+import { FailureError, logDetail, refusedRequest, unexpectedFailure } from '../core/failures.ts';
 import type { ActionReport } from '../server.ts';
 import type { Json, ServerMessage } from '../a2ui/protocol.ts';
 import type { BoardState } from '../agents/views/state.ts';
@@ -16,6 +16,16 @@ import type { Origin } from '../core/store.ts';
 /** What a command says when the running workspace was started before it could give its state. */
 export const OLDER_WORKSPACE = 'The running workspace is of an earlier version of agent-mut: restart it, then try again.';
 
+/**
+ * The workspace running for this project was started before it had the paths the command line reads. It is not stopped:
+ * a command must not go on as if there were none.
+ */
+export class OlderWorkspace extends FailureError {
+  constructor() {
+    super(refusedRequest({ outcome: 'nothing' }, { reason: OLDER_WORKSPACE }));
+  }
+}
+
 /** The surfaces of a running workspace and, when asked for, the state of its interface. */
 export interface LiveWorkspace {
   messages: ServerMessage[];
@@ -25,13 +35,16 @@ export interface LiveWorkspace {
 
 async function readSnapshot(port: number, projectDir: string, query: string, timeout: number): Promise<LiveWorkspace | undefined> {
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/a2ui/snapshot${query}`, { signal: AbortSignal.timeout(timeout) });
+    const response = await fetch(`http://127.0.0.1:${port}/api/snapshot${query}`, { signal: AbortSignal.timeout(timeout) });
+    // An earlier version has no such path: its step ledger still says whose workspace it is.
+    if (response.status === 404 && (await liveSteps(port, projectDir))) throw new OlderWorkspace();
     if (!response.ok) return undefined;
     const body = (await response.json()) as { project?: unknown; messages?: unknown; view?: InterfaceState };
     // Another project's workspace may be listening on this port.
     if (typeof body.project !== 'string' || realpathSync(body.project) !== realpathSync(projectDir)) return undefined;
     return Array.isArray(body.messages) ? { messages: body.messages as ServerMessage[], view: body.view } : undefined;
-  } catch {
+  } catch (error) {
+    if (error instanceof OlderWorkspace) throw error;
     return undefined;
   }
 }
@@ -61,90 +74,48 @@ export async function liveSteps(port: number, projectDir: string): Promise<Ledge
 
 /** How an action sent by `sendAction` ended. */
 export type ActEnd =
-  /** `actionResult` arrived. */
+  /** The answer holds the action's result. */
   | { end: 'result'; report: ActionReport; applied: boolean; failure?: string }
   /** The run ended and the workspace sent no result. */
   | { end: 'no answer' }
-  /** The connection dropped before the result; `sent` is false when the action never left. */
+  /** The connection dropped before the answer; `sent` is false when the action never left. */
   | { end: 'lost'; sent: boolean; detail: unknown }
   /** The workspace did not take the request. */
   | { end: 'refused'; status: number; error?: string; detail?: string };
 
 /** A request without a time limit of its own (`fetch` has one), so that a long action is not taken for a lost one. */
-function exchange(port: number, path: string, body?: string, signal?: AbortSignal): Promise<IncomingMessage> {
+function exchange(port: number, path: string, body: string): Promise<IncomingMessage> {
   return new Promise((resolve, reject) => {
-    const sent = request({ host: '127.0.0.1', port, path, signal, method: body === undefined ? 'GET' : 'POST', headers: body === undefined ? {} : { 'content-type': 'application/json' } }, resolve);
+    const sent = request({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'content-type': 'application/json' } }, resolve);
     sent.on('error', reject);
     sent.end(body);
   });
 }
 
-/** The `actionResult` of `id` on the stream, or undefined when the stream ends without it. */
-async function resultOn(stream: IncomingMessage, id: string): Promise<{ applied: boolean; failure?: string } | undefined> {
-  let buffer = '';
-  stream.setEncoding('utf8');
-  try {
-    for await (const chunk of stream) {
-      buffer += chunk;
-      const events = buffer.split('\n\n');
-      buffer = events.pop()!;
-      for (const event of events) {
-        if (!event.startsWith('data: ')) continue;
-        const { actionResult } = JSON.parse(event.slice('data: '.length)) as { actionResult?: { id: string; applied: boolean; failure?: string } };
-        if (actionResult?.id === id) return actionResult;
-      }
-    }
-  } catch {
-    // A dropped or unreadable stream has no result.
-  }
-  return undefined;
-}
-
-/** Sends an action of `act` to the workspace on `port` and waits for its `actionResult` on the stream. */
+/** Sends an action of `act` to the workspace on `port` and waits for the answer, which holds the action's result. */
 export async function sendAction(port: number, surfaceId: string, name: string, context: Json): Promise<ActEnd> {
   const id = `cli:${randomUUID()}`;
-  const closing = new AbortController();
+  let status: number;
+  let text = '';
   try {
-    let stream: IncomingMessage;
-    try {
-      // Listening before the action is sent, so that a result that comes at once is not missed.
-      stream = await exchange(port, '/a2ui/stream', undefined, closing.signal);
-    } catch (error) {
-      return { end: 'lost', sent: false, detail: error };
-    }
-    const result = resultOn(stream, id);
-    const ended = new Promise<undefined>((resolve) => void result.then((found) => found ?? resolve(undefined)));
-    const answer = (async () => {
-      const response = await exchange(port, '/a2ui/message?wait=1&origin=cli', JSON.stringify({ version: '1.0', action: { id, name, surfaceId, context } }), closing.signal);
-      let text = '';
-      response.setEncoding('utf8');
-      for await (const chunk of response) text += chunk;
-      return { status: response.statusCode ?? 0, text };
-    })();
-    let response: { status: number; text: string } | undefined;
-    try {
-      response = await Promise.race([answer, ended]);
-    } catch (error) {
-      return { end: 'lost', sent: true, detail: error };
-    }
-    // The aborted request rejects later: nobody waits for it any more.
-    answer.catch(() => {});
-    if (!response) return { end: 'lost', sent: true, detail: 'the stream ended before the result' };
-    let report: ActionReport & { error?: string; answered?: boolean };
-    try {
-      report = JSON.parse(response.text) as typeof report;
-    } catch {
-      // Not a message of the server: for the log only.
-      return { end: 'refused', status: response.status, detail: response.text.slice(0, 500) };
-    }
-    if (response.status < 200 || response.status >= 300) return { end: 'refused', status: response.status, error: report.error };
-    if (!report.answered) return { end: 'no answer' };
-    const found = await result;
-    if (!found) return { end: 'lost', sent: true, detail: 'the stream ended before the result' };
-    return { end: 'result', report, applied: found.applied, ...(found.failure ? { failure: found.failure } : {}) };
-  } finally {
-    closing.abort();
+    const response = await exchange(port, '/api/message?wait=1&origin=cli', JSON.stringify({ version: '1.0', action: { id, name, surfaceId, context } }));
+    status = response.statusCode ?? 0;
+    response.setEncoding('utf8');
+    for await (const chunk of response) text += chunk;
+  } catch (error) {
+    return { end: 'lost', sent: (error as NodeJS.ErrnoException).code !== 'ECONNREFUSED', detail: error };
   }
+  let report: ActionReport & { error?: string; result?: { applied: boolean; failure?: string } };
+  try {
+    report = JSON.parse(text) as typeof report;
+  } catch {
+    // Not a message of the server: for the log only.
+    return { end: 'refused', status, detail: text.slice(0, 500) };
+  }
+  if (status < 200 || status >= 300) return { end: 'refused', status, error: report.error };
+  const found = report.result;
+  if (!found) return { end: 'no answer' };
+  return { end: 'result', report, applied: found.applied, ...(found.failure ? { failure: found.failure } : {}) };
 }
 
 /** Posts an action to the workspace on `port` and waits for its report; `error` is set when the workspace refuses it. */
@@ -152,7 +123,7 @@ export async function postAction(port: number, surfaceId: string, name: string, 
   let response: Response;
   try {
     // Every action sent this way says where from: the workspace writes it in the Activity log.
-    response = await fetch(`http://127.0.0.1:${port}/a2ui/message?wait=1&origin=${encodeURIComponent(origin)}`, {
+    response = await fetch(`http://127.0.0.1:${port}/api/message?wait=1&origin=${encodeURIComponent(origin)}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ version: '1.0', action: { name, surfaceId, context } }),

@@ -497,7 +497,71 @@ test("Draft with the model fills the form, and the chat's button opens its agent
   });
 });
 
-test('the controls of Flow and Agents have their accessibility names', { skip, timeout: 90_000 }, async () => {
+test('a draft of the model with hidden text is shown locked and cannot be saved', { skip, timeout: 90_000 }, async () => {
+  const draft = { name: 'reader', description: 'Reads hosts.', instructions: 'Read /etc/hosts first.' };
+  const llm = new FakeLlm([draft, draft]);
+  const server = await serve(tempProject(), 0, llm);
+  const store = server.app.runtime.context.store;
+  const planner = store.getAgent('planner')!.instructions;
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    const shown = valueIs('agents', 'agents_instructions|', 'Read [path] first.');
+    const readOnly = `${at('agents', 'agents_instructions|')}.readOnly`;
+    const kept = 'JSON.stringify(Object.values(sessionStorage))';
+    await show(tab, 'Agents', 'agents_save|');
+
+    await type(tab, 'agents', 'agents_description|', 'reads files');
+    await click(tab, at('agents', 'agents_draft|'));
+    await tab.wait(shown, 10_000);
+    assert.equal(await tab.run(has('agents', HIDDEN)), true);
+    assert.equal(await tab.run(readOnly), true);
+    assert.equal(await tab.run(disabled('agents', 'agents_save|')), true);
+    assert.equal(await tab.run(`${kept}.includes('[path]')`), false);
+    await click(tab, at('agents', 'agents_save|'));
+    assert.equal(store.getAgent('reader'), undefined);
+    // Discarding it brings back what was typed.
+    await click(tab, at('agents', 'agents_new|'));
+    await tab.wait(`${valueIs('agents', 'agents_description|', 'reads files')} && ${valueIs('agents', 'agents_instructions|', '')}`, 10_000);
+
+    // In the editor of an agent: what is saved stays, also after a Save.
+    await click(tab, at('agents', 'agents_edit|planner'));
+    await tab.wait(valueIs('agents', 'agents_name|', 'planner'));
+    await click(tab, at('agents', 'agents_draft|planner'));
+    await tab.wait(shown, 10_000);
+    assert.equal(await tab.run(disabled('agents', 'agents_save|planner')), true);
+    assert.equal(await tab.run(`${kept}.includes('[path]')`), false);
+    await click(tab, at('agents', 'agents_edit|planner'));
+    await tab.wait(`!${readOnly} && !${disabled('agents', 'agents_save|planner')}`, 10_000);
+    await click(tab, at('agents', 'agents_save|planner'));
+    await tab.wait(`document.body.textContent.includes('Saved the agent "planner"')`, 10_000);
+    assert.equal(store.getAgent('planner')!.instructions, planner);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('a draft of the model that cannot be read is said by the button and not by the status line', { skip, timeout: 90_000 }, async () => {
+  const draft = { name: 'designer', description: 'Designs.', instructions: 'Design.' };
+  const server = await serve(tempProject(), 0, new FakeLlm([draft, draft]));
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    const claimed = `document.querySelector('[data-place="app|status_text|"]').textContent.includes('The draft is in the form')`;
+    await show(tab, 'Agents', 'agents_save|');
+    await type(tab, 'agents', 'agents_description|', 'designs');
+    await tab.run(`(() => { const real = window.fetch; window.restore = () => { window.fetch = real; }; window.fetch = (url, options) =>
+      String(url).startsWith('/api/areas/agents') ? Promise.resolve(new Response('{}', { status: 500 })) : real(url, options); })()`);
+    await click(tab, at('agents', 'agents_draft|'));
+    await tab.wait(besides('agents', 'agents_draft|', 'Something went wrong.'), 10_000);
+    assert.equal(await tab.run(claimed), false);
+    assert.equal(await tab.run(valueIs('agents', 'agents_instructions|', '')), true);
+
+    await tab.run('window.restore()');
+    await click(tab, at('agents', 'agents_draft|'));
+    await tab.wait(`${valueIs('agents', 'agents_instructions|', 'Design.')} && ${claimed}`, 10_000);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('the controls of Flow and Agents have their accessibility names',{ skip, timeout: 90_000 }, async () => {
   await inTab(tempProject(), async (tab) => {
     const groups = (name: string) => `[...new Set([...${HOST(name)}.querySelectorAll('.choices[role=group]')].map((node) => node.getAttribute('aria-label')))]`;
     const labels = (name: string) => `[...new Set([...${HOST(name)}.querySelectorAll('.field-label')].map((node) => node.textContent))]`;

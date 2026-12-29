@@ -11,9 +11,10 @@ const ASK = 'ask';
 /**
  * `deps` are those of the tabs (see tab.js), with `drafts`, `act(component, name, context, applied, host)`, which sends
  * an action of one of these controls, `open(panel, opener, options)` of the panel host and `openSpec()`, the id of the
- * spec that is open in this window ('' for none).
+ * spec that is open in this window ('' for none). `shown(area)` is told each read of the area that is drawn: the page
+ * takes the status line's failure, the loader and the request pills from it.
  */
-export function createHeader({ el, text, startId, request, stale, drawn, drafts, act, open, openSpec }) {
+export function createHeader({ el, text, startId, request, stale, drawn, drafts, act, open, openSpec, shown }) {
   const place = (id) => ({ key: `${id}|`, place: `app|${id}|` });
   const paragraph = (variant, value) => text(value, variant);
   const button = (id, label, onclick, variant = 'default') => el('button', { type: 'button', class: `button button-${variant}`, dataset: place(id), onclick }, label);
@@ -50,6 +51,11 @@ export function createHeader({ el, text, startId, request, stale, drawn, drafts,
   status.setAttribute('aria-live', 'polite');
   status.dataset.place = 'app|status_text|';
   const problem = el('p', { class: 'render-error', role: 'alert', hidden: true });
+  /** The line of the server, and one that is not to be shown. */
+  let line = '';
+  let withheld = '';
+  // A failure is drawn apart from the status line (see failures.js), so that no later message overwrites it.
+  const showLine = () => put(status, line.startsWith('⚠') || line === withheld ? '' : line);
 
   const field = el('input', {
     class: 'input',
@@ -92,8 +98,9 @@ export function createHeader({ el, text, startId, request, stale, drawn, drafts,
       put(info, data.info);
       put(autoSync, data.autoSync.label);
       put(health, data.health);
-      // A failure is drawn apart from the status line (see failures.js), so that no later message overwrites it.
-      put(status, data.status.startsWith('⚠') ? '' : data.status);
+      line = data.status;
+      showLine();
+      shown(data);
       drawn();
     },
     held: () => false,
@@ -118,6 +125,11 @@ export function createHeader({ el, text, startId, request, stale, drawn, drafts,
   return {
     node,
     refresh,
+    /** Keeps `text` out of the status line, also when it is there now; '' for none. */
+    withhold(text) {
+      withheld = text;
+      showLine();
+    },
     /** An action was answered: what was read before it is not drawn, and the area is read again. */
     answered() {
       reads.outdate();
