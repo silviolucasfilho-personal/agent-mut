@@ -91,7 +91,7 @@ const SLOT = 'chat';
 const STICK_SLACK = 8;
 
 /**
- * The chat, with what `chatPanelData` of src/agents/dashboard.ts shows but no generated screen, read from the `chat`
+ * The chat, with what `chatPanelData` of src/agents/dashboard.ts shows, read from the `chat`
  * area. `drafts` keeps the message, `storage` (`projectStorage` of localStorage) the last sent one, `openAgent(name)`
  * shows an agent in this window's Agents tab, `windowId` names the window, whose removed "About" chip is its own. Of `panel`, `openSpec()` is the spec that is open in this window and
  * `entry.history` whether the list of earlier conversations is open.
@@ -213,12 +213,6 @@ export function chatPanel({ el, drafts, storage, openAgent, windowId }, panel) {
         one.plain ? ui.plain(one.plain) : null,
         one.about ? ui.plain(one.about, 'caption') : null,
         one.markdown ? ui.text(one.markdown) : null,
-        one.opened
-          ? ui.column(
-              ui.button(`chat_saved_${one.index}`, one.opened.label, () => act(`chat_saved_${one.index}`, 'screens.open', { id: one.opened.id }), { plain: true }),
-              ui.plain(one.opened.note, 'caption'),
-            )
-          : null,
         one.read ? ui.plain(one.read, 'caption') : null,
         ...one.proposals.map((item) => proposal(ui, current, one.index, item)),
       ),
@@ -273,7 +267,7 @@ export function chatPanel({ el, drafts, storage, openAgent, windowId }, panel) {
     return ui.column(...rows, rows.length === 0 ? ui.plain(NO_CONVERSATIONS, 'caption') : null);
   }
 
-  /** The suggestions of an empty conversation, and the saved screens. */
+  /** The suggestions of an empty conversation. */
   function suggestions(ui, view) {
     return ui.row(
       'center',
@@ -290,7 +284,6 @@ export function chatPanel({ el, drafts, storage, openAgent, windowId }, panel) {
             field.focus();
           })
         : null,
-      ...view.savedScreens.map(({ id, label }) => ui.button(`chat_screen_${id}`, label, () => act(`chat_screen_${id}`, 'screens.open', { id }), { plain: true })),
     );
   }
 

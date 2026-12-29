@@ -1,9 +1,7 @@
 // The agent-mut catalog: the part of the A2UI basic catalog that the bundled renderer
-// implements, plus the kanban components. Agents (and the language model) may only
-// emit components declared here; validateComponents() enforces it.
+// implements, plus the kanban components. Only the components declared here may be
+// used; validateComponents() enforces it.
 
-import { dataTooLarge, sourceTooLarge } from '../../web/html-frame.js';
-import { FIELDS, validateView } from '../core/dataview.ts';
 import type { Component, Json } from './protocol.ts';
 
 export const CATALOG_ID = 'urn:agent-mut:catalog:v1';
@@ -35,20 +33,6 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
       'A whole Markdown document: headings, lists, task lists, tables, quotes, code blocks, links (http, https, mailto) and https images. source is the Markdown text; HTML in it is shown as text.',
     required: ['source'],
     optional: [],
-  },
-  HtmlFrame: {
-    description:
-      'A free HTML page with its own layout and script, in an isolated frame without actions. The page cannot read ' +
-      'the board, cookies or storage and cannot load or send requests, but the browser does not block connection ' +
-      'hints, so a page can leak its own content and the data passed to it through host names; open only free HTML ' +
-      'pages you trust. ' +
-      'Use it only when the request asks for a free HTML page; never otherwise. source is the whole HTML document as ' +
-      'literal text (never a data binding), at most 200 KB, with all CSS and script inline; no library can be loaded. ' +
-      'title is the accessible name. height is in pixels, at most 800; without it the frame follows its content. ' +
-      'data (a value or a binding, at most 200 KB as JSON) is what the script reads with ' +
-      'JSON.parse(document.getElementById("agent-mut-data").textContent).',
-    required: ['source'],
-    optional: ['title', 'height', 'data'],
   },
   Row: {
     description: 'Lays children out horizontally.',
@@ -142,42 +126,13 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
   },
 };
 
-// `view` is checked apart (`viewProblems`): it is allowed only on a list bound to the specs of a generated screen.
-// `hiddenText` is set by agent-mut on a list with a view (`bindViews`), and is not described to the model.
-const COMMON_PROPS = new Set(['id', 'component', 'weight', 'view', 'hiddenText']);
-/** The path of the data a `view` of a generated component works on. */
-export const VIEWED_PATH = '/specs';
+// `hiddenText` is the text a renderer shows in place of the rows of a list, and is not described to a model.
+const COMMON_PROPS = new Set(['id', 'component', 'weight', 'hiddenText']);
 // UAX #31 identifier, as the A2UI specification requires for component ids.
 const ID_PATTERN = /^[\p{ID_Start}_][\p{ID_Continue}]*$/u;
 
 function isObject(value: unknown): value is Record<string, Json> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-/**
- * The problems of the optional `view` of a component (filter, sort, limit of the specs it lists), checked with the
- * validator of data views: an unknown field or operator is a problem. A component without a view has none.
- */
-function viewProblems(component: Component): string[] {
-  if (component.view === undefined) return [];
-  const { children } = component;
-  if (!isObject(children) || children.path !== VIEWED_PATH) return [`"${component.id}": a view works on a component whose children are {"path": "${VIEWED_PATH}", "componentId"}`];
-  return validateView(component.view, FIELDS.spec).map((problem) => `"${component.id}": view: ${problem}`);
-}
-
-/**
- * The problems of the properties of an `HtmlFrame`: `source` is literal, so that changing workspace text never becomes
- * code, and both it and a literal `data` are within their limits.
- */
-function frameProblems(component: Component): string[] {
-  if (component.component !== 'HtmlFrame') return [];
-  const { source, height, data } = component;
-  const problems: string[] = [];
-  if (source !== undefined && typeof source !== 'string') problems.push(`"${component.id}": the source of a free HTML page must be literal text`);
-  else if (typeof source === 'string' && sourceTooLarge(source)) problems.push(`"${component.id}": the source of the free HTML page is larger than 200 KB`);
-  if (height !== undefined && !(typeof height === 'number' && Number.isFinite(height) && height > 0)) problems.push(`"${component.id}": the height of a free HTML page must be a number of pixels above 0`);
-  if (data !== undefined && dataTooLarge(data)) problems.push(`"${component.id}": the data of the free HTML page is larger than 200 KB`);
-  return problems;
 }
 
 /** Ids of the components that `component` refers to. */
@@ -229,7 +184,6 @@ export function validateComponents(input: unknown, options: { requireRoot?: bool
         errors.push(`"${component.id}": ${component.component} has no property \`${prop}\``);
       }
     }
-    errors.push(...viewProblems(component), ...frameProblems(component));
     for (const [prop, allowed] of Object.entries(spec.enums ?? {})) {
       const value = component[prop];
       if (typeof value === 'string' && !allowed.includes(value)) {
@@ -248,7 +202,7 @@ export function validateComponents(input: unknown, options: { requireRoot?: bool
   return errors;
 }
 
-/** The catalog document served to renderers and described to the language model. */
+/** The catalog document served to renderers. */
 export function catalogDocument(): Json {
   const components: Record<string, Json> = {};
   for (const [name, spec] of Object.entries(COMPONENTS)) {
@@ -266,24 +220,4 @@ export function catalogDocument(): Json {
     description: 'A subset of the A2UI basic catalog plus kanban components.',
     components,
   };
-}
-
-/** Compact catalog description for a language model that has to write components. */
-export function catalogInstructions(): string {
-  const lines = Object.entries(COMPONENTS).map(([name, spec]) => {
-    const props = [...spec.required.map((p) => `${p}*`), ...spec.optional].join(', ');
-    const enums = Object.entries(spec.enums ?? {})
-      .map(([prop, values]) => `${prop}: ${values.join('|')}`)
-      .join('; ');
-    return `- ${name}(${props}) - ${spec.description}${enums ? ` [${enums}]` : ''}`;
-  });
-  return [
-    'A2UI v1.0 components are a flat JSON array. Each item is {"id": "...", "component": "<Name>", ...properties}.',
-    'Ids use letters, digits and underscores only. Exactly one component has the id "root".',
-    'Containers refer to children by id: "children": ["a", "b"] or a template {"path": "/list", "componentId": "item"}; Card, Button and KanbanCard use "child": "<id>".',
-    'A value is a literal, or a data binding {"@path": "/json/pointer"}. Inside a template, a path without a leading slash is relative to the current item.',
-    'Any component may carry "weight": <number> to grow inside a Row or Column.',
-    'Components (* = required):',
-    ...lines,
-  ].join('\n');
 }

@@ -468,20 +468,16 @@ test('a status change says whether the stream is the tab\'s own or passed on by 
   assert.deepEqual([leader.owns, follower.owns], [[true], [false]]);
 });
 
-test('the renderer starts the shared stream, opens no EventSource itself, and replaces a surface it gets again', async () => {
+test('the renderer starts the shared stream, opens no EventSource itself, and replaces the app it gets again', async () => {
   const renderer = await readFile(new URL('../web/renderer.js', import.meta.url), 'utf8');
   assert.match(renderer, /import \{ startStream \} from '\.\/stream\.js'/);
   assert.doesNotMatch(renderer, /new EventSource\(/);
   assert.ok(renderer.includes('startStream({'));
   assert.ok(renderer.includes('getSnapshot,'));
-  // The surface is deleted before anything is drawn; only comments and what it carries over (tabs, typed text) come first.
-  assert.match(
-    renderer,
-    /function createSurface\([^\n]*\) \{\n(\s*\/\/[^\n]*\n|\s*const open = surfaces\.get\(surfaceId\);\n|\s*if \(open\) carry \?\?= carryOf\(open\);\n)*\s*deleteSurface\(surfaceId\);/,
-    'createSurface replaces an open surface',
-  );
+  // The app on the page is removed before anything is drawn; only comments come first.
+  assert.match(renderer, /function drawApp\([^\n]*\) \{\n(\s*\/\/[^\n]*\n)*\s*removeApp\(\);/, 'drawApp replaces the app on the page');
   assert.ok(
-    renderer.includes('createSurface: { surfaceId: surface.id, catalogId: surface.catalogId, components: [...surface.components.values()], dataModel: surface.data }'),
-    'the snapshot has one createSurface per surface, from its current state',
+    renderer.includes('createSurface: { surfaceId: app.id, catalogId: app.catalogId, components: [...app.components.values()], dataModel: app.data }'),
+    'the snapshot has the createSurface of the app, from its current state',
   );
 });

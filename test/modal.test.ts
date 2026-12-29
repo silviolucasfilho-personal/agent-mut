@@ -199,13 +199,13 @@ test('Escape with no modal open, or another key, does nothing', () => {
   assert.deepEqual(closed, []);
 });
 
-test('the renderer places panels with modal.js, closes on Escape, and counts only #panels for has-panels', async () => {
+test('the panel host places panels with modal.js, the renderer closes one on Escape, and only #panels counts for has-panels', async () => {
   const renderer = await readFile(new URL('../web/renderer.js', import.meta.url), 'utf8');
-  assert.match(renderer, /import \{ closeTopmostOnEscape, placeSurface \} from '\.\/modal\.js'/);
-  assert.ok(renderer.includes('host = placeSurface(document, panelsHost, surfaceId, '), 'createSurface uses placeSurface');
-  assert.ok(renderer.includes("document.addEventListener('keydown', (event) => closeTopmostOnEscape(document, event, closeSurface))"));
-  assert.ok(renderer.includes("sendAction(surface, componentId, 'surface.close', context)"), 'closing sends surface.close');
-  assert.equal(renderer.match(/classList\.toggle\('has-panels', panelsHost\.childElementCount > 0\)/g)?.length, 2);
+  const panels = await readFile(new URL('../web/panels.js', import.meta.url), 'utf8');
+  assert.match(renderer, /import \{ closeTopmostOnEscape \} from '\.\/modal\.js'/);
+  assert.ok(renderer.includes("document.addEventListener('keydown', (event) => closeTopmostOnEscape(document, event, (kind) => panels.close(kind)))"));
+  assert.ok(panels.includes('placeSurface(document, null, entry.kind, aside, one.close)'), 'a panel is placed with placeSurface');
+  assert.ok(panels.includes("classList.toggle('has-panels', column.childElementCount > 0)"));
 });
 
 /** The body of the rule whose selector is exactly `selector`, with whitespace normalized. */

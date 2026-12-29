@@ -54,6 +54,7 @@ test('the agent issue carries every field and reads back, also with CRLF line en
   assert.deepEqual([bare.harness, bare.model, bare.tools, bare.role, bare.interface], [undefined, undefined, [], undefined, undefined]);
   const empty = valid(withSettings({ harness: '', model: '', tools: [], role: '', interface: [], later: 1 }));
   assert.deepEqual([empty.id, empty.harness, empty.model, empty.tools, empty.role, empty.interface], [undefined, undefined, undefined, [], undefined, undefined]);
+  for (const value of ['a screen', 5, { id: 'root' }]) assert.equal(valid(withSettings({ interface: value })).interface, undefined, JSON.stringify(value));
 });
 
 test('an issue without the marker has the old format', () => {
@@ -74,7 +75,6 @@ test('a block that is not valid is refused with a reason', () => {
     [{ harness: 'mystery' }, /unknown harness/],
     [{ harness: 'codex' }, /Codex CLI is not available/],
     [{ model: 5 }, /model/],
-    [{ interface: [{ id: 'root', component: 'Nope' }] }, /interface is not valid/],
     [{ id: '../x' }, /not an agent name/],
     [[], /not a JSON object/],
   ];
@@ -93,6 +93,25 @@ function team(): FakeGitHub {
 
 const issueOf = (github: FakeGitHub, name = 'writer') => github.issues.find((i) => i.title === `agent: ${name}`)!;
 const log = (store: Store): string => store.activity().map((entry) => entry.message).join('\n');
+
+// An `interface` that an earlier version wrote may use what the catalog no longer has.
+for (const [what, stored] of [
+  ['an HtmlFrame', [{ id: 'root', component: 'HtmlFrame', source: '<p>Hello</p>' }]],
+  ['a view', [{ id: 'root', component: 'List', view: { source: 'specs' }, children: [] }]],
+] as const) {
+  test(`an agent issue whose interface has ${what} is valid, and sync restores it unchanged`, async () => {
+    const body = withSettings({ id: 'writer', interface: stored }, 'New words.');
+    assert.deepEqual(valid(body).interface, stored);
+
+    const github = team();
+    await github.createIssue({ title: 'agent: writer', body, labels: [AGENT_ISSUE_LABEL] });
+    const store = new Store(tempProject());
+    await syncAll(store, github);
+    const agent = new Store(store.projectDir).getAgent('writer')!;
+    assert.deepEqual([agent.instructions, agent.interface], ['New words.', stored]);
+    assert.equal(issueOf(github).body, body);
+  });
+}
 
 /** A store whose agent `writer` has tools, the critic role and an interface, already shared. */
 async function shared() {

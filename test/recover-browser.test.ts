@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import type { Json } from '../src/a2ui/protocol.ts';
 import { Store } from '../src/core/store.ts';
 import { STALE_PAGE } from '../src/server.ts';
 import { CONNECTION_LOST, UNEXPECTED } from '../web/failures.js';
@@ -36,21 +35,26 @@ const BREAK_CLOSE = `(real, url, options, action) => {
   return real(url, { ...options, body: options.body.replace(action.startId, 'another') });
 }`;
 
-/** A panel that the server draws: closing it is sent to the server. */
-const GENERATED = `document.querySelector('[data-surface-type="gen_test"]')`;
-const generate = async (server: Awaited<ReturnType<typeof serve>>, tab: Tab): Promise<void> => {
-  server.app.surfaces.create('gen_test', [{ id: 'root', component: 'Text', text: 'A screen' }]);
-  await tab.wait(GENERATED);
+const ARCHIVE = `document.querySelector('[data-surface-type="archive"]')`;
+const SPEC = `document.querySelector('[data-surface-type="spec"]')`;
+/** Opens the spec panel of `id`, which the server is told of: closing it is sent to the server. */
+const openSpec = async (server: Awaited<ReturnType<typeof serve>>, tab: Tab, id: string): Promise<void> => {
+  await tab.wait(`document.querySelector('.board-host [data-card="${id}"]')`);
+  await tab.run(`document.querySelector('.board-host [data-card="${id}"]').click()`);
+  // There once the spec is read: a close before that names no spec.
+  await tab.wait(`${SPEC}?.querySelector('[data-key="spec_archive|"]')`);
+  await until(() => server.app.surfaces.has('spec_editor'));
 };
-const closeGenerated = (tab: Tab): Promise<unknown> => tab.run(`${GENERATED}.querySelector('.panel-close').click()`);
+const closeSpec = (tab: Tab): Promise<unknown> => tab.run(`${SPEC}.querySelector('.panel-close').click()`);
 const chatSaid = (dir: string, text: string): boolean => new Store(dir).chatMessages().some((message) => message.text === text);
 
 test('a click that waits for a pending close keeps the start id it was made in', { skip, timeout: 60_000 }, async () => {
   const dir = tempProject();
+  const { id } = new Store(dir).createSpec({ title: 'Login' });
   let server = await serve(dir);
   await withBrowser([() => server.stop()], async (browser) => {
     const tab = await open(browser, server.url);
-    await generate(server, tab);
+    await openSpec(server, tab, id);
     // The closes are held back, so that the click waits for them while the page recovers.
     await tab.run('window.agentMutLimits.answerMs = 20000');
     await wrapFetch(
@@ -60,7 +64,7 @@ test('a click that waits for a pending close keeps the start id it was made in',
         return new Promise((resolve, reject) => (window.held ??= []).push(() => real(url, options).then(resolve, reject)));
       }`,
     );
-    await closeGenerated(tab);
+    await closeSpec(tab);
     await tab.run(`document.querySelector('[data-key="health_button|"]').click()`);
     await markApp(tab);
     await server.stop();
@@ -78,6 +82,7 @@ test('a click that waits for a pending close keeps the start id it was made in',
 test('a refused or failed close stays closed through recovery, a restart and a reload', { skip, timeout: 60_000 }, async () => {
   for (const mode of ['refuse', 'fail']) {
     const dir = tempProject();
+    const { id } = new Store(dir).createSpec({ title: 'Login' });
     let server = await serve(dir);
     await withBrowser([() => server.stop()], async (browser) => {
       const tab = await open(browser, server.url);
@@ -87,22 +92,22 @@ test('a refused or failed close stays closed through recovery, a restart and a r
         await tab.wait(`window.marker === undefined && document.querySelector('#app [role=tablist]')`);
       };
       const closeThatIsNotTaken = async (): Promise<void> => {
-        await generate(server, tab);
+        await openSpec(server, tab, id);
         await wrapFetch(tab, BREAK_CLOSE);
         await tab.run(`window.mode = ${JSON.stringify(mode)}`);
         await markApp(tab);
-        await closeGenerated(tab);
+        await closeSpec(tab);
         await drawnAgain(tab);
         await sleep(500);
-        assert.equal(await tab.run(`!${GENERATED}`), true, `${mode}: closed after the recovery`);
-        assert.equal(server.app.surfaces.has('gen_test'), true, `${mode}: the server has not closed it`);
+        assert.equal(await tab.run(`!${SPEC}`), true, `${mode}: closed after the recovery`);
+        assert.equal(server.app.surfaces.has('spec_editor'), true, `${mode}: the server has not closed it`);
       };
 
       // A reload while the server still has the panel: the close is sent again.
       await closeThatIsNotTaken();
       await reload();
-      await until(() => !server.app.surfaces.has('gen_test'));
-      assert.equal(await tab.run(`!${GENERATED}`), true);
+      await until(() => !server.app.surfaces.has('spec_editor'));
+      assert.equal(await tab.run(`!${SPEC}`), true);
 
       // A restart, then a reload.
       await closeThatIsNotTaken();
@@ -111,83 +116,18 @@ test('a refused or failed close stays closed through recovery, a restart and a r
       server = await serve(dir, server.port);
       await drawnAgain(tab);
       await sleep(500);
-      assert.equal(await tab.run(`!${GENERATED}`), true, `${mode}: closed after the restart`);
+      assert.equal(await tab.run(`!${SPEC}`), true, `${mode}: closed after the restart`);
       await reload();
       await sleep(500);
-      assert.equal(await tab.run(`!${GENERATED}`), true);
-      assert.equal(server.app.surfaces.has('gen_test'), false);
+      assert.equal(await tab.run(`!${SPEC}`), true);
+      assert.equal(server.app.surfaces.has('spec_editor'), false);
       // It can be opened again.
-      await generate(server, tab);
+      await openSpec(server, tab, id);
     });
   }
 });
 
 const press = (tab: Tab, id: string): Promise<unknown> => tab.run(`document.querySelector('[data-key="${id}|"]').click()`);
-const ARCHIVE = `document.querySelector('[data-surface-type="archive"]')`;
-const SPEC = `document.querySelector('[data-surface-type="spec"]')`;
-
-test('a button that closes the app leaves it on the page', { skip, timeout: 60_000 }, async () => {
-  let server = await serve(tempProject());
-  await withBrowser([() => server.stop()], async (browser) => {
-    const tab = await open(browser, server.url);
-    const close = (context: Record<string, string> = {}): Json => ({ event: { name: 'surface.close', context } });
-    server.app.surfaces.create('gen_test', [
-      { id: 'root', component: 'Column', children: ['away', 'other'] },
-      { id: 'away_label', component: 'Text', text: 'Away' },
-      { id: 'away', component: 'Button', child: 'away_label', action: close({ surfaceId: 'app' }) },
-      // A panel that is not open: the server is still asked, with all of the button's context.
-      { id: 'other_label', component: 'Text', text: 'Other' },
-      { id: 'other', component: 'Button', child: 'other_label', action: close({ surfaceId: 'health', why: 'done' }) },
-    ]);
-    // A button of the app itself that names no surface, in place of the content of the Screens tab, which the server's
-    // components still draw. The server draws the app again now and then (after a refusal, for one), which puts the real
-    // content back: the test's button is put there again until its press was the close.
-    const implied = (): void =>
-      server.app.surfaces.updateComponents('app', [
-        { id: 'implied_label', component: 'Text', text: 'Leave the app' },
-        { id: 'screens_tab', component: 'Button', child: 'implied_label', action: close() },
-      ]);
-    const closes = `window.posted.filter((action) => action.name === 'surface.close')`;
-    await tab.wait(`document.querySelector('[data-key="away|"]')`);
-    await sleep(200);
-    await wrapFetch(tab, '(real, url, options) => real(url, options)');
-    const stored = `Object.keys(sessionStorage).filter((key) => key.startsWith('agent-mut.closing:')).length`;
-    const appShown = `document.querySelector('#app [role=tablist]') !== null`;
-
-    await press(tab, 'away');
-    await tab.wait(`document.body.textContent.includes('This part of the app cannot be closed.')`);
-    await select(tab, 'Screens');
-    for (let i = 0; i < 10 && Number(await tab.run(`${closes}.length`)) < 2; i++) {
-      implied();
-      await tab.wait(`document.body.textContent.includes('Leave the app')`);
-      await tab.run(`document.querySelector('[data-key="screens_tab|"]')?.click()`);
-      await sleep(300);
-    }
-    await press(tab, 'other');
-    await tab.wait(`${closes}.length === 3`);
-    assert.equal(await tab.run(appShown), true);
-    assert.equal(await tab.run(stored), 0);
-    assert.deepEqual(await tab.run(`${closes}.map((action) => [action.surfaceId, action.sourceComponentId, action.context])`), [
-      ['gen_test', 'away', { surfaceId: 'app' }],
-      ['app', 'screens_tab', { surfaceId: 'app' }],
-      ['gen_test', 'other', { surfaceId: 'health', why: 'done' }],
-    ]);
-
-    // Nor with a server that does not answer, nor by a record of an earlier page.
-    await server.stop();
-    await press(tab, 'away');
-    await tab.wait(note(CONNECTION_LOST));
-    assert.equal(await tab.run(appShown), true);
-    assert.equal(await tab.run(stored), 0);
-    server = await serve(tempProject());
-    const again = await open(browser, server.url);
-    await again.run(`fetch('/api/state').then((response) => response.json()).then((state) => sessionStorage.setItem('agent-mut.closing:' + state.repo, JSON.stringify({ app: state.startId })))`);
-    await again.run('window.marker = 1');
-    await again.navigate(server.url);
-    await again.wait(`window.marker === undefined && ${appShown}`);
-  });
-});
-
 test("a panel's own Close button closes it at once, also when the server does not take the close", { skip, timeout: 60_000 }, async () => {
   const dir = tempProject();
   const { id } = new Store(dir).createSpec({ title: 'Login' });
@@ -236,23 +176,6 @@ test("a panel's own Close button closes it at once, also when the server does no
     await sleep(2000);
     assert.equal(await tab.run(`!${ARCHIVE} && !${SPEC}`), true);
     await openArchive();
-  });
-});
-
-test("a closed agent panel is closed on the server and stays closed after a reload", { skip, timeout: 60_000 }, async () => {
-  const server = await serve(tempProject());
-  await withBrowser([server.stop], async (browser) => {
-    const tab = await open(browser, server.url);
-    const panel = `document.querySelector('[data-surface-type="agent_helper"]')`;
-    server.app.surfaces.create('agent_helper', [{ id: 'root', component: 'Text', text: 'Helper' }], {}, 'helper');
-    await tab.wait(panel);
-    await tab.run(`${panel}.querySelector('.panel-close').click()`);
-    await until(() => !server.app.surfaces.has('agent_helper'));
-    await tab.run('window.marker = 1');
-    await tab.navigate(server.url);
-    await tab.wait(`window.marker === undefined && document.querySelector('#app [role=tablist]')`);
-    await sleep(500);
-    assert.equal(await tab.run(`!${panel}`), true);
   });
 });
 

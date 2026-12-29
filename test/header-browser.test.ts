@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { NO_ASK_SCREENS } from '../src/agents/chat.ts';
-import { GENERATED_PREFIX } from '../src/agents/dashboard.ts';
+import { NO_SCREENS } from '../src/agents/chat.ts';
 import { Store } from '../src/core/store.ts';
 import { CONNECTION_LOST } from '../web/failures.js';
 import { CHAT, drawnAgain, markApp, open, serve, skip, withBrowser } from './browser.ts';
@@ -105,13 +104,13 @@ test('a request that only a screen could meet shows the standard wording and sto
   const server = await serve(dir, 0, llm);
   await withBrowser([server.stop], async (browser) => {
     const tab = await open(browser, server.url);
-    const said = `(${CHAT}?.textContent.split(${JSON.stringify(NO_ASK_SCREENS)}).length ?? 1) - 1`;
+    const said = `(${CHAT}?.textContent.split(${JSON.stringify(NO_SCREENS)}).length ?? 1) - 1`;
     for (const times of [1, 2]) {
-      await type(tab, 'Show me a dashboard.');
+      await type(tab, 'A view of my specs.');
       await press(tab, 'ask_button');
       await tab.wait(`${said} === ${times}`, 10_000);
     }
-    assert.equal(server.app.surfaces.ids().some((id) => id.startsWith(GENERATED_PREFIX)), false);
+    assert.equal(server.app.surfaces.ids().some((id) => id.startsWith('gen_')), false);
     assert.equal(new Store(dir).chatMessages().some((message) => message.screen !== undefined), false);
   });
 });

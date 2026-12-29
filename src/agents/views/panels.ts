@@ -140,8 +140,7 @@ export function healthComponents(): Component[] {
  * line (`/chat/answering`), *Stop* (`/chat/stop`, while an answer runs), the notice of a stopped or failed answer
  * (`/chat/notice`) with *Try again* (`/chat/retry`, after a failure), the suggestions of an empty conversation, the field and its buttons. It binds to `/chat` and `/input` only:
  * what shows depends on the data (an empty text and an empty suggestion list take no room), so the components never
- * change. A user message is plain text; the answer is Markdown. An answer that rendered a screen has an *Open screen*
- * button under its text (`screen`, a one-item list, empty otherwise). Under an answer, each proposal is a card: its title
+ * change. A user message is plain text; the answer is Markdown. Under an answer, each proposal is a card: its title
  * as plain text, its body as Markdown, then the buttons of an open one (`open`), the button of an added one
  * (`added`) or the line of a dismissed one (`state`), each list or text empty when it does not apply.
  */
@@ -173,21 +172,6 @@ export function chatComponents(): Component[] {
     },
     'chat_proposal',
   );
-  // The title is model output: plain text.
-  const openScreen = ui.add(
-    'Button',
-    { child: ui.add('Text', { text: bind('label'), plain: true }), action: event('chat.screen', { message: bind('message') }) },
-    'chat_open_screen',
-  );
-  // Save screen: asks for a name in the panel, without opening the screen.
-  const saveScreen = ui.add('Button', { child: ui.text('Save screen'), action: event('chat.saveScreen', { message: bind('message') }) }, 'chat_save_screen');
-  // The screen of an answer that opened a saved screen: the name is the user's, so plain text.
-  const openSaved = ui.add(
-    'Button',
-    { child: ui.add('Text', { text: bind('label'), plain: true }), action: event('screens.open', { id: bind('id') }) },
-    'chat_open_saved',
-  );
-  const openedItem = ui.column([openSaved, ui.add('Text', { text: bind('note'), plain: true, variant: 'caption' }, 'chat_opened_note')], {}, 'chat_opened');
   const message = ui.add(
     'Card',
     {
@@ -199,10 +183,6 @@ export function chatComponents(): Component[] {
         // What a message was about ("About: #92 Chat screens"); empty on an answer or when the chip was removed.
         ui.add('Text', { text: bind('about'), plain: true, variant: 'caption' }, 'chat_about'),
         ui.add('Text', { text: bind('markdown') }),
-        // "Open screen: <title>" and "Save screen" under an answer that rendered a screen; empty lists otherwise.
-        ui.row([ui.row(each('screen', openScreen)), ui.row(each('save', saveScreen))], {}, 'chat_screen_buttons'),
-        // Open "<name>" and the note that it is a saved screen, under an answer that opened one.
-        ui.column(each('opened', openedItem)),
         // "Read: spec #92, …" under an answer that looked things up; empty otherwise.
         ui.add('Text', { text: bind('read'), plain: true, variant: 'caption' }),
         ui.column(each('proposals', proposal)),
@@ -222,22 +202,6 @@ export function chatComponents(): Component[] {
     ],
     { align: 'center' },
     'chat_context_chip',
-  );
-  // The name prompt of a pressed Save screen.
-  const saveAs = ui.row(
-    [
-      ui.add('TextField', { label: 'Save screen as', placeholder: 'A name for this screen, at most 60 characters', value: bind('/saveName'), weight: 1 }, 'chat_save_name'),
-      ui.button('Save', event('chat.saveScreen', { message: bind('message'), name: bind('/saveName') }), 'primary', 'chat_save_confirm'),
-      ui.button('Cancel', event('chat.keep'), undefined, 'chat_save_cancel'),
-    ],
-    { align: 'end' },
-    'chat_save_row',
-  );
-  // A saved screen as a one-click button; the name is the user's, so plain text. No model call.
-  const screenButton = ui.add(
-    'Button',
-    { child: ui.add('Text', { text: bind('label'), plain: true }), action: event('screens.open', { id: bind('id') }) },
-    'chat_screen_suggestion',
   );
   // The History list: one row per conversation, with Delete, which asks Delete / Cancel first.
   const historyRow = ui.column(
@@ -279,8 +243,7 @@ export function chatComponents(): Component[] {
       ui.add('Text', { text: bind('/chat/notice'), plain: true, variant: 'caption', '@accessibility': { live: 'polite' } }, 'chat_notice'),
       ui.row(each('/chat/retry', retryButton), {}, 'chat_retry_row'),
       ui.add('Text', { text: bind('/chat/queued'), plain: true, variant: 'caption' }, 'chat_queued'),
-      ui.row([ui.row(each('/chat/suggestions', suggestion)), ui.row(each('/chat/ideas', idea)), ui.row(each('/chat/screens', screenButton))], {}, 'chat_suggestions'),
-      ui.row(each('/chat/saveAs', saveAs), {}, 'chat_save'),
+      ui.row([ui.row(each('/chat/suggestions', suggestion)), ui.row(each('/chat/ideas', idea))], {}, 'chat_suggestions'),
       ui.row(each('/chat/context', chip), {}, 'chat_context'),
       ui.add('TextField', { label: 'Message', value: bind('/input'), variant: 'longText' }, 'chat_input'),
       ui.row(
@@ -633,7 +596,7 @@ export function settingsComponents(apiKeySet: boolean): Component[] {
   ui.column(
     [
       ui.text('Settings', 'h3'),
-      ui.text('The provider of the Ask box, of "Draft with the model" and of the screens of the agents you build. Column agents keep their own harness.', 'caption'),
+      ui.text('The provider of the Ask box and of "Draft with the model". Column agents keep their own harness.', 'caption'),
       ui.add('ChoicePicker', {
         label: 'Provider',
         options: ASSISTANT_HARNESSES.map((id) => {

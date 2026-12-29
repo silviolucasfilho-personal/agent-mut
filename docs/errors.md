@@ -2,13 +2,11 @@
 
 How agent-mut words a failure, and where it shows and logs it. The messages are built by `src/core/failures.ts`.
 The chat and the requests that would otherwise fail silently (an unusable answer of a model, an unknown
-action, a missing item, a failure after some changes) follow this standard, and so do saving a screen and opening a
-saved screen, and the refusals of the `spec`, `flow` (with budgets, rules, guardrails and checks),
-`agents`, `assistant`, `chat` and settings actions, and so do a failed step of a column's agent or of a critic and a
-failed action on an agent's screen. So do a member's refusal for lack of permission, a failure of GitHub in an action or
-in a step of the Ask box, the `iteration` actions, the refusals of `sync` without a repository and of an action that a
-generated screen may not send. So do the refusals of `agent-mut work`, and, over MCP too, the refusal of a hand-in
-whose `inSession` differs from its take. So does a screen that cannot be opened in the listing of `agent-mut screens`.
+action, a missing item, a failure after some changes) follow this standard, and so do the refusals of the `spec`,
+`flow` (with budgets, rules, guardrails and checks),
+`agents`, `assistant`, `chat` and settings actions, and so do a failed step of a column's agent or of a critic. So do a member's refusal for lack of permission, a failure of GitHub in an action or
+in a step of the Ask box, the `iteration` actions and the refusals of `sync` without a repository. So do the refusals of
+`agent-mut work`, and, over MCP too, the refusal of a hand-in whose `inSession` differs from its take.
 Other failures still show their own messages until they are changed to follow it.
 
 A failure of GitHub is a refused request when GitHub answered and refused (`src/github/failure.ts`), and GitHub not
@@ -64,8 +62,8 @@ The text of a message is the four sentences joined by spaces.
 ## Plain words
 
 - Every part is a full sentence in plain words.
-- No internal ids (of a spec's card, a run, a claim, a component). A name that a person chose, such as the name of a
-  screen or a column, may appear.
+- No internal ids (of a spec's card, a run, a claim, a component). A name that a person chose, such as the name of an
+  agent or a column, may appear.
 - No raw process details: no signal names, no milliseconds, no error text of a program or a library. "claude was
   stopped (SIGTERM) after 300000 ms" reads "The request took longer than 5 minutes."
 - A kind of failure has one wording, whatever the harness or the path. Only the item, the name, the reason or the
@@ -95,24 +93,16 @@ Each example is a whole message.
 > The request was refused. The app does not accept the request as it was sent. Nothing was changed. Check what you
 > asked for and try again.
 
-With a reason, the second sentence is the reason (see *Reasons*). For an unknown action it is "The app does not know
+With a reason, the second sentence is the reason, a sentence in plain words without ids. For an unknown action it is "The app does not know
 this action."
 
-**Invalid screen**
-
-> The screen "Specs table" could not be built. The screen is too large. Nothing was changed. Try again, or ask for the
-> screen in other words.
-
-Without a name the first sentence is "The screen could not be built." Without a reason the second is "The screen did
-not pass the checks."
-
-**Missing item** (screen, flow column or agent)
+**Missing item** (flow column, agent, run or spec)
 
 > The flow column "Review" was not found. It may have been removed or renamed, or it was never there. Nothing was
 > changed. Look at what is there now and try again.
 
-The first sentence is "The screen …", "The flow column …" or "The agent …", with the name in quotes, or without one:
-"The screen was not found.", "That column was not found.", "The agent was not found."
+The first sentence is "The flow column …", "The agent …", "The run …" or "The spec …", with the name in quotes, or
+without one: "That column was not found.", "The agent was not found."
 
 **Model timeout**
 
@@ -153,12 +143,6 @@ long."
 > the server log if it happens again.
 
 For a lost connection the second sentence is "The connection to the app was lost."
-
-## Reasons
-
-The reasons of the validators (of a screen or a view) are put in plain words without ids, for
-example a text component without its text reads "A part of the screen lacks a setting it needs." A reason that is not
-recognised reads "The request did not pass the checks.", and the original goes to the server log.
 
 ## A page out of step with the app
 

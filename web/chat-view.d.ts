@@ -21,7 +21,6 @@ export interface MessageView {
   markdown: string;
   about: string;
   read: string;
-  opened: { id: string; label: string; note: string } | null;
   proposals: ProposalView[];
 }
 
@@ -35,7 +34,6 @@ export declare function chatView(data: any): {
   queued: string[];
   suggestions: string[];
   idea: { text: string; fill: string } | null;
-  savedScreens: Array<{ id: string; label: string }>;
   about: string;
   history: Array<{ id: string; label: string }>;
 };

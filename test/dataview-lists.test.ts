@@ -5,8 +5,6 @@ import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
 import { DEFAULT_STEPS_FILTER, buildStepsView } from '../src/core/stepsView.ts';
 import { Store } from '../src/core/store.ts';
-import { ViewStore, viewsDir } from '../src/core/views.ts';
-import type { Component } from '../src/a2ui/protocol.ts';
 import type { Observation } from '../src/langfuse-read.ts';
 import { createApp } from '../src/server.ts';
 import { specHistory } from '../src/core/specHistory.ts';
@@ -67,25 +65,6 @@ test('a stored view of the Steps list is not applied, also after a data update, 
   assert.equal(model.calls, 0);
   assert.equal(JSON.stringify(store.specs()), before);
   assert.equal(store.getSpec(spec.id)!.title, 'A');
-});
-
-const screenComponents: Component[] = [
-  { id: 'root', component: 'Column', children: ['heading'] },
-  { id: 'heading', component: 'Text', text: 'A screen', variant: 'h3' },
-];
-
-test('a stored view of the Screens list is not applied: every saved screen is listed, with no model call', async () => {
-  const dir = tempProject();
-  const views = new ViewStore(viewsDir(join(dir, '.agent-mut')));
-  for (const [name, source] of [['Review table', 'chat'], ['Backlog report', 'ask'], ['Done table', 'ask']] as const) views.save({ name, source, components: screenComponents });
-  storeView(dir, 'screens', dataChange({ filter: { field: 'source', op: 'eq', value: 'the Ask box' }, sort: [{ field: 'name', direction: 'desc' }] }, 'screens_rows'));
-  const model = new NoModelLlm(() => assert.fail('the model was called'));
-  const { surfaces } = workspace({ dir, llm: model });
-  await settle();
-  const names = (): string[] => (surfaces.data(APP_SURFACE) as { screens: { rows: Array<{ name: string }> } }).screens.rows.map((row) => row.name);
-  assert.equal(names().length, 3);
-  assert.deepEqual(names(), views.list().map((entry) => entry.name));
-  assert.equal(model.calls, 0);
 });
 
 type InsightsData = { insights: { sections: Array<{ title: string; lines: Array<{ steps: unknown[] }> }> } };

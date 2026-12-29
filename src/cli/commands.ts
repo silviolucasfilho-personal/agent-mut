@@ -24,7 +24,6 @@ import { insightsJson } from '../core/insights.ts';
 import { insightsText } from '../agents/views/insights.ts';
 import type { Store } from '../core/store.ts';
 import { stripLocalPaths, useProjectPaths } from '../core/local-paths.ts';
-import { ViewStore, savedAtLabel, sourceLabel, unopenableFailure, viewsDir } from '../core/views.ts';
 import { GitHubRateLimitError } from '../github/gh.ts';
 import type { GitHub } from '../github/gh.ts';
 import { PlainRefusal, Refusal, UnsettledRefusal } from '../core/refusal.ts';
@@ -444,8 +443,8 @@ export async function render(ctx: CommandContext): Promise<number> {
   let history: string | undefined;
   // `--file` shows one Markdown file in the Files tab, so it is that tab.
   let tab = values.tab;
-  if (values.file !== undefined && (values.spec !== undefined || values.screen !== undefined || (tab !== undefined && tab.trim().toLowerCase() !== 'files'))) {
-    return refuse('--file shows a file in the Files tab: it cannot be combined with --spec, --screen or another --tab.');
+  if (values.file !== undefined && (values.spec !== undefined || (tab !== undefined && tab.trim().toLowerCase() !== 'files'))) {
+    return refuse('--file shows a file in the Files tab: it cannot be combined with --spec or another --tab.');
   }
   if (values.spec !== undefined) {
     // A spec is read from the files (the running workspace saves every change), so
@@ -460,20 +459,6 @@ export async function render(ctx: CommandContext): Promise<number> {
     shown.view!.panels = shown.view!.panels.map((panel) => (panel.view === 'spec' ? { ...panel, state: { ...panel.state, history: undefined } } : panel));
     history = historyTableMarkdown(specHistory(store.steps(), spec.id));
     source = `spec ${spec.id}, read from .agent-mut`;
-  } else if (values.screen !== undefined) {
-    // A saved screen is read from its file and shown with the current data, as the Screens tab opens it: no model is
-    // called, and no panel opens in a browser.
-    const app = local();
-    let surfaceId: string;
-    let name: string;
-    try {
-      ({ surfaceId, name } = app.runtime.context.dashboard.openScreenNamed(values.screen));
-    } catch (error) {
-      return failError(error, { changed: { outcome: 'nothing' } });
-    }
-    shown = read(app);
-    only = [surfaceId];
-    source = `the saved screen "${name}", read from .agent-mut/views/screens`;
   } else if (values.file !== undefined || (values.tab?.trim().toLowerCase() === 'files' && values.surface === undefined)) {
     // The files are read here, with the checks of the web app, so that no file opens in somebody's browser.
     const app = local();
@@ -532,27 +517,6 @@ export async function render(ctx: CommandContext): Promise<number> {
   const parts = written.map((item) => (item.surface === APP_SURFACE || written.length === 1 ? item.markdown : `---\n\n**Panel \`${item.surface}\`**\n\n${item.markdown}`));
   if (history !== undefined) parts.push(history);
   process.stdout.write(`${parts.join('\n\n')}\n\n_${source}_\n`);
-  return 0;
-}
-
-/**
- * `agent-mut screens`: the saved screens of `.agent-mut/views/screens/`, the oldest first, one line each: name, when it
- * was saved and where it came from; a file that cannot be opened has the message that the Screens tab shows. A running
- * workspace writes the same files, so they are read directly.
- */
-export async function screens(ctx: CommandContext): Promise<number> {
-  const { store } = ctx;
-  // The store hands the raw problem to the held detail (`report.ts`); the running workspace logs a refused file itself.
-  const entries = new ViewStore(viewsDir(store.dir)).list();
-  if (entries.length === 0) {
-    process.stdout.write('No screen is saved yet.\n');
-    return 0;
-  }
-  for (const entry of entries) {
-    const saved = savedAtLabel(entry.savedAt);
-    const parts = [entry.name, saved ? `saved ${saved}` : 'saved', `from ${sourceLabel(entry.source)}`, ...(entry.note ? [unopenableFailure(entry.name, entry.note).text] : [])];
-    process.stdout.write(`${parts.join('  ')}\n`);
-  }
   return 0;
 }
 

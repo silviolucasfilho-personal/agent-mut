@@ -100,7 +100,7 @@ posts nothing twice. `agent-mut doctor` lists what is not shared yet.
 | `bus/` | A cache of comments, what was read, the command-line peer id and ends that failed and are tried again. |
 | Checkouts (`worktrees/`, `sessions/`) | Work on this machine's clone. |
 | Sync state (in the specs) | What was last seen of GitHub, changes not yet shared and conflict copies. |
-| `views/` | Saved screens. They are not synced. |
+| `views/` | Files of an earlier version. They are never opened, changed or synced. |
 
 API keys and tokens come from the environment or `gh`; agent-mut does not post them on purpose.
 

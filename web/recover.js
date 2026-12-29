@@ -12,8 +12,6 @@ export const RETRY_MS = 3000;
 /** The sessionStorage key of the start id the page was last reloaded for. */
 export const RELOADED_KEY = 'agent-mut.reloaded';
 
-/** The surface id of a generated screen is this and the time it was made (`showGenerated` of the server). */
-const GENERATED_PREFIX = 'gen_';
 /** The surface of the app itself (`APP_SURFACE` of the server), which is never closed. */
 const APP_SURFACE = 'app';
 
@@ -99,9 +97,8 @@ export function createRecovery({ identity, requestState, requestSnapshot, rebuil
 
 /**
  * The panels closed on this page that the server has not closed yet, by surface id, kept in the sessionStorage under
- * the repository name. A generated screen is not kept over a restart, so the record of one closed in an earlier start
- * is dropped, as is a record of the app. A close of a spec panel keeps the spec it names, so that it is sent again with
- * it and closes no other window's spec.
+ * the repository name. A record of the app is dropped. A close of a spec panel keeps the spec it names, so that it is
+ * sent again with it and closes no other window's spec.
  */
 export function pendingCloses(storage, repo) {
   const key = `agent-mut.closing:${repo}`;
@@ -120,15 +117,14 @@ export function pendingCloses(storage, repo) {
       // Then the records last as long as the page.
     }
   };
-  const ids = (startId) => {
-    const gone = Object.keys(held).filter((id) => id === APP_SURFACE || (id.startsWith(GENERATED_PREFIX) && held[id] !== startId));
-    for (const id of gone) delete held[id];
-    if (gone.length > 0) save();
-    return Object.keys(held);
-  };
   return {
-    ids,
-    has: (surfaceId, startId) => ids(startId).includes(surfaceId),
+    ids() {
+      if (Object.hasOwn(held, APP_SURFACE)) {
+        delete held[APP_SURFACE];
+        save();
+      }
+      return Object.keys(held);
+    },
     add(surfaceId, startId, spec) {
       held[surfaceId] = spec === undefined ? startId : { startId, spec };
       save();

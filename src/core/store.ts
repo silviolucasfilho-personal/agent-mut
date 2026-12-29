@@ -207,8 +207,11 @@ export interface AgentDef {
   fallbacks?: string[];
   /** The model, passed to the harness as it is. Undefined means the harness's own default. */
   model?: string;
-  /** The agent's own screen: A2UI components, kept only when they passed the catalog validator. */
-  interface?: Component[];
+  /**
+   * The screen of an earlier version. None is shown or made any more, and it is not read or checked: what a definition
+   * holds is kept and shared as it is, so that no agent is edited.
+   */
+  interface?: unknown[];
   /** The hash of the instructions last copied to Langfuse; shared in the agent's issue, not a setting of the agent. */
   langfuseHash?: string;
   /** `langfuseHash` as this machine last saw it in the issue: tells a newer local hash from a newer one of the issue. */
@@ -249,16 +252,14 @@ export interface ChatMessage {
   read?: string[];
   /** Of an answer: the specs it proposed; absent when it proposed none. */
   proposals?: ChatProposal[];
-  /** Of an answer: the screen it rendered, which *Open screen* shows again; absent when it has none. */
+  /** Of an answer stored by an earlier version: the screen it rendered. Only its text is shown now. */
   screen?: ChatScreen;
-  /** Of an answer: the saved screen it opened instead of making one; absent otherwise. */
+  /** Of an answer of an earlier version: the saved screen it opened. It is kept with the message and not shown. */
   opened?: { id: string; name: string };
   /** Of a user message: where the user was when it was sent; absent when the chip was removed or nothing was known. */
   about?: ChatAbout;
   /** Of a user message that an earlier version handed to the chat: Try again sends it to the model, whatever it says. */
   handed?: true;
-  /** Of a user message: the web app's Ask box sent it, so its answer holds no screen, also on Try again. */
-  textOnly?: true;
   /** Of an answer: it is only a failure message, so Try again does not take it for the answer to the request. */
   failed?: true;
 }
@@ -277,7 +278,7 @@ export interface ChatSummary {
   time: string;
 }
 
-/** A screen the chat rendered: its button's title and its A2UI components, checked against the catalog before it was kept. */
+/** A screen that an earlier version of the chat rendered: its button's title and its A2UI components. */
 export interface ChatScreen {
   title: string;
   components: Component[];
@@ -360,7 +361,6 @@ const chatMessageOf = (m: ChatMessage): ChatMessage => {
     ...(opened ? { opened } : {}),
     ...(about ? { about } : {}),
     ...(m.handed === true ? { handed: true as const } : {}),
-    ...(m.textOnly === true ? { textOnly: true as const } : {}),
     ...(m.failed === true ? { failed: true as const } : {}),
   };
 };
@@ -372,7 +372,7 @@ function readChat(raw: unknown): ChatMessage[] {
     .map(chatMessageOf);
 }
 
-/** The providers of the calls that are not a column agent's step: the Ask box, agent drafts and agent screens. */
+/** The providers of the calls that are not a column agent's step: the Ask box and agent drafts. */
 export type AssistantHarness = 'claude' | 'anthropic-api';
 
 /** The choice of this machine for those calls. Unset fields mean the default: the API with a key, else the CLI, and the provider's model. */
@@ -413,7 +413,7 @@ interface Meta {
   nextSpec: number;
   /** Whether a running workspace syncs on its own. A choice of this machine; not shared. */
   autoSync: boolean;
-  /** The provider of the Ask box, agent drafts and agent screens. A choice of this machine; not shared. */
+  /** The provider of the Ask box and agent drafts. A choice of this machine; not shared. */
   assistant: AssistantSetting;
   /** The open iteration, if any. Kept on this machine so that a later process can end it. */
   iteration?: OpenIteration;
@@ -739,8 +739,8 @@ export class Store extends EventEmitter {
       harness: usable(meta.harness) ? meta.harness : undefined,
       ...(Array.isArray(meta.fallbacks) && meta.fallbacks.some(usable) ? { fallbacks: meta.fallbacks.filter(usable) } : {}),
       model: typeof meta.model === 'string' && meta.model.trim() ? meta.model.trim() : undefined,
-      // Not trusted: it is validated again before it is ever shown.
-      interface: Array.isArray(meta.interface) ? (meta.interface as Component[]) : undefined,
+      // Not trusted: nothing reads or shows it.
+      interface: Array.isArray(meta.interface) ? (meta.interface as unknown[]) : undefined,
       ...(typeof meta.langfuseHash === 'string' ? { langfuseHash: meta.langfuseHash } : {}),
       ...(typeof meta.langfuseShared === 'string' ? { langfuseShared: meta.langfuseShared } : {}),
       ...(meta.langfusePrompt ? { langfusePrompt: meta.langfusePrompt as AgentDef['langfusePrompt'] } : {}),

@@ -1,15 +1,13 @@
 // The data models of the dashboard: the board, the archived specs, the dependency graph, the run, the counts,
-// the flow, the agents, the activity log, the spec editor, the Langfuse panel and the data of generated screens. Plain functions of
+// the flow, the agents, the activity log, the spec editor and the Langfuse panel. Plain functions of
 // what they read, with no state of their own; the dashboard calls them and sends the result to the renderer.
 
-import type { Component, Json, JsonObject } from '../../a2ui/protocol.ts';
+import type { Json, JsonObject } from '../../a2ui/protocol.ts';
 import type { Check, Level } from '../../cli/doctor.ts';
 import type { Outcome } from '../../trace-step.ts';
 import type { Spec, Store } from '../../core/store.ts';
 import { ACTIVITY_PAGE, filterActivity, formatCount, originSuffix } from '../../core/activity.ts';
 import { describeSpecUsage } from '../../core/budget.ts';
-import { FIELDS, applyView } from '../../core/dataview.ts';
-import type { DataView } from '../../core/dataview.ts';
 import { DEFAULT_DONE_MODE, filterDone } from '../../core/doneFilter.ts';
 import type { DoneMode } from '../../core/doneFilter.ts';
 import { stripLocalPaths } from '../../core/local-paths.ts';
@@ -25,7 +23,6 @@ import { FIELD_NAMES } from '../../github/block-merge.ts';
 import { describeDifference } from '../../langfuse.ts';
 import { DEFAULT_TRACE_LIMIT, costNote } from '../../langfuse-commands.ts';
 import type { IssueTraceRow, NotePlace, PanelLink, TraceList } from '../../langfuse-commands.ts';
-import { effectiveAssistant } from '../assistant-setting.ts';
 import { harnessNames } from '../harness.ts';
 import { describeRun } from '../run.ts';
 
@@ -37,110 +34,6 @@ export function traceText(spec: Spec, traceLink: ((spec: Spec) => string | undef
   if (!url) return '';
   const steps = spec.traceCount ?? 0;
   return `[Traces of this issue](${url}) · ${steps} step${steps === 1 ? '' : 's'} traced on this machine`;
-}
-
-/** The data model that generated surfaces can bind to. */
-export function generatedData(store: Store, apiKeySet: boolean): JsonObject {
-  const flow = store.flow;
-  const specs = store.specs().sort(specOrder);
-  return {
-    specs: specs.map((spec) => ({
-      id: spec.id,
-      title: spec.title,
-      body: spec.body,
-      column: spec.column,
-      columnTitle: flow.columns.find((c) => c.id === spec.column)?.title ?? spec.column,
-      issue: spec.issue === undefined ? 'local' : `#${spec.issue}`,
-      shared: !spec.dirty,
-    })),
-    columns: flow.columns.map((column) => ({
-      id: column.id,
-      title: column.title,
-      agent: column.agent ?? '',
-      count: specs.filter((spec) => spec.column === column.id).length,
-    })),
-    settings: settingsData(store, apiKeySet),
-  };
-}
-
-/** The components of a generated screen that carry a view (checked by the catalog: its children are bound to `/specs`). */
-const viewedLists = (components: Component[]): Array<{ id: string; view: DataView }> =>
-  components.flatMap((component) => (component.view !== undefined && component.view !== null && typeof component.view === 'object' ? [{ id: component.id, view: component.view as DataView }] : []));
-
-/** The path where the rows of the component `id` with a view are kept in a generated surface. */
-const viewedPath = (id: string): string => `/views/${id}`;
-/** The key under `/views` of the text that says a view hides every row; no component id holds a `:`. */
-const hiddenKey = (id: string): string => `${id}:empty`;
-
-/**
- * The components as the renderer gets them: a component with a `view` lists `/views/<id>` instead of `/specs`, and has
- * no `view` any more. The rows come from `viewedRows`. Components without a view are the same objects.
- */
-export function bindViews(components: Component[]): Component[] {
-  return components.map((component) => {
-    if (viewedLists([component]).length === 0 || !component.children || typeof component.children !== 'object' || Array.isArray(component.children)) return component;
-    const { view: _view, ...rest } = component;
-    return { ...rest, children: { ...component.children, path: viewedPath(component.id) }, hiddenText: { '@path': viewedPath(hiddenKey(component.id)) } };
-  });
-}
-
-/**
- * The rows that each component with a view lists, by component id (the data under `/views`): the specs that its view
- * keeps, in its order, as rows of `generatedData`. The view is checked against the fields of a spec; it changes what
- * is shown only. Empty when no component has a view.
- */
-export function viewedRows(store: Store, apiKeySet: boolean, components: Component[]): JsonObject {
-  const lists = viewedLists(components);
-  const rows: JsonObject = {};
-  if (lists.length === 0) return rows;
-  const fieldsOf = specFieldsOf(store);
-  const specs = store.specs().sort(specOrder);
-  const byId = new Map((generatedData(store, apiKeySet).specs as JsonObject[]).map((row) => [row.id, row]));
-  for (const { id, view } of lists) {
-    const kept = applyView(specs.map((spec) => ({ ...fieldsOf(spec), id: spec.id })), view, FIELDS.spec).items;
-    rows[id] = kept.map((item) => byId.get(item.id as string)).filter((row): row is JsonObject => row !== undefined);
-    // Without any spec the list is empty by itself, and says what it always did.
-    rows[hiddenKey(id)] = kept.length === 0 && specs.length > 0 ? `The view hides all ${specs.length} items.` : '';
-  }
-  return rows;
-}
-
-/** The provider setting as generated screens see it; `harness` is a one-item list, as a ChoicePicker binds it. */
-export function settingsData(store: Store, apiKeySet: boolean): JsonObject {
-  const { harness, model } = effectiveAssistant(store, apiKeySet);
-  return { harness: [harness], model: model ?? '', apiAvailable: apiKeySet };
-}
-
-/**
- * The fields of `FIELDS.spec` for each spec, as a function: read from the store once, so that a view over many specs is
- * cheap. The cost is what the steps of the spec reported; it is absent when none did.
- */
-export function specFieldsOf(store: Store): (spec: Spec) => Record<string, unknown> {
-  const graph = dependencyGraph(store.specs(), store.flow);
-  const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
-  const dependents = new Map<string, number>();
-  const all = store.allSpecs();
-  for (const spec of all) {
-    for (const id of new Set((spec.dependencies ?? []).map((entry) => dependencyTarget(entry, all)?.id ?? entry))) dependents.set(id, (dependents.get(id) ?? 0) + 1);
-  }
-  const costs = new Map<string, number>();
-  for (const step of store.steps()) if (step.kind === 'step' && typeof step.cost === 'number') costs.set(step.spec, (costs.get(step.spec) ?? 0) + step.cost);
-  const titles = new Map(store.flow.columns.map((column) => [column.id, column.title]));
-  return (spec) => ({
-    column: titles.get(spec.column) ?? spec.column,
-    title: spec.title,
-    issue: spec.issue,
-    shared: !spec.dirty,
-    humanNeeded: spec.humanNeeded !== undefined,
-    agentWorking: store.running.has(spec.id),
-    dependencyCount: new Set(spec.dependencies ?? []).size,
-    dependentCount: dependents.get(spec.id) ?? 0,
-    inCycle: nodes.get(spec.id)?.cycle ?? false,
-    cost: costs.get(spec.id),
-    iteration: '',
-    updatedAt: spec.updatedAt,
-    archived: spec.archived === true,
-  });
 }
 
 /**

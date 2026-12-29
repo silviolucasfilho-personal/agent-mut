@@ -87,15 +87,11 @@ function readBody(request: IncomingMessage): Promise<string> {
   });
 }
 
-/**
- * Only frames are restricted: none may load an address, so that the document of a free HTML page (`HtmlFrame`, a
- * `srcdoc` frame, which loads none) cannot send data away by navigating itself.
- */
+/** Only frames are restricted: none may load an address. The web app has no frame of its own. */
 const PAGE_CSP = "frame-src 'none'";
 
 function send(response: ServerResponse, status: number, body: string, type = 'application/json'): void {
-  // `x-dns-prefetch-control` is best effort against the connection hints of a free HTML page, not a guarantee.
-  response.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': PAGE_CSP, 'x-dns-prefetch-control': 'off' });
+  response.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': PAGE_CSP });
   response.end(body);
 }
 
@@ -377,7 +373,7 @@ export function createApp(options: {
         }
         const context = action.context !== null && typeof action.context === 'object' && !Array.isArray(action.context) ? action.context : {};
         const surfaceId = typeof action.surfaceId === 'string' ? action.surfaceId : undefined;
-        // Which component sent it: the Save screen button of a generated screen is told apart from the model's buttons by it.
+        // Which component sent it.
         const sourceComponentId = typeof action.sourceComponentId === 'string' ? action.sourceComponentId.slice(0, 80) : undefined;
         // Which browser window sent it: leaving a tab in one window abandons nothing of another's.
         const windowId = typeof action.windowId === 'string' ? action.windowId.slice(0, 80) : undefined;
@@ -387,7 +383,7 @@ export function createApp(options: {
         // `line` is the status line of a refusal that has no failure message: the page needs its text either way.
         // After the next turn, so that the data the action changed (flushed with setImmediate) is on the stream first.
         // `view` goes with the answer: only the window that knows the id applies it. The state stream carries it for the
-        // web app; the A2UI stream still does for `agent-mut act` and the forms of the screens drawn from it.
+        // web app; the A2UI stream still does for `agent-mut act`.
         const answer = (applied: boolean, failure?: string, line?: string, view?: PanelView): void =>
           void setImmediate(() => {
             const text = failure ?? line;
@@ -404,7 +400,7 @@ export function createApp(options: {
         // `?wait=1` is for a caller that needs the status line once the action has run (`agent-mut act`, the other
         // commands and the MCP server). With an id, the answer also holds `result`, what `actionResult` says on the stream.
         if (url.searchParams.get('wait') === '1') {
-          if (!runtime.has(action.name) && (surfaceId === undefined || surfaces.ownerOf(surfaceId) === undefined)) {
+          if (!runtime.has(action.name)) {
             return send(response, 404, JSON.stringify({ error: `unknown action: ${action.name.slice(0, 80)}` }));
           }
           // `?origin=cli` or `?origin=mcp:<harness>`: the command line or a harness sent it; the lines it writes to the

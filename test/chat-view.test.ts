@@ -6,7 +6,7 @@ import { createFailures } from '../web/failures.js';
 const time = '2026-01-02T10:11:12.000Z';
 
 /** A message of the `chat` area (src/api/areas.ts). */
-const message = (more: Record<string, unknown> = {}) => ({ index: 0, role: 'assistant', time, text: '', about: '', read: [], failed: false, hadScreen: false, opened: null, proposals: [], ...more });
+const message = (more: Record<string, unknown> = {}) => ({ index: 0, role: 'assistant', time, text: '', about: '', read: [], failed: false, hadScreen: false, proposals: [], ...more });
 
 const proposal = (more: Record<string, unknown> = {}) => ({ proposal: 0, title: 'Title', body: 'Body', state: 'open', apply: 'Add to Backlog', card: null, result: '', link: null, ...more });
 
@@ -20,7 +20,6 @@ const area = (more: Record<string, unknown> = {}) => ({
   suggestions: ['What is blocked?'],
   idea: { text: 'I have an idea…', fill: 'I have an idea: ' },
   about: '',
-  savedScreens: [],
   ...more,
 });
 

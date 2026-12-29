@@ -60,7 +60,7 @@ export function createHeader({ el, text, startId, request, stale, drawn, drafts,
   const field = el('input', {
     class: 'input',
     type: 'text',
-    placeholder: 'e.g. "Use the columns Ideas, Doing, Done" or "Show a table of the specs that are not shared"',
+    placeholder: 'e.g. "Use the columns Ideas, Doing, Done" or "Which specs are not shared yet?"',
     dataset: place('ask_prompt'),
     oninput: () => (field.value === '' ? drafts.drop(ASK) : drafts.edit(ASK, '', field.value)),
   });

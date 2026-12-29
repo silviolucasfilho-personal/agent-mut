@@ -1,20 +1,12 @@
 // What `agent-mut render` and the MCP render tool print, surface by surface, in the order the surfaces were opened: the
-// app and the panels written from the workspace's state (`src/markdown/`), and what is still drawn from server
-// components (the Screens tab, generated screens and the screens of agents) by the converter of the A2UI surfaces.
+// app and the panels written from the workspace's state (`src/markdown/`), and any surface the state does not hold by
+// the converter of the A2UI surfaces.
 
 import { renderMarkdown, surfacesOf } from '../a2ui/markdown.ts';
-import type { SurfaceView } from '../a2ui/markdown.ts';
 import type { ServerMessage } from '../a2ui/protocol.ts';
 import { APP_SURFACE } from '../agents/dashboard.ts';
 import { interfaceMarkdown, panelMarkdown } from '../markdown/interface.ts';
 import type { InterfaceState } from '../markdown/interface.ts';
-
-/** The Screens tab of the app surface alone, as the converter writes it. */
-function screensSection(app: SurfaceView, actions: boolean | undefined): string {
-  // A root that holds the tabs only, in place of the one with the header: the later component of an id counts.
-  const components = [...app.components, { id: 'root', component: 'Column', children: ['main_tabs'] }];
-  return renderMarkdown({ ...app, components }, { tab: 'Screens', actions }).markdown;
-}
 
 export interface WrittenSurface {
   surface: string;
@@ -36,7 +28,7 @@ export function writtenSurfaces(
     .flatMap((view) => {
       const surface = view.surfaceId;
       if (surface === APP_SURFACE) {
-        const app = interfaceMarkdown({ ...state, screens: screensSection(view, actions), panels: [] }, { tab, actions });
+        const app = interfaceMarkdown({ ...state, panels: [] }, { tab, actions });
         return tab === undefined || app.tabFound ? [{ surface, markdown: app.markdown }] : [];
       }
       const panel = panels.get(surface);

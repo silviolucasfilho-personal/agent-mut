@@ -1,5 +1,5 @@
-// The built-in agents of this machine's settings and panels: the provider and model of the Ask box,
-// agent drafts and agent screens, and the closing of panels.
+// The built-in agents of this machine's settings and panels: the provider and model of the Ask box
+// and agent drafts, and the closing of panels.
 
 import { checkBase, checkHidden, settingsFields } from '../../api/drafted.ts';
 import { refusedRequest } from '../../core/failures.ts';
@@ -22,7 +22,7 @@ const PANELS: Record<string, PanelName> = {
 };
 
 // ---------------------------------------------------------------------------
-// settings: the provider of the Ask box, agent drafts and agent screens; a choice of this machine.
+// settings: the provider of the Ask box and agent drafts; a choice of this machine.
 
 /** What applies now, in one line, e.g. "Now: Anthropic API · claude-opus-5-5 (the default, because ANTHROPIC_API_KEY is set)." */
 export function settingsLine(context: Context): string {
@@ -36,14 +36,14 @@ export function saveAssistant(context: Context, input: Record<string, unknown>):
   const choice = readAssistantChoice(input);
   context.store.setAssistant(choice);
   const described = describeAssistant(context.llm, choice.harness, choice.model);
-  context.changes?.push(`chose ${described} for the Ask box, agent drafts and agent screens`);
-  context.store.log('settings', `the Ask box, agent drafts and agent screens now use ${described}`);
+  context.changes?.push(`chose ${described} for the Ask box and agent drafts`);
+  context.store.log('settings', `the Ask box and agent drafts now use ${described}`);
   return described;
 }
 
 export const settingsAgent: Agent = {
   name: 'settings',
-  description: 'Chooses the provider and model of the Ask box, agent drafts and agent screens on this machine.',
+  description: 'Chooses the provider and model of the Ask box and agent drafts on this machine.',
   actions: {
     open: (_input, context) => {
       context.dashboard.openSettings(settingsLine(context));

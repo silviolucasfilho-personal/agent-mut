@@ -26,8 +26,7 @@ export function pendingCloses(
   storage: Storage,
   repo: string,
 ): {
-  ids(startId: string): string[];
-  has(surfaceId: string, startId: string): boolean;
+  ids(): string[];
   add(surfaceId: string, startId: string, spec?: string): void;
   spec(surfaceId: string): string | undefined;
   remove(surfaceId: string, spec?: string): void;

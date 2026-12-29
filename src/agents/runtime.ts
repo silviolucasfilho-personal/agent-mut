@@ -8,7 +8,7 @@ import type { Bus } from '../bus/bus.ts';
 import type { DoctorDeps } from '../cli/doctor.ts';
 import type { Git } from '../core/iteration.ts';
 import { UsageSum, roundSeconds } from '../core/ledger.ts';
-import { FailureError, refusalError, refusedRequest, reportFailure, unexpectedFailure, unreadableAnswer, missingItem, modelFailure, langfuseFailed } from '../core/failures.ts';
+import { FailureError, refusalError, refusedRequest, reportFailure, unexpectedFailure, langfuseFailed } from '../core/failures.ts';
 import type { Changed, Failure } from '../core/failures.ts';
 import { githubFailure, githubRefused } from '../github/failure.ts';
 import { isGitHubError } from '../github/gh.ts';
@@ -17,10 +17,8 @@ import { Refusal } from '../core/refusal.ts';
 import type { Store } from '../core/store.ts';
 import type { AutoSync } from '../github/autosync.ts';
 import type { GitHub } from '../github/gh.ts';
-import { SAVE_SCREEN_ACTION, SCREEN_ACTIONS, screenRefused } from './actions/screen.ts';
 import type { ChecksOptions } from './checks.ts';
 import type { Dashboard } from './dashboard.ts';
-import { assistantRequest } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import type { ProgramLookup } from './harness.ts';
 import { guarded, noopLangfuse } from '../langfuse.ts';
@@ -85,7 +83,7 @@ export interface Context {
   lookup?: ProgramLookup;
   /** Replaces how the checks run (the program lookup, the executor); tests set it so that no real sandbox is needed. */
   checks?: ChecksOptions;
-  /** Whether ANTHROPIC_API_KEY was set: then the Ask box, agent drafts and agent screens default to the API. */
+  /** Whether ANTHROPIC_API_KEY was set: then the Ask box and agent drafts default to the API. */
   apiKeySet?: boolean;
   /** Replaces what an iteration reads from git; tests set a fake one. The default runs git in the project (`gitIn`). */
   git?: Git;
@@ -209,7 +207,6 @@ export function textOf(input: JsonObject, key: string, max = 20_000): string {
 
 export class Runtime {
   private readonly handlers = new Map<string, { agent: Agent; handler: Handler }>();
-  private readonly agentListeners = new Set<(agent: string, action: Pick<UserAction, 'name' | 'context'>) => void>();
   readonly context: Context;
 
   constructor(context: Context, agents: Agent[]) {
@@ -225,58 +222,8 @@ export class Runtime {
     return this.handlers.has(name);
   }
 
-  /** Listens to the actions that users trigger on the interface of a user-built agent. */
-  onAgentAction(listener: (agent: string, action: Pick<UserAction, 'name' | 'context'>) => void): void {
-    this.agentListeners.add(listener);
-  }
-
-  /**
-   * Runs the model with the owning agent's instructions and the action as input. No other agent runs.
-   * The provider is the Ask box setting, not the agent's own harness: that one is for its column steps.
-   */
-  private async runOwner(owner: string, action: Pick<UserAction, 'name' | 'context'>, context: Context): Promise<boolean> {
-    const { store, llm } = context;
-    // The owner of a surface changes nothing by its answer: only a panel closed before it was asked is a change.
-    const applied = (context.changes?.length ?? 0) > 0;
-    const changed: Changed = applied ? { outcome: 'done', changes: context.changes! } : { outcome: 'nothing' };
-    const agent = store.getAgent(owner);
-    if (!agent) {
-      failAction(context, 'runtime', missingItem(changed, 'agent', owner), { applied });
-      return false;
-    }
-    try {
-      const answer = await tracedGeneration(
-        context,
-        'agent-action',
-        assistantRequest(context, {
-          system: agent.instructions,
-          prompt: `The user triggered the action "${action.name.slice(0, 80)}" on your interface.\nContext (JSON): ${JSON.stringify(action.context).slice(0, 20_000)}`,
-          schema: { type: 'object', properties: { reply: { type: 'string' } }, required: ['reply'] },
-        }),
-        (request) => llm.json(request),
-      );
-      const reply = (answer as { reply?: unknown } | null)?.reply;
-      if (typeof reply !== 'string' || !reply.trim()) {
-        failAction(context, owner, unreadableAnswer(changed), { applied, detail: `the answer has no reply: ${JSON.stringify(answer)?.slice(0, 500)}` });
-        return false;
-      }
-      store.log(owner, reply.trim().slice(0, 500));
-      return true;
-    } catch (error) {
-      const known = error instanceof Refusal ? refusalError(error, changed) : error;
-      if (known instanceof FailureError) failAction(context, owner, known.failure, { applied, detail: known.detail });
-      else failAction(context, owner, modelFailure(changed, error), { applied, detail: error });
-      return false;
-    }
-  }
-
   /**
    * Runs an action. Failures are reported in the interface and the activity log, never thrown.
-   * An action from a surface that a user-built agent declared goes to that agent only: the
-   * owner is the one recorded when the surface was registered, and the action name is not used, but for
-   * `surface.close` naming that surface itself: the panel is closed first, and then the owner is told.
-   * An action from a generated screen without an owner (the Ask box's or the chat's) runs only when it is in
-   * `SCREEN_ACTIONS`; any other is refused, logged and named in the status line.
    * The action shows in the app's `/pendingActions` until it has finished, so the renderer can show the slow ones.
    */
   dispatch(
@@ -316,38 +263,8 @@ export class Runtime {
     answer: Context['answer'],
     show: Context['show'],
   ): Promise<boolean> {
-    const { store, dashboard, surfaces } = this.context;
+    const { store, dashboard } = this.context;
     const request: Context & { changes: string[] } = { ...this.context, ...(action.windowId ? { windowId: action.windowId } : {}), ...(action.host ? { host: true } : {}), ...(answer ? { answer } : {}), show, changes: [] };
-    const owner = action.surfaceId === undefined ? undefined : surfaces.ownerOf(action.surfaceId);
-    if (owner !== undefined) {
-      try {
-        const target = action.name === 'surface.close' ? textOf(action.context ?? {}, 'surfaceId', 80) : undefined;
-        // Only the screen's own panel: a close that names another one goes to the owner alone.
-        if (target !== undefined && target === action.surfaceId) {
-          const open = surfaces.has(target);
-          await this.handlers.get(action.name)?.handler(action.context ?? {}, request);
-          // Still there: it cannot be closed, and the handler has said so.
-          if (surfaces.has(target)) return false;
-          if (open) request.changes.push('closed the panel');
-        }
-        store.log(owner, `received the action \`${action.name.slice(0, 80)}\` from its interface`);
-        const received = { name: action.name, context: action.context ?? {} };
-        for (const listener of this.agentListeners) listener(owner, received);
-        return await this.runOwner(owner, received, request);
-      } catch (error) {
-        failAction(request, owner, unexpectedFailure({ outcome: 'nothing' }), { detail: error });
-        return false;
-      }
-    }
-    // A generated screen without an owner (the Ask box's or the chat's) may only send the actions its rules name, and
-    // its Save screen button `screens.save`: agent-mut adds that button under the screen, with an id the model cannot use.
-    const saveButton = action.name === SAVE_SCREEN_ACTION && action.surfaceId !== undefined && dashboard.isSaveControl(action.surfaceId, action.sourceComponentId);
-    if (action.surfaceId !== undefined && dashboard.isGeneratedSurface(action.surfaceId) && !SCREEN_ACTIONS.includes(action.name) && !saveButton) {
-      failAction(request, 'runtime', refusedRequest({ outcome: 'nothing' }, { reason: screenRefused(action.name.slice(0, 80)) }), {
-        detail: `refused the action \`${action.name.slice(0, 80)}\` from the generated screen ${action.surfaceId.slice(0, 80)}`,
-      });
-      return false;
-    }
     const entry = this.handlers.get(action.name);
     // The actions whose refusal the web app shows beside the pressed control, in the window that asked.
     const explainedBeside = entry?.agent.name === 'spec' || action.name === 'chat.accept' || action.name === 'chat.dismiss';

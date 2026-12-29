@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agentSurfaceId } from '../src/agents/dashboard.ts';
 import { runColumnAgentOutcome, runController } from '../src/agents/builtin.ts';
 import { missingItem, modelTimeout, modelUnavailable, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
 import type { Changed, Failure } from '../src/core/failures.ts';
 import type { Store } from '../src/core/store.ts';
 import { FakeLlm, workspace } from './helpers.ts';
 
-// A failure of an agent step, of a critic step and of an action on an agent's screen: its wording and its one Activity line.
+// A failure of an agent step and of a critic step: its wording and its one Activity line.
 
 const nothing = { outcome: 'nothing' } as const;
 /** What a critic's failure, or a failed rerun, names: the rewrite of the column's agent is saved by then. */
@@ -117,18 +116,3 @@ test('a failed step of a run reads the same on the card, in the Activity log and
   }
 });
 
-test('a failed action on an agent screen answers with the message and writes it once', async (t) => {
-  t.mock.method(process.stderr, 'write', () => true);
-  const message = modelTimeout(nothing, 300_000);
-  const { store, runtime, act } = workspace({ llm: new Failing([new Error(TIMEOUT)]) });
-  const components = [
-    { id: 'root', component: 'Column', children: ['go'] },
-    { id: 'label', component: 'Text', text: 'Go' },
-    { id: 'go', component: 'Button', child: 'label', action: { event: { name: 'helper.go', context: {} } } },
-  ];
-  await act('agent.save', { name: 'helper', description: 'Helps.', instructions: 'Help.', interface: components });
-  const answers: unknown[][] = [];
-  await runtime.dispatch({ name: 'helper.go', context: {}, surfaceId: agentSurfaceId('helper') }, (applied, failure) => answers.push([applied, failure]));
-  assert.deepEqual(answers, [[false, message.text]]);
-  assert.deepEqual(lines(store, message), [message.text]);
-});

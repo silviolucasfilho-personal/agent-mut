@@ -3,15 +3,14 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { healthState } from '../src/agents/actions/doctor.ts';
 import { settingsLine } from '../src/agents/actions/settings.ts';
-import { NO_ASK_SCREENS, NO_PROPOSAL, PROPOSAL_DISMISSED } from '../src/agents/chat.ts';
-import { ANSWER_SURFACE, ARCHIVE_SURFACE, CHAT_IDEA, GENERATED_PREFIX, PANEL_NOT_OPEN, SETTINGS_SURFACE } from '../src/agents/dashboard.ts';
+import { NO_PROPOSAL, NO_SCREENS, PROPOSAL_DISMISSED } from '../src/agents/chat.ts';
+import { ANSWER_SURFACE, ARCHIVE_SURFACE, CHAT_IDEA, PANEL_NOT_OPEN, SETTINGS_SURFACE } from '../src/agents/dashboard.ts';
 import { AREAS } from '../src/api/areas.ts';
 import type { ApiContext } from '../src/api/areas.ts';
 import { createRedactor } from '../src/api/redact.ts';
 import { panelReads } from '../src/langfuse-commands.ts';
 import { createApp } from '../src/server.ts';
 import { Store } from '../src/core/store.ts';
-import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { FakeLangfuseReader, FakeLlm, RecordingLangfuse, anyProgram, tempProject, until, workspace } from './helpers.ts';
 
 // What the server does for the panel host of the browser (docs/panel-host.md): the host mark, the panels that an
@@ -324,16 +323,16 @@ test('the chat area holds what the chat shows, redacted', () => {
   const changed: string[] = [];
   dashboard.panelListener = (areas) => changed.push(...areas);
   const spec = store.createSpec({ title: 'Login /etc/hosts' });
-  const saved = new ViewStore(viewsDir(store.dir)).save({ name: 'Specs table', source: 'chat', components: screen.components });
   const time = new Date().toISOString();
   const earlier = store.newChat(new Date(Date.UTC(2026, 0, 1)));
   store.addChatMessage({ role: 'assistant', text: '', time, screen });
   store.newChat(new Date(Date.UTC(2026, 0, 2)));
-  store.addChatMessage({ role: 'assistant', text: 'Here.', time, opened: { id: saved.id, name: `In ${store.projectDir}/specs.md` } });
+  store.addChatMessage({ role: 'assistant', text: 'Here.', time, opened: { id: 'amber-otter-1', name: `In ${store.projectDir}/specs.md` } });
 
   const area = read(made, 'chat', { spec: spec.id });
-  assert.deepEqual([area.messages[0].hadScreen, area.messages[0].opened], [false, { id: saved.id, name: 'In specs.md', redacted: true }]);
-  assert.deepEqual(area.savedScreens, [{ id: saved.id, label: 'Specs table' }]);
+  // The saved screen that an old answer opened is kept with the message and not given.
+  assert.equal(area.messages[0].hadScreen, false);
+  assert.deepEqual(['opened' in area.messages[0], 'savedScreens' in area], [false, false]);
   assert.deepEqual(area.idea, CHAT_IDEA);
   assert.equal(area.about, `About: ${spec.id} Login [path]`);
   assert.ok(!JSON.stringify(area).includes(store.projectDir));
@@ -349,9 +348,9 @@ test('the chat area holds what the chat shows, redacted', () => {
   assert.deepEqual(changed, ['chat']);
 });
 
-const textAnswer = (more: Record<string, unknown>) => ({ reply: '', lookups: [], proposals: [], screenOnly: false, openScreen: '', operations: [], ...more });
+const textAnswer = (more: Record<string, unknown>) => ({ reply: '', lookups: [], proposals: [], screenOnly: false, operations: [], ...more });
 const screen = { title: 'Specs', components: [{ id: 'root', component: 'Text', text: 'A screen' }] };
-const generated = (made: Made): boolean => made.surfaces.ids().some((id) => id.startsWith(GENERATED_PREFIX));
+const generated = (made: Made): boolean => made.surfaces.ids().some((id) => id.startsWith('gen_'));
 
 test('the Ask box of a window is offered no screen, and keeps nothing of an answer that needs one', async () => {
   const llm = new FakeLlm([
@@ -359,10 +358,10 @@ test('the Ask box of a window is offered no screen, and keeps nothing of an answ
     textAnswer({ reply: 'Here.', screen, operations: [{ op: 'createSpec', title: 'Also' }, { op: 'openSettings' }] }),
   ]);
   const made = workspace({ llm });
-  for (const text of ['Show me a dashboard.', 'Draw it.']) {
+  for (const text of ['A view of my specs.', 'Draw it.']) {
     assert.equal((await run(made, 'chat.send', { text, from: 'header' }, true)).applied, true);
     const last = made.store.chatMessages().at(-1)!;
-    assert.deepEqual([last.text, last.screen, last.proposals, last.failed], [NO_ASK_SCREENS, undefined, undefined, undefined], text);
+    assert.deepEqual([last.text, last.screen, last.proposals, last.failed], [NO_SCREENS, undefined, undefined, undefined], text);
   }
   assert.equal(generated(made), false);
   assert.equal(made.surfaces.has(SETTINGS_SURFACE), false);
@@ -372,20 +371,21 @@ test('the Ask box of a window is offered no screen, and keeps nothing of an answ
   assert.equal(request.system.includes('Rules for the screen:'), false);
 });
 
-test('Try again of the Ask box still makes no screen; the same message from elsewhere still can', async () => {
+test('Try again of the Ask box makes no screen, and neither does the same message from elsewhere', async () => {
   const llm = new FakeLlm();
   const made = workspace({ llm });
   // No answer is queued, so the first call fails.
-  await run(made, 'chat.send', { text: 'Show me a dashboard.', from: 'header' }, true);
+  await run(made, 'chat.send', { text: 'A view of my specs.', from: 'header' }, true);
   llm.answers.push(textAnswer({ reply: 'Here.', screen }));
   await run(made, 'chat.retry');
-  assert.equal(made.store.chatMessages().at(-1)!.text, NO_ASK_SCREENS);
+  assert.equal(made.store.chatMessages().at(-1)!.text, NO_SCREENS);
   assert.equal(generated(made), false);
 
   // As the command line sends it: without the host mark.
   llm.answers.push(textAnswer({ reply: 'Here.', screen }));
-  await run(made, 'chat.send', { text: 'Show me a dashboard.', from: 'header' });
-  assert.equal(generated(made), true);
+  await run(made, 'chat.send', { text: 'A view of my specs.', from: 'header' });
+  assert.equal(made.store.chatMessages().at(-1)!.text, NO_SCREENS);
+  assert.equal(generated(made), false);
 });
 
 test('Apply and Dismiss that name a conversation which is no longer the current one change nothing', async () => {

@@ -5,9 +5,6 @@ import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
-import { specFieldsOf } from '../src/agents/views/data.ts';
-import { FIELDS, MAX_CONDITIONS, applyView, validateView } from '../src/core/dataview.ts';
-import type { DataView, Filter } from '../src/core/dataview.ts';
 import { defaultFlow } from '../src/core/flow.ts';
 import { dependencyGraph } from '../src/core/select.ts';
 import { Store } from '../src/core/store.ts';
@@ -15,23 +12,11 @@ import type { Spec } from '../src/core/store.ts';
 import { NoModelLlm, settle, tempProject, workspace } from './helpers.ts';
 import { writeCustomization } from './owner-files.ts';
 
+// A workspace with specs that depend on each other, and stored views of its lists, which nothing applies.
+
 const spec = (id: string, dependencies?: string[]): Spec => ({ id, title: `Spec ${id}`, body: '', column: 'plan', dirty: false, updatedAt: '2025-01-01T00:00:00.000Z', pendingComments: [], dependencies });
 const graphOf = (specs: Spec[]) => dependencyGraph(specs, defaultFlow());
-const items = [
-  { id: 's1', title: 'Alpha', n: 3, ok: true, note: 'x' },
-  { id: 's2', title: 'beta', n: 1, ok: false, note: '' },
-  { id: 's3', title: 'Gamma', n: 2, ok: true },
-];
-const itemFields = [
-  { name: 'id', type: 'text' as const, meaning: '' },
-  { name: 'title', type: 'text' as const, meaning: '' },
-  { name: 'n', type: 'number' as const, meaning: '' },
-  { name: 'ok', type: 'boolean' as const, meaning: '' },
-  { name: 'note', type: 'text' as const, meaning: '' },
-];
-const ids = (view: DataView): string[] => applyView(items, view, itemFields).items.map((item) => item.id);
-const dataChange = (view: DataView, target = 'dependencies_graph', prop = 'nodes') => ({ op: 'data', target, prop, view });
-const hasDependency: Filter = { any: [{ field: 'dependencyCount', op: 'gt', value: 0 }, { field: 'dependentCount', op: 'gt', value: 0 }] };
+const dataChange = (view: Record<string, unknown>, target = 'dependencies_graph', prop = 'nodes') => ({ op: 'data', target, prop, view });
 
 test('graph nodes count their dependencies and dependents', () => {
   const { nodes } = graphOf([spec('s1', ['s2', 's9']), spec('s2'), spec('s3', ['s2'])]);
@@ -41,61 +26,6 @@ test('graph nodes count their dependencies and dependents', () => {
   assert.deepEqual([count('s9').dependencyCount, count('s9').dependentCount], [0, 1]);
 });
 
-test('applyView filters with all the operators, all / any / not', () => {
-  assert.deepEqual(ids({ filter: { field: 'title', op: 'eq', value: 'Alpha' } }), ['s1']);
-  assert.deepEqual(ids({ filter: { field: 'title', op: 'ne', value: 'Alpha' } }), ['s2', 's3']);
-  assert.deepEqual(ids({ filter: { field: 'id', op: 'in', value: ['s1', 's3'] } }), ['s1', 's3']);
-  assert.deepEqual(ids({ filter: { field: 'title', op: 'contains', value: 'A' } }), ['s1', 's2', 's3']);
-  assert.deepEqual(ids({ filter: { field: 'title', op: 'contains', value: 'gam' } }), ['s3']);
-  assert.deepEqual(ids({ filter: { field: 'n', op: 'gt', value: 1 } }), ['s1', 's3']);
-  assert.deepEqual(ids({ filter: { field: 'n', op: 'gte', value: 2 } }), ['s1', 's3']);
-  assert.deepEqual(ids({ filter: { field: 'n', op: 'lt', value: 3 } }), ['s2', 's3']);
-  assert.deepEqual(ids({ filter: { field: 'n', op: 'lte', value: 1 } }), ['s2']);
-  // `note` is filled on s1, an empty text on s2 and missing on s3: an empty text is no value.
-  assert.deepEqual(ids({ filter: { field: 'note', op: 'exists' } }), ['s1']);
-  assert.deepEqual(ids({ filter: { field: 'note', op: 'empty' } }), ['s2', 's3']);
-  assert.deepEqual(ids({ filter: { not: { field: 'note', op: 'exists' } } }), ['s2', 's3']);
-  assert.deepEqual(ids({ filter: { all: [{ field: 'ok', op: 'eq', value: true }, { field: 'n', op: 'gt', value: 2 }] } }), ['s1']);
-  assert.deepEqual(ids({ filter: { any: [{ field: 'n', op: 'eq', value: 1 }, { field: 'n', op: 'eq', value: 2 }] } }), ['s2', 's3']);
-  assert.deepEqual(ids({ filter: { not: { field: 'ok', op: 'eq', value: true } } }), ['s2']);
-});
-
-test('applyView sorts by several fields in order, then limits; the input is not changed', () => {
-  assert.deepEqual(ids({ sort: [{ field: 'n', direction: 'desc' }] }), ['s1', 's3', 's2']);
-  assert.deepEqual(ids({ sort: [{ field: 'ok', direction: 'desc' }, { field: 'n', direction: 'asc' }] }), ['s3', 's1', 's2']);
-  assert.deepEqual(ids({ sort: [{ field: 'n', direction: 'desc' }], limit: 2 }), ['s1', 's3']);
-  assert.deepEqual(ids({ filter: { field: 'ok', op: 'eq', value: true }, sort: [{ field: 'n', direction: 'asc' }], limit: 1 }), ['s3']);
-  assert.deepEqual(items.map((item) => item.id), ['s1', 's2', 's3']);
-});
-
-test('applyView skips a condition or a sort on a field that is gone, and counts it', () => {
-  const result = applyView(items, { filter: { all: [{ field: 'gone', op: 'eq', value: 1 }, { field: 'n', op: 'gt', value: 2 }] }, sort: [{ field: 'gone2', direction: 'asc' }] }, itemFields);
-  assert.deepEqual(result.items.map((item) => item.id), ['s1']);
-  assert.equal(result.skipped, 2);
-  assert.deepEqual(applyView(items, { filter: { field: 'gone', op: 'eq', value: 1 } }, itemFields), { items, skipped: 1 });
-});
-
-test('validateView refuses unknown fields and operators, a big limit and deep or big filters', () => {
-  const refused = (view: unknown): string => validateView(view, FIELDS.spec)[0] ?? '';
-  assert.equal(refused({ filter: hasDependency, sort: [{ field: 'title', direction: 'asc' }], limit: 10, withNeighbors: true }), '');
-  assert.equal(refused({ sort: [{ field: 'cost', direction: 'desc' }] }), '');
-  assert.match(refused({ filter: { field: 'color', op: 'eq', value: 'red' } }), /unknown field "color"/);
-  assert.match(refused({ sort: [{ field: 'color', direction: 'asc' }] }), /unknown field "color"/);
-  assert.match(refused({ filter: { field: 'title', op: 'matches', value: '.*' } }), /unknown operator "matches"/);
-  assert.match(refused({ limit: 501 }), /limit must be/);
-  assert.match(refused({ limit: 1.5 }), /limit must be/);
-  assert.match(refused({ filter: { field: 'title', op: 'gt', value: 'a' } }), /number and date/);
-  assert.match(refused({ filter: { field: 'inCycle', op: 'contains', value: 'a' } }), /contains/);
-  assert.match(refused({ filter: { field: 'dependencyCount', op: 'eq', value: 'two' } }), /number value/);
-  assert.match(refused({ filter: { not: { not: { not: { not: { not: { field: 'inCycle', op: 'eq', value: true } } } } } } }), /nested deeper/);
-  const many: Filter = { any: Array.from({ length: MAX_CONDITIONS + 1 }, () => ({ field: 'inCycle', op: 'eq' as const, value: true })) };
-  assert.match(refused({ filter: many }), /more than/);
-  // A view whose field is gone is accepted where unknown fields are not checked, to be skipped when applied.
-  assert.deepEqual(validateView({ filter: { field: 'color', op: 'eq', value: 'red' } }, FIELDS.spec, false), []);
-});
-
-// The end to end part: a workspace with specs that depend on each other, and stored views of its lists, which nothing
-// applies any more.
 const appOf = (surfaces: Surfaces): Component[] => surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === APP_SURFACE)!.components;
 const graphComponent = (surfaces: Surfaces): Component => appOf(surfaces).find((component) => component.id === 'dependencies_graph')!;
 const shownNodes = (surfaces: Surfaces): string[] => {
@@ -110,22 +40,6 @@ const appData = (surfaces: Surfaces): AppData => surfaces.data(APP_SURFACE) as u
 /** Stores a view of the screen `screen`, which nothing applies. */
 const storeView = (dir: string, screen: string, changes: unknown[]): string => writeCustomization(join(dir, '.agent-mut'), screen, changes);
 const noModel = (): NoModelLlm => new NoModelLlm(() => assert.fail('the model was called'));
-
-test('every published field of a spec is on a real item', () => {
-  const store = new Store(tempProject());
-  const record = specFieldsOf(store)(store.createSpec({ title: 'A' }));
-  for (const field of FIELDS.spec) assert.ok(field.name in record, field.name);
-});
-
-test('spec fields count dependencies and dependents, and read the cost of its steps', () => {
-  const store = new Store(tempProject());
-  const [a, b] = ['A', 'B'].map((title) => store.createSpec({ title }));
-  store.saveSpec({ ...b!, dependencies: [a!.id] });
-  const fieldsOf = specFieldsOf(store);
-  assert.deepEqual([fieldsOf(store.getSpec(a!.id)!).dependentCount, fieldsOf(store.getSpec(a!.id)!).dependencyCount], [1, 0]);
-  assert.deepEqual([fieldsOf(store.getSpec(b!.id)!).dependentCount, fieldsOf(store.getSpec(b!.id)!).dependencyCount], [0, 1]);
-  assert.equal(fieldsOf(a!).cost, undefined);
-});
 
 test('a stored view of a Board column hides no card, and a drag, the limit and opening a spec work on the whole column', async () => {
   const dir = tempProject();

@@ -48,12 +48,6 @@ function converted(running: App, actions: boolean, tab?: string): string {
   return shown.map((item) => (item.view.surfaceId === APP_SURFACE || shown.length === 1 ? item.markdown : `---\n\n**Panel \`${item.view.surfaceId}\`**\n\n${item.markdown}`)).join('\n\n');
 }
 
-/** The Screens tab, which the writer does not write itself. */
-function screensSection(running: App, actions: boolean): string {
-  const markdown = converted(running, actions, 'Screens');
-  return markdown.slice(markdown.indexOf('## Screens\n'));
-}
-
 /** What the server's app surface holds of the role and the status line; the role is read after a turn. */
 function appHeld(running: App): HeldInterface {
   const view = surfacesOf(running.surfaces.snapshot()).find((one) => one.surfaceId === APP_SURFACE)!;
@@ -65,7 +59,7 @@ function appHeld(running: App): HeldInterface {
 function assertSame(running: App, store: Store, held: HeldInterface, tab?: string): string {
   let written = '';
   for (const actions of [false, true]) {
-    const state = interfaceState(store, { ...appHeld(running), ...held, screens: screensSection(running, actions) }, Date.now());
+    const state = interfaceState(store, { ...appHeld(running), ...held }, Date.now());
     written = interfaceMarkdown(state, { actions, tab }).markdown;
     assert.equal(written, converted(running, actions, tab), `tab: ${tab}, actions: ${actions}`);
   }
@@ -175,9 +169,8 @@ test('the chat panel is written as the converter prints it', () => {
   const now = new Date(NOW).toISOString();
   const empty = workspace();
   empty.dashboard.openChat();
-  const open = (store: Store, held: Parameters<typeof chatPanelState>[1] = {}): PanelState => ({ view: 'chat', state: { ...chatPanelState(store, held), input: '', saveName: '' } });
-  const screens = empty.dashboard.screenSuggestions();
-  assert.match(assertSame(empty.running, empty.store, { info: empty.info, panels: [open(empty.store, { screens })] }), /_Nothing here\._[\s\S]*I have an idea…/);
+  const open = (store: Store, held: Parameters<typeof chatPanelState>[1] = {}): PanelState => ({ view: 'chat', state: { ...chatPanelState(store, held), input: '' } });
+  assert.match(assertSame(empty.running, empty.store, { info: empty.info, panels: [open(empty.store)] }), /_Nothing here\._[\s\S]*I have an idea…/);
 
   const { running, store, dashboard, info, plain } = workspace((files, built) => {
     files.addChatMessage({ role: 'user', text: 'What *is* blocked?\nAnd why', time: now, about: { label: 'About: #1 Login' } });
@@ -203,7 +196,7 @@ test('the chat panel is written as the converter prints it', () => {
     rows: [{ id: chat.id, label: `15/01/2026 12:00:00 · What *is* blocked? And why (current)`, delete: [], confirm: [{ id: chat.id, text: 'Delete this conversation? This cannot be undone.' }] }],
     empty: '',
   };
-  const state = { ...chatPanelState(store, { context: 'About: Board', screens: dashboard.screenSuggestions(), history }), input: 'I have an idea: ', saveName: '' };
+  const state = { ...chatPanelState(store, { context: 'About: Board', history }), input: 'I have an idea: ' };
   const markdown = assertSame(running, store, { info, panels: [{ view: 'chat', state }] });
   for (const part of [/Add to Backlog → `chat\.accept/, new RegExp(`Added as ${plain}`), /_Dismissed_/, /_Read: spec \\#1, run run-1_/, /> I have an idea:/, /_About: Board_ · \[Remove/]) assert.match(markdown, part);
 });

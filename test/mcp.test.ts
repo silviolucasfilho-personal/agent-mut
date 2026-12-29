@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { ACTIONS, TOOL_DEFS } from '../src/agents/action-registry.ts';
+import { NO_SCREENS } from '../src/agents/no-customize.ts';
 import { originSuffix, parseActivity } from '../src/core/activity.ts';
 import { Store } from '../src/core/store.ts';
 import { noopLangfuse } from '../src/langfuse.ts';
@@ -295,6 +296,18 @@ function offline(options: { llm?: FakeLlm; github?: FakeGitHub } = {}) {
   const call = (name: string, args: Record<string, unknown> = {}) => tools.call(`agent_mut_${name}`, args as never, 'mcp:test')!;
   return { dir, tools, call, shared, spec: (title: string) => new Store(dir).specs().find((s) => s.title === title)! };
 }
+
+test('a request for a screen over MCP gets the standard answer from assistant.prompt and chat.send, without a model call or a step', async () => {
+  const llm = new FakeLlm();
+  const t = offline({ llm });
+  for (const [action, args] of [['assistant.prompt', { prompt: 'Show me a dashboard' }], ['chat.send', { text: 'Show me a dashboard' }]] as const) {
+    const answer = await t.call('act', { action, args });
+    assert.equal(answer.isError, undefined, answer.content[0]!.text);
+    assert.equal(answer.content[0]!.text, NO_SCREENS, action);
+  }
+  assert.equal(llm.requests.length, 0);
+  assert.deepEqual(new Store(t.dir).steps(), []);
+});
 
 test('spec_save and spec_move change the files, and each successful change is shared; a refused one is not', async () => {
   const t = offline();

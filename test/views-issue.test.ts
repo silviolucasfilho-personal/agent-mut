@@ -2,18 +2,17 @@
 // this machine, and the issue is never a spec.
 
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { rebuild, sync } from '../src/cli/commands.ts';
 import type { CommandContext } from '../src/cli/commands.ts';
 import { Store } from '../src/core/store.ts';
-import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { AutoSync } from '../src/github/autosync.ts';
 import { connectProject, syncAll } from '../src/github/sync.ts';
 import { noopLangfuse } from '../src/langfuse.ts';
 import { FakeGitHub, tempProject, until, workspace } from './helpers.ts';
-import { VIEWS_ISSUE_BODY, writeStoredCustomization } from './owner-files.ts';
+import { VIEWS_ISSUE_BODY, writeSavedScreen, writeStoredCustomization } from './owner-files.ts';
 
 const LABEL = 'agent-mut:views';
 
@@ -71,13 +70,11 @@ test('no sync fetches, creates, edits or closes the views issue, with stored vie
       const { number } = await github.createIssue({ title: 'agent-mut views', body: VIEWS_ISSUE_BODY, labels: [LABEL] });
       const issue = structuredClone(github.issues[0]);
       const dir = tempProject();
-      const views = viewsDir(new Store(dir).dir);
-      const files: string[] = [];
-      if (stored) {
-        const saved = new ViewStore(views).save({ name: 'Table', source: 'chat', components: [{ id: 'root', component: 'Text', text: '1' }] });
-        files.push(writeStoredCustomization(new Store(dir).dir), join(views, 'screens', `${saved.id}.json`));
-      }
+      const views = join(new Store(dir).dir, 'views');
+      const files: string[] = stored ? [writeStoredCustomization(new Store(dir).dir), writeSavedScreen(new Store(dir).dir)] : [];
       const before = files.map((file) => readFileSync(file, 'utf8'));
+      // Files that cannot be read: whatever opens one fails. They are made readable again to compare them.
+      for (const file of files) chmodSync(file, 0o000);
       const calls: Call[] = [];
       const view = recording(github, calls);
       const space = workspace({ dir, github: view });
@@ -89,7 +86,9 @@ test('no sync fetches, creates, edits or closes the views issue, with stored vie
       assert.ok(calls.some((call) => call.name === 'createIssue'), `${label}: nothing was synced`);
       assert.deepEqual(touching(calls, number), [], label);
       assert.deepEqual(github.issues[0], issue, label);
+      for (const file of files) chmodSync(file, 0o644);
       assert.deepEqual(files.map((file) => readFileSync(file, 'utf8')), before, label);
+      assert.deepEqual(space.store.activity().filter((entry) => entry.agent === 'views' || entry.agent === 'screens'), [], label);
       // Nothing of the issue arrives here, and nothing is noted of what was synced.
       assert.equal(existsSync(views), stored, label);
       assert.equal(existsSync(join(views, 'synced.json')), false, label);

@@ -49,14 +49,14 @@ test('toggleExpanded opens a closed node and closes an open one', () => {
   assert.deepEqual(toggleExpanded(['r', 'a'], 'r'), ['a']);
 });
 
-test('Tree is in the catalog, and the renderer draws it with the helpers, the tree roles and ARIA', async () => {
+test('Tree is in the catalog, and the trace tree panel draws it with the helpers, the tree roles and ARIA', async () => {
   assert.deepEqual(validateComponents([{ id: 'root', component: 'Tree', nodes: { '@path': '/nodes' }, selected: { '@path': '/selected' }, expanded: ['r'] }], { requireRoot: true }), []);
   assert.deepEqual(validateComponents([{ id: 'root', component: 'Tree' }]), ['"root": Tree requires `nodes`']);
-  const renderer = await readFile(new URL('../web/renderer.js', import.meta.url), 'utf8');
-  assert.match(renderer, /import \{ toggleExpanded, treeKey, visibleRows \} from '\.\/tree\.js'/);
-  for (const part of ["role: 'tree'", "role: 'treeitem'", "'aria-expanded'", "'aria-level'", "'aria-selected'"]) assert.ok(renderer.includes(part), part);
-  // The tree element has a key, so render() keeps its scroll position when a node is selected.
-  assert.ok(renderer.includes("class: 'tree', role: 'tree', 'aria-label': 'Tree', dataset: { key } }"), 'the tree element has dataset.key');
+  const panel = await readFile(new URL('../web/panel-views.js', import.meta.url), 'utf8');
+  assert.match(panel, /import \{ toggleExpanded, treeKey, visibleRows \} from '\.\/tree\.js'/);
+  for (const part of ["role: 'tree'", "role: 'treeitem'", "'aria-expanded'", "'aria-level'", "'aria-selected'"]) assert.ok(panel.includes(part), part);
+  // The tree element has a key, so a redraw keeps its scroll position when a node is selected.
+  assert.ok(panel.includes("class: 'tree', role: 'tree', 'aria-label': 'Tree', dataset: { key: 'trace_nodes' } }"), 'the tree element has dataset.key');
 });
 
 test('the trace tree panel has its heading, the trace id, and the tree and detail panes in a split row that the stylesheet widens and bounds', async () => {

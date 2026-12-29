@@ -289,9 +289,8 @@ test('a close that failed is sent again with its spec, and leaves the spec of an
   });
 });
 
-test('the button of a generated screen and of an applied proposal of the chat open the panel of the host only', { skip, timeout: 60_000 }, async () => {
+test('the button of an applied proposal of the chat opens the panel of the host only', { skip, timeout: 60_000 }, async () => {
   const dir = tempProject();
-  const { id } = new Store(dir).createSpec({ title: 'Login' });
   const llm = new FakeLlm([{ reply: 'One spec proposed.', lookups: [], proposals: [], screenOnly: false, openScreen: '', operations: [{ op: 'createSpec', title: 'Export data' }] }]);
   const server = await serve(dir, 0, llm);
   await withBrowser([server.stop], async (browser) => {
@@ -300,17 +299,6 @@ test('the button of a generated screen and of an applied proposal of the chat op
       await tab.wait(`${control('spec', 'spec_title|')}?.value === ${JSON.stringify(title)}`, 10_000);
       assert.equal(await tab.run(`!!(${panel('spec_editor')} || ${panel('spec_answers')})`), false);
     };
-
-    server.app.surfaces.create('gen_test', [
-      { id: 'root', component: 'Column', children: ['go'] },
-      { id: 'go_label', component: 'Text', text: 'Open Login' },
-      { id: 'go', component: 'Button', child: 'go_label', action: { event: { name: 'spec.open', context: { id } } } },
-    ]);
-    await press(tab, 'gen_test', 'go|');
-    await opened('Login');
-    await keyDown(tab, 'Escape');
-    await keyDown(tab, 'Escape');
-    await tab.wait(`!${panel('spec')} && !${panel('gen_test')}`);
 
     const ask = `document.querySelector('#app .app-header [data-key="ask_prompt|"]')`;
     await tab.wait(ask);

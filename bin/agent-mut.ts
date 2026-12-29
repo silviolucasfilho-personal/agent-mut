@@ -138,8 +138,6 @@ async function main(): Promise<number> {
       return await commands.render(ctx);
     case 'config':
       return await commands.config(ctx);
-    case 'screens':
-      return await commands.screens(ctx);
     case 'act':
       return await commands.act(ctx);
     case 'mcp':

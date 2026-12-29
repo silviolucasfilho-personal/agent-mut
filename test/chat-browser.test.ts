@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { NO_PROPOSAL, PROPOSAL_ADDED, PROPOSAL_DISMISSED } from '../src/agents/chat.ts';
-import { CHAT_IDEA, CHAT_SUGGESTIONS, GENERATED_PREFIX } from '../src/agents/dashboard.ts';
+import { CHAT_IDEA, CHAT_SUGGESTIONS } from '../src/agents/dashboard.ts';
 import { Store } from '../src/core/store.ts';
-import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { DELETE_QUESTION, SCREEN_ONLY, STOPPED } from '../web/chat-view.js';
 import { CHAT, FIELD, open, serve, skip, withBrowser } from './browser.ts';
 import type { Tab } from './browser.ts';
@@ -60,7 +59,7 @@ async function openCard(tab: Tab, id: string): Promise<void> {
   await tab.wait(`${spec}?.querySelector('[data-key="spec_title|"]')`, 10_000);
 }
 
-const answer = (reply: string, more: Record<string, unknown> = {}) => ({ reply, lookups: [], proposals: [], screen: { title: '', components: [] }, openScreen: '', operations: [], ...more });
+const answer = (reply: string, more: Record<string, unknown> = {}) => ({ reply, lookups: [], proposals: [], screen: { title: '', components: [] }, operations: [], ...more });
 const creates = (title: string) => ({ op: 'createSpec', title });
 const states = (dir: string): string[] => new Store(dir).chatMessages().flatMap((message) => (message.proposals ?? []).map((proposal) => proposal.state));
 const asked = (dir: string) => new Store(dir).chatMessages().filter((message) => message.role === 'user');
@@ -158,24 +157,26 @@ test('a refused Apply is explained beside the second proposal, in the window tha
   });
 });
 
-test('an answer with a screen shows its text or the standard wording, and no generated screen or Save as screen', { skip, timeout: 90_000 }, async () => {
+test('an old answer that had a screen shows its text or the standard wording, and no generated screen or Save as screen', { skip, timeout: 90_000 }, async () => {
   const dir = tempProject();
-  const screen = { title: 'Specs', components: [{ id: 'root', component: 'Text', text: 'A generated screen' }] };
-  const server = await serve(dir, 0, new FakeLlm([answer('Here is the table.', { screen }), answer('', { screen })]));
+  const screen = { title: 'Specs', components: [{ id: 'root' as const, component: 'Text' as const, text: 'A generated screen' }] };
+  // As an earlier version stored its answers.
+  const seed = new Store(dir);
+  for (const [asked, said] of [['Show the specs.', 'Here is the table.'], ['Only the screen.', '']] as const) {
+    seed.addChatMessage({ role: 'user', text: asked, time: new Date().toISOString() });
+    seed.addChatMessage({ role: 'assistant', text: said, time: new Date().toISOString(), screen });
+  }
+  const server = await serve(dir, 0, new FakeLlm([]));
   await withBrowser([server.stop], async (browser) => {
     const tab = await open(browser, server.url);
     const noScreen = async (): Promise<void> => {
-      assert.equal(server.app.surfaces.ids().some((id) => id.startsWith(GENERATED_PREFIX)), false);
-      assert.equal(await tab.run(`!!document.querySelector('[data-surface-type^="${GENERATED_PREFIX}"]')`), false);
+      assert.equal(server.app.surfaces.ids().some((id) => id.startsWith('gen_')), false);
+      assert.equal(await tab.run(`!!document.querySelector('[data-surface-type^="gen_"]')`), false);
       assert.equal(await tab.run(`document.body.textContent.includes('A generated screen')`), false);
       assert.equal(await tab.run(`[...document.querySelectorAll('button')].some((node) => /save (as )?screen|open screen/i.test(node.textContent))`), false);
     };
     await openTheChat(tab);
-    await say(tab, 'Show the specs.');
-    await tab.wait(has('Here is the table.'), 10_000);
-    await noScreen();
-    await say(tab, 'Only the screen.');
-    await tab.wait(has(SCREEN_ONLY), 10_000);
+    await tab.wait(`${has('Here is the table.')} && ${has(SCREEN_ONLY)}`, 10_000);
     await noScreen();
 
     // The same of an earlier conversation.
@@ -496,38 +497,20 @@ test('Try again resends the request of a failed answer, without adding it again'
   });
 });
 
-test('the suggestions, "I have an idea" and both buttons of a saved screen do what they say', { skip, timeout: 90_000 }, async () => {
+test('the suggestions and "I have an idea" do what they say', { skip, timeout: 90_000 }, async () => {
   const dir = tempProject();
-  const components = [{ id: 'root', component: 'Text', text: 'A saved screen body' }];
-  const saved = new ViewStore(viewsDir(new Store(dir).dir)).save({ name: 'Specs table', source: 'chat', components });
-  const server = await serve(dir, 0, new FakeLlm([answer('Nothing is blocked.'), answer('Here it is.', { openScreen: 'Specs table' })]));
+  const server = await serve(dir, 0, new FakeLlm([answer('Nothing is blocked.')]));
   await withBrowser([server.stop], async (browser) => {
     const tab = await open(browser, server.url);
-    const screen = `document.querySelector('[data-surface-type^="${GENERATED_PREFIX}"]')`;
-    const shows = async (): Promise<void> => {
-      await tab.wait(`${screen}?.textContent.includes('A saved screen body')`, 10_000);
-      await press(tab, `${screen}?.querySelector('.panel-close')`);
-      await tab.wait(`!${screen}`, 10_000);
-    };
     await openTheChat(tab);
 
     await press(tab, control('chat_idea|'));
     await tab.wait(`${FIELD}.value === ${JSON.stringify(CHAT_IDEA.fill)} && document.activeElement === ${FIELD}`);
     assert.equal(asked(dir).length, 0);
 
-    await press(tab, control(`chat_screen_${saved.id}|`));
-    await shows();
-    assert.equal(asked(dir).length, 0);
-
     await press(tab, control('chat_suggestion_0|'));
     await tab.wait(has('Nothing is blocked.'), 10_000);
     assert.deepEqual(asked(dir).map((message) => message.text), [CHAT_SUGGESTIONS[0]]);
-
-    // The answer opens the saved screen itself; its button opens it again.
-    await say(tab, 'Open my table.');
-    await shows();
-    await press(tab, `${CHAT}?.querySelector('[data-key^="chat_saved_"]')`);
-    await shows();
     assert.deepEqual(tab.errors, []);
   });
 });

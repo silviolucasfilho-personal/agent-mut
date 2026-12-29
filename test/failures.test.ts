@@ -3,16 +3,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { validateComponents } from '../src/a2ui/catalog.ts';
 import { AnthropicApi } from '../src/agents/anthropic-api.ts';
 import type { ApiClient } from '../src/agents/anthropic-api.ts';
 import { ClaudeCli, runPi } from '../src/agents/llm.ts';
-import { FIELDS, validateView } from '../src/core/dataview.ts';
 import {
-  GENERAL_REASON,
   classifyModelError,
   githubUnreachable,
-  invalidScreen,
   missingItem,
   modelTimeout,
   modelUnavailable,
@@ -21,12 +17,10 @@ import {
   publishFailure,
   refusedRequest,
   reportFailure,
-  translateReason,
   unexpectedFailure,
   unreadableAnswer,
 } from '../src/core/failures.ts';
 import type { Changed, Failure, ModelFailureKind } from '../src/core/failures.ts';
-import { screenProblems } from '../src/core/screen-check.ts';
 import { Store } from '../src/core/store.ts';
 import { publishProblem } from '../src/github/failure.ts';
 import { ghError } from '../src/github/gh.ts';
@@ -66,63 +60,17 @@ test('the message of a failed publish names the stage, what is kept, and the ser
 });
 
 const NOTHING: Changed = { outcome: 'nothing' };
-const OUTCOMES: Changed[] = [NOTHING, { outcome: 'applied' }, { outcome: 'partial', leftOut: 1 }, { outcome: 'partial', leftOut: 3 }, { outcome: 'unknown' }];
-/** Every outcome the four-part test builds its messages with. */
-const ALL_OUTCOMES: Changed[] = [...OUTCOMES, { outcome: 'proposed', leftOut: 2 }];
+const OUTCOMES: Changed[] = [NOTHING, { outcome: 'done', changes: ['Added the column B'] }, { outcome: 'proposed', leftOut: 1 }, { outcome: 'proposed', leftOut: 3 }, { outcome: 'unknown' }];
 
 /** No signal name, milliseconds or internal id. */
 const RAW = /SIG[A-Z]+|\d\s*ms\b|millisecond|\b[cdp]-[0-9a-z]{2,}|\bs\d+\b|\brun-\d|_/;
 
-/** Every reason the validators give, with its sentence. */
-const REASONS: Array<[string, string]> = [
-  ['components must be a non-empty array', 'The screen has no parts.'],
-  ['every component needs a string `id` and a string `component`', 'A part of the screen lacks a name or a type.'],
-  ['invalid id "a-b" (letters, digits and _ only)', 'A part of the screen has a name that is not allowed.'],
-  ['duplicate id "s12_row"', 'Two parts of the screen share one name.'],
-  ['"s12_row": a view works on a component whose children are {"path": "/specs", "componentId"}', 'Only a list of specs can be filtered or sorted on this screen.'],
-  ['"s12_row": unknown component "Chart"', 'The screen uses a kind of part that does not exist.'],
-  ['"s12_row": Text requires `text`', 'A part of the screen lacks a setting it needs.'],
-  ['"s12_row": Text has no property `color`', 'A part of the screen has a setting it cannot have.'],
-  ['"s12_row": variant must be one of h1, body', 'A part of the screen has a value that is not allowed.'],
-  ['"root" refers to missing component "s12_row"', 'A part of the screen points to a part that does not exist.'],
-  ['one component must have the id "root"', 'The screen has no starting part.'],
-  ['too large', 'The screen is too large.'],
-  ['"sys_save" uses an id that is reserved for agent-mut\'s controls', "A part of the screen uses a name that is kept for agent-mut's own controls."],
-  ['"s12_row" sets `hiddenText`, which only agent-mut sets', 'A part of the screen has a setting that only agent-mut may set.'],
-  ['"s12_row" sends the action "spec.move", which a screen may not send', 'A part of the screen does something that a screen is not allowed to do.'],
-  ['"s12_row" binds to "/nothing", which is not in the data of the screen', 'A part of the screen shows information that the screen does not have.'],
-  ['view must be an object', 'The way to show the list could not be read.'],
-  ['view has an unknown part "group"', 'The way to show the list asks for something that is not supported.'],
-  ['limit must be a whole number from 0 to 500', 'The limit of a list must be a whole number from 0 to 500.'],
-  ['withNeighbors must be true or false', 'The choice to include neighbouring items must be yes or no.'],
-  ['sort must be a list of at most 5 fields', 'A list can be sorted by at most 5 values.'],
-  ['each sort needs a field', 'Each sort needs a value to sort by.'],
-  ['a sort direction must be asc or desc', 'A sort must be either ascending or descending.'],
-  ['unknown field "size" (use: title, cost)', 'The list has no value of that name to filter or sort by.'],
-  ['a filter must be an object', 'A filter could not be read.'],
-  ['the filter is nested deeper than 4', 'The filter has too many levels of conditions.'],
-  ['"all" must be a non-empty list of conditions', 'A group of filter conditions is empty or could not be read.'],
-  ['"any" must be a non-empty list of conditions', 'A group of filter conditions is empty or could not be read.'],
-  ['"not" takes one condition', 'A reversed filter must have exactly one condition.'],
-  ['the filter has more than 20 conditions', 'The filter has too many conditions.'],
-  ['unknown operator "like" (use: eq, ne)', 'The filter uses a comparison that does not exist.'],
-  ['a condition needs a field', 'A filter condition does not say which value to check.'],
-  ['"contains" works on text fields, and cost is number', 'Searching for a part of a text works only on text.'],
-  ['"gte" works on number and date fields, and title is text', 'Comparing by size works only on numbers and dates.'],
-  ['"in" on title needs a list of 1 to 50 text values', 'A filter that matches several values needs a list of suitable values.'],
-  ['the value for cost must be a number value', 'A filter compares with a value of the wrong type.'],
-  ['the file is not valid JSON', 'Its file could not be read.'],
-  ['the file holds no screen', 'Its file holds no screen.'],
-];
-
 /** Every variant of every constructor, for one outcome. */
 function variants(changed: Changed): Failure[] {
-  const reasons = [undefined, GENERAL_REASON, ...REASONS.map(([, sentence]) => sentence)];
   return [
-    ...reasons.map((reason) => refusedRequest(changed, { reason })),
+    ...[undefined, 'Pick a period: day, week.'].map((reason) => refusedRequest(changed, { reason })),
     refusedRequest(changed, { unknownAction: true }),
-    ...[undefined, 'Specs table'].flatMap((name) => reasons.map((reason) => invalidScreen(changed, { name, reason }))),
-    ...(['screen', 'flow column', 'run'] as const).flatMap((item) => [missingItem(changed, item), missingItem(changed, item, 'Review')]),
+    ...(['agent', 'spec', 'flow column', 'run'] as const).flatMap((item) => [missingItem(changed, item), missingItem(changed, item, 'Review')]),
     modelTimeout(changed, 300_000),
     modelTimeout(changed, 30_000),
     modelTimeout(changed),
@@ -146,12 +94,12 @@ test('a message has its four parts apart, and as one text in their order', () =>
   });
 });
 
-test('each outcome has its own sentence, and a partial one says how many changes were left out', () => {
+test('each outcome has its own sentence, and a proposal says how many changes were left out', () => {
   assert.deepEqual(OUTCOMES.map((changed) => noPermission(changed).changed), [
     'Nothing was changed.',
-    'The changes were made.',
-    'Some changes were made and 1 change was left out.',
-    'Some changes were made and 3 changes were left out.',
+    'This change was made: Added the column B.',
+    'The other changes are proposed and wait for Apply, and 1 change was left out.',
+    'The other changes are proposed and wait for Apply, and 3 changes were left out.',
     'It is not known whether anything changed.',
   ]);
   assert.equal(partialRequest({ outcome: 'proposed', leftOut: 1 }, 'Why.').changed, 'The other changes are proposed and wait for Apply, and 1 change was left out.');
@@ -168,7 +116,7 @@ test('a timeout says its limit in minutes or seconds', () => {
 });
 
 test('every message has four full sentences without a signal name, milliseconds or an internal id', () => {
-  for (const message of ALL_OUTCOMES.flatMap(variants)) {
+  for (const message of OUTCOMES.flatMap(variants)) {
     for (const part of [message.what, message.why, message.changed, message.next]) assert.match(part, /^[A-Z].*\.$/, message.text);
     assert.doesNotMatch(message.text, RAW);
     assert.equal(message.text, `${message.what} ${message.why} ${message.changed} ${message.next}`);
@@ -273,31 +221,6 @@ test('the message of a classified error holds no signal name, milliseconds or in
   ]) {
     assert.doesNotMatch(build[classifyModelError(new Error(message))](NOTHING).text, RAW);
   }
-});
-
-test('each validator reason is put in plain words', () => {
-  for (const [reason, sentence] of REASONS) {
-    assert.deepEqual(translateReason(reason), { sentence }, reason);
-    assert.doesNotMatch(sentence, RAW);
-  }
-  assert.deepEqual(translateReason('"s12_row": view: each sort needs a field'), { sentence: 'Each sort needs a value to sort by.' });
-});
-
-test('the reasons that the validators give now are recognised', () => {
-  const reasons = [
-    ...validateComponents([]),
-    ...validateComponents([1, { id: 'a-b', component: 'Chart' }, { id: 'x', component: 'Text' }, { id: 'x', component: 'Text', text: 't', color: 'red' }, { id: 'c', component: 'Card', child: 'gone' }], { requireRoot: true }),
-    ...screenProblems([{ id: 'root', component: 'Text', text: { '@path': '/gone' } }, { id: 'sys_x', component: 'Button', child: 'root', action: { event: { name: 'spec.move' } } }], {}),
-    ...validateView({ group: 1, limit: -1, withNeighbors: 1, sort: [{}], filter: { all: [] } }, FIELDS.spec),
-    ...validateView({ filter: { field: 'title', op: 'like' } }, FIELDS.spec),
-    ...validateView({ filter: { field: 'title', op: 'gt', value: 1 } }, FIELDS.spec),
-  ];
-  assert.ok(reasons.length > 15);
-  for (const reason of reasons) assert.equal(translateReason(reason).raw, undefined, reason);
-});
-
-test('an unrecognised reason gives the general sentence, and itself for the server log', () => {
-  assert.deepEqual(translateReason('s12 broke'), { sentence: GENERAL_REASON, raw: 's12 broke' });
 });
 
 test('reporting writes the public text to the Activity log and the raw detail to the server log only', () => {

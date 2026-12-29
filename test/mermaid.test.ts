@@ -238,7 +238,7 @@ test('the theme follows the host colour scheme', async () => {
 
 test('the renderer uses the extracted builder and the colour scheme query', async () => {
   const renderer = await readFile(new URL('../web/renderer.js', import.meta.url), 'utf8');
-  assert.match(renderer, /buildMermaidNode\(document, result, \{ source, label \}\)/);
+  assert.match(renderer, /buildMermaidNode\(document, mermaidEngine\.get\(source, mermaidTheme\(darkQuery\.matches\)\), \{ source, label \}\)/);
   assert.match(renderer, /prefers-color-scheme: dark/);
 });
 

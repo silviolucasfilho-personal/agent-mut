@@ -5,8 +5,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from '../src/core/store.ts';
-import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { tempProject } from './helpers.ts';
+import { writeSavedScreen } from './owner-files.ts';
 
 export const EXAMPLES = fileURLToPath(new URL('./render-examples/', import.meta.url));
 export const NOW = Date.UTC(2026, 0, 15, 12, 0, 0);
@@ -38,14 +38,7 @@ export function renderFixture(): { dir: string; plain: string; waiting: string }
     ],
   });
   store.log('planner', 'asked for a person');
-  new ViewStore(viewsDir(store.dir)).save({
-    name: 'All titles',
-    source: 'chat',
-    components: [
-      { id: 'root', component: 'Column', children: ['heading'] },
-      { id: 'heading', component: 'Text', text: 'Titles' },
-    ],
-  });
+  writeSavedScreen(store.dir);
   return { dir, plain: plain.id, waiting: waiting.id };
 }
 

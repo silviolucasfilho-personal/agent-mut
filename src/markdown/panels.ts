@@ -38,29 +38,17 @@ function message(one: ChatMessageState, options: WriteOptions): string {
     plainLines(one.plain),
     caption(plain(one.about)),
     one.markdown.trim(),
-    inline(
-      ...one.screen.map((screen) => button(options, plain(screen.label), 'chat.screen', { message: screen.message })),
-      ...one.save.map((save) => button(options, 'Save screen', 'chat.saveScreen', { message: save.message })),
-    ),
-    ...one.opened.flatMap((opened) => [button(options, plain(opened.label), 'screens.open', { id: opened.id }), caption(plain(opened.note))]),
     caption(plain(one.read)),
     ...one.proposals.map((each) => proposal(each, options)),
   );
 }
 
-/** `input` is what the field of the server's panel holds, `saveName` the name typed for a screen. */
-export function chatMarkdown(state: ChatPanelState & { input: string; saveName: string }, options: WriteOptions = {}): string {
+/** `input` is what the field of the server's panel holds. */
+export function chatMarkdown(state: ChatPanelState & { input: string }, options: WriteOptions = {}): string {
   const history = state.history.rows.map((row) =>
     paragraphs(
       inline(button(options, plain(row.label), 'chat.reopen', { id: row.id }), ...row.delete.map((one) => button(options, 'Delete', 'chat.delete', { id: one.id }))),
       inline(...row.confirm.map((one) => inline(caption(plain(one.text)), button(options, 'Delete', 'chat.delete', { id: one.id, confirm: true }), button(options, 'Cancel', 'chat.keep')))),
-    ),
-  );
-  const saveAs = state.saveAs.map((one) =>
-    inline(
-      field('Save screen as', state.saveName, 'A name for this screen, at most 60 characters'),
-      button(options, 'Save', 'chat.saveScreen', { message: one.message, name: state.saveName }),
-      button(options, 'Cancel', 'chat.keep'),
     ),
   );
   return paragraphs(
@@ -76,9 +64,7 @@ export function chatMarkdown(state: ChatPanelState & { input: string; saveName: 
     inline(
       ...state.suggestions.map((one) => button(options, line(one.text), 'chat.send', { text: one.text })),
       ...state.ideas.map((one) => button(options, line(one.text), 'chat.fill', { text: one.fill })),
-      ...state.screens.map((one) => button(options, plain(one.label), 'screens.open', { id: one.id })),
     ),
-    inline(...saveAs),
     inline(...state.context.map((one) => inline(caption(plain(one.label)), button(options, 'Remove', 'chat.removeContext')))),
     quoted('Message', state.input),
     inline(button(options, 'Send', 'chat.send', { text: state.input }), button(options, 'New conversation', 'chat.new'), button(options, 'History', 'chat.history')),
@@ -143,7 +129,7 @@ export function settingsMarkdown(state: { providers: ReturnType<typeof providerC
   const providers = state.providers.map((one) => ({ value: one.id, label: one.unavailable ? `${one.name} (${one.unavailable})` : one.name }));
   return paragraphs(
     '### Settings',
-    '_The provider of the Ask box, of "Draft with the model" and of the screens of the agents you build. Column agents keep their own harness._',
+    '_The provider of the Ask box and of "Draft with the model". Column agents keep their own harness._',
     picker('Provider', providers, state.harness),
     '_Through the Anthropic API these calls are billed per token on your key; through the Claude Code CLI they count against its usage limit._',
     field("Model (optional; empty means the provider's default)", state.model, 'empty'),

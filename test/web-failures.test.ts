@@ -31,7 +31,7 @@ test('a status line failure is kept through later progress and success messages'
 });
 
 test('a failure of Save stays next to its button after a later unrelated action succeeds', () => {
-  const failures = sent('screens.save', 'save');
+  const failures = sent('spec.save', 'save');
   failures.answer('a', ok);
   failures.result({ id: 'a', applied: false, failure: 'The name is taken.' });
   failures.status('⚠ The name is taken.');
@@ -319,7 +319,7 @@ test('server text takes the place of the unexpected-failure text, but not after 
 });
 
 test('a failed Save shows next to its button, not in the status line, and goes with the next Save', () => {
-  const failures = sent('screens.save', 'save');
+  const failures = sent('spec.save', 'save');
   failures.answer('a', ok);
   failures.result({ id: 'a', applied: false, failure: 'Not saved.' });
   assert.deepEqual(failures.list(), [{ place: 'save', text: 'Not saved.' }]);

@@ -233,7 +233,7 @@ body {
   color: var(--text);
 }
 
-/* Every panel (spec, chat, settings, health, Langfuse, trace tree, report, generated panels) opens as a centered modal
+/* Every panel (spec, chat, settings, health, Langfuse, trace tree, report) opens as a centered modal
    over the board, so #panels stays empty and hidden. */
 .modal-backdrop {
   position: fixed;
@@ -377,28 +377,6 @@ a {
   margin: 0;
   color: var(--muted);
   font-size: 0.87rem;
-}
-
-/* A free HTML page: the label is agent-mut's own, outside the frame. An outline, not a border, keeps the height. */
-.html-frame {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0;
-  min-width: 0;
-}
-
-.html-frame-label {
-  color: var(--muted);
-  font-size: 0.85em;
-}
-
-.html-frame iframe {
-  display: block;
-  width: 100%;
-  border: 0;
-  outline: 1px solid var(--border);
-  background: #fff;
 }
 
 .mermaid {

@@ -23,8 +23,8 @@ import type { AgentDraft } from './tabs.ts';
 import { button, caption, field, inline, line, paragraphs } from './text.ts';
 import type { WriteOptions } from './text.ts';
 
-/** The tabs, in the order they are written; `Screens` only when its section is passed in. */
-export const TABS = ['Board', 'Dependencies', 'Archived', 'Flow', 'Agents', 'Activity', 'Steps', 'Insights', 'Screens', 'Files'] as const;
+/** The tabs, in the order they are written. */
+export const TABS = ['Board', 'Dependencies', 'Archived', 'Flow', 'Agents', 'Activity', 'Steps', 'Insights', 'Files'] as const;
 
 /** What the Files tab shows once it was opened: one file, or the list. */
 export type FilesState = { path: string; content?: string; error?: string } | { files: string[]; empty: string; error?: string };
@@ -33,7 +33,7 @@ export type FilesState = { path: string; content?: string; error?: string } | { 
 export type PanelState =
   | { view: 'spec'; state: Omit<SpecState, 'history'> & { history?: SpecState['history'] | undefined } }
   | { view: 'answers'; state: AnswerState }
-  | { view: 'chat'; state: ChatPanelState & { input: string; saveName: string } }
+  | { view: 'chat'; state: ChatPanelState & { input: string } }
   | { view: 'traceTree'; state: TraceTreeState }
   | { view: 'health'; state: Parameters<typeof healthMarkdown>[0] }
   | { view: 'settings'; state: { harness: string; model: string; current: string } }
@@ -61,8 +61,6 @@ export interface HeldInterface {
   steps?: { filter: StepsFilter; count: number };
   period?: Period;
   files?: FilesState;
-  /** The Screens tab, written by the converter of its surface. */
-  screens?: string;
   /** In the order they were opened. */
   panels?: PanelState[];
 }
@@ -90,7 +88,6 @@ export function interfaceState(store: Store, held: HeldInterface, now: number) {
     steps: { filter: steps.filter, view: buildStepsView(store.steps(), steps.filter, steps.count), choices: stepsOptions(store.steps(), steps.filter.run) },
     insights: insightsState(store, held.period ?? DEFAULT_PERIOD, now),
     files: held.files,
-    screens: held.screens,
     panels: held.panels ?? [],
   };
 }
@@ -111,7 +108,7 @@ function headerMarkdown(header: InterfaceState['header'], options: WriteOptions)
     ),
     header.status.trim(),
     inline(
-      field('Ask the agents', header.prompt, 'e.g. "Use the columns Ideas, Doing, Done" or "Show a table of the specs that are not shared"'),
+      field('Ask the agents', header.prompt, 'e.g. "Use the columns Ideas, Doing, Done" or "Which specs are not shared yet?"'),
       button(options, 'Ask', 'chat.send', { text: header.prompt, from: 'header' }),
     ),
   );
@@ -151,8 +148,8 @@ export function panelMarkdown(panel: PanelState,apiKeySet: boolean, options: Wri
  * tab is written, without the panels; `tabFound` says whether there is such a tab, and without one all are written.
  */
 export function interfaceMarkdown(state: InterfaceState, options: WriteOptions & { tab?: string | undefined } = {}): { markdown: string; tabFound: boolean } {
-  const { activity, steps, screens } = state;
-  const tabs: Record<(typeof TABS)[number], (() => string) | undefined> = {
+  const { activity, steps } = state;
+  const tabs: Record<(typeof TABS)[number], () => string> = {
     Board: () => boardMarkdown(state.board, options),
     Dependencies: () => dependenciesMarkdown(),
     Archived: () => archivedMarkdown(state.archived, options),
@@ -161,17 +158,16 @@ export function interfaceMarkdown(state: InterfaceState, options: WriteOptions &
     Activity: () => activityMarkdown(activity.state, activity.filter, options),
     Steps: () => stepsTabMarkdown(steps.view, steps.filter, steps.choices, options),
     Insights: () => insightsMarkdown(state.insights, options),
-    Screens: screens === undefined ? undefined : () => screens,
     Files: () => filesSection(state.files, options),
   };
   const wanted = options.tab?.trim().toLowerCase();
-  const match = TABS.filter((title) => title.toLowerCase() === wanted && tabs[title] !== undefined);
+  const match = TABS.filter((title) => title.toLowerCase() === wanted);
   const tabFound = match.length > 0;
   const shown = tabFound ? match : TABS;
   const panels = tabFound ? [] : state.panels.map((panel) => panelMarkdown(panel, state.apiKeySet, options));
   const markdown = paragraphs(
     headerMarkdown(state.header, options),
-    ...shown.map((title) => tabs[title]?.() ?? ''),
+    ...shown.map((title) => tabs[title]()),
     ...panels.map((panel) => `---\n\n**Panel \`${panel.surface}\`**\n\n${panel.markdown}`),
   );
   return { markdown, tabFound };

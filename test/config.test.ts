@@ -52,9 +52,10 @@ test('config get holds no secret value, only whether each is set', () => {
   assert.ok(hidden.includes('"set":false'));
 });
 
-test('config get holds the flow, rules, budgets, checks, agents, settings and views', () => {
+test('config get holds the flow, rules, budgets, checks, agents and settings, and no views', () => {
   const config = configOf(new Store(tempProject()), {});
-  for (const part of ['flow', 'rules', 'budgets', 'checks', 'guardrails', 'agents', 'settings', 'views']) assert.ok(part in config, part);
+  for (const part of ['flow', 'rules', 'budgets', 'checks', 'guardrails', 'agents', 'settings']) assert.ok(part in config, part);
+  assert.equal('views' in config, false);
   assert.deepEqual(Object.keys(config.agents as object).includes('planner'), true);
 });
 
@@ -188,9 +189,9 @@ test('with a stored customization, config get leaves it out, and setting another
   mkdirSync(join(dir, '.agent-mut', 'views', 'custom'), { recursive: true });
   const stored = JSON.stringify({ screenId: 'board', changes: [{ op: 'hide', target: 'iteration_row' }] });
   writeFileSync(file, stored);
-  const views = await cli(dir, ['config', 'get', 'views']);
-  assert.equal(views.code, 0, views.stderr);
-  assert.deepEqual(JSON.parse(views.stdout), { screens: [] });
+  const all = await cli(dir, ['config', 'get']);
+  assert.equal(all.code, 0, all.stderr);
+  assert.doesNotMatch(all.stdout, /customizations|iteration_row/);
   const done = await cli(dir, ['config', 'set', 'budgets', '{"spec":{"modelRuns":31}}']);
   assert.equal(done.code, 0, done.stderr);
   assert.equal(done.stderr, '');

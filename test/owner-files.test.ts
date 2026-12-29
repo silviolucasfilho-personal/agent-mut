@@ -1,8 +1,8 @@
 // What an owner still holds from features that are removed is neither shown nor restored, and the files under
-// `.agent-mut/views/custom/` are never opened, written or deleted.
+// `.agent-mut/views/` (customizations and saved screens) are never opened, written or deleted.
 
 import assert from 'node:assert/strict';
-import fs, { existsSync, readFileSync, readdirSync } from 'node:fs';
+import fs, { chmodSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -12,12 +12,12 @@ import * as commands from '../src/cli/commands.ts';
 import type { CommandContext } from '../src/cli/commands.ts';
 import { doctor } from '../src/cli/doctor.ts';
 import { Store } from '../src/core/store.ts';
-import { viewsDir } from '../src/core/views.ts';
+import { AutoSync } from '../src/github/autosync.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { noopLangfuse } from '../src/langfuse.ts';
 import { createApp } from '../src/server.ts';
-import { FakeGitHub, FakeLlm, settle, tempProject, workspace } from './helpers.ts';
-import { CUSTOMIZATION_NAME, VIEWS_ISSUE_BODY, writeCustomization, writeStoredCustomization } from './owner-files.ts';
+import { FakeGitHub, FakeLlm, settle, tempProject, until, workspace } from './helpers.ts';
+import { CUSTOMIZATION_NAME, SCREEN_NAME, VIEWS_ISSUE_BODY, writeCustomization, writeSavedScreen, writeStoredCustomization } from './owner-files.ts';
 
 /** The calls of `node:fs` that open, write, move or delete a file or a folder. */
 const SYNC = ['readFileSync', 'readdirSync', 'opendirSync', 'openSync', 'writeFileSync', 'appendFileSync', 'truncateSync', 'copyFileSync', 'cpSync', 'renameSync', 'unlinkSync', 'rmSync', 'createReadStream', 'createWriteStream'] as const;
@@ -29,9 +29,9 @@ interface Spy {
 }
 
 // By the end of the path: the temporary folder may also be named by its real path.
-const CUSTOM = join('.agent-mut', 'views', 'custom');
+const VIEWS = join('.agent-mut', 'views');
 
-/** Watches those calls; returns the ones so far that named something in the `custom` folder, and forgets them. */
+/** Watches those calls; returns the ones so far that named something in the `views` folder, and forgets them. */
 function watch(t: TestContext): () => string[] {
   // Without an implementation the mock calls the function it replaces.
   const watched = (object: object, name: string): Spy => t.mock.method(object as Record<string, () => void>, name).mock as unknown as Spy;
@@ -47,7 +47,7 @@ function watch(t: TestContext): () => string[] {
   });
   return () => {
     const found = spies.flatMap(({ name, spy }) =>
-      spy.calls.flatMap((call) => (call.arguments.slice(0, 2).some((value) => String(value).includes(CUSTOM)) ? [`${name} ${String(call.arguments[0])}`] : [])),
+      spy.calls.flatMap((call) => (call.arguments.slice(0, 2).some((value) => String(value).includes(VIEWS)) ?[`${name} ${String(call.arguments[0])}`] : [])),
     );
     for (const { spy } of spies) spy.resetCalls();
     return found;
@@ -72,17 +72,24 @@ async function output(work: () => Promise<unknown>): Promise<string> {
   }
 }
 
-test('the stored customization is not shown', async () => {
+/** What the fixtures hold that nothing may show. */
+const HIDDEN = [CUSTOMIZATION_NAME, SCREEN_NAME, 'Amber otter heading'];
+const assertHidden = (text: string, label: string): void => {
+  for (const hidden of HIDDEN) assert.ok(!text.includes(hidden), `${label}: ${hidden}`);
+};
+
+test('the stored customization and the saved screen are not shown', async () => {
   const dir = tempProject();
   writeStoredCustomization(new Store(dir).dir);
+  writeSavedScreen(new Store(dir).dir);
   const { surfaces } = workspace({ dir });
   await settle();
   const shown = JSON.stringify(surfaces.snapshot());
   assert.match(shown, /board_tab/);
-  assert.ok(!shown.includes(CUSTOMIZATION_NAME));
+  assertHidden(shown, 'app');
 });
 
-test('the customization files are never opened, stay as they were and cause no error: app start, render, sync, rebuild and doctor', async (t) => {
+test('the files of the views are never opened, stay as they were and cause no error: app start, render, sync, automatic sync, rebuild and doctor', async (t) => {
   const dir = tempProject();
   const state = new Store(dir).dir;
   const spec = new Store(dir).createSpec({ title: 'Login' });
@@ -92,9 +99,14 @@ test('the customization files are never opened, stay as they were and cause no e
   // An empty one and a broken one, which earlier versions deleted and reported.
   writeCustomization(state, 'archived', []);
   fs.writeFileSync(join(folder, 'activity.json'), 'not JSON');
+  const saved = writeSavedScreen(state);
   const names = readdirSync(folder).sort();
-  const contents = (): Buffer[] => names.map((name) => readFileSync(join(folder, name)));
+  const files = [...names.map((name) => join(folder, name)), saved];
+  const contents = (): Buffer[] => files.map((file) => readFileSync(file));
   const before = contents();
+  // A file that cannot be read: whatever opens it fails. It is made readable again to compare it.
+  chmodSync(saved, 0o000);
+  t.after(() => chmodSync(saved, 0o644));
 
   const touched = watch(t);
   // The watch sees a read, so that an empty list below says something. One read may be seen as more than one call:
@@ -112,7 +124,7 @@ test('the customization files are never opened, stay as they were and cause no e
   await settle();
   const editor = JSON.stringify(app.surfaces.snapshot().find((message) => 'createSurface' in message && message.createSurface.surfaceId === EDITOR_SURFACE));
   assert.match(editor, /"spec_body"/);
-  assert.ok(!JSON.stringify(app.surfaces.snapshot()).includes(CUSTOMIZATION_NAME));
+  assertHidden(JSON.stringify(app.surfaces.snapshot()), 'app start');
   assert.deepEqual(touched(), [], 'app start');
 
   const context = (positionals: string[]): CommandContext =>
@@ -121,16 +133,27 @@ test('the customization files are never opened, stay as they were and cause no e
     let code: number | undefined;
     const out = await output(async () => (code = await commands[name](context([name]))));
     assert.equal(code, 0, `${name}: ${out}`);
-    assert.ok(!out.includes(CUSTOMIZATION_NAME), name);
+    assertHidden(out, name);
     assert.deepEqual(touched(), [], name);
   }
+
+  const auto = new AutoSync(new Store(dir), github, { editing: () => undefined, changed: () => {}, problem: (text) => assert.fail(text) }, { intervalMs: 60_000, settleMs: 5, maxBackoffMs: 60_000 });
+  try {
+    auto.start();
+    await until(() => auto.runs >= 1 && !auto['running'], { timeoutMs: 30_000 });
+  } finally {
+    auto.stop();
+  }
+  assert.deepEqual(touched(), [], 'automatic sync');
 
   const report = await output(() => doctor({ cwd: dir, port: 1, noGithub: true, json: true }, { has: () => false }));
   assert.match(report, /"name": ?"state"/);
   assert.doesNotMatch(report, /custom/i);
   assert.deepEqual(touched(), [], 'doctor');
 
+  chmodSync(saved, 0o644);
   assert.deepEqual(readdirSync(folder).sort(), names);
+  assert.deepEqual(readdirSync(join(state, 'views', 'screens')), ['amber-otter-1.json']);
   assert.deepEqual(contents(), before);
   assert.deepEqual(new Store(dir).activity().filter((entry) => entry.agent === 'views' || entry.agent === 'screens'), []);
 });
@@ -143,5 +166,5 @@ test('the fixture of a views issue is neither restored nor shown in a new worksp
   await syncAll(store, github, { restore: true });
   await settle();
   assert.ok(!JSON.stringify(surfaces.snapshot()).includes(CUSTOMIZATION_NAME));
-  assert.equal(existsSync(viewsDir(store.dir)), false);
+  assert.equal(existsSync(join(store.dir, 'views')), false);
 });

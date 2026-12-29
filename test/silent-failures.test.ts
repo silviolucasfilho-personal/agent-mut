@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { createSpec } from '../src/agents/actions/spec.ts';
-import { APP_SURFACE, agentSurfaceId } from '../src/agents/dashboard.ts';
+import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { Runtime } from '../src/agents/runtime.ts';
 import type { Agent } from '../src/agents/runtime.ts';
 import { act as actCommand } from '../src/cli/commands.ts';
@@ -92,24 +92,6 @@ test('assistant.prompt without a reply after changes names them and is answered 
   assertFailure(space, await send(space.runtime, 'assistant.prompt', { prompt: 'Add it' }), unreadable('This change was made: created the spec "Export".'), true);
   assertFailure(space, await send(space.runtime, 'assistant.prompt', { prompt: 'Add them' }), unreadable('These changes were made: created the spec "Import"; created the spec "Print".'), true);
   assert.equal(space.store.specs().length, 3);
-});
-
-test('an agent answer without a reply is the empty-answer failure', async (t) => {
-  serverLog(t);
-  const space = workspace({ llm: new FakeLlm([{ reply: ' ' }]) });
-  await space.act('agent.save', { name: 'alpha', description: 'A.', instructions: 'Act.', interface: [{ id: 'root', component: 'Text', text: 'Hi' }] });
-  assertFailure(space, await send(space.runtime, 'alpha.go', {}, agentSurfaceId('alpha')), unreadable());
-});
-
-test('an action of the surface of an agent that is gone, or one that fails on the way, is shown', async (t) => {
-  serverLog(t);
-  const space = workspace();
-  space.surfaces.create(agentSurfaceId('ghost'), [{ id: 'root', component: 'Text', text: 'Hi' }] as never, {}, 'ghost');
-  assertFailure(space, await send(space.runtime, 'ghost.go', {}, agentSurfaceId('ghost')), missing('The agent "ghost"'));
-  space.runtime.onAgentAction(() => {
-    throw new Error('SIGTERM');
-  });
-  assertFailure(space, await send(space.runtime, 'ghost.go', {}, agentSurfaceId('ghost')), unexpected('Nothing was changed.'));
 });
 
 test('an unknown action is a refused request', async (t) => {
@@ -212,13 +194,12 @@ test('act without a running workspace does not share after a failure of an actio
   const shareNow = async (): Promise<undefined> => {
     shared++;
   };
-  // No web app listens on port 1. The screen of the answer cannot be built.
-  store.addChatMessage({ role: 'assistant', text: 'x', time: new Date().toISOString(), screen: { title: 'Bad', components: [{ id: 'root', component: 'Nope' }] } });
-  const ctx = { values: {}, positionals: ['act', 'chat.screen', '{"message":0}'], port: 1, store, github: undefined, langfuse: noopLangfuse, newLlm: () => new FakeLlm(), shareNow } as unknown as CommandContext;
+  // No web app listens on port 1. The model's answer holds no operations, so the action answers with its message.
+  const ctx = { values: {}, positionals: ['act', 'assistant.prompt', '{"prompt":"go"}'], port: 1, store, github: undefined, langfuse: noopLangfuse, newLlm: () => new FakeLlm([{ reply: 'x' }]), shareNow } as unknown as CommandContext;
 
   assert.equal(await actCommand(ctx), 1);
   assert.equal(shared, 0);
-  assert.ok(printed.some((line) => line.includes(store.chatMessages().at(-1)!.text)), printed.join(''));
+  assert.ok(printed.some((line) => line.includes(unreadable())), printed.join(''));
 });
 
 const columnsOf = (space: Space): object[] =>

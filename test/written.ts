@@ -8,9 +8,8 @@ import type { Store } from '../src/core/store.ts';
 import { interfaceMarkdown, interfaceState, panelMarkdown } from '../src/markdown/interface.ts';
 
 /**
- * The app surface (the header and the tabs, or one `tab`, without the Screens tab) or an open panel. It fails for a panel
- * that is not open and for a tab that does not exist, so that an assertion that something is absent cannot pass on
- * nothing.
+ * The app surface (the header and the tabs, or one `tab`) or an open panel. It fails for a panel that is not open and
+ * for a tab that does not exist, so that an assertion that something is absent cannot pass on nothing.
  */
 export function written(made: { store: Store; dashboard: Dashboard }, surface: string, options: { tab?: string; actions?: boolean } = {}): string {
   const state = interfaceState(made.store, made.dashboard.held(), made.dashboard.clock());
