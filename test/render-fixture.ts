@@ -42,22 +42,23 @@ export function renderFixture(): { dir: string; plain: string; waiting: string }
 let example = '';
 let count = 0;
 
-/** Names the examples of the test that calls it: what `keepExample` gets after it is `<name>-1`, `<name>-2`, … */
+/** Names the examples of the test that calls it: what `assertExample` gets after it is `<name>-1`, `<name>-2`, … */
 export function exampleNames(name: string): void {
   example = name;
   count = 0;
 }
 
 /**
- * Stores as an example (test/render-examples/states/) what a test has just compared with the converter of the A2UI
- * surfaces, so that the example can take the converter's place. `UPDATE_RENDER_EXAMPLES=1` writes it; an example that is
- * not stored yet is not compared, as the converter's comparison still holds.
+ * Compares `text` with its stored example (test/render-examples/states/); an example that is not stored fails.
+ * `UPDATE_RENDER_EXAMPLES=1` writes the examples from the current writer; never run it to make a failure pass.
  */
-export function keepExample(text: string): void {
+export function assertExample(text: string): void {
   assert.ok(example, 'exampleNames was not called');
   const file = join(EXAMPLES, 'states', `${example}-${++count}.md`);
   if (process.env.UPDATE_RENDER_EXAMPLES === '1') {
     mkdirSync(join(EXAMPLES, 'states'), { recursive: true });
     writeFileSync(file, text);
-  } else if (existsSync(file)) assert.equal(text, readFileSync(file, 'utf8'), file);
+  }
+  assert.ok(existsSync(file), `${file} is not stored. The writer printed, as JSON:\n${JSON.stringify(text)}`);
+  assert.equal(text, readFileSync(file, 'utf8'), file);
 }

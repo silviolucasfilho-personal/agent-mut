@@ -1,12 +1,9 @@
-// The Markdown written from state (src/markdown/) for the Board and the data tabs: against the stored examples, and,
-// for what no example holds, against what the converter of the A2UI surface prints for the same workspace.
+// The Markdown written from state (src/markdown/) for the Board and the data tabs, against the stored examples.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { mock, test } from 'node:test';
-import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
-import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { DEFAULT_PERIOD } from '../src/agents/views/insights.ts';
 import type { Period } from '../src/agents/views/insights.ts';
 import { activityState, archivedState, boardState, filesState, insightsState } from '../src/agents/views/state.ts';
@@ -21,13 +18,12 @@ import type { WriteOptions } from '../src/markdown/text.ts';
 import { createApp } from '../src/server.ts';
 import { FakeLlm, tempProject } from './helpers.ts';
 import { writeCustomization } from './owner-files.ts';
-import { EXAMPLES, NOW, exampleNames, keepExample, renderFixture } from './render-fixture.ts';
+import { EXAMPLES, NOW, assertExample, exampleNames, renderFixture } from './render-fixture.ts';
 
 process.env.TZ = 'UTC';
 mock.timers.enable({ apis: ['Date'], now: NOW });
 
 const app = (store: Store) => createApp({ store, llm: new FakeLlm(), github: undefined, langfuse: noopLangfuse });
-type App = ReturnType<typeof app>;
 
 /** What the filters of the tabs hold. */
 interface Filters {
@@ -51,18 +47,6 @@ function written(store: Store, filters: Filters, options: WriteOptions = {}): Re
   };
 }
 
-/** The section of a tab as the converter prints it from the app surface, without the Customize button. */
-function converted(running: App, tab: string, actions = false): string {
-  const view = surfacesOf(running.surfaces.snapshot()).find((one) => one.surfaceId === APP_SURFACE)!;
-  const { markdown } = renderMarkdown(view, { tab, actions });
-  return markdown
-    .slice(markdown.indexOf(`## ${tab}\n`))
-    .split('\n')
-    .filter((line) => !line.startsWith('[Customize'))
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n');
-}
-
 /** The section of a tab in its stored example: from its heading to the line that names the source. */
 function stored(tab: string): string {
   const name = `tab-${tab.toLowerCase()}`;
@@ -82,33 +66,24 @@ test('the Board and the data tabs are written as their stored examples', () => {
   for (const [tab, markdown] of Object.entries(tabs)) assert.equal(markdown, stored(tab), tab);
 });
 
-/** Compares every tab with the converter's, with and without actions, under the same filters. */
-function assertSameAsConverter(store: Store, filters: Filters): Record<string, string> {
-  const running = app(store);
-  const { dashboard } = running.runtime.context;
-  dashboard.setActivityFilter(filters.activity.text, filters.activity.agent);
-  dashboard.setStepsFilter(filters.steps);
-  dashboard.setInsightsPeriod(filters.period);
-  dashboard.listFiles();
+/** Compares every tab with its examples, with and without actions, under the filters. */
+function assertStoredTabs(store: Store, filters: Filters): Record<string, string> {
   for (const actions of [false, true]) {
-    for (const [tab, markdown] of Object.entries(written(store, filters, { actions }))) {
-      assert.equal(markdown, converted(running, tab, actions), `${tab}, actions: ${actions}`);
-      keepExample(markdown);
-    }
+    for (const markdown of Object.values(written(store, filters, { actions }))) assertExample(markdown);
   }
   return written(store, filters, { actions: true });
 }
 
-test('an empty workspace is written as the converter prints it', () => {
+test('an empty workspace is written as stored', () => {
   exampleNames('tabs-empty');
   const dir = tempProject();
   app(new Store(dir));
-  const tabs = assertSameAsConverter(new Store(dir), NO_FILTERS);
+  const tabs = assertStoredTabs(new Store(dir), NO_FILTERS);
   assert.match(tabs.Archived!, /_Nothing here\._/);
   assert.match(tabs.Board!, /_empty_/);
 });
 
-test('a workspace with work is written as the converter prints it, under filters too', () => {
+test('a workspace with work is written as stored, under filters too', () => {
   exampleNames('tabs-work');
   const { dir, plain } = renderFixture();
   app(new Store(dir));
@@ -126,14 +101,14 @@ test('a workspace with work is written as the converter prints it, under filters
   store.appendStep({ ...step, id: 'failed', agent: 'tester', outcome: 'failed', reason: 'checks failed | twice_over' });
   store.appendStep({ ...step, id: 'external', agent: 'worker', outcome: 'done', host: 'lap_top' });
 
-  const tabs = assertSameAsConverter(store, NO_FILTERS);
+  const tabs = assertStoredTabs(store, NO_FILTERS);
   assert.match(tabs.Board!, /claimed by ann, bob \(`s1`\) → `spec\.open/);
   assert.match(tabs.Board!, /End iteration/);
   assert.match(tabs.Activity!, /Copy into tester[\s\S]*Show more/);
   assert.match(tabs.Steps!, /Show more → `steps\.more/);
   assert.match(tabs.Insights!, /Show steps → `steps\.focus/);
 
-  const filtered = assertSameAsConverter(store, { activity: { text: 'review', agent: 'builder' }, steps: { spec: 'not a spec', agent: 'tester', outcome: 'failed', run: 'run-1' }, period: 'all' });
+  const filtered = assertStoredTabs(store,{ activity: { text: 'review', agent: 'builder' }, steps: { spec: 'not a spec', agent: 'tester', outcome: 'failed', run: 'run-1' }, period: 'all' });
   assert.match(filtered.Activity!, /trace `abc123`/);
   assert.match(filtered.Steps!, /No step matches these filters\./);
 });
@@ -144,8 +119,9 @@ test('a tab with a stored customization is written as the default view, and the 
   const file = writeCustomization(join(dir, '.agent-mut'), 'board', [{ op: 'hide', target: 'iteration_row' }]);
   const before = readFileSync(file, 'utf8');
   const store = new Store(dir);
-  // The surface does not apply it either: the row that it hides is there.
-  assert.match(converted(app(store), 'Board'), /\*\*Iteration:\*\*/);
+  app(store);
+  // The stored Board holds the row that the customization hides.
+  assert.match(stored('Board'), /\*\*Iteration:\*\*/);
   assert.equal(written(store, NO_FILTERS).Board, stored('Board'));
   assert.equal(readFileSync(file, 'utf8'), before);
 });
