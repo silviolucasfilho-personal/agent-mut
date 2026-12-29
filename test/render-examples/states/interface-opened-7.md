@@ -1,0 +1,11 @@
+**agent-mut** · _local only (no GitHub repository) · model: fake_ · [Automatic sync: off] · [Sync with GitHub] · [Chat] · [Settings] · [Health] · [Langfuse]
+
+Ready.
+
+**Ask the agents:** _e.g. "Use the columns Ideas, Doing, Done" or "Which specs are not shared yet?"_ · [Ask]
+
+## Archived
+
+_Archived specs are closed as "not planned" on GitHub. Restore one to put it back in the first column of the board._
+
+- Old idea · `local` · `not shared` · [Restore]

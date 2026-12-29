@@ -199,11 +199,11 @@ test('Escape with no modal open, or another key, does nothing', () => {
   assert.deepEqual(closed, []);
 });
 
-test('the panel host places panels with modal.js, the renderer closes one on Escape, and only #panels counts for has-panels', async () => {
-  const renderer = await readFile(new URL('../web/renderer.js', import.meta.url), 'utf8');
+test('the panel host places panels with modal.js, the app closes one on Escape, and only #panels counts for has-panels', async () => {
+  const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
   const panels = await readFile(new URL('../web/panels.js', import.meta.url), 'utf8');
-  assert.match(renderer, /import \{ closeTopmostOnEscape \} from '\.\/modal\.js'/);
-  assert.ok(renderer.includes("document.addEventListener('keydown', (event) => closeTopmostOnEscape(document, event, (kind) => panels.close(kind)))"));
+  assert.match(app, /import \{ closeTopmostOnEscape \} from '\.\/modal\.js'/);
+  assert.ok(app.includes("document.addEventListener('keydown', (event) => closeTopmostOnEscape(document, event, (kind) => panels.close(kind)))"));
   assert.ok(panels.includes('placeSurface(document, null, entry.kind, aside, one.close)'), 'a panel is placed with placeSurface');
   assert.ok(panels.includes("classList.toggle('has-panels', column.childElementCount > 0)"));
 });

@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { validateComponents } from '../src/a2ui/catalog.ts';
-import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { ISSUE_NOT_A_NUMBER, searchFilters } from '../src/agents/actions/langfuse.ts';
 import { APP_SURFACE, LANGFUSE_SURFACE, READING_LANGFUSE, TRACE_TREE_SURFACE } from '../src/agents/dashboard.ts';
+import type { OpenState } from '../src/agents/open-state.ts';
 import { promptStatus } from '../src/agents/prompts.ts';
 import { langfuseOf } from '../src/agents/runtime.ts';
-import { appComponents } from '../src/agents/views/app.ts';
 import { refusedRequest } from '../src/core/failures.ts';
 import { LANGFUSE_SEARCH_FIRST, NO_TRACES, promptRows } from '../src/agents/views/data.ts';
-import { langfuseComponents } from '../src/agents/views/panels.ts';
 import { LANGFUSE_OFF, panelReads, webCommand } from '../src/langfuse-commands.ts';
 import type { WebOptions } from '../src/langfuse-commands.ts';
 import type { Observation, RootQuery } from '../src/langfuse-read.ts';
@@ -71,7 +69,7 @@ type Panel = {
   links: { state: string; text: string };
 };
 
-const statusOf = (surfaces: Surfaces): string => (surfaces.data(APP_SURFACE) as { status: string }).status;
+const statusOf = (state: OpenState): string => (state.data(APP_SURFACE) as { status: string }).status;
 const refused = (reason: string): string => refusedRequest({ outcome: 'nothing' }, { reason }).text;
 /** Who wrote each Activity line with exactly this text. */
 const entriesOf = (store: ReturnType<typeof workspace>['store'], text: string): string[] => store.activity().filter((e) => e.message === text).map((e) => e.agent);
@@ -85,25 +83,24 @@ function space(reader: FakeLangfuseReader = new FakeLangfuseReader(), options: {
   const fake = new RecordingLangfuse();
   const ws = workspace({ langfuse: fake, reader, github: options.github });
   ws.dashboard.setTraceReads(panelReads(reader, () => REPO, options.timeoutMs ?? 2000));
-  const panel = (): Panel => ws.surfaces.data(LANGFUSE_SURFACE) as Panel;
+  const panel = (): Panel => ws.state.data(LANGFUSE_SURFACE) as Panel;
   return { ...ws, fake, reader, panel, markdown: (actions = false) => written(ws, LANGFUSE_SURFACE, { actions }) };
 }
 
 const urlOf = async (reader: FakeLangfuseReader, options: WebOptions): Promise<string> => (await webCommand(reader, REPO, options)).url!;
 
 test('the header has a Langfuse button that opens the panel; with Langfuse off the panel holds only LANGFUSE_OFF', async () => {
-  const { store, act, surfaces, dashboard } = workspace();
-  const header = appComponents({ store, admin: false, apiKeySet: false });
-  assert.deepEqual(validateComponents(header, { requireRoot: true }), []);
-  assert.deepEqual(header.find((c) => c.id === 'langfuse_button')!.action, { event: { name: 'langfuse.open', context: {} } });
-  for (const on of [true, false]) assert.deepEqual(validateComponents(langfuseComponents(on), { requireRoot: true }), []);
+  const { store, act, state, dashboard } = workspace();
+  const web = (name: string): string => readFileSync(new URL(`../web/${name}`, import.meta.url), 'utf8');
+  assert.ok(web('header.js').includes("panelButton('langfuse_button', paragraph('body', 'Langfuse'), 'langfuse'),"));
+  assert.ok(web('panel-views.js').includes("panel.act('langfuse_search', 'langfuse.open', {});"));
 
   await act('langfuse.open');
-  assert.ok(surfaces.has(LANGFUSE_SURFACE));
+  assert.ok(state.has(LANGFUSE_SURFACE));
   // The sentence is plain text: the Markdown render escapes its underscores.
   assert.equal(written({ store, dashboard }, LANGFUSE_SURFACE), LANGFUSE_OFF.replace(/_/g, '\\_'));
   await act('langfuse.traces', { issue: '7' });
-  assert.equal(statusOf(surfaces), `⚠ ${refused(LANGFUSE_OFF)}`);
+  assert.equal(statusOf(state), `⚠ ${refused(LANGFUSE_OFF)}`);
   assert.deepEqual(entriesOf(store, refused(LANGFUSE_OFF)), ['langfuse']);
 });
 
@@ -111,7 +108,7 @@ test('with Langfuse on, opening the panel shows the rows of langfuse status and 
   const s = space();
   s.fake.prompts.set('agent-mut/planner', { text: 'Plan.', version: 4, type: 'text' });
   await s.act('langfuse.open');
-  assert.ok(s.surfaces.has(LANGFUSE_SURFACE));
+  assert.ok(s.state.has(LANGFUSE_SURFACE));
   const status = await promptStatus(s.store, langfuseOf(s.runtime.context));
   assert.deepEqual(s.panel().prompts, { state: '', rows: promptRows(status) });
   assert.deepEqual(s.panel().prompts.rows, [
@@ -142,7 +139,7 @@ test('Create missing prompts creates only the missing ones, leaves the others as
     s.panel().prompts.rows.map((row) => row.source),
     ['local instructions (the Langfuse prompt agent-mut/planner v4 differs)', 'Langfuse agent-mut/spec-writer v1'],
   );
-  assert.match(statusOf(s.surfaces), /^Created 1 missing prompt;/);
+  assert.match(statusOf(s.state), /^Created 1 missing prompt;/);
 });
 
 test('a member who presses Create missing prompts is refused and nothing is created', async () => {
@@ -154,7 +151,7 @@ test('a member who presses Create missing prompts is refused and nothing is crea
   await s.act('langfuse.push');
   assert.deepEqual(s.fake.created, []);
   assert.equal(s.panel().push, '');
-  assert.match(statusOf(s.surfaces), /^⚠ The action was not allowed\./);
+  assert.match(statusOf(s.state), /^⚠ The action was not allowed\./);
   // Reading stays open to a member.
   await s.act('langfuse.traces', { issue: '7' });
   assert.equal(s.reader.queries.length, 1);
@@ -178,7 +175,7 @@ test('Search with an issue and a run shows the newest 20 traces, newest first, a
   const links = [`[Open Langfuse](${await urlOf(s.reader, {})})`, `[Open the run](${await urlOf(s.reader, { run: 'r1' })})`, `[Open the session of issue #7](${await urlOf(s.reader, { issue: 7 })})`];
   assert.deepEqual(s.panel().links, { state: '', text: links.join(' · ') });
   // The answer of the action, which `agent-mut act langfuse.traces` prints.
-  assert.equal(statusOf(s.surfaces), state);
+  assert.equal(statusOf(s.state), state);
   assert.equal((await runAndReport(s.runtime, { name: 'langfuse.traces', context: { issue: '121' } })).status, NO_TRACES);
   assert.deepEqual(s.panel().traces, { state: NO_TRACES, rows: [] });
   assert.deepEqual(s.panel().links.text, [links[0], `[Open the session of issue #121](${await urlOf(s.reader, { issue: 121 })})`].join(' · '));
@@ -207,7 +204,7 @@ test('a non-numeric Issue shows a message and reads nothing; empty fields and "A
   for (const issue of ['abc', '12.5', '0', '-3']) {
     await s.act('langfuse.traces', { issue });
     assert.deepEqual(s.panel().traces, { state: refused(ISSUE_NOT_A_NUMBER), rows: [] }, issue);
-    assert.equal(statusOf(s.surfaces), `⚠ ${refused(ISSUE_NOT_A_NUMBER)}`, issue);
+    assert.equal(statusOf(s.state), `⚠ ${refused(ISSUE_NOT_A_NUMBER)}`, issue);
   }
   assert.deepEqual(entriesOf(s.store, refused(ISSUE_NOT_A_NUMBER)), ['langfuse', 'langfuse', 'langfuse', 'langfuse']);
   assert.equal(s.reader.queries.length, 0);
@@ -243,7 +240,7 @@ test('a push that creates one prompt and not another is one partial failure that
   await s.act('langfuse.push');
   const failed =
     'Part of the request was not made. agent-mut/planner: not created, Langfuse did not take it. This change was made: created the prompt agent-mut/spec-writer. Ask again for the rest.';
-  assert.equal(statusOf(s.surfaces), `⚠ ${failed}`);
+  assert.equal(statusOf(s.state), `⚠ ${failed}`);
   assert.deepEqual(entriesOf(s.store, failed), ['langfuse']);
   assert.ok(s.store.activity().every((e) => !e.message.includes('marker-7f3a')));
 });
@@ -263,13 +260,13 @@ test('a reader that fails with a key in its error shows TRACES_UNREADABLE, and n
   await s.act('langfuse.traces', { issue: '7', run: 'r1' });
   assert.deepEqual(s.panel().traces, { state: failed, rows: [] });
   assert.deepEqual(s.panel().links, { state: failed, text: '' });
-  assert.equal(statusOf(s.surfaces), `⚠ ${failed}`);
+  assert.equal(statusOf(s.state), `⚠ ${failed}`);
   assert.deepEqual(entriesOf(s.store, failed), ['langfuse']);
   assert.ok(serverLog.some((line) => line.includes('Langfuse answered 401')), 'the raw error is in the server log');
   assert.ok(serverLog.every((line) => !line.includes(SECRET)), 'without the key');
   assert.ok(s.store.activity().every((e) => !e.message.includes('Langfuse answered 401')));
   await s.act('langfuse.push');
-  for (const output of [JSON.stringify(s.surfaces.data(LANGFUSE_SURFACE)), s.markdown(), s.markdown(true), statusOf(s.surfaces)]) {
+  for (const output of [JSON.stringify(s.state.data(LANGFUSE_SURFACE)), s.markdown(), s.markdown(true), statusOf(s.state)]) {
     for (const leak of [SECRET, PUBLIC, '401']) assert.ok(!output.includes(leak), `${leak} in ${output}`);
   }
 });
@@ -281,7 +278,7 @@ test('a reader slower than the time limit shows TRACES_SLOW, not TRACES_UNREADAB
   assert.deepEqual(entriesOf(s.store, SLOW), []);
   await s.act('langfuse.traces', { issue: '7', showCost: true });
   assert.deepEqual(s.panel().traces, { state: SLOW, rows: [] });
-  assert.equal(statusOf(s.surfaces), `⚠ ${SLOW}`);
+  assert.equal(statusOf(s.state), `⚠ ${SLOW}`);
   assert.deepEqual(entriesOf(s.store, SLOW), ['langfuse']);
 });
 
@@ -292,7 +289,7 @@ test('a push that Langfuse does not take is one failure, shown and logged once',
   await s.act('langfuse.push');
   const failed =
     'Langfuse could not be reached. agent-mut/planner: skipped, Langfuse could not be reached, so it is not known whether the prompt exists. agent-mut/spec-writer: skipped, Langfuse could not be reached, so it is not known whether the prompt exists. Nothing was changed. Check your network connection and try again.';
-  assert.equal(statusOf(s.surfaces), `⚠ ${failed}`);
+  assert.equal(statusOf(s.state), `⚠ ${failed}`);
   assert.deepEqual(entriesOf(s.store, failed), ['langfuse']);
   assert.equal(s.panel().prompts.state, UNREACHED);
   // The read after the push uses the push's client: it adds no line of its own.
@@ -322,7 +319,7 @@ test('an answer for a panel that was searched again, or closed, does not change 
   const late = s.act('langfuse.traces', { issue: '7' });
   await until(() => s.panel().traces.state === READING_LANGFUSE);
   await s.act('surface.close', { surfaceId: LANGFUSE_SURFACE });
-  assert.equal(s.surfaces.has(LANGFUSE_SURFACE), false);
+  assert.equal(s.state.has(LANGFUSE_SURFACE), false);
   reader.gate = undefined;
   await s.act('langfuse.open');
   release();
@@ -337,8 +334,8 @@ test('Show the tree on a trace row opens the existing trace tree panel', async (
   await s.act('langfuse.traces', { issue: '7' });
   assert.ok(s.markdown(true).includes('spec.tree {"trace":"t24"}'));
   await s.act('spec.tree', { trace: s.panel().traces.rows[0]!.traceId! });
-  assert.ok(s.surfaces.has(TRACE_TREE_SURFACE));
-  assert.equal((s.surfaces.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text, '');
+  assert.ok(s.state.has(TRACE_TREE_SURFACE));
+  assert.equal((s.state.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text, '');
 });
 
 const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));

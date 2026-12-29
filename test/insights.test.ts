@@ -2,11 +2,8 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { validateComponents } from '../src/a2ui/catalog.ts';
-import { surfacesOf } from '../src/a2ui/markdown.ts';
-import { Builder } from '../src/a2ui/protocol.ts';
 import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
-import { INSIGHTS_EMPTY, insightsSections, insightsTab, insightsText } from '../src/agents/views/insights.ts';
+import { INSIGHTS_EMPTY, insightsSections, insightsText } from '../src/agents/views/insights.ts';
 import { costText, insights, median, reasonKey, stepsPerDayChart, utcDays } from '../src/core/insights.ts';
 import { appendLedgerLine, ledgerPath } from '../src/core/ledger.ts';
 import type { CallEntry, LedgerEntry, StepEntry } from '../src/core/ledger.ts';
@@ -184,11 +181,6 @@ test('an empty period, and a period with calls only', () => {
 test('the chart source is valid for one day and for 30 days', () => {
   for (const perDay of [insights([step(H)], { since: NOW - 2 * H, now: NOW }).perDay, insights(fixture(), { now: NOW }).perDay]) {
     const source = stepsPerDayChart(perDay);
-    const components = [
-      { id: 'root', component: 'Card', child: 'chart' },
-      { id: 'chart', component: 'Mermaid', title: 'Steps per day', source },
-    ];
-    assert.deepEqual(validateComponents(components, { requireRoot: true }), []);
     assert.match(source, /^xychart-beta\n/);
     const labels = /x-axis \[(.*)\]/.exec(source)![1]!.split(', ');
     const bars = /bar \[(.*)\]/.exec(source)![1]!.split(', ');
@@ -208,7 +200,7 @@ interface InsightsView {
   empty: Array<{ text: string }>;
   sections: Array<{ title: string; lines: Array<{ text: string }>; links: Array<{ text: string; id: string }>; charts: Array<{ source: string }> }>;
 }
-const view = (space: ReturnType<typeof workspace>): InsightsView => (space.surfaces.data(APP_SURFACE) as unknown as { insights: InsightsView }).insights;
+const view = (space: ReturnType<typeof workspace>): InsightsView => (space.state.data(APP_SURFACE) as unknown as { insights: InsightsView }).insights;
 const tabMarkdown = (space: ReturnType<typeof workspace>): string =>
   written(space, APP_SURFACE, { tab: 'insights' });
 const stepsLine = (space: ReturnType<typeof workspace>): string => view(space).sections[0]!.lines[0]!.text;
@@ -227,11 +219,6 @@ test('the tab shows the six sections for a ledger with steps, and the empty sent
   const markdown = tabMarkdown(space);
   assert.match(markdown, /^## Insights$/m);
   for (const title of ['Totals', 'Per agent', 'Per spec', 'What went wrong', 'Lead time', 'Steps per day']) assert.match(markdown, new RegExp(`#### ${title}`));
-  const components = surfacesOf(space.surfaces.snapshot()).find((v) => v.surfaceId === APP_SURFACE)!.components;
-  assert.deepEqual(validateComponents(components, { requireRoot: true }), []);
-  const ui = new Builder('t');
-  insightsTab(ui);
-  assert.deepEqual(validateComponents(ui.components), []);
 });
 
 test('the tab opens on "7 days", and another period changes the figures', async () => {
@@ -252,7 +239,7 @@ test('the tab opens on "7 days", and another period changes the figures', async 
   assert.equal(stepsLine(space), 'Steps: 1');
   await space.act('insights.period', { period: ['year'] });
   const refused = 'The request was refused. Pick a period: 24h, 7d, 30d, all. Nothing was changed. Check what you asked for and try again.';
-  assert.equal((space.surfaces.data(APP_SURFACE) as unknown as { status: string }).status, `⚠ ${refused}`);
+  assert.equal((space.state.data(APP_SURFACE) as unknown as { status: string }).status, `⚠ ${refused}`);
   assert.equal(space.store.activity().filter((entry) => entry.message === refused).length, 1);
   assert.deepEqual(view(space).period, ['24h']);
 });
@@ -281,7 +268,7 @@ test('pressing a spec in the per-spec section opens it, shown by its title', asy
   assert.match(links[1]!.text, /^#8: /);
   await space.act('spec.open', { id: links[0]!.id });
   assert.equal(space.dashboard.editingSpec, spec.id);
-  assert.ok(space.surfaces.has(EDITOR_SURFACE));
+  assert.ok(space.state.has(EDITOR_SURFACE));
 });
 
 // ---------------------------------------------------------------------------

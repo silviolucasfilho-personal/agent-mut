@@ -107,11 +107,11 @@ test('a member refused in steps of the Ask box keeps the reply, with the no-perm
     { op: 'setFlow', columns: [{ title: 'Only' }] },
     { op: 'saveAgent', name: 'helper', description: 'Helps.', instructions: 'Help.' },
   ];
-  const { store, surfaces, runtime } = workspace({ github: team('carol'), llm: new FakeLlm([{ reply: 'Tried.', operations }]) });
+  const { store, state, runtime } = workspace({ github: team('carol'), llm: new FakeLlm([{ reply: 'Tried.', operations }]) });
   const answers: unknown[][] = [];
   await runtime.dispatch({ name: 'assistant.prompt', context: { prompt: 'one column and a helper' } }, (applied, failure) => answers.push([applied, failure]));
   assert.deepEqual(answers, [[false, text]]);
-  assert.equal((surfaces.data('app') as { status: string }).status, `⚠ Tried. (2 step failed: ${text})`);
+  assert.equal((state.data('app') as { status: string }).status, `⚠ Tried. (2 step failed: ${text})`);
   assert.equal(store.activity().filter((entry) => entry.message === text).length, 2);
 });
 

@@ -25,8 +25,8 @@ function numbered() {
   const { id } = space.store.createSpec({ title: 'Login', body: 'v1', issue: 12 });
   assert.equal(id, 's7');
   const spec = () => space.store.getSpec(id)!;
-  const status = () => (space.surfaces.data(APP_SURFACE) as { status: string }).status;
-  const editor = () => (space.surfaces.data(EDITOR_SURFACE) as any).spec;
+  const status = () => (space.state.data(APP_SURFACE) as { status: string }).status;
+  const editor = () => (space.state.data(EDITOR_SURFACE) as any).spec;
   return { ...space, id, other: other.id, spec, status, editor };
 }
 

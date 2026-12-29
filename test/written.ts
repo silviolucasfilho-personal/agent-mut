@@ -1,5 +1,5 @@
 // A surface of a workspace as `agent-mut render` writes it, from the workspace's state (src/markdown/), for tests that
-// check what a harness reads. The converter of the A2UI surfaces takes no part.
+// check what a harness reads.
 
 import assert from 'node:assert/strict';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';

@@ -38,7 +38,7 @@ function write(storage, key, value) {
 
 /**
  * `storage` with the repository name added to each key, so that a port that another project used before does not
- * bring its chat along. The renderer reaches every `agent-mut.chat.*` key through it.
+ * bring its chat along. The page reaches every `agent-mut.chat.*` key through it.
  */
 export function projectStorage(storage, repo) {
   const keyed = (key) => `${key}:${repo}`;
@@ -97,7 +97,7 @@ const STICK_SLACK = 8;
  * `entry.history` whether the list of earlier conversations is open.
  *
  * A control that a failure can stand beside names its item in its own id, which is what the place of a panel's action
- * is made of (see `panelAct` of renderer.js).
+ * is made of (see `panelAct` of app.js).
  */
 export function chatPanel({ el, drafts, storage, openAgent, windowId }, panel) {
   const { entry } = panel;

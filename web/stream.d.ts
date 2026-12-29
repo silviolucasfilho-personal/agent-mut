@@ -1,16 +1,10 @@
-export const STREAM_URL: string;
 export const LOCK_NAME: string;
 export const CHANNEL_NAME: string;
 
 export type StreamStatus = 'open' | 'error';
 
-/** What the tabs post on the BroadcastChannel `agent-mut-stream`. */
-export type ChannelMessage =
-  | { type: 'message'; data: string }
-  | { type: 'status'; status: StreamStatus }
-  | { type: 'hello' }
-  | { type: 'snapshot'; messages: unknown[] }
-  | { type: 'api'; data: string };
+/** What the leader posts on the BroadcastChannel `agent-mut-state`. */
+export type ChannelMessage = { type: 'event'; data: string } | { type: 'status'; status: StreamStatus };
 
 export interface StreamSource {
   onopen: ((event: unknown) => void) | null;
@@ -34,16 +28,11 @@ export interface StreamDeps {
   BroadcastChannel?: (new (name: string) => StreamChannel) | undefined;
   locks?: StreamLocks | undefined;
   target: { addEventListener(type: string, listener: (event: any) => void): void };
-  onMessage(data: string): void;
+  url(): string;
+  onEvent(data: string): void;
   onStatus(status: StreamStatus, own: boolean): void;
-  getSnapshot(): unknown[];
-  /** The state stream of the JSON API, held by the same tab. */
-  api?: {
-    url(): string;
-    onEvent(data: string): void;
-    failed(): Promise<void>;
-    wait(attempt: number): Promise<void>;
-  };
+  failed(): Promise<void>;
+  wait(attempt: number): Promise<void>;
 }
 
-export function startStream(deps: StreamDeps): { stop(): void; reopenApi(): void };
+export function startStream(deps: StreamDeps): { stop(): void; reopen(): void };

@@ -170,7 +170,7 @@ test('an old answer that had a screen shows its text or the standard wording, an
   await withBrowser([server.stop], async (browser) => {
     const tab = await open(browser, server.url);
     const noScreen = async (): Promise<void> => {
-      assert.equal(server.app.surfaces.ids().some((id) => id.startsWith('gen_')), false);
+      assert.equal(server.app.state.ids().some((id) => id.startsWith('gen_')), false);
       assert.equal(await tab.run(`!!document.querySelector('[data-surface-type^="gen_"]')`), false);
       assert.equal(await tab.run(`document.body.textContent.includes('A generated screen')`), false);
       assert.equal(await tab.run(`[...document.querySelectorAll('button')].some((node) => /save (as )?screen|open screen/i.test(node.textContent))`), false);

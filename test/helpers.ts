@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { TRACE_SOCKET_ENV, TRACE_TOKEN_ENV } from '../src/agents/trace-definitions.ts';
-import { Surfaces } from '../src/a2ui/surfaces.ts';
+import { OpenState } from '../src/agents/open-state.ts';
 import { builtinAgents } from '../src/agents/builtin.ts';
 import { Dashboard } from '../src/agents/dashboard.ts';
 import type { ChecksOptions } from '../src/agents/checks.ts';
@@ -755,17 +755,17 @@ export function traceServer(socketPath: string, token: string, base: NodeJS.Proc
 
 export function workspace(options: { llm?: Llm; github?: GitHub; dir?: string; lookup?: ProgramLookup; checks?: ChecksOptions; langfuse?: Langfuse; reader?: LangfuseReader; apiKeySet?: boolean } = {}) {
   const store = new Store(options.dir ?? tempProject());
-  const surfaces = new Surfaces();
-  const dashboard = new Dashboard(store, surfaces, 'test');
+  const state = new OpenState();
+  const dashboard = new Dashboard(store, state, 'test');
   dashboard.apiKeySet = options.apiKeySet ?? false;
   const llm = options.llm ?? new FakeLlm();
   const runtime = new Runtime(
-    { store, surfaces, dashboard, llm, github: options.github, lookup: options.lookup ?? anyProgram, checks: options.checks, langfuse: options.langfuse, reader: options.reader, apiKeySet: options.apiKeySet ?? false },
+    { store, dashboard, llm, github: options.github, lookup: options.lookup ?? anyProgram, checks: options.checks, langfuse: options.langfuse, reader: options.reader, apiKeySet: options.apiKeySet ?? false },
     builtinAgents,
   );
   dashboard.start();
   const act = (name: string, context: Record<string, unknown> = {}) => runtime.dispatch({ name, context: context as never });
-  return { store, surfaces, dashboard, runtime, act };
+  return { store, state, dashboard, runtime, act };
 }
 
 // Taken when this module loads, so that a test that mocks the timers does not change how settle() and until() wait.

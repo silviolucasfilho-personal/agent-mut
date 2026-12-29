@@ -1,0 +1,11 @@
+## Steps
+
+**Spec:** _An issue number (121 or #121) or a card id (s62)_ · [Apply → `steps.filter {"spec":"","agent":{"@path":"/stepsFilter/agent"},"outcome":{"@path":"/stepsFilter/outcome"},"run":{"@path":"/stepsFilter/run"}}`] · [Clear filters → `steps.clear {}`]
+
+**Agent:** ◉ All → `steps.filter {"spec":"","agent":{"@path":"/stepsFilter/agent"},"outcome":{"@path":"/stepsFilter/outcome"},"run":{"@path":"/stepsFilter/run"}}`
+
+**Outcome:** ◉ All → `steps.filter {"spec":"","agent":{"@path":"/stepsFilter/agent"},"outcome":{"@path":"/stepsFilter/outcome"},"run":{"@path":"/stepsFilter/run"}}`
+
+**Run:** ◉ All → `steps.filter {"spec":"","agent":{"@path":"/stepsFilter/agent"},"outcome":{"@path":"/stepsFilter/outcome"},"run":{"@path":"/stepsFilter/run"}}`
+
+No step has been recorded yet. Steps are recorded from the first start of a workspace that has the step ledger; earlier work is in the Activity tab (the newest 200 lines) and, with Langfuse connected, in the Langfuse panel.

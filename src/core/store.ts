@@ -6,7 +6,6 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Component } from '../a2ui/protocol.ts';
 import { harnessById, harnessSetting } from '../agents/harness.ts';
 import { readMark, readSeen } from './conflict.ts';
 import type { Mark, Seen } from './conflict.ts';
@@ -27,7 +26,7 @@ import type { HumanQuestions } from './questions.ts';
 import { dependencyEntries } from './select.ts';
 import type { Progress } from './progress.ts';
 
-/** The surfaces hear of a spec's progress at most once in this many ms; the last report of the interval is sent at its end. */
+/** The interface hears of a spec's progress at most once in this many ms; the last report of the interval is sent at its end. */
 export const PROGRESS_INTERVAL_MS = 1000;
 
 /** A pull request linked to a spec's issue, as the last sync saw it. Read-only in agent-mut. */
@@ -278,10 +277,10 @@ export interface ChatSummary {
   time: string;
 }
 
-/** A screen that an earlier version of the chat rendered: its button's title and its A2UI components. */
+/** A screen that an earlier version of the chat rendered: its button's title and its components, kept as they are. */
 export interface ChatScreen {
   title: string;
-  components: Component[];
+  components: unknown[];
 }
 
 /**
@@ -331,7 +330,7 @@ const chatScreenOf = (raw: unknown): ChatScreen | undefined => {
   const { title, components } = raw as Record<string, unknown>;
   if (typeof title !== 'string' || !Array.isArray(components) || components.length === 0) return undefined;
   if (!components.every((c) => c !== null && typeof c === 'object' && !Array.isArray(c))) return undefined;
-  return { title, components: components as Component[] };
+  return { title, components };
 };
 
 /** A stored context, or undefined when it is not one. */

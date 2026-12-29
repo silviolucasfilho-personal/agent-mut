@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { conflictData } from '../src/agents/views/data.ts';
 import { HUMAN_LABEL } from '../src/core/flow.ts';
-import { applyUpdate } from '../web/redraw.js';
+import { createDrafts } from '../web/drafts.js';
 import { markOlderSave } from '../src/core/conflict.ts';
 import { Store } from '../src/core/store.ts';
 import type { Spec } from '../src/core/store.ts';
@@ -196,7 +196,7 @@ test('the panel offers Keep mine for a damaged block, a saved field replaces it,
   await github.editIssue(issue().number, { body: `v1\n\n${DAMAGED}` });
   await syncAll(space.store, github);
   await space.act('spec.open', { id });
-  const editor = space.surfaces.data('spec_editor') as any;
+  const editor = space.state.data('spec_editor') as any;
   assert.deepEqual([editor.spec.body, editor.spec.damaged.length], ['v1', 1]);
 
   await space.act('spec.save', { id, title: 'Login', dependencies: [other.id] });
@@ -360,7 +360,7 @@ async function openPanel() {
   await syncAll(space.store, github);
   assert.deepEqual(spec().theirs?.fields, ['dependencies']);
   await space.act('spec.open', { id });
-  const editor = () => (space.surfaces.data('spec_editor') as any).spec;
+  const editor = () => (space.state.data('spec_editor') as any).spec;
   // The text changes on the issue alone; the open panel keeps the spec, so it is not pulled.
   await github.editIssue(number, { body: joinIssueBody('v2', { dependencies: [9] }, true) });
   await syncAll(space.store, github, { keep: (kept) => kept === id });
@@ -375,13 +375,13 @@ test('"Keep mine" with the panel open: an untouched editor shows the stored text
   await settle();
   const after = t.editor();
   assert.deepEqual([t.spec().body, after.body, after.loaded.body, after.taken > (before.taken ?? 0)], ['v2', 'v2', 'v2', true]);
-  // As the renderer does: a panel that held typed text keeps it, with what it had loaded; an untouched one shows the new text.
-  const reload = (held: object) => {
-    const surface = { components: new Map(), data: { spec: held } };
-    applyUpdate(surface, { updateDataModel: { path: '/spec', value: after } });
-    return (surface.data as any).spec;
-  };
-  assert.deepEqual([reload({ ...before, body: 'typed' }).body, reload({ ...before, body: 'typed' }).loaded.body, reload(before).body], ['typed', 'v1', 'v2']);
+  // As the spec panel does: what was typed stays a draft over the new text, with what it was typed against.
+  const saved = (spec: { title: string; body: string }) => ({ base: { title: spec.title, body: spec.body }, fields: { title: spec.title, body: spec.body } });
+  const drafts = createDrafts({ getItem: () => null, setItem: () => {} });
+  drafts.edit(`spec:${t.id}`, saved(before).base, { title: before.title, body: 'typed' });
+  assert.equal(drafts.read(`spec:${t.id}`, saved(after)), false);
+  const draft = drafts.get(`spec:${t.id}`)!;
+  assert.deepEqual([draft.value.body, draft.base.body, drafts.status(`spec:${t.id}`, saved(after))], ['typed', 'v1', 'changed']);
 });
 
 test('"Keep mine" is refused while a dependency picked in the panel is not saved', async () => {
@@ -389,7 +389,7 @@ test('"Keep mine" is refused while a dependency picked in the panel is not saved
   const other = t.store.createSpec({ title: 'Other', body: '' });
   await t.act('spec.depAdd', { id: t.id, dep: other.id });
   await t.act('spec.keepMine', { id: t.id, title: 'Login', body: 'v1', loaded: { title: 'Login', body: 'v1' } }).catch(() => undefined);
-  assert.match((t.surfaces.data('spec_editor') as any).conflictNote, /Save or drop the dependency changes first/);
+  assert.match((t.state.data('spec_editor') as any).conflictNote, /Save or drop the dependency changes first/);
   assert.deepEqual([t.spec().theirs?.fields, t.spec().body], [['dependencies'], 'v1']);
   await t.act('spec.depRemove', { id: t.id, dep: other.id });
   await t.act('spec.keepMine', { id: t.id, title: 'Login', body: 'v1', loaded: { title: 'Login', body: 'v1' } });

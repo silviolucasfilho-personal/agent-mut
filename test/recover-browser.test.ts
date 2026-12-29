@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { Store } from '../src/core/store.ts';
 import { STALE_PAGE } from '../src/server.ts';
-import { CONNECTION_LOST, UNEXPECTED } from '../web/failures.js';
+import { CONNECTION_LOST } from '../web/failures.js';
 import { CHAT, FIELD, SELECTED, closeChat, drawnAgain, listen, markApp, open, openChat, select, sendChat, serve, skip, sleep, stop, withBrowser } from './browser.ts';
 import type { Tab } from './browser.ts';
 import { FakeLlm, tempProject, until } from './helpers.ts';
@@ -22,7 +22,7 @@ const wrapFetch = (tab: Tab, handle: string): Promise<unknown> =>
     const real = window.fetch.bind(window);
     window.posted = [];
     window.fetch = (url, options) => {
-      const action = url === '/a2ui/message' ? JSON.parse(options.body).action : undefined;
+      const action = url === '/api/message' ? JSON.parse(options.body).action : undefined;
       if (action) window.posted.push(action);
       return (${handle})(real, url, options, action);
     };
@@ -43,7 +43,7 @@ const openSpec = async (server: Awaited<ReturnType<typeof serve>>, tab: Tab, id:
   await tab.run(`document.querySelector('.board-host [data-card="${id}"]').click()`);
   // There once the spec is read: a close before that names no spec.
   await tab.wait(`${SPEC}?.querySelector('[data-key="spec_archive|"]')`);
-  await until(() => server.app.surfaces.has('spec_editor'));
+  await until(() => server.app.state.has('spec_editor'));
 };
 const closeSpec = (tab: Tab): Promise<unknown> => tab.run(`${SPEC}.querySelector('.panel-close').click()`);
 const chatSaid = (dir: string, text: string): boolean => new Store(dir).chatMessages().some((message) => message.text === text);
@@ -75,7 +75,7 @@ test('a click that waits for a pending close keeps the start id it was made in',
     await sleep(1000);
 
     assert.equal(await tab.run(`window.posted.find((action) => action.name === 'doctor.run').startId === window.posted[0].startId`), true);
-    assert.equal(server.app.surfaces.has('health'), false, 'nothing was done');
+    assert.equal(server.app.state.has('health'), false, 'nothing was done');
   });
 });
 
@@ -100,13 +100,13 @@ test('a refused or failed close stays closed through recovery, a restart and a r
         await drawnAgain(tab);
         await sleep(500);
         assert.equal(await tab.run(`!${SPEC}`), true, `${mode}: closed after the recovery`);
-        assert.equal(server.app.surfaces.has('spec_editor'), true, `${mode}: the server has not closed it`);
+        assert.equal(server.app.state.has('spec_editor'), true, `${mode}: the server has not closed it`);
       };
 
       // A reload while the server still has the panel: the close is sent again.
       await closeThatIsNotTaken();
       await reload();
-      await until(() => !server.app.surfaces.has('spec_editor'));
+      await until(() => !server.app.state.has('spec_editor'));
       assert.equal(await tab.run(`!${SPEC}`), true);
 
       // A restart, then a reload.
@@ -120,7 +120,7 @@ test('a refused or failed close stays closed through recovery, a restart and a r
       await reload();
       await sleep(500);
       assert.equal(await tab.run(`!${SPEC}`), true);
-      assert.equal(server.app.surfaces.has('spec_editor'), false);
+      assert.equal(server.app.state.has('spec_editor'), false);
       // It can be opened again.
       await openSpec(server, tab, id);
     });
@@ -160,11 +160,11 @@ test("a panel's own Close button closes it at once, also when the server does no
     await drawnAgain(tab);
     await sleep(500);
     assert.equal(await tab.run(`!${ARCHIVE} && !${SPEC}`), true);
-    assert.equal(server.app.surfaces.has('spec_editor'), true);
+    assert.equal(server.app.state.has('spec_editor'), true);
     await tab.run('window.marker = 1');
     await tab.navigate(server.url);
     await tab.wait(`window.marker === undefined && document.querySelector('#app [role=tablist]')`);
-    await until(() => !server.app.surfaces.has('spec_editor'));
+    await until(() => !server.app.state.has('spec_editor'));
     assert.equal(await tab.run(`!${ARCHIVE} && !${SPEC}`), true);
 
     // The server is stopped.
@@ -224,7 +224,7 @@ test('a slow answer that is in time starts no recovery', { skip, timeout: 60_000
   });
 });
 
-// The first tab holds the stream; the second gets its messages from it.
+// The first tab holds the stream; the second gets its events from it.
 test('a second tab notices a restart without a click', { skip, timeout: 60_000 }, async () => {
   const dir = tempProject();
   let server = await serve(dir);
@@ -333,15 +333,6 @@ test('a server that does not answer is said, the page is kept, and it recovers w
     await until(() => chatSaid(dir, 'waiting'), { timeoutMs: 10_000 });
     assert.equal(await tab.run(SELECTED), 'Flow');
     assert.equal(await tab.run('window.marker'), 1);
-  });
-});
-
-test('an update of a surface the page does not have is said', { skip, timeout: 60_000 }, async () => {
-  const server = await serve(tempProject());
-  await withBrowser([() => server.stop()], async (browser) => {
-    const tab = await open(browser, server.url);
-    server.app.surfaces.emit('message', { version: '1.0', updateDataModel: { surfaceId: 'ghost', path: '/', value: {} } });
-    await tab.wait(note(UNEXPECTED));
   });
 });
 

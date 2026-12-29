@@ -31,10 +31,9 @@ import { connectProject, describeReport, syncAll } from '../github/sync.ts';
 import { flushOutbox } from '../github/outbox.ts';
 import { createApp, runAndReport } from '../server.ts';
 import type { ActionReport, App } from '../server.ts';
-import { resolveRefs, surfacesOf } from '../a2ui/markdown.ts';
-import type { SurfaceView } from '../a2ui/markdown.ts';
-import { getPointer } from '../a2ui/protocol.ts';
-import type { Json, JsonObject } from '../a2ui/protocol.ts';
+import { getPointer, resolveRefs } from '../core/json.ts';
+import type { Json, JsonObject } from '../core/json.ts';
+import type { OpenEntry } from '../agents/open-state.ts';
 import { ANSWER_SURFACE, APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE } from '../agents/dashboard.ts';
 import { showHealth } from '../agents/actions/doctor.ts';
 import { openLangfusePanel } from '../agents/actions/langfuse.ts';
@@ -434,11 +433,10 @@ export async function specNew(ctx: CommandContext): Promise<number> {
 export async function render(ctx: CommandContext): Promise<number> {
   const { values, port, store, github, langfuse, langfuseReader, newLlm } = ctx;
   const local = (): App => createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse });
-  const read = (app: App): LiveWorkspace => ({ messages: app.surfaces.snapshot(), view: app.view() });
+  const read = (app: App): LiveWorkspace => ({ open: app.state.all(), view: app.view() });
   let shown: LiveWorkspace;
-  // The surfaces that are printed (all without it), and those of `shown`, whose data `--data` reads.
+  // The surfaces that are printed (all without it).
   let only: string[] | undefined;
-  let views: SurfaceView[];
   let source: string;
   let history: string | undefined;
   // `--file` shows one Markdown file in the Files tab, so it is that tab.
@@ -479,7 +477,9 @@ export async function render(ctx: CommandContext): Promise<number> {
     shown = live ?? read(local());
     source = live ? `live from http://127.0.0.1:${port}` : 'read from .agent-mut (the workspace is not running)';
     only = values.surface === undefined ? undefined : [values.surface];
-    const has = (): boolean => surfacesOf(shown.messages).some((view) => only === undefined || only.includes(view.surfaceId));
+    // Before anything is looked up in it: a workspace of an earlier version gives nothing to print.
+    if (!shown.open || !shown.view) return refuse(OLDER_WORKSPACE);
+    const has = (): boolean => (shown.open ?? []).some(({ id }) => only === undefined || only.includes(id));
     // The chat is read from the files when its panel is not open, so that looking at it opens no panel in a browser.
     if (!has() && values.surface === CHAT_SURFACE) {
       const app = local();
@@ -503,16 +503,16 @@ export async function render(ctx: CommandContext): Promise<number> {
     }
     if (!has()) return refuse(`There is no surface "${values.surface}".`);
   }
-  views = surfacesOf(shown.messages).filter((view) => only === undefined || only.includes(view.surfaceId));
+  if (!shown.open || !shown.view) return refuse(OLDER_WORKSPACE);
   if (values.data !== undefined) {
-    const value = getPointer(views[0]!.dataModel, values.data);
+    const first = shown.open.find(({ id }) => only === undefined || only.includes(id))!;
+    const value = getPointer(first.data, values.data);
     if (value === undefined) return refuse(`There is no data at ${values.data}.`);
     process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
     return 0;
   }
-  if (!shown.view) return refuse(OLDER_WORKSPACE);
   // With a tab asked for, the panels beside the main surface are left out.
-  const written = writtenSurfaces(shown.messages, shown.view, { tab, actions: values.actions, only });
+  const written = writtenSurfaces(shown.open, shown.view, { tab, actions: values.actions, only });
   if (tab !== undefined && written.length === 0) return refuse(`There is no tab "${tab}".`);
   const parts = written.map((item) => (item.surface === APP_SURFACE || written.length === 1 ? item.markdown : `---\n\n**Panel \`${item.surface}\`**\n\n${item.markdown}`));
   if (history !== undefined) parts.push(history);
@@ -534,12 +534,14 @@ export async function act(ctx: CommandContext): Promise<number> {
   }
   if (context === null || typeof context !== 'object' || Array.isArray(context)) return refuse('The context must be a JSON object.', { help });
   const surfaceId = values.surface ?? APP_SURFACE;
-  const dataOf = (views: SurfaceView[]): Json => views.find((view) => view.surfaceId === surfaceId)?.dataModel ?? {};
+  const dataOf = (open: OpenEntry[] | undefined): Json => open?.find(({ id }) => id === surfaceId)?.data ?? {};
   const live = await liveSnapshot(port, store.projectDir);
+  // A `{"@path": …}` cannot be filled in from a workspace of an earlier version: it is not sent empty.
+  if (live && !live.open && JSON.stringify(context).includes('"@path"')) return refuse(OLDER_WORKSPACE);
   if (values['dry-run']) {
     // `{"@path": …}` is filled in as for the real action: from the running workspace, or from the files when there is none.
-    const views = live ? surfacesOf(live) : surfacesOf(createApp({ store, llm: newLlm(values.model), github }).surfaces.snapshot());
-    return await dryRunCommand(ctx, name, resolveRefs(context, dataOf(views)) as JsonObject);
+    const open = live ? live.open : createApp({ store, llm: newLlm(values.model), github }).state.all();
+    return await dryRunCommand(ctx, name, resolveRefs(context, dataOf(open)) as JsonObject);
   }
   let report: ActionReport;
   let applied: boolean;
@@ -550,7 +552,7 @@ export async function act(ctx: CommandContext): Promise<number> {
     return fail(refusedRequest({ outcome: 'nothing' }, { unknownAction: true }), { help: `You asked for "${name}".\n${close.length > 0 ? `Close names: ${close.join(', ')}\n` : ''}agent-mut actions lists them all.` });
   };
   if (live) {
-    const resolved = resolveRefs(context, dataOf(surfacesOf(live)));
+    const resolved = resolveRefs(context, dataOf(live.open));
     const refusal = inputRefusal(name, resolved);
     if (refusal) return refuse(inputReason(refusal));
     const sent = await sendAction(port, surfaceId, name, resolved);
@@ -576,7 +578,7 @@ export async function act(ctx: CommandContext): Promise<number> {
     const peer = github && busFor(store, github, { id: cliPeerId(store.dir, process.env), harness: 'cli', agent: process.env.AGENT_MUT_AGENT });
     const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined, bus: peer });
     if (!app.runtime.has(name)) return unknownAction();
-    const resolved = resolveRefs(context, dataOf(surfacesOf(app.surfaces.snapshot())));
+    const resolved = resolveRefs(context, dataOf(app.state.all()));
     const refusal = inputRefusal(name, resolved);
     if (refusal) return refuse(inputReason(refusal));
     // The action's result, as the stream of a workspace would carry it; the first one counts.
@@ -626,8 +628,7 @@ export async function run(ctx: CommandContext): Promise<number> {
   if (refusal) return refuse(inputReason(refusal));
   if (values['dry-run'] && verb !== 'status') return await dryRunCommand(ctx, `run.${verb}`, context);
   // Only `status` prints from the view, which takes longer to build: `start` and `stop` do not read it.
-  const live: LiveWorkspace | undefined =
-    verb === 'status' ? await liveWorkspace(port, store.projectDir) : await liveSnapshot(port, store.projectDir).then((messages) => messages && { messages });
+  const live = verb === 'status' ? await liveWorkspace(port, store.projectDir) : await liveSnapshot(port, store.projectDir);
   if (live) {
     // The running workspace owns the run: start, stop and status are its actions.
     const { report, error } = await postAction(port, APP_SURFACE, `run.${verb}`, context);
@@ -726,7 +727,7 @@ export async function iteration(ctx: CommandContext): Promise<number> {
   const live = await liveSnapshot(port, store.projectDir);
   if (verb === 'status') {
     // The running workspace's row, when there is one: it is the one that keeps the open iteration.
-    const shown = live ? getPointer(surfacesOf(live).find((view) => view.surfaceId === APP_SURFACE)?.dataModel ?? {}, '/iteration/status') : undefined;
+    const shown = live ? getPointer(live.open?.find(({ id }) => id === APP_SURFACE)?.data ?? {}, '/iteration/status') : undefined;
     process.stdout.write(`${typeof shown === 'string' ? shown : iterationStatus(store)}\n`);
     return 0;
   }

@@ -1,4 +1,4 @@
-// The command line's client of the workspace running for this project: reads its surfaces and its step ledger,
+// The command line's client of the workspace running for this project: reads what it has open and its step ledger,
 // posts actions to it, and prints its board. Also the piped standard input that some commands read.
 
 import { randomUUID } from 'node:crypto';
@@ -6,8 +6,10 @@ import { realpathSync } from 'node:fs';
 import { request } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import { FailureError, logDetail, refusedRequest, unexpectedFailure } from '../core/failures.ts';
+import { OLD_SNAPSHOT } from '../old-client.ts';
 import type { ActionReport } from '../server.ts';
-import type { Json, ServerMessage } from '../a2ui/protocol.ts';
+import type { OpenEntry } from '../agents/open-state.ts';
+import type { Json } from '../core/json.ts';
 import type { BoardState } from '../agents/views/state.ts';
 import type { InterfaceState } from '../markdown/interface.ts';
 import type { LedgerEntry } from '../core/ledger.ts';
@@ -26,32 +28,45 @@ export class OlderWorkspace extends FailureError {
   }
 }
 
-/** The surfaces of a running workspace and, when asked for, the state of its interface. */
+/** What a running workspace has open and, when asked for, the state of its interface. */
 export interface LiveWorkspace {
-  messages: ServerMessage[];
+  /** Missing from a workspace of an earlier version. */
+  open?: OpenEntry[] | undefined;
   /** Missing from a workspace of an earlier version. */
   view?: InterfaceState | undefined;
+}
+
+/** Whether `project`, as a running workspace names it, is this project: another one's may be listening on the port. */
+const sameProject = (project: unknown, projectDir: string): boolean => typeof project === 'string' && realpathSync(project) === realpathSync(projectDir);
+
+/** Whether what listens on `port` is a version of this project's workspace from before it had a step ledger. */
+async function oldestWorkspace(port: number, projectDir: string): Promise<boolean> {
+  const response = await fetch(`http://127.0.0.1:${port}${OLD_SNAPSHOT}`, { signal: AbortSignal.timeout(1500) });
+  if (!response.ok) return false;
+  const body = (await response.json()) as { project?: unknown; messages?: unknown };
+  return sameProject(body.project, projectDir) && Array.isArray(body.messages);
 }
 
 async function readSnapshot(port: number, projectDir: string, query: string, timeout: number): Promise<LiveWorkspace | undefined> {
   try {
     const response = await fetch(`http://127.0.0.1:${port}/api/snapshot${query}`, { signal: AbortSignal.timeout(timeout) });
-    // An earlier version has no such path: its step ledger still says whose workspace it is.
-    if (response.status === 404 && (await liveSteps(port, projectDir))) throw new OlderWorkspace();
+    // An earlier version has no such path: its step ledger, or else its old snapshot, still says whose workspace it is.
+    if (response.status === 404 && ((await liveSteps(port, projectDir)) || (await oldestWorkspace(port, projectDir)))) throw new OlderWorkspace();
     if (!response.ok) return undefined;
-    const body = (await response.json()) as { project?: unknown; messages?: unknown; view?: InterfaceState };
-    // Another project's workspace may be listening on this port.
-    if (typeof body.project !== 'string' || realpathSync(body.project) !== realpathSync(projectDir)) return undefined;
-    return Array.isArray(body.messages) ? { messages: body.messages as ServerMessage[], view: body.view } : undefined;
+    const body = (await response.json()) as { project?: unknown; open?: unknown; messages?: unknown; view?: InterfaceState };
+    if (!sameProject(body.project, projectDir)) return undefined;
+    if (Array.isArray(body.open)) return { open: body.open as OpenEntry[], view: body.view };
+    // An earlier version gives `messages` only: it is running, and what it holds cannot be read.
+    return Array.isArray(body.messages) ? {} : undefined;
   } catch (error) {
     if (error instanceof OlderWorkspace) throw error;
     return undefined;
   }
 }
 
-/** The surfaces of the workspace running for this project on `port`, if there is one. */
-export async function liveSnapshot(port: number, projectDir: string): Promise<ServerMessage[] | undefined> {
-  return (await readSnapshot(port, projectDir, '', 1500))?.messages;
+/** What the workspace running for this project on `port` has open, if there is one. */
+export async function liveSnapshot(port: number, projectDir: string): Promise<LiveWorkspace | undefined> {
+  return await readSnapshot(port, projectDir, '', 1500);
 }
 
 /** As `liveSnapshot`, with the state of the interface, which takes longer to build on a large board. */
@@ -65,7 +80,7 @@ export async function liveSteps(port: number, projectDir: string): Promise<Ledge
     const response = await fetch(`http://127.0.0.1:${port}/api/steps`, { signal: AbortSignal.timeout(1500) });
     if (!response.ok) return undefined;
     const body = (await response.json()) as { project?: unknown; entries?: unknown };
-    if (typeof body.project !== 'string' || realpathSync(body.project) !== realpathSync(projectDir)) return undefined;
+    if (!sameProject(body.project, projectDir)) return undefined;
     return Array.isArray(body.entries) ? (body.entries as LedgerEntry[]) : undefined;
   } catch {
     return undefined;

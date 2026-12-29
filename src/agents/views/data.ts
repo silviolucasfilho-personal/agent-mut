@@ -1,8 +1,8 @@
 // The data models of the dashboard: the board, the archived specs, the dependency graph, the run, the counts,
 // the flow, the agents, the activity log, the spec editor and the Langfuse panel. Plain functions of
-// what they read, with no state of their own; the dashboard calls them and sends the result to the renderer.
+// what they read, with no state of their own; the dashboard calls them and keeps the result in the open state.
 
-import type { Json, JsonObject } from '../../a2ui/protocol.ts';
+import type { Json, JsonObject } from '../../core/json.ts';
 import type { Check, Level } from '../../cli/doctor.ts';
 import type { Outcome } from '../../trace-step.ts';
 import type { Spec, Store } from '../../core/store.ts';
@@ -343,7 +343,7 @@ export function dependencyView(store: Store, specId: string, depSel: string[], p
   return { selected, blocks, candidates: matching.slice(0, MAX_DEP_CANDIDATES).map((spec) => depRow(store, spec)), caption };
 }
 
-/** The tones the renderer's `Badge` has (`web/style.css`). */
+/** The tones the web app's Badge has (`web/style.css`). */
 type BadgeTone = 'ok' | 'warn' | 'busy' | '';
 /** The Badge tone of an outcome: the Badge has no error tone, so `failed` is `warn`. */
 const BADGE_TONES: Record<OutcomeTone, BadgeTone> = { ok: 'ok', warn: 'warn', error: 'warn', '': '' };
@@ -435,8 +435,8 @@ export function healthSummary(checks: Check[], at: number): string {
 }
 
 /**
- * The Badge tone of a level. `validateComponents` accepts any tone, but the renderer's Badge has no error tone
- * (`web/style.css` has ok, warn and busy), so `fail` is `warn`, as `failed` is in the History section.
+ * The Badge tone of a level. The Badge has no error tone (`web/style.css` has ok, warn and busy), so `fail` is
+ * `warn`, as `failed` is in the History section.
  */
 export const levelTone = (level: Level): BadgeTone => (level === 'ok' ? 'ok' : 'warn');
 

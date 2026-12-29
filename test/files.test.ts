@@ -82,7 +82,7 @@ type FilesData = { rows: Array<{ path: string }>; empty: string; document: Array
 test('opening the Files tab lists the files; opening one shows it as it is on disk now', async () => {
   const dir = tempProject();
   const w = workspace({ dir });
-  const files = (): FilesData => (w.surfaces.data('app') as { files: FilesData }).files;
+  const files = (): FilesData => (w.state.data('app') as { files: FilesData }).files;
   // A new workspace writes its agents as Markdown files, which the tab lists: without them the project has none.
   rmSync(join(dir, '.agent-mut', 'agents'), { recursive: true });
   await w.act('chat.context', { tab: 'Files' });
@@ -108,13 +108,13 @@ test('requests for a path that is not allowed return no content of it', async (t
   const address = app.server.address();
   const base = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
   for (const path of REFUSED) {
-    const response = await fetch(`${base}/a2ui/message?wait=1`, {
+    const response = await fetch(`${base}/api/message?wait=1`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ version: '1.0', action: { name: 'files.open', surfaceId: 'app', context: { path } } }),
     });
     assert.equal(((await response.json()) as { status: string }).status, `⚠ ${FILE_REFUSED}`, path);
-    assert.doesNotMatch(await (await fetch(`${base}/a2ui/snapshot`)).text(), /SECRET/, path);
+    assert.doesNotMatch(await (await fetch(`${base}/api/snapshot`)).text(), /SECRET/, path);
   }
   assert.equal((await fetch(`${base}/..%2foutside.md`)).status, 404);
 });

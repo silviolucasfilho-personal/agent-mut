@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import type { JsonObject } from '../src/a2ui/protocol.ts';
+import type { JsonObject } from '../src/core/json.ts';
 import { ACTIONS, actionNames } from '../src/agents/action-registry.ts';
 import { activityLines, parseActivity } from '../src/core/activity.ts';
 import { Store } from '../src/core/store.ts';

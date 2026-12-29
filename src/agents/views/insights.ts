@@ -1,9 +1,8 @@
-// The Insights tab: the period picker, then the six sections (each a heading and rows of text) and the steps-per-day
+// The data of the Insights tab: the period, then the six sections (each a heading and rows of text) and the steps-per-day
 // chart, or one sentence for an empty period. The sections are built once from an `Insights` object, so that the
 // tab and `agent-mut insights` show the same rows.
 
-import { Builder, bind, each, event } from '../../a2ui/protocol.ts';
-import type { JsonObject } from '../../a2ui/protocol.ts';
+import type { JsonObject } from '../../core/json.ts';
 import { costText, stepsPerDayChart } from '../../core/insights.ts';
 import type { Insights } from '../../core/insights.ts';
 import { formatDuration, formatTokens } from '../../core/format.ts';
@@ -107,34 +106,4 @@ export function insightsText(result: Insights, title: (issue: number) => string 
   return insightsSections(result, title)
     .map((s) => [s.title, ...[...s.lines, ...s.links.map((link) => link.text)].map((line) => `  ${line}`)].join('\n'))
     .join('\n\n');
-}
-
-/** The components of the tab; everything below the picker comes from `/insights`. */
-export function insightsTab(ui: Builder): string {
-  const line = ui.add('Text', { text: bind('text'), plain: true });
-  const focus = ui.add('Button', { child: ui.text('Show steps'), action: event('steps.focus', { agent: bind('agent'), outcome: bind('outcome') }), variant: 'borderless' }, 'insights_steps');
-  const row = ui.row([ui.add('Text', { text: bind('text'), plain: true }), ui.row(each('steps', focus))], { align: 'center' });
-  const link = ui.add('Button', { child: ui.add('Text', { text: bind('text'), plain: true }), action: event('spec.open', { id: bind('id') }), variant: 'borderless' }, 'insights_link');
-  const chart = ui.add('Mermaid', { source: bind('source'), title: 'Steps per day' });
-  const section = ui.column([ui.text(bind('title'), 'h4'), ui.column(each('lines', row)), ui.column(each('links', link)), ui.column(each('charts', chart))]);
-  return ui.column(
-    [
-      ui.add(
-        'ChoicePicker',
-        {
-          label: 'Period',
-          options: PERIODS.map((p) => ({ label: p.label, value: p.value })),
-          value: bind('/insights/period'),
-          variant: 'mutuallyExclusive',
-          displayStyle: 'chips',
-          action: event('insights.period', { period: bind('/insights/period') }),
-        },
-        'insights_period',
-      ),
-      ui.column(each('/insights/empty', line), {}, 'insights_empty'),
-      ui.column(each('/insights/sections', section), {}, 'insights_sections'),
-    ],
-    {},
-    'insights_tab',
-  );
 }

@@ -54,7 +54,7 @@ async function start(t: TestContext) {
     return events;
   };
   const post = (action: Record<string, unknown>) =>
-    fetch(`${base}/a2ui/message`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: '1.0', action: { startId, surfaceId: 'app', ...action } }) });
+    fetch(`${base}/api/message`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: '1.0', action: { startId, surfaceId: 'app', ...action } }) });
   return { dir, spec: spec.id, app, base, read, listen, post, dashboard: app.runtime.context.dashboard };
 }
 
@@ -116,12 +116,10 @@ test("a change of a spec names the Board's area", async (t) => {
   await until(() => events.slice(1).some((event) => event.areas.includes('board')));
 });
 
-test("the app area holds the tabs of the app surface's frame, in order", async (t) => {
-  const { read, app } = await start(t);
-  const messages = app.surfaces.snapshot();
-  const surface = messages.flatMap((message) => ('createSurface' in message && message.createSurface.surfaceId === 'app' ? [message.createSurface] : []))[0]!;
-  const tabs = surface.components!.find((component) => component.id === 'main_tabs')!.tabs as unknown as Array<{ title: string; child: string }>;
-  assert.deepEqual((await read('app')).tabs, tabs.map((tab) => ({ id: tab.child, title: tab.title })));
+test('the app area holds the tabs of the frame, in order', async (t) => {
+  const { read } = await start(t);
+  const titles = ['Board', 'Dependencies', 'Archived', 'Flow', 'Agents', 'Activity', 'Steps', 'Insights', 'Files'];
+  assert.deepEqual((await read('app')).tabs, titles.map((title) => ({ id: `${title.toLowerCase()}_tab`, title })));
 });
 
 test('the agent that agent.edit loaded into the form is in the agents area', async (t) => {

@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { validateComponents } from '../src/a2ui/catalog.ts';
-import { treeComponents } from '../src/agents/views/panels.ts';
 import { toggleExpanded, treeKey, visibleRows } from '../web/tree.js';
 
 const nodes = [{ id: 'r', label: 'root', children: [{ id: 'a', label: 'A', children: [{ id: 'a1', label: 'A1' }] }, { id: 'b', label: 'B' }] }];
@@ -49,9 +47,7 @@ test('toggleExpanded opens a closed node and closes an open one', () => {
   assert.deepEqual(toggleExpanded(['r', 'a'], 'r'), ['a']);
 });
 
-test('Tree is in the catalog, and the trace tree panel draws it with the helpers, the tree roles and ARIA', async () => {
-  assert.deepEqual(validateComponents([{ id: 'root', component: 'Tree', nodes: { '@path': '/nodes' }, selected: { '@path': '/selected' }, expanded: ['r'] }], { requireRoot: true }), []);
-  assert.deepEqual(validateComponents([{ id: 'root', component: 'Tree' }]), ['"root": Tree requires `nodes`']);
+test('the trace tree panel draws its tree with the helpers, the tree roles and ARIA', async () => {
   const panel = await readFile(new URL('../web/panel-views.js', import.meta.url), 'utf8');
   assert.match(panel, /import \{ toggleExpanded, treeKey, visibleRows \} from '\.\/tree\.js'/);
   for (const part of ["role: 'tree'", "role: 'treeitem'", "'aria-expanded'", "'aria-level'", "'aria-selected'"]) assert.ok(panel.includes(part), part);
@@ -60,29 +56,15 @@ test('Tree is in the catalog, and the trace tree panel draws it with the helpers
 });
 
 test('the trace tree panel has its heading, the trace id, and the tree and detail panes in a split row that the stylesheet widens and bounds', async () => {
-  const components = treeComponents();
-  assert.deepEqual(validateComponents(components, { requireRoot: true }), []);
-  const byId = new Map(components.map((component) => [component.id, component]));
-  for (const id of ['trace_tree_split', 'trace_nodes', 'trace_detail']) assert.ok(byId.has(id), id);
-  const split = byId.get('trace_tree_split')!;
-  assert.equal(split.component, 'Row');
-  assert.equal(split.align, 'stretch');
-  assert.deepEqual(split.children, ['trace_nodes', 'trace_detail']);
-  // No weight: an inline flex would override the pane widths of the stylesheet.
-  assert.equal('weight' in byId.get('trace_nodes')!, false);
-  assert.equal('weight' in byId.get('trace_detail')!, false);
-  const trace = components.find((component) => JSON.stringify(component.text) === JSON.stringify({ '@path': '/tree/trace' }));
-  assert.ok(trace, 'a Text bound to /tree/trace');
-  assert.equal(trace.variant, 'caption');
-  assert.equal(trace.plain, true);
-  // The heading only: the ✕ of the panel closes it, so there is no Close button to collide with it.
-  const header = components.find((component) => component.component === 'Text' && component.text === 'Trace tree');
-  assert.ok(header, 'a Trace tree heading');
-  assert.equal(header.variant, 'h3');
-  assert.equal(components.some((component) => component.component === 'Button'), false, 'no Close button');
-  const root = byId.get('root')!;
-  assert.deepEqual((root.children as string[]).slice(0, 2), [header.id, trace.id]);
-  assert.equal((root.children as string[]).at(-1), 'trace_tree_split');
+  const views = await readFile(new URL('../web/panel-views.js', import.meta.url), 'utf8');
+  const panel = views.slice(views.indexOf('function traceTree('), views.indexOf('function runReport('));
+  // The heading, the trace id as plain text, and last the split row.
+  assert.ok(panel.includes("return ui.column(ui.text('Trace tree', 'h3'), ui.plain(data.trace, 'caption'), ui.plain(data.text), split);"));
+  assert.ok(panel.includes("split.style.alignItems = 'stretch';"));
+  // No flex of their own: an inline flex would override the pane widths of the stylesheet.
+  assert.doesNotMatch(panel, /style\.flex/);
+  // The ✕ of the panel closes it, so there is no Close button to collide with it.
+  assert.doesNotMatch(panel, /ui\.button\(/);
 
   const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8');
   for (const selector of ['#panels:has(.tree)', '.row:has(> .tree)', '.row:has(> .tree) > .tree', '.row:has(> .tree) > :last-child']) {

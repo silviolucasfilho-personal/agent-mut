@@ -1,4 +1,4 @@
-// The modal dialogs of the web renderer, kept free of DOM globals so they can be tested.
+// The modal dialogs of the web app, kept free of DOM globals so they can be tested.
 // Every panel (spec, chat, settings, health, langfuse, trace tree, report) opens as a centered modal over the board,
 // so the board keeps its full width; only a docked chat is in #panels, on the right.
 

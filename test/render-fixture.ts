@@ -1,7 +1,8 @@
 // The workspace behind the stored examples of `agent-mut render` (test/render-examples/) and how an example is compared.
 // The examples were captured with the clock at `NOW` and the time zone UTC.
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from '../src/core/store.ts';
@@ -10,10 +11,6 @@ import { writeSavedScreen } from './owner-files.ts';
 
 export const EXAMPLES = fileURLToPath(new URL('./render-examples/', import.meta.url));
 export const NOW = Date.UTC(2026, 0, 15, 12, 0, 0);
-
-/** Dropped in part 5: the lines of the removed features (exact lines), and the examples of removed tabs (whole). */
-const DROPPED_LINES = ['[Customize]'];
-const DROPPED_EXAMPLES = ['tab-screens'];
 
 /** A workspace with cards in the different states, a spec that waits for a person, a file and a saved screen. */
 export function renderFixture(): { dir: string; plain: string; waiting: string } {
@@ -42,12 +39,26 @@ export function renderFixture(): { dir: string; plain: string; waiting: string }
   return { dir, plain: plain.id, waiting: waiting.id };
 }
 
-/** An example without what part 5 drops. */
-export const kept = (name: string, text: string): string =>
-  DROPPED_EXAMPLES.includes(name)
-    ? ''
-    : text
-        .split('\n')
-        .filter((line) => !DROPPED_LINES.includes(line))
-        .join('\n')
-        .replace(/\n{3,}/g, '\n\n');
+let example = '';
+let count = 0;
+
+/** Names the examples of the test that calls it: what `assertExample` gets after it is `<name>-1`, `<name>-2`, … */
+export function exampleNames(name: string): void {
+  example = name;
+  count = 0;
+}
+
+/**
+ * Compares `text` with its stored example (test/render-examples/states/); an example that is not stored fails.
+ * `UPDATE_RENDER_EXAMPLES=1` writes the examples from the current writer; never run it to make a failure pass.
+ */
+export function assertExample(text: string): void {
+  assert.ok(example, 'exampleNames was not called');
+  const file = join(EXAMPLES, 'states', `${example}-${++count}.md`);
+  if (process.env.UPDATE_RENDER_EXAMPLES === '1') {
+    mkdirSync(join(EXAMPLES, 'states'), { recursive: true });
+    writeFileSync(file, text);
+  }
+  assert.ok(existsSync(file), `${file} is not stored. The writer printed, as JSON:\n${JSON.stringify(text)}`);
+  assert.equal(text, readFileSync(file, 'utf8'), file);
+}

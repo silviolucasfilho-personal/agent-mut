@@ -38,7 +38,7 @@ test('spec new through a running workspace shows in its board and on disk, witho
   assert.equal(store.specs().length, 1);
   assert.equal(store.specs()[0]!.body, 'Nobody can sign in.');
   assert.equal(new Store(dir).specs()[0]!.title, 'Login');
-  assert.equal(app.surfaces.has(EDITOR_SURFACE), false);
+  assert.equal(app.state.has(EDITOR_SURFACE), false);
 
   const status = await cli(dir, port, ['status']);
   assert.match(status.stdout, /local {2}Login/);
@@ -181,7 +181,7 @@ test('iteration start, status and end go through a running workspace and show in
   const dir = tempProject();
   const { app, store, port } = await start(dir);
   t.after(() => app.server.close());
-  const row = (): string => (app.surfaces.data(APP_SURFACE) as { iteration: { status: string } }).iteration.status;
+  const row = (): string => (app.state.data(APP_SURFACE) as { iteration: { status: string } }).iteration.status;
 
   const started = await cli(dir, port, ['iteration', 'start', 'Quick', 'fix']);
   assert.equal(started.code, 0, started.stderr);
@@ -233,7 +233,7 @@ test('chat through a running workspace prints the answer, shows in its /chat dat
   assert.equal(asked.code, 0, asked.stderr);
   assert.equal(asked.stdout, 'Nothing is blocked.\n');
   await settle();
-  const chat = (app.surfaces.data(APP_SURFACE) as { chat: { messages: Array<{ who: string; text: string }> } }).chat;
+  const chat = (app.state.data(APP_SURFACE) as { chat: { messages: Array<{ who: string; text: string }> } }).chat;
   assert.deepEqual(chat.messages.map((m) => [m.who, m.text]), [['user', 'What is blocked?'], ['assistant', 'Nothing is blocked.']]);
 
   // A piped message, trimmed.
@@ -315,13 +315,13 @@ test('--help lists chat', async () => {
 });
 
 test('spec.create keeps the editor by default and takes a body and open: false', async () => {
-  const { store, surfaces, act } = workspace();
+  const { store, state, act } = workspace();
   await act('spec.create', { title: 'Plain' });
-  assert.equal(surfaces.has(EDITOR_SURFACE), true);
+  assert.equal(state.has(EDITOR_SURFACE), true);
   assert.equal(store.getSpec('s1')!.body, '');
 
   const other = workspace();
   await other.act('spec.create', { title: 'Quiet', body: 'Text', open: false });
-  assert.equal(other.surfaces.has(EDITOR_SURFACE), false);
+  assert.equal(other.state.has(EDITOR_SURFACE), false);
   assert.equal(other.store.getSpec('s1')!.body, 'Text');
 });

@@ -240,7 +240,7 @@ test('with the web app running a change goes through it, reaches a browser and n
   const address = app.server.address();
   assert.ok(address && typeof address === 'object');
   const messages: string[] = [];
-  app.surfaces.on('message', (message) => messages.push(JSON.stringify(message)));
+  app.state.watch((change) => messages.push(JSON.stringify(change)));
 
   const server = serve(t, dir, address.port);
   // A client that sends no name is still marked as MCP.

@@ -4,9 +4,6 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { validateComponents } from '../src/a2ui/catalog.ts';
-import { surfacesOf } from '../src/a2ui/markdown.ts';
-import type { Component } from '../src/a2ui/protocol.ts';
 import { FOCUS_STATUS } from '../src/agents/actions/steps.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { appendLedgerLine, filterEntries, ledgerPath, parseSpecRef } from '../src/core/ledger.ts';
@@ -128,8 +125,7 @@ test('the new sentences are plain text, with no Markdown syntax', () => {
 
 type Space = ReturnType<typeof workspace>;
 type StepsData = { summary: string; since: string; empty: string; hint: string; rows: Array<{ agent: string; open: Array<{ id: string; label: string }> }>; showMore: unknown[] };
-const data = (space: Space) => space.surfaces.data(APP_SURFACE) as unknown as { steps: StepsData; stepsFilter: Record<string, unknown>; status: string; insights: { sections: Array<{ lines: Array<{ steps: Array<{ agent: string; outcome: string }> }> }> } };
-const appView = (space: Space) => surfacesOf(space.surfaces.snapshot()).find((v) => v.surfaceId === APP_SURFACE)!;
+const data = (space: Space) => space.state.data(APP_SURFACE) as unknown as { steps: StepsData; stepsFilter: Record<string, unknown>; status: string; insights: { sections: Array<{ lines: Array<{ steps: Array<{ agent: string; outcome: string }> }> }> } };
 const all = { spec: '', agent: [''], outcome: [''], run: [''] };
 
 test('the tab shows 50 rows; Show more adds 200; a filter change shows 50; a new step keeps the count; Clear filters shows all', async () => {
@@ -164,10 +160,8 @@ test('the tab shows 50 rows; Show more adds 200; a filter change shows 50; a new
   await space.act('steps.clear');
   assert.equal(data(space).steps.summary.slice(0, 15), '50 of 303 steps');
   assert.deepEqual(data(space).stepsFilter, all);
-  const components = appView(space).components;
-  assert.deepEqual(validateComponents(components, { requireRoot: true }), []);
-  const agentPicker = components.find((c: Component) => c.id === 'steps_agent')!;
-  assert.deepEqual((agentPicker.options as unknown as Array<{ value: string }>).map((o) => o.value), ['', 'builder', 'planner', 'reviewer']);
+  // The Agent picker offers every agent of the ledger.
+  assert.match(written(space, APP_SURFACE, { tab: 'steps' }), /^\*\*Agent:\*\* ◉ All ○ builder ○ planner ○ reviewer$/m);
 });
 
 test('no ledger file and an empty one say the same; with entries the tab says since when it records', async () => {
@@ -192,7 +186,6 @@ test('no ledger file and an empty one say the same; with entries the tab says si
   const markdown = written(space, APP_SURFACE, { tab: 'steps' });
   assert.ok(markdown.includes('Recorded since 2026-01-01 00:00:07 UTC'));
   assert.doesNotMatch(markdown, /No agent has worked/);
-  assert.deepEqual(validateComponents(appView(space).components, { requireRoot: true }), []);
 });
 
 test("a row's title opens its spec; a call outside a step has no such action", async () => {

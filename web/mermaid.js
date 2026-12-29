@@ -1,4 +1,4 @@
-// Mermaid rendering state for the web renderer, kept free of DOM globals so it can be tested.
+// Mermaid rendering state for the web app, kept free of DOM globals so it can be tested.
 // `load` returns the mermaid library, `cleanup(id)` removes what mermaid leaves in the page,
 // `onChange()` asks for a redraw once a diagram is ready or has failed.
 

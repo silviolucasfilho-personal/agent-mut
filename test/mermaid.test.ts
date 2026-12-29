@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { validateComponents } from '../src/a2ui/catalog.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import { Store } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
@@ -236,10 +235,10 @@ test('the theme follows the host colour scheme', async () => {
   assert.equal(configs[0].theme, 'dark');
 });
 
-test('the renderer uses the extracted builder and the colour scheme query', async () => {
-  const renderer = await readFile(new URL('../web/renderer.js', import.meta.url), 'utf8');
-  assert.match(renderer, /buildMermaidNode\(document, mermaidEngine\.get\(source, mermaidTheme\(darkQuery\.matches\)\), \{ source, label \}\)/);
-  assert.match(renderer, /prefers-color-scheme: dark/);
+test('the app uses the extracted builder and the colour scheme query', async () => {
+  const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
+  assert.match(app, /buildMermaidNode\(document, mermaidEngine\.get\(source, mermaidTheme\(darkQuery\.matches\)\), \{ source, label \}\)/);
+  assert.match(app, /prefers-color-scheme: dark/);
 });
 
 const fixture = async () => readFile(new URL('./fixtures/mermaid-example.json', import.meta.url), 'utf8');
@@ -272,23 +271,13 @@ test('the server serves vendored files and refuses paths outside the library dir
   await response.body?.cancel();
 });
 
-test('the example fixture is a valid surface that uses Mermaid, and the README shows it', async () => {
-  const text = await fixture();
-  const components = JSON.parse(text);
-  assert.deepEqual(validateComponents(components, { requireRoot: true }), []);
-  assert.equal(components[1].component, 'Mermaid');
-  assert.match(components[1].source, /^flowchart TD/);
-  const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
-  assert.ok(readme.includes(text.trim()), 'the README example matches the fixture');
-});
-
 test('mermaid is only loaded lazily: the one reference in the web files is a dynamic import', async () => {
-  for (const file of ['renderer.js', 'mermaid.js']) {
+  for (const file of ['app.js', 'mermaid.js']) {
     const code = await readFile(new URL(`../web/${file}`, import.meta.url), 'utf8');
     assert.doesNotMatch(code, /^\s*import\s[^(]*from\s*['"][^'"]*vendor\/mermaid/m, `${file} has no static mermaid import`);
   }
-  const renderer = await readFile(new URL('../web/renderer.js', import.meta.url), 'utf8');
-  assert.equal(renderer.match(/import\(\s*['"]\/vendor\/mermaid\//g)?.length, 1);
+  const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
+  assert.equal(app.match(/import\(\s*['"]\/vendor\/mermaid\//g)?.length, 1);
   const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
   assert.doesNotMatch(html, /mermaid\.esm/);
 });

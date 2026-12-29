@@ -2,8 +2,8 @@
 // that owns it. Action names are `<agent>.<verb>`.
 
 import { shapeRefusal } from './action-registry.ts';
-import type { JsonObject, PanelView, UserAction } from '../a2ui/protocol.ts';
-import type { Surfaces } from '../a2ui/surfaces.ts';
+import type { PanelView, UserAction } from './panel-view.ts';
+import type { JsonObject } from '../core/json.ts';
 import type { Bus } from '../bus/bus.ts';
 import type { DoctorDeps } from '../cli/doctor.ts';
 import type { Git } from '../core/iteration.ts';
@@ -72,7 +72,6 @@ export interface Context {
   /** The unread messages for the column's agent as a part of its prompt; read once, set only inside its step, with a bus. */
   mail?: () => Promise<string>;
   store: Store;
-  surfaces: Surfaces;
   dashboard: Dashboard;
   llm: Llm;
   /** Undefined when the project has no GitHub repository that `gh` can reach. */
@@ -224,7 +223,7 @@ export class Runtime {
 
   /**
    * Runs an action. Failures are reported in the interface and the activity log, never thrown.
-   * The action shows in the app's `/pendingActions` until it has finished, so the renderer can show the slow ones.
+   * The action shows in the app's `/pendingActions` until it has finished, so the page can show the slow ones.
    */
   dispatch(
     action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string; windowId?: string; host?: boolean },

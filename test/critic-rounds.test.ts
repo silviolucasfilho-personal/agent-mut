@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import { flowData } from '../src/agents/views/data.ts';
 import { Store } from '../src/core/store.ts';
 import { tempProject, workspace } from './helpers.ts';
@@ -11,9 +10,7 @@ import { tempProject, workspace } from './helpers.ts';
 function flowTab() {
   const dir = tempProject();
   const w = workspace({ dir });
-  const messages: ServerMessage[] = [];
-  w.surfaces.on('message', (m) => messages.push(m));
-  const status = () => String(messages.flatMap((m) => ('updateDataModel' in m && m.updateDataModel.path === '/status' ? [m.updateDataModel.value] : [])).at(-1));
+  const status = () => (w.state.data('app') as { status: string }).status;
   const rows = () => (flowData(w.store) as unknown as { columns: Array<Record<string, unknown>> }).columns;
   /** Saves with `change` applied to the row of Plan. */
   const save = (change: Record<string, unknown> = {}) => w.act('flow.save', { columns: rows().map((row) => (row.id === 'plan' ? { ...row, ...change } : row)), fromTab: true });

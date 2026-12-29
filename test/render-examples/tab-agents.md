@@ -6,8 +6,6 @@ Ready.
 
 ## Agents
 
-[Customize]
-
 _Only an admin can change agents. You can still change the tools of an agent here; others apply a change you share only once an admin edits the issue of the agent._
 
 - **planner** · Adds an implementation plan and a task list to a spec. · _Instructions: local_ · `Claude Code` · `no tools` · `not shared` · [Edit] · [Delete]

@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { surfacesOf } from '../src/a2ui/markdown.ts';
 import { ANSWER_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
-import { validateComponents } from '../src/a2ui/catalog.ts';
 import { HISTORY_EMPTY, HISTORY_LEDGER_EMPTY, historyMarkdown, outcomeTone, specHistory, totalsLine } from '../src/core/specHistory.ts';
 import { settle, workspace } from './helpers.ts';
 import { written } from './written.ts';
@@ -40,7 +38,7 @@ interface HistoryView {
   rows: Array<Record<string, string>>;
   last: Array<Record<string, string>>;
 }
-const history = (space: ReturnType<typeof workspace>, surface = EDITOR_SURFACE): HistoryView => (space.surfaces.data(surface) as unknown as { history: HistoryView }).history;
+const history = (space: ReturnType<typeof workspace>, surface = EDITOR_SURFACE): HistoryView => (space.state.data(surface) as unknown as { history: HistoryView }).history;
 
 // ---------------------------------------------------------------------------
 // The module.
@@ -138,8 +136,6 @@ test('the History section shows the rows and the totals, and the empty state wit
   assert.equal(shown.empty, '');
   // `failed` has no error tone on the Badge: it is `warn`.
   assert.deepEqual(shown.rows.map((row) => row.tone), ['warn', 'warn', 'ok']);
-  const editor = surfacesOf(space.surfaces.snapshot()).find((view) => view.surfaceId === EDITOR_SURFACE)!;
-  assert.ok(editor.components.some((c) => c.component === 'Badge' && JSON.stringify(c.tone) === '{"@path":"tone"}'));
   const markdown = written(space, EDITOR_SURFACE);
   // Above the comments.
   assert.ok(markdown.indexOf('#### History') < markdown.indexOf('#### Discussion on GitHub'));
@@ -150,7 +146,6 @@ test('the History section shows the rows and the totals, and the empty state wit
   const otherMarkdown = written(space, EDITOR_SURFACE);
   assert.ok(otherMarkdown.indexOf(since) >= 0 && otherMarkdown.indexOf(since) < otherMarkdown.indexOf(HISTORY_EMPTY));
   assert.doesNotMatch(otherMarkdown, /No agent has worked/);
-  assert.deepEqual(validateComponents(surfacesOf(space.surfaces.snapshot()).find((view) => view.surfaceId === EDITOR_SURFACE)!.components, { requireRoot: true }), []);
 });
 
 test('with an empty ledger the History section says that steps are recorded from the first start with the ledger', () => {
@@ -180,12 +175,12 @@ test('a step that ends while the panel is open adds a row, and what is typed in 
   const spec = space.store.createSpec({ title: 'Login', body: 'Saved.' });
   await settle();
   space.dashboard.openEditor(spec.id);
-  space.surfaces.setData(EDITOR_SURFACE, '/spec/body', 'half typed');
+  space.state.set(EDITOR_SURFACE, '/spec/body', 'half typed');
   space.store.appendStep(step({ spec: spec.id }));
   await settle();
   assert.equal(history(space).rows.length, 1);
   assert.equal(history(space).totals, '1 step · 0 not successful · 5 s · 0 tokens in / 0 out');
-  assert.equal((space.surfaces.data(EDITOR_SURFACE) as { spec: { body: string } }).spec.body, 'half typed');
+  assert.equal((space.state.data(EDITOR_SURFACE) as { spec: { body: string } }).spec.body, 'half typed');
 });
 
 test('the answer form of a spec waiting for a person shows the last step under the reason', async () => {

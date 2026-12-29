@@ -6,8 +6,6 @@ Ready.
 
 ## Board
 
-[Customize]
-
 No run yet. Start one to let the agents work through the board. · [Start run] · [Stop run] · [Report]
 
 No iteration is open. · **Iteration:** _What are you working on outside the board?_ · [Start iteration]

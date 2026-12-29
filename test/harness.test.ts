@@ -3,12 +3,11 @@ import { existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { HARNESSES, checkAgentSave, ensureInstalled, harnessById } from '../src/agents/harness.ts';
-import { Dashboard } from '../src/agents/dashboard.ts';
 import { ClaudeCli, parsePiOutput, piArgs, runPi } from '../src/agents/llm.ts';
-import { Surfaces } from '../src/a2ui/surfaces.ts';
 import { Store } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, FakeLlm, anyProgram, tempProject, workspace } from './helpers.ts';
+import { written } from './written.ts';
 
 const only = (...programs: string[]) => (program: string): boolean => programs.includes(program);
 
@@ -184,16 +183,9 @@ test('an agent that arrives on the Anthropic API keeps its tools', async () => {
 });
 
 test('the Agents tab lists the Anthropic API as not available without its key', () => {
-  const listed = (apiKeySet: boolean): string => {
-    const store = new Store(tempProject());
-    const surfaces = new Surfaces();
-    const dashboard = new Dashboard(store, surfaces, 'test');
-    dashboard.apiKeySet = apiKeySet;
-    dashboard.start();
-    return JSON.stringify(surfaces.snapshot());
-  };
-  assert.match(listed(false), /Anthropic API \(not available: ANTHROPIC_API_KEY is not set\)/);
-  assert.doesNotMatch(listed(true), /ANTHROPIC_API_KEY is not set/);
+  const listed = (apiKeySet: boolean): string => written(workspace({ apiKeySet }), 'app', { tab: 'agents' });
+  assert.match(listed(false), /Anthropic API \(not available: ANTHROPIC\\_API\\_KEY is not set\)/);
+  assert.doesNotMatch(listed(true), /ANTHROPIC\\_API\\_KEY is not set/);
   assert.match(listed(true), /Anthropic API/);
 });
 

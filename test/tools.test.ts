@@ -733,7 +733,7 @@ test('during a build the card shows the phase and the detail, the phases follow 
   assert.deepEqual(phases, ['checkout-branch', 'call-model', 'commit-change', 'run-install', 'run-checks', 'publish-branch', 'open-pull-request']);
   assert.equal(w.github.pullRequests.length, 1);
   assert.equal(w.store.progressOf(w.spec().id), undefined);
-  const board = (w.surfaces.data('app') as { board: Record<string, Array<{ id: string; progress: string }>> }).board;
+  const board = (w.state.data('app') as { board: Record<string, Array<{ id: string; progress: string }>> }).board;
   assert.equal(Object.values(board).flat().find((c) => c.id === w.spec().id)?.progress, '');
   // Nothing about progress is kept in `.agent-mut/`.
   const root = join(w.dir, '.agent-mut');

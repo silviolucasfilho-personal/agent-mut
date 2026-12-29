@@ -8,7 +8,7 @@ import { deepEqual } from './redraw.js';
 const DRAG_TYPE = 'application/x-agent-mut-card';
 
 /**
- * `deps`: `el` and `text(value, variant, plain)` of the renderer; `view` (view-state.js); `startId()`; `request(url)`,
+ * `deps`: `el` and `text(value, variant, plain)` of dom.js; `view` (view-state.js); `startId()`; `request(url)`,
  * which answers `{ status, body }`; `stale()`, for a 409; `act(componentId, item, name, context, applied)`, which sends
  * an action and calls `applied` once it was applied; `redraw()`, which asks for `render()` to be called when no press
  * is in progress; `drawn()`, called after each drawing; `released()`, called when a drag ends.

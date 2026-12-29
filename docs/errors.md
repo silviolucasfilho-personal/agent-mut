@@ -62,8 +62,8 @@ The text of a message is the four sentences joined by spaces.
 ## Plain words
 
 - Every part is a full sentence in plain words.
-- No internal ids (of a spec's card, a run, a claim, a component). A name that a person chose, such as the name of an
-  agent or a column, may appear.
+- No internal ids (of a spec's card, a run or a claim). A name that a person chose, such as the name of an agent or a
+  column, may appear.
 - No raw process details: no signal names, no milliseconds, no error text of a program or a library. "claude was
   stopped (SIGTERM) after 300000 ms" reads "The request took longer than 5 minutes."
 - A kind of failure has one wording, whatever the harness or the path. Only the item, the name, the reason or the
@@ -152,8 +152,23 @@ A page sends the id of the app's start with each action. A server with another i
 > Check what you asked for and try again.
 
 This refusal is not written to the Activity log. An action that gets no answer within 10
-seconds shows the lost-connection message, and an update of a panel that the page does not have shows the unexpected
-failure. In each case the page then rebuilds itself from the server (`web/recover.js`).
+seconds shows the lost-connection message. After a refused or unanswered action the page rebuilds itself from the
+server (`web/recover.js`); if it cannot be rebuilt, the page shows the unexpected failure.
+
+## A client of an earlier version
+
+A command line, an `agent-mut mcp serve` session or a page that was started before the app may still request
+`/a2ui/message`, `/a2ui/snapshot` or `/a2ui/stream`. Each of the three answers any method with this refusal only, and
+acts on nothing (`src/old-client.ts`):
+
+> The request was refused. It comes from an earlier version of agent-mut than the running app. Nothing was changed.
+> Restart the command or the harness session, or reload the page in a browser, then try again.
+
+`message` answers HTTP 410 with the text as `error`. `snapshot` and `stream` answer HTTP 200, because an earlier client
+reads anything else there as "not running" or as a lost connection. The snapshot holds a screen with the text, also
+under each tab of the earlier version, and the `startId` and `repo` of `GET /api/state`: an earlier page asks for the
+two again and again, without a pause, until their `startId` is the same. The stream holds it in a comment and stays open until the client closes it, or
+for 30 seconds: an earlier `act` takes a stream that ends before the answer of `message` for a lost connection.
 
 ## Full and partial failures
 

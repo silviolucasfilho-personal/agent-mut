@@ -13,7 +13,7 @@ import { questionsToAnswer } from '../../core/questions.ts';
 import type { HumanQuestion } from '../../core/questions.ts';
 import { dependencyEntries, dependencyTarget } from '../../core/select.ts';
 import type { Spec, Store } from '../../core/store.ts';
-import type { JsonObject } from '../../a2ui/protocol.ts';
+import type { JsonObject } from '../../core/json.ts';
 import { githubText } from '../../github/failure.ts';
 import { isGitHubError } from '../../github/gh.ts';
 import type { GitHub } from '../../github/gh.ts';

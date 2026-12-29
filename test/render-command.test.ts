@@ -1,6 +1,5 @@
 // `agent-mut status`, `agent-mut render` and the MCP render tool write their answer from the workspace's state: with a
-// running workspace, from what it holds in memory (compared with what the converter of the A2UI surfaces prints for the
-// same workspace), and from the files without one.
+// running workspace, from what it holds in memory (compared with the stored examples), and from the files without one.
 
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -8,7 +7,6 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mock, test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import { showHealth } from '../src/agents/actions/doctor.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import * as commands from '../src/cli/commands.ts';
@@ -19,13 +17,12 @@ import type { TraceReads } from '../src/langfuse-commands.ts';
 import { createTools } from '../src/mcp/tools.ts';
 import { createApp } from '../src/server.ts';
 import { FakeLlm, tempProject } from './helpers.ts';
-import { NOW, renderFixture } from './render-fixture.ts';
+import { NOW, assertExample, exampleNames, renderFixture } from './render-fixture.ts';
 
 process.env.TZ = 'UTC';
 mock.timers.enable({ apis: ['Date'], now: NOW });
 
 const app = (store: Store) => createApp({ store, llm: new FakeLlm(), github: undefined, langfuse: noopLangfuse });
-type App = ReturnType<typeof app>;
 const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 async function listen(t: TestContext, server: Server): Promise<number> {
@@ -55,15 +52,6 @@ async function run(command: (ctx: CommandContext) => Promise<number>, dir: strin
   }
 }
 
-/** The surfaces as the converter prints them, joined as `render` joins them, without the Customize controls. */
-function converted(running: App, actions: boolean): string {
-  const rendered = surfacesOf(running.surfaces.snapshot()).map((view) => {
-    const components = view.components.filter((component) => !/^sys_.+_customize$/.test(component.id));
-    return { surface: view.surfaceId, ...renderMarkdown({ ...view, components }, { actions }) };
-  });
-  return rendered.map((item) => (item.surface === APP_SURFACE || rendered.length === 1 ? item.markdown : `---\n\n**Panel \`${item.surface}\`**\n\n${item.markdown}`)).join('\n\n');
-}
-
 async function workspace(t: TestContext) {
   const built = renderFixture();
   const store = new Store(built.dir);
@@ -73,18 +61,23 @@ async function workspace(t: TestContext) {
   return { ...built, store, running, port, dashboard: running.runtime.context.dashboard };
 }
 
-async function assertLive(dir: string, port: number, running: App): Promise<string> {
+/** Compares what `render` prints of the running workspace with its examples; returns it with actions. */
+async function assertLive(dir: string, port: number): Promise<string> {
   let out = '';
   for (const actions of [false, true]) {
     const result = await run(commands.render, dir, { actions }, port);
     assert.equal(result.code, 0, result.out);
     out = result.out;
-    assert.equal(out, `${converted(running, actions)}\n\n_live from http://127.0.0.1:${port}_\n`, `actions: ${actions}`);
+    const source = `\n\n_live from http://127.0.0.1:${port}_\n`;
+    assert.ok(out.endsWith(source), out);
+    // The port differs from run to run.
+    assertExample(out.slice(0, -source.length));
   }
   return out;
 }
 
 test('render prints what the running workspace holds: the filters of its tabs and its open panels', async (t) => {
+  exampleNames('render-live');
   const { dir, running, port, dashboard, plain, waiting } = await workspace(t);
   const trace = { traceId: 't1', time: '2026-01-15 12:00', step: 'builder', outcome: 'done', duration: '1 min', url: 'https://langfuse.example/t1' };
   const nodes = [{ id: 'n1', label: 'Root', detail: 'Detail', children: [{ id: 'n2', label: 'Child', detail: '', children: [] }] }];
@@ -107,12 +100,16 @@ test('render prints what the running workspace holds: the filters of its tabs an
   dashboard.openChat();
   await turn();
 
-  const out = await assertLive(dir, port, running);
+  // `--data` reads what the running workspace holds.
+  const data = await run(commands.render, dir, { data: '/status' }, port);
+  assert.equal(data.out, '"Saved."\n');
+
+  const out = await assertLive(dir, port);
   for (const part of [/Saved\./, /\*\*Filter:\*\* person/, /Back to the files/, /Done adding/, /Show the tree/, /Calls go to the CLI\./, /### Health/, /Archive this spec\?/, /▸|▾/, /### Chat/]) assert.match(out, part);
 
   dashboard.openSpec(waiting);
   await turn();
-  assert.match(await assertLive(dir, port, running), /\*\*Panel `spec_answers`\*\*/);
+  assert.match(await assertLive(dir, port),/\*\*Panel `spec_answers`\*\*/);
 
   // One tab leaves the panels out; one surface is printed without the line that names it.
   const tab = await run(commands.render, dir, { tab: 'board' }, port);
@@ -128,10 +125,10 @@ test('what a browser window changes of the server’s copy of the open spec, pan
   const base = `http://127.0.0.1:${port}`;
   const other = store.specs().find((spec) => spec.title === 'Logout')!.id;
   const { startId } = (await (await fetch(`${base}/api/state`)).json()) as { startId: string };
-  // As the panel host of a window tells the server (`tellSpec` of web/renderer.js).
+  // As the panel host of a window tells the server (`tellSpec` of web/app.js).
   const tell = async (name: string, context: Record<string, unknown>): Promise<void> => {
     const body = JSON.stringify({ action: { id: 'a1', name, context, startId, host: true } });
-    const response = await fetch(`${base}/a2ui/message?wait=1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    const response = await fetch(`${base}/api/message?wait=1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
     assert.equal(response.status, 200);
     assert.equal(((await response.json()) as { failure?: string }).failure, undefined, name);
     await turn();

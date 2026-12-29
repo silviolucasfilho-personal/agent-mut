@@ -1,5 +1,5 @@
-// Local HTTP server. A2UI messages go to the renderer as server-sent events (one
-// JSON message per event); the renderer posts user actions back.
+// Local HTTP server. The page reads the JSON API and its state stream (server-sent events, one JSON message per
+// event) and posts user actions back.
 
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -7,9 +7,7 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
-import { catalogDocument } from './a2ui/catalog.ts';
-import type { ActionResultMessage, ActionViewMessage, PanelView, ServerMessage, UserAction } from './a2ui/protocol.ts';
-import { Surfaces } from './a2ui/surfaces.ts';
+import type { PanelView, UserAction } from './agents/panel-view.ts';
 import { AREAS, ApiRefusal, autoSyncLabel } from './api/areas.ts';
 import type { ApiContext } from './api/areas.ts';
 import { createRedactor, free } from './api/redact.ts';
@@ -20,6 +18,7 @@ import { builtinAgents, changeSpec } from './agents/builtin.ts';
 import type { Bus } from './bus/bus.ts';
 import { describeAssistant, effectiveAssistant } from './agents/assistant-setting.ts';
 import { Dashboard } from './agents/dashboard.ts';
+import { OpenState } from './agents/open-state.ts';
 import type { ProgramLookup } from './agents/harness.ts';
 import type { Llm } from './agents/llm.ts';
 import { Runtime, langfuseOf } from './agents/runtime.ts';
@@ -41,6 +40,7 @@ import { AutoSync } from './github/autosync.ts';
 import type { AutoSyncOptions } from './github/autosync.ts';
 import type { GitHub } from './github/gh.ts';
 import { currentStanding, describeStanding } from './github/roles.ts';
+import { OLD_PATHS, refuseOldClient, restartMessages } from './old-client.ts';
 
 const WEB_DIR = join(import.meta.dirname, '..', 'web');
 const MERMAID_DIR = join(import.meta.dirname, '..', 'node_modules', 'mermaid', 'dist');
@@ -66,7 +66,8 @@ export interface App {
   autoSync: AutoSync | undefined;
   server: Server;
   runtime: Runtime;
-  surfaces: Surfaces;
+  /** What is open, as plain state. */
+  state: OpenState;
   /** The state of the interface as it is now, for the Markdown view (`src/markdown/`). */
   view(): InterfaceState;
 }
@@ -148,7 +149,6 @@ export function createApp(options: {
   const web = readWeb(options.webDir ?? WEB_DIR);
   // Which start of which project this is: a page learns both before anything else (see web/recover.js).
   const state = { startId: randomUUID(), repo: github?.repo ?? store.projectDir };
-  const surfaces = new Surfaces();
   const langfuse = options.langfuse ?? noopLangfuse;
   // The *Langfuse* button of the header opens the rest; the line keeps the content mode.
   const connected = langfuse.enabled && langfuse.host ? ` · ${describeContentMode(langfuse.content ?? DEFAULT_CONTENT_MODE)}` : '';
@@ -159,13 +159,12 @@ export function createApp(options: {
     const answering = harness === 'anthropic-api' ? `Ask box: ${describeAssistant(llm, harness, model)}` : `model: ${llm.name}`;
     return `${github ? github.repo : 'local only (no GitHub repository)'} · ${answering}${connected}`;
   };
-  const dashboard = new Dashboard(store, surfaces, info());
+  const dashboard = new Dashboard(store, new OpenState(), info());
   dashboard.apiKeySet = apiKeySet;
   const { bus } = options;
   if (bus) dashboard.claimedHere = (issue) => bus.claimedHere(issue);
-  const clients = new Set<ServerResponse>();
-  // The JSON API and its state stream, beside the A2UI ones. Each answer and event goes through a redactor of its own,
-  // which reads the configuration as it is then.
+  // The JSON API and its state stream. Each answer and event goes through a redactor of its own, which reads the
+  // configuration as it is then.
   const redact = (value: unknown): unknown => createRedactor({ projectDir: store.projectDir })(value);
   const stream = new StateStream(store.projectDir, redact, options.pollMs);
   const areasOf = (source: ChangeKind | 'progress'): string[] => AREAS.filter((area) => area.memory.includes(source)).map((area) => area.name);
@@ -189,8 +188,8 @@ export function createApp(options: {
         store,
         github,
         {
-          // Somebody can only be typing in the editor while a renderer is connected.
-          editing: () => (clients.size > 0 || stream.watched ? dashboard.editingSpec : undefined),
+          // Somebody can only be typing in the editor while a browser is connected.
+          editing: () => (stream.watched ? dashboard.editingSpec : undefined),
           changed: showAutoSync,
           problem: (text) => dashboard.status(`⚠ ${text}`),
           // The no-op when Langfuse is off: the sync then behaves as before.
@@ -204,7 +203,7 @@ export function createApp(options: {
     : undefined;
   const reader = options.reader;
   // The `traces` tools of an agent read through the same reader; without Langfuse they answer one fixed sentence.
-  const runtime = new Runtime({ store, surfaces, dashboard, llm, github, autoSync, bus: options.bus, lookup: options.lookup, langfuse, apiKeySet, reader: langfuse.enabled ? reader : undefined }, builtinAgents);
+  const runtime = new Runtime({ store, dashboard, llm, github, autoSync, bus: options.bus, lookup: options.lookup, langfuse, apiKeySet, reader: langfuse.enabled ? reader : undefined }, builtinAgents);
   dashboard.start();
   // The link needs the project id, one request away: the panel shows it once it is known, and never waits for it.
   if (langfuse.enabled && reader) {
@@ -241,18 +240,6 @@ export function createApp(options: {
   store.on('change', showRoles);
   showRoles();
 
-  const write = (response: ServerResponse, message: ServerMessage | ActionResultMessage | ActionViewMessage | { version: '1.0'; appState: typeof state }): void => {
-    // A client the server has ended, or whose connection is gone before its request says so.
-    if (response.writableEnded || response.destroyed) {
-      clients.delete(response);
-      return;
-    }
-    response.write(`data: ${JSON.stringify(message)}\n\n`);
-  };
-  surfaces.on('message', (message: ServerMessage) => {
-    for (const client of clients) write(client, message);
-  });
-
   const apiContext: ApiContext = {
     store,
     apiKeySet,
@@ -282,24 +269,20 @@ export function createApp(options: {
       const allowedOrigins = allowedHosts.map((host) => `http://${host}`);
       if (!allowedHosts.includes(request.headers.host ?? '')) return send(response, 403, '{"error":"forbidden host"}');
 
-      if (request.method === 'GET' && url.pathname === '/a2ui/stream') {
-        response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
-        response.write('retry: 1000\n\n');
-        write(response, { version: '1.0', appState: state });
-        for (const message of surfaces.snapshot()) write(response, message);
-        clients.add(response);
-        request.on('close', () => clients.delete(response));
-        return;
+      // Before the check of the start id: an earlier client is told to restart, not that its page is out of date.
+      if (OLD_PATHS.has(url.pathname)) {
+        const origin = request.headers.origin;
+        if (origin !== undefined && !allowedOrigins.includes(origin)) return send(response, 403, '{"error":"forbidden origin"}');
+        return refuseOldClient(response, url, store.projectDir, state);
       }
 
-      // The current surfaces in one answer: `/api/snapshot` for the command line, `/a2ui/snapshot` for a page that
-      // recovers. With `?view=1`, also the state that `render` and `status` write their answer from. `project` tells the
-      // command line whose workspace this is.
-      if (request.method === 'GET' && (url.pathname === '/api/snapshot' || url.pathname === '/a2ui/snapshot')) {
+      // What is open in one answer, for the command line. With `?view=1`, also the state that `render` and `status` write
+      // their answer from. `project` tells the command line whose workspace this is. `messages` is for an earlier one.
+      if (request.method === 'GET' && url.pathname === '/api/snapshot') {
         const asked = url.searchParams.get('view') === '1';
         // As an area does: what another process wrote is read first.
         if (asked) store.readChanges();
-        return send(response, 200, JSON.stringify({ project: store.projectDir, ...state, messages: surfaces.snapshot(), ...(asked ? { view: view() } : {}) }));
+        return send(response, 200, JSON.stringify({ project: store.projectDir, ...state, open: dashboard.state.all(), messages: restartMessages(), ...(asked ? { view: view() } : {}) }));
       }
 
       if (request.method === 'GET' && url.pathname === '/api/state') {
@@ -334,13 +317,9 @@ export function createApp(options: {
         return send(response, 200, JSON.stringify({ project: store.projectDir, entries: store.steps() }));
       }
 
-      if (request.method === 'GET' && url.pathname === '/a2ui/catalog.json') {
-        return send(response, 200, JSON.stringify(catalogDocument(), null, 2));
-      }
-
-      // `/api/message` takes the actions of the command line and MCP, `/a2ui/message` those of a page.
+      // `/api/message` takes the actions of the page, the command line and MCP.
       // `/api/activity`: what the page reported while it could not reach the server, logged with the text it showed.
-      if (request.method === 'POST' && (url.pathname === '/api/message' || url.pathname === '/a2ui/message' || url.pathname === '/api/activity')) {
+      if (request.method === 'POST' && (url.pathname === '/api/message' || url.pathname === '/api/activity')) {
         const origin = request.headers.origin;
         if (origin !== undefined && !allowedOrigins.includes(origin)) return send(response, 403, '{"error":"forbidden origin"}');
         if (!(request.headers['content-type'] ?? '').startsWith('application/json')) {
@@ -365,7 +344,7 @@ export function createApp(options: {
           return send(response, 202, '{}');
         }
         const action = message?.action;
-        if (!action || typeof action.name !== 'string') return send(response, 400, '{"error":"expected an A2UI action"}');
+        if (!action || typeof action.name !== 'string') return send(response, 400, '{"error":"expected an action"}');
         // A page must name this start of the app, and a browser sends an Origin with every POST. The command line and
         // MCP send neither, and are not pages that could be out of date.
         if (action.startId !== state.startId && (action.startId !== undefined || origin !== undefined)) {
@@ -378,25 +357,19 @@ export function createApp(options: {
         // Which browser window sent it: leaving a tab in one window abandons nothing of another's.
         const windowId = typeof action.windowId === 'string' ? action.windowId.slice(0, 80) : undefined;
         const id = typeof action.id === 'string' ? action.id.slice(0, 120) : undefined;
-        // Set by the panel host of a browser window, never by the command line or an A2UI control.
+        // Set by the panel host of a browser window, never by the command line or MCP.
         const host = action.host === true;
         // `line` is the status line of a refusal that has no failure message: the page needs its text either way.
         // After the next turn, so that the data the action changed (flushed with setImmediate) is on the stream first.
-        // `view` goes with the answer: only the window that knows the id applies it. The state stream carries it for the
-        // web app; the A2UI stream still does for `agent-mut act`.
+        // `view` goes with the answer: only the window that knows the id applies it. The state stream carries it.
         const answer = (applied: boolean, failure?: string, line?: string, view?: PanelView): void =>
           void setImmediate(() => {
             const text = failure ?? line;
             const result = { id: id!, applied, ...(view ? { view } : {}) };
             stream.send({ actionResult: { ...result, ...(text ? { failure: free(text) } : {}) } }, true);
-            for (const client of clients) write(client, { version: '1.0', actionResult: { ...result, ...(text ? { failure: text } : {}) } });
           });
         // A view of an action that was answered before its work ended.
-        const lateView = (view: PanelView): void =>
-          void setImmediate(() => {
-            stream.send({ actionView: { id: id!, view } }, true);
-            for (const client of clients) write(client, { version: '1.0', actionView: { id: id!, view } });
-          });
+        const lateView = (view: PanelView): void => void setImmediate(() => stream.send({ actionView: { id: id!, view } }, true));
         // `?wait=1` is for a caller that needs the status line once the action has run (`agent-mut act`, the other
         // commands and the MCP server). With an id, the answer also holds `result`, what `actionResult` says on the stream.
         if (url.searchParams.get('wait') === '1') {
@@ -423,14 +396,14 @@ export function createApp(options: {
           );
           return send(response, 200, JSON.stringify({ ...report, ...(result ? { answered: true, result } : {}) }));
         }
-        // Answer at once; the agents report through the surfaces.
+        // Answer at once; the agents report through the state stream.
         send(response, 202, '{}');
         void runtime.dispatch({ name: action.name, context: context as never, surfaceId, sourceComponentId, windowId, host }, id === undefined ? undefined : answer, id === undefined ? undefined : lateView);
         return;
       }
 
       if (request.method === 'GET') {
-        // The mermaid library is served from node_modules; the renderer imports it on first use.
+        // The mermaid library is served from node_modules; the page imports it on first use.
         const vendored = url.pathname.startsWith('/vendor/mermaid/');
         if (!vendored) {
           const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
@@ -455,12 +428,10 @@ export function createApp(options: {
 
   server.on('close', () => {
     autoSync?.stop();
-    for (const client of clients) client.end();
-    clients.clear();
     stream.close();
     // Traces still waiting are sent when the workspace stops.
     void langfuseOf(runtime.context).flush();
   });
 
-  return { autoSync, server, runtime, surfaces, view };
+  return { autoSync, server, runtime, state: dashboard.state, view };
 }

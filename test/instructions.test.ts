@@ -18,7 +18,7 @@ test('a step runs on the instructions of the agent, reports a differing prompt o
     { body: 'One.', comment: 'c' },
     { body: 'Two.', comment: 'c' },
   ]);
-  const { store, surfaces, act } = workspace({ llm, langfuse: fake });
+  const { store, state, act } = workspace({ llm, langfuse: fake });
   const before = store.getAgent('spec-writer')!;
   manual(fake, 'spec-writer');
   const spec = store.createSpec({ title: 'Login' });
@@ -33,7 +33,7 @@ test('a step runs on the instructions of the agent, reports a differing prompt o
   assert.equal(differences(store), 1);
   assert.equal(store.getAgent('spec-writer')!.dirty, before.dirty);
 
-  const offered = (): Array<Record<string, unknown>> => (surfaces.data('app') as { log: { differs: Array<Record<string, unknown>> } }).log.differs;
+  const offered = (): Array<Record<string, unknown>> => (state.data('app') as { log: { differs: Array<Record<string, unknown>> } }).log.differs;
   const [button] = offered();
   assert.equal(button!.label, 'Copy into spec-writer');
   const { label: _label, ...input } = button!;
@@ -151,13 +151,13 @@ test('copying a prompt into the agent writes no new version, also when it change
   ] as const) {
     const fake = new RecordingLangfuse();
     const github = new FakeGitHub();
-    const { store, surfaces, act } = workspace({ github, langfuse: fake });
+    const { store, state, act } = workspace({ github, langfuse: fake });
     await sync(store, github, fake);
     const written = fake.created.length;
     fake.prompts.set('agent-mut/planner', { text: read, version: 9, type: 'text' });
     await sync(store, github, fake);
     await settle();
-    const [button] =(surfaces.data('app') as { log: { differs: Array<Record<string, unknown>> } }).log.differs;
+    const [button] =(state.data('app') as { log: { differs: Array<Record<string, unknown>> } }).log.differs;
     fake.prompts.set('agent-mut/planner', { text: now, version: 10, type: 'text' });
     const { label: _label, ...input } = button!;
     await act('agent.save', input);

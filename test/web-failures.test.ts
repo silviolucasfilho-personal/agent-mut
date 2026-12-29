@@ -171,8 +171,8 @@ test('a failure that did not change keeps its element; only what differs is remo
 });
 
 test('the close control keeps Enter and Space from the control around it', async () => {
-  const renderer = await readFile(new URL('../web/renderer.js', import.meta.url), 'utf8');
-  const element = renderer.slice(renderer.indexOf('function failureElement('), renderer.indexOf('function drawFailures('));
+  const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
+  const element = app.slice(app.indexOf('function failureElement('), app.indexOf('function drawFailures('));
   assert.match(element, /onkeydown: \(event\) => \{\s*if \(event\.key === 'Enter' \|\| event\.key === ' '\) event\.stopPropagation\(\);/);
 });
 
@@ -350,8 +350,9 @@ test('the server sends the status line of a refusal with the result, and logs a 
   const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
     fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
 
-  const reader = (await fetch(`${base}/a2ui/stream`, { signal: abort.signal })).body!.getReader();
-  await post('/a2ui/message', { version: '1.0', action: { id: 'one', name: 'spec.create', surfaceId: 'app', context: { title: '', open: false } } });
+  const { startId } = (await (await fetch(`${base}/api/state`)).json()) as { startId: string };
+  const reader = (await fetch(`${base}/api/stream?startId=${startId}`, { signal: abort.signal })).body!.getReader();
+  await post('/api/message',{ version: '1.0', action: { id: 'one', name: 'spec.create', surfaceId: 'app', context: { title: '', open: false } } });
   let text = '';
   while (!/"id":"one","applied":false[^\n]*\n/.test(text)) text += new TextDecoder().decode((await reader.read()).value);
   assert.match(text, /"actionResult":\{"id":"one","applied":false,"failure":"[^"]+"\}/);

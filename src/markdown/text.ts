@@ -1,5 +1,4 @@
-// The pieces of the Markdown view (`agent-mut render`): how a text, a button, a field or a picker reads. Also used by
-// the converter of A2UI surfaces (`src/a2ui/markdown.ts`), so that both write them alike.
+// The pieces of the Markdown view (`agent-mut render`): how a text, a button, a field or a picker reads.
 
 export const oneLine = (text: string): string => text.replace(/\s*\n\s*/g, ' ').trim();
 /** Text that must stay plain (it comes from a model): every character with a meaning in Markdown is escaped. */

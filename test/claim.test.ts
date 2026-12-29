@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { runColumnAgentOutcome } from '../src/agents/builtin.ts';
 import { RENEW_TICK_MS } from '../src/agents/claimed.ts';
-import { APP_SURFACE } from '../src/agents/dashboard.ts';
+import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { RunController } from '../src/agents/run.ts';
 import { messageBlock } from '../src/agents/steps/shared.ts';
 import { Bus, GONE_MS } from '../src/bus/bus.ts';
@@ -21,6 +21,7 @@ import { isAgentComment, syncAll } from '../src/github/sync.ts';
 import { promptName } from '../src/langfuse.ts';
 import { createApp } from '../src/server.ts';
 import { FakeGitHub, FakeLlm, RecordingLangfuse, ReviewGitHub, settle, tempProject, until, workspace } from './helpers.ts';
+import { written } from './written.ts';
 
 /** A peer with a workspace of its own on `github`. */
 function peer(github: FakeGitHub, id: string, options: Partial<BusOptions> = {}): Bus {
@@ -160,7 +161,7 @@ async function claiming(llm = new FakeLlm(), { github = new FakeGitHub(), dir }:
   space.runtime.context.bus = bus;
   const other = peer(github, 'p-other');
   const column = (): string => space.store.getSpec(spec.id)!.column;
-  const status = (): string => String((space.surfaces.data('app') as { status?: string }).status);
+  const status = (): string => String((space.state.data('app') as { status?: string }).status);
   const idle = () => until(() => space.store.running.size === 0);
   const issue = space.store.getSpec(spec.id)!.issue!;
   return { ...space, github, llm, id: spec.id, issue, bus, other, column, status, idle };
@@ -600,7 +601,7 @@ test('the web app releases its claim from the Spec panel, shows a failure, and a
   const w = await claiming();
   w.runtime.context.dashboard.claimedHere = (issue) => w.bus.claimedHere(issue);
   // Whether the row of actions of the panel holds the button.
-  const button = (): boolean => JSON.stringify(w.surfaces.snapshot()).includes('"spec_release","spec_archive"');
+  const button = (): boolean => written(w, EDITOR_SURFACE).includes('[Release claim]');
   await w.act('spec.open', { id: w.id });
   assert.equal(button(), false);
   await w.act('spec.move', { card: w.id, column: 'build' });

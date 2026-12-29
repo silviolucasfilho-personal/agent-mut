@@ -2,7 +2,7 @@
 // it passes the arguments to `agents/session-work.ts` and `agents/session-tasks.ts` and formats what they answer.
 
 import { randomBytes } from 'node:crypto';
-import type { JsonObject } from '../a2ui/protocol.ts';
+import type { JsonObject } from '../core/json.ts';
 import type { Context } from '../agents/runtime.ts';
 import { pipelineJudge } from '../agents/session-judge.ts';
 import { delegate, giveUpTask, handInTask, openTasks, takeTask } from '../agents/session-tasks.ts';

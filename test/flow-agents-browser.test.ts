@@ -22,6 +22,9 @@ const disabled = (name: string, key: string): string => `${at(name, key)}.disabl
 const CHANGED = 'Changed outside this window.';
 const DELETED = 'Deleted outside this window.';
 const HIDDEN = 'Part of this text is hidden, so it cannot be edited here.';
+const STATUS_LINE = `document.querySelector('[data-place="app|status_text|"]').textContent`;
+const CLAIMED = `${STATUS_LINE}.includes('Review it, then save the agent')`;
+const UNSAVABLE = `${STATUS_LINE}.includes('The draft cannot be saved yet: part of its text is hidden.')`;
 
 async function show(tab: Tab, title: 'Flow' | 'Agents', ready: string): Promise<void> {
   await select(tab, title);
@@ -517,11 +520,16 @@ test('a draft of the model with hidden text is shown locked and cannot be saved'
     assert.equal(await tab.run(readOnly), true);
     assert.equal(await tab.run(disabled('agents', 'agents_save|')), true);
     assert.equal(await tab.run(`${kept}.includes('[path]')`), false);
+    // The status line says why, and does not ask to save.
+    await tab.wait(UNSAVABLE, 10_000);
+    assert.equal(await tab.run(CLAIMED), false);
     await click(tab, at('agents', 'agents_save|'));
     assert.equal(store.getAgent('reader'), undefined);
     // Discarding it brings back what was typed.
     await click(tab, at('agents', 'agents_new|'));
     await tab.wait(`${valueIs('agents', 'agents_description|', 'reads files')} && ${valueIs('agents', 'agents_instructions|', '')}`, 10_000);
+    await tab.wait(`!${UNSAVABLE}`, 10_000);
+    assert.equal(await tab.run(CLAIMED), false);
 
     // In the editor of an agent: what is saved stays, also after a Save.
     await click(tab, at('agents', 'agents_edit|planner'));
@@ -535,6 +543,65 @@ test('a draft of the model with hidden text is shown locked and cannot be saved'
     await click(tab, at('agents', 'agents_save|planner'));
     await tab.wait(`document.body.textContent.includes('Saved the agent "planner"')`, 10_000);
     assert.equal(store.getAgent('planner')!.instructions, planner);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+/**
+ * Answers the next read of the `agents` area in the page with `answer`, a JavaScript expression that may call `read()`;
+ * the reads after it go to the server. Set right before "Draft with the model", that is the read of the draft.
+ */
+const nextAgentsRead = (tab: Tab, answer: string): Promise<unknown> =>
+  tab.run(`(() => { const real = window.fetch; window.fetch = (url, options) => {
+    if (!String(url).startsWith('/api/areas/agents')) return real(url, options);
+    window.fetch = real;
+    const read = () => real(url, options);
+    return ${answer};
+  }; })()`);
+
+test('a hidden draft that is read after another editor was opened is still there on the next Edit of its agent', { skip, timeout: 90_000 }, async () => {
+  const llm = new FakeLlm([{ name: 'reader', description: 'Reads hosts.', instructions: 'Read /etc/hosts first.' }]);
+  const server = await serve(tempProject(), 0, llm);
+  const writer = server.app.runtime.context.store.getAgent('spec-writer')!.instructions;
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    const shown = valueIs('agents', 'agents_instructions|', 'Read [path] first.');
+    await show(tab, 'Agents', 'agents_edit|planner');
+    await click(tab, at('agents', 'agents_edit|planner'));
+    await tab.wait(valueIs('agents', 'agents_name|', 'planner'));
+    await nextAgentsRead(tab, 'new Promise((resolve) => { window.release = resolve; }).then(read)');
+    await click(tab, at('agents', 'agents_draft|planner'));
+    await tab.wait('!!window.release', 10_000);
+
+    await click(tab, at('agents', 'agents_edit|spec-writer'));
+    await tab.wait(valueIs('agents', 'agents_name|', 'spec-writer'));
+    await tab.run('window.release()');
+    await tab.wait(UNSAVABLE, 10_000);
+    assert.equal(await tab.run(valueIs('agents', 'agents_instructions|', writer)), true);
+
+    await click(tab, at('agents', 'agents_edit|planner'));
+    await tab.wait(shown, 10_000);
+    assert.equal(await tab.run(disabled('agents', 'agents_save|planner')), true);
+    assert.equal(await tab.run(CLAIMED), false);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('a read of the draft that is refused with 409 draws the page again and shows no draft', { skip, timeout: 90_000 }, async () => {
+  const draft = { name: 'designer', description: 'Designs.', instructions: 'Design.' };
+  const server = await serve(tempProject(), 0, new FakeLlm([draft]));
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    await show(tab, 'Agents', 'agents_save|');
+    await type(tab, 'agents', 'agents_description|', 'designs');
+    await markApp(tab);
+    await nextAgentsRead(tab, `Promise.resolve(new Response('{}', { status: 409 }))`);
+    await click(tab, at('agents', 'agents_draft|'));
+    await drawnAgain(tab);
+    await tab.wait(valueIs('agents', 'agents_description|', 'designs'), 10_000);
+    assert.equal(await tab.run(valueIs('agents', 'agents_instructions|', '')), true);
+    assert.equal(await tab.run(`document.body.textContent.includes('Something went wrong.')`), false);
+    assert.equal(await tab.run(CLAIMED), false);
     assert.deepEqual(tab.errors, []);
   });
 });

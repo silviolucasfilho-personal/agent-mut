@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { surfacesOf } from '../src/a2ui/markdown.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { githubUnreachable, refusedRequest, unexpectedFailure } from '../src/core/failures.ts';
 import type { Git } from '../src/core/iteration.ts';
@@ -29,8 +28,7 @@ interface AppData {
 }
 
 const openIteration = (space: Space) => space.store.iteration;
-const data = (space: Space): AppData => space.surfaces.data(APP_SURFACE) as unknown as AppData;
-const app = (space: Space) => surfacesOf(space.surfaces.snapshot()).find((view) => view.surfaceId === APP_SURFACE)!;
+const data = (space: Space): AppData => space.state.data(APP_SURFACE) as unknown as AppData;
 /** The Board tab as `agent-mut render --tab board --actions` prints it. */
 const board = (space: Space): string => written(space, APP_SURFACE, { tab: 'board', actions: true });
 /**
@@ -169,8 +167,6 @@ test('a title with markup is shown literally in the row', async () => {
   const space = setup();
   await space.act('iteration.start', { title: '<b>x</b>' });
   await until(() => data(space).iteration.status.startsWith('Open iteration: "<b>x</b>"'));
-  const status = app(space).components.find((component) => component.id === 'iteration_status');
-  assert.equal(status?.plain, true);
   assert.match(board(space), /Open iteration: "\\<b\\>x\\<\/b\\>"/);
 });
 

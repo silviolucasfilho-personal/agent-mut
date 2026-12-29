@@ -98,7 +98,7 @@ test('spec actions answer with the panel they open or close', async () => {
 
 test("the host's close of its spec panel leaves the server's panel of another spec", async () => {
   const made = workspace();
-  const { store, surfaces, dashboard } = made;
+  const { store, state, dashboard } = made;
   const one = store.createSpec({ title: 'One' });
   const two = store.createSpec({ title: 'Two' });
   await made.act('spec.open', { id: two.id });
@@ -107,7 +107,7 @@ test("the host's close of its spec panel leaves the server's panel of another sp
   assert.equal(dashboard.editingSpec, two.id);
   assert.deepEqual((await run(made, 'surface.close', { surfaceId: 'spec_editor', spec: two.id }, true)).view, { close: 'spec', id: two.id });
   assert.equal(dashboard.editingSpec, undefined);
-  assert.equal(surfaces.has('spec_editor'), false);
+  assert.equal(state.has('spec_editor'), false);
 });
 
 test('a confirmed proposal and an answer of the assistant answer with their panels', async () => {
@@ -158,7 +158,7 @@ test('the other panels answer with what they open or close', async () => {
 
 test('a request of the host acts on the spec it names while the server has another open', async () => {
   const made = traced();
-  const { store, surfaces, dashboard } = made;
+  const { store, state, dashboard } = made;
   const one = store.createSpec({ title: 'One' });
   const two = store.createSpec({ title: 'Two' });
   store.saveSpec({ ...two, issue: 7 });
@@ -174,7 +174,7 @@ test('a request of the host acts on the spec it names while the server has anoth
   assert.equal(dashboard.editingSpec, one.id);
 
   assert.equal((await run(made, 'spec.archive', { id: two.id }, true)).applied, true);
-  assert.equal(surfaces.has(ARCHIVE_SURFACE), false);
+  assert.equal(state.has(ARCHIVE_SURFACE), false);
   assert.equal((await run(made, 'spec.archiveConfirm', { id: two.id }, true)).applied, true);
   assert.deepEqual([store.getSpec(two.id)!.archived === true, store.getSpec(one.id)!.archived === true], [true, false]);
 });
@@ -190,7 +190,7 @@ test('clear and run of two windows act on the spec that each names', async () =>
   assert.equal((await run(made, 'spec.clear', { id: two }, true)).applied, true);
   assert.equal((await run(made, 'spec.clear', { id: three }, true)).applied, true);
   assert.deepEqual([one, two, three].map((id) => store.getSpec(id)!.humanNeeded !== undefined), [true, false, false]);
-  assert.equal(made.surfaces.has(ANSWER_SURFACE), true);
+  assert.equal(made.state.has(ANSWER_SURFACE), true);
 
   // Refused for the column of the named spec, not for that of the one the server has open.
   store.saveSpec({ ...store.getSpec(two)!, column: 'done' });
@@ -229,7 +229,7 @@ test('an answer of the host leaves the server answer form of another spec', asyn
   const two = waiting(made, 'Two');
   await made.act('spec.open', { id: one });
   assert.equal((await run(made, 'spec.answer', { id: two, answers: { q1: { text: 'CSV' } } }, true)).applied, true);
-  assert.equal(made.surfaces.has(ANSWER_SURFACE), true);
+  assert.equal(made.state.has(ANSWER_SURFACE), true);
   assert.match(made.store.getSpec(two)!.body, /A: CSV/);
 });
 
@@ -350,7 +350,7 @@ test('the chat area holds what the chat shows, redacted', () => {
 
 const textAnswer = (more: Record<string, unknown>) => ({ reply: '', lookups: [], proposals: [], screenOnly: false, operations: [], ...more });
 const screen = { title: 'Specs', components: [{ id: 'root', component: 'Text', text: 'A screen' }] };
-const generated = (made: Made): boolean => made.surfaces.ids().some((id) => id.startsWith('gen_'));
+const generated = (made: Made): boolean => made.state.ids().some((id) => id.startsWith('gen_'));
 
 test('the Ask box of a window is offered no screen, and keeps nothing of an answer that needs one', async () => {
   const llm = new FakeLlm([
@@ -364,7 +364,7 @@ test('the Ask box of a window is offered no screen, and keeps nothing of an answ
     assert.deepEqual([last.text, last.screen, last.proposals, last.failed], [NO_SCREENS, undefined, undefined, undefined], text);
   }
   assert.equal(generated(made), false);
-  assert.equal(made.surfaces.has(SETTINGS_SURFACE), false);
+  assert.equal(made.state.has(SETTINGS_SURFACE), false);
   const request = llm.requests[0]!;
   const properties = Object.keys((request.schema as { properties: object }).properties);
   assert.deepEqual([properties.includes('screen'), properties.includes('screenOnly')], [false, true]);
@@ -488,8 +488,8 @@ test('the answer to an action of the host carries its view over HTTP', async (t:
   assert.ok(address && typeof address === 'object');
   const base = `http://127.0.0.1:${address.port}`;
   const { startId } = (await (await fetch(`${base}/api/state`)).json()) as { startId: string };
-  const reader = (await fetch(`${base}/a2ui/stream`)).body!.getReader();
-  const response = await fetch(`${base}/a2ui/message`, {
+  const reader = (await fetch(`${base}/api/stream?startId=${startId}`)).body!.getReader();
+  const response = await fetch(`${base}/api/message`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ action: { id: 'a1', name: 'spec.open', context: { id }, startId, host: true } }),

@@ -10,7 +10,7 @@ import { PANEL_VIEWS } from './panel-views.js';
 import { placeSurface, topmostModal } from './modal.js';
 import { createTab } from './tab.js';
 
-/** The surfaces of the server that the renderer does not draw: the host shows these panels. */
+/** The surfaces of the server that the page does not draw: the host shows these panels. */
 export const MOVED_PANELS = new Set(Object.keys(PANEL_VIEWS));
 
 /** The panels that the `view` of an action's answer opens; the others open on the press, so that a late answer cannot bring a closed one back. */

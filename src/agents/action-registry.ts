@@ -4,7 +4,7 @@
 // complete: every action a handler answers to and every action a control of the web app sends has an entry here.
 // The schema is a small subset of JSON Schema, so it can be printed as one and checked here without a library.
 
-import type { JsonObject } from '../a2ui/protocol.ts';
+import type { JsonObject } from '../core/json.ts';
 import { DONE_MODES } from '../core/doneFilter.ts';
 import { TOOLS } from '../core/store.ts';
 

@@ -12,7 +12,7 @@ import { createShell } from '../web/shell.js';
 import { tempProject, workspace } from './helpers.ts';
 
 const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
-const src = fileURLToPath(new URL('../src', import.meta.url));
+const web = fileURLToPath(new URL('../web', import.meta.url));
 
 function cli(cwd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
@@ -22,19 +22,13 @@ function cli(cwd: string, args: string[]): Promise<{ code: number; stdout: strin
   });
 }
 
-function sourceFiles(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? sourceFiles(join(dir, entry.name)) : entry.name.endsWith('.ts') ? [join(dir, entry.name)] : []));
-}
-
-/** The actions that the controls of the web app send: `event('name', …)` in the screens. */
+/** The actions that the controls of the web app send: the quoted `'<agent>.<verb>'` names in its files. */
 function sentByControls(): string[] {
+  const agents = new Set(builtinAgents.map((agent) => agent.name));
   const sent = new Set<string>();
-  // `event('a.b')`, or `event(cond ? 'a.b' : 'c.d')`; not `recorder.event(name)` of the traces.
-  const call = /(?<![.\w])event\(\s*(?:[^'"`()]*\?\s*)?'([a-z]+\.[A-Za-z]+)'(?:\s*:\s*'([a-z]+\.[A-Za-z]+)')?/g;
-  for (const file of sourceFiles(src)) {
-    for (const match of readFileSync(file, 'utf8').matchAll(call)) {
-      sent.add(match[1]!);
-      if (match[2]) sent.add(match[2]);
+  for (const file of readdirSync(web).filter((name) => name.endsWith('.js'))) {
+    for (const match of readFileSync(join(web, file), 'utf8').matchAll(/'(([a-z]+)\.[A-Za-z]+)'/g)) {
+      if (agents.has(match[2]!)) sent.add(match[1]!);
     }
   }
   return [...sent].sort();
@@ -154,7 +148,7 @@ test('every removed Customize action is refused as unknown, is not listed, and t
     assert.ok(!actionNames().includes(name), name);
     assert.ok(!listed.stdout.includes(`${name} `), name);
     await w.act(name, { screen: 'board' });
-    assert.equal((w.surfaces.data('app') as { status: string }).status, `⚠ ${unknown}`, name);
+    assert.equal((w.state.data('app') as { status: string }).status, `⚠ ${unknown}`, name);
     const sent = await cli(dir, ['act', name, '{}']);
     assert.equal(sent.code, 1, name);
     assert.ok(sent.stderr.startsWith(unknown), `${name}: ${sent.stderr}`);
@@ -177,7 +171,7 @@ test('a removed screen action is refused as unknown and is not listed', async ()
     assert.ok(!actionNames().includes(name), name);
     assert.ok(!listed.stdout.includes(`${name} `), name);
     await w.act(name, { surfaceId: 'gen_1', name: 'Mine' });
-    assert.equal((w.surfaces.data('app') as { status: string }).status, `⚠ ${unknown}`, name);
+    assert.equal((w.state.data('app') as { status: string }).status, `⚠ ${unknown}`, name);
     const sent = await cli(dir, ['act', name, '{}']);
     assert.equal(sent.code, 1, name);
     assert.ok(sent.stderr.startsWith(unknown), `${name}: ${sent.stderr}`);
@@ -196,7 +190,7 @@ test('the removed screen commands, options and chat actions are refused as unkno
     assert.ok(!actionNames().includes(name), name);
     assert.ok(!listed.stdout.includes(`${name} `), name);
     await w.act(name, { message: 0 });
-    assert.equal((w.surfaces.data('app') as { status: string }).status, `⚠ ${unknown}`, name);
+    assert.equal((w.state.data('app') as { status: string }).status, `⚠ ${unknown}`, name);
     const sent = await cli(dir, ['act', name, '{}']);
     assert.equal(sent.code, 1, name);
     assert.ok(sent.stderr.startsWith(unknown), `${name}: ${sent.stderr}`);
@@ -213,14 +207,14 @@ test('the removed screen commands, options and chat actions are refused as unkno
   assert.notEqual(tab.code, 0);
   assert.equal(tab.stdout, '');
   await w.act('chat.context', { tab: 'Screens' });
-  assert.match((w.surfaces.data('app') as { status: string }).status, /That is not a tab\./);
+  assert.match((w.state.data('app') as { status: string }).status, /That is not a tab\./);
   const shell = createShell({ el: () => ({}), view: { tab: () => 'Screens' }, hosts: [] });
   assert.equal(shell.active([...TABS]), 0);
 });
 
 test('the server refuses an input of the wrong shape with the same message, before the handler runs', async () => {
   const w = workspace();
-  const status = (): string => (w.surfaces.data('app') as { status: string }).status;
+  const status = (): string => (w.state.data('app') as { status: string }).status;
   // A wrong type: nothing is created, and the status names the field and what was expected.
   await w.act('spec.create', { title: 7 });
   assert.equal(status(), `⚠ ${inputRefusal('spec.create', { title: 7 })}`);
@@ -249,7 +243,7 @@ test('the server checks the shape and leaves the values to the handler, which ke
 
   // The handler's own message for a value, not the registry's.
   const w = workspace();
-  const status = (): string => (w.surfaces.data('app') as { status: string }).status;
+  const status = (): string => (w.state.data('app') as { status: string }).status;
   await w.act('chat.send', { text: '   ' });
   assert.doesNotMatch(status(), /chat\.send was refused|field text/);
   assert.equal(status(), '⚠ The request was refused. Type a message. Nothing was changed. Check what you asked for and try again.');

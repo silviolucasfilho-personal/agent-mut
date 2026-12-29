@@ -7,7 +7,7 @@ import { describeAssistant, effectiveAssistant, readAssistantChoice } from '../a
 import { SETTINGS_SURFACE } from '../dashboard.ts';
 import { failAction, textOf } from '../runtime.ts';
 import type { Agent, Context } from '../runtime.ts';
-import type { PanelName } from '../../a2ui/protocol.ts';
+import type { PanelName } from '../panel-view.ts';
 
 /** The panels of the browser, by the id of the surface that the server makes for each. */
 const PANELS: Record<string, PanelName> = {

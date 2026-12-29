@@ -24,25 +24,26 @@ async function serve(t: { after(run: () => void): void }, options: { webDir?: st
   return { store, app, base, state };
 }
 
-test('each start of the app has its own id, which the state, the snapshot and the stream give', async (t) => {
+test('each start of the app has its own id, which the state and the snapshot give and the stream asks for', async (t) => {
   const first = await serve(t);
   const second = await serve(t);
   const state = await first.state();
   assert.equal(state.repo, first.store.projectDir);
   assert.notEqual(state.startId, (await second.state()).startId);
-  const snapshot = (await (await fetch(`${first.base}/a2ui/snapshot`)).json()) as State;
+  const snapshot = (await (await fetch(`${first.base}/api/snapshot`)).json()) as State;
   assert.equal(snapshot.startId, state.startId);
-  const reader = (await fetch(`${first.base}/a2ui/stream`)).body!.getReader();
-  let text = '';
-  while ((text.match(/\n\n/g) ?? []).length < 2) text += new TextDecoder().decode((await reader.read()).value);
-  await reader.cancel();
-  assert.deepEqual(JSON.parse(text.split('\n\n')[1]!.slice('data: '.length)), { version: '1.0', appState: state });
+  const stream = await fetch(`${first.base}/api/stream?startId=${state.startId}`);
+  assert.equal(stream.status, 200);
+  await stream.body!.cancel();
+  const stale = await fetch(`${second.base}/api/stream?startId=${state.startId}`);
+  assert.equal(stale.status, 409);
+  assert.deepEqual(await stale.json(), { error: STALE_PAGE, startId: (await second.state()).startId });
 });
 
 test('an action of a page of another start is refused and changes nothing', async (t) => {
   const { store, base, state } = await serve(t);
   const post = (startId: string | undefined, origin?: string) =>
-    fetch(`${base}/a2ui/message`, {
+    fetch(`${base}/api/message`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(origin ? { origin } : {}) },
       body: JSON.stringify({ version: '1.0', action: { name: 'spec.create', surfaceId: 'app', startId, context: { title: 'Login' } } }),
@@ -63,11 +64,11 @@ test('an action of a page of another start is refused and changes nothing', asyn
 
 test('a running app serves the files of web/ as they were when it started', async (t) => {
   const webDir = mkdtempSync(join(tempProject(), 'web-'));
-  writeFileSync(join(webDir, 'renderer.js'), 'before');
+  writeFileSync(join(webDir, 'app.js'), 'before');
   const { base } = await serve(t, { webDir });
-  writeFileSync(join(webDir, 'renderer.js'), 'after');
+  writeFileSync(join(webDir, 'app.js'), 'after');
   writeFileSync(join(webDir, 'new.js'), 'new');
-  assert.equal(await (await fetch(`${base}/renderer.js`)).text(), 'before');
+  assert.equal(await (await fetch(`${base}/app.js`)).text(), 'before');
   assert.equal((await fetch(`${base}/new.js`)).status, 404);
 });
 

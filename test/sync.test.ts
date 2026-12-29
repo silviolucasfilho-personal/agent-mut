@@ -249,7 +249,7 @@ test('sync carries the assignees onto the spec, and the board card shows the cla
   const spec = ws.store.createSpec({ title: 'Login', body: 'Users sign in.' });
   await syncAll(ws.store, github);
   const issue = ws.store.getSpec(spec.id)!.issue!;
-  const card = (): { claim: string } | undefined => (ws.surfaces.data('app') as { board: Record<string, Array<{ id: string; claim: string }>> }).board.backlog?.find((c) => c.id === spec.id);
+  const card = (): { claim: string } | undefined => (ws.state.data('app') as { board: Record<string, Array<{ id: string; claim: string }>> }).board.backlog?.find((c) => c.id === spec.id);
   // The board is published asynchronously: wait until the card shows the expected claim.
   const claimIs = async (expected: string): Promise<void> => {
     for (let i = 0; i < 200 && card()?.claim !== expected; i++) await settle();

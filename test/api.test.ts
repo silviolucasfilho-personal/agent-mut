@@ -345,14 +345,14 @@ test('a closed state stream writes nothing and keeps no late client', async (t) 
   await (await pending).text();
 });
 
-test('a closed server writes no surface message and no action answer to a client it had', async (t) => {
+test('a closed server writes no change and no action answer to a client it had', async (t) => {
   const { base, startId, store, app } = await start(t);
-  const client = await fetch(`${base}/a2ui/stream`);
+  const client = await fetch(`${base}/api/stream?startId=${startId}`);
   const received = client.text();
   // The handler of `close` alone, while the server still answers: a real close waits for the connections first.
   app.server.emit('close');
   store.createSpec({ title: 'Later' });
-  const posted = await fetch(`${base}/a2ui/message`, {
+  const posted = await fetch(`${base}/api/message`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ action: { id: 'a1', name: 'spec.create', context: { title: 'After closing', open: false }, startId } }),
@@ -361,7 +361,10 @@ test('a closed server writes no surface message and no action answer to a client
   await until(() => store.specs().some((one) => one.title === 'After closing'));
   // A write after the end would be thrown here, as an error nothing listens for.
   await settle();
-  assert.doesNotMatch(await received, /After closing|actionResult/);
+  const text = await received;
+  // The connection got its first event, and then neither a change nor the answer.
+  assert.match(text, /^data: \{"all":true/m);
+  assert.doesNotMatch(text, /"specs":|actionResult/);
 });
 
 test('a change of a spec, a Markdown file or the flow names the files and chat areas',async (t) => {

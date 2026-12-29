@@ -323,7 +323,7 @@ test('the workspace shows the state and the button switches it', async (t) => {
   const github = new FakeGitHub();
   const app = createApp({ store, llm: new FakeLlm(), github, lookup: anyProgram, autoSync: { intervalMs: 60_000, settleMs: 10 } });
   t.after(() => app.autoSync?.stop());
-  const label = (): unknown => (app.surfaces.data(APP_SURFACE) as { autoSync: string }).autoSync;
+  const label = (): unknown => (app.state.data(APP_SURFACE) as { autoSync: string }).autoSync;
   assert.equal(label(), 'Automatic sync: on');
 
   app.autoSync!.start();
@@ -346,5 +346,5 @@ test('the workspace shows the state and the button switches it', async (t) => {
   assert.equal(local.autoSync, undefined);
   await local.runtime.dispatch({ name: 'sync.auto', context: {} });
   const refused = refusedRequest({ outcome: 'nothing' }, { reason: 'No GitHub repository was found, so there is nothing to sync with.' });
-  assert.equal((local.surfaces.data(APP_SURFACE) as { status: string }).status, `⚠ ${refused.text}`);
+  assert.equal((local.state.data(APP_SURFACE) as { status: string }).status, `⚠ ${refused.text}`);
 });

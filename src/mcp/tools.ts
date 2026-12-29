@@ -5,8 +5,8 @@
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { resolveRefs, surfacesOf } from '../a2ui/markdown.ts';
-import type { JsonObject } from '../a2ui/protocol.ts';
+import { resolveRefs } from '../core/json.ts';
+import type { JsonObject } from '../core/json.ts';
 import { ACTIONS, TOOL_DEFS, actionNames, jsonSchemaOf, refusalMessage, validate } from '../agents/action-registry.ts';
 import type { ActionDef, Problem } from '../agents/action-registry.ts';
 import { runController, runInProgress } from '../agents/builtin.ts';
@@ -193,11 +193,16 @@ export function createTools(options: ToolOptions): Tools {
     return result(shared ? `${said}\n${shared}` : said, { action, status, route, running: report.running, ...(failure !== undefined ? { failure } : {}), ...(shared ? { shared } : {}) });
   }
 
-  /** `args` with every `{"@path": …}` filled in from the interface, as `act` does. */
-  async function resolved(args: JsonObject): Promise<JsonObject> {
+  /**
+   * `args` with every `{"@path": …}` filled in from the interface, as `act` does; undefined when the running workspace
+   * is of an earlier version, which cannot give it.
+   */
+  async function resolved(args: JsonObject): Promise<JsonObject | undefined> {
     if (!JSON.stringify(args).includes('"@path"')) return args;
-    const messages = (await liveSnapshot(port, projectDir)) ?? open().app.surfaces.snapshot();
-    const data = surfacesOf(messages).find((view) => view.surfaceId === APP_SURFACE)?.dataModel ?? {};
+    const live = await liveSnapshot(port, projectDir);
+    if (live && !live.open) return undefined;
+    const entries = live?.open ?? open().app.state.all();
+    const data = entries.find(({ id }) => id === APP_SURFACE)?.data ?? {};
     return resolveRefs(args, data) as JsonObject;
   }
 
@@ -209,6 +214,7 @@ export function createTools(options: ToolOptions): Tools {
       return refused(`${refusalMessage(`${PREFIX}act`, [{ path: 'action', problem: `got ${JSON.stringify(action)}`, expected: 'an action that agent_mut_actions lists' }])}${close.length > 0 ? `\nClose names: ${close.join(', ')}` : ''}`);
     }
     const args = await resolved((input.args ?? {}) as JsonObject);
+    if (!args) return refused(OLDER_WORKSPACE);
     const problems: Problem[] = validate(def.input, args, 'args');
     if (problems.length > 0) return refused(refusalMessage(action, problems));
     return { action, args, dry: input.dry_run === true };
@@ -298,12 +304,12 @@ export function createTools(options: ToolOptions): Tools {
           return result(NO_WORKSPACE, { markdown: NO_WORKSPACE });
         }
         const app = held && busy() ? held.app : createApp({ store: load(), llm: newLlm(), apiKeySet, github, langfuse, reader });
-        shown = { messages: app.surfaces.snapshot(), view: app.view() };
+        shown = { open: app.state.all(), view: app.view() };
       }
-      if (!shown.view) return refused(OLDER_WORKSPACE);
+      if (!shown.open || !shown.view) return refused(OLDER_WORKSPACE);
       const surface = input.surface as string | undefined;
       const tab = input.tab as string | undefined;
-      const rendered = writtenSurfaces(shown.messages, shown.view, { tab, only: surface === undefined ? undefined : [surface] });
+      const rendered = writtenSurfaces(shown.open, shown.view, { tab, only: surface === undefined ? undefined : [surface] });
       if (rendered.length === 0) {
         const path = tab === undefined ? 'surface' : 'tab';
         return refused(refusalMessage(`${PREFIX}render`, [{ path, problem: `there is no such ${path}`, expected: `an open ${path}` }]));

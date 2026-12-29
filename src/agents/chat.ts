@@ -3,7 +3,7 @@
 // may propose specs and changes; the chat itself creates, changes and moves nothing: a proposal becomes a spec
 // only through `chat.accept`, a person's button. It makes no screens.
 
-import type { JsonObject } from '../a2ui/protocol.ts';
+import type { JsonObject } from '../core/json.ts';
 import { CHAT_OPERATIONS } from '../core/chatOperations.ts';
 import { modelFailure, partialRequest, refusedRequest, reportFailure, unexpectedFailure } from '../core/failures.ts';
 import type { Failure } from '../core/failures.ts';
@@ -630,7 +630,7 @@ export const chatAgent: Agent = {
     },
     // The chip of the message being written: removed for that message only.
     removeContext: (_input, { dashboard, windowId }) => dashboard.removeChatContext(windowId),
-    // The renderer says which tab is open; the chat sends it with each message.
+    // The page says which tab is open; the chat sends it with each message.
     context: (input, { dashboard }) => dashboard.setViewingTab(textOf(input, 'tab', 40)),
     // A suggestion that starts a message instead of sending one ("I have an idea…"): it only fills the field.
     fill: (input, { dashboard }) => dashboard.fillChatInput(typeof input.text === 'string' ? input.text.slice(0, MAX_MESSAGE) : ''),

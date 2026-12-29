@@ -1,4 +1,4 @@
-// The header, the status line and the Ask box. They are made once and the renderer puts the same element into the app
+// The header, the status line and the Ask box. They are made once and app.js puts the same element into the app
 // surface above the tabs, as the shell's (shell.js); a read of the `header` area only changes their texts, so that what
 // is being typed is never replaced. What is typed in the Ask box and not sent is a draft of the window (drafts.js).
 
@@ -54,8 +54,10 @@ export function createHeader({ el, text, startId, request, stale, drawn, drafts,
   /** The line of the server, and one that is not to be shown. */
   let line = '';
   let withheld = '';
+  /** What is shown in the place of the withheld line. */
+  let replacement = '';
   // A failure is drawn apart from the status line (see failures.js), so that no later message overwrites it.
-  const showLine = () => put(status, line.startsWith('⚠') || line === withheld ? '' : line);
+  const showLine = () => put(status, line.startsWith('⚠') ? '' : line === withheld ? replacement : line);
 
   const field = el('input', {
     class: 'input',
@@ -125,9 +127,10 @@ export function createHeader({ el, text, startId, request, stale, drawn, drafts,
   return {
     node,
     refresh,
-    /** Keeps `text` out of the status line, also when it is there now; '' for none. */
-    withhold(text) {
+    /** Keeps `text` out of the status line, also when it is there now, and shows `instead` for it; '' for none. */
+    withhold(text, instead = '') {
       withheld = text;
+      replacement = instead;
       showLine();
     },
     /** An action was answered: what was read before it is not drawn, and the area is read again. */

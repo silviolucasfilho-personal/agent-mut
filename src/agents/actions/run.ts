@@ -1,7 +1,6 @@
 // The built-in agent that owns the autonomous run: it starts, stops and reads the run of a workspace.
 // One run controller per store, shared by the button, the command line and the assistant.
 
-import { Builder, bind, each, event } from '../../a2ui/protocol.ts';
 import { Refusal } from '../../core/refusal.ts';
 import type { Store } from '../../core/store.ts';
 import { RUN_REPORT_SURFACE } from '../dashboard.ts';
@@ -19,28 +18,13 @@ export const REPORT_RUNS = 10;
  * The report is lines of plain text: a question or a reason is shown as written, never as Markdown or markup.
  */
 function openReport(context: Context, id: string): void {
-  const { store, surfaces } = context;
+  const { store, dashboard } = context;
   const run = id ? store.getRun(id) : store.latestRuns(1)[0];
   if (!run) throw new Refusal(id ? `No run ${id}.` : 'No run yet.');
   const report = runReportState(store, run, REPORT_RUNS);
   const { runs } = report;
   const lines = report.lines.map((text) => ({ text }));
-  const ui = new Builder('report');
-  const line = ui.add('Text', { text: bind('text'), plain: true }, 'report_line');
-  ui.column(
-    [
-      ui.text('Run report', 'h3'),
-      ui.add('ChoicePicker', { label: 'Run', options: runs, value: bind('/report/pick'), variant: 'mutuallyExclusive', displayStyle: 'checkbox' }, 'report_runs'),
-      ui.row([
-        ui.button('Show this run', event('run.report', { id: bind('/report/pick') }), 'primary', 'report_show'),
-        ui.button('Close', event('surface.close', { surfaceId: RUN_REPORT_SURFACE }), undefined, 'report_close'),
-      ], {}, 'report_buttons'),
-      ui.add('List', { children: each('/report/lines', line) }, 'report_lines'),
-    ],
-    {},
-    'root',
-  );
-  surfaces.create(RUN_REPORT_SURFACE, ui.components, { report: { id: run.id, pick: [run.id], runs, lines } });
+  dashboard.openSurface(RUN_REPORT_SURFACE, { report: { id: run.id, pick: [run.id], runs, lines } });
   context.show?.({ open: 'run_report', id: run.id });
 }
 
