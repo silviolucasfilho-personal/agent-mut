@@ -8,7 +8,7 @@ import { cutText } from '../../core/local-paths.ts';
 import { Refusal } from '../../core/refusal.ts';
 import type { Text } from '../../core/conflict.ts';
 import { DONE_MODES } from '../../core/doneFilter.ts';
-import { checkMove } from '../../core/flow.ts';
+import { checkMove, isActiveColumn } from '../../core/flow.ts';
 import { questionsToAnswer } from '../../core/questions.ts';
 import type { HumanQuestion } from '../../core/questions.ts';
 import { dependencyEntries, dependencyTarget } from '../../core/select.ts';
@@ -374,8 +374,8 @@ export const specAgent: Agent = {
       const spec = context.store.getSpec(specIdOf(context.store, input));
       const column = context.store.flow.columns.find((c) => c.id === spec?.column);
       if (!spec || !column) throw new Refusal('That spec no longer exists.');
-      // A column whose agent is switched off answers as one without an agent.
-      if (!column.agent || context.store.getAgent(column.agent)?.active === false) throw new Refusal(`The column "${column.title}" has no agent. Assign one in the Flow tab.`);
+      // A switched-off column, and a column whose agent is switched off, answer as one without an agent.
+      if (!column.agent || !isActiveColumn(context.store.flow, column) || context.store.getAgent(column.agent)?.active === false) throw new Refusal(`The column "${column.title}" has no agent. Assign one in the Flow tab.`);
       if (!context.store.getAgent(column.agent)) throw new Refusal(`The agent "${column.agent}" no longer exists.`, { missing: { item: 'agent', name: column.agent } });
       // Why it was marked can hold raw detail of a failed step, so the public message leaves it out.
       if (spec.humanNeeded !== undefined) throw new Refusal(`"${spec.title}" is marked "human needed" (${spec.humanNeeded}). Clear the mark first.`, { reason: `"${spec.title}" is marked "human needed". Clear the mark first.` });

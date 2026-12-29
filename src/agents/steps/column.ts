@@ -12,7 +12,7 @@ import { Refusal } from '../../core/refusal.ts';
 import { isGitHubError } from '../../github/gh.ts';
 import { CRITIC_SCHEMA, CRITIC_SYSTEM, criticChangesLine, criticComment, criticFeedback, criticLimitLine, criticPassedLine, criticPrompt, describeFindings, outputLabel, parseCritique } from '../../core/critic.ts';
 import type { CriticRound, Critique } from '../../core/critic.ts';
-import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets } from '../../core/flow.ts';
+import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets, isActiveColumn } from '../../core/flow.ts';
 import type { Column } from '../../core/flow.ts';
 import { UsageSum, cutReason, roundSeconds } from '../../core/ledger.ts';
 import { cutText } from '../../core/local-paths.ts';
@@ -255,6 +255,8 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
   if (!spec || !column || !agent) return failed('there is no agent for the column of the spec');
   // Every column agent and critic starts here: the switch is read at the moment of starting.
   if (agent.active === false) return { ...failed(`the agent "${agent.name}" is switched off`), off: true };
+  // A switched-off column, where only sync or `rebuild` leaves a card, has no agent to start.
+  if (!job && !isActiveColumn(store.flow, column)) return { ...failed(`the column "${column.title}" is switched off`), off: true };
   if (spec.humanNeeded !== undefined) return failed('the spec is marked "human needed"');
   if (spec.theirs && !job) return failed('the spec is in conflict with its issue');
   if (store.running.has(specId)) return failed('an agent is already working on the spec');

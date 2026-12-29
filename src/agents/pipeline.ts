@@ -5,7 +5,7 @@ import { criticFeedback } from '../core/critic.ts';
 import type { Critique } from '../core/critic.ts';
 import { DEFAULT_CRITIC_ROUNDS, checkMove, isActiveColumn, nextActiveColumn } from '../core/flow.ts';
 import { cutText } from '../core/local-paths.ts';
-import type { Column, Flow } from '../core/flow.ts';
+import type { Column } from '../core/flow.ts';
 import { sanitizeQuestions } from '../core/questions.ts';
 import type { HumanQuestions } from '../core/questions.ts';
 import type { AgentOutcome, AgentRun } from './run.ts';
@@ -18,7 +18,6 @@ import { recordStep } from './step-trace.ts';
 
 /** A step that has ended, and where its card stands. */
 export interface FinishedStep {
-  flow: Flow;
   /** The column the step was done in. */
   column: Column;
   /** What the step did; without it the column has no agent and the card only moves on. */
@@ -72,8 +71,7 @@ export async function endStepRecord(context: Context, specId: string, column: Co
 
 async function follow(context: Context, specId: string, step: FinishedStep): Promise<FollowUp> {
   const { store } = context;
-  const { flow, column, outcome, maxRounds } = step;
-  const index = flow.columns.findIndex((c) => c.id === column.id);
+  const { column, outcome, maxRounds } = step;
   let rounds = step.rounds;
 
   const human = (reason: string, questions?: HumanQuestions): FollowUp => {
@@ -112,7 +110,7 @@ async function follow(context: Context, specId: string, step: FinishedStep): Pro
 
   if (outcome?.verdict === 'reject') {
     rounds++;
-    const building = buildingColumn(context, index);
+    const building = buildingColumn(context, column.id);
     if (rounds >= maxRounds || !building) {
       return human(`the review rejected the change${rounds > 1 ? ` ${rounds} times` : ''}; the last review: ${short(outcome.review ?? '')}`);
     }
@@ -130,12 +128,13 @@ async function follow(context: Context, specId: string, step: FinishedStep): Pro
   }
   if (outcome?.merged) {
     // The reviewing agent moved the card to the column that closes the issue.
-    const closing = flow.columns.find((c) => c.closes);
+    const closing = store.flow.columns.find((c) => c.closes);
     if (!closing) return { kind: 'stays', message: 'was merged; the flow has no column that closes the issue', comment: true, rounds };
     return { kind: 'merged', closing, rounds };
   }
 
-  const next = nextActiveColumn(flow, column.id);
+  // The flow as it is now: a column may have been switched off or on while the step or its critics ran.
+  const next = nextActiveColumn(store.flow, column.id);
   if (!next) return { kind: 'stays', rounds };
   if (next.closes) return human(`ready in ${column.title}: a person reviews and merges it`);
   if (next.wipLimit && store.specs().filter((s) => s.column === next.id).length >= next.wipLimit) {
@@ -157,9 +156,9 @@ export async function criticGate(context: Context, specId: string, rounds: numbe
 }
 
 /** The column to send a rejected change back to: the closest earlier active one whose agent is on and changes files. */
-function buildingColumn(context: Context, reviewIndex: number): Column | undefined {
+function buildingColumn(context: Context, reviewColumn: string): Column | undefined {
   const { store } = context;
-  for (let i = reviewIndex - 1; i >= 0; i--) {
+  for (let i = store.flow.columns.findIndex((c) => c.id === reviewColumn) - 1; i >= 0; i--) {
     const column = store.flow.columns[i]!;
     const agent = column.agent ? store.getAgent(column.agent) : undefined;
     if (isActiveColumn(store.flow, column) && agent?.active !== false && agent?.tools.includes('edit')) return column;

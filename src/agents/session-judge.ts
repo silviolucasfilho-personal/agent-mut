@@ -111,7 +111,7 @@ async function judgeReview(context: Context, submission: Submission & { handIn: 
   const spec = store.getSpec(id)!;
   const approved = submission.verdict === 'approve';
   const follow = (outcome: AgentOutcome, used: number): Promise<FollowUp> =>
-    followStep(context, id, { flow: store.flow, column, outcome, rounds: used, maxRounds: DEFAULT_LIMITS.maxRounds, actor: agentActor(agent.name) });
+    followStep(context, id, { column, outcome, rounds: used, maxRounds: DEFAULT_LIMITS.maxRounds, actor: agentActor(agent.name) });
 
   // The base merge of the take stopped: agent-mut's own reviewer would merge nothing then, and asks a person.
   if (approved && submission.blocked) return await follow({ ok: false, reason: submission.blocked, denied: [], commands: [] }, rounds);
@@ -216,7 +216,7 @@ export function pipelineJudge(context: Context, claim: string, report: Report, s
         await keep();
         const critics = { fromDefault: true };
         const { verdicts } = submission;
-        result = await followStep(judged, id, { flow: store.flow, column, outcome: made, rounds, maxRounds: DEFAULT_LIMITS.maxRounds, actor: agentActor(agent.name), critics, verdicts });
+        result = await followStep(judged, id, { column, outcome: made, rounds, maxRounds: DEFAULT_LIMITS.maxRounds, actor: agentActor(agent.name), critics, verdicts });
       }
       if (lost) await holding();
       if (result.kind === 'stays' && result.comment && result.message) {

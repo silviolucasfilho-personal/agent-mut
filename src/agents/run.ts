@@ -9,7 +9,7 @@ import type { Bus, Delegation } from '../bus/bus.ts';
 import { BudgetStop, runLimitReached, specLimitReached } from '../core/budget.ts';
 import { FailureError, alsoBecause, changedBy, delegatedStopped, logDetail, modelFailure, modelUnavailable, refusalError, refusedRequest, reportFailure, unexpectedFailure } from '../core/failures.ts';
 import type { Changed, Failure } from '../core/failures.ts';
-import { effectiveBudgets, isActiveColumn, previousActiveColumn } from '../core/flow.ts';
+import { effectiveBudgets, isActiveColumn, previousActiveColumn, switchedOffRefusal } from '../core/flow.ts';
 import type { Critique } from '../core/critic.ts';
 import type { HumanQuestion } from '../core/questions.ts';
 import { PlainRefusal, Refusal, UnsettledRefusal } from '../core/refusal.ts';
@@ -75,7 +75,7 @@ export interface AgentOutcome {
   held?: boolean;
   /** Set with `held` when the files of the plan are leased by another session. */
   leased?: boolean;
-  /** The agent is switched off, so it was not started: nothing failed, and the card stays where it is. */
+  /** The agent or its column is switched off, so it was not started: nothing failed, and the card stays where it is. */
   off?: boolean;
   /** The output of a failed check, when the worker is to fix it itself: answered like a critic that asks for changes. */
   checkFailed?: string;
@@ -369,7 +369,7 @@ export class RunController {
         skipped.add(`${id}:worker`);
         this.step(runId, 'is waiting for a worker; left alone', id);
       }
-      const selection: Selection = { flow: store.flow, specs, skip: new Set([...handled, ...store.running, ...inflight.keys(), ...inConflict, ...waiting]),...(await this.claimsSeen(specs)) };
+      const selection: Selection = { flow: store.flow, specs, skip: new Set([...handled, ...store.running, ...inflight.keys(), ...inConflict, ...waiting]), ...(await this.claimsSeen(specs)) };
       const next = nextSpec(selection);
       this.noteSkips(runId, selection, skipped);
       if (!next) {
@@ -481,7 +481,6 @@ export class RunController {
   /** Takes one spec through the columns until it is done, parked or waiting. */
   private async work(runId: string, specId: string, signal: AbortSignal): Promise<void> {
     const { store } = this.context;
-    const flow = store.flow;
     let rounds = 0;
     let feedback: string | undefined;
     // The column's step is to be done again, such as a review whose pull request could not be merged.
@@ -492,7 +491,8 @@ export class RunController {
     for (;;) {
       const spec = store.getSpec(specId);
       if (!spec) return;
-      const column = flow.columns.find((c) => c.id === spec.column);
+      // The flow is read anew each time: a column may be switched off or on while the run goes.
+      const column = store.flow.columns.find((c) => c.id === spec.column);
       if (!column) return;
       if (spec.humanNeeded !== undefined) return this.step(runId, 'marked "human needed" meanwhile; left alone', specId);
       if (expected !== undefined && spec.column !== expected) return this.step(runId, `was moved to ${column.title} by a person; left there`, specId);
@@ -502,11 +502,14 @@ export class RunController {
       if (store.externalAgent(column.id)) return this.step(runId, `is waiting for a worker in ${column.title}`, specId);
 
       let outcome: AgentOutcome | undefined;
-      // A switched-off agent counts as no agent, so the card goes on. A step that is owed to it is not passed over.
+      // A switched-off column or agent counts as no agent, so the card goes on. A step that is owed to it is not passed over.
       const agent = column.agent ? store.getAgent(column.agent) : undefined;
-      const off = `stays in ${column.title}: the agent "${column.agent}" is switched off`;
-      if (agent?.active === false && (again || feedback !== undefined)) return this.step(runId, off, specId);
-      if (column.agent && agent && agent.active !== false) {
+      const columnOff = !isActiveColumn(store.flow, column);
+      const agentOff = `stays in ${column.title}: the agent "${column.agent}" is switched off`;
+      if ((columnOff || agent?.active === false) && (again || feedback !== undefined)) {
+        return this.step(runId, columnOff ? `stays in ${column.title}: the column is switched off` : agentOff, specId);
+      }
+      if (column.agent && agent && agent.active !== false && !columnOff) {
         // The run budget is checked before every agent starts; a stop leaves the spec where it is.
         this.enforce(runId);
         if (signal.aborted) return this.rewind(runId, specId, expected, origin);
@@ -518,11 +521,14 @@ export class RunController {
         const parallelStage = column.id === 'build';
         const release = parallelStage ? undefined : await this.takeTurn();
         // Switched off while this spec waited for its turn: the agent is not started and not counted.
-        if (store.getAgent(column.agent)?.active === false) {
+        const agentSwitched = store.getAgent(column.agent)?.active === false;
+        if (agentSwitched || switchedOffRefusal(store.flow, column.id)) {
           release?.();
           const latest = store.getRun(runId)!;
           store.saveRun({ ...latest, use: { ...latest.use, agentRuns: latest.use.agentRuns - 1 } });
-          return this.step(runId, off, specId);
+          if (agentSwitched) return this.step(runId, agentOff, specId);
+          // The column: the card is looked at again, and goes on as from a column without an agent.
+          continue;
         }
         try {
           outcome = await this.execute(specId, { signal, fromDefault: true, feedback, runId });
@@ -549,7 +555,7 @@ export class RunController {
       }
 
       // The critics of the column have run inside the step.
-      const result = await followStep(this.context, specId, { flow, column, outcome, rounds, maxRounds: store.getRun(runId)!.limits.maxRounds, actor: 'run', run: runId });
+      const result = await followStep(this.context, specId, { column, outcome, rounds, maxRounds: store.getRun(runId)!.limits.maxRounds, actor: 'run', run: runId });
       rounds = result.rounds;
       switch (result.kind) {
         case 'human':

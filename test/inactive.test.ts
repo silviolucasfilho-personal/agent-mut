@@ -21,7 +21,7 @@ import { dryRun } from '../src/cli/change.ts';
 import { rebuild } from '../src/cli/commands.ts';
 import type { CommandContext } from '../src/cli/commands.ts';
 import { noopLangfuse } from '../src/langfuse.ts';
-import { activeColumns, checkSwitchOff, defaultFlow,isActiveColumn, nextActiveColumn, normalizeFlow, previousActiveColumn } from '../src/core/flow.ts';
+import { activeColumns, checkSwitchOff, defaultFlow, isActiveColumn, nextActiveColumn, normalizeFlow, previousActiveColumn } from '../src/core/flow.ts';
 import type { Flow } from '../src/core/flow.ts';
 import { encodeDoc, Store } from '../src/core/store.ts';
 import { parseAgentIssue } from '../src/github/agent-issue.ts';
@@ -936,6 +936,129 @@ test('an agent that is switched off while it works finishes, and its card moves 
   await runBoard(made);
   assert.deepEqual(starts, ['planner']);
   assert.deepEqual([store.getSpec(card)!.body.trim(), store.getSpec(card)!.column], ['Written.', 'review']);
+});
+
+// A run and `spec.run` treat a switched-off column as a column without an agent.
+
+/** An agent run that records the column it was started in; `answer` may replace the outcome of a step. */
+function recording(store: Store, answer: (column: string) => object = () => ({})) {
+  const started: string[] = [];
+  const execute: Execute = async (id) => {
+    const { column } = store.getSpec(id)!;
+    started.push(column);
+    return { ...DONE_STEP, ...answer(column) };
+  };
+  return { started, execute };
+}
+
+test('a run skips each switchable column that is off, the one before the closing column too', async () => {
+  const CASES = [
+    { off: 'spec', started: ['plan', 'build', 'review'], end: 'review' },
+    { off: 'plan', started: ['spec', 'build', 'review'], end: 'review' },
+    { off: 'build', started: ['spec', 'plan', 'review'], end: 'review' },
+    { off: 'review', started: ['spec', 'plan', 'build'], end: 'build' },
+  ];
+  for (const { off, started, end } of CASES) {
+    const made = workspace();
+    const { store } = made;
+    reviewingFlow(store);
+    const card = store.createSpec({ title: 'Early', column: 'backlog' }).id;
+    switchColumnsOff(store, [off]);
+    const steps = recording(store);
+    await runBoard(made, steps.execute);
+    assert.deepEqual(steps.started, started, off);
+    assert.equal(store.getSpec(card)!.column, end, off);
+    assert.match(store.getSpec(card)!.humanNeeded ?? '', /a person reviews and merges it/, off);
+  }
+});
+
+test('a change that is sent back skips each switchable column that is off', async () => {
+  // Plan has an agent that changes files too, so that there is a column to send back to when Build or Review is off.
+  const CASES = [
+    { off: 'spec', from: 'review', started: ['review', 'build', 'review'], end: 'review' },
+    { off: 'plan', from: 'review', started: ['review', 'build', 'review'], end: 'review' },
+    { off: 'build', from: 'review', started: ['review', 'plan', 'review'], end: 'review' },
+    { off: 'review', from: 'build', started: ['build', 'plan', 'build'], end: 'build' },
+  ];
+  for (const { off, from, started, end } of CASES) {
+    const made = workspace();
+    const { store } = made;
+    reviewingFlow(store);
+    store.setFlow({ ...store.flow, columns: store.flow.columns.map((column) => (column.id === 'plan' ? { ...column, agent: 'builder' } : column)) }, { dirty: true });
+    const card = store.createSpec({ title: 'Late', column: from }).id;
+    switchColumnsOff(store, [off]);
+    let rejected = false;
+    const steps = recording(store, () => {
+      if (rejected) return {};
+      rejected = true;
+      return { verdict: 'reject', review: 'It does not work.' };
+    });
+    await runBoard(made, steps.execute);
+    assert.deepEqual(steps.started, started, off);
+    assert.equal(store.getSpec(card)!.column, end, off);
+  }
+});
+
+test('a column switched off or on while a run goes is skipped or taken from then on', async () => {
+  for (const active of [false, true]) {
+    const made = workspace();
+    const { store } = made;
+    const card = store.createSpec({ title: 'Early', column: 'spec' }).id;
+    if (active) switchColumnsOff(store, ['plan']);
+    const steps = recording(store, (column) => {
+      if (column !== 'spec') return {};
+      if (active) store.setFlow({ ...store.flow, columns: store.flow.columns.map(({ active: _active, ...one }) => one) }, { dirty: true });
+      else switchColumnsOff(store, ['plan']);
+      return {};
+    });
+    await runBoard(made, steps.execute);
+    assert.deepEqual(steps.started, active ? ['spec', 'plan'] : ['spec'], String(active));
+    assert.equal(store.getSpec(card)!.column, 'review', String(active));
+    assert.doesNotMatch(store.getSpec(card)!.pendingComments.join('\n'), /was not moved/);
+  }
+});
+
+test('a card in a switched-off column starts no agent: a run moves it on, and spec.run answers as for no agent', async () => {
+  for (const external of [false, true]) {
+    const made = startsWorkspace();
+    const { store, state, act, starts } = made;
+    store.saveAgent({ ...store.getAgent('planner')!, external, dirty: true });
+    switchColumnsOff(store, ['plan']);
+    // As after a sync.
+    const card = store.createSpec({ title: 'Arrived', column: 'plan' }, { arrived: true }).id;
+
+    await act('spec.run', { id: card });
+    await settle();
+    assert.match((state.data('app') as { status: string }).status, /The column "Plan" has no agent\./);
+    await runColumnAgentOutcome(made.runtime.context, card);
+    assert.deepEqual([store.getSpec(card)!.column, store.usage(card).attempts], ['plan', 0]);
+
+    await runBoard(made);
+    assert.deepEqual(starts, []);
+    assert.equal(store.getSpec(card)!.column, 'review');
+  }
+});
+
+test('a column switched off while its spec waits for its turn starts no agent, and the card goes on', async () => {
+  const made = workspace();
+  const { store } = made;
+  store.createSpec({ title: 'First', column: 'plan' });
+  const queued = store.createSpec({ title: 'Queued', column: 'spec' }).id;
+  const started: string[] = [];
+  await runBoard(
+    made,
+    async (id, { runId }) => {
+      started.push(`${id === queued ? 'queued' : 'first'} in ${store.getSpec(id)!.column}`);
+      if (id !== queued) {
+        await until(() => store.getRun(runId!)!.steps.some((step) => step.spec === queued && step.message.includes('works on')));
+        // As a sync may do it: the column holds a card.
+        switchColumnsOff(store, ['spec']);
+      }
+      return DONE_STEP;
+    },
+    { maxParallelBuilds: 2 },
+  );
+  assert.deepEqual(started, ['first in plan', 'queued in plan']);
 });
 
 test('only an explicit false switches a column or an agent off', () => {

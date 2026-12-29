@@ -350,7 +350,7 @@ function blockOf(spec: Spec, selection: Selection): Block | undefined {
   const waitsFor = waitingFor(spec, specs, flow);
   if (waitsFor.length > 0) return { why: 'dependency', waitsFor };
   const next = nextActiveColumn(flow, spec.column);
-  if (next && !next.closes&& next.wipLimit && specs.filter((other) => other.column === next.id).length >= next.wipLimit) {
+  if (next && !next.closes && next.wipLimit && specs.filter((other) => other.column === next.id).length >= next.wipLimit) {
     return { why: 'wip', detail: `${next.title} holds its limit of ${next.wipLimit}` };
   }
   return selection.blocks?.get(spec.id);
