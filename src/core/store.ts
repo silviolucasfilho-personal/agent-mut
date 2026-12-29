@@ -26,7 +26,7 @@ import type { HumanQuestions } from './questions.ts';
 import { dependencyEntries } from './select.ts';
 import type { Progress } from './progress.ts';
 
-/** The surfaces hear of a spec's progress at most once in this many ms; the last report of the interval is sent at its end. */
+/** The interface hears of a spec's progress at most once in this many ms; the last report of the interval is sent at its end. */
 export const PROGRESS_INTERVAL_MS = 1000;
 
 /** A pull request linked to a spec's issue, as the last sync saw it. Read-only in agent-mut. */

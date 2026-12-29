@@ -152,8 +152,8 @@ A page sends the id of the app's start with each action. A server with another i
 > Check what you asked for and try again.
 
 This refusal is not written to the Activity log. An action that gets no answer within 10
-seconds shows the lost-connection message, and an update of a panel that the page does not have shows the unexpected
-failure. In each case the page then rebuilds itself from the server (`web/recover.js`).
+seconds shows the lost-connection message. After a refused or unanswered action the page rebuilds itself from the
+server (`web/recover.js`); if it cannot be rebuilt, the page shows the unexpected failure.
 
 ## A client of an earlier version
 
