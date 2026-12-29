@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { ServerMessage } from '../src/a2ui/protocol.ts';
-import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { applyFlow } from '../src/agents/actions/flow.ts';
 import { describeOperation } from '../src/agents/chat.ts';
+import type { OpenState } from '../src/agents/open-state.ts';
 import { Store } from '../src/core/store.ts';
 import { tempProject, workspace } from './helpers.ts';
 
@@ -12,16 +11,12 @@ const uiColumns = (store: Store) =>
 
 const critic = (name: string, extra: Record<string, unknown> = {}) => ({ name, description: 'Criticizes.', instructions: 'Say whether it is good enough.', role: 'critic', tools: ['read'], ...extra });
 
-/** The last status line the workspace showed. */
-function statusOf(surfaces: Surfaces): () => string {
-  const messages: ServerMessage[] = [];
-  surfaces.on('message', (m) => messages.push(m));
-  return () => String(messages.flatMap((m) => ('updateDataModel' in m && m.updateDataModel.path === '/status' ? [m.updateDataModel.value] : [])).at(-1));
-}
+/** The status line the workspace shows. */
+const statusOf = (state: OpenState): (() => string) => () => (state.data('app') as { status: string }).status;
 
 test('a critic is saved with its role and only reads', async () => {
-  const { store, surfaces, act } = workspace();
-  const status = statusOf(surfaces);
+  const { store, state, act } = workspace();
+  const status = statusOf(state);
   await act('agent.save', critic('plan-critic'));
   assert.equal(store.getAgent('plan-critic')?.role, 'critic');
   assert.deepEqual(store.getAgent('plan-critic')?.tools, ['read']);
@@ -74,8 +69,8 @@ test('the command line shape (`critics`) connects critics too, and a flow withou
 });
 
 test('critics that cannot work are refused and the flow stays', async () => {
-  const { store, surfaces, act } = workspace();
-  const status = statusOf(surfaces);
+  const { store, state, act } = workspace();
+  const status = statusOf(state);
   await act('agent.save', critic('critic-a'));
   const before = store.flow;
   const refuse = async (change: (columns: ReturnType<typeof uiColumns>) => void, message: RegExp) => {
@@ -96,8 +91,8 @@ test('critics that cannot work are refused and the flow stays', async () => {
 });
 
 test('a connected critic cannot be deleted and the message names its columns', async () => {
-  const { store, surfaces, act } = workspace();
-  const status = statusOf(surfaces);
+  const { store, state, act } = workspace();
+  const status = statusOf(state);
   await act('agent.save', critic('critic-a'));
   const columns = uiColumns(store);
   columns.find((c) => c.id === 'plan')!.criticSel = ['critic-a'];

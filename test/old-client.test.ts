@@ -39,7 +39,7 @@ function expected(path: string, project: string, view = false): { status: number
 test('the old paths only say to restart, for every method, with or without a start id, and act on nothing', async (t) => {
   const { store, app, base, startId } = await start(t);
   // A copy: the snapshot holds the data that an action would change.
-  const before = { activity: store.activity().length, snapshot: structuredClone(app.surfaces.snapshot()) };
+  const before = { activity: store.activity().length, open: structuredClone(app.state.all()) };
   const action = { id: 'a1', name: 'spec.create', surfaceId: 'app', context: { title: 'Login', open: false } };
 
   for (const path of PATHS) {
@@ -63,7 +63,7 @@ test('the old paths only say to restart, for every method, with or without a sta
   await settle();
   assert.deepEqual(store.specs(), []);
   assert.equal(store.activity().length, before.activity);
-  assert.deepEqual(app.surfaces.snapshot(), before.snapshot);
+  assert.deepEqual(app.state.all(), before.open);
 });
 
 test('the snapshot gives what is open, and the screen that says to restart to a command that reads messages', async (t) => {

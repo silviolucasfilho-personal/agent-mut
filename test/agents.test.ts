@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { request as httpRequest } from 'node:http';
 import { test } from 'node:test';
-import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import { NO_SCREENS } from '../src/agents/no-customize.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
+import type { OpenState } from '../src/agents/open-state.ts';
 import { Runtime } from '../src/agents/runtime.ts';
-import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { createApp } from '../src/server.ts';
 import { Store } from '../src/core/store.ts';
 import { refusedRequest } from '../src/core/failures.ts';
@@ -36,16 +35,13 @@ test('the flow agent adds, renames, reorders and removes columns', async () => {
 });
 
 test('a flow that names an unknown agent is refused and reported', async () => {
-  const { store, surfaces, act } = workspace();
-  const messages: ServerMessage[] = [];
-  surfaces.on('message', (m: ServerMessage) => messages.push(m));
+  const { store, state, act } = workspace();
   const columns = uiColumns(store);
   columns[0]!.agentSel = ['ghost'];
   const before = store.flow;
   await act('flow.save', { columns });
   assert.deepEqual(store.flow, before);
-  const status = messages.flatMap((m) => ('updateDataModel' in m && m.updateDataModel.path === '/status' ? [m.updateDataModel.value] : []));
-  assert.match(String(status.at(-1)), /The agent "ghost" was not found\./);
+  assert.match((state.data('app') as { status: string }).status, /The agent "ghost" was not found\./);
 });
 
 test('moving a spec respects the column limit', async () => {
@@ -83,11 +79,9 @@ test('a failing column agent leaves the spec as it was', async () => {
 
 test('the agent builder drafts with the model and saves the agent', async () => {
   const llm = new FakeLlm([{ name: 'Test Designer', description: 'Designs tests.', instructions: 'Add a ## Tests section.' }]);
-  const { store, surfaces, act } = workspace({ llm });
-  const messages: ServerMessage[] = [];
-  surfaces.on('message', (m: ServerMessage) => messages.push(m));
+  const { store, state, act } = workspace({ llm });
   await act('agent.draft', { description: 'designs test cases' });
-  const draft = messages.flatMap((m) => ('updateDataModel' in m && m.updateDataModel.path === '/agentDraft' ? [m.updateDataModel.value] : [])).at(-1);
+  const draft = (state.data('app') as { agentDraft: unknown }).agentDraft;
   assert.deepEqual(draft, { name: 'test-designer', description: 'Designs tests.', instructions: 'Add a ## Tests section.', tools: [], harness: ['claude'], model: '' });
 
   await act('agent.save', draft as Record<string, unknown>);
@@ -129,18 +123,18 @@ test('an assistant answer that brings a screen all the same gets the standard an
     { op: 'createSpec', title: 'Search', body: 'Find things.' },
     { op: 'showSurface', components: [{ id: 'root', component: 'Text', text: 'Specs' }] },
   ];
-  const { store, surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'Done.', operations }]) });
+  const { store, state, act } = workspace({ llm: new FakeLlm([{ reply: 'Done.', operations }]) });
   await act('assistant.prompt', { prompt: 'what is there to do' });
-  assert.equal((surfaces.data('app') as { status: string }).status, NO_SCREENS);
+  assert.equal((state.data('app') as { status: string }).status, NO_SCREENS);
   assert.deepEqual(store.specs(), []);
-  assert.deepEqual(surfaces.ids().filter((id) => id.startsWith('gen_')), []);
+  assert.deepEqual(state.ids().filter((id) => id.startsWith('gen_')), []);
 });
 
 test('the generating count goes 0 → 1 → 2 → 1 → 0 and also drops when a generation fails', async () => {
-  const { surfaces, dashboard } = workspace();
+  const { state, dashboard } = workspace();
   const counts: unknown[] = [];
-  surfaces.on('message', (m: ServerMessage) => {
-    if ('updateDataModel' in m && m.updateDataModel.path === '/generating') counts.push(m.updateDataModel.value);
+  state.watch((change) => {
+    if ('path' in change && change.path === '/generating') counts.push(change.value);
   });
   const gates: Array<() => void> = [];
   const slow = () => new Promise<void>((resolve) => gates.push(resolve));
@@ -152,38 +146,38 @@ test('the generating count goes 0 → 1 → 2 → 1 → 0 and also drops when a 
   await second;
   await assert.rejects(dashboard.trackGeneration(() => Promise.reject(new Error('boom'))), /boom/);
   assert.deepEqual(counts, [1, 2, 1, 0, 1, 0]);
-  assert.equal((surfaces.data('app') as { generating: number }).generating, 0);
+  assert.equal((state.data('app') as { generating: number }).generating, 0);
 });
 
 /** The actions in `/pendingActions` of the app surface now. */
-const pendingActions = (surfaces: Surfaces) =>
-  (surfaces.data('app') as { pendingActions: Array<{ id: number; name: string; startedAt: number }> }).pendingActions;
+const pendingActions = (state: OpenState) =>
+  (state.data('app') as { pendingActions: Array<{ id: number; name: string; startedAt: number }> }).pendingActions;
 
 test('trackAction keeps an action in /pendingActions while it runs, and drops it after it resolves or rejects', async () => {
-  const { surfaces, dashboard } = workspace();
-  assert.deepEqual(pendingActions(surfaces), []);
+  const { state, dashboard } = workspace();
+  assert.deepEqual(pendingActions(state), []);
 
   const before = Date.now();
   let finish!: () => void;
   const sync = dashboard.trackAction('sync.run', () => new Promise<string>((resolve) => (finish = () => resolve('synced'))));
   let fail!: () => void;
   const doctor = dashboard.trackAction('doctor.run', () => new Promise<never>((_, reject) => (fail = () => reject(new Error('boom')))));
-  const running = pendingActions(surfaces);
+  const running = pendingActions(state);
   assert.deepEqual(running.map((action) => action.name), ['sync.run', 'doctor.run']);
   assert.notEqual(running[0]!.id, running[1]!.id);
   assert.ok(running[0]!.startedAt >= before && running[0]!.startedAt <= Date.now());
 
   finish();
   assert.equal(await sync, 'synced');
-  assert.deepEqual(pendingActions(surfaces).map((action) => action.name), ['doctor.run']);
+  assert.deepEqual(pendingActions(state).map((action) => action.name), ['doctor.run']);
 
   fail();
   await assert.rejects(doctor, /boom/);
-  assert.deepEqual(pendingActions(surfaces), []);
+  assert.deepEqual(pendingActions(state), []);
 });
 
 test('a dispatched action shows in /pendingActions until it has finished, also when its handler fails', async () => {
-  const { surfaces, runtime } = workspace();
+  const { state, runtime } = workspace();
   const gates: Array<() => void> = [];
   const slow = new Runtime(runtime.context, [
     {
@@ -198,25 +192,25 @@ test('a dispatched action shows in /pendingActions until it has finished, also w
 
   const done = slow.dispatch({ name: 'test.slow', context: {} });
   await until(() => gates.length === 1);
-  assert.deepEqual(pendingActions(surfaces).map((action) => action.name), ['test.slow']);
+  assert.deepEqual(pendingActions(state).map((action) => action.name), ['test.slow']);
   gates[0]!();
   await done;
-  assert.deepEqual(pendingActions(surfaces), []);
+  assert.deepEqual(pendingActions(state), []);
 
   const failed = slow.dispatch({ name: 'test.broken', context: {} });
   await until(() => gates.length === 2);
-  assert.deepEqual(pendingActions(surfaces).map((action) => action.name), ['test.broken']);
+  assert.deepEqual(pendingActions(state).map((action) => action.name), ['test.broken']);
   gates[1]!();
   // dispatch reports a failure instead of throwing it.
   await failed;
-  assert.deepEqual(pendingActions(surfaces), []);
-  assert.match((surfaces.data('app') as { status: string }).status, /⚠ boom/);
+  assert.deepEqual(pendingActions(state), []);
+  assert.match((state.data('app') as { status: string }).status, /⚠ boom/);
 });
 
 test('a failed assistant generation drops the loader and reports the error', async () => {
-  const { surfaces, act } = workspace({ llm: new FakeLlm([]) });
+  const { state, act } = workspace({ llm: new FakeLlm([]) });
   await act('assistant.prompt', { prompt: 'a screen' });
-  const data = surfaces.data('app') as { generating: number; status: string };
+  const data = state.data('app') as { generating: number; status: string };
   assert.equal(data.generating, 0);
   assert.match(data.status, /^⚠/);
 });
@@ -276,8 +270,4 @@ test('the server gives its state, takes actions and refuses other sites', async 
   assert.equal(snapshot.open[1].data.spec.title, 'Login');
 
   assert.match(await (await fetch(base)).text(), /app\.js/);
-  const catalog = await (await fetch(`${base}/a2ui/catalog.json`)).json();
-  assert.equal(catalog.catalogId, 'urn:agent-mut:catalog:v1');
-  assert.ok(catalog.components.List.optional.includes('stickToEnd'));
-  assert.match(catalog.components.List.description, /stickToEnd/);
 });

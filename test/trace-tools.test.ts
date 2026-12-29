@@ -22,7 +22,9 @@ import { COSTS_NOT_READ, TRACES_SLOW, TRACES_UNREADABLE, rateLimitMessage, showC
 import { RateLimited } from '../src/langfuse-read.ts';
 import type { Observation } from '../src/langfuse-read.ts';
 import type { ContentMode } from '../src/trace-content.ts';
+import { plainMarkdown } from '../src/markdown/text.ts';
 import { FakeGitHub, FakeLangfuseReader, FakeLlm, RecordingLangfuse, anyProgram, contentIn, tempProject, traceServer, tracesNamed, until, workspace } from './helpers.ts';
+import { written } from './written.ts';
 
 // No test here reaches Langfuse or the Anthropic API: a fake reader and a fake client only.
 const SECRET = 'sk-lf-secret';
@@ -85,9 +87,10 @@ test('traces is available on the Anthropic API and Claude Code: Pi and Google An
 
 test('the Agents tab offers traces, off by default, and agent.save stores it only when it is sent', async () => {
   const space = workspace({ apiKeySet: true });
-  const app = space.surfaces.data('app') as { agentDraft: { tools: unknown[] } };
+  const app = space.state.data('app') as { agentDraft: { tools: unknown[] } };
   assert.deepEqual(app.agentDraft.tools, []);
-  assert.ok(JSON.stringify(space.surfaces.snapshot()).includes(JSON.stringify({ label: tracesChoiceLabel(), value: 'traces' })));
+  // The picker of the form, with the choice not marked.
+  assert.ok(written(space, 'app', { tab: 'agents' }).includes(`☐ ${plainMarkdown(tracesChoiceLabel())}`));
 
   const form = { name: 'tracer', description: 'Reads traces.', instructions: 'Explain the last step.', harness: ['anthropic-api'] };
   await space.act('agent.save', { ...form, tools: ['read'] });

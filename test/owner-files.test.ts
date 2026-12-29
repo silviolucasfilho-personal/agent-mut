@@ -7,7 +7,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { EDITOR_SURFACE } from '../src/agents/dashboard.ts';
+import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import * as commands from '../src/cli/commands.ts';
 import type { CommandContext } from '../src/cli/commands.ts';
 import { doctor } from '../src/cli/doctor.ts';
@@ -18,6 +18,7 @@ import { noopLangfuse } from '../src/langfuse.ts';
 import { createApp } from '../src/server.ts';
 import { FakeGitHub, FakeLlm, settle, tempProject, until, workspace } from './helpers.ts';
 import { CUSTOMIZATION_NAME, SCREEN_NAME, VIEWS_ISSUE_BODY, writeCustomization, writeSavedScreen, writeStoredCustomization } from './owner-files.ts';
+import { written } from './written.ts';
 
 /** The calls of `node:fs` that open, write, move or delete a file or a folder. */
 const SYNC = ['readFileSync', 'readdirSync', 'opendirSync', 'openSync', 'writeFileSync', 'appendFileSync', 'truncateSync', 'copyFileSync', 'cpSync', 'renameSync', 'unlinkSync', 'rmSync', 'createReadStream', 'createWriteStream'] as const;
@@ -82,11 +83,12 @@ test('the stored customization and the saved screen are not shown', async () => 
   const dir = tempProject();
   writeStoredCustomization(new Store(dir).dir);
   writeSavedScreen(new Store(dir).dir);
-  const { surfaces } = workspace({ dir });
+  const space = workspace({ dir });
   await settle();
-  const shown = JSON.stringify(surfaces.snapshot());
-  assert.match(shown, /board_tab/);
+  const shown = written(space, APP_SURFACE);
+  assert.match(shown, /## Board/);
   assertHidden(shown, 'app');
+  assertHidden(JSON.stringify(space.state.all()), 'app state');
 });
 
 test('the files of the views are never opened, stay as they were and cause no error: app start, render, sync, automatic sync, rebuild and doctor', async (t) => {
@@ -122,9 +124,10 @@ test('the files of the views are never opened, stay as they were and cause no er
   await settle();
   app.runtime.context.dashboard.openSpec(spec.id);
   await settle();
-  const editor = JSON.stringify(app.surfaces.snapshot().find((message) => 'createSurface' in message && message.createSurface.surfaceId === EDITOR_SURFACE));
-  assert.match(editor, /"spec_body"/);
-  assertHidden(JSON.stringify(app.surfaces.snapshot()), 'app start');
+  const editor = written({ store: app.runtime.context.store, dashboard: app.runtime.context.dashboard }, EDITOR_SURFACE);
+  assert.match(editor, /\*\*Spec \(Markdown\):\*\*/);
+  assertHidden(editor, 'editor');
+  assertHidden(JSON.stringify(app.state.all()), 'app start');
   assert.deepEqual(touched(), [], 'app start');
 
   const context = (positionals: string[]): CommandContext =>
@@ -162,9 +165,11 @@ test('the files of the views are never opened, stay as they were and cause no er
 test('the fixture of a views issue is neither restored nor shown in a new workspace', async () => {
   const github = new FakeGitHub();
   await github.createIssue({ title: 'agent-mut views', body: VIEWS_ISSUE_BODY, labels: ['agent-mut:views'] });
-  const { store, surfaces } = workspace({ github });
+  const space = workspace({ github });
+  const { store } = space;
   await syncAll(store, github, { restore: true });
   await settle();
-  assert.ok(!JSON.stringify(surfaces.snapshot()).includes(CUSTOMIZATION_NAME));
+  assert.ok(!written(space, APP_SURFACE).includes(CUSTOMIZATION_NAME));
+  assert.ok(!JSON.stringify(space.state.all()).includes(CUSTOMIZATION_NAME));
   assert.equal(existsSync(join(store.dir, 'views')), false);
 });

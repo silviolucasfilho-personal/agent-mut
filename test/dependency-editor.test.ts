@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { validateComponents } from '../src/a2ui/catalog.ts';
-import type { Component, ServerMessage } from '../src/a2ui/protocol.ts';
 import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { DEFAULT_DEP_PICKER, depBadgeTone, dependencyView, specRef } from '../src/agents/views/data.ts';
 import type { DependencyView } from '../src/agents/views/data.ts';
-import { editorComponents } from '../src/agents/views/panels.ts';
 import { Store } from '../src/core/store.ts';
 import { joinIssueBody, splitIssueBody } from '../src/github/spec-block.ts';
 import { syncAll } from '../src/github/sync.ts';
@@ -21,18 +18,13 @@ function board() {
 const ids = (view: DependencyView): string[] => view.candidates.map((row) => row.id);
 const picker = { open: true, filter: '', showDone: false };
 
-/** The labels of the buttons, in order. */
-const buttons = (components: Component[]): string[] =>
-  components.filter((c) => c.component === 'Button').map((button) => String(components.find((c) => c.id === button.child)?.text));
-const texts = (components: Component[]): string[] => components.filter((c) => c.component === 'Text').map((c) => String(c.text));
-
 type Space = ReturnType<typeof workspace>;
 type EditorSpec = { title: string; body: string; columnSel: string[]; depSel: string[]; depPicker: Record<string, unknown>; deps: DependencyView };
-const editor = (space: Space): EditorSpec => (space.surfaces.data(EDITOR_SURFACE) as unknown as { spec: EditorSpec }).spec;
+const editor = (space: Space): EditorSpec => (space.state.data(EDITOR_SURFACE) as unknown as { spec: EditorSpec }).spec;
 const markdown = (space: Space): string => written(space, EDITOR_SURFACE);
 /** Waits until the board shows `count` cards: the flush of the specs made so far is done. */
 const shown = (space: Space, count: number): Promise<void> =>
-  until(() => Object.values((space.surfaces.data(APP_SURFACE) as { board: Record<string, unknown[]> }).board).flat().length === count);
+  until(() => Object.values((space.state.data(APP_SURFACE) as { board: Record<string, unknown[]> }).board).flat().length === count);
 
 // ---------------------------------------------------------------------------
 // The view data.
@@ -131,42 +123,37 @@ test('at most 20 candidates show, in board order, and more matches ask to narrow
 });
 
 // ---------------------------------------------------------------------------
-// The components.
-
-test('the Dependencies section has no chip per spec: "None.", Add dependency, and Save still sends /spec/depSel', () => {
-  const { store, make } = board();
-  const open = make('Login');
-  for (let n = 1; n <= 30; n++) make(`Item ${n}`);
-  const components = editorComponents(store, undefined, open.id);
-  assert.deepEqual(validateComponents(components, { requireRoot: true }), []);
-  assert.deepEqual(components.filter((c) => c.component === 'ChoicePicker').map((c) => c.label), ['Column']);
-  assert.ok(texts(components).includes('None.'));
-  assert.ok(!texts(components).includes('Blocks'));
-  assert.ok(buttons(components).includes('Add dependency'));
-  assert.ok(!buttons(components).includes('Done adding'));
-  assert.ok(!components.some((c) => c.component === 'CheckBox' || c.id === 'deps_candidates'));
-  const label = components.find((c) => c.component === 'Text' && c.text === 'Save')!;
-  const save = components.find((c) => c.component === 'Button' && c.child === label.id)!;
-  assert.deepEqual((save.action as { event: { context: Record<string, unknown> } }).event.context.dependencies, { '@path': '/spec/depSel' });
-});
-
-test('with dependencies, an open picker and a spec that depends on this one, every part of the section is there', () => {
-  const { store, make } = board();
-  const open = make('Login');
-  const blocked = make('Checkout');
-  store.saveSpec({ ...blocked, dependencies: [open.id] });
-  const components = editorComponents(store, undefined, open.id, { sel: [blocked.id, 's99'], picker });
-  assert.deepEqual(validateComponents(components, { requireRoot: true }), []);
-  assert.ok(!texts(components).includes('None.'));
-  assert.ok(texts(components).includes('Blocks'));
-  assert.ok(components.some((c) => c.id === 'deps_selected') && components.some((c) => c.id === 'deps_blocks'));
-  for (const label of ['Done adding', 'Apply', 'Add', 'Remove', 'Open']) assert.ok(buttons(components).includes(label), label);
-  assert.ok(components.some((c) => c.component === 'CheckBox' && c.label === 'Show Done specs'));
-  assert.ok(components.some((c) => c.component === 'TextField' && c.label === 'Filter'));
-});
-
-// ---------------------------------------------------------------------------
 // The Spec panel.
+
+test('the Dependencies section names no other spec until the picker opens: "None.", Add dependency, and Save still sends /spec/depSel', async () => {
+  const space = workspace();
+  const open = space.store.createSpec({ title: 'Login' });
+  for (let n = 1; n <= 30; n++) space.store.createSpec({ title: `Item ${n}` });
+  await space.act('spec.open', { id: open.id });
+  const shown = written(space, EDITOR_SURFACE, { actions: true });
+  assert.match(shown, /_None\._/);
+  assert.doesNotMatch(shown, /##### Blocks/);
+  assert.match(shown, /\[Add dependency →/);
+  assert.doesNotMatch(shown, /Done adding|Show Done specs|Item \d/);
+  assert.match(shown, /\[Save → `spec\.save \{[^`]*"dependencies":\{"@path":"\/spec\/depSel"\}/);
+});
+
+test('with dependencies, an open picker and a spec that depends on this one, every part of the section is there', async () => {
+  const space = workspace();
+  const open = space.store.createSpec({ title: 'Login' });
+  const blocked = space.store.createSpec({ title: 'Checkout' });
+  space.store.createSpec({ title: 'Signup' });
+  space.store.saveSpec({ ...blocked, dependencies: [open.id] });
+  space.store.saveSpec({ ...open, dependencies: [blocked.id, 's99'] });
+  await space.act('spec.open', { id: open.id });
+  await space.act('spec.depToggle', { id: open.id });
+  const shown = markdown(space);
+  assert.doesNotMatch(shown, /_None\._/);
+  assert.match(shown, /##### Blocks/);
+  for (const label of ['Done adding', 'Apply', 'Add', 'Remove', 'Open']) assert.ok(shown.includes(`[${label}]`), label);
+  assert.match(shown, /\[ \] Show Done specs/);
+  assert.match(shown, /\*\*Filter:\*\*/);
+});
 
 test('opening a spec shows its dependencies with a Badge, Open and Remove, and a missing one without Open', async () => {
   const space = workspace();
@@ -257,8 +244,10 @@ test('Add and Remove change /spec/depSel only, never the typed fields, and save 
   await shown(space, 2);
   await space.act('spec.open', { id: open.id });
   await space.act('spec.depToggle', { id: open.id });
-  const sent: ServerMessage[] = [];
-  space.surfaces.on('message', (message: ServerMessage) => sent.push(message));
+  const paths: string[] = [];
+  space.state.watch((change) => {
+    if ('path' in change && change.id === EDITOR_SURFACE) paths.push(change.path);
+  });
   await space.act('spec.depAdd', { id: open.id, dep: other.id });
   assert.deepEqual(editor(space).depSel, [other.id]);
   assert.deepEqual(editor(space).deps.selected.map((row) => row.id), [other.id]);
@@ -266,9 +255,8 @@ test('Add and Remove change /spec/depSel only, never the typed fields, and save 
   await space.act('spec.depRemove', { id: open.id, dep: other.id });
   assert.deepEqual(editor(space).depSel, []);
   assert.deepEqual(ids(editor(space).deps), [other.id]);
-  const paths = sent.flatMap((message) => ('updateDataModel' in message && message.updateDataModel.surfaceId === EDITOR_SURFACE ? [message.updateDataModel.path] : []));
   assert.ok(paths.length > 0);
-  for (const path of paths) assert.match(path ?? '', /^\/spec\/(depSel|depPicker|deps)(\/|$)/);
+  for (const path of paths) assert.match(path,/^\/spec\/(depSel|depPicker|deps)(\/|$)/);
   // Not saved: the spec on disk is as it was.
   assert.equal(space.store.getSpec(open.id)!.dependencies, undefined);
   assert.equal(space.store.getSpec(open.id)!.updatedAt, open.updatedAt);

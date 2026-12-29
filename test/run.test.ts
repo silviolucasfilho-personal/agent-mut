@@ -521,7 +521,7 @@ test('a second run.start is a refused request with one Activity entry and no run
   await space.act('run.start');
   await space.act('run.start');
   const refused = 'The request was refused. A run is still going. Stop it first. Nothing was changed. Check what you asked for and try again.';
-  assert.equal((context.surfaces.data('app') as { status: string }).status, `⚠ ${refused}`);
+  assert.equal((space.state.data('app') as { status: string }).status, `⚠ ${refused}`);
   assert.equal(space.store.activity().filter((e) => e.message === refused).length, 1);
   await runController(context).stop();
 });
@@ -548,8 +548,8 @@ test('a run that fails on a spec parks it with the public message; the raw error
 });
 
 test('the run actions start, show and stop a run from the interface and the command line', async () => {
-  const { store, act, runtime } = workspace();
-  const status = (): string => String((runtime.context.surfaces.data('app') as { status?: unknown }).status);
+  const { store, state, act, runtime } = workspace();
+  const status = (): string => String((state.data('app') as { status?: unknown }).status);
   await act('run.status');
   assert.match(status(), /No run yet/);
   await act('run.start', { maxSpecs: 4, maxRounds: 2 });

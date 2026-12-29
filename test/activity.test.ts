@@ -4,7 +4,6 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { surfacesOf } from '../src/a2ui/markdown.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { activityLines, agentNames, filterActivity, formatCount, matchesActivity, parseActivity } from '../src/core/activity.ts';
 import { Store } from '../src/core/store.ts';
@@ -85,8 +84,8 @@ test('parseActivity skips lines that do not parse; activityLines prints newest f
 });
 
 type LogView = { rows: Array<{ line: string }>; count: string; showMore: Array<{ label: string }> };
-const logOf = (space: ReturnType<typeof workspace>): LogView => (space.surfaces.data(APP_SURFACE) as { log: LogView }).log;
-const filterOf = (space: ReturnType<typeof workspace>) => (space.surfaces.data(APP_SURFACE) as { activityFilter: { text: string; agent: string[] } }).activityFilter;
+const logOf = (space: ReturnType<typeof workspace>): LogView => (space.state.data(APP_SURFACE) as { log: LogView }).log;
+const filterOf = (space: ReturnType<typeof workspace>) => (space.state.data(APP_SURFACE) as { activityFilter: { text: string; agent: string[] } }).activityFilter;
 
 test('the Activity tab shows 60 lines, Show more shows every matching line the log holds, and a filter change shows 60 again', async () => {
   const space = workspace();
@@ -157,15 +156,12 @@ test('with a filter set, a new matching line appears at once and a non-matching 
   assert.match(log.rows[0]!.line, /\*\*builder\*\* deploy started$/);
   assert.equal(log.count, '1 of 1 line');
 
-  const options = (): string[] => {
-    const app = surfacesOf(space.surfaces.snapshot()).find((view) => view.surfaceId === APP_SURFACE)!;
-    const picker = app.components.find((component) => component.id === 'activity_agent')!;
-    return (picker.options as Array<{ value: string }>).map((option) => option.value);
-  };
-  assert.deepEqual(options(), ['', 'builder', 'planner']);
+  // The line of the tab's agent picker.
+  const picker = (): string | undefined => written(space, APP_SURFACE, { tab: 'activity' }).split('\n').find((line) => line.startsWith('**Agent:**'));
+  assert.equal(picker(), '**Agent:** ◉ All ○ builder ○ planner');
   store.log('newcomer', 'hello');
   await settle();
-  assert.deepEqual(options(), ['', 'builder', 'newcomer', 'planner']);
+  assert.equal(picker(), '**Agent:** ◉ All ○ builder ○ newcomer ○ planner');
   // The filter stays: the newcomer's line does not hold "deploy".
   assert.equal(logOf(space).rows.length, 1);
 });

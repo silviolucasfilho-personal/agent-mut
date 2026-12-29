@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { surfacesOf } from '../src/a2ui/markdown.ts';
-import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { workspaceDigest } from '../src/agents/chat.ts';
 import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
+import type { OpenState } from '../src/agents/open-state.ts';
 import { DETAIL_LIMIT, cutText, progressLine, toolDetail } from '../src/core/progress.ts';
 import { Store } from '../src/core/store.ts';
 import { settle, tempProject, workspace } from './helpers.ts';
@@ -12,8 +11,8 @@ import { written } from './written.ts';
 const at = 1_000_000;
 
 /** The card of a spec as the board's data has it. */
-const card = (surfaces: Surfaces, id: string): { id: string; progress: string } | undefined =>
-  Object.values((surfaces.data(APP_SURFACE) as { board: Record<string, Array<{ id: string; progress: string }>> }).board)
+const card = (state: OpenState, id: string): { id: string; progress: string } | undefined =>
+  Object.values((state.data(APP_SURFACE) as { board: Record<string, Array<{ id: string; progress: string }>> }).board)
     .flat()
     .find((c) => c.id === id);
 
@@ -75,10 +74,10 @@ test('since stays within a phase and starts again with a new one; clearing forge
 });
 
 test('ten reports within a second make at most two updates of the board, and the last one is shown', async () => {
-  const { store, surfaces, id } = await working();
+  const { store, state, id } = await working();
   let updates = 0;
-  surfaces.on('message', (message) => {
-    if ('updateDataModel' in message && message.updateDataModel.path === '/board') updates++;
+  state.watch((change) => {
+    if ('path' in change && change.path === '/board') updates++;
   });
   mock.timers.enable({ apis: ['setTimeout', 'Date'], now: at });
   try {
@@ -90,7 +89,7 @@ test('ten reports within a second make at most two updates of the board, and the
     // The second ends: the last report is sent.
     mock.timers.tick(1000);
     assert.equal(updates, 2);
-    assert.equal(card(surfaces, id)?.progress, 'builder · call-model · request 10 · 0 min');
+    assert.equal(card(state, id)?.progress, 'builder · call-model · request 10 · 0 min');
     store.clearProgress(id);
   } finally {
     mock.timers.reset();
@@ -98,18 +97,18 @@ test('ten reports within a second make at most two updates of the board, and the
 });
 
 test('with the clock two minutes on and no new report, the once-a-second refresh shows the new minutes', async () => {
-  const { store, surfaces, dashboard, id } = await working();
+  const { store, state, dashboard, id } = await working();
   dashboard.openEditor(id);
   mock.timers.enable({ apis: ['setTimeout', 'Date'], now: at });
   try {
     store.setProgress(id, 'builder', 'run-checks', 'npm test');
-    assert.equal(card(surfaces, id)?.progress, 'builder · run-checks · npm test · 0 min');
+    assert.equal(card(state, id)?.progress,'builder · run-checks · npm test · 0 min');
     mock.timers.tick(2 * 60_000);
     // What the budget timer of a step does every second.
     store.addUsage(id, {});
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(card(surfaces, id)?.progress, 'builder · run-checks · npm test · 2 min');
-    assert.equal((surfaces.data(EDITOR_SURFACE) as { spec: { progress: string } }).spec.progress, 'builder · run-checks · npm test · 2 min');
+    assert.equal(card(state, id)?.progress, 'builder · run-checks · npm test · 2 min');
+    assert.equal((state.data(EDITOR_SURFACE) as { spec: { progress: string } }).spec.progress, 'builder · run-checks · npm test · 2 min');
     store.clearProgress(id);
   } finally {
     mock.timers.reset();
@@ -117,19 +116,13 @@ test('with the clock two minutes on and no new report, the once-a-second refresh
 });
 
 test('a path with Markdown characters is shown literally on the card and in the Spec panel', async () => {
-  const { store, surfaces, dashboard, id } = await working();
-  const path = 'src/**/[x](http://e.st)_*b*_.ts';
+  const { store, state, dashboard, id } = await working();
+  const path ='src/**/[x](http://e.st)_*b*_.ts';
   store.setProgress(id, 'builder', 'call-model', toolDetail(2, 'read_file', { path }));
   dashboard.openEditor(id);
   const line = `builder · call-model · request 2 · read_file ${path} · 0 min`;
-  assert.equal(card(surfaces, id)?.progress, line);
-  assert.equal((surfaces.data(EDITOR_SURFACE) as { spec: { progress: string } }).spec.progress, line);
-  const views = surfacesOf(surfaces.snapshot());
-  const app = views.find((view) => view.surfaceId === APP_SURFACE)!;
-  const editor = views.find((view) => view.surfaceId === EDITOR_SURFACE)!;
-  // Plain Text components: the browser sets them as text, never through its Markdown.
-  assert.equal(app.components.find((c) => c.id === 'card_progress')?.plain, true);
-  assert.equal(editor.components.find((c) => c.id === 'spec_progress')?.plain, true);
+  assert.equal(card(state, id)?.progress, line);
+  assert.equal((state.data(EDITOR_SURFACE) as { spec: { progress: string } }).spec.progress, line);
   // `render` escapes every character with a meaning.
   const escaped = 'src/\\*\\*/\\[x\\](http://e.st)\\_\\*b\\*\\_.ts';
   assert.ok(written({ store, dashboard }, APP_SURFACE).includes(escaped));

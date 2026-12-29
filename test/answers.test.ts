@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { validateComponents } from '../src/a2ui/catalog.ts';
-import { surfacesOf } from '../src/a2ui/markdown.ts';
-import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import { runColumnAgentOutcome } from '../src/agents/builtin.ts';
 import { ANSWER_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { RunController } from '../src/agents/run.ts';
@@ -18,11 +15,9 @@ const asked = [
   { text: 'Which regions?', kind: 'many', options: ['EU', 'US', 'APAC'] },
 ];
 
-const surface = (space: ReturnType<typeof workspace>, id: string) => {
-  const found = surfacesOf(space.surfaces.snapshot()).find((view) => view.surfaceId === id);
-  assert.ok(found, `surface ${id}`);
-  return found;
-};
+/** The lines of the answer form that match `pattern`, in order. */
+const formLines = (space: ReturnType<typeof workspace>, pattern: RegExp): string[] =>
+  written(space, ANSWER_SURFACE).split('\n').filter((one) => pattern.test(one));
 
 /** A spec in the Spec column, marked as an agent would mark it. */
 function marked(space: ReturnType<typeof workspace>, questions: unknown[] = asked) {
@@ -100,25 +95,17 @@ test('clicking a marked card opens a form with one box per question', async () =
   const space = workspace();
   const spec = marked(space);
   await space.act('spec.open', { id: spec.id });
-  assert.equal(space.surfaces.has(EDITOR_SURFACE), false);
+  assert.equal(space.state.has(EDITOR_SURFACE), false);
 
-  const { components } = surface(space, ANSWER_SURFACE);
-  assert.deepEqual(validateComponents(components, { requireRoot: true }), []);
-  assert.equal(components.filter((c) => c.component === 'Card').length, 3);
+  assert.deepEqual(formLines(space, /^#### \d\. /), ['#### 1. Anything else we should know?', '#### 2. Which provider?', '#### 3. Which regions?']);
+  assert.equal(formLines(space, /^\*\*Your answer:\*\*/).length, 1);
+  // The two choice questions also have a field for another answer.
+  assert.equal(formLines(space, /^\*\*Other /).length, 2);
+  assert.deepEqual(formLines(space, /^\*\*Pick /), ['**Pick one:** ○ Stripe ○ Adyen', '**Pick any:** ☐ EU ☐ US ☐ APAC']);
 
-  const fields = components.filter((c) => c.component === 'TextField');
-  assert.equal(fields.filter((c) => c.variant === 'longText').length, 1);
-  // The two choice questions also have a short field for another answer.
-  assert.equal(fields.filter((c) => c.variant === 'shortText').length, 2);
-
-  const pickers = components.filter((c) => c.component === 'ChoicePicker');
-  assert.deepEqual(pickers.map((c) => c.variant), ['mutuallyExclusive', 'multipleSelection']);
-  assert.deepEqual(pickers[0]!.options, [{ label: 'Stripe', value: 'Stripe' }, { label: 'Adyen', value: 'Adyen' }]);
-  assert.equal((pickers[1]!.options as unknown[]).length, 3);
-
-  const buttons = components.filter((c) => c.component === 'Button').map((c) => (c.action as { event: { name: string } }).event.name);
-  assert.deepEqual(buttons, ['spec.answer', 'spec.edit', 'spec.clear']);
-  assert.ok(components.some((c) => c.component === 'Text' && String(c.text).includes('Asked by spec-writer on 2026-12-13')));
+  const markdown = written(space, ANSWER_SURFACE, { actions: true });
+  assert.deepEqual([...markdown.matchAll(/→ `([\w.]+) /g)].map((match) => match[1]), ['spec.answer', 'spec.edit', 'spec.clear']);
+  assert.match(markdown, /Asked by spec-writer on 2026-12-13/);
 });
 
 test('a mark without questions opens the form with the reason and one free-text box', async () => {
@@ -126,19 +113,18 @@ test('a mark without questions opens the form with the reason and one free-text 
   const spec = space.store.createSpec({ title: 'Payments', column: 'spec' });
   space.store.setHumanNeeded(spec.id, 'the agent failed: no network');
   await space.act('spec.open', { id: spec.id });
-  const { components } = surface(space, ANSWER_SURFACE);
-  assert.deepEqual(validateComponents(components, { requireRoot: true }), []);
-  assert.ok(components.some((c) => c.component === 'Text' && c.text === 'Why: the agent failed: no network'));
-  assert.equal(components.filter((c) => c.component === 'Card').length, 1);
-  assert.deepEqual(components.filter((c) => c.component === 'TextField').map((c) => c.variant), ['longText']);
+  assert.deepEqual(formLines(space, /^Why: /), ['Why: the agent failed: no network']);
+  assert.equal(formLines(space, /^#### \d\. /).length, 1);
+  assert.equal(formLines(space, /^\*\*Your answer:\*\*/).length, 1);
+  assert.deepEqual(formLines(space, /^\*\*(Other|Pick) /), []);
 });
 
 test('a spec that is not marked opens the editor', async () => {
   const space = workspace();
   const spec = space.store.createSpec({ title: 'Payments' });
   await space.act('spec.open', { id: spec.id });
-  assert.equal(space.surfaces.has(EDITOR_SURFACE), true);
-  assert.equal(space.surfaces.has(ANSWER_SURFACE), false);
+  assert.equal(space.state.has(EDITOR_SURFACE), true);
+  assert.equal(space.state.has(ANSWER_SURFACE), false);
 });
 
 test('"Open the full spec" shows the editor and "Clear the mark" drops the questions', async () => {
@@ -146,15 +132,15 @@ test('"Open the full spec" shows the editor and "Clear the mark" drops the quest
   const spec = marked(space);
   await space.act('spec.open', { id: spec.id });
   await space.act('spec.edit', { id: spec.id });
-  assert.equal(space.surfaces.has(EDITOR_SURFACE), true);
-  assert.equal(space.surfaces.has(ANSWER_SURFACE), false);
+  assert.equal(space.state.has(EDITOR_SURFACE), true);
+  assert.equal(space.state.has(ANSWER_SURFACE), false);
 
   await space.act('spec.open', { id: spec.id });
   await space.act('spec.clear', { id: spec.id });
   await settle();
   assert.equal(space.store.getSpec(spec.id)!.humanQuestions, undefined);
   assert.equal(space.store.getSpec(spec.id)!.humanNeeded, undefined);
-  assert.equal(space.surfaces.has(ANSWER_SURFACE), false);
+  assert.equal(space.state.has(ANSWER_SURFACE), false);
 });
 
 test('the board card says how many questions wait', async () => {
@@ -163,7 +149,7 @@ test('the board card says how many questions wait', async () => {
   const noQuestions = space.store.createSpec({ title: 'Other', column: 'spec' });
   space.store.setHumanNeeded(noQuestions.id, 'a rule blocked it');
   await settle();
-  const board = (space.surfaces.data('app') as { board: { spec: Array<{ state: string }> } }).board.spec;
+  const board = (space.state.data('app') as { board: { spec: Array<{ state: string }> } }).board.spec;
   assert.match(board[0]!.state, /^human needed · 3 questions$/);
   assert.match(board[1]!.state, /^human needed · 1 question$/);
 });
@@ -193,7 +179,7 @@ test('sending answers records them, queues the comment, clears the mark and re-a
   assert.equal(saved.humanNeeded, undefined);
   assert.equal(saved.humanQuestions, undefined);
   assert.equal(saved.dirty, true);
-  assert.equal(space.surfaces.has(ANSWER_SURFACE), false);
+  assert.equal(space.state.has(ANSWER_SURFACE), false);
 
   assert.equal(nextSpec({ flow: space.store.flow, specs: space.store.specs() })?.id, spec.id);
   const outcome = await runColumnAgentOutcome(space.runtime.context, spec.id);
@@ -204,11 +190,8 @@ test('sending answers records them, queues the comment, clears the mark and re-a
 test('sending with every answer empty is refused with a message', async () => {
   const space = workspace();
   const spec = marked(space);
-  const messages: ServerMessage[] = [];
-  space.surfaces.on('message', (m: ServerMessage) => messages.push(m));
   await space.act('spec.answer', { id: spec.id, answers: { q1: { text: '  ' }, q2: { pick: ['Nope'] }, q3: {} } });
-  const status = messages.flatMap((m) => ('updateDataModel' in m && m.updateDataModel.path === '/status' ? [m.updateDataModel.value] : []));
-  assert.match(String(status.at(-1)), /^⚠ The request was refused\. Answer at least one question/);
+  assert.match((space.state.data('app') as { status: string }).status, /^⚠ The request was refused\. Answer at least one question/);
   const same = space.store.getSpec(spec.id)!;
   assert.equal(same.body, 'Take payments.');
   assert.ok(same.humanNeeded);

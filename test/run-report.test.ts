@@ -10,6 +10,7 @@ import type { LedgerEntry, StepEntry } from '../src/core/ledger.ts';
 import { Store } from '../src/core/store.ts';
 import type { RunRecord, Spec } from '../src/core/store.ts';
 import { tempProject, workspace } from './helpers.ts';
+import { written } from './written.ts';
 
 const flow = defaultFlow();
 
@@ -139,7 +140,7 @@ test('runs are listed by start time, the newest first, whatever their ids', () =
 });
 
 test('a run records a dependency skip, and its end writes the report command to the status line and the counts to the activity log', async () => {
-  const { store, runtime } = workspace();
+  const { store, state, runtime } = workspace();
   // No agent in Build and Review: the first spec stops at Review for a person, so the second never starts.
   store.createSpec({ title: 'First', issue: 1 });
   store.createSpec({ title: 'Second', issue: 2, body: 'Depends on: #1' });
@@ -148,16 +149,16 @@ test('a run records a dependency skip, and its end writes the report command to 
   await controller.idle();
   const saved = new Store(store.projectDir).getRun(id)!;
   assert.deepEqual(saved.skipped, [{ spec: 's2', issue: 2, reason: 'dependency', waitsFor: ['s1'] }]);
-  const status = String((runtime.context.surfaces.data('app') as { status?: unknown }).status);
+  const status = String((state.data('app') as { status?: unknown }).status);
   assert.ok(status.endsWith(`Report: \`agent-mut run report ${id}\``), status);
   assert.ok(store.activity().some((e) => e.agent === 'run' && e.message === `run ${id} ended: 0 merged, 1 waiting for a person, 1 not started`));
 });
 
 test('the Report button opens the last run, the picker lists the 10 newest, and picking another changes the panel', async () => {
-  const { store, surfaces, act, runtime } = workspace();
-  const status = (): string => String((runtime.context.surfaces.data('app') as { status?: unknown }).status);
+  const { store, state, dashboard, act } = workspace();
+  const status = (): string => String((state.data('app') as { status?: unknown }).status);
   await act('run.report');
-  assert.equal(surfaces.has(RUN_REPORT_SURFACE), false);
+  assert.equal(state.has(RUN_REPORT_SURFACE), false);
   assert.equal(status(), '⚠ The request was refused. No run yet. Nothing was changed. Check what you asked for and try again.');
 
   const marked = store.createSpec({ title: 'Payments', body: 'BODY TEXT', column: 'spec' });
@@ -166,7 +167,7 @@ test('the Report button opens the last run, the picker lists the 10 newest, and 
     store.saveRun({ ...run, id: `r${n}`, startedAt: `2026-01-${String(n + 1).padStart(2, '0')}T00:00:00.000Z`, specs: n === 5 ? [marked.id] : [], steps: [], skipped: undefined });
   }
   type Panel = { report: { id: string; runs: Array<{ value: string }>; lines: Array<{ text: string }> } };
-  const panel = (): Panel['report'] => (surfaces.data(RUN_REPORT_SURFACE) as Panel).report;
+  const panel = (): Panel['report'] => (state.data(RUN_REPORT_SURFACE) as Panel).report;
   await act('run.report');
   assert.equal(panel().id, 'r11');
   assert.deepEqual(panel().runs.map((r) => r.value), ['r11', 'r10', 'r9', 'r8', 'r7', 'r6', 'r5', 'r4', 'r3', 'r2']);
@@ -177,10 +178,8 @@ test('the Report button opens the last run, the picker lists the 10 newest, and 
   assert.equal(panel().id, 'r5');
   assert.ok(panel().lines.some((line) => line.text === '    – Is <b>this</b> **bold**?'));
   assert.ok(!panel().lines.some((line) => line.text.includes('BODY TEXT')));
-  // Each line is a Text shown as plain text, never as Markdown or markup.
-  const created = surfaces.snapshot().find((m) => 'createSurface' in m && m.createSurface.surfaceId === RUN_REPORT_SURFACE);
-  const components = created && 'createSurface' in created ? (created.createSurface.components ?? []) : [];
-  assert.equal(components.find((c) => c.id === 'report_line')?.plain, true);
+  // Each line is shown as plain text, never as Markdown or markup.
+  assert.ok(written({ store, dashboard }, RUN_REPORT_SURFACE).includes('Is \\<b\\>this\\</b\\> \\*\\*bold\\*\\*?'));
 
   await act('run.report', { id: 'nope' });
   const refused = 'The request was refused. No run nope. Nothing was changed. Check what you asked for and try again.';
