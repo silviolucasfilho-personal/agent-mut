@@ -22,9 +22,10 @@ renderer does not draw the server's copy of them.
 
 The header's Ask box sends `chat.send` with `from: "header"` and the host mark. Those two together make a message
 text-only: the model is offered no screen (no screen rules, no `screen` in the schema) and has `screenOnly` instead.
-`screenOnly`, or a screen returned anyway, is answered "The Ask box cannot create screens." (no existing text of the
-project said this), and nothing else of that answer is kept. The mark stays with a message that waits in the queue and
-on *Try again*. The answer and its proposals, with *Apply* and *Dismiss*, are in the chat panel.
+`screenOnly`, or a screen returned anyway, is answered "Screens can no longer be made. Nothing was changed.", and
+nothing else of that answer is kept. The mark stays with a message that waits in the queue and on *Try again*. The
+answer and its proposals, with *Apply* and *Dismiss*, are in the chat panel. A message that asks for a screen in so many
+words ("show me a dashboard") gets the same answer from every caller, without a model call.
 
 The chat panel's field and suggestions send the host mark without `from: "header"`: the model may answer with a screen,
 which is kept in the conversation, but none is opened and the panel shows none. Callers whose screens still open:

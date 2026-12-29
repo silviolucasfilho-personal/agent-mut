@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { healthState } from '../src/agents/actions/doctor.ts';
 import { settingsLine } from '../src/agents/actions/settings.ts';
-import { NO_ASK_SCREENS, NO_PROPOSAL, PROPOSAL_DISMISSED } from '../src/agents/chat.ts';
+import { NO_PROPOSAL, NO_SCREENS, PROPOSAL_DISMISSED } from '../src/agents/chat.ts';
 import { ANSWER_SURFACE, ARCHIVE_SURFACE, CHAT_IDEA, GENERATED_PREFIX, PANEL_NOT_OPEN, SETTINGS_SURFACE } from '../src/agents/dashboard.ts';
 import { AREAS } from '../src/api/areas.ts';
 import type { ApiContext } from '../src/api/areas.ts';
@@ -359,10 +359,10 @@ test('the Ask box of a window is offered no screen, and keeps nothing of an answ
     textAnswer({ reply: 'Here.', screen, operations: [{ op: 'createSpec', title: 'Also' }, { op: 'openSettings' }] }),
   ]);
   const made = workspace({ llm });
-  for (const text of ['Show me a dashboard.', 'Draw it.']) {
+  for (const text of ['A view of my specs.', 'Draw it.']) {
     assert.equal((await run(made, 'chat.send', { text, from: 'header' }, true)).applied, true);
     const last = made.store.chatMessages().at(-1)!;
-    assert.deepEqual([last.text, last.screen, last.proposals, last.failed], [NO_ASK_SCREENS, undefined, undefined, undefined], text);
+    assert.deepEqual([last.text, last.screen, last.proposals, last.failed], [NO_SCREENS, undefined, undefined, undefined], text);
   }
   assert.equal(generated(made), false);
   assert.equal(made.surfaces.has(SETTINGS_SURFACE), false);
@@ -376,15 +376,15 @@ test('Try again of the Ask box still makes no screen; the same message from else
   const llm = new FakeLlm();
   const made = workspace({ llm });
   // No answer is queued, so the first call fails.
-  await run(made, 'chat.send', { text: 'Show me a dashboard.', from: 'header' }, true);
+  await run(made, 'chat.send', { text: 'A view of my specs.', from: 'header' }, true);
   llm.answers.push(textAnswer({ reply: 'Here.', screen }));
   await run(made, 'chat.retry');
-  assert.equal(made.store.chatMessages().at(-1)!.text, NO_ASK_SCREENS);
+  assert.equal(made.store.chatMessages().at(-1)!.text, NO_SCREENS);
   assert.equal(generated(made), false);
 
   // As the command line sends it: without the host mark.
   llm.answers.push(textAnswer({ reply: 'Here.', screen }));
-  await run(made, 'chat.send', { text: 'Show me a dashboard.', from: 'header' });
+  await run(made, 'chat.send', { text: 'A view of my specs.', from: 'header' });
   assert.equal(generated(made), true);
 });
 

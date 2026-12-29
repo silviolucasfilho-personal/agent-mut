@@ -11,7 +11,7 @@ import { keepCritics } from '../../core/flow.ts';
 import { cutText } from '../../core/local-paths.ts';
 import { Refusal } from '../../core/refusal.ts';
 import { assistantRequest } from '../assistant-setting.ts';
-import { NO_CUSTOMIZE, isCustomizeRequest } from '../no-customize.ts';
+import { screenRefusal } from '../no-customize.ts';
 import { recordStep, requireAdminStep } from '../step-trace.ts';
 import { errorMessage, failAction, textOf, tracedGeneration } from '../runtime.ts';
 import type { Agent, Context } from '../runtime.ts';
@@ -194,9 +194,10 @@ export const assistant: Agent = {
       dashboard.status('The assistant is working…');
       store.log('assistant', `was asked: ${request}`);
       // Answered without a model call, as the chat answers it.
-      if (isCustomizeRequest(request)) {
+      const refused = screenRefusal(request);
+      if (refused !== undefined) {
         dashboard.setAppData('/prompt', '');
-        return dashboard.status(NO_CUSTOMIZE);
+        return dashboard.status(refused);
       }
       // The loader shows while the model writes the answer, which can hold a generated screen.
       let answer: unknown;

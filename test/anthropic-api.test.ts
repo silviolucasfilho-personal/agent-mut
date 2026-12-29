@@ -200,7 +200,7 @@ test('through the API, the assistant\'s showSurface components reach the screen 
   const { client, calls } = fakeClient([message({ content: [{ type: 'text', text: JSON.stringify({ reply: 'Here it is.', operations: [operation] }) }] })]);
   const llm = new ClaudeCli('sonnet', undefined, new AnthropicApi(client, Anthropic));
   const { surfaces, act } = workspace({ llm, apiKeySet: true });
-  await act('assistant.prompt', { prompt: 'show a panel with the text Hello' });
+  await act('assistant.prompt', { prompt: 'put the text Hello on the page' });
   const shown = surfaces.snapshot().flatMap((m) => ('createSurface' in m && m.createSurface.surfaceId.startsWith('gen_') ? [generatedComponents(m.createSurface.components ?? [])] : []));
   assert.deepEqual(shown, [components]);
   assert.equal(calls.length, 1);

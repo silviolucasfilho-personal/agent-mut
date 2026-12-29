@@ -23,7 +23,7 @@ import { createSpec } from './actions/spec.ts';
 import { assistantRequest } from './assistant-setting.ts';
 import { MAX_LOOKUPS, lookupsOf, nameOf, readChatLookup, renderLookupsBlock, specState } from './chat-lookups.ts';
 import type { LookupResult } from './chat-lookups.ts';
-import { NO_CUSTOMIZE, isCustomizeRequest } from './no-customize.ts';
+import { NO_CUSTOMIZE, NO_SCREENS, isCustomizeRequest, isScreenRequest, screenRefusal } from './no-customize.ts';
 import { describeRun } from './run.ts';
 import { errorMessage, textOf, tracedGeneration } from './runtime.ts';
 import type { Agent, Context } from './runtime.ts';
@@ -49,8 +49,6 @@ export const PROPOSAL_APPLIED = 'That proposal was already applied.';
 export const NOT_A_CHANGE = 'That proposal holds a change the chat may not make.';
 /** What the header's Ask button sends as `from` with `chat.send`. */
 export const FROM_HEADER = 'header';
-/** What the web app's Ask box answers to a request that only a new screen could meet. */
-export const NO_ASK_SCREENS = 'The Ask box cannot create screens.';
 /** What a message that waited in the queue is sent with, so that no field is emptied when it is sent. */
 export const FROM_QUEUE = 'queue';
 /** At most this many messages wait for an answer. */
@@ -75,7 +73,7 @@ export const STEP_SCREEN = 'Building a screen';
 /** The step of a lookup, e.g. "Reading spec #92". */
 export const lookupStep = (kind: string, id: string): string => `Reading ${kind}${id ? ` ${kind === 'spec' && /^\d+$/.test(id) ? '#' : ''}${id}` : ''}`.slice(0, 80);
 export const NO_CONVERSATION = 'That conversation no longer exists.';
-export { NO_CUSTOMIZE, isCustomizeRequest };
+export { NO_CUSTOMIZE, NO_SCREENS, isCustomizeRequest, isScreenRequest };
 
 /**
  * The message for a screen that was dropped or cannot be opened. `problem` is the text of the screen check, which
@@ -542,10 +540,11 @@ async function deliver(input: JsonObject, context: Context, queued?: Waiting): P
     context.answer?.(true);
     taken = true;
     dashboard.status(CHAT_ANSWERING);
-    // A request to customize a screen or a panel is answered without a model call.
-    if (!handed && isCustomizeRequest(text)) {
-      store.addChatMessage({ role: 'assistant', text: NO_CUSTOMIZE, time: new Date().toISOString() });
-      dashboard.status(NO_CUSTOMIZE);
+    // A request to customize a screen or a panel, or for a screen, is answered without a model call.
+    const refused = handed ? undefined : screenRefusal(text);
+    if (refused !== undefined) {
+      store.addChatMessage({ role: 'assistant', text: refused, time: new Date().toISOString() });
+      dashboard.status(refused);
       return;
     }
     // What was read for this message only: it grows over the calls and is never kept in the conversation.
@@ -573,7 +572,7 @@ async function deliver(input: JsonObject, context: Context, queued?: Waiting): P
       const lookups = last ? [] : lookupsOf(answer);
       if (lookups.length === 0 && textOnly && asksForScreen(answer)) {
         // Nothing of such an answer is kept: no screen, no proposal, nothing opened.
-        reply = NO_ASK_SCREENS;
+        reply = NO_SCREENS;
         break;
       }
       if (lookups.length === 0) {

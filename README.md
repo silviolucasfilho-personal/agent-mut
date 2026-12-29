@@ -504,11 +504,10 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    shown hidden and read-only, and is not saved back. `agent-mut act agent.edit`
    loads the form that `agent-mut render` prints; it does not change what a browser
    window shows.
-5. **Ask for an interface.** *"Show a panel with the specs that are not shared
-   yet."* with `agent-mut chat` or `agent-mut act assistant.prompt`. The answer holds A2UI
-   components, which are checked against the catalog before they reach the screen. Their buttons may only
-   open a spec, sync or save the settings (see *Screens in the chat*). Neither the chat in the browser nor the
-   header's *Ask the agents* field makes a screen.
+5. **Ask the agents.** *"Which specs are not shared yet?"* in the header's *Ask the agents* field, in the chat, or
+   with `agent-mut chat` or `agent-mut act assistant.prompt`. Screens are being removed (#449): a request for one,
+   such as *"Show me a dashboard"* or *"Make a screen of the blocked specs"*, is answered "Screens can no longer be
+   made. Nothing was changed.", without a model call (see *Screens in the chat*).
 
    **The header, the status line and the Ask box** show what is saved and follow changes made in another
    window or process. What is typed in *Ask the agents* and not sent is kept for each window and project,
@@ -646,8 +645,8 @@ agent-mut render --data /chat                           # the conversation: {mes
   **Dismiss**: nothing changes until you press **Apply**. An applied card says what was done ("Added the column
   Test after Build") and, for a spec or an agent, keeps a button that opens it. Opening the settings or a screen
   changes nothing and needs no Apply. **The Ask box answers in text:** it proposes changes and can open a saved
-  screen, but it generates no screen; a request that only a new screen could meet is answered "The Ask box
-  cannot create screens.", with nothing else kept of that answer, also on *Try again*. `agent-mut chat` prints such a proposal with its state and the
+  screen, but it generates no screen; a request that only a new screen could meet is answered "Screens can no
+  longer be made. Nothing was changed.", with nothing else kept of that answer, also on *Try again*. `agent-mut chat` prints such a proposal with its state and the
   `agent-mut act chat.accept` command that applies it. The one action that still applies at once, with no
   proposal, is `agent-mut act assistant.prompt` (a command-line and API path, which can still generate a screen;
   the header field does not use it).
@@ -695,8 +694,10 @@ so this answer has nothing to show.", also in an earlier conversation opened fro
 or *Save screen* there. What follows is about `agent-mut chat`, `agent-mut act chat.send` and MCP, whose screens open
 in the browser windows of a running workspace and are printed by `agent-mut render`.
 
-They can render a screen (the header's Ask box cannot): *"Show the specs in Review as a table"*.
-When you ask it to see, list, tabulate, summarise visually, "render" or "show a screen of"
+A request for a screen in so many words ("show me a dashboard", "make a screen of the blocked specs") is answered
+"Screens can no longer be made. Nothing was changed.", by every entry point and without a model call. They can still
+render a screen for another request (the header's Ask box cannot): *"Show the specs in Review as a table"*.
+When you ask it to see, list, tabulate or summarise visually
 something, or when the answer is clearer as a screen than as text, the answer brings A2UI
 components with a title, and the screen opens at once over the board (the panel's answering
 line is its progress; there is no full-screen loader). The reply still says in a sentence or

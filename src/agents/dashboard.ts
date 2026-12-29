@@ -67,7 +67,7 @@ export const SCREEN_BODY = 'am_screen_body';
 export const SAVE_SCREEN_BUTTON = 'am_screen_save_button';
 const SAVE_BAR_IDS = new Set(['am_screen_save_bar', 'am_screen_save_name', 'am_screen_save_label', SAVE_SCREEN_BUTTON, 'am_screen_save_note']);
 /** What the Screens tab says when no screen is saved. */
-export const NO_SCREENS = 'No screen is saved yet. Press Save screen under a screen that the Ask box or the chat made.';
+export const NO_SAVED_SCREENS = 'No screen is saved yet. Press Save screen under a screen that the Ask box or the chat made.';
 
 /** A generated screen with the Save screen bar under it: a name field bound to `/saveScreen/name`, the button and a note line. */
 export function withSaveBar(components: Component[], surfaceId: string): Component[] {
@@ -1262,7 +1262,7 @@ export class Dashboard {
           open: entry.components ? [{ id: entry.id }] : [],
         };
       }),
-      empty: entries.length === 0 ? NO_SCREENS : '',
+      empty: entries.length === 0 ? NO_SAVED_SCREENS : '',
       confirm: asked ? [{ id: asked.id, text: `Delete the screen "${asked.name}"? This cannot be undone.` }] : [],
     };
   }

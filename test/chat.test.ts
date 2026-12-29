@@ -285,7 +285,7 @@ test('a saved screen that a chat answer names but that cannot be opened answers 
 
 test('a screen that cannot be opened again answers with the invalid-screen message and logs it once', async () => {
   const { store, surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'A screen.', screen: { title: 'T', components: [{ id: 'root', component: 'Text', text: 'Hi' }] } }]) });
-  await act('chat.send', { text: 'Show a screen' });
+  await act('chat.send', { text: 'What is there?' });
   // As a conversation file edited by hand would hold it.
   store.chatMessages()[1]!.screen!.components = [{ id: 'root', component: 'Html' }];
   await act('chat.screen', { message: 1 });

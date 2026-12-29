@@ -6,7 +6,7 @@ import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { validateComponents } from '../src/a2ui/catalog.ts';
-import { NO_CUSTOMIZE, isCustomizeRequest } from '../src/agents/chat.ts';
+import { NO_CUSTOMIZE, NO_SCREENS, isCustomizeRequest, isScreenRequest } from '../src/agents/chat.ts';
 import { APP_SURFACE, CHAT_SURFACE, GENERATED_PREFIX, chatComponents } from '../src/agents/dashboard.ts';
 import { Store } from '../src/core/store.ts';
 import { ViewStore, viewsDir } from '../src/core/views.ts';
@@ -218,6 +218,34 @@ test('data phrasings that end with "here" are customize requests; questions and 
 test('ordinary questions are not customize requests', () => {
   for (const text of ['hide the iteration row here', 'Customize this screen', 'remove the Done column from this tab.']) assert.equal(isCustomizeRequest(text), true, text);
   for (const text of ['What is hidden here?', 'Which specs are blocked here?', 'Please summarise this screen', 'Hide nothing, what is blocked here?', 'move on', 'customize the spec of the login']) assert.equal(isCustomizeRequest(text), false, text);
+});
+
+// Requests for a screen
+
+test('a request for a screen, in the chat, the Ask box or assistant.prompt, gets the standard answer: no model call, no step, no screen', async () => {
+  const llm = new NoModelLlm(() => assert.fail('the model was called'));
+  const { store, surfaces, runtime, dashboard } = space({ llm });
+  const spec = store.createSpec({ title: 'Login' });
+  for (const text of ['Show me a dashboard.', 'Make a screen of the blocked specs', 'Can you show the specs as a screen?']) {
+    for (const context of [{ text }, { text, from: 'header' }] as Array<Record<string, string>>) {
+      await runtime.dispatch({ name: 'chat.send', context, host: context.from !== undefined });
+      await settle();
+      assert.equal(store.chatMessages().at(-1)!.text, 'Screens can no longer be made. Nothing was changed.', text);
+    }
+    dashboard.status('');
+    await runtime.dispatch({ name: 'assistant.prompt', context: { prompt: text } });
+    await settle();
+    assert.equal((surfaces.data(APP_SURFACE) as { status: string }).status, NO_SCREENS, text);
+  }
+  assert.equal(llm.calls, 0);
+  assert.deepEqual(store.steps(), []);
+  assert.deepEqual(generatedOf(surfaces), []);
+  assert.deepEqual(store.specs().map((one) => one.title), [spec.title]);
+});
+
+test('a message that only mentions a screen is not a request for one', () => {
+  for (const text of ['show me a dashboard', 'Please draw another panel', 'give me a screen of the run costs', 'Build a dashboard.', 'list the specs as a dashboard']) assert.equal(isScreenRequest(text), true, text);
+  for (const text of ['What is on this screen?', 'show the settings panel', 'Build a login screen', 'create a screen for the password reset', 'Why did a screen test fail?', 'Show the specs in Review as a table', 'I have an idea: a dashboard']) assert.equal(isScreenRequest(text), false, text);
 });
 
 // The chat knows where the user is

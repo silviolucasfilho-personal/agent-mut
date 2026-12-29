@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component, ServerMessage } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
-import { APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, NO_SCREENS, SAVE_SCREEN_BUTTON, generatedComponents } from '../src/agents/dashboard.ts';
+import { APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, NO_SAVED_SCREENS, SAVE_SCREEN_BUTTON, generatedComponents } from '../src/agents/dashboard.ts';
 import type { Runtime } from '../src/agents/runtime.ts';
 import { invalidScreen, missingItem, refusedRequest } from '../src/core/failures.ts';
 import { SCREEN_NAME_EMPTY, SCREEN_NAME_LONG, ViewStore, screenNameTaken, unopenableFailure, viewsDir } from '../src/core/views.ts';
@@ -470,7 +470,7 @@ test('Rename and Delete in the Screens tab work and survive a restart; Delete as
   assert.deepEqual(screensOf(again.surfaces).rows.map((row) => row.name), ['All specs']);
   await again.act('screens.delete', { id: kept, confirm: true });
   assert.deepEqual(screensOf(again.surfaces).rows, []);
-  assert.equal(screensOf(again.surfaces).empty, NO_SCREENS);
+  assert.equal(screensOf(again.surfaces).empty, NO_SAVED_SCREENS);
 });
 
 test('saving, renaming, opening and deleting a screen leave what is typed in other surfaces in place', async () => {

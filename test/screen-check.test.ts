@@ -108,7 +108,7 @@ test('the chat, the Ask box, Save screen and reopening take 60,000 characters an
     const { store, surfaces, runtime, act } = workspace({ dir, llm });
     const message = problem ? invalidScreen({ outcome: 'nothing' }, { reason: 'The screen is too large.' }).text : '';
 
-    await act('chat.send', { text: 'Show a screen' });
+    await act('chat.send', { text: 'What is there?' });
     const inChat = problem ? invalidScreen({ outcome: 'nothing' }, { name: 'Big', reason: 'The screen is too large.' }).text : '';
     assert.equal(store.chatMessages()[1]!.text, ['Here.', inChat].filter(Boolean).join('\n\n'));
     await act('assistant.prompt', { prompt: 'a screen' });
