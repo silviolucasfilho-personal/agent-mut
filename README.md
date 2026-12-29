@@ -1916,7 +1916,7 @@ public as the repository's issues are.
 Where the shared state lives is in [docs/architecture.md](docs/architecture.md).
 
 ```
-browser (web/renderer.js)          A2UI renderer: no application logic
+browser (web/renderer.js)          draws the app from the JSON API: no application logic
    ▲  server-sent events: createSurface / updateComponents / updateDataModel / deleteSurface
    ▼  POST /a2ui/message: {"version":"1.0","action":{name, surfaceId, sourceComponentId, timestamp, context}}
 src/server.ts                      loopback HTTP server
@@ -1985,7 +1985,6 @@ src/agents/views/state.ts          the state of the views, for the JSON API and 
 src/cli/written.ts                 joins what `agent-mut render` and the MCP render tool print, surface by surface
 src/core/files.ts                  the Markdown files of the Files tab: which may be read, the list and one file
 web/markdown-view.js               the renderer of a Markdown file, to HTML and to safe Markdown
-web/fields.js                      which typed, unsaved values a redraw keeps
 src/core/                          the flow model and the local store
 src/github/                        `gh` wrapper, the issue sync and its automatic schedule
 ```

@@ -92,26 +92,23 @@ test('the chat is kept under the repository name, and the keys without it are ig
   assert.equal(loadLast(projectStorage(browser, 'owner/two')), '');
 });
 
-test('a pending close outlives the page and a restart, but that of a generated screen', () => {
+test('a pending close outlives the page, but that of the app', () => {
   const session = storage();
   const closes = pendingCloses(session, 'owner/one');
   closes.add('chat', 'a');
-  closes.add('gen_1', 'a');
-  assert.deepEqual(pendingCloses(session, 'owner/two').ids('a'), []);
-  assert.deepEqual(pendingCloses(session, 'owner/one').ids('a'), ['chat', 'gen_1']);
-  assert.equal(closes.has('gen_1', 'b'), false);
-  assert.equal(closes.has('chat', 'b'), true);
+  assert.deepEqual(pendingCloses(session, 'owner/two').ids(), []);
+  assert.deepEqual(pendingCloses(session, 'owner/one').ids(), ['chat']);
   closes.remove('chat');
   assert.equal(session.held.size, 0);
   // A close of a spec panel keeps its spec, and the answer to an earlier close of another spec does not take it out.
   closes.add('spec_editor', 'a', 's2');
   assert.equal(pendingCloses(session, 'owner/one').spec('spec_editor'), 's2');
   closes.remove('spec_editor', 's1');
-  assert.deepEqual(closes.ids('b'), ['spec_editor']);
+  assert.deepEqual(closes.ids(), ['spec_editor']);
   closes.remove('spec_editor', 's2');
   assert.equal(session.held.size, 0);
   session.setItem('agent-mut.closing:owner/one', '{"app":"a"}');
-  assert.deepEqual(pendingCloses(session, 'owner/one').ids('a'), []);
+  assert.deepEqual(pendingCloses(session, 'owner/one').ids(), []);
   assert.equal(session.held.size, 0);
 });
 

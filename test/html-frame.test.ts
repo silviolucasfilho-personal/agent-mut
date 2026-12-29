@@ -12,8 +12,7 @@ import { createApp } from '../src/server.ts';
 import { DATA_TOO_LARGE, FRAME_CSP, MAX_BYTES, SOURCE_TOO_LARGE, buildFrameNode, frameDocument, frameRefusal, replaceKeepingFrames, reportedHeight } from '../web/html-frame.js';
 import { NoModelLlm, anyProgram, tempProject } from './helpers.ts';
 
-// The free HTML page (`HtmlFrame`): its document, checks, text output and redraw. What the browser enforces is in
-// `html-frame-browser.test.ts`.
+// The free HTML page (`HtmlFrame`): its document, checks, text output and redraw.
 
 const page = (props: Record<string, unknown> = {}): Component[] => [{ id: 'root', component: 'HtmlFrame', source: '<p>hi</p>', ...props } as Component];
 /** The text of the data block of a document. */
@@ -103,7 +102,6 @@ test('an oversized source is not stored', () => {
 
 test('a screen whose bound data is over the limit passes the check', () => {
   const components = page({ data: { '@path': '/settings/model' } });
-  // What the renderer shows in place of the frame is in `html-frame-browser.test.ts`.
   assert.equal(screenProblems(components, { settings: { model: 'x'.repeat(MAX_BYTES) } }).length, 0);
 });
 

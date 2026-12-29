@@ -1,6 +1,6 @@
 // The modal dialogs of the web renderer, kept free of DOM globals so they can be tested.
-// Every surface but the app (spec, chat, settings, health, langfuse, trace tree, report, generated panels) opens as a
-// centered modal over the board; #panels, on the right, stays empty, so the board keeps its full width.
+// Every panel (spec, chat, settings, health, langfuse, trace tree, report) opens as a centered modal over the board,
+// so the board keeps its full width; only a docked chat is in #panels, on the right.
 
 /**
  * Puts a surface's panel on the page as a modal dialog and returns its host. The panel gets the class `modal-panel`

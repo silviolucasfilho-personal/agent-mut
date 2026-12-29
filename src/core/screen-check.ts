@@ -16,7 +16,7 @@ const SYSTEM_PREFIX = 'sys_';
 export const SCREEN_SIZE = 60_000;
 /** As deep as the renderer draws. */
 const MAX_DEPTH = 40;
-/** The property of each input whose binding the renderer writes to (`web/renderer.js`). */
+/** The property of each input that holds the binding of what is typed. */
 const WRITTEN_PROPS: Record<string, string> = { TextField: 'value', CheckBox: 'value', ChoicePicker: 'value', Tree: 'selected' };
 
 /** The one message of a screen that is refused. */

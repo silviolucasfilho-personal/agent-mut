@@ -185,18 +185,11 @@ windows, the server's copy is what the last one that told it something left.
 
 ## What A2UI still draws in the browser
 
-`web/renderer.js` draws these from the server's components; every other surface of the workspace is in `HOSTED_SURFACES`.
+Nothing: `web/renderer.js` draws no server component.
 
-| What | Removed by |
-|---|---|
-| the Screens tab, with the saved screens | part 5 |
-| open saved screens (`gen_*`) | part 5 |
-| generated screens (`gen_*`) of `assistant.prompt`, `agent-mut chat`, `act chat.send` and MCP, with *Save screen* | part 5 |
-| `HtmlFrame` pages inside those screens | part 5 |
-
-From the A2UI stream the browser also still takes, besides those surfaces: the results of the actions whose fields are
-forms of them, the news that the connection is lost or back, and the start id of a restarted app. Removing the stream
-has to replace the last two.
+From the A2UI stream and snapshot the browser still takes: that the app is there (`createSurface` of `app`), the news that
+the connection is lost or back, and the start id of a restarted app. Its actions still go to `POST /a2ui/message`.
+Removing these has to replace them.
 
 ## What the browser takes from the JSON API's stream
 
