@@ -498,6 +498,10 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    instructions or settings: `agent-mut act agent.switch
    '{"name":"planner","active":false}'` (admins only; `--dry-run` tries it).
 
+   `agent-mut status` and `agent-mut render` leave out a switched-off column
+   that is empty, mark one that still holds cards, and name the columns and
+   agents that are switched off.
+
    **Unsaved text and choices in these two tabs** are kept for each window and
    project, also through a redraw, a change from outside, a reload and a restart of
    agent-mut. When what you were editing changes outside the window, a note by the

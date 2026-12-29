@@ -5,6 +5,11 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import type { AddressInfo } from 'node:net';
+import { boardState } from '../src/agents/views/state.ts';
+import { DEFAULT_DONE_MODE } from '../src/core/doneFilter.ts';
+import { boardMarkdown } from '../src/markdown/board.ts';
+import { createApp } from '../src/server.ts';
 import { moveCard } from '../src/agents/pipeline.ts';
 import { dryRun } from '../src/cli/change.ts';
 import { activeColumns, checkSwitchOff, defaultFlow,isActiveColumn, nextActiveColumn, normalizeFlow, previousActiveColumn } from '../src/core/flow.ts';
@@ -12,7 +17,7 @@ import type { Flow } from '../src/core/flow.ts';
 import { encodeDoc, Store } from '../src/core/store.ts';
 import { parseAgentIssue } from '../src/github/agent-issue.ts';
 import { AGENT_ISSUE_LABEL, connectProject, syncAll } from '../src/github/sync.ts';
-import { FakeGitHub, FakeLlm, tempProject, workspace } from './helpers.ts';
+import { anyProgram, FakeGitHub, FakeLlm, settle, tempProject, workspace } from './helpers.ts';
 
 /** A workspace written by hand, as one from before columns and agents could be switched off. */
 function oldWorkspace(column: object = {}, agent: object = {}): string {
@@ -637,6 +642,52 @@ test('a sync pulls a move into a column that is switched off here', async () => 
   await github.editIssue(store.getSpec(card.id)!.issue!, { addLabels: ['flow:plan'], removeLabels: ['flow:build'] });
   await syncAll(store, github);
   assert.equal(store.getSpec(card.id)!.column, 'plan');
+});
+
+test('status and render leave out an empty inactive column, mark one with cards and name what is off', async (t) => {
+  const project = tempProject();
+  const store = new Store(project);
+  const app = createApp({ store, llm: new FakeLlm(), github: undefined, lookup: anyProgram });
+  await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => app.server.close());
+  const { port } = app.server.address() as AddressInfo;
+  store.createSpec({ title: 'Held', column: 'plan' });
+  await settle();
+  // Port 1 has no server, so the files are read; `port` asks the running workspace.
+  const run = async (args: string[], at = 1): Promise<string> =>
+    (await promisify(execFile)('node', [bin, ...args, '--port', String(at), '--no-github'], { cwd: project, env: { ...process.env, AGENT_MUT_LANGFUSE: 'off' } })).stdout;
+  const status = await run(['status']);
+  const rendered = await run(['render', '--tab', 'board']);
+  assert.doesNotMatch(status + rendered, /switched off|Switched off/);
+
+  // The Spec column is empty, the Plan column holds a card.
+  switchColumnsOff(store, ['spec', 'plan']);
+  store.saveAgent({ ...store.getAgent('planner')!, active: false, dirty: true });
+  await settle();
+
+  const off = await run(['status']);
+  assert.match(off, /^Plan \(planner\) \[switched off\]: 1\n {2}local {2}Held/m);
+  assert.doesNotMatch(off, /^Spec /m);
+  assert.match(off, /^Switched off — columns: Spec, Plan; agents: planner$/m);
+  assert.equal(await run(['status'], port), off);
+
+  for (const at of [1, port]) {
+    const board = await run(['render', '--tab', 'board'], at);
+    assert.match(board, /^### Plan · planner · switched off \(1\)$/m);
+    assert.doesNotMatch(board, /^### Spec/m);
+    assert.match(board, /^Switched off — columns: Spec, Plan; agents: planner$/m);
+  }
+  // A column that takes no card offers no move to it.
+  const actions = boardMarkdown(boardState(store, DEFAULT_DONE_MODE, Date.now()), { actions: true });
+  assert.match(actions, /^### Plan · planner · switched off \(1\)$/m);
+  assert.match(actions, /^### Build.*move a card here/m);
+
+  store.setFlow({ ...store.flow, columns: store.flow.columns.map(({ active: _active, ...column }) => column) }, { dirty: true });
+  const { active: _active, ...planner } = store.getAgent('planner')!;
+  store.saveAgent(planner);
+  await settle();
+  assert.equal(await run(['status']), status);
+  assert.equal(await run(['render', '--tab', 'board']), rendered);
 });
 
 test('only an explicit false switches a column or an agent off', () => {

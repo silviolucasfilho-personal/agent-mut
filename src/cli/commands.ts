@@ -22,6 +22,8 @@ import { historyTableMarkdown } from '../markdown/spec.ts';
 import { stepsTableMarkdown } from '../markdown/tabs.ts';
 import { insightsJson } from '../core/insights.ts';
 import { insightsText } from '../agents/views/insights.ts';
+import { switchedOff } from '../agents/views/state.ts';
+import { isActiveColumn } from '../core/flow.ts';
 import type { Store } from '../core/store.ts';
 import { stripLocalPaths, useProjectPaths } from '../core/local-paths.ts';
 import { GitHubRateLimitError } from '../github/gh.ts';
@@ -814,13 +816,14 @@ export async function status(ctx: CommandContext): Promise<number> {
   const live = await liveWorkspace(port, store.projectDir);
   if (live) {
     if (!live.view) return refuse(OLDER_WORKSPACE);
-    printBoard(liveBoard(live.view.board));
+    printBoard(liveBoard(live.view.board), live.view.board.switchedOff);
     return 0;
   }
   printBoard(
     store.flow.columns.map((column) => ({
       column: column.title,
       agent: column.agent,
+      off: !isActiveColumn(store.flow, column),
       specs: store
         .specs()
         .filter((spec) => spec.column === column.id)
@@ -831,6 +834,7 @@ export async function status(ctx: CommandContext): Promise<number> {
           waiting: spec.humanNeeded === undefined ? undefined : `human needed: ${spec.humanNeeded}`,
         })),
     })),
+    switchedOff(store),
   );
   return 0;
 }
