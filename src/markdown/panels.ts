@@ -38,7 +38,6 @@ function message(one: ChatMessageState, options: WriteOptions): string {
     plainLines(one.plain),
     caption(plain(one.about)),
     one.markdown.trim(),
-    ...one.opened.flatMap((opened) => [button(options, plain(opened.label), 'screens.open', { id: opened.id }), caption(plain(opened.note))]),
     caption(plain(one.read)),
     ...one.proposals.map((each) => proposal(each, options)),
   );
@@ -65,7 +64,6 @@ export function chatMarkdown(state: ChatPanelState & { input: string }, options:
     inline(
       ...state.suggestions.map((one) => button(options, line(one.text), 'chat.send', { text: one.text })),
       ...state.ideas.map((one) => button(options, line(one.text), 'chat.fill', { text: one.fill })),
-      ...state.screens.map((one) => button(options, plain(one.label), 'screens.open', { id: one.id })),
     ),
     inline(...state.context.map((one) => inline(caption(plain(one.label)), button(options, 'Remove', 'chat.removeContext')))),
     quoted('Message', state.input),

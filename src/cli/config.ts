@@ -5,7 +5,6 @@
 import { ACTIONS, inputRefusal } from '../agents/action-registry.ts';
 import { harnessSetting } from '../agents/harness.ts';
 import { effectiveBudgets, emptyRules, readChecks } from '../core/flow.ts';
-import { ViewStore, viewsDir } from '../core/views.ts';
 import type { Store } from '../core/store.ts';
 import { effectiveGuardrails } from '../guardrails/check.ts';
 
@@ -52,7 +51,6 @@ export function configOf(store: Store, env: NodeJS.ProcessEnv = process.env): Pl
       ]),
     ),
     settings: { assistant: store.assistantSetting(), autoSync: store.autoSync, secrets },
-    views: { screens: new ViewStore(viewsDir(store.dir)).list().map(({ id, name, source, savedAt }) => ({ id, name, source, savedAt })) },
   };
   return hideSecrets(config, env) as Plain;
 }
@@ -125,8 +123,7 @@ export function plan(path: string, value: unknown): { plan: Plan } | { refusal: 
     found = { name: 'agent.save', input: isObject(value) ? { ...value, name: second } : { agent: value }, example };
   } else if (key === 'settings.assistant') found = { name: 'settings.save', input: isObject(value) ? value : { settings: value }, example: ACTIONS['settings.save']!.example };
   if (!found) {
-    const hint = first === 'views' ? ' Saved screens are changed with `agent-mut act screens.rename` and `screens.delete`.' : '';
-    return { refusal: `config set cannot change "${path}". It changes: ${SETTABLE}.${hint}` };
+    return { refusal: `config set cannot change "${path}". It changes: ${SETTABLE}.` };
   }
   const refusal = inputRefusal(found.name, found.input);
   if (refusal) return { refusal: `config set ${path} was refused (${found.name}):\n${refusal.split('\n').slice(1).join('\n')}\nExpected a value like: ${JSON.stringify(found.example)}` };

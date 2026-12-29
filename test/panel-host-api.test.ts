@@ -332,8 +332,9 @@ test('the chat area holds what the chat shows, redacted', () => {
   store.addChatMessage({ role: 'assistant', text: 'Here.', time, opened: { id: saved.id, name: `In ${store.projectDir}/specs.md` } });
 
   const area = read(made, 'chat', { spec: spec.id });
-  assert.deepEqual([area.messages[0].hadScreen, area.messages[0].opened], [false, { id: saved.id, name: 'In specs.md', redacted: true }]);
-  assert.deepEqual(area.savedScreens, [{ id: saved.id, label: 'Specs table' }]);
+  // The saved screen that an old answer opened is kept with the message and not given.
+  assert.equal(area.messages[0].hadScreen, false);
+  assert.deepEqual(['opened' in area.messages[0], 'savedScreens' in area], [false, false]);
   assert.deepEqual(area.idea, CHAT_IDEA);
   assert.equal(area.about, `About: ${spec.id} Login [path]`);
   assert.ok(!JSON.stringify(area).includes(store.projectDir));
@@ -349,7 +350,7 @@ test('the chat area holds what the chat shows, redacted', () => {
   assert.deepEqual(changed, ['chat']);
 });
 
-const textAnswer = (more: Record<string, unknown>) => ({ reply: '', lookups: [], proposals: [], screenOnly: false, openScreen: '', operations: [], ...more });
+const textAnswer = (more: Record<string, unknown>) => ({ reply: '', lookups: [], proposals: [], screenOnly: false, operations: [], ...more });
 const screen = { title: 'Specs', components: [{ id: 'root', component: 'Text', text: 'A screen' }] };
 const generated = (made: Made): boolean => made.surfaces.ids().some((id) => id.startsWith(GENERATED_PREFIX));
 

@@ -177,7 +177,7 @@ button needs an entry (description, input schema, example).
 ### Read and change the configuration, and try a change first
 
 ```sh
-agent-mut config get                 # flow, rules, budgets, checks, guardrails, agents, settings and views, as JSON
+agent-mut config get                 # flow, rules, budgets, checks, guardrails, agents and settings, as JSON
 agent-mut config get budgets.spec    # only that part (a path: budgets.spec, flow.columns[1].title, agents.planner)
 agent-mut config set budgets '{"spec":{"modelRuns":30}}'
 agent-mut config set flow.columns "$(agent-mut config get flow.columns | jq '. + [{"title":"QA","wip":2}]')"
@@ -728,11 +728,7 @@ after a restart without the model. The screen of a user-built agent cannot carry
 A flow change that the chat or the Ask box proposes keeps the critics and critic rounds that it leaves out (or gives as
 null) for each column; `"critics":[]` removes them. A column that the change leaves without an agent loses its critics.
 
-In the browser, an
-answer that opened a saved screen shows **Open "<name>"** and the line "This is a saved screen."
-(`screens.open`, no model call). Under the conversation, up to three saved screens (the most recently opened or saved
-first; after a restart the newest saved first) are buttons that open them without sending anything to the model; with no
-saved screen there are none. Screens can no longer be customized: a request to change the screen in view ("hide the
+An answer of an earlier version that opened a saved screen shows only its text. Screens can no longer be customized: a request to change the screen in view ("hide the
 iteration row here", "customize this screen", or a data request such as "show only specs with dependencies here" or "sort
 the specs by cost here"), or one that starts by naming a tab or a panel ("Customize the board: hide the iteration row",
 "Customize the Settings panel"), is answered "Screens can no longer be customized. Nothing was changed.", in the chat, in
@@ -772,10 +768,7 @@ screen that is open closes it).
 - **Open makes no model call.** The screen opens at once, as it was saved, without the "generating" pill. It binds to
   the same live data as a generated screen (`/specs`, `/columns`, `/settings`), so it shows the board as it is now and
   follows it while it is open: a moved spec shows its new column at once.
-- **The Ask box and the chat know them by name.** Their requests list the names of the saved screens (names only).
-  When one fits ("show the specs table"), the model names it and agent-mut opens the saved screen instead of making a
-  new one, and the reply says which screen it opened; a new screen is made only when none fits or you ask for a new
-  one. `assistant.prompt`'s operation is `{"op":"openScreen","name"}`, the chat's answer field `openScreen`.
+- **The Ask box and the chat do not open them,** and their requests to the model do not name them.
 - **The same limits as a generated screen.** A saved screen may only send `spec.open`, `sync.run`, `settings.save` and
   `surface.close`. A saved screen has no *Save screen* button of its own, and a button the model made may not send
   `screens.save`: only agent-mut's button under the screen may.

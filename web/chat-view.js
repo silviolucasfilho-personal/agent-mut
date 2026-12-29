@@ -36,7 +36,6 @@ function messageView(message) {
     markdown: user || screenOnly ? '' : message.text,
     about: message.about ?? '',
     read: message.read?.length ? `Read: ${message.read.join(', ')}` : '',
-    opened: message.opened ? { id: message.opened.id, label: `Open "${message.opened.name}"`, note: 'This is a saved screen.' } : null,
     proposals: (message.proposals ?? []).map((proposal) => ({
       proposal: proposal.proposal,
       title: proposal.title,
@@ -62,7 +61,6 @@ export function chatView(data) {
     queued: data.queued.map((text) => oneLine(`Queued: ${cut(text)}`)),
     suggestions: messages.length === 0 ? data.suggestions : [],
     idea: messages.length === 0 ? data.idea : null,
-    savedScreens: data.savedScreens,
     about: data.about,
     history: data.history.map(({ id, time, first }) => ({
       id,

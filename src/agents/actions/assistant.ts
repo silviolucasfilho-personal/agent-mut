@@ -33,7 +33,7 @@ export const ASSISTANT_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          op: { type: 'string', enum: ['setFlow', 'createSpec', 'updateSpec', 'saveAgent', 'openScreen','openSettings', 'setAssistant'] },
+          op: { type: 'string', enum: ['setFlow', 'createSpec', 'updateSpec', 'saveAgent', 'openSettings', 'setAssistant'] },
           columns: {
             type: 'array',
             items: {
@@ -84,7 +84,6 @@ export function assistantSystem(): string {
     '- {"op":"createSpec","title","body","column"} creates a spec; `column` is a column id and defaults to the first column.',
     '- {"op":"updateSpec","id","title","body","column"} changes a spec; give only what changes. Changing `column` moves the card.',
     '- {"op":"saveAgent","name","description","instructions"} creates or replaces an agent that receives a spec and returns the rewritten spec. You cannot give an agent tools; only the user can, in the Agents tab, and an agent you save has none.',
-    '- {"op":"openScreen","name"} opens the screen the user saved under that name (`savedScreens` in the workspace state lists them), with the current data. Use it when a saved screen fits the request.',
     '- {"op":"openSettings"} opens the settings panel, where the user picks the provider (Claude Code CLI or Anthropic API) and the model of this box and of agent drafts. Use it when the request is about settings, the provider or the model.',
     '- {"op":"setAssistant","harness","model"} saves that choice at once: `harness` is "claude" or "anthropic-api", `model` is a model name without spaces, or "" for the provider\'s default. Use it when the user says which provider or model to use.',
     '',
@@ -95,9 +94,7 @@ export function assistantSystem(): string {
 }
 
 function workspaceState(context: Context): string {
-  const { store, dashboard } = context;
-  // Names only, and only when there are saved screens: the request does not grow without them.
-  const savedScreens = dashboard.savedScreenNames();
+  const { store } = context;
   return JSON.stringify({
     flow: store.flow,
     agents: store.agents().map((a) => ({ name: a.name, description: a.description })),
@@ -109,7 +106,6 @@ function workspaceState(context: Context): string {
       shared: !s.dirty,
       body: s.body.length > 600 ? `${s.body.slice(0, 600)}…` : s.body,
     })),
-    ...(savedScreens.length > 0 ? { savedScreens } : {}),
   });
 }
 
@@ -121,8 +117,8 @@ export async function applyByHand(context: Context, operation: Record<string, un
 }
 
 export function applyOperation(context: Context, operation: Record<string, unknown>): string {
-  const { store, dashboard } = context;
-  const text = (key: string): string | undefined => (typeof operation[key] === 'string' ? (operation[key] as string) : undefined);
+  const { store } = context;
+  const text =(key: string): string | undefined => (typeof operation[key] === 'string' ? (operation[key] as string) : undefined);
   switch (operation.op) {
     case 'setFlow': {
       if (!Array.isArray(operation.columns)) throw new Refusal('setFlow needs columns', { reason: 'The change of the flow needs columns.' });
@@ -159,9 +155,6 @@ export function applyOperation(context: Context, operation: Record<string, unkno
       return 'opened the settings';
     case 'setAssistant':
       return `chose ${saveAssistant(context, { harness: operation.harness, model: operation.model })} for the Ask box`;
-    case 'openScreen':
-      // A saved screen, as it was saved: no generation.
-      return `opened the saved screen "${dashboard.openScreenNamed(text('name') ?? '').name}"`;
     default:
       throw new Refusal(`unknown operation "${String(operation.op)}"`, { reason: 'The app does not know this operation.' });
   }
@@ -215,11 +208,9 @@ export const assistant: Agent = {
       const reply = typeof answer.reply === 'string' ? answer.reply.trim() : '';
       // What was thrown by an operation that has no message of its own.
       const failures: unknown[] = [];
-      // The saved screens that were opened: the status line names each one the reply does not name.
-      const opened: string[] = [];
-      // Failures that carry their own message (a refused operation, a screen that cannot be opened): reported once every
-      // operation has run, so that they say what the others changed.
-      const unopened: FailureError[] = [];
+      // Failures that carry their own message (a refused operation): reported once every operation has run, so that they
+      // say what the others changed.
+      const refusals: FailureError[] = [];
       let succeeded = 0;
       for (const operation of operations.slice(0, 20)) {
         try {
@@ -228,12 +219,11 @@ export const assistant: Agent = {
           const done = await applyByHand(context, isRecord(operation) ? operation : {});
           store.log('assistant', done);
           succeeded += 1;
-          if (isRecord(operation) && operation.op === 'openScreen') opened.push(done.replace(/^opened the saved screen /, ''));
         } catch (error) {
           const known = error instanceof Refusal ? refusalError(error) : error;
           // A lack of permission is a failed step: it is said in the note after the reply, not in place of the reply.
           if (known instanceof FailureError && !(known instanceof PermissionError)) {
-            unopened.push(known);
+            refusals.push(known);
             continue;
           }
           failures.push(error);
@@ -260,22 +250,20 @@ export const assistant: Agent = {
         const applied = changes.length > 0;
         // The request stays in the field when nothing was changed, to be sent again.
         if (applied) dashboard.setAppData('/prompt', '');
-        unopened.forEach(report);
+        refusals.forEach(report);
         return failAction(context, 'assistant', unreadableAnswer(applied ? { outcome: 'done', changes } : { outcome: 'nothing' }), { applied, detail: raw() });
       }
       dashboard.setAppData('/prompt', '');
       // The first one takes the status line and the answer, in place of the reply; each one has its Activity entry.
-      const [first, ...others] = unopened;
+      const [first, ...others] = refusals;
       if (first) {
         failAction(context, 'assistant', withChanged(first.failure, changed), { applied: succeeded > 0 || changedBy.length > 0, detail: first.detail });
         others.forEach(report);
         return;
       }
-      const named = opened.filter((name) => !reply.toLowerCase().includes(name.slice(1, -1).toLowerCase())).map((name) => `Opened the saved screen ${name}.`);
-      const said = [reply, ...named].filter(Boolean).join(' ');
-      if (stepFailures.length === 0) return dashboard.status(said || 'Done.');
+      if (stepFailures.length === 0) return dashboard.status(reply);
       context.answer?.(succeeded > 0 || changedBy.length > 0, stepFailures[0]);
-      dashboard.status(`⚠ ${said} (${stepFailures.length} step failed: ${stepFailures[0]})`);
+      dashboard.status(`⚠ ${reply} (${stepFailures.length} step failed: ${stepFailures[0]})`);
     },
   },
 };

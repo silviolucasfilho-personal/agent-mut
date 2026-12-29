@@ -135,8 +135,6 @@ export class Dashboard {
   /** The chat's History list: whether it is open, and the conversation whose Delete waits for a confirmation. */
   private historyOpen = false;
   private historyToDelete: string | undefined;
-  /** When each saved screen was last opened or saved, as a counter: the chat suggests the latest three. In memory only. */
-  private readonly screenUses = new Map<string, number>();
 
   constructor(store: Store, surfaces: Surfaces, info: string) {
     this.store = store;
@@ -929,25 +927,6 @@ export class Dashboard {
     return this.contextRemoved.has(windowId) ? '' : (this.chatContext(named)?.label ?? '');
   }
 
-  // The chat's saved screens: the three suggestions.
-
-  private useCount = 0;
-
-  private markUsed(id: string): void {
-    this.screenUses.set(id, ++this.useCount);
-    this.panelListener(['chat']);
-  }
-
-  /** Up to three saved screens that can be opened, the most recently used first (else the newest saved). */
-  screenSuggestions(): Array<{ id: string; label: string }> {
-    return this.views
-      .list()
-      .filter((entry) => entry.components !== undefined)
-      .sort((a, b) => (this.screenUses.get(b.id) ?? 0) - (this.screenUses.get(a.id) ?? 0) || b.savedAt.localeCompare(a.savedAt))
-      .slice(0, 3)
-      .map((entry) => ({ id: entry.id, label: entry.name }));
-  }
-
   // The chat's History list.
 
   toggleChatHistory(): void {
@@ -1060,7 +1039,7 @@ export class Dashboard {
   }
 
   /** Why a saved screen cannot be opened now, as a sentence after its name; undefined when it can. */
-  openRefusal(entry: ScreenEntry): string | undefined {
+  private openRefusal(entry: ScreenEntry): string | undefined {
     if (!entry.components) return entry.note;
     const problems = screenProblems(entry.components, this.generatedData());
     return problems.length > 0 ? `cannot be opened: ${problems.join('; ')}.` : undefined;
@@ -1077,25 +1056,11 @@ export class Dashboard {
     return this.openEntry(entry);
   }
 
-  /** Opens a saved screen by name (trimmed, case ignored), as the Ask box and the chat name it. */
-  openScreenNamed(name: string): ScreenEntry & { surfaceId: string } {
-    const entry = this.views.find(name);
-    if (!entry) throw noSavedScreen(name.trim().slice(0, 80));
-    return this.openEntry(entry);
-  }
-
   private openEntry(entry: ScreenEntry): ScreenEntry & { surfaceId: string } {
     const refusal = this.openRefusal(entry);
     if (refusal !== undefined || !entry.components) throw unopenableScreen(entry.name, refusal ?? '');
     const surfaceId = this.showGenerated(entry.components, entry.id);
-    this.markUsed(entry.id);
-    this.refreshChatPanel();
     return { ...entry, surfaceId };
-  }
-
-  /** The names of the saved screens that can be opened, for the prompts of the Ask box and the chat. */
-  savedScreenNames(): string[] {
-    return this.views.names();
   }
 
   /** Renames a saved screen with the name rules of Save; the field of the Screens tab is emptied once it worked. */
@@ -1132,8 +1097,6 @@ export class Dashboard {
 
   private refreshScreens(): void {
     this.surfaces.setData(APP_SURFACE, '/screens', this.screensData());
-    // The chat's suggestions and saved-screen buttons follow the saved screens.
-    this.refreshChatPanel();
   }
 
   /** The Screens tab: one row per saved screen, the oldest first, a refused one with its note and no Open. */
@@ -1283,7 +1246,6 @@ export class Dashboard {
   private chatPanelData(): JsonObject {
     return chatPanelState(this.store, {
       context: this.contextRemoved.has('') ? undefined : this.chatContext()?.label,
-      screens: this.screenSuggestions(),
       history: this.historyData(),
     });
   }

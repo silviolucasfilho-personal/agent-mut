@@ -28,9 +28,8 @@ const table: Component[] = [
 ];
 
 type Panel = {
-  messages: Array<{ plain: string; markdown: string; about: string; opened: Array<{ id: string; label: string; note: string }> }>;
+  messages: Array<{ plain: string; markdown: string; about: string }>;
   context: Array<{ label: string }>;
-  screens: Array<{ id: string; label: string }>;
   history: { rows: Array<{ id: string; label: string; delete: unknown[]; confirm: Array<{ id: string; text: string }> }>; empty: string };
 };
 const panelOf = (surfaces: Surfaces): Panel => (surfaces.data(CHAT_SURFACE) as { chat: Panel }).chat;
@@ -61,37 +60,18 @@ test('an old answer that had a screen shows only its text: no Open screen, no Sa
   assert.deepEqual(generatedOf(surfaces), []);
 });
 
-test('a saved-screen suggestion opens the screen with zero model calls; at most three, the most recently used first; none when nothing is saved', async () => {
-  const empty = space({ llm: new NoModelLlm() });
-  await empty.act('chat.open');
-  assert.deepEqual(panelOf(empty.surfaces).screens, []);
-
-  const { dir, ids } = savedScreens(['A', 'B', 'C', 'D']);
-  const llm = new NoModelLlm(() => assert.fail('the model was called'));
-  const { store, surfaces, dashboard, act } = space({ dir, llm });
-  await act('chat.open');
-  assert.equal(panelOf(surfaces).screens.length, 3);
-  const a = ids[0]!;
-  await act('screens.open', { id: a });
-  assert.equal(generatedOf(surfaces).length, 1);
-  assert.equal(panelOf(surfaces).screens[0]!.id, a);
-  assert.equal(panelOf(surfaces).screens.length, 3);
-  assert.equal(llm.calls, 0);
-  // The button of the panel is that action.
-  const markdown = written({ store, dashboard }, CHAT_SURFACE, { actions: true });
-  assert.ok(markdown.includes(`screens.open ${JSON.stringify({ id: a })}`), markdown);
-});
-
-test('an answer that opened a saved screen shows Open "<name>" and says it is a saved screen, also after a restart', async () => {
+test('an old answer that opened a saved screen shows only its text, and the chat offers no saved screen', async () => {
   const { dir, ids } = savedScreens(['Specs table']);
-  const llm = new FakeLlm([{ reply: 'Here it is.', lookups: [], proposals: [], screenOnly: false, openScreen: 'Specs table' }]);
-  const { surfaces, store, dashboard, act } = space({ dir, llm });
+  const { surfaces, store, dashboard, act } = space({ dir, llm: new NoModelLlm() });
+  const opened = { id: ids[0]!, name: 'Specs table' };
+  store.addChatMessage({ role: 'assistant', text: 'Here it is.', time: new Date().toISOString(), opened });
   await act('chat.open');
-  await act('chat.send', { text: 'show the specs table' });
-  assert.deepEqual(panelOf(surfaces).messages[1]!.opened, [{ id: ids[0], label: 'Open "Specs table"', note: 'This is a saved screen.' }]);
   const markdown = written({ store, dashboard }, CHAT_SURFACE, { actions: true });
-  assert.ok(markdown.includes('Open "Specs table"') && markdown.includes('This is a saved screen.'), markdown);
-  assert.deepEqual(new Store(store.projectDir).chatMessages()[1]!.opened, { id: ids[0], name: 'Specs table' });
+  assert.ok(markdown.includes('Here it is.'), markdown);
+  assert.doesNotMatch(markdown, /Specs table|saved screen|screens\.open/);
+  assert.deepEqual(generatedOf(surfaces), []);
+  // The stored message is not rewritten.
+  assert.deepEqual(new Store(store.projectDir).chatMessages()[0]!.opened, opened);
 });
 
 /** Whether the app surface shows anything of a customization in progress. */
@@ -342,7 +322,7 @@ test('a conversation stored before this change (no about, opened or screen field
   await act('chat.open');
   await act('chat.reopen', { id: '20250101-000000' });
   const [question, answer] = panelOf(surfaces).messages;
-  assert.deepEqual([question!.about, answer!.opened], ['', []]);
+  assert.deepEqual([question!.about, answer!.markdown], ['', 'old answer']);
   await act('chat.send', { text: 'more' });
   assert.equal(store.chatMessages().length, 4);
   await settle();

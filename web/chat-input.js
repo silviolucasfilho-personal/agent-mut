@@ -213,12 +213,6 @@ export function chatPanel({ el, drafts, storage, openAgent, windowId }, panel) {
         one.plain ? ui.plain(one.plain) : null,
         one.about ? ui.plain(one.about, 'caption') : null,
         one.markdown ? ui.text(one.markdown) : null,
-        one.opened
-          ? ui.column(
-              ui.button(`chat_saved_${one.index}`, one.opened.label, () => act(`chat_saved_${one.index}`, 'screens.open', { id: one.opened.id }), { plain: true }),
-              ui.plain(one.opened.note, 'caption'),
-            )
-          : null,
         one.read ? ui.plain(one.read, 'caption') : null,
         ...one.proposals.map((item) => proposal(ui, current, one.index, item)),
       ),
@@ -273,7 +267,7 @@ export function chatPanel({ el, drafts, storage, openAgent, windowId }, panel) {
     return ui.column(...rows, rows.length === 0 ? ui.plain(NO_CONVERSATIONS, 'caption') : null);
   }
 
-  /** The suggestions of an empty conversation, and the saved screens. */
+  /** The suggestions of an empty conversation. */
   function suggestions(ui, view) {
     return ui.row(
       'center',
@@ -290,7 +284,6 @@ export function chatPanel({ el, drafts, storage, openAgent, windowId }, panel) {
             field.focus();
           })
         : null,
-      ...view.savedScreens.map(({ id, label }) => ui.button(`chat_screen_${id}`, label, () => act(`chat_screen_${id}`, 'screens.open', { id }), { plain: true })),
     );
   }
 

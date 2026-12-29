@@ -31,8 +31,6 @@ export interface ChatAnswer {
   read: string[];
   /** `change` is set on a proposal that changes the workspace (flow, spec, agent): it has a state, and Apply runs it. */
   proposals: Array<{ title: string; body: string; change?: { state: string; result?: string } }>;
-  /** The name of the saved screen it opened; absent otherwise. */
-  opened?: string;
 }
 
 /** What the command needs from the chat. A refusal or failure is thrown with its reason. */
@@ -105,7 +103,6 @@ function clientOf(transport: ChatTransport): ChatClient {
           body,
           ...(operation ? { change: { state, ...(result ? { result } : {}) } } : {}),
         })),
-        ...(answer.opened ? { opened: answer.opened.name } : {}),
       };
     },
     newConversation: () => transport.act('chat.new', {}),
@@ -170,13 +167,12 @@ export function formatConversations(list: ChatSummary[]): string {
 }
 
 /**
- * An answer as Markdown: the reply, "Read: …" when something was looked up, "Saved screen: <name>" when it opened
- * one, then each proposal with the command that adds it.
+ * An answer as Markdown: the reply, "Read: …" when something was looked up, then each proposal with the command that
+ * adds it.
  */
 export function formatAnswer(answer: ChatAnswer): string {
   const parts = [answer.reply];
   if (answer.read.length > 0) parts.push(`Read: ${answer.read.join(', ')}`);
-  if (answer.opened !== undefined) parts.push(`Saved screen: ${answer.opened}`);
   answer.proposals.forEach((proposal, index) => {
     const context = JSON.stringify({ message: answer.message, proposal: index });
     if (proposal.change) {

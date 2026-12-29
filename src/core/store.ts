@@ -254,7 +254,7 @@ export interface ChatMessage {
   proposals?: ChatProposal[];
   /** Of an answer stored by an earlier version: the screen it rendered. Only its text is shown now. */
   screen?: ChatScreen;
-  /** Of an answer: the saved screen it opened instead of making one; absent otherwise. */
+  /** Of an answer of an earlier version: the saved screen it opened. It is kept with the message and not shown. */
   opened?: { id: string; name: string };
   /** Of a user message: where the user was when it was sent; absent when the chip was removed or nothing was known. */
   about?: ChatAbout;

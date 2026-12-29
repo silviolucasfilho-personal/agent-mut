@@ -183,7 +183,6 @@ export type ChatHistoryState = {
 export interface HeldChat {
   /** The label of what the next message is about. */
   context?: string | undefined;
-  screens?: Array<{ id: string; label: string }> | undefined;
   history?: ChatHistoryState | undefined;
 }
 
@@ -214,14 +213,10 @@ export function chatPanelState(store: Store, held: HeldChat = {}) {
         agentLink: p.state === 'applied' && p.link?.kind === 'agent' && p.link.id ? [{ label: `Open the agent ${p.link.id}`, name: p.link.id }] : [],
         state: p.state === 'dismissed' ? 'Dismissed' : p.state === 'applied' ? (p.result ?? 'Applied') : '',
       }));
-      // Under an answer that opened a saved screen: Open "<name>" and a line that says it is a saved screen.
-      const opened = m.opened ? [{ id: m.opened.id, label: `Open "${m.opened.name}"`, note: 'This is a saved screen.' }] : [];
-      return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text, about: m.about?.label ?? '', read, opened, proposals };
+      return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text, about: m.about?.label ?? '', read, proposals };
     }),
     // The chip of what the next message is about; empty when it was removed or nothing is known.
     context: held.context ? [{ label: held.context }] : [],
-    // The saved screens as one-click buttons under the conversation; none when no screen is saved.
-    screens: held.screens ?? [],
     history: held.history ?? { rows: [], empty: '' },
     // The live step line (a chat that answers without a run, from outside, keeps the general caption), Stop while it
     // runs, the notice of a stopped answer, and Try again after a failed one, whose failure message is its answer in

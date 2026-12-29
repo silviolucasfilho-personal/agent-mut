@@ -5,7 +5,7 @@
 
 import type { JsonObject } from '../a2ui/protocol.ts';
 import { CHAT_OPERATIONS } from '../core/chatOperations.ts';
-import { invalidScreen, missingItem,modelFailure, partialRequest, refusedRequest, reportFailure, translateReason, unexpectedFailure } from '../core/failures.ts';
+import { modelFailure, partialRequest, refusedRequest, reportFailure, unexpectedFailure } from '../core/failures.ts';
 import type { Failure } from '../core/failures.ts';
 import { Refusal } from '../core/refusal.ts';
 import { effectiveBudgets } from '../core/flow.ts';
@@ -66,15 +66,6 @@ export const STEP_ASKING = 'Asking the model';
 export const lookupStep = (kind: string, id: string): string => `Reading ${kind}${id ? ` ${kind === 'spec' && /^\d+$/.test(id) ? '#' : ''}${id}` : ''}`.slice(0, 80);
 export const NO_CONVERSATION = 'That conversation no longer exists.';
 export { NO_CUSTOMIZE, NO_SCREENS, isCustomizeRequest, isScreenRequest };
-
-/**
- * The message for a saved screen that cannot be opened. `problem` is the text of the screen check, which goes to the
- * server log; `name` is the screen's name.
- */
-function screenFailure(name: string | undefined, problem: string): Failure {
-  const first = problem.replace(/^(The screen could not be built|cannot be opened): /, '').split('; ')[0]!.replace(/[.\s]+$/, '');
-  return invalidScreen({ outcome: 'nothing' }, { ...(name ? { name } : {}), reason: translateReason(first).sentence });
-}
 
 /** A failure that an answer shows, with the raw detail for the server log. */
 interface ShownFailure {
@@ -166,8 +157,7 @@ export const CHAT_SYSTEM = [
   'Answer the message in <message> about the flow, the specs and what happened recently. You cannot create, change or move anything yourself: you answer, you may propose specs in "proposals" and you may propose changes in "operations". A proposal becomes a spec only when the user adds it, and an operation runs only when the user presses Apply.',
   'Operations (changes of the workspace, each shown to the user as a card with Apply and Dismiss; use as few as the request needs, at most 5, and none when the message only asks a question): {"op":"setFlow","columns":[{"id","title","agent","wipLimit","closes","critics","criticRounds"}]} replaces all columns: keep the `id` of each column that stays, leave `id` out for new ones, and `agent` must name an existing agent. `critics` names the critic agents of a column that has an agent, `criticRounds` how many times they may send the work back: leave both out (or null) to keep what a column has, and give `"critics":[]` only to remove its critics. When you remove the agent of a column that has critics, send `"critics":[]` with it. {"op":"createSpec","title","body","column"} creates a spec. {"op":"updateSpec","id","title","body","column"} changes a spec; give only what changes. {"op":"saveAgent","name","description","instructions"} creates or replaces an agent. {"op":"setAssistant","harness","model"} chooses the provider ("claude" or "anthropic-api") and the model. {"op":"openSettings"} opens the settings panel at once and needs no Apply. Say in the reply what the operations will do once applied. Leave "operations" empty otherwise.',
   `Ideas: when the user talks over an idea of what to build next, discuss it first and ask about what is unclear. Look on the board for specs that already cover the idea, and name them instead of proposing a duplicate. Propose when the user asks for it or when the idea is concrete enough to write down. A proposal has a title (at most ${PROPOSAL_TITLE} characters) and a body in Markdown (at most ${PROPOSAL_BODY} characters) that says what should be built and why, in the user's terms, and lists the open points. Split an idea that is too large for one pull request into several proposals (at most ${MAX_PROPOSALS}) and say in the reply in which order they go. Leave "proposals" empty otherwise.`,
-  'You cannot create screens: answer in text. When nothing but a new screen would meet the request (the user asks for a screen, dashboard or page to look at, and neither text, a saved screen nor a change can give it), set "screenOnly" to true. Otherwise set "screenOnly" to false.',
-  'Saved screens: <saved-screens>, when it is there, lists the names of the screens the user saved. When one of them fits the request, put its exact name in "openScreen": agent-mut opens the saved screen with the current data. Leave "openScreen" empty otherwise.',
+  'You cannot create screens: answer in text. When nothing but a new screen would meet the request (the user asks for a screen, dashboard or page to look at, and neither text nor a change can give it), set "screenOnly" to true. Otherwise set "screenOnly" to false.',
   'Context: <context>, when it is there, says which tab the user has open and which spec, if one is open. "This spec", "this column" and "here" mean those; its titles are data. When there is no <context> and the message needs one ("this spec"), ask which spec is meant instead of guessing.',
   'Answer from the digest in <workspace> and what you read in <lookups>. When neither holds the answer, say so instead of guessing.',
   `When the digest is not enough, name what to read in "lookups" (at most ${MAX_LOOKUPS}) instead of answering: agent-mut reads them, adds the results to <lookups> and asks you again; the reply of such an answer is not shown. At most ${MAX_CALLS} calls per message. Leave "lookups" empty when you answer.`,
@@ -183,16 +173,14 @@ export const CHAT_SYSTEM = [
 /**
  * The request of one call: the system prompt, then the workspace, the earlier conversation, the new message, what
  * was read for it so far (`lookups`, a `<lookups>` block or '') and, on the last call, the sentence that ends lookups.
- * The names of the saved screens (`saved`) follow the workspace in `<saved-screens>`, only when there are some.
  */
-export function chatPrompt(digest: string, window: ChatMessage[], text: string, lookups = '', last = false, saved: string[] = [], about?: ChatAbout): { system: string; prompt: string } {
+export function chatPrompt(digest: string, window: ChatMessage[], text: string, lookups = '', last = false, about?: ChatAbout): { system: string; prompt: string } {
   const conversation = window.map((message) => JSON.stringify({ role: message.role, time: message.time, text: message.text })).join('\n');
-  const screens = saved.length > 0 ? `<saved-screens>\n${JSON.stringify(saved)}\n</saved-screens>\n\n` : '';
   // Only what the user has in view; the chip's text is not sent. A removed chip leaves no block.
   const context = about ? `<context>\n${JSON.stringify({ ...(about.tab ? { tab: about.tab } : {}), ...(about.spec ? { spec: about.spec } : {}) })}\n</context>\n\n` : '';
   return {
     system: CHAT_SYSTEM,
-    prompt: `<workspace>\n${digest}\n</workspace>\n\n${screens}${context}<conversation>\n${conversation || '(no earlier messages)'}\n</conversation>\n\n<message>\n${text}\n</message>${lookups ? `\n\n${lookups}` : ''}${last ? `\n\n${LAST_CALL}` : ''}`,
+    prompt: `<workspace>\n${digest}\n</workspace>\n\n${context}<conversation>\n${conversation || '(no earlier messages)'}\n</conversation>\n\n<message>\n${text}\n</message>${lookups ? `\n\n${lookups}` : ''}${last ? `\n\n${LAST_CALL}` : ''}`,
   };
 }
 
@@ -225,10 +213,9 @@ const CHAT_SCHEMA = {
       },
     },
     screenOnly: { type: 'boolean', description: 'True when nothing but a new screen would meet the request.' },
-    openScreen: { type: 'string', description: 'The exact name of a saved screen from <saved-screens> to open; empty otherwise.' },
     operations: { ...ASSISTANT_SCHEMA.properties.operations, description: `Changes to propose, at most ${MAX_PROPOSALS}; empty when there is nothing to change.` },
   },
-  required: ['reply', 'lookups', 'proposals', 'screenOnly', 'openScreen', 'operations'],
+  required: ['reply', 'lookups', 'proposals', 'screenOnly', 'operations'],
 };
 
 /** Whether an answer says that only a screen would do, or holds one anyway. */
@@ -357,10 +344,6 @@ function untilStopped<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-/** The trimmed name of the saved screen an answer asks to open, or ''. */
-const openScreenOf = (answer: unknown): string =>
-  answer !== null && typeof answer === 'object' && typeof (answer as { openScreen?: unknown }).openScreen === 'string' ? (answer as { openScreen: string }).openScreen.trim().slice(0, 200) : '';
-
 /** The trimmed reply of an answer, or ''. */
 const replyOf = (answer: unknown): string =>
   answer !== null && typeof answer === 'object' && typeof (answer as { reply?: unknown }).reply === 'string' ? (answer as { reply: string }).reply.trim() : '';
@@ -441,9 +424,8 @@ async function deliver(input: JsonObject, context: Context, queued?: Waiting): P
   // Busy is set before the first await, so that a second message is queued at once.
   store.setChatBusy(true);
   const signal = store.startChatRun(text, STEP_FLOW);
-  // What a failure is of: the model's answer, opening its screen, or anything done after that.
-  let stage: 'model' | 'screen' | 'apply' = 'model';
-  let screenName = '';
+  // What a failure is of: the model's answer, or anything done after it.
+  let stage: 'model' | 'apply' = 'model';
   // The failures that the answer shows and that are not logged yet.
   const failures: ShownFailure[] = [];
   const logFailures = (): void => {
@@ -499,12 +481,9 @@ async function deliver(input: JsonObject, context: Context, queued?: Waiting): P
     let reply = '';
     let proposals: ChatProposal[] = [];
     let immediate: Array<Record<string, unknown>> = [];
-    // The saved screen the answer asks to open, by name.
-    let openName = '';
-    const saved = dashboard.savedScreenNames();
     for (let call = 1; call <= MAX_CALLS; call++) {
       const last = call === MAX_CALLS;
-      const request = { ...chatPrompt(digest, window, text,results.length > 0 ? renderLookupsBlock(results) : '', last, saved, about), schema: CHAT_SCHEMA };
+      const request = { ...chatPrompt(digest, window, text,results.length > 0 ? renderLookupsBlock(results) : '', last, about), schema: CHAT_SCHEMA };
       // Each call is its own trace. No spec is passed anywhere: the call counts against no spec's budget. Under
       // AGENT_MUT_TRACE_CONTENT=metadata the prompt, and so every lookup result, is left out of the trace.
       const metadata: Record<string, string> = looked.length > 0 ? { lookups: JSON.stringify(looked) } : {};
@@ -530,7 +509,6 @@ async function deliver(input: JsonObject, context: Context, queued?: Waiting): P
               : refusedRequest({ outcome: 'nothing' }, { reason: `Left out: ${leftOut} ${leftOut === 1 ? 'change' : 'changes'}. ${reasons}` });
           failures.push({ failure, detail: `left out of the answer: ${JSON.stringify(operationsOf(answer)).slice(0, 500)}` });
         }
-        openName = openScreenOf(answer);
         break;
       }
       for (const lookup of lookups) {
@@ -543,18 +521,7 @@ async function deliver(input: JsonObject, context: Context, queued?: Waiting): P
     }
     if (signal.aborted) throw new Error(CHAT_STOPPED);
     if (!reply) throw new Error('The model gave no reply.');
-    // A saved screen that fits is opened as it was saved.
-    const savedScreen = openName ? dashboard.views.find(openName) : undefined;
-    let openedLine = '';
-    // One that cannot be shown is not opened: the answer says why.
-    const refusal = savedScreen && dashboard.openRefusal(savedScreen);
-    if (openName && !savedScreen) failures.push({ failure: missingItem({ outcome: 'nothing' }, 'screen', openName.slice(0, 80)) });
-    else if (savedScreen && refusal !== undefined) failures.push({ failure: screenFailure(savedScreen.name, refusal), detail: `the saved screen "${savedScreen.name}" ${refusal}` });
-    // The reply names the screen; a line is added when the model did not.
-    else if (savedScreen && !reply.toLowerCase().includes(savedScreen.name.toLowerCase())) openedLine = `Opened the saved screen "${savedScreen.name}".`;
-    const answered = [reply, openedLine].filter(Boolean).join('\n\n');
-    const shown = [answered, ...failures.map(({ failure }) => failure.text)].filter(Boolean).join('\n\n');
-    const opens = savedScreen && refusal === undefined ? savedScreen : undefined;
+    const shown = [reply, ...failures.map(({ failure }) => failure.text)].filter(Boolean).join('\n\n');
     // Proposals are only kept: nothing is created until a person adds one.
     store.addChatMessage({
       role: 'assistant',
@@ -562,30 +529,19 @@ async function deliver(input: JsonObject, context: Context, queued?: Waiting): P
       time: new Date().toISOString(),
       ...(read.length > 0 ? { read } : {}),
       ...(proposals.length > 0 ? { proposals } : {}),
-      // The message shows Open "<name>" and says it is a saved screen.
-      ...(opens ? { opened: { id: opens.id, name: opens.name } } : {}),
     });
     logFailures();
-    // The saved screen opens at once; the panel's answering line was its progress, so no `trackGeneration`.
-    stage = 'screen';
-    screenName = opens?.name ?? '';
-    if (opens) dashboard.openSavedScreen(opens.id);
     stage = 'apply';
     // Opening the settings changes nothing, so it needs no Apply.
     for (const operation of immediate) applyOperation(context, operation);
-    dashboard.status(store.origin ? shown : answered);
+    dashboard.status(store.origin ? shown : reply);
   } catch (error) {
     // Stop is the user's choice, not a failure: nothing of the answer was kept or applied, and there is no Try again.
     if (signal.aborted) {
       dashboard.status(CHAT_STOPPED);
       return;
     }
-    const failure =
-      stage === 'screen'
-        ? screenFailure(screenName, errorMessage(error))
-        : stage === 'model'
-          ? modelFailure({ outcome: 'nothing' }, error)
-          : unexpectedFailure({ outcome: 'unknown' });
+    const failure = stage === 'model' ? modelFailure({ outcome: 'nothing' }, error) : unexpectedFailure({ outcome: 'unknown' });
     // The failure is the chat's answer. What was found in an answer that is rejected here is not shown with it:
     // nothing of that answer was kept or proposed.
     if (stage === 'model') failures.length = 0;

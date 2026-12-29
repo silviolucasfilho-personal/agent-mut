@@ -31,7 +31,7 @@ Usage:
   agent-mut work hand-in <spec> --claim <id> --summary <text> [--text-file <path>] [--in-session]  Hand the work in;
                                  with --in-session also --verdict approve|changes (a review) and --critics-file <path>
   agent-mut work give-up <spec> --claim <id> --reason <text>  Release the claim; the work is kept
-  agent-mut config get [path]    Print the configuration as JSON: flow, rules, budgets, checks, guardrails, agents, settings, views.
+  agent-mut config get [path]    Print the configuration as JSON: flow, rules, budgets, checks, guardrails, agents, settings.
                                  A secret is never printed, only whether it is set; with a path (budgets.spec) only that part
   agent-mut config set <path> <json>  Change one part (flow.columns, rules, budgets, checks, guardrails, agents.<name>,
                                  settings.assistant) through the checks of the web app; a wrong value is refused and says what was expected

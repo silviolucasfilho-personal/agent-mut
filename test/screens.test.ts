@@ -134,8 +134,6 @@ test('a hand-edited file with a disallowed action, broken JSON or a rejected com
   );
   assert.doesNotMatch(JSON.stringify(screensOf(surfaces).rows.map((row) => row.note)), /JSON|spec\.move|unknown component/);
   assert.equal(screensOf(surfaces).empty, '');
-  // None of them is offered to the model.
-  assert.deepEqual(dashboard.savedScreenNames(), []);
   const refusals = (): string[] => store.activity().filter((line) => line.agent === 'views').map((line) => line.message).sort();
   // One entry each, with the text of the note.
   assert.deepEqual(refusals(), [...notes].sort());
@@ -270,84 +268,32 @@ test('an open saved screen may not send screens.save', async () => {
   assert.deepEqual(screensOf(surfaces).rows.map((row) => row.name), ['Specs table']);
 });
 
-test('a missing screen reads the same from lookup by id and lookup by name, with one Activity entry', async () => {
-  const { store, surfaces, dashboard, act } = workspace();
+test('a missing screen is answered with one message and one Activity entry', async () => {
+  const { store, surfaces, act } = workspace();
   const unnamed = missingItem({ outcome: 'nothing' }, 'screen').text;
   const entries = (text: string): number => store.activity().filter((entry) => entry.message === text).length;
 
   await act('screens.open', { id: 'gone' });
   assert.equal(statusOf(surfaces), `⚠ ${unnamed}`);
   assert.equal(entries(unnamed), 1);
-
-  // By name, the same message with the name that was asked for.
-  assert.throws(() => dashboard.openScreenNamed('Nope'), { message: missingItem({ outcome: 'nothing' }, 'screen', 'Nope').text });
 });
 
-test('asked to show the specs table while "Specs table" exists, the chat opens the saved screen, names it, and generates nothing', async () => {
+test('the chat and the Ask box are not told of saved screens and open none', async () => {
   const { dir } = projectWith({ name: 'Specs table', components: table });
-  const llm = new FakeLlm([{ reply: 'Here are the specs.', lookups: [], proposals: [], screenOnly: false, openScreen: 'specs TABLE' }]);
+  const llm = new FakeLlm([
+    { reply: 'The board lists the specs.', lookups: [], proposals: [], screenOnly: false, openScreen: 'Specs table', operations: [] },
+    { reply: 'Done.', operations: [{ op: 'openScreen', name: 'Specs table' }] },
+  ]);
   const { store, surfaces, act } = workspace({ dir, llm });
   await act('chat.send', { text: 'show the specs table' });
-  assert.equal(llm.requests.length, 1);
-  assert.match(llm.requests[0]!.prompt, /<\/workspace>\n\n<saved-screens>\n\["Specs table"\]\n<\/saved-screens>\n\n<conversation>/);
-  assert.match(llm.requests[0]!.system, /put its exact name in "openScreen"/);
-  const opened = generatedOf(surfaces);
-  assert.equal(opened.length, 1);
-  assert.deepEqual(withoutControls(componentsOf(surfaces, opened[0]!)), table);
-  const answer = store.chatMessages()[1]!;
-  assert.equal(answer.text, 'Here are the specs.\n\nOpened the saved screen "Specs table".');
-  assert.equal(answer.screen, undefined);
-  assert.equal(statusOf(surfaces), answer.text);
-});
-
-test('without saved screens the chat prompt has no saved-screens block; an unknown name opens nothing saved and says so', async () => {
-  const llm = new FakeLlm([{ reply: 'The table lists the specs.', lookups: [], proposals: [], screenOnly: false, openScreen: 'Nope' }]);
-  const { store, surfaces, act } = workspace({ llm });
-  await act('chat.send', { text: 'show the specs table' });
-  assert.doesNotMatch(llm.requests[0]!.prompt, /<saved-screens>/);
-  assert.deepEqual(generatedOf(surfaces), []);
-  assert.equal(store.chatMessages()[1]!.text, `The table lists the specs.\n\n${missingItem({ outcome: 'nothing' }, 'screen', 'Nope').text}`);
-});
-
-test('the Ask box gets the saved screen names and opens one by name without generating; the status line names it', async () => {
-  const { dir } = projectWith({ name: 'Specs table', components: table, source: 'ask' });
-  const llm = new FakeLlm([{ reply: 'Done.', operations: [{ op: 'openScreen', name: 'Specs Table' }] }]);
-  const { surfaces, act } = workspace({ dir, llm });
+  assert.equal(store.chatMessages()[1]!.text, 'The board lists the specs.');
+  assert.equal(store.chatMessages()[1]!.opened, undefined);
   await act('assistant.prompt', { prompt: 'show the specs table' });
-  assert.match(llm.requests[0]!.prompt, /"savedScreens":\["Specs table"\]/);
-  assert.match(llm.requests[0]!.system, /\{"op":"openScreen","name"\}/);
-  const opened = generatedOf(surfaces);
-  assert.equal(opened.length, 1);
-  assert.deepEqual(withoutControls(componentsOf(surfaces, opened[0]!)), table);
-  assert.equal(statusOf(surfaces), 'Done. Opened the saved screen "Specs table".');
-});
-
-test('an unknown screen name from the Ask box is one failure, the same in the answer, the status line and Activity; next to a change it says what was made', async () => {
-  const openNope = { op: 'openScreen', name: 'Nope' };
-  const llm = new FakeLlm([
-    { reply: 'Done.', operations: [openNope] },
-    { reply: 'Done.', operations: [openNope, { op: 'createSpec', title: 'Login' }] },
-  ]);
-  const { store, surfaces, runtime } = workspace({ llm });
-  const ask = async (): Promise<Array<[boolean, string | undefined]>> => {
-    const answers: Array<[boolean, string | undefined]> = [];
-    await runtime.dispatch({ name: 'assistant.prompt', context: { prompt: 'show the screen Nope' } }, (applied, failure) => answers.push([applied, failure]));
-    return answers;
-  };
-  const entries = (text: string): number => store.activity().filter((entry) => entry.message.includes(text)).length;
-
-  const alone = missingItem({ outcome: 'nothing' }, 'screen', 'Nope').text;
-  assert.deepEqual(await ask(), [[false, alone]]);
-  assert.equal(statusOf(surfaces), `⚠ ${alone}`);
-  assert.equal(entries(alone), 1);
-
-  const partial = missingItem({ outcome: 'done', changes: ['created the spec "Login"'] }, 'screen', 'Nope').text;
-  assert.deepEqual(await ask(), [[true, partial]]);
-  assert.equal(statusOf(surfaces), `⚠ ${partial}`);
-  assert.equal(entries(partial), 1);
-  // No second entry for the same failure.
-  assert.equal(entries('The screen "Nope" was not found.'), 2);
-  assert.deepEqual(store.specs().map((spec) => spec.title), ['Login']);
+  // The operation that an earlier version took is now one the app does not know.
+  assert.match(statusOf(surfaces), /^⚠ .*The app does not know this operation\./);
+  assert.deepEqual(generatedOf(surfaces), []);
+  assert.equal(llm.requests.length, 2);
+  for (const { system, prompt, schema } of llm.requests) assert.doesNotMatch([system, prompt, JSON.stringify(schema)].join('\n'), /openScreen|saved.?screens|Specs table"\]/i);
 });
 
 test('Rename and Delete in the Screens tab work and survive a restart; Delete asks first and closes an open copy', async () => {
@@ -418,7 +364,7 @@ test('renaming, opening and deleting a screen leave what is typed in other surfa
   // And no data is written where a field is bound: only the list, the rename field, the status line, the pills and the log.
   const written = new Set(messages.flatMap((message) => ('updateDataModel' in message && typedIn.includes(surfaceOf(message)) ? [`${surfaceOf(message)} ${message.updateDataModel.path}`] : [])));
   const allowed = ['/screens', '/screensForm/name', '/status', '/pendingActions', '/log'].map((path) => `${APP_SURFACE} ${path}`);
-  // The chat's suggestions list the saved screens (#209), so its `/chat` follows them; the field is `/input`, apart.
+  // The chat's data may be written too; its field is `/input`, apart.
   allowed.push(`${CHAT_SURFACE} /chat`);
   for (const path of written) assert.ok(allowed.includes(path), path);
   assert.equal(statusOf(surfaces), 'Deleted the screen "All specs".');

@@ -105,18 +105,18 @@ test('a saved screen whose bound data is over the limit still opens', () => {
   const { surfaces, dashboard } = workspace({ llm: new NoModelLlm() });
   const components = page({ data: { '@path': '/settings/model' } });
   // What the renderer shows in place of the frame is in `html-frame-browser.test.ts`.
-  dashboard.views.save({ name: 'Grown', source: 'ask', components });
+  const { id } = dashboard.views.save({ name: 'Grown', source: 'ask', components });
   assert.equal(screenProblems(components, { settings: { model: 'x'.repeat(MAX_BYTES) } }).length, 0);
-  assert.ok(surfaces.has(dashboard.openScreenNamed('Grown').surfaceId));
+  assert.ok(surfaces.has(dashboard.openSavedScreen(id).surfaceId));
 });
 
 test('a saved screen opens in a new session without the model, with the current data', async () => {
   const dir = tempProject();
-  new ViewStore(viewsDir(join(dir, '.agent-mut'))).save({ name: 'Report', source: 'chat', components: page({ data: { '@path': '/specs' } }) });
+  const { id } = new ViewStore(viewsDir(join(dir, '.agent-mut'))).save({ name: 'Report', source: 'chat', components: page({ data: { '@path': '/specs' } }) });
   const llm = new NoModelLlm();
   const { store, surfaces, dashboard } = workspace({ llm, dir });
   store.createSpec({ title: 'Login' });
-  const { surfaceId } = dashboard.openScreenNamed('Report');
+  const { surfaceId } = dashboard.openSavedScreen(id);
   await settle();
   assert.equal((surfaces.data(surfaceId) as { specs: Array<{ title: string }> }).specs[0]!.title, 'Login');
   assert.equal(llm.calls, 0);

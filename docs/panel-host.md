@@ -219,8 +219,8 @@ connection reads it. The A2UI stream still carries `actionResult` for `agent-mut
 `header`, `health`, `langfuse`, `issueTraces` (`?id=`) and `traceTree` (`?trace=`); `runs` gained `choices` and
 `lines`, `settings` gained `current` and each provider's `unavailable`, `spec` takes `depSel`. The text answer and the
 proposals of the Ask box are in the `chat` area, which already had them. For the chat component (part 3d), `chat` also
-takes `?spec=` and gained `about` (the context of that window's next message), `savedScreens`, `idea` and, per message,
-`opened` and `hadScreen` (the answer had a generated screen, which the area does not hold).
+takes `?spec=` and gained `about` (the context of that window's next message), `idea` and, per message, `hadScreen`
+(the answer had a generated screen, which the area does not hold).
 
 Drafted saves: `spec.save`, `spec.answer` and `settings.save` take `base`. `createOnly`: none to add, since the only
 drafted form that creates a named item is New agent, which has it.

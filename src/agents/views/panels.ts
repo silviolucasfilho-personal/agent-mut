@@ -172,13 +172,6 @@ export function chatComponents(): Component[] {
     },
     'chat_proposal',
   );
-  // The screen of an answer that opened a saved screen: the name is the user's, so plain text.
-  const openSaved = ui.add(
-    'Button',
-    { child: ui.add('Text', { text: bind('label'), plain: true }), action: event('screens.open', { id: bind('id') }) },
-    'chat_open_saved',
-  );
-  const openedItem = ui.column([openSaved, ui.add('Text', { text: bind('note'), plain: true, variant: 'caption' }, 'chat_opened_note')], {}, 'chat_opened');
   const message = ui.add(
     'Card',
     {
@@ -190,8 +183,6 @@ export function chatComponents(): Component[] {
         // What a message was about ("About: #92 Chat screens"); empty on an answer or when the chip was removed.
         ui.add('Text', { text: bind('about'), plain: true, variant: 'caption' }, 'chat_about'),
         ui.add('Text', { text: bind('markdown') }),
-        // Open "<name>" and the note that it is a saved screen, under an answer that opened one.
-        ui.column(each('opened', openedItem)),
         // "Read: spec #92, …" under an answer that looked things up; empty otherwise.
         ui.add('Text', { text: bind('read'), plain: true, variant: 'caption' }),
         ui.column(each('proposals', proposal)),
@@ -211,12 +202,6 @@ export function chatComponents(): Component[] {
     ],
     { align: 'center' },
     'chat_context_chip',
-  );
-  // A saved screen as a one-click button; the name is the user's, so plain text. No model call.
-  const screenButton = ui.add(
-    'Button',
-    { child: ui.add('Text', { text: bind('label'), plain: true }), action: event('screens.open', { id: bind('id') }) },
-    'chat_screen_suggestion',
   );
   // The History list: one row per conversation, with Delete, which asks Delete / Cancel first.
   const historyRow = ui.column(
@@ -258,7 +243,7 @@ export function chatComponents(): Component[] {
       ui.add('Text', { text: bind('/chat/notice'), plain: true, variant: 'caption', '@accessibility': { live: 'polite' } }, 'chat_notice'),
       ui.row(each('/chat/retry', retryButton), {}, 'chat_retry_row'),
       ui.add('Text', { text: bind('/chat/queued'), plain: true, variant: 'caption' }, 'chat_queued'),
-      ui.row([ui.row(each('/chat/suggestions', suggestion)), ui.row(each('/chat/ideas', idea)), ui.row(each('/chat/screens', screenButton))], {}, 'chat_suggestions'),
+      ui.row([ui.row(each('/chat/suggestions', suggestion)), ui.row(each('/chat/ideas', idea))], {}, 'chat_suggestions'),
       ui.row(each('/chat/context', chip), {}, 'chat_context'),
       ui.add('TextField', { label: 'Message', value: bind('/input'), variant: 'longText' }, 'chat_input'),
       ui.row(
