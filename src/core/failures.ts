@@ -3,11 +3,9 @@
 // message (`modelFailure` only reads its kind and time limit): raw detail goes to `reportFailure`, which writes it to
 // the server log only. The one exception is a sentence of agent-mut's own, told by the type of its error (`ownReason`).
 
-import { DATA_TOO_LARGE, SOURCE_TOO_LARGE } from '../../web/html-frame.js';
 import { HarnessError, NoHarnessError } from '../agents/harness.ts';
 import type { FailureMark } from '../agents/harness.ts';
 import { BudgetStop } from './budget.ts';
-import { MAX_LIMIT, MAX_SORT_FIELDS } from './dataview.ts';
 import { PlainRefusal, Refusal } from './refusal.ts';
 import type { Store } from './store.ts';
 
@@ -77,7 +75,7 @@ export class FailureError extends Error {
   }
 }
 
-/** `reason` is a sentence of `translateReason`, or one of agent-mut's own with no ids or raw detail. */
+/** `reason` is a sentence of agent-mut's own with no ids or raw detail. */
 export function refusedRequest(changed: Changed, { reason, unknownAction }: { reason?: string; unknownAction?: boolean } = {}): Failure {
   const why = unknownAction ? 'The app does not know this action.' : (reason ?? 'The app does not accept the request as it was sent.');
   return failure('The request was refused.', why, changed, 'Check what you asked for and try again.');
@@ -98,14 +96,8 @@ export function refusalError(refusal: Refusal, changed: Changed = { outcome: 'no
   return new FailureError(failed, reason !== undefined || missing !== undefined ? message : undefined);
 }
 
-/** `name` is the name a person gave the screen, `reason` a sentence of `translateReason`. */
-export function invalidScreen(changed: Changed, { name, reason }: { name?: string; reason?: string } = {}): Failure {
-  const what = name ? `The screen "${name}" could not be built.` : 'The screen could not be built.';
-  return failure(what, reason ?? 'The screen did not pass the checks.', changed, 'Try again, or ask for the screen in other words.');
-}
-
 /** `name` is a name a person chose, never an internal id. A column without a name is "that column". */
-export function missingItem(changed: Changed, item: 'screen' | 'flow column' | 'agent' | 'run' | 'spec', name?: string): Failure {
+export function missingItem(changed: Changed, item: 'flow column' | 'agent' | 'run' | 'spec', name?: string): Failure {
   const unnamed = item === 'flow column' ? 'That column' : `The ${item}`;
   const what = name ? `The ${item} "${name}" was not found.` : `${unnamed} was not found.`;
   return failure(what, 'It may have been removed or renamed, or it was never there.', changed, 'Look at what is there now and try again.');
@@ -347,64 +339,6 @@ export function classifyModelError(error: unknown): ModelFailureKind {
   if (error instanceof HarnessError && error.kind !== 'other') return 'model-unavailable';
   if (any(UNREADABLE)) return 'unreadable-answer';
   return any(UNAVAILABLE) ? 'model-unavailable' : 'unexpected';
-}
-
-/** What an unrecognised validator reason reads. */
-export const GENERAL_REASON = 'The request did not pass the checks.';
-
-// The reasons of `a2ui/catalog.ts`, `core/screen-check.ts`, `agents/actions/screen.ts` and `core/dataview.ts`. The
-// ids in them are matched and left out of the sentence.
-const REASONS: Array<[RegExp, string]> = [
-  [/^components must be a non-empty array$/, 'The screen has no parts.'],
-  [/^every component needs a string /, 'A part of the screen lacks a name or a type.'],
-  [/^invalid id "/, 'A part of the screen has a name that is not allowed.'],
-  [/^duplicate id "/, 'Two parts of the screen share one name.'],
-  [/^"[\s\S]*": a view works on /, 'Only a list of specs can be filtered or sorted on this screen.'],
-  [/^"[\s\S]*": unknown component "/, 'The screen uses a kind of part that does not exist.'],
-  // A saved screen's file that holds nothing to check (`core/views.ts`).
-  [/^the file is not valid JSON$/, 'Its file could not be read.'],
-  [/^the file holds no screen$/, 'Its file holds no screen.'],
-  [/^"[\s\S]*": \S+ requires `/, 'A part of the screen lacks a setting it needs.'],
-  [/^"[\s\S]*": \S+ has no property `/, 'A part of the screen has a setting it cannot have.'],
-  [/^"[\s\S]*": \S+ must be one of /, 'A part of the screen has a value that is not allowed.'],
-  [/^"[\s\S]*" refers to missing component "/, 'A part of the screen points to a part that does not exist.'],
-  [/^one component must have the id "root"$/, 'The screen has no starting part.'],
-  [/^too large$/, 'The screen is too large.'],
-  [/^"[\s\S]*": the source of the free HTML page is larger than /, SOURCE_TOO_LARGE],
-  [/^"[\s\S]*": the data of the free HTML page is larger than /, DATA_TOO_LARGE],
-  [/^"[\s\S]*": the source of a free HTML page must be literal text$/, 'A free HTML page takes its HTML as literal text, not from data.'],
-  [/^"[\s\S]*": the height of a free HTML page must be /, 'The height of a free HTML page must be a number of pixels above 0.'],
-  [/^"[\s\S]*" uses an id that is reserved /, "A part of the screen uses a name that is kept for agent-mut's own controls."],
-  [/^"[\s\S]*" sets `hiddenText`/, 'A part of the screen has a setting that only agent-mut may set.'],
-  [/^"[\s\S]*" sends the action "/, 'A part of the screen does something that a screen is not allowed to do.'],
-  [/^"[\s\S]*" binds to "/, 'A part of the screen shows information that the screen does not have.'],
-  [/^view must be an object$/, 'The way to show the list could not be read.'],
-  [/^view has an unknown part "/, 'The way to show the list asks for something that is not supported.'],
-  [/^limit must be a whole number /, `The limit of a list must be a whole number from 0 to ${MAX_LIMIT}.`],
-  [/^withNeighbors must be true or false$/, 'The choice to include neighbouring items must be yes or no.'],
-  [/^sort must be a list of at most /, `A list can be sorted by at most ${MAX_SORT_FIELDS} values.`],
-  [/^each sort needs a field$/, 'Each sort needs a value to sort by.'],
-  [/^a sort direction must be asc or desc$/, 'A sort must be either ascending or descending.'],
-  [/^unknown field "/, 'The list has no value of that name to filter or sort by.'],
-  [/^a filter must be an object$/, 'A filter could not be read.'],
-  [/^the filter is nested deeper than /, 'The filter has too many levels of conditions.'],
-  [/^"(all|any)" must be a non-empty list of conditions$/, 'A group of filter conditions is empty or could not be read.'],
-  [/^"not" takes one condition$/, 'A reversed filter must have exactly one condition.'],
-  [/^the filter has more than \d+ conditions$/, 'The filter has too many conditions.'],
-  [/^unknown operator "/, 'The filter uses a comparison that does not exist.'],
-  [/^a condition needs a field$/, 'A filter condition does not say which value to check.'],
-  [/^"contains" works on text fields/, 'Searching for a part of a text works only on text.'],
-  [/^"(gt|gte|lt|lte)" works on number and date fields/, 'Comparing by size works only on numbers and dates.'],
-  [/^"in" on [\s\S]* needs a list of /, 'A filter that matches several values needs a list of suitable values.'],
-  [/^the value for [\s\S]* must be a \S+ value$/, 'A filter compares with a value of the wrong type.'],
-];
-
-/** A validator reason in plain words. An unrecognised one gives the general sentence, and itself as `raw` for the server log. */
-export function translateReason(reason: string): { sentence: string; raw?: string } {
-  // `"list": view: ` of a component's view only says where the problem is.
-  const problem = reason.replace(/^"[\s\S]*?": view: /, '');
-  const found = REASONS.find(([pattern]) => pattern.test(problem));
-  return found ? { sentence: found[1] } : { sentence: GENERAL_REASON, raw: reason };
 }
 
 let writeServerLog = (line: string): void => void process.stderr.write(`${line}\n`);

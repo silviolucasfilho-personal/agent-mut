@@ -29,13 +29,12 @@ import {
 import type { Check } from '../src/cli/doctor.ts';
 import { Store } from '../src/core/store.ts';
 import type { AgentDef, RunRecord } from '../src/core/store.ts';
-import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { AGENT_MARKER } from '../src/github/agent-issue.ts';
 import { jsonBlock, syncAll } from '../src/github/sync.ts';
 import { unsharedState } from '../src/github/unshared.ts';
 import { agent, fakeDeps, fakeState, fakeStore, flowWith, team } from './doctor-fakes.ts';
 import { FakeGitHub, tempProject } from './helpers.ts';
-import { writeStoredCustomization } from './owner-files.ts';
+import { writeSavedScreen, writeStoredCustomization } from './owner-files.ts';
 
 const LANGFUSE = { LANGFUSE_PUBLIC_KEY: 'pk-lf-public-1234', LANGFUSE_SECRET_KEY: 'sk-lf-secret-5678', LANGFUSE_BASE_URL: 'https://cloud.langfuse.com' };
 
@@ -309,7 +308,7 @@ test('rebuild: a new and a synced workspace are clean; an edit and a step of no 
   assert.equal(rebuild().level, 'ok');
 
   // Saved screens and customizations are not synced, so they are no warning.
-  new ViewStore(viewsDir(store.dir)).save({ name: 'Table', source: 'chat', components: [{ id: 'root', component: 'Text', text: '1' }] });
+  writeSavedScreen(store.dir);
   writeStoredCustomization(store.dir);
   assert.equal(rebuild().level, 'ok');
 

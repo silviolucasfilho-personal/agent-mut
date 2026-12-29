@@ -3,7 +3,6 @@
 // used; validateComponents() enforces it.
 
 import { dataTooLarge, sourceTooLarge } from '../../web/html-frame.js';
-import { FIELDS, validateView } from '../core/dataview.ts';
 import type { Component, Json } from './protocol.ts';
 
 export const CATALOG_ID = 'urn:agent-mut:catalog:v1';
@@ -142,27 +141,13 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
   },
 };
 
-// `view` is checked apart (`viewProblems`): it is allowed only on a list bound to the specs of a generated screen.
-// `hiddenText` is set by agent-mut on a list with a view (`bindViews`), and is not described to the model.
-const COMMON_PROPS = new Set(['id', 'component', 'weight', 'view', 'hiddenText']);
-/** The path of the data a `view` of a generated component works on. */
-export const VIEWED_PATH = '/specs';
+// `hiddenText` is the text a renderer shows in place of the rows of a list, and is not described to a model.
+const COMMON_PROPS = new Set(['id', 'component', 'weight', 'hiddenText']);
 // UAX #31 identifier, as the A2UI specification requires for component ids.
 const ID_PATTERN = /^[\p{ID_Start}_][\p{ID_Continue}]*$/u;
 
 function isObject(value: unknown): value is Record<string, Json> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-/**
- * The problems of the optional `view` of a component (filter, sort, limit of the specs it lists), checked with the
- * validator of data views: an unknown field or operator is a problem. A component without a view has none.
- */
-function viewProblems(component: Component): string[] {
-  if (component.view === undefined) return [];
-  const { children } = component;
-  if (!isObject(children) || children.path !== VIEWED_PATH) return [`"${component.id}": a view works on a component whose children are {"path": "${VIEWED_PATH}", "componentId"}`];
-  return validateView(component.view, FIELDS.spec).map((problem) => `"${component.id}": view: ${problem}`);
 }
 
 /**
@@ -229,7 +214,7 @@ export function validateComponents(input: unknown, options: { requireRoot?: bool
         errors.push(`"${component.id}": ${component.component} has no property \`${prop}\``);
       }
     }
-    errors.push(...viewProblems(component), ...frameProblems(component));
+    errors.push(...frameProblems(component));
     for (const [prop, allowed] of Object.entries(spec.enums ?? {})) {
       const value = component[prop];
       if (typeof value === 'string' && !allowed.includes(value)) {

@@ -1,13 +1,9 @@
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
 import { test } from 'node:test';
 import { validateComponents } from '../src/a2ui/catalog.ts';
 import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
-import { invalidScreen, translateReason } from '../src/core/failures.ts';
-import { screenProblems } from '../src/core/screen-check.ts';
 import { Store } from '../src/core/store.ts';
-import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { createApp } from '../src/server.ts';
 import { DATA_TOO_LARGE, FRAME_CSP, MAX_BYTES, SOURCE_TOO_LARGE, buildFrameNode, frameDocument, frameRefusal, replaceKeepingFrames, reportedHeight } from '../web/html-frame.js';
 import { NoModelLlm, anyProgram, tempProject } from './helpers.ts';
@@ -75,34 +71,15 @@ test('source is literal text, height a number, and a binding is allowed for data
 test('source and data are limited to 200 KB of UTF-8, with the standard wording', () => {
   assert.equal(MAX_BYTES, 204_800);
   const [under, at, over] = around(MAX_BYTES);
-  for (const source of [under, at]) assert.deepEqual(screenProblems(page({ source })), []);
-  const tooLong = screenProblems(page({ source: over }));
-  assert.equal(tooLong.length, 1);
-  assert.equal(translateReason(tooLong[0]!).sentence, SOURCE_TOO_LARGE);
+  for (const source of [under, at]) assert.deepEqual(validateComponents(page({ source })), []);
+  assert.deepEqual(validateComponents(page({ source: over })), ['"root": the source of the free HTML page is larger than 200 KB']);
   // Two bytes of the JSON are its quotes.
   const [dataUnder, dataAt, dataOver] = around(MAX_BYTES).map((value) => value.replace('é', '')) as [string, string, string];
-  for (const data of [dataUnder, dataAt]) assert.deepEqual(screenProblems(page({ data })), []);
-  const tooMuch = screenProblems(page({ data: dataOver }));
-  assert.equal(tooMuch.length, 1);
-  assert.equal(translateReason(tooMuch[0]!).sentence, DATA_TOO_LARGE);
-  for (const reason of [SOURCE_TOO_LARGE, DATA_TOO_LARGE]) assert.equal(frameRefusal(reason), invalidScreen({ outcome: 'nothing' }, { reason }).text);
-});
-
-test('the HTML and data of a frame do not count towards the size of a screen; the rest still does', () => {
-  assert.deepEqual(screenProblems(page({ source: 'x'.repeat(100_000), data: 'y'.repeat(100_000) })), []);
-  assert.deepEqual(screenProblems(page({ title: 'x'.repeat(60_000) })), ['too large']);
-});
-
-test('an oversized source is not stored', () => {
-  const dir = viewsDir(join(tempProject(), '.agent-mut'));
-  const views = new ViewStore(dir);
-  assert.throws(() => views.save({ name: 'Big', source: 'ask', components: page({ source: 'x'.repeat(MAX_BYTES + 1) }) }), /larger than 200 KB/);
-  assert.deepEqual(views.list(), []);
-});
-
-test('a screen whose bound data is over the limit passes the check', () => {
-  const components = page({ data: { '@path': '/settings/model' } });
-  assert.equal(screenProblems(components, { settings: { model: 'x'.repeat(MAX_BYTES) } }).length, 0);
+  for (const data of [dataUnder, dataAt]) assert.deepEqual(validateComponents(page({ data })), []);
+  assert.deepEqual(validateComponents(page({ data: dataOver })), ['"root": the data of the free HTML page is larger than 200 KB']);
+  for (const reason of [SOURCE_TOO_LARGE, DATA_TOO_LARGE]) {
+    assert.equal(frameRefusal(reason), `The screen could not be built. ${reason} Nothing was changed. Try again, or ask for the screen in other words.`);
+  }
 });
 
 test('Markdown shows a frame as one line with its title and size, never its HTML', () => {

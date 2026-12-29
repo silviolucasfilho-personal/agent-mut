@@ -37,38 +37,6 @@ export function traceText(spec: Spec, traceLink: ((spec: Spec) => string | undef
 }
 
 /**
- * The fields of `FIELDS.spec` for each spec, as a function: read from the store once, so that a view over many specs is
- * cheap. The cost is what the steps of the spec reported; it is absent when none did.
- */
-export function specFieldsOf(store: Store): (spec: Spec) => Record<string, unknown> {
-  const graph = dependencyGraph(store.specs(), store.flow);
-  const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
-  const dependents = new Map<string, number>();
-  const all = store.allSpecs();
-  for (const spec of all) {
-    for (const id of new Set((spec.dependencies ?? []).map((entry) => dependencyTarget(entry, all)?.id ?? entry))) dependents.set(id, (dependents.get(id) ?? 0) + 1);
-  }
-  const costs = new Map<string, number>();
-  for (const step of store.steps()) if (step.kind === 'step' && typeof step.cost === 'number') costs.set(step.spec, (costs.get(step.spec) ?? 0) + step.cost);
-  const titles = new Map(store.flow.columns.map((column) => [column.id, column.title]));
-  return (spec) => ({
-    column: titles.get(spec.column) ?? spec.column,
-    title: spec.title,
-    issue: spec.issue,
-    shared: !spec.dirty,
-    humanNeeded: spec.humanNeeded !== undefined,
-    agentWorking: store.running.has(spec.id),
-    dependencyCount: new Set(spec.dependencies ?? []).size,
-    dependentCount: dependents.get(spec.id) ?? 0,
-    inCycle: nodes.get(spec.id)?.cycle ?? false,
-    cost: costs.get(spec.id),
-    iteration: '',
-    updatedAt: spec.updatedAt,
-    archived: spec.archived === true,
-  });
-}
-
-/**
  * The specs of each column that the board shows: the closing columns are filtered and sorted newest completion first;
  * the rest are as they were. `total` is always the whole column, which is what the limit counts.
  */

@@ -101,7 +101,6 @@ function readSettings(raw: Record<string, unknown>): Omit<SharedAgent, 'name' | 
   if (!unsaid(screen) && !(Array.isArray(screen) && screen.length === 0)) {
     const problems = validateComponents(screen, { requireRoot: true });
     if (problems.length > 0) throw new Refused(`the interface is not valid: ${problems.slice(0, 3).join('; ')}`);
-    if ((screen as Component[]).some((component) => component.view !== undefined)) throw new Refused('the interface is not valid: it cannot have a view');
     components = screen as Component[];
   }
 

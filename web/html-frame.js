@@ -25,7 +25,7 @@ const jsonOf = (data) => JSON.stringify(data) ?? 'null';
 export const sourceTooLarge = (source) => utf8Bytes(source) > MAX_BYTES;
 export const dataTooLarge = (data) => utf8Bytes(jsonOf(data)) > MAX_BYTES;
 
-/** What is shown in place of a frame that is over a limit: the message of `invalidScreen` (docs/errors.md). */
+/** What is shown in place of a frame that is over a limit, in the four parts of docs/errors.md. */
 export const frameRefusal = (reason) => `The screen could not be built. ${reason} Nothing was changed. Try again, or ask for the screen in other words.`;
 
 /** `data` as JSON that cannot end the script element it is in. */

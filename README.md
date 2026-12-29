@@ -1931,9 +1931,6 @@ src/agents/actions/activity.ts     the activity agent: the filter and *Show more
 src/agents/actions/insights.ts     the insights agent: the period of the Insights tab
 src/agents/actions/settings.ts     the settings agent (provider and model of the Ask box) and the surface agent
 src/agents/actions/assistant.ts    the assistant agent behind the Ask box: operations
-src/agents/actions/screen.ts       the rules of a generated screen and the actions its buttons may send
-src/agents/actions/screens.ts      the screens agent: save a generated screen, open, rename and delete saved screens
-src/core/views.ts                  the saved screens in `.agent-mut/views/screens/`: names, atomic writes, checks on every read
 src/agents/actions/langfuse.ts     the langfuse agent: the Langfuse panel's prompt status, push, trace search and links
 src/agents/steps/shared.ts         what the steps of a column agent share: question schemas, the spec prompt, outcomes
 src/agents/steps/rewrite.ts        the rewrite step of a column agent with no tools or `read`

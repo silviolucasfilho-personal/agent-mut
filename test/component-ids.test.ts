@@ -1,15 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { test } from 'node:test';
 import { Builder } from '../src/a2ui/protocol.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import { appComponents } from '../src/agents/views/app.ts';
 import { HISTORY_SECTION, answerComponents, chatComponents, confirmArchiveComponents, editorComponents, healthComponents, langfuseComponents, settingsComponents, treeComponents } from '../src/agents/views/panels.ts';
-import { ViewStore } from '../src/core/views.ts';
-import { settle, tempProject, workspace } from './helpers.ts';
+import { settle, workspace } from './helpers.ts';
 
-// The ids of the components of the interface, and the ids a generated or saved screen may not use.
+// The ids of the components of the interface.
 
 const byId = (components: Component[], id: string): Component | undefined => components.find((component) => component.id === id);
 const COUNTER_ID = /^[a-z]+_[a-z]+_\d+$/;
@@ -93,21 +90,4 @@ test('the counter ids of the components built after the Flow tab did not shift',
   const components = appComponents({ store, admin: true, apiKeySet: false });
   // The literal id this Row has on main, before the three rows above got fixed ids: `Builder.skip` keeps it.
   assert.equal(byId(components, 'agent_row')?.child, 'app_row_23');
-});
-
-test('a saved screen that uses an id reserved for the controls (sys_saved_…) is refused when saved and when loaded', () => {
-  const dir = join(tempProject(), '.agent-mut', 'views');
-  const lines: string[] = [];
-  const views = new ViewStore(dir, (line) => lines.push(line));
-  const button: Component[] = [
-    { id: 'root', component: 'Column', children: ['sys_saved_x_open'] },
-    { id: 'sys_saved_x_open', component: 'Text', text: 'Fake' },
-  ];
-  assert.throws(() => views.save({ name: 'Fake', source: 'ask', components: button }), /reserved/);
-  mkdirSync(join(dir, 'screens'), { recursive: true });
-  writeFileSync(join(dir, 'screens', 'fake.json'), JSON.stringify({ name: 'Fake', source: 'ask', savedAt: '2026-01-01T00:00:00Z', components: button }));
-  const entry = views.get('fake')!;
-  assert.equal(entry.components, undefined);
-  assert.match(entry.note ?? '', /reserved/);
-  assert.equal(lines.length, 1);
 });

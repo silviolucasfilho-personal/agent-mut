@@ -8,14 +8,13 @@ import type { Component, Json } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { movedColumns } from '../src/agents/actions/flow.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
-import type { DataView } from '../src/core/dataview.ts';
 import type { Column } from '../src/core/flow.ts';
 import { Store } from '../src/core/store.ts';
 import { settle, tempProject, workspace } from './helpers.ts';
 import { writeCustomization } from './owner-files.ts';
 
-const dataChange = (view: DataView, target: string) => ({ op: 'data', target, prop: 'children', view });
-const titled = (...titles: string[]): DataView => ({ filter: { field: 'title', op: 'in', value: titles } });
+const dataChange = (view: Record<string, unknown>, target: string) => ({ op: 'data', target, prop: 'children', view });
+const titled = (...titles: string[]): Record<string, unknown> => ({ filter: { field: 'title', op: 'in', value: titles } });
 
 const EIGHT: Column[] = [
   { id: 'a', title: 'A' },

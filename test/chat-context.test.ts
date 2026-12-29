@@ -9,9 +9,9 @@ import { validateComponents } from '../src/a2ui/catalog.ts';
 import { NO_CUSTOMIZE, NO_SCREENS, isCustomizeRequest, isScreenRequest } from '../src/agents/chat.ts';
 import { APP_SURFACE, CHAT_SURFACE, chatComponents } from '../src/agents/dashboard.ts';
 import { Store } from '../src/core/store.ts';
-import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { formatConversations } from '../src/cli/chat.ts';
 import { FakeLlm, NoModelLlm, settle, tempProject, workspace } from './helpers.ts';
+import { SCREEN_NAME, writeSavedScreen } from './owner-files.ts';
 import { written } from './written.ts';
 
 /** A workspace whose `act` waits for the dashboard to flush, so that the panel's data is up to date after each action. */
@@ -38,12 +38,6 @@ const generatedOf = (surfaces: Surfaces): string[] => surfaces.ids().filter((id)
 const appOf = (surfaces: Surfaces): Component[] => viewOf(surfaces, APP_SURFACE).components;
 const user = (text: string, time: string) => ({ role: 'user' as const, text, time });
 
-function savedScreens(names: string[]): { dir: string; ids: string[] } {
-  const dir = tempProject();
-  const views = new ViewStore(viewsDir(join(dir, '.agent-mut')));
-  return { dir, ids: names.map((name) => views.save({ name, source: 'chat', components: table }).id) };
-}
-
 test('the components of the chat panel still pass the catalog', () => {
   assert.deepEqual(validateComponents(chatComponents(), { requireRoot: true }), []);
 });
@@ -61,14 +55,15 @@ test('an old answer that had a screen shows only its text: no Open screen, no Sa
 });
 
 test('an old answer that opened a saved screen shows only its text, and the chat offers no saved screen', async () => {
-  const { dir, ids } = savedScreens(['Specs table']);
+  const dir = tempProject();
+  writeSavedScreen(join(dir, '.agent-mut'));
   const { surfaces, store, dashboard, act } = space({ dir, llm: new NoModelLlm() });
-  const opened = { id: ids[0]!, name: 'Specs table' };
+  const opened = { id: 'amber-otter-1', name: SCREEN_NAME };
   store.addChatMessage({ role: 'assistant', text: 'Here it is.', time: new Date().toISOString(), opened });
   await act('chat.open');
   const markdown = written({ store, dashboard }, CHAT_SURFACE, { actions: true });
   assert.ok(markdown.includes('Here it is.'), markdown);
-  assert.doesNotMatch(markdown, /Specs table|saved screen|screens\.open/);
+  assert.doesNotMatch(markdown, /Amber otter|saved screen|screens\.open/);
   assert.deepEqual(generatedOf(surfaces), []);
   // The stored message is not rewritten.
   assert.deepEqual(new Store(store.projectDir).chatMessages()[0]!.opened, opened);

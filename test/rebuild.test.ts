@@ -10,13 +10,13 @@ import { insights } from '../src/core/insights.ts';
 import { effectiveDependencies } from '../src/core/select.ts';
 import type { HumanQuestions } from '../src/core/questions.ts';
 import { Store } from '../src/core/store.ts';
-import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { GitHubUnreachableError } from '../src/github/gh.ts';
 import { RUN_LABEL, refreshRuns, renderRunBody } from '../src/github/run-issue.ts';
 import type { RunBlock } from '../src/github/run-issue.ts';
 import { connectProject, syncAll } from '../src/github/sync.ts';
 import { noopLangfuse } from '../src/langfuse.ts';
 import { FakeGitHub, tempProject } from './helpers.ts';
+import { writeSavedScreen } from './owner-files.ts';
 
 const questions: HumanQuestions = {
   askedBy: 'planner',
@@ -54,7 +54,7 @@ async function whole() {
   const github = new FakeGitHub();
   const spec = store.createSpec({ title: 'Login', body: 'text', column: 'plan' });
   store.saveAgent({ name: 'checker', description: 'Checks', instructions: 'Check.', tools: ['read'], role: 'critic', dirty: true });
-  new ViewStore(viewsDir(store.dir)).save({ name: 'Table', source: 'chat', components: [{ id: 'root', component: 'Text', text: '1' }] });
+  writeSavedScreen(store.dir);
   const budgets = effectiveBudgets(store.flow);
   store.setFlow({ ...store.flow, budgets: { ...budgets, spec: { ...budgets.spec, modelRuns: 7 } } }, { dirty: true });
   await syncAll(store, github);
@@ -207,8 +207,7 @@ test('a rebuild keeps what is only on this machine', async () => {
   store.saveRun({ ...store.getRun('r1')!, stopReason: 'only here' });
   store.log('sync', 'a line of this machine');
 
-  const [screen] = new ViewStore(viewsDir(store.dir)).list();
-  const kept = ['steps.jsonl', 'usage-carry.json', 'runs/r1.json', `chats/${store.currentChat}.json`, `views/screens/${screen!.id}.json`];
+  const kept = ['steps.jsonl', 'usage-carry.json', 'runs/r1.json', `chats/${store.currentChat}.json`, 'views/screens/amber-otter-1.json'];
   const before = kept.map((name) => readFileSync(file(name), 'utf8'));
   await syncAll(new Store(store.projectDir), github, { restore: true });
   assert.deepEqual(kept.map((name) => readFileSync(file(name), 'utf8')), before);

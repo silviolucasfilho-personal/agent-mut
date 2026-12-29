@@ -11,7 +11,6 @@ import { createRedactor } from '../src/api/redact.ts';
 import { panelReads } from '../src/langfuse-commands.ts';
 import { createApp } from '../src/server.ts';
 import { Store } from '../src/core/store.ts';
-import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { FakeLangfuseReader, FakeLlm, RecordingLangfuse, anyProgram, tempProject, until, workspace } from './helpers.ts';
 
 // What the server does for the panel host of the browser (docs/panel-host.md): the host mark, the panels that an
@@ -324,12 +323,11 @@ test('the chat area holds what the chat shows, redacted', () => {
   const changed: string[] = [];
   dashboard.panelListener = (areas) => changed.push(...areas);
   const spec = store.createSpec({ title: 'Login /etc/hosts' });
-  const saved = new ViewStore(viewsDir(store.dir)).save({ name: 'Specs table', source: 'chat', components: screen.components });
   const time = new Date().toISOString();
   const earlier = store.newChat(new Date(Date.UTC(2026, 0, 1)));
   store.addChatMessage({ role: 'assistant', text: '', time, screen });
   store.newChat(new Date(Date.UTC(2026, 0, 2)));
-  store.addChatMessage({ role: 'assistant', text: 'Here.', time, opened: { id: saved.id, name: `In ${store.projectDir}/specs.md` } });
+  store.addChatMessage({ role: 'assistant', text: 'Here.', time, opened: { id: 'amber-otter-1', name: `In ${store.projectDir}/specs.md` } });
 
   const area = read(made, 'chat', { spec: spec.id });
   // The saved screen that an old answer opened is kept with the message and not given.
