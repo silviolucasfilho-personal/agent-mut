@@ -1177,7 +1177,9 @@ in it, and are shared by sync. With no rules, a card moves to any column.
 
 - **Allowed moves** per source column: `Review` may only go to `Build` or `Done`.
   A column with no entry is unrestricted; an entry with an empty list allows no
-  move.
+  move. A target that is switched off stands for the next active column, or the
+  previous one for a move back. A card in a switched-off column may always go to
+  the nearest active column on either side.
 - **Required condition** per target column: `all_criteria_checked` (every item
   under the spec's "Acceptance criteria" heading is checked), e.g. for `Done`.
 - A move that breaks a rule is refused on the server, the card stays where it

@@ -541,6 +541,54 @@ test('the store puts no card into an inactive column, but saves one that is in i
   assert.equal(store.getSpec(arrived.id)!.column, 'spec');
 });
 
+/** A workspace with the columns of `off` switched off, these allowed moves and no column agents, so a move starts none. */
+function movingWorkspace(off: string[], allowedMoves: Record<string, string[]>) {
+  const made = workspace();
+  const { store } = made;
+  store.setFlow({ ...store.flow, columns: store.flow.columns.map(({ agent: _agent, ...column }) => column), rules: { allowedMoves, requiredConditions: {} } }, { dirty: true });
+  switchColumnsOff(store, off);
+  /** Moves the card by hand and tells the column it is in afterwards. */
+  const move = async (card: string, column: string): Promise<string> => {
+    await made.act('spec.move', { card, column });
+    return store.getSpec(card)!.column;
+  };
+  return { ...made, move, status: (): string => (made.state.data('app') as { status: string }).status };
+}
+
+test('a move by hand skips inactive columns, forward and backward, also under the allowed moves', async () => {
+  for (const off of [['plan'], ['plan', 'build']]) {
+    // The allowed moves name Plan, which is off: they lead past it, to the next or the previous active column.
+    const { store, move, status } = movingWorkspace(off, { spec: ['plan'], review: ['plan'] });
+    const next = off.includes('build') ? 'review' : 'build';
+    const forward = store.createSpec({ title: 'Forward', column: 'spec' }).id;
+    assert.equal(await move(forward, 'done'), 'spec');
+    assert.match(status(), new RegExp(`Spec can only move to ${next === 'build' ? 'Build' : 'Review'}, not to Done\\.`));
+    assert.equal(await move(forward, next), next);
+
+    const back = store.createSpec({ title: 'Back', column: 'review' }).id;
+    assert.equal(await move(back, 'backlog'), 'review');
+    assert.match(status(), /Review can only move to Spec, not to Backlog\./);
+    assert.equal(await move(back, 'spec'), 'spec');
+  }
+});
+
+test('a card in an inactive column can be moved out, forward and backward, whatever its allowed moves say', async () => {
+  const RULES: Array<Record<string, string[]>> = [{}, { plan: ['build'] }, { plan: [] }];
+  for (const rules of RULES) {
+    for (const to of ['spec', 'build']) {
+      const { store, move } = movingWorkspace(['plan'], rules);
+      // As after a sync.
+      const card = store.createSpec({ title: 'Arrived', column: 'plan' }, { arrived: true }).id;
+      assert.equal(await move(card, to), to, JSON.stringify(rules));
+    }
+  }
+  // Only the nearest active column on either side is added to the allowed moves.
+  const { store, move, status } = movingWorkspace(['plan'], { plan: [] });
+  const card = store.createSpec({ title: 'Arrived', column: 'plan' }, { arrived: true }).id;
+  assert.equal(await move(card, 'review'), 'plan');
+  assert.match(status(), /Plan can only move to Spec or Build, not to Review\./);
+});
+
 // The routes on which nobody names a column: the card goes to the first one, which is active whatever is stored.
 test('a new card, a restored card and the card of a removed column go to the first column, not to an inactive one', async () => {
   const { store, act } = workspace();

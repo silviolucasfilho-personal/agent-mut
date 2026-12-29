@@ -188,6 +188,26 @@ export function acceptanceCriteria(body: string): { checked: number; total: numb
 }
 
 /**
+ * Where the allowed moves of a column lead, with switched-off columns skipped: a target that is off stands for the
+ * nearest active column further in the direction of the move. A card in a switched-off column, which only sync or
+ * `rebuild` puts there, may also go to the nearest active column on either side, so no rule holds it there.
+ */
+function allowedTargets(flow: Flow, fromColumn: string, allowed: readonly string[]): string[] {
+  const position = (id: string): number => flow.columns.findIndex((column) => column.id === id);
+  const from = position(fromColumn);
+  const targets = allowed.flatMap((id): Column[] => {
+    const column = flow.columns[position(id)];
+    if (!column) return [];
+    if (isActiveColumn(flow, column)) return [column];
+    const beyond = position(id) > from ? nextActiveColumn(flow, id) : previousActiveColumn(flow, id);
+    return beyond ? [beyond] : [];
+  });
+  const source = flow.columns[from];
+  if (source && !isActiveColumn(flow, source)) targets.push(...[previousActiveColumn(flow, fromColumn), nextActiveColumn(flow, fromColumn)].flatMap((column) => column ?? []));
+  return [...new Set(targets.map((column) => column.id))];
+}
+
+/**
  * Checks a move against this flow: an inactive column takes no card, then its rules: allowed moves first, then required
  * conditions. Unknown column ids are ignored. A refusal names the broken rule.
  */
@@ -200,10 +220,12 @@ export function checkMove(flow: Flow, spec: { body: string }, fromColumn: string
   const title = (id: string): string => flow.columns.find((c) => c.id === id)?.title ?? id;
   const known = (id: string): boolean => flow.columns.some((c) => c.id === id);
   const allowed = rules.allowedMoves[fromColumn];
-  if (allowed && known(fromColumn) && !allowed.includes(toColumn)) {
-    const targets = allowed.filter(known).map(title);
-    const only = targets.length === 0 ? 'cannot move anywhere' : `can only move to ${targets.join(' or ')}`;
-    return { allowed: false, rule: 'allowed_moves', message: `${title(fromColumn)} ${only}, not to ${title(toColumn)}.` };
+  if (allowed && known(fromColumn)) {
+    const targets = allowedTargets(flow, fromColumn, allowed);
+    if (!targets.includes(toColumn)) {
+      const only = targets.length === 0 ? 'cannot move anywhere' : `can only move to ${targets.map(title).join(' or ')}`;
+      return { allowed: false, rule: 'allowed_moves', message: `${title(fromColumn)} ${only}, not to ${title(toColumn)}.` };
+    }
   }
   if (known(toColumn) && rules.requiredConditions[toColumn]?.includes('all_criteria_checked')) {
     const { checked, total } = acceptanceCriteria(spec.body);
