@@ -94,8 +94,9 @@ export function saveAgent(context: Context, input: unknown, tools: Tool[] = []):
     const used = columnsOfCritic(context, agent.name);
     if (used.length > 0) throw new Refusal(`"${agent.name}" is a critic of ${used.join(', ')}. Disconnect it in the Flow tab before it stops being a critic.`);
   }
-  // What is known of the copy in Langfuse stays with the agent.
+  // What is known of the copy in Langfuse stays with the agent, and so does its switch: a save never changes it.
   const copy = {
+    ...(existing?.active === false ? { active: false as const } : {}),
     ...(existing?.langfuseHash ? { langfuseHash: existing.langfuseHash } : {}),
     ...(existing?.langfuseShared ? { langfuseShared: existing.langfuseShared } : {}),
     ...(existing?.langfusePrompt ? { langfusePrompt: existing.langfusePrompt } : {}),

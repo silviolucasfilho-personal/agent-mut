@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { activeColumns, defaultFlow, isActiveColumn, nextActiveColumn, normalizeFlow, previousActiveColumn } from '../src/core/flow.ts';
 import type { Flow } from '../src/core/flow.ts';
 import { encodeDoc, Store } from '../src/core/store.ts';
-import { tempProject } from './helpers.ts';
+import { parseAgentIssue } from '../src/github/agent-issue.ts';
+import { AGENT_ISSUE_LABEL, syncAll } from '../src/github/sync.ts';
+import { FakeGitHub, FakeLlm, tempProject, workspace } from './helpers.ts';
 
 /** A workspace written by hand, as one from before columns and agents could be switched off. */
 function oldWorkspace(column: object = {}, agent: object = {}): string {
@@ -101,6 +106,162 @@ test('a first and a closing column that are stored as inactive are active, and t
   // The stored value is kept: only a change by the owner repairs it.
   assert.deepEqual([flow.columns[0]!.active, flow.columns.at(-1)!.active], [false, false]);
   assert.deepEqual(files(project), before);
+});
+
+// Every writer keeps the switches: the plan column and its agent are off, then the writer saves something else.
+
+/** Switches the Plan column and the planner off, as a change of the owner that is not shared yet. */
+function switchOff(store: Store): void {
+  store.setFlow({ ...store.flow, columns: store.flow.columns.map((column) => (column.id === 'plan' ? { ...column, active: false as const } : column)) }, { dirty: true });
+  store.saveAgent({ ...store.getAgent('planner')!, active: false, dirty: true });
+}
+
+/** The ids of the columns and the names of the agents that are stored as switched off, as a new start reads them. */
+function switchedOff(project: string): { columns: string[]; agents: string[] } {
+  const store = new Store(project);
+  return {
+    columns: store.flow.columns.filter((column) => column.active === false).map((column) => column.id),
+    agents: store.agents().filter((agent) => agent.active === false).map((agent) => agent.name),
+  };
+}
+
+const PLAN_OFF = { columns: ['plan'], agents: ['planner'] };
+
+function switchedWorkspace(llm?: FakeLlm) {
+  const made = workspace({ llm });
+  switchOff(made.store);
+  return made;
+}
+
+/** The rows of the flow as the Flow tab sends them. */
+const tabRows = (store: Store) =>
+  store.flow.columns.map((column) => ({
+    id: column.id,
+    title: column.title,
+    agentSel: [column.agent ?? 'none'],
+    wip: String(column.wipLimit ?? ''),
+    closes: column.closes === true,
+    criticSel: column.critics ?? [],
+    criticRoundsText: '',
+  }));
+
+test("the Flow tab's Save flow keeps the switches", async () => {
+  const { store, act } = switchedWorkspace();
+  const columns = tabRows(store).map((row) => (row.id === 'plan' ? { ...row, title: 'Design' } : row));
+  await act('flow.save', { columns, fromTab: true });
+  assert.equal(store.flow.columns[2]!.title, 'Design');
+  assert.deepEqual(switchedOff(store.projectDir), PLAN_OFF);
+});
+
+test('flow.save and a reorder keep the switches, and take none from the request', async () => {
+  const { store, act } = switchedWorkspace();
+  const columns = tabRows(store).map((row) => (row.id === 'spec' ? { ...row, title: 'Draft', active: false } : row));
+  await act('flow.save', { columns });
+  assert.equal(store.flow.columns[1]!.title, 'Draft');
+  assert.deepEqual(switchedOff(store.projectDir), PLAN_OFF);
+
+  await act('flow.up', { columns: tabRows(store), id: 'plan' });
+  assert.equal(store.flow.columns[1]!.id, 'plan');
+  assert.deepEqual(switchedOff(store.projectDir), PLAN_OFF);
+});
+
+test("the Agents tab's save keeps an agent switched off", async () => {
+  const { store, act } = switchedWorkspace();
+  await act('agent.save', { name: 'planner', description: 'Plans.', instructions: 'Plan it well.', tools: [], critic: false, external: false, harness: ['claude'], model: '' });
+  assert.equal(store.getAgent('planner')!.instructions, 'Plan it well.');
+  assert.deepEqual(switchedOff(store.projectDir), PLAN_OFF);
+});
+
+test('rules.save keeps the switches', async () => {
+  const { store, act } = switchedWorkspace();
+  await act('rules.save', { rules: { allowedMoves: { backlog: ['build'] } } });
+  assert.deepEqual(store.flow.rules?.allowedMoves, { backlog: ['build'] });
+  assert.deepEqual(switchedOff(store.projectDir), PLAN_OFF);
+});
+
+test("the Ask box's column and agent operations keep the switches", async () => {
+  // Plan is proposed without its id and Spec as switched off: neither changes a switch.
+  const columns = defaultFlow().columns.map((column) =>
+    column.id === 'plan' ? { title: column.title, agent: column.agent } : column.id === 'spec' ? { ...column, title: 'Draft', active: false } : column,
+  );
+  const operations = [
+    { op: 'setFlow', columns },
+    { op: 'saveAgent', name: 'planner', description: 'Plans.', instructions: 'Plan it well.' },
+  ];
+  const { store, act } = switchedWorkspace(new FakeLlm([{ reply: 'I will.', lookups: [], proposals: [], operations }]));
+  await act('chat.send', { text: 'rename Spec and change the planner' });
+  await act('chat.accept', { message: 1, proposal: 0 });
+  await act('chat.accept', { message: 1, proposal: 1 });
+  assert.equal(store.flow.columns[1]!.title, 'Draft');
+  assert.equal(store.getAgent('planner')!.instructions, 'Plan it well.');
+  assert.deepEqual(switchedOff(store.projectDir), PLAN_OFF);
+});
+
+const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
+
+/** Runs the command line in the project, with no running workspace and no GitHub. */
+const cli = (cwd: string, args: string[]) => promisify(execFile)('node', [bin, ...args, '--port', '1', '--no-github'], { cwd, env: { ...process.env, AGENT_MUT_LANGFUSE: 'off' } });
+
+test('config set keeps the switches', async () => {
+  const project = tempProject();
+  switchOff(new Store(project));
+  const get = async (path: string): Promise<unknown> => JSON.parse((await cli(project, ['config', 'get', path])).stdout) as unknown;
+
+  const columns = (await get('flow.columns')) as Array<{ id: string; title: string }>;
+  await cli(project, ['config', 'set', 'flow.columns', JSON.stringify(columns.map((row) => (row.id === 'plan' ? { ...row, title: 'Design' } : row)))]);
+  const planner = (await get('agents.planner')) as object;
+  await cli(project, ['config', 'set', 'agents.planner', JSON.stringify({ ...planner, instructions: 'Plan it well.' })]);
+
+  const store = new Store(project);
+  assert.equal(store.flow.columns[2]!.title, 'Design');
+  assert.equal(store.getAgent('planner')!.instructions, 'Plan it well.');
+  assert.deepEqual(switchedOff(project), PLAN_OFF);
+});
+
+test('sync shares the switches, off and on again', async () => {
+  const github = new FakeGitHub();
+  const here = new Store(tempProject());
+  const there = new Store(tempProject());
+  await syncAll(here, github);
+  await syncAll(there, github);
+
+  switchOff(here);
+  await syncAll(here, github);
+  assert.deepEqual(switchedOff(here.projectDir), PLAN_OFF);
+  await syncAll(there, github);
+  assert.deepEqual(switchedOff(there.projectDir), PLAN_OFF);
+
+  here.setFlow({ ...here.flow, columns: here.flow.columns.map(({ active: _active, ...column }) => column) }, { dirty: true });
+  const { active: _active, ...planner } = here.getAgent('planner')!;
+  here.saveAgent({ ...planner, dirty: true });
+  await syncAll(here, github);
+  await syncAll(there, github);
+  assert.deepEqual(switchedOff(there.projectDir), { columns: [], agents: [] });
+});
+
+test('an agent issue in the old format keeps the local switch and is written with it', async () => {
+  const github = new FakeGitHub();
+  const definition = { name: 'planner', description: 'Plans.', instructions: 'Plan.' };
+  const { number } = await github.createIssue({ title: 'agent: planner', body: `\`\`\`json\n${JSON.stringify(definition)}\n\`\`\``, labels: [AGENT_ISSUE_LABEL] });
+  const store = new Store(tempProject());
+  store.saveAgent({ ...store.getAgent('planner')!, active: false });
+  await syncAll(store, github);
+  assert.equal(store.getAgent('planner')!.active, false);
+  const parsed = parseAgentIssue(github.issues.find((issue) => issue.number === number)!.body);
+  assert.equal(parsed.kind === 'valid' && parsed.agent.active, false);
+});
+
+test('rebuild restores the switches', async () => {
+  const github = new FakeGitHub();
+  const store = new Store(tempProject());
+  switchOff(store);
+  await syncAll(store, github);
+
+  rmSync(store.dir, { recursive: true });
+  mkdirSync(store.dir);
+  writeFileSync(join(store.dir, 'meta.json'), JSON.stringify({ repo: github.repo }));
+  await syncAll(new Store(store.projectDir), github, { restore: true });
+  assert.deepEqual(switchedOff(store.projectDir), PLAN_OFF);
 });
 
 test('only an explicit false switches a column or an agent off', () => {

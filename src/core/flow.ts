@@ -370,6 +370,28 @@ export function normalizeFlow(input: unknown): Flow {
 }
 
 /**
+ * The column of `current` that a proposed one stands for: the one with its `id`, or, without an id, the one with its
+ * exact title whose id no proposed column (`ids`) has.
+ */
+function currentColumn(item: Record<string, unknown>, ids: ReadonlySet<unknown>, current: readonly Column[]): Column | undefined {
+  return item.id
+    ? current.find((column) => column.id === item.id)
+    : current.find((column) => !ids.has(column.id) && column.title === String(item.title).trim());
+}
+
+/**
+ * The columns of a proposed flow, each switched off or on as its column in `current` is, whatever the proposal says: a
+ * change of the flow never switches a column, and a new column is active.
+ */
+export function keepActive(proposed: unknown[], current: readonly Column[]): unknown[] {
+  const ids = new Set(proposed.map((column) => record(column)?.id));
+  return proposed.map((raw) => {
+    const item = record(raw);
+    return item ? { ...item, active: currentColumn(item, ids, current)?.active } : raw;
+  });
+}
+
+/**
  * The columns of a proposed flow with the critics and critic rounds of `current` where the proposal leaves them out
  * (absent or null): a column is the one with its `id`, or, without an id, the one with its exact title. `critics: []`
  * removes them. A column proposed without an agent cannot have critics, so those it leaves out are not kept.
@@ -379,9 +401,7 @@ export function keepCritics(proposed: unknown[], current: readonly Column[]): un
   return proposed.map((raw) => {
     const item = record(raw);
     if (!item) return raw;
-    const source = item.id
-      ? current.find((column) => column.id === item.id)
-      : current.find((column) => !ids.has(column.id) && column.title === String(item.title).trim());
+    const source = currentColumn(item, ids, current);
     const merged = { ...item };
     const hasAgent = typeof item.agent === 'string' && item.agent.trim() !== '' && item.agent !== 'none';
     for (const key of ['critics', 'criticRounds'] as const) {

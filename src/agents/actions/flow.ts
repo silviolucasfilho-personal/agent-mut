@@ -4,7 +4,7 @@
 import type { JsonObject } from '../../core/json.ts';
 import { checkBase, checkFields, columnFields, ruleFields } from '../../api/drafted.ts';
 import { missingItem } from '../../core/failures.ts';
-import { effectiveBudgets, emptyRules, normalizeFlow, readBudgets, readChecks, readRules } from '../../core/flow.ts';
+import { effectiveBudgets, emptyRules, keepActive, normalizeFlow,readBudgets, readChecks, readRules } from '../../core/flow.ts';
 import type { Column, FlowRules } from '../../core/flow.ts';
 import { Refusal } from '../../core/refusal.ts';
 import { effectiveGuardrails, readGuardrails } from '../../guardrails/check.ts';
@@ -68,7 +68,8 @@ function checkCritics(context: Context, raw: unknown[], columns: Column[]): void
 
 export function applyFlow(context: Context, columns: unknown[], note: string): void {
   const { store, dashboard } = context;
-  const flow = normalizeFlow({ name: store.flow.name, columns, budgets: store.flow.budgets, rules: store.flow.rules, guardrails: store.flow.guardrails, checks: store.flow.checks, project: store.flow.project });
+  // The Flow tab, the command line and the assistant send columns without the switch, so each keeps its own.
+  const flow = normalizeFlow({ name: store.flow.name, columns: keepActive(columns, store.flow.columns), budgets: store.flow.budgets, rules: store.flow.rules, guardrails: store.flow.guardrails, checks: store.flow.checks, project: store.flow.project });
   for (const column of flow.columns) {
     if (column.agent && !store.getAgent(column.agent)) throw new Refusal(`There is no agent named "${column.agent}".`, { missing: { item: 'agent', name: column.agent } });
   }
