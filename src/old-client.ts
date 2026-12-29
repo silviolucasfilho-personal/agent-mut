@@ -9,15 +9,23 @@ export const OLD_CLIENT = olderClient().text;
 export const OLD_PATHS: ReadonlySet<string> = new Set(['/a2ui/message', '/a2ui/snapshot', '/a2ui/stream']);
 
 /**
+ * The screen that says to restart, as the messages an earlier command reads from a snapshot. `GET /api/snapshot` gives
+ * them too: a command of the version before this one reads that path, and would otherwise print nothing.
+ */
+export function restartMessages(): unknown[] {
+  const surface = { surfaceId: 'restart', catalogId: 'urn:agent-mut:catalog:v1', components: [{ id: 'root', component: 'Text', text: OLD_CLIENT }], dataModel: {} };
+  return [{ version: '1.0', createSurface: surface }];
+}
+
+/**
  * The snapshot as an earlier command reads it. It takes anything but a 2xx with its `project` and a list of messages
  * for "not running", and would then act on the files itself: so the refusal is a screen that holds its text. With
  * `?view=1`, `render` writes that screen and `status` prints the board, whose one column is the text.
  */
 function oldSnapshot(projectDir: string, view: boolean): unknown {
-  const surface = { surfaceId: 'restart', catalogId: 'urn:agent-mut:catalog:v1', components: [{ id: 'root', component: 'Text', text: OLD_CLIENT }], dataModel: {} };
   return {
     project: projectDir,
-    messages: [{ version: '1.0', createSurface: surface }],
+    messages: restartMessages(),
     ...(view ? { view: { apiKeySet: false, panels: [], board: { columns: [{ title: OLD_CLIENT, cards: [] }] } } } : {}),
   };
 }

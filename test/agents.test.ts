@@ -270,10 +270,10 @@ test('the server gives its state, takes actions and refuses other sites', async 
   assert.deepEqual(store.specs().map((s) => s.title), ['Login']);
 
   // The snapshot holds the whole state: the app and the open editor.
-  const snapshot = (await (await fetch(`${base}/api/snapshot`)).json()) as { startId: string; messages: any[] };
+  const snapshot = (await (await fetch(`${base}/api/snapshot`)).json()) as { startId: string; open: any[] };
   assert.equal(snapshot.startId, startId);
-  assert.deepEqual(snapshot.messages.map((m) => [m.version, m.createSurface.surfaceId]), [['1.0', 'app'], ['1.0', 'spec_editor']]);
-  assert.equal(snapshot.messages[1].createSurface.dataModel.spec.title, 'Login');
+  assert.deepEqual(snapshot.open.map((entry) => entry.id), ['app', 'spec_editor']);
+  assert.equal(snapshot.open[1].data.spec.title, 'Login');
 
   assert.match(await (await fetch(base)).text(), /app\.js/);
   const catalog = await (await fetch(`${base}/a2ui/catalog.json`)).json();

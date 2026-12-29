@@ -22,6 +22,18 @@ export function getPointer(model: Json, pointer: string): Json | undefined {
   return node;
 }
 
+/**
+ * Replaces every {"@path": "/pointer"} in an action context with the value at that pointer, the way the browser does
+ * when a button is pressed. A pointer without a leading slash is read from `scope`.
+ */
+export function resolveRefs(value: Json, dataModel: Json, scope = ''): Json {
+  if (Array.isArray(value)) return value.map((item) => resolveRefs(item, dataModel, scope));
+  if (value === null || typeof value !== 'object') return value;
+  const path = value['@path'];
+  if (typeof path === 'string') return getPointer(dataModel, path.startsWith('/') ? path : `${scope}/${path}`) ?? null;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, resolveRefs(item, dataModel, scope)]));
+}
+
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /** Returns the model with `value` written at `pointer`; a null value deletes the key. */

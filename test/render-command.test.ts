@@ -100,6 +100,10 @@ test('render prints what the running workspace holds: the filters of its tabs an
   dashboard.openChat();
   await turn();
 
+  // `--data` reads what the running workspace holds.
+  const data = await run(commands.render, dir, { data: '/status' }, port);
+  assert.equal(data.out, '"Saved."\n');
+
   const out = await assertLive(dir, port);
   for (const part of [/Saved\./, /\*\*Filter:\*\* person/, /Back to the files/, /Done adding/, /Show the tree/, /Calls go to the CLI\./, /### Health/, /Archive this spec\?/, /▸|▾/, /### Chat/]) assert.match(out, part);
 

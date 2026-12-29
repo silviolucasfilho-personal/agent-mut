@@ -5,7 +5,7 @@
 
 import { documentMarkdown } from '../../web/markdown-view.js';
 import { oneLine, plainMarkdown } from '../markdown/text.ts';
-import { getPointer } from '../core/json.ts';
+import { getPointer, resolveRefs } from '../core/json.ts';
 import type { Component, Json, JsonObject, ServerMessage } from './protocol.ts';
 
 export interface SurfaceView {
@@ -41,16 +41,7 @@ const HEADINGS: Record<string, number> = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5 };
 const CONTAINERS = new Set(['Row', 'Column', 'List', 'Card', 'KanbanCard']);
 const MAX_DEPTH = 40;
 
-/**
- * Replaces every {"@path": "/pointer"} in an action context with the value at that
- * pointer, the way the browser renderer does when a button is pressed.
- */
-export function resolveRefs(value: Json, dataModel: Json, scope = ''): Json {
-  if (Array.isArray(value)) return value.map((item) => resolveRefs(item, dataModel, scope));
-  if (!isObject(value)) return value;
-  if (typeof value['@path'] === 'string') return getPointer(dataModel, absolute(value['@path'], scope)) ?? null;
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, resolveRefs(item, dataModel, scope)]));
-}
+export { resolveRefs };
 
 class Renderer {
   private readonly byId: Map<string, Component>;

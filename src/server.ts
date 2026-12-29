@@ -41,7 +41,7 @@ import { AutoSync } from './github/autosync.ts';
 import type { AutoSyncOptions } from './github/autosync.ts';
 import type { GitHub } from './github/gh.ts';
 import { currentStanding, describeStanding } from './github/roles.ts';
-import { OLD_PATHS, refuseOldClient } from './old-client.ts';
+import { OLD_PATHS, refuseOldClient, restartMessages } from './old-client.ts';
 
 const WEB_DIR = join(import.meta.dirname, '..', 'web');
 const MERMAID_DIR = join(import.meta.dirname, '..', 'node_modules', 'mermaid', 'dist');
@@ -277,13 +277,13 @@ export function createApp(options: {
         return refuseOldClient(response, url, store.projectDir);
       }
 
-      // The current surfaces in one answer, for the command line. With `?view=1`, also the state that `render` and
-      // `status` write their answer from. `project` tells the command line whose workspace this is.
+      // What is open in one answer, for the command line. With `?view=1`, also the state that `render` and `status` write
+      // their answer from. `project` tells the command line whose workspace this is. `messages` is for an earlier one.
       if (request.method === 'GET' && url.pathname === '/api/snapshot') {
         const asked = url.searchParams.get('view') === '1';
         // As an area does: what another process wrote is read first.
         if (asked) store.readChanges();
-        return send(response, 200, JSON.stringify({ project: store.projectDir, ...state, messages: surfaces.snapshot(), ...(asked ? { view: view() } : {}) }));
+        return send(response, 200, JSON.stringify({ project: store.projectDir, ...state, open: surfaces.state.all(), messages: restartMessages(), ...(asked ? { view: view() } : {}) }));
       }
 
       if (request.method === 'GET' && url.pathname === '/api/state') {

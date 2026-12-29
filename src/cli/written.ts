@@ -1,10 +1,8 @@
 // What `agent-mut render` and the MCP render tool print, surface by surface, in the order the surfaces were opened: the
-// app and the panels written from the workspace's state (`src/markdown/`), and any surface the state does not hold by
-// the converter of the A2UI surfaces.
+// app and the panels, written from the workspace's state (`src/markdown/`).
 
-import { renderMarkdown, surfacesOf } from '../a2ui/markdown.ts';
-import type { ServerMessage } from '../a2ui/protocol.ts';
 import { APP_SURFACE } from '../agents/dashboard.ts';
+import type { OpenEntry } from '../agents/open-state.ts';
 import { interfaceMarkdown, panelMarkdown } from '../markdown/interface.ts';
 import type { InterfaceState } from '../markdown/interface.ts';
 
@@ -15,25 +13,22 @@ export interface WrittenSurface {
 
 /**
  * The surfaces of `only` (all of them without it) as Markdown. With `tab`, only those that have that tab: the app, with
- * that tab alone.
+ * that tab alone. A panel that the state no longer holds is left out.
  */
 export function writtenSurfaces(
-  messages: ServerMessage[],
+  open: OpenEntry[],
   state: InterfaceState,
   { tab, actions, only }: { tab?: string | undefined; actions?: boolean | undefined; only?: string[] | undefined },
 ): WrittenSurface[] {
   const panels = new Map(state.panels.map((panel) => panelMarkdown(panel, state.apiKeySet, { actions })).map((written) => [written.surface, written.markdown]));
-  return surfacesOf(messages)
-    .filter((view) => only === undefined || only.includes(view.surfaceId))
-    .flatMap((view) => {
-      const surface = view.surfaceId;
+  return open
+    .filter(({ id }) => only === undefined || only.includes(id))
+    .flatMap(({ id: surface }) => {
       if (surface === APP_SURFACE) {
         const app = interfaceMarkdown({ ...state, panels: [] }, { tab, actions });
         return tab === undefined || app.tabFound ? [{ surface, markdown: app.markdown }] : [];
       }
       const panel = panels.get(surface);
-      if (panel !== undefined) return tab === undefined ? [{ surface, markdown: panel }] : [];
-      const { markdown, tabFound } = renderMarkdown(view, { tab, actions });
-      return tab === undefined || tabFound ? [{ surface, markdown }] : [];
+      return panel !== undefined && tab === undefined ? [{ surface, markdown: panel }] : [];
     });
 }

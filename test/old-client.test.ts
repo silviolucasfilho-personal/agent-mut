@@ -66,6 +66,13 @@ test('the old paths only say to restart, for every method, with or without a sta
   assert.deepEqual(app.surfaces.snapshot(), before.snapshot);
 });
 
+test('the snapshot gives what is open, and the screen that says to restart to a command that reads messages', async (t) => {
+  const { store, base } = await start(t);
+  const { open, messages } = (await (await fetch(`${base}/api/snapshot`)).json()) as { open: Array<{ id: string }>; messages: unknown };
+  assert.deepEqual(open.map((entry) => entry.id), ['app']);
+  assert.deepEqual(messages, (expected('/a2ui/snapshot', store.projectDir).body as { messages: unknown }).messages);
+});
+
 test('the old paths keep the checks of the host and the origin', async (t) => {
   const { base } = await start(t);
   for (const path of PATHS) {

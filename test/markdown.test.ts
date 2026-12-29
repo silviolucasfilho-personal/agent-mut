@@ -4,6 +4,9 @@ import { renderMarkdown, resolveRefs, surfacesOf } from '../src/a2ui/markdown.ts
 import type { SurfaceView } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
+import type { OpenEntry } from '../src/agents/open-state.ts';
+import { writtenSurfaces } from '../src/cli/written.ts';
+import type { InterfaceState } from '../src/markdown/interface.ts';
 import { createApp, runAndReport } from '../src/server.ts';
 import { Store } from '../src/core/store.ts';
 import { anyProgram, FakeLlm, tempProject, workspace } from './helpers.ts';
@@ -149,10 +152,10 @@ test('the server gives a snapshot and answers a waiting action with the status',
   assert.match(((await refused.json()) as { status: string }).status, /^⚠ The request was refused\. That spec no longer exists\./);
   assert.equal((await post('nope.run', {})).status, 404);
 
-  const snapshot = (await (await fetch(`${base}/api/snapshot`)).json()) as { project: string; messages: Parameters<typeof surfacesOf>[0] };
+  const snapshot = (await (await fetch(`${base}/api/snapshot?view=1`)).json()) as { project: string; open: OpenEntry[]; view: InterfaceState };
   assert.equal(snapshot.project, store.projectDir);
-  const { markdown } = renderMarkdown(surfacesOf(snapshot.messages).find((s) => s.surfaceId === APP_SURFACE)!, { tab: 'board' });
-  assert.match(markdown, /### Build \(1\/3\)\n\n- Login/);
+  const [main] = writtenSurfaces(snapshot.open, snapshot.view, { tab: 'board', only: [APP_SURFACE] });
+  assert.match(main!.markdown, /### Build \(1\/3\)\n\n- Login/);
 
   assert.deepEqual(await runAndReport(app.runtime, { name: 'surface.close', context: { surfaceId: EDITOR_SURFACE } }), { status: null, running: 0 });
 });

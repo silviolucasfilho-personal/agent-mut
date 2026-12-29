@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { bus, project } from '../src/cli/commands.ts';
 import type { CommandContext } from '../src/cli/commands.ts';
-import { postAction } from '../src/cli/live.ts';
+import { OLDER_WORKSPACE, postAction } from '../src/cli/live.ts';
 import { noPermission, refusedRequest, unexpectedFailure } from '../src/core/failures.ts';
 import { PlainRefusal } from '../src/core/refusal.ts';
 import { Store } from '../src/core/store.ts';
@@ -57,6 +57,20 @@ const report = (extra: object = {}): string => JSON.stringify({ status: null, ru
 /** The `result` of an answer: whether the action was applied and, if there is one, the message of its failure. */
 const result = (applied: boolean, failure?: string): object => ({ answered: true, result: { applied, failure } });
 const line = (text: string): string => `${text}\n`;
+
+test('act sends no empty {"@path"} to a workspace whose open data it cannot read', async (t) => {
+  const dir = tempProject();
+  // `fake` answers the snapshot as an earlier version does: `messages`, and nothing of what is open.
+  let sent = 0;
+  const port = await fake(t, dir, (response) => {
+    sent++;
+    response.end(report());
+  });
+  const printed = await cli(dir, port, ['act', 'spec.create', '{"title":{"@path":"/draft/title"}}']);
+  assert.equal(printed.code, 1);
+  assert.ok(printed.stderr.includes(OLDER_WORKSPACE), printed.stderr);
+  assert.equal(sent, 0);
+});
 
 test('act says that the connection was lost and the outcome is unknown when it drops before the result', async (t) => {
   const dir = tempProject();

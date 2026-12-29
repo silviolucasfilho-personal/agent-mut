@@ -8,6 +8,12 @@ import type { Json } from '../core/json.ts';
 /** A value that was set in an open entry, or an entry that was closed. */
 export type OpenChange = { id: string; path: string; value: Json } | { id: string; closed: true };
 
+/** One of what is open, as `GET /api/snapshot` gives it. */
+export interface OpenEntry {
+  id: string;
+  data: Json;
+}
+
 export class OpenState {
   private readonly entries = new Map<string, Json>();
   private readonly watchers: Array<(change: OpenChange) => void> = [];
@@ -24,6 +30,11 @@ export class OpenState {
   /** In the order they were opened; opening one again moves it to the end. */
   ids(): string[] {
     return [...this.entries.keys()];
+  }
+
+  /** Everything that is open with what it holds, in the order of `ids()`. */
+  all(): OpenEntry[] {
+    return [...this.entries].map(([id, data]) => ({ id, data }));
   }
 
   /** What `id` holds, or undefined when it is not open. */

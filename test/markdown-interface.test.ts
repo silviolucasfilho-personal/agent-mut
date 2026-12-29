@@ -176,13 +176,15 @@ test('a panel with a stored customization is written as the default view, and th
   assert.equal(readFileSync(file, 'utf8'), before);
 });
 
-test('no file of the writer imports from src/a2ui, types included', () => {
-  const dir = fileURLToPath(new URL('../src/markdown/', import.meta.url));
-  const files = readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.ts'));
-  assert.ok(files.includes('interface.ts'));
-  for (const name of files) {
-    // Every `from '…'`, `import '…'` and `import('…')`.
-    const imported = [...readFileSync(join(dir, name), 'utf8').matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)['"]([^'"]+)['"]/g)].map((match) => match[1]!);
-    assert.deepEqual(imported.filter((path) => path.includes('a2ui')), [], name);
+test('no file of the writer, the command line or MCP imports from src/a2ui, types included', () => {
+  for (const [folder, known] of [['markdown', 'interface.ts'], ['cli', 'written.ts'], ['mcp', 'tools.ts']] as const) {
+    const dir = fileURLToPath(new URL(`../src/${folder}/`, import.meta.url));
+    const files = readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.ts'));
+    assert.ok(files.includes(known), folder);
+    for (const name of files) {
+      // Every `from '…'`, `import '…'` and `import('…')`.
+      const imported = [...readFileSync(join(dir, name), 'utf8').matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)['"]([^'"]+)['"]/g)].map((match) => match[1]!);
+      assert.deepEqual(imported.filter((path) => path.includes('a2ui')), [], `${folder}/${name}`);
+    }
   }
 });

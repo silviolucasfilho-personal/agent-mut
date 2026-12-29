@@ -150,10 +150,12 @@ There is no "iteration panel" in the code: an iteration is started and ended in 
 the server's copy after a restart, a dependency link and a close, which automatic sync goes by. The chat no longer needs it.
 
 The server's copy of what is open is plain state (`src/agents/open-state.ts`), and the dashboard writes to it directly;
-the server's surfaces hold only the components and follow what is set or closed there. The command line and MCP read it from `GET /api/snapshot` and send their actions to `POST /api/message`, whose answer
-with `?wait=1` holds the action's `result { applied, failure? }`. They request no `/a2ui/` path; a workspace that has no
-`/api/snapshot` is of an earlier version and they say to restart it. Automatic sync counts a page connected to
-`/api/stream`.
+the server's surfaces hold only the components and follow what is set or closed there. The command line and MCP read it
+from `GET /api/snapshot` (`open`: each id with its data, in the order opened) and send their actions to
+`POST /api/message`, whose answer with `?wait=1` holds the action's `result { applied, failure? }`. They request no
+`/a2ui/` path; a workspace that has no `/api/snapshot`, or gives no `open` there, is of an earlier version and they say
+to restart it where they need what it holds. The snapshot's `messages` is only for a command of the version before,
+and holds the screen that says to restart. Automatic sync counts a page connected to `/api/stream`.
 
 ## What `agent-mut render` shows
 
