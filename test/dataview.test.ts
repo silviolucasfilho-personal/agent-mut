@@ -58,7 +58,7 @@ test('a stored view of a Board column hides no card, and a drag, the limit and o
 
   // The limit is judged on the whole column (4 of 3).
   await act('spec.move', { card: review.id, column: 'build' });
-  assert.match(dashboard.held().status, /already holds its limit of 3/);
+  assert.match(dashboard.held().status ?? '', /already holds its limit of 3/);
   assert.equal(store.getSpec(review.id)!.column, 'review');
 
   // Opening a card opens that spec.
@@ -73,7 +73,7 @@ test('a drop inside a column with a stored sort is not refused', async () => {
   storeView(dir, 'board', [dataChange({ sort: [{ field: 'title', direction: 'desc' }] }, 'board_column_review', 'children'), dataChange({ filter: { field: 'title', op: 'eq', value: 'A' } }, 'board_column_backlog', 'children')]);
   const { store, dashboard, act } = workspace({ dir, llm: noModel() });
   await act('spec.move', { card: a!.id, column: 'review' });
-  assert.doesNotMatch(dashboard.held().status, /fixed by its view/);
+  assert.doesNotMatch(dashboard.held().status ?? '', /fixed by its view/);
   assert.equal(store.getSpec(a!.id)!.column, 'review');
   // Another column takes a card.
   await act('spec.move', { card: b!.id, column: 'done' });

@@ -140,7 +140,7 @@ test('↑ and ↓ are refused, and change nothing, when a flow rule forbids the 
   for (const [action, id] of [['flow.up', 'd'], ['flow.down', 'a']] as const) {
     space.dashboard.status('');
     await press(space, action, { id });
-    assert.match(space.dashboard.held().status, /is not a critic/);
+    assert.match(space.dashboard.held().status ?? '', /is not a critic/);
     assert.deepEqual(space.store.flow.columns, space.before);
     assert.deepEqual(space.places(), space.placedBefore);
   }
