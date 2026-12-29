@@ -1,7 +1,7 @@
 // The operations of the bus, one list for both of its interfaces: the MCP tools `agent_mut_<name>` and the commands
 // `agent-mut bus <name>`.
 
-import type { JsonObject } from '../a2ui/protocol.ts';
+import type { JsonObject } from '../core/json.ts';
 import { refusalMessage, validate } from '../agents/action-registry.ts';
 import type { ActionDef, Schema } from '../agents/action-registry.ts';
 import { PlainRefusal } from '../core/refusal.ts';

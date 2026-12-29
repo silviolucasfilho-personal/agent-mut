@@ -8,10 +8,10 @@ interface SurfaceState {
 }
 
 /**
- * The server-side copy of every live surface. Each change is emitted as an A2UI
+ * The components of every live surface. Each change is emitted as an A2UI
  * message ('message' event) and kept, so a renderer that connects later can be
- * brought up to date with snapshot(). Their data is kept in `state`, the plain
- * state of what is open.
+ * brought up to date with snapshot(). Their data is in `state`, the plain
+ * state of what is open: what is set or closed there is followed here.
  */
 export class Surfaces extends EventEmitter {
   private readonly surfaces = new Map<string, SurfaceState>();
@@ -21,6 +21,11 @@ export class Surfaces extends EventEmitter {
   constructor(state = new OpenState()) {
     super();
     this.state = state;
+    state.watch((change) => {
+      if (!this.surfaces.has(change.id)) return;
+      if ('closed' in change) return this.forget(change.id);
+      this.send({ version: '1.0', updateDataModel: { surfaceId: change.id, path: change.path, value: change.value } });
+    });
   }
 
   has(surfaceId: string): boolean {
@@ -38,12 +43,16 @@ export class Surfaces extends EventEmitter {
 
   /** `owner` comes from the registration of the surface, never from its content. */
   create(surfaceId: string, components: Component[], data: Json = {}, owner?: string): void {
-    if (this.surfaces.has(surfaceId)) this.delete(surfaceId);
-    const model = structuredClone(data);
+    this.state.open(surfaceId, data);
+    this.register(surfaceId, components, owner);
+  }
+
+  /** Gives the entry that was just opened in `state` its components. */
+  register(surfaceId: string, components: Component[], owner?: string): void {
+    if (this.surfaces.has(surfaceId)) this.forget(surfaceId);
     this.surfaces.set(surfaceId, { components: new Map(components.map((c) => [c.id, c])) });
-    this.state.open(surfaceId, model);
     if (owner !== undefined) this.owners.set(surfaceId, owner);
-    this.send({ version: '1.0', createSurface: { surfaceId, catalogId: CATALOG_ID, components, dataModel: model } });
+    this.send({ version: '1.0', createSurface: { surfaceId, catalogId: CATALOG_ID, components, dataModel: this.state.data(surfaceId)! } });
   }
 
   updateComponents(surfaceId: string, components: Component[]): void {
@@ -54,16 +63,11 @@ export class Surfaces extends EventEmitter {
   }
 
   setData(surfaceId: string, path: string, value: Json): void {
-    if (!this.surfaces.has(surfaceId)) throw new Error(`Unknown surface: ${surfaceId}`);
     this.state.set(surfaceId, path, value);
-    this.send({ version: '1.0', updateDataModel: { surfaceId, path, value } });
   }
 
   delete(surfaceId: string): void {
-    if (!this.surfaces.delete(surfaceId)) return;
-    this.owners.delete(surfaceId);
     this.state.close(surfaceId);
-    this.send({ version: '1.0', deleteSurface: { surfaceId } });
   }
 
   /** The data model of a surface, or undefined when it is not open. */
@@ -82,6 +86,12 @@ export class Surfaces extends EventEmitter {
         dataModel: this.state.data(surfaceId)!,
       },
     }));
+  }
+
+  private forget(surfaceId: string): void {
+    this.surfaces.delete(surfaceId);
+    this.owners.delete(surfaceId);
+    this.send({ version: '1.0', deleteSurface: { surfaceId } });
   }
 
   private send(message: ServerMessage): void {

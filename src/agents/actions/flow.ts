@@ -1,7 +1,7 @@
 // The built-in agents that own the flow: its columns, budgets, rules, guardrails and checks.
 // All of them are part of the flow, so they are shared; only an admin changes them.
 
-import type { JsonObject } from '../../a2ui/protocol.ts';
+import type { JsonObject } from '../../core/json.ts';
 import { checkBase, checkFields, columnFields, ruleFields } from '../../api/drafted.ts';
 import { missingItem } from '../../core/failures.ts';
 import { effectiveBudgets, emptyRules, normalizeFlow, readBudgets, readChecks, readRules } from '../../core/flow.ts';

@@ -5,7 +5,7 @@
 
 import { documentMarkdown } from '../../web/markdown-view.js';
 import { oneLine, plainMarkdown } from '../markdown/text.ts';
-import { getPointer } from './protocol.ts';
+import { getPointer } from '../core/json.ts';
 import type { Component, Json, JsonObject, ServerMessage } from './protocol.ts';
 
 export interface SurfaceView {

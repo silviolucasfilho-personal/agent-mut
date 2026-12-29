@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { COMPONENTS, validateComponents } from '../src/a2ui/catalog.ts';
-import { setPointer } from '../src/a2ui/protocol.ts';
+import { setPointer } from '../src/core/json.ts';
 import type { Component, ServerMessage } from '../src/a2ui/protocol.ts';
 import { defaultFlow, normalizeFlow, slug } from '../src/core/flow.ts';
 import { Store, decodeDoc, encodeDoc } from '../src/core/store.ts';

@@ -1,12 +1,21 @@
 // The server's copy of what is open, as plain state: the data of the app and of each open panel, by the id it has for
 // `agent-mut act`, in the order they were opened. `agent-mut render`, automatic sync, the dependency picker's guard and
-// unmarked actions read it (docs/panel-host.md). The surfaces keep their data here and do not own it.
+// unmarked actions read it, and it is written here (docs/panel-host.md).
 
-import { setPointer } from '../a2ui/protocol.ts';
-import type { Json } from '../a2ui/protocol.ts';
+import { setPointer } from '../core/json.ts';
+import type { Json } from '../core/json.ts';
+
+/** A value that was set in an open entry, or an entry that was closed. */
+export type OpenChange = { id: string; path: string; value: Json } | { id: string; closed: true };
 
 export class OpenState {
   private readonly entries = new Map<string, Json>();
+  private readonly watchers: Array<(change: OpenChange) => void> = [];
+
+  /** Tells `watcher` of each value set and each entry closed, after it happened. */
+  watch(watcher: (change: OpenChange) => void): void {
+    this.watchers.push(watcher);
+  }
 
   has(id: string): boolean {
     return this.entries.has(id);
@@ -24,7 +33,7 @@ export class OpenState {
 
   open(id: string, data: Json): void {
     this.entries.delete(id);
-    this.entries.set(id, data);
+    this.entries.set(id, structuredClone(data));
   }
 
   /** Sets the value at the JSON pointer `path` of an open one; it keeps its place. */
@@ -32,9 +41,11 @@ export class OpenState {
     const data = this.entries.get(id);
     if (data === undefined) throw new Error(`Not open: ${id}`);
     this.entries.set(id, setPointer(data, path, structuredClone(value)));
+    for (const watcher of this.watchers) watcher({ id, path, value });
   }
 
   close(id: string): void {
-    this.entries.delete(id);
+    if (!this.entries.delete(id)) return;
+    for (const watcher of this.watchers) watcher({ id, closed: true });
   }
 }

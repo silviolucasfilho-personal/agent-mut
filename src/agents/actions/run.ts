@@ -19,7 +19,7 @@ export const REPORT_RUNS = 10;
  * The report is lines of plain text: a question or a reason is shown as written, never as Markdown or markup.
  */
 function openReport(context: Context, id: string): void {
-  const { store, surfaces } = context;
+  const { store, dashboard } = context;
   const run = id ? store.getRun(id) : store.latestRuns(1)[0];
   if (!run) throw new Refusal(id ? `No run ${id}.` : 'No run yet.');
   const report = runReportState(store, run, REPORT_RUNS);
@@ -40,7 +40,7 @@ function openReport(context: Context, id: string): void {
     {},
     'root',
   );
-  surfaces.create(RUN_REPORT_SURFACE, ui.components, { report: { id: run.id, pick: [run.id], runs, lines } });
+  dashboard.openSurface(RUN_REPORT_SURFACE, ui.components, { report: { id: run.id, pick: [run.id], runs, lines } });
   context.show?.({ open: 'run_report', id: run.id });
 }
 

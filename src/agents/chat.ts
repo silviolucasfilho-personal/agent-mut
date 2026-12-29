@@ -3,7 +3,7 @@
 // may propose specs and changes; the chat itself creates, changes and moves nothing: a proposal becomes a spec
 // only through `chat.accept`, a person's button. It makes no screens.
 
-import type { JsonObject } from '../a2ui/protocol.ts';
+import type { JsonObject } from '../core/json.ts';
 import { CHAT_OPERATIONS } from '../core/chatOperations.ts';
 import { modelFailure, partialRequest, refusedRequest, reportFailure, unexpectedFailure } from '../core/failures.ts';
 import type { Failure } from '../core/failures.ts';

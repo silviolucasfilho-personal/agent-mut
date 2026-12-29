@@ -5,7 +5,7 @@
 // Refusals and failures read as docs/errors.md says, with that sentence as the reason; a row that only fails to load
 // adds no line of its own to the Activity log, but prompts that Langfuse does not give are logged once (`panelLangfuse`).
 
-import type { JsonObject } from '../../a2ui/protocol.ts';
+import type { JsonObject } from '../../core/json.ts';
 import { FailureError, langfuseUnreachable, langfuseUnreadable, logDetail, partialRequest, refusedRequest, reportFailure } from '../../core/failures.ts';
 import type { Failure } from '../../core/failures.ts';
 import { Refusal } from '../../core/refusal.ts';

@@ -9,6 +9,8 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { PANEL_NOT_OPEN } from '../src/agents/dashboard.ts';
+import { OpenState } from '../src/agents/open-state.ts';
+import type { OpenChange } from '../src/agents/open-state.ts';
 import { OLDER_WORKSPACE } from '../src/cli/live.ts';
 import { Store } from '../src/core/store.ts';
 import { noopLangfuse } from '../src/langfuse.ts';
@@ -28,6 +30,21 @@ function cli(cwd: string, port: number, args: string[]): Promise<{ code: number;
     child.stdin?.end('');
   });
 }
+
+test('the open state keeps its own copy, and tells a watcher what was set and closed', () => {
+  const state = new OpenState();
+  const changes: OpenChange[] = [];
+  state.watch((change) => changes.push(change));
+  const data = { health: { rows: [] as string[] } };
+  state.open('health', data);
+  data.health.rows.push('changed by the caller');
+  assert.deepEqual(state.data('health'), { health: { rows: [] } });
+  state.set('health', '/health/rows', ['one']);
+  state.close('health');
+  state.close('health');
+  assert.deepEqual(changes, [{ id: 'health', path: '/health/rows', value: ['one'] }, { id: 'health', closed: true }]);
+  assert.throws(() => state.set('health', '/health', null), /Not open: health/);
+});
 
 async function listen(t: TestContext, server: Server): Promise<number> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

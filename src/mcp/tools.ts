@@ -6,7 +6,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveRefs, surfacesOf } from '../a2ui/markdown.ts';
-import type { JsonObject } from '../a2ui/protocol.ts';
+import type { JsonObject } from '../core/json.ts';
 import { ACTIONS, TOOL_DEFS, actionNames, jsonSchemaOf, refusalMessage, validate } from '../agents/action-registry.ts';
 import type { ActionDef, Problem } from '../agents/action-registry.ts';
 import { runController, runInProgress } from '../agents/builtin.ts';

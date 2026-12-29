@@ -2,7 +2,7 @@
 // the flow, the agents, the activity log, the spec editor and the Langfuse panel. Plain functions of
 // what they read, with no state of their own; the dashboard calls them and sends the result to the renderer.
 
-import type { Json, JsonObject } from '../../a2ui/protocol.ts';
+import type { Json, JsonObject } from '../../core/json.ts';
 import type { Check, Level } from '../../cli/doctor.ts';
 import type { Outcome } from '../../trace-step.ts';
 import type { Spec, Store } from '../../core/store.ts';

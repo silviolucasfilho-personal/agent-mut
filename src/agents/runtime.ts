@@ -2,8 +2,9 @@
 // that owns it. Action names are `<agent>.<verb>`.
 
 import { shapeRefusal } from './action-registry.ts';
-import type { JsonObject, PanelView, UserAction } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
+import type { PanelView, UserAction } from './panel-view.ts';
+import type { JsonObject } from '../core/json.ts';
 import type { Bus } from '../bus/bus.ts';
 import type { DoctorDeps } from '../cli/doctor.ts';
 import type { Git } from '../core/iteration.ts';

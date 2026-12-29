@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import type { Readable } from 'node:stream';
-import type { JsonObject } from '../a2ui/protocol.ts';
+import type { JsonObject } from '../core/json.ts';
 import { MCP_WORDS, numberedRules } from '../agents/agent-rules.ts';
 import { mcpOrigin } from '../core/activity.ts';
 import { toolList } from './tools.ts';

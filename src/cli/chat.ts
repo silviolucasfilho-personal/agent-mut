@@ -4,7 +4,7 @@
 // browser's panel shows the same conversation, and works on the files in `.agent-mut/` otherwise.
 
 import { createInterface } from 'node:readline';
-import type { JsonObject } from '../a2ui/protocol.ts';
+import type { JsonObject } from '../core/json.ts';
 import { CHAT_STOPPED } from '../agents/chat.ts';
 import { APP_SURFACE, CHAT_STOPPED_MARK } from '../agents/dashboard.ts';
 import { Store } from '../core/store.ts';

@@ -59,11 +59,11 @@ export function workspaceDoctorDeps(context: Context): DoctorDeps {
 
 /** Shows what the workspace knows now in the Health panel (opening it with `open`, else only when it is open) and in the header button. */
 export function showHealth(context: Context, open: boolean): void {
-  const { surfaces, dashboard, store } = context;
+  const { dashboard, store } = context;
   const state = healthState(store);
   const data = healthData(state);
-  if (dashboard.isOpen(HEALTH_SURFACE)) surfaces.setData(HEALTH_SURFACE, '/health', data);
-  else if (open) surfaces.create(HEALTH_SURFACE, healthComponents(), { health: data });
+  if (dashboard.isOpen(HEALTH_SURFACE)) dashboard.setData(HEALTH_SURFACE, '/health', data);
+  else if (open) dashboard.openSurface(HEALTH_SURFACE, healthComponents(), { health: data });
   dashboard.setAppData('/healthLabel', healthLabel(state.last?.checks));
   dashboard.panelListener(['health']);
 }

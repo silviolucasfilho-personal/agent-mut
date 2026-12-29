@@ -6,7 +6,7 @@
 import { cpSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Json, JsonObject } from '../a2ui/protocol.ts';
+import type { Json, JsonObject } from '../core/json.ts';
 import { inputRefusal } from '../agents/action-registry.ts';
 import type { Llm } from '../agents/llm.ts';
 import { APP_SURFACE } from '../agents/dashboard.ts';

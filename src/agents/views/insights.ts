@@ -3,7 +3,7 @@
 // tab and `agent-mut insights` show the same rows.
 
 import { Builder, bind, each, event } from '../../a2ui/protocol.ts';
-import type { JsonObject } from '../../a2ui/protocol.ts';
+import type { JsonObject } from '../../core/json.ts';
 import { costText, stepsPerDayChart } from '../../core/insights.ts';
 import type { Insights } from '../../core/insights.ts';
 import { formatDuration, formatTokens } from '../../core/format.ts';
