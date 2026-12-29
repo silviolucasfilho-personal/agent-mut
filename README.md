@@ -354,7 +354,7 @@ an agent of agent-mut. It needs GitHub, and the specs must be shared.
 ### Delegated tasks
 
 `agent_mut_delegate {"request": "…", "harness": "codex"}` asks for a piece of work that returns text, optionally about a
-spec (`"spec": "#12"`). Name exactly one of `harness` or `agent`; an external agent is refused.
+spec (`"spec": "#12"`). Name exactly one of `harness` or `agent`; an external or switched-off agent is refused.
 
 A task for an agent is done by a run (`agent-mut run start`) of a workspace that has the agent:
 
