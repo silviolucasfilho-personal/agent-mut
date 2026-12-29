@@ -479,6 +479,11 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    What you type or pick is saved by *Save flow* (the columns), *Save checks* or
    *Save rules*. *Add column*, *Remove*, ↑ and ↓ apply at once and save the other
    column edits with them.
+
+   A column can also be switched off and on again, without losing its agent,
+   critics, limit or rules: `agent-mut act flow.switchColumn
+   '{"id":"plan","active":false}'` (admins only; `--dry-run` tries it). The first
+   column, the closing column and a column that holds cards cannot be switched off.
 4. **Build agents.** In the *Agents* tab, describe an agent and let the model
    draft its instructions, or write them yourself. Then assign it to a column.
    Grant it tools if it should work in the repository (see below). *Edit* opens an

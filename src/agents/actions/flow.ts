@@ -4,7 +4,7 @@
 import type { JsonObject } from '../../core/json.ts';
 import { checkBase, checkFields, columnFields, ruleFields } from '../../api/drafted.ts';
 import { missingItem } from '../../core/failures.ts';
-import { checkSwitchOff, effectiveBudgets, emptyRules, keepActive, normalizeFlow,readBudgets, readChecks, readRules } from '../../core/flow.ts';
+import { checkSwitchOff, effectiveBudgets, emptyRules, isActiveColumn, keepActive, normalizeFlow,readBudgets, readChecks, readRules } from '../../core/flow.ts';
 import type { Column, FlowRules } from '../../core/flow.ts';
 import { Refusal } from '../../core/refusal.ts';
 import { effectiveGuardrails, readGuardrails } from '../../guardrails/check.ts';
@@ -117,6 +117,37 @@ function reorder(input: JsonObject, context: Context, step: -1 | 1): void {
   applyFlow(context, moved, `moved the column "${String(columns.find((c) => c.id === input.id)!.title)}"`);
 }
 
+/**
+ * Switches one column off or on. Its `active` field is all that changes, so the column keeps its configuration. This is
+ * the only change of the columns that sets the switch: `applyFlow` keeps each column's own.
+ */
+function switchColumn(input: JsonObject, context: Context): void {
+  const { store, dashboard } = context;
+  const { flow } = store;
+  const column = flow.columns.find((c) => c.id === input.id);
+  if (!column) return missingColumn(input, context);
+  if (typeof input.active !== 'boolean') throw new Refusal('Say whether the column is to be switched on or off.');
+  const active = input.active;
+  const state = active ? 'on' : 'off';
+  const withSwitch = (on: boolean): Column[] =>
+    flow.columns.map((c) => {
+      if (c !== column) return c;
+      const { active: _active, ...rest } = c;
+      return on ? rest : { ...rest, active: false as const };
+    });
+  // Checked as a switch from on, so that a first or closing column that is stored as off is refused too.
+  if (!active && isActiveColumn(flow, column)) checkSwitchOff({ ...flow, columns: withSwitch(true) }, { ...flow, columns: withSwitch(false) }, store.specs());
+  if ((column.active !== false) === active) {
+    dashboard.status(`"${column.title}" is already switched ${state}.`);
+    return;
+  }
+  store.setFlow({ ...flow, columns: withSwitch(active) }, { dirty: true });
+  const note = `switched the column "${column.title}" ${state}`;
+  context.changes?.push(note);
+  store.log('flow', note);
+  dashboard.status(`"${column.title}" is switched ${state}. Sync to share it.`);
+}
+
 /** Refuses the change, and says why, unless the user is an admin. */
 const adminOnly = (handler: Handler): Handler => async (input, context) => {
   await requireAdminStep(context, 'change-columns', 'change the board columns');
@@ -146,6 +177,7 @@ export const flowAgent: Agent = {
     }),
     up: adminOnly((input, context) => reorder(input, context, -1)),
     down: adminOnly((input, context) => reorder(input, context, 1)),
+    switchColumn: adminOnly(switchColumn),
   },
 };
 

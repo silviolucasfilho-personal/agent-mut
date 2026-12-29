@@ -38,6 +38,8 @@ export function configOf(store: Store, env: NodeJS.ProcessEnv = process.env): Pl
         closes: column.closes === true,
         ...(column.critics ? { critics: column.critics } : {}),
         ...(column.criticRounds !== undefined ? { criticRounds: column.criticRounds } : {}),
+        // Shown only when off, so that a dry run of the switch has a difference to say.
+        ...(column.active === false ? { active: false } : {}),
       })),
     },
     rules: flow.rules ?? emptyRules(),

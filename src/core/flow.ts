@@ -465,7 +465,7 @@ export function checkSwitchOff(before: Flow, after: Flow, cards: readonly { colu
       if (place) {
         throw new Refusal(
           wasOff
-            ? `"${column.title}" is switched off, so it cannot be the ${place} column. Switch "${column.title}" on first.`
+            ? `"${column.title}" is switched off, so it cannot be the ${place} column. Switch "${column.title}" on first, with the action flow.switchColumn.`
             : `"${column.title}" is the ${place} column, so it cannot be switched off.`,
         );
       }

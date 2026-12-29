@@ -47,6 +47,7 @@ export const TRIED_ON_A_COPY = new Set([
   'flow.remove',
   'flow.up',
   'flow.down',
+  'flow.switchColumn',
   'budget.save',
   'rules.save',
   'guardrails.save',

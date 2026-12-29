@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { dryRun } from '../src/cli/change.ts';
 import { activeColumns, checkSwitchOff, defaultFlow,isActiveColumn, nextActiveColumn, normalizeFlow, previousActiveColumn } from '../src/core/flow.ts';
 import type { Flow } from '../src/core/flow.ts';
 import { encodeDoc, Store } from '../src/core/store.ts';
@@ -283,8 +284,8 @@ const PLAN_AND_DONE_OFF = ['plan', 'done'];
 
 /** Changes of the columns that are refused, with Plan and Done switched off and a card in Done. */
 const REFUSED: Array<{ order?: string[]; open?: string; message: RegExp }> = [
-  { order: ['plan', 'backlog', 'spec', 'build', 'review', 'done'], message: /"Plan" is switched off, so it cannot be the first column\. Switch "Plan" on first\./ },
-  { order: ['backlog', 'spec', 'build', 'review', 'done', 'plan'], message: /"Plan" is switched off, so it cannot be the last column\. Switch "Plan" on first\./ },
+  { order: ['plan', 'backlog', 'spec', 'build', 'review', 'done'], message: /"Plan" is switched off, so it cannot be the first column\. Switch "Plan" on first, with the action flow\.switchColumn\./ },
+  { order: ['backlog', 'spec', 'build', 'review', 'done', 'plan'], message: /"Plan" is switched off, so it cannot be the last column\. Switch "Plan" on first, with the action flow\.switchColumn\./ },
   // Without "closes the issue" Done is switched off in effect, with its card in it.
   { open: 'done', message: /"Done" holds 1 card, so it cannot be switched off\. Move it to another column first\./ },
 ];
@@ -397,6 +398,57 @@ test('sync and rebuild accept an inactive first or closing column, and an inacti
   await syncAll(new Store(there.projectDir), github, { restore: true });
   assert.deepEqual(switchedOff(there.projectDir).columns, off);
   assert.deepEqual(new Store(there.projectDir).specs().map((spec) => spec.column), ['plan']);
+});
+
+// The action that switches one column off and on.
+
+test('switching a column off and on again restores its agent, critics, limit and rules', async () => {
+  const { store, act } = workspace();
+  const columns = store.flow.columns.map((column) => (column.id === 'plan' ? { ...column, wipLimit: 3, critics: ['a-critic'], criticRounds: 1 } : column));
+  store.setFlow({ ...store.flow, columns, rules: { allowedMoves: { plan: ['build'] }, requiredConditions: { plan: ['all_criteria_checked'] } } }, { dirty: true });
+  const stored = (): unknown => JSON.parse(readFileSync(join(store.dir, 'flow.json'), 'utf8')) as unknown;
+  const before = stored();
+
+  await act('flow.switchColumn', { id: 'plan', active: false });
+  assert.deepEqual(switchedOff(store.projectDir).columns, ['plan']);
+  await act('flow.switchColumn', { id: 'plan', active: true });
+  assert.deepEqual(stored(), before);
+});
+
+test('the action refuses the first, the closing and a used column, and writes nothing', async () => {
+  const REFUSALS = [
+    { id: 'backlog', message: /"Backlog" is the first column, so it cannot be switched off\./ },
+    { id: 'done', message: /"Done" is the closing column, so it cannot be switched off\./ },
+    { id: 'plan', message: /"Plan" holds 1 card, so it cannot be switched off\. Move it to another column first\./ },
+  ];
+  // The second time the first and closing columns are stored as off, as after a sync: they are active all the same.
+  for (const stored of [[], ['backlog', 'done']]) {
+    const { store, state, act } = workspace();
+    switchColumnsOff(store, stored);
+    store.createSpec({ title: 'Half planned', column: 'plan' });
+    const file = (): string => readFileSync(join(store.dir, 'flow.json'), 'utf8');
+    const before = file();
+    for (const { id, message } of REFUSALS) {
+      await act('flow.switchColumn', { id, active: false });
+      assert.match((state.data('app') as { status: string }).status, message);
+      assert.equal(file(), before);
+    }
+  }
+});
+
+test('a dry run of the switch says what would change, or why not, and writes nothing', async () => {
+  const project = tempProject();
+  const store = new Store(project);
+  const dry = (id: string) => dryRun({ store, github: undefined, llm: new FakeLlm() }, 'flow.switchColumn', { id, active: false });
+  const before = files(project);
+
+  const accepted = await dry('plan');
+  assert.equal(accepted.code, 0, accepted.text);
+  assert.match(accepted.text, /adds flow\.columns\[2\]\.active: false/);
+  const refused = await dry('backlog');
+  assert.equal(refused.code, 1);
+  assert.match(refused.text, /"Backlog" is the first column/);
+  assert.deepEqual(files(project), before);
 });
 
 test('only an explicit false switches a column or an agent off', () => {

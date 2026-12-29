@@ -142,6 +142,7 @@ export const ACTIONS: Record<string, ActionDef> = {
   'flow.remove': define('Removes a column from the flow.', { id: column.id, columns, fromTab, base }, { id: 'done', columns: exampleColumns }, ['id', 'columns']),
   'flow.up': define('Moves a column one place up.', { id: column.id, columns, fromTab, shown: shownColumns, base }, { id: 'done', columns: exampleColumns }, ['id', 'columns']),
   'flow.down': define('Moves a column one place down.', { id: column.id, columns, fromTab, shown: shownColumns, base }, { id: 'backlog', columns: exampleColumns }, ['id', 'columns']),
+  'flow.switchColumn': define('Switches a column off or on; it keeps its whole configuration while off.', { id: text('The id of the column.'), active: bool('false to switch it off, true to switch it on.') }, { id: 'plan', active: false }, ['id', 'active']),
   'budget.save': define(
     'Changes the budgets of model runs, time and attempts; a figure that is left out keeps its value.',
     {
