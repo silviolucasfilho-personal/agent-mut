@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Component } from '../src/a2ui/protocol.ts';
 import { refusedRequest } from '../src/core/failures.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { FakeLlm, settle, workspace } from './helpers.ts';
 
 // An agent has no screen of its own. The `interface` that a definition of an earlier version holds is kept and not shown.
 
-const screen: Component[] = [
+const screen: unknown[] = [
   { id: 'root', component: 'Column', children: ['go'] },
   { id: 'label', component: 'Text', text: 'Go' },
   { id: 'go', component: 'Button', child: 'label', action: { event: { name: 'helper.go', context: {} } } },

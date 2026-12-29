@@ -2,10 +2,9 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { validateComponents } from '../src/a2ui/catalog.ts';
-import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import type { Check, DoctorDeps } from '../src/cli/doctor.ts';
 import { APP_SURFACE, HEALTH_SURFACE } from '../src/agents/dashboard.ts';
+import type { OpenState } from '../src/agents/open-state.ts';
 import { HEALTH_CHECKING, HEALTH_NOT_CHECKED, healthLabel, healthSummary, levelCounts, levelTone } from '../src/agents/views/data.ts';
 import { healthComponents } from '../src/agents/views/panels.ts';
 import { appComponents } from '../src/agents/views/app.ts';
@@ -32,8 +31,8 @@ interface Row {
   found: string;
   todo: string;
 }
-const healthOf = (surfaces: Surfaces) => (surfaces.data(HEALTH_SURFACE) as { health?: { state: string; summary: string; rows: Row[] } } | undefined)?.health;
-const labelOf = (surfaces: Surfaces): unknown => (surfaces.data(APP_SURFACE) as { healthLabel?: unknown }).healthLabel;
+const healthOf = (state: OpenState) => (state.data(HEALTH_SURFACE) as { health?: { state: string; summary: string; rows: Row[] } } | undefined)?.health;
+const labelOf = (state: OpenState): unknown => (state.data(APP_SURFACE) as { healthLabel?: unknown }).healthLabel;
 
 const check = (name: string, level: Check['level']): Check => ({ name, level, found: name, ...(level === 'ok' ? {} : { todo: 'fix it' }) });
 
@@ -49,20 +48,18 @@ test('the summary line has the three counts, "1 warning" for one, and the local 
   assert.equal(healthLabel(checks), 'Health · 2 failed');
 });
 
-test('the Health button sits next to Settings and sends doctor.run; the panel passes validateComponents', () => {
+test('the Health button sits next to Settings and sends doctor.run', () => {
   const { store } = workspace();
   const components = appComponents({ store, admin: false, apiKeySet: false });
-  assert.deepEqual(validateComponents(components, { requireRoot: true }), []);
   const button = components.find((c) => c.id === 'health_button')!;
   assert.deepEqual(button.action, { event: { name: 'doctor.run', context: {} } });
-  assert.deepEqual(validateComponents(healthComponents(), { requireRoot: true }), []);
 });
 
 test('pressing Health opens the panel: one row per check in order, the summary, what to do for a failure, "this workspace", the label', async () => {
-  const { act, surfaces, store, dashboard } = space(() => fakeDeps({ gitRepo: async () => false }));
-  assert.equal(labelOf(surfaces), 'Health');
+  const { act, state, store, dashboard } = space(() => fakeDeps({ gitRepo: async () => false }));
+  assert.equal(labelOf(state), 'Health');
   await act('doctor.run');
-  const health = healthOf(surfaces)!;
+  const health = healthOf(state)!;
   assert.equal(health.state, '');
   assert.equal(health.summary, `13 ok · 0 warnings · 1 failed · checked at ${CLOCK}`);
   assert.deepEqual(
@@ -76,26 +73,26 @@ test('pressing Health opens the panel: one row per check in order, the summary, 
   const row = health.rows.find((r) => r.name === 'workspace')!;
   assert.equal(row.level, 'ok');
   assert.match(row.found, /^this workspace;/);
-  assert.equal(labelOf(surfaces), 'Health · 1 failed');
+  assert.equal(labelOf(state), 'Health · 1 failed');
   const markdown = written({ store, dashboard }, HEALTH_SURFACE);
   assert.match(markdown, /`fail` · \*\*git\*\*/);
   assert.match(markdown, /Run agent-mut in a clone/);
   // The answer of the action is the summary line, which `agent-mut act doctor.run` prints.
-  assert.equal((surfaces.data(APP_SURFACE) as { status: string }).status, health.summary);
+  assert.equal((state.data(APP_SURFACE) as { status: string }).status, health.summary);
 });
 
 test('agent-mut act doctor.run answers with the summary line; a check without failures and warnings only keep the label "Health"', async () => {
-  const { runtime, surfaces } = space(() => fakeDeps({ github: null }));
+  const { runtime, state } = space(() => fakeDeps({ github: null }));
   const report = await runAndReport(runtime, { name: 'doctor.run', context: {} });
   assert.equal(report.status, `11 ok · 2 warnings · 0 failed · 2 unknown · checked at ${CLOCK}`);
-  assert.equal(labelOf(surfaces), 'Health');
+  assert.equal(labelOf(state), 'Health');
 });
 
 test('no key value reaches the surface data or the Markdown render', async () => {
   const env = { ANTHROPIC_API_KEY: 'sk-ant-api-very-secret', LANGFUSE_PUBLIC_KEY: 'pk-lf-public-1234', LANGFUSE_SECRET_KEY: 'sk-lf-secret-5678', LANGFUSE_BASE_URL: 'https://cloud.langfuse.com' };
   // The reads fail with a message that quotes the keys, as a careless error could.
   const leak = new Error(`denied: ${Object.values(env).join(' ')}`);
-  const { act, surfaces, store, dashboard } = space(() =>
+  const { act, state, store, dashboard } = space(() =>
     fakeDeps({
       env,
       store: fakeStore({ agents: [agent('api-agent', [], 'anthropic-api')], assistant: { harness: 'anthropic-api' } }),
@@ -104,8 +101,8 @@ test('no key value reaches the surface data or the Markdown render', async () =>
     }),
   );
   await act('doctor.run');
-  assert.match(JSON.stringify(surfaces.data(HEALTH_SURFACE)), /ANTHROPIC_API_KEY is set/);
-  for (const output of [JSON.stringify(surfaces.data(HEALTH_SURFACE)), JSON.stringify(surfaces.data(APP_SURFACE)), written({ store, dashboard }, HEALTH_SURFACE), written({ store, dashboard }, APP_SURFACE)]) {
+  assert.match(JSON.stringify(state.data(HEALTH_SURFACE)), /ANTHROPIC_API_KEY is set/);
+  for (const output of [JSON.stringify(state.data(HEALTH_SURFACE)), JSON.stringify(state.data(APP_SURFACE)),written({ store, dashboard }, HEALTH_SURFACE), written({ store, dashboard }, APP_SURFACE)]) {
     for (const value of [env.ANTHROPIC_API_KEY, env.LANGFUSE_PUBLIC_KEY, env.LANGFUSE_SECRET_KEY]) assert.ok(!output.includes(value), value);
   }
 });
@@ -123,7 +120,7 @@ test('"Checking…" while the checks run; a second request starts no second run;
   let calls = 0;
   let release: (value: boolean) => void = () => {};
   const gate = new Promise<boolean>((resolve) => (release = resolve));
-  const { act, surfaces, store, dashboard } = space(() =>
+  const { act, state, store, dashboard } = space(() =>
     fakeDeps({
       gitRepo: () => {
         calls++;
@@ -132,30 +129,30 @@ test('"Checking…" while the checks run; a second request starts no second run;
     }),
   );
   const first = act('doctor.run');
-  await until(() => healthOf(surfaces)?.state === HEALTH_CHECKING);
-  assert.deepEqual(healthOf(surfaces)!.rows, []);
+  await until(() => healthOf(state)?.state === HEALTH_CHECKING);
+  assert.deepEqual(healthOf(state)!.rows, []);
   assert.match(written({ store, dashboard }, HEALTH_SURFACE), /Checking…/);
   await act('doctor.run');
   assert.equal(calls, 1);
-  assert.equal(healthOf(surfaces)!.state, HEALTH_CHECKING);
+  assert.equal(healthOf(state)!.state, HEALTH_CHECKING);
   release(true);
   await first;
-  await until(() => healthOf(surfaces)?.summary !== '');
+  await until(() => healthOf(state)?.summary !== '');
   assert.equal(calls, 1);
-  assert.equal(healthOf(surfaces)!.rows.length, 14);
+  assert.equal(healthOf(state)!.rows.length, 14);
   await act('doctor.run');
   assert.equal(calls, 2);
 });
 
 test('checks that throw leave the panel usable: no "Checking…", and the next request runs', async () => {
   let broken = true;
-  const { act, surfaces } = space(() => fakeDeps({ gitRepo: async () => (broken ? Promise.reject(new Error('git broke')) : true) }));
+  const { act, state } = space(() => fakeDeps({ gitRepo: async () => (broken ? Promise.reject(new Error('git broke')) : true) }));
   await act('doctor.run');
-  assert.equal(healthOf(surfaces)!.state, HEALTH_NOT_CHECKED);
-  assert.match((surfaces.data(APP_SURFACE) as { status: string }).status, /git broke/);
+  assert.equal(healthOf(state)!.state, HEALTH_NOT_CHECKED);
+  assert.match((state.data(APP_SURFACE) as { status: string }).status, /git broke/);
   broken = false;
   await act('doctor.run');
-  await until(() => healthOf(surfaces)?.rows.length === 14);
+  await until(() => healthOf(state)?.rows.length === 14);
 });
 
 const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));

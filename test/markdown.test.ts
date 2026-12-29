@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { renderMarkdown, resolveRefs, surfacesOf } from '../src/a2ui/markdown.ts';
-import type { SurfaceView } from '../src/a2ui/markdown.ts';
-import type { Component } from '../src/a2ui/protocol.ts';
+import { resolveRefs } from '../src/core/json.ts';
 import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import type { OpenEntry } from '../src/agents/open-state.ts';
 import { writtenSurfaces } from '../src/cli/written.ts';
@@ -12,12 +10,6 @@ import { Store } from '../src/core/store.ts';
 import { anyProgram, FakeLlm, tempProject, workspace } from './helpers.ts';
 import { interfaceMarkdown, interfaceState } from '../src/markdown/interface.ts';
 import { written } from './written.ts';
-
-const view = (surfaces: { snapshot(): Parameters<typeof surfacesOf>[0] }, id: string): SurfaceView => {
-  const found = surfacesOf(surfaces.snapshot()).find((surface) => surface.surfaceId === id);
-  assert.ok(found, `surface ${id}`);
-  return found;
-};
 
 test('the board is rendered as Markdown with a heading per column and a line per card', async () => {
   const space = workspace();
@@ -67,53 +59,6 @@ test('a spec is rendered with its text quoted', async () => {
   assert.match(markdown, /\*\*Spec \(Markdown\):\*\*\n\n> ## Problem\n>\n> Nobody can sign in\./);
 });
 
-test('generated components are rendered too, and a reference loop ends', () => {
-  const surface: SurfaceView = {
-    surfaceId: 'gen_1',
-    dataModel: { specs: [{ title: 'A', shared: true }, { title: 'B', shared: false }] },
-    components: [
-      { id: 'root', component: 'Column', children: ['title', 'rows', 'loop'] },
-      { id: 'title', component: 'Text', text: 'Specs', variant: 'h3' },
-      { id: 'rows', component: 'List', children: { path: '/specs', componentId: 'row' } },
-      { id: 'row', component: 'Row', children: ['name', 'box'] },
-      { id: 'name', component: 'Text', text: { '@path': 'title' } },
-      { id: 'box', component: 'CheckBox', label: 'shared', value: { '@path': 'shared' } },
-      { id: 'loop', component: 'Card', child: 'loop' },
-    ],
-  };
-  assert.equal(renderMarkdown(surface).markdown, '### Specs\n\n- A · [x] shared\n- B · [ ] shared');
-});
-
-test('a Tree is an indented list: ▾ for an open node, ▸ for a closed one, none for a leaf, and the selected node marked', () => {
-  const surface: SurfaceView = {
-    surfaceId: 'gen_tree',
-    dataModel: {
-      nodes: [{ id: 'r', label: 'root', children: [{ id: 'a', label: 'a_1', children: [{ id: 'a1', label: 'hidden' }] }, { id: 'b', label: 'b', children: [{ id: 'b1', label: 'leaf' }] }] }],
-      open: ['r', 'b'],
-      selected: 'b1',
-    },
-    components: [
-      { id: 'root', component: 'Tree', nodes: { '@path': '/nodes' }, expanded: { '@path': '/open' }, selected: { '@path': '/selected' }, action: { event: { name: 'pick', context: {} } } },
-    ],
-  };
-  // Labels are plain text: `_` is escaped. The children of a closed node are left out.
-  assert.equal(renderMarkdown(surface).markdown, ['- ▾ root', '  - ▸ a\\_1', '  - ▾ b', '    - **leaf** (selected)'].join('\n'));
-  assert.equal(renderMarkdown(surface, { actions: true }).markdown.split('\n\n')[1], 'Select a node → `pick {"id":"<node id>"}`');
-  assert.equal(renderMarkdown({ ...surface, dataModel: {} }).markdown, '_Nothing here._');
-});
-
-test('stickToEnd changes nothing in the Markdown render of a List', () => {
-  const list = { id: 'root', component: 'List', children: { path: '/items', componentId: 'item' } };
-  const surface = (root: Component): SurfaceView => ({
-    surfaceId: 'gen_list',
-    dataModel: { items: [{ text: 'first' }, { text: 'second' }] },
-    components: [root, { id: 'item', component: 'Text', text: { '@path': 'text' } }],
-  });
-  const sticky = renderMarkdown(surface({ ...list, stickToEnd: true })).markdown;
-  assert.equal(sticky, renderMarkdown(surface(list)).markdown);
-  assert.equal(sticky, '- first\n- second');
-});
-
 test('references in an action context are filled in from the data model', () => {
   const data = { flow: { columns: [{ id: 'a' }] }, draft: { title: 'x' } };
   assert.deepEqual(resolveRefs({ id: 'a', columns: { '@path': '/flow/columns' }, title: { '@path': '/draft/title' }, gone: { '@path': '/nope' } }, data), {
@@ -146,7 +91,7 @@ test('the server gives a snapshot and answers a waiting action with the status',
   // An action that says nothing leaves the previous status on screen.
   const moved = await post('spec.move', { card: 's1', column: 'build' });
   assert.deepEqual(await moved.json(), { status: null, running: 0 });
-  assert.match(String((app.surfaces.data(APP_SURFACE) as { status: string }).status), /^Created "Login"/);
+  assert.match(String((app.state.data(APP_SURFACE) as { status: string }).status), /^Created "Login"/);
 
   const refused = await post('spec.move', { card: 's9', column: 'build' });
   assert.match(((await refused.json()) as { status: string }).status, /^⚠ The request was refused\. That spec no longer exists\./);

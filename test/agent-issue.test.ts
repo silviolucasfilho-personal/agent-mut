@@ -2,14 +2,13 @@ import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import type { Component } from '../src/a2ui/protocol.ts';
 import { Store } from '../src/core/store.ts';
 import type { AgentDef } from '../src/core/store.ts';
 import { AGENT_MARKER, parseAgentIssue, renderAgentIssue } from '../src/github/agent-issue.ts';
 import { AGENT_ISSUE_LABEL, jsonBlock, syncAll } from '../src/github/sync.ts';
 import { FakeGitHub, tempProject } from './helpers.ts';
 
-const screen: Component[] = [{ id: 'root', component: 'Text', text: 'Hello' }];
+const screen: unknown[] = [{ id: 'root', component: 'Text', text: 'Hello' }];
 const plain: AgentDef = { name: 'writer', description: 'Writes.', instructions: 'Write the spec.', tools: [], dirty: true };
 const full: AgentDef = {
   ...plain,

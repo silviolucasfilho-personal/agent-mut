@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { validateComponents } from '../src/a2ui/catalog.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import { Store } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
@@ -272,10 +271,9 @@ test('the server serves vendored files and refuses paths outside the library dir
   await response.body?.cancel();
 });
 
-test('the example fixture is a valid surface that uses Mermaid, and the README shows it', async () => {
+test('the example fixture uses Mermaid, and the README shows it', async () => {
   const text = await fixture();
   const components = JSON.parse(text);
-  assert.deepEqual(validateComponents(components, { requireRoot: true }), []);
   assert.equal(components[1].component, 'Mermaid');
   assert.match(components[1].source, /^flowchart TD/);
   const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');

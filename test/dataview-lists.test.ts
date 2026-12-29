@@ -8,7 +8,7 @@ import { Store } from '../src/core/store.ts';
 import type { Observation } from '../src/langfuse-read.ts';
 import { createApp } from '../src/server.ts';
 import { specHistory } from '../src/core/specHistory.ts';
-import { surfacesOf } from '../src/a2ui/markdown.ts';
+import { AREAS } from '../src/api/areas.ts';
 import { GRAPH_EMPTY } from '../src/agents/views/data.ts';
 import { FakeLangfuseReader, NoModelLlm, RecordingLangfuse, anyProgram, settle, tempProject, workspace } from './helpers.ts';
 import { writeCustomization } from './owner-files.ts';
@@ -50,13 +50,13 @@ test('a stored view of the Steps list is not applied, also after a data update, 
   for (const entry of entries) seed.appendStep(entry);
   storeView(dir, 'steps', dataChange({ filter: { field: 'outcome', op: 'ne', value: 'failed' }, sort: [{ field: 'seconds', direction: 'asc' }] }, 'steps_rows'));
   const model = new NoModelLlm(() => assert.fail('the model was called'));
-  const { store, surfaces } = workspace({ dir, llm: model });
+  const { store, state } = workspace({ dir, llm: model });
   const before = JSON.stringify(store.specs());
-  const shown = (): string[] => stepsOf(surfaces.data(APP_SURFACE)).steps.rows.map((row) => row.agent);
+  const shown = (): string[] => stepsOf(state.data(APP_SURFACE)).steps.rows.map((row) => row.agent);
   const all = (): string[] => buildStepsView(store.steps(), DEFAULT_STEPS_FILTER, 50).rows.map((row) => row.agent);
   assert.deepEqual(shown(), all());
   assert.equal(shown().length, 3);
-  assert.equal(stepsOf(surfaces.data(APP_SURFACE)).viewLines, undefined);
+  assert.equal(stepsOf(state.data(APP_SURFACE)).viewLines, undefined);
 
   store.appendStep(step('a4', 5, 'done', '2026-01-01T13:00:00.000Z'));
   await settle();
@@ -75,9 +75,9 @@ test('a stored view of the Insights sections is not applied: every section is th
   for (const entry of entries) seed.appendStep(entry);
   storeView(dir, 'insights', dataChange({ filter: { field: 'title', op: 'ne', value: 'Totals' }, sort: [{ field: 'title', direction: 'asc' }], limit: 2 }, 'insights_sections'));
   const model = new NoModelLlm(() => assert.fail('the model was called'));
-  const { store, surfaces, act } = workspace({ dir, llm: model });
+  const { store, state, act } = workspace({ dir, llm: model });
   await act('insights.period', { period: 'all' });
-  const sections = (): InsightsData['insights']['sections'] => (surfaces.data(APP_SURFACE) as InsightsData).insights.sections;
+  const sections = (): InsightsData['insights']['sections'] => (state.data(APP_SURFACE) as InsightsData).insights.sections;
   assert.equal(sections().length, 6);
   assert.deepEqual(sections().slice(0, 2).map((section) => section.title), ['Totals', 'Per agent']);
   const perAgent = sections()[1]!;
@@ -94,9 +94,9 @@ test('a stored view that would hide every Insights section hides none', async ()
   const seed = new Store(dir);
   for (const entry of entries) seed.appendStep(entry);
   storeView(dir, 'insights', hideAll('title', 'insights_sections'));
-  const { surfaces, act } = workspace({ dir });
+  const { state, act } = workspace({ dir });
   await act('insights.period', { period: 'all' });
-  const app = (): Lines & InsightsData => surfaces.data(APP_SURFACE) as unknown as Lines & InsightsData;
+  const app = (): Lines & InsightsData => state.data(APP_SURFACE) as unknown as Lines & InsightsData;
   assert.equal(app().insights.sections.length, 6);
   assert.equal(app().viewLines, undefined);
 });
@@ -115,7 +115,7 @@ test('a stored view that would hide every History row and trace hides none in th
   await settle();
   app.runtime.context.dashboard.openSpec(created.id);
   await settle();
-  const panel = (): Lines & { history: { rows: unknown[] }; traces: { rows: unknown[] } } => app.surfaces.data(EDITOR_SURFACE) as never;
+  const panel = (): Lines & { history: { rows: unknown[] }; traces: { rows: unknown[] } } => app.state.data(EDITOR_SURFACE) as never;
   assert.equal(panel().history.rows.length, 3);
   assert.equal(panel().traces.rows.length, 1);
   assert.equal(panel().viewLines, undefined);
@@ -129,11 +129,15 @@ test('a stored view that would hide every History row and trace hides none in th
 test('a stored view or setting of the graph changes neither its empty text nor what it draws', async () => {
   const dir = tempProject();
   storeView(dir, 'dependencies', { op: 'set', target: 'dependencies_graph', props: { emptyText: 'Nothing to draw.' } }, dataChange({ limit: 5 }, 'dependencies_graph', 'nodes'));
-  const { surfaces } = workspace({ dir });
+  const { store, state } = workspace({ dir });
+  // What `GET /api/areas/dependencies` answers.
+  const area = (): { nodes: unknown[]; empty: string } => AREAS.find((one) => one.name === 'dependencies')!.read({ store } as never, new URLSearchParams()) as never;
+  assert.equal(area().empty, GRAPH_EMPTY);
+  for (let i = 0; i < 6; i++) store.createSpec({ title: `Spec ${i}` });
   await settle();
-  const graph = surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === APP_SURFACE)!.components.find((component) => component.id === 'dependencies_graph')!;
-  assert.equal(graph.emptyText, GRAPH_EMPTY);
-  assert.deepEqual(graph.nodes, { '@path': '/graph/nodes' });
+  // More than the stored view's limit, in what the page reads and in what is open.
+  assert.equal(area().nodes.length, 6);
+  assert.equal((state.data(APP_SURFACE) as { graph: { nodes: unknown[] } }).graph.nodes.length, 6);
 });
 
 test('a stored view of the flow rules is not applied, and saving some rows keeps the rules of the others', async () => {
@@ -143,8 +147,8 @@ test('a stored view of the flow rules is not applied, and saving some rows keeps
   seed.setFlow({ ...seed.flow, rules: { allowedMoves: { [first!.id]: [second!.id] }, requiredConditions: {} } }, { dirty: true });
   storeView(dir, 'flow', dataChange({ filter: { field: 'restrict', op: 'eq', value: false }, sort: [{ field: 'title', direction: 'desc' }], limit: 2 }, 'flow_rules_list'));
   const model = new NoModelLlm(() => assert.fail('the model was called'));
-  const { store, surfaces, act } = workspace({ dir, llm: model });
-  const rules = (): Array<{ id: string; title: string }> => (surfaces.data(APP_SURFACE) as { flow: { rules: Array<{ id: string; title: string }> } }).flow.rules;
+  const { store, state, act } = workspace({ dir, llm: model });
+  const rules = (): Array<{ id: string; title: string }> => (state.data(APP_SURFACE) as{ flow: { rules: Array<{ id: string; title: string }> } }).flow.rules;
   assert.deepEqual(rules().map((rule) => rule.title), store.flow.columns.map((column) => column.title));
   // Saving rows that leave a column out does not erase its rule.
   await act('rules.save', { rows: rules().filter((rule) => rule.id !== first!.id).map((rule) => ({ id: rule.id, restrict: false, targets: [], criteria: false })) });
@@ -177,7 +181,7 @@ test('a stored view of the traces of a spec is not applied, and reading them cal
   await settle();
   app.runtime.context.dashboard.openSpec(created.id);
   await settle();
-  const rows = (): Array<{ traceId: string }> => (app.surfaces.data(EDITOR_SURFACE) as { traces: { rows: Array<{ traceId: string }> } }).traces.rows;
+  const rows = (): Array<{ traceId: string }> => (app.state.data(EDITOR_SURFACE) as { traces: { rows: Array<{ traceId: string }> } }).traces.rows;
   assert.deepEqual(rows().map((row) => row.traceId), ['t3', 't2', 't1']);
   assert.equal(reader.queries.length, 1);
   assert.equal(model.calls, 0);
@@ -190,10 +194,10 @@ test('a stored view of the run history of a spec is not applied; the answer form
   for (const entry of entries) seed.appendStep({ ...entry, spec: spec.id });
   storeView(dir, 'spec-editor', dataChange({ filter: { field: 'outcome', op: 'ne', value: 'failed' }, sort: [{ field: 'agent', direction: 'desc' }], limit: 1 }, 'history_rows'));
   const model = new NoModelLlm(() => assert.fail('the model was called'));
-  const { store, surfaces, dashboard } = workspace({ dir, llm: model });
+  const { store, state, dashboard } = workspace({ dir, llm: model });
   const before = JSON.stringify([store.specs(), store.flow]);
   dashboard.openSpec(spec.id);
-  const history = (): { rows: Array<{ agent: string }>; last: Array<{ agent: string }> } => (surfaces.data(EDITOR_SURFACE) as { history: { rows: Array<{ agent: string }>; last: Array<{ agent: string }> } }).history;
+  const history = (): { rows: Array<{ agent: string }>; last: Array<{ agent: string }> } => (state.data(EDITOR_SURFACE) as { history: { rows: Array<{ agent: string }>; last: Array<{ agent: string }> } }).history;
   const all = (): string[] => specHistory(store.steps(), spec.id).rows.map((row) => row.agent);
   assert.equal(history().rows.length, 3);
   assert.deepEqual(history().rows.map((row) => row.agent), all());

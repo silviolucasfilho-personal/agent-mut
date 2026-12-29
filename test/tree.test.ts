@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { validateComponents } from '../src/a2ui/catalog.ts';
 import { treeComponents } from '../src/agents/views/panels.ts';
 import { toggleExpanded, treeKey, visibleRows } from '../web/tree.js';
 
@@ -49,9 +48,7 @@ test('toggleExpanded opens a closed node and closes an open one', () => {
   assert.deepEqual(toggleExpanded(['r', 'a'], 'r'), ['a']);
 });
 
-test('Tree is in the catalog, and the trace tree panel draws it with the helpers, the tree roles and ARIA', async () => {
-  assert.deepEqual(validateComponents([{ id: 'root', component: 'Tree', nodes: { '@path': '/nodes' }, selected: { '@path': '/selected' }, expanded: ['r'] }], { requireRoot: true }), []);
-  assert.deepEqual(validateComponents([{ id: 'root', component: 'Tree' }]), ['"root": Tree requires `nodes`']);
+test('the trace tree panel draws its tree with the helpers, the tree roles and ARIA', async () => {
   const panel = await readFile(new URL('../web/panel-views.js', import.meta.url), 'utf8');
   assert.match(panel, /import \{ toggleExpanded, treeKey, visibleRows \} from '\.\/tree\.js'/);
   for (const part of ["role: 'tree'", "role: 'treeitem'", "'aria-expanded'", "'aria-level'", "'aria-selected'"]) assert.ok(panel.includes(part), part);
@@ -61,7 +58,6 @@ test('Tree is in the catalog, and the trace tree panel draws it with the helpers
 
 test('the trace tree panel has its heading, the trace id, and the tree and detail panes in a split row that the stylesheet widens and bounds', async () => {
   const components = treeComponents();
-  assert.deepEqual(validateComponents(components, { requireRoot: true }), []);
   const byId = new Map(components.map((component) => [component.id, component]));
   for (const id of ['trace_tree_split', 'trace_nodes', 'trace_detail']) assert.ok(byId.has(id), id);
   const split = byId.get('trace_tree_split')!;
