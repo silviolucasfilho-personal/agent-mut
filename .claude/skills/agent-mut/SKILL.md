@@ -149,7 +149,7 @@ Generated from `agent-mut actions`. A field marked * is required.
 | `agent.delete` | Deletes an agent; the columns that use it lose it. | `name*`: a non-empty string |
 | `agent.draft` | Asks the model to draft an agent into the form (a model call). | `description*`: a non-empty string; `name`: a string |
 | `agent.edit` | Loads an agent into the form of the Agents tab. | `name*`: a non-empty string |
-| `agent.save` | Saves an agent (creates or updates it); a field that is left out keeps its value. | `name*`: a non-empty string; `description`: a string; `instructions*`: a non-empty string; `tools`: a list, each item one of "read", "edit", "run", "publish", "review", "merge", "traces"; `harness`: a string or a list, each item a string; `model`: a string; `role`: a string; `critic`: true or false; `external`: true or false; `interface`: a list |
+| `agent.save` | Saves an agent (creates or updates it); a field that is left out keeps its value. | `name*`: a non-empty string; `description`: a string; `instructions*`: a non-empty string; `tools`: a list, each item one of "read", "edit", "run", "publish", "review", "merge", "traces"; `harness`: a string or a list, each item a string; `model`: a string; `role`: a string; `critic`: true or false; `external`: true or false |
 | `assistant.prompt` | Asks the assistant to change the workspace from a request in words (a model call). | `prompt*`: a non-empty string |
 | `budget.save` | Changes the budgets of model runs, time and attempts; a figure that is left out keeps its value. | `spec`: an object; `run`: an object |
 | `chat.accept` | Adds a proposal of the chat to the workspace (a spec, or a change). | `message*`: a whole number, 0 or more; `proposal*`: a whole number, 0 or more |
@@ -158,14 +158,12 @@ Generated from `agent-mut actions`. A field marked * is required.
 | `chat.dismiss` | Dismisses a proposal of the chat. | `message*`: a whole number, 0 or more; `proposal*`: a whole number, 0 or more |
 | `chat.fill` | Puts a text in the chat field without sending it. | `text`: a string |
 | `chat.history` | Opens or closes the list of earlier conversations. | none |
-| `chat.keep` | Cancels a delete or a name prompt that waits in the chat. | none |
+| `chat.keep` | Cancels a delete that waits in the chat. | none |
 | `chat.new` | Starts a new conversation. | none |
 | `chat.open` | Opens the chat panel. | none |
 | `chat.removeContext` | Removes the chip of what the user has in view, for the message being written. | none |
 | `chat.reopen` | Opens an earlier conversation. | `id*`: a non-empty string |
 | `chat.retry` | Sends the request of a failed answer again. | none |
-| `chat.saveScreen` | Saves the screen of an answer; without `name` it asks for one. | `message*`: a whole number, 0 or more; `name`: a string |
-| `chat.screen` | Opens the screen of an answer again. | `message*`: a whole number, 0 or more |
 | `chat.send` | Sends a message to the chat (a model call). | `text*`: a non-empty string; `from`: a string |
 | `chat.stop` | Stops the answer that is being prepared. | none |
 | `checks.save` | Declares the install and check commands run on an agent's change before it publishes; a part that is left out keeps its value. | `install`: a list, each item a list, each item a string or a string; `commands`: a list, each item a list, each item a string or a string; `timeoutSeconds`: a whole number from 1 to 86400 or a string |
