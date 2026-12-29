@@ -15,7 +15,7 @@ export interface RefusalOptions {
   /** The reason of the public message, when the plain one holds an id or raw detail. */
   reason?: string;
   /** Set when the refusal reports a missing item; `name` is a name a person chose, never an id. */
-  missing?: { item: 'screen' | 'flow column' | 'preview' | 'agent'; name?: string };
+  missing?: { item: 'screen' | 'flow column' | 'agent'; name?: string };
 }
 
 export class Refusal extends Error {

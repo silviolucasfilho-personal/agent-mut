@@ -318,8 +318,8 @@ test('server text takes the place of the unexpected-failure text, but not after 
   assert.deepEqual(moved.list(), [{ place: STATUS, text: 'Refused.' }]);
 });
 
-test('a failed Save of a preview shows next to its button, not in the status line, and goes with the next Save', () => {
-  const failures = sent('screens.apply', 'save');
+test('a failed Save shows next to its button, not in the status line, and goes with the next Save', () => {
+  const failures = sent('screens.save', 'save');
   failures.answer('a', ok);
   failures.result({ id: 'a', applied: false, failure: 'Not saved.' });
   assert.deepEqual(failures.list(), [{ place: 'save', text: 'Not saved.' }]);
@@ -327,8 +327,8 @@ test('a failed Save of a preview shows next to its button, not in the status lin
   assert.equal(shown(failures), 0);
 });
 
-test('the chat and Customize show their own results, but a lost connection is said for them too', () => {
-  const failures = sent('screens.preview');
+test('the chat shows its own results, but a lost connection is said for it too', () => {
+  const failures = sent('chat.send');
   failures.result({ id: 'a', applied: false, failure: 'Refused.' });
   assert.equal(shown(failures), 0);
   const lost = sent('chat.send');

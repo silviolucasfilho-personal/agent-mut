@@ -1,29 +1,147 @@
-// The fixtures of the owner's files are ones the app reads: each shows up where its reader is still there. When a
-// reader is removed, the same fixture must no longer show up, and its test here turns into that check.
+// What an owner still holds from features that are removed is neither shown nor restored, and the files under
+// `.agent-mut/views/custom/` are never opened, written or deleted.
 
 import assert from 'node:assert/strict';
+import fs, { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import { EDITOR_SURFACE } from '../src/agents/dashboard.ts';
+import * as commands from '../src/cli/commands.ts';
+import type { CommandContext } from '../src/cli/commands.ts';
+import { doctor } from '../src/cli/doctor.ts';
 import { Store } from '../src/core/store.ts';
+import { viewsDir } from '../src/core/views.ts';
 import { syncAll } from '../src/github/sync.ts';
-import { FakeGitHub, settle, tempProject, workspace } from './helpers.ts';
-import { CUSTOMIZATION_NAME, VIEWS_ISSUE_BODY, writeStoredCustomization } from './owner-files.ts';
+import { noopLangfuse } from '../src/langfuse.ts';
+import { createApp } from '../src/server.ts';
+import { FakeGitHub, FakeLlm, settle, tempProject, workspace } from './helpers.ts';
+import { CUSTOMIZATION_NAME, VIEWS_ISSUE_BODY, writeCustomization, writeStoredCustomization } from './owner-files.ts';
 
-test('the fixture of a stored customization is one the app shows', async () => {
+/** The calls of `node:fs` that open, write, move or delete a file or a folder. */
+const SYNC = ['readFileSync', 'readdirSync', 'opendirSync', 'openSync', 'writeFileSync', 'appendFileSync', 'truncateSync', 'copyFileSync', 'cpSync', 'renameSync', 'unlinkSync', 'rmSync', 'createReadStream', 'createWriteStream'] as const;
+const PROMISED = ['readFile', 'readdir', 'opendir', 'open', 'writeFile', 'appendFile', 'truncate', 'copyFile', 'cp', 'rename', 'unlink', 'rm'] as const;
+
+interface Spy {
+  calls: ReadonlyArray<{ arguments: unknown[] }>;
+  resetCalls(): void;
+}
+
+// By the end of the path: the temporary folder may also be named by its real path.
+const CUSTOM = join('.agent-mut', 'views', 'custom');
+
+/** Watches those calls; returns the ones so far that named something in the `custom` folder, and forgets them. */
+function watch(t: TestContext): () => string[] {
+  // Without an implementation the mock calls the function it replaces.
+  const watched = (object: object, name: string): Spy => t.mock.method(object as Record<string, () => void>, name).mock as unknown as Spy;
+  const spies = [
+    ...SYNC.map((name) => ({ name: name as string, spy: watched(fs, name) })),
+    ...PROMISED.map((name) => ({ name: `promises.${name}`, spy: watched(fs.promises, name) })),
+  ];
+  // The named imports of every module follow the watched functions.
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  return () => {
+    const found = spies.flatMap(({ name, spy }) =>
+      spy.calls.flatMap((call) => (call.arguments.slice(0, 2).some((value) => String(value).includes(CUSTOM)) ? [`${name} ${String(call.arguments[0])}`] : [])),
+    );
+    for (const { spy } of spies) spy.resetCalls();
+    return found;
+  };
+}
+
+/** Runs `work` without letting what it writes to stdout through, and returns that text. */
+async function output(work: () => Promise<unknown>): Promise<string> {
+  let out = '';
+  const write = process.stdout.write;
+  // Only strings are the command's: the test runner reports through the same stream in bytes.
+  process.stdout.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+    if (typeof chunk !== 'string') return Reflect.apply(write, process.stdout, [chunk, ...rest]) as boolean;
+    out += chunk;
+    return true;
+  }) as typeof process.stdout.write;
+  try {
+    await work();
+    return out;
+  } finally {
+    process.stdout.write = write;
+  }
+}
+
+test('the stored customization is not shown', async () => {
   const dir = tempProject();
   writeStoredCustomization(new Store(dir).dir);
   const { surfaces } = workspace({ dir });
   await settle();
-  assert.ok(JSON.stringify(surfaces.snapshot()).includes(CUSTOMIZATION_NAME));
+  const shown = JSON.stringify(surfaces.snapshot());
+  assert.match(shown, /board_tab/);
+  assert.ok(!shown.includes(CUSTOMIZATION_NAME));
 });
 
-test('the fixture of a views issue is one that a new workspace restores and shows', async () => {
+test('the customization files are never opened, stay as they were and cause no error: app start, render, sync, rebuild and doctor', async (t) => {
+  const dir = tempProject();
+  const state = new Store(dir).dir;
+  const spec = new Store(dir).createSpec({ title: 'Login' });
+  const folder = join(state, 'views', 'custom');
+  writeStoredCustomization(state);
+  writeCustomization(state, 'spec-editor', [{ op: 'hide', target: 'spec_body' }]);
+  // An empty one and a broken one, which earlier versions deleted and reported.
+  writeCustomization(state, 'archived', []);
+  fs.writeFileSync(join(folder, 'activity.json'), 'not JSON');
+  const names = readdirSync(folder).sort();
+  const contents = (): Buffer[] => names.map((name) => readFileSync(join(folder, name)));
+  const before = contents();
+
+  const touched = watch(t);
+  // The watch sees a read, so that an empty list below says something. One read may be seen as more than one call:
+  // `readFileSync` can open the file with `openSync`, which is watched too.
+  const board = join(folder, 'board.json');
+  readFileSync(board);
+  const seen = touched();
+  assert.ok(seen.includes(`readFileSync ${board}`), seen.join('\n'));
+  assert.ok(seen.every((call) => call.endsWith(` ${board}`)), seen.join('\n'));
+
+  const github = new FakeGitHub();
+  const app = createApp({ store: new Store(dir), llm: new FakeLlm(), github: undefined, langfuse: noopLangfuse });
+  await settle();
+  app.runtime.context.dashboard.openSpec(spec.id);
+  await settle();
+  const editor = JSON.stringify(app.surfaces.snapshot().find((message) => 'createSurface' in message && message.createSurface.surfaceId === EDITOR_SURFACE));
+  assert.match(editor, /"spec_body"/);
+  assert.ok(!JSON.stringify(app.surfaces.snapshot()).includes(CUSTOMIZATION_NAME));
+  assert.deepEqual(touched(), [], 'app start');
+
+  const context = (positionals: string[]): CommandContext =>
+    ({ values: {}, positionals, port: 1, store: new Store(dir), github, langfuse: noopLangfuse, safeLangfuse: () => noopLangfuse, langfuseReader: undefined, newLlm: () => new FakeLlm() }) as unknown as CommandContext;
+  for (const name of ['render', 'sync', 'rebuild'] as const) {
+    let code: number | undefined;
+    const out = await output(async () => (code = await commands[name](context([name]))));
+    assert.equal(code, 0, `${name}: ${out}`);
+    assert.ok(!out.includes(CUSTOMIZATION_NAME), name);
+    assert.deepEqual(touched(), [], name);
+  }
+
+  const report = await output(() => doctor({ cwd: dir, port: 1, noGithub: true, json: true }, { has: () => false }));
+  assert.match(report, /"name": ?"state"/);
+  assert.doesNotMatch(report, /custom/i);
+  assert.deepEqual(touched(), [], 'doctor');
+
+  assert.deepEqual(readdirSync(folder).sort(), names);
+  assert.deepEqual(contents(), before);
+  assert.deepEqual(new Store(dir).activity().filter((entry) => entry.agent === 'views' || entry.agent === 'screens'), []);
+});
+
+// No sync reads the views issue any more, so what it holds is not restored.
+test('the fixture of a views issue is neither restored nor shown in a new workspace', async () => {
   const github = new FakeGitHub();
   await github.createIssue({ title: 'agent-mut views', body: VIEWS_ISSUE_BODY, labels: ['agent-mut:views'] });
   const { store, surfaces } = workspace({ github });
-  await settle();
-  assert.ok(!JSON.stringify(surfaces.snapshot()).includes(CUSTOMIZATION_NAME));
-
   await syncAll(store, github, { restore: true });
   await settle();
-  assert.ok(JSON.stringify(surfaces.snapshot()).includes(CUSTOMIZATION_NAME));
+  assert.ok(!JSON.stringify(surfaces.snapshot()).includes(CUSTOMIZATION_NAME));
+  assert.equal(existsSync(viewsDir(store.dir)), false);
 });

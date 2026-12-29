@@ -48,7 +48,7 @@ const snapshot = (store: Store) =>
     }))
     .sort((a, b) => a.issue - b.issue);
 
-/** A shared workspace with a spec, an agent with a tool and a role, a view, a budget limit, a step, usage and a run. */
+/** A shared workspace with a spec, an agent with a tool and a role, a saved screen (not synced), a budget limit, a step, usage and a run. */
 async function whole() {
   const store = new Store(tempProject());
   const github = new FakeGitHub();
@@ -77,7 +77,6 @@ const everything = (store: Store) => ({
   specs: snapshot(store),
   flow: store.flow,
   agents: store.agents().map(({ name, description, instructions, tools, role }) => ({ name, description, instructions, tools, role })),
-  views: new ViewStore(viewsDir(store.dir)).shared().views,
   steps: store.steps().map((step) => (step.kind === 'step' ? { id: step.id, issue: step.issue, outcome: step.outcome, seconds: step.seconds, modelCalls: step.modelCalls } : step)),
   insights: (({ totals, perAgent }) => ({ totals, perAgent }))(insights(store.steps(), { now: Date.parse('2100-01-01') })),
   usage: store.allSpecs().map((spec) => [spec.issue, store.usage(spec.id)]),
@@ -208,7 +207,8 @@ test('a rebuild keeps what is only on this machine', async () => {
   store.saveRun({ ...store.getRun('r1')!, stopReason: 'only here' });
   store.log('sync', 'a line of this machine');
 
-  const kept = ['steps.jsonl', 'usage-carry.json', 'runs/r1.json', `chats/${store.currentChat}.json`];
+  const [screen] = new ViewStore(viewsDir(store.dir)).list();
+  const kept = ['steps.jsonl', 'usage-carry.json', 'runs/r1.json', `chats/${store.currentChat}.json`, `views/screens/${screen!.id}.json`];
   const before = kept.map((name) => readFileSync(file(name), 'utf8'));
   await syncAll(new Store(store.projectDir), github, { restore: true });
   assert.deepEqual(kept.map((name) => readFileSync(file(name), 'utf8')), before);

@@ -1,25 +1,35 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { surfacesOf } from '../src/a2ui/markdown.ts';
-import type { Component } from '../src/a2ui/protocol.ts';
 import type { Llm, LlmRequest, WorkResult } from '../src/agents/llm.ts';
-import { APP_SURFACE, ARCHIVE_SURFACE, CHAT_SURFACE, CUSTOM_MODALS, EDITOR_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE, RUN_REPORT_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, ANSWER_SURFACE } from '../src/agents/dashboard.ts';
-import { CUSTOM_TABS } from '../src/agents/views/custom.ts';
+import { APP_SURFACE, ARCHIVE_SURFACE, CHAT_SURFACE, EDITOR_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE, RUN_REPORT_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, ANSWER_SURFACE } from '../src/agents/dashboard.ts';
 import { healthComponents, treeComponents } from '../src/agents/views/panels.ts';
-import { screenOf } from '../src/core/customize.ts';
-import { dataTarget } from '../src/core/dataview.ts';
 import { Store } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
 import { forgetSent, listFields, merge, readPage, sentValues } from '../web/fields.js';
 import { getPointer } from '../web/redraw.js';
+import { windowIdOf } from '../web/window-id.js';
 import { anyProgram, settle, tempProject, workspace } from './helpers.ts';
 
-// Every screen with Customize, through the actions and with fixed model answers: the 10 tabs, the 9 modals and a
-// saved screen.
+// The form fields of every server-drawn screen (the tabs, the modals and a saved screen), and what becomes of typed
+// text and of an action's answer.
+
+const TABS = ['Board', 'Flow', 'Agents', 'Activity', 'Steps', 'Archived', 'Dependencies', 'Insights', 'Screens', 'Files'];
+const MODALS = [
+  { id: 'spec-editor', surface: EDITOR_SURFACE },
+  { id: 'answers', surface: ANSWER_SURFACE },
+  { id: 'chat', surface: CHAT_SURFACE },
+  { id: 'trace-tree', surface: TRACE_TREE_SURFACE },
+  { id: 'health', surface: HEALTH_SURFACE },
+  { id: 'settings', surface: SETTINGS_SURFACE },
+  { id: 'run-report', surface: RUN_REPORT_SURFACE },
+  { id: 'archive', surface: ARCHIVE_SURFACE },
+  { id: 'langfuse', surface: LANGFUSE_SURFACE },
+];
 
 class AnswerLlm implements Llm {
   readonly name = 'fixed';
-  answer: unknown = { changes: [] };
+  answer: unknown = { reply: 'ok', operations: [] };
   async json(_request: LlmRequest): Promise<unknown> {
     return structuredClone(this.answer);
   }
@@ -30,7 +40,6 @@ class AnswerLlm implements Llm {
 
 interface Screen {
   id: string;
-  root: string;
   surface: string;
   /** The title of the tab, for a tab. */
   tab?: string;
@@ -38,8 +47,7 @@ interface Screen {
 }
 
 async function fixture() {
-  const model = new AnswerLlm();
-  const space = workspace({ llm: model });
+  const space = workspace({ llm: new AnswerLlm() });
   const { store, dashboard, surfaces, act } = space;
   dashboard.setAdmin(true);
   const spec = store.createSpec({ title: 'Login', body: 'Body' });
@@ -79,11 +87,10 @@ async function fixture() {
   };
   let savedSurface = '';
   const screens: Screen[] = [
-    ...CUSTOM_TABS.map((tab) => ({ id: tab.id, root: tab.root, surface: APP_SURFACE, tab: tab.title, open: () => undefined })),
-    ...CUSTOM_MODALS.map((modal) => ({ id: modal.id, root: modal.root, surface: modal.surface, open: openers[modal.surface]! })),
+    ...TABS.map((title) => ({ id: title.toLowerCase(), surface: APP_SURFACE, tab: title, open: () => undefined })),
+    ...MODALS.map((modal) => ({ ...modal, open: openers[modal.surface]! })),
     {
       id: `saved-${saved.id}`,
-      root: 'root',
       get surface() {
         return savedSurface;
       },
@@ -94,18 +101,12 @@ async function fixture() {
     },
   ];
   const view = (surface: string) => surfacesOf(surfaces.snapshot()).find((one) => one.surfaceId === surface)!;
-  return { ...space, model, screens, view };
+  return { ...space, screens, view };
 }
 
-test('the fixture holds every screen with Customize', async () => {
-  const { screens } = await fixture();
-  assert.equal(CUSTOM_TABS.length, 10);
-  assert.equal(CUSTOM_MODALS.length, 9);
-  assert.equal(screens.length, 20);
-});
-
-test('the field keys are unique and the same between two renders on every screen with Customize', async () => {
+test('the field keys are unique and the same between two renders on every screen', async () => {
   const { screens, view, store } = await fixture();
+  assert.equal(screens.length, 20);
   const keysOf = (screen: Screen): string[] => {
     const { components, dataModel } = view(screen.surface);
     const tabs = components.find((component) => component.id === 'main_tabs')?.tabs as unknown as Array<{ title: string }> | undefined;
@@ -152,8 +153,8 @@ test('the field keys are unique and the same between two renders on every screen
   }
 });
 
-test('a refused submit keeps the typed text when Customize rewrites the data; an applied one shows the server value', async () => {
-  const { view, runtime, act, store } = await fixture();
+test('a refused submit keeps the typed text over a redraw; an applied one shows the server value', async () => {
+  const { view, runtime, store } = await fixture();
   const drawn = () => {
     const { components, dataModel } = view(APP_SURFACE);
     const tabs = components.find((component) => component.id === 'main_tabs')!.tabs as unknown as Array<{ title: string }>;
@@ -186,14 +187,12 @@ test('a refused submit keeps the typed text when Customize rewrites the data; an
 
   const refused = await press('flow_add_button', columns);
   assert.equal(refused.applied, false);
-  await act('screens.customize', { screen: 'flow' });
+  store.createSpec({ title: 'Another' });
   await settle();
   page = merge(page.record, page.values, drawn().fields);
   assert.equal(page.values[key], '  Typed  ');
   assert.notEqual(original, '  Typed  ');
 
-  await act('screens.discard');
-  await settle();
   const record = readPage(page.record, page.values);
   const saved = await press('flow_save_button', columns);
   assert.equal(saved.applied, true);
@@ -257,19 +256,6 @@ test('a refusal that does not throw is answered as not applied, and an accepted 
   assert.deepEqual(answers, [false, false, true]);
 });
 
-test('the preview banner is sent before the viewed data, so no frame between them is a normal render', async () => {
-  const { surfaces, model, act } = await fixture();
-  model.answer = { changes: [{ op: 'set', target: 'flow_new_title', props: { label: 'Changed' } }] };
-  await act('screens.customize', { screen: 'flow' });
-  await settle();
-  const messages: string[] = [];
-  surfaces.on('message', (message) => messages.push(JSON.stringify(message)));
-  await act('screens.preview', { screen: 'flow', request: 'hide it' });
-  const banner = messages.findIndex((message) => message.includes('sys_flow_customize_banner'));
-  const data = messages.findIndex((message) => message.includes('"path":"/flow"'));
-  assert.ok(banner >= 0 && data > banner, `banner at ${banner}, data at ${data}`);
-});
-
 test('an action with an id is answered on the stream with whether it was applied', async (t) => {
   const app = createApp({ store: new Store(tempProject()), llm: new AnswerLlm(), github: undefined, lookup: anyProgram });
   await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
@@ -291,37 +277,28 @@ test('an action with an id is answered on the stream with whether it was applied
   assert.match(text, /"actionResult":\{"id":"two","applied":true\}/);
 });
 
-test('every hide, set and filter on every screen ends in a visible change or a worded refusal', async () => {
-  const { screens, view, model, act, dashboard } = await fixture();
-  for (const screen of screens) {
-    await screen.open();
-    await settle();
-    const { parts, lists } = dashboard.screenDescription(screen.id);
-    const shown = parts.filter((part) => part.state === 'shown' && part.id !== screen.root);
-    assert.ok(shown.length > 0, `${screen.id} has a part to change`);
-    const named = shown.find((part) => ['TextField', 'CheckBox', 'ChoicePicker', 'Text'].includes(part.kind));
-    const list = lists[0]?.id ?? screen.root;
-    const operations = {
-      hide: { op: 'hide', target: shown[0]!.id },
-      set: named ? { op: 'set', target: named.id, props: named.kind === 'Text' ? { text: 'Changed' } : { label: 'Changed' } } : { op: 'set', target: screen.root, props: { justify: 'center' } },
-      filter: { op: 'data', target: list, prop: dataTarget(list)?.prop ?? 'children', view: { filter: { field: 'title', op: 'eq', value: 'nothing has this title' } } },
+test('the window id is kept over a reload, and a duplicated tab gets its own', () => {
+  // A tab: its sessionStorage, and the listeners of the page that is loaded in it.
+  const tab = (copied: Iterable<[string, string]> = []) => {
+    const stored = new Map(copied);
+    const listeners = new Map<string, () => void>();
+    const win = {
+      sessionStorage: {
+        getItem: (key: string) => stored.get(key) ?? null,
+        setItem: (key: string, value: string) => void stored.set(key, value),
+        removeItem: (key: string) => void stored.delete(key),
+      },
+      addEventListener: (type: string, listener: () => void) => void listeners.set(type, listener),
     };
-    const key = screen.id.replace(/-/g, '_');
-    for (const [name, operation] of Object.entries(operations)) {
-      const at = `${screen.id}: ${name}`;
-      model.answer = { changes: [operation] };
-      await act('screens.customize', { screen: screen.id });
-      await act('screens.preview', { screen: screen.id, request: `${name} it` });
-      // Only what is on the screen now: the app keeps the components of earlier renders.
-      const components: Component[] = screenOf(view(screen.surface).components, 'root');
-      const textOf = (id: string): string => String(components.find((component) => component.id === id)?.text ?? '');
-      if (components.some((component) => component.id === `sys_${key}_customize_banner`)) {
-        const line = textOf(`sys_${key}_customize_line_1`);
-        assert.ok(line !== '' && !line.endsWith('(no visible effect right now)'), `${at}: ${line}`);
-      } else {
-        assert.match(textOf(`sys_${key}_customize_answer`), /^(Nothing was changed[.:]|The request was refused\.|The screen .*could not be built\.) \S/, at);
-      }
-      await act('screens.discard');
-    }
-  }
+    return { stored, win, fire: (type: string) => listeners.get(type)?.() };
+  };
+  const original = tab();
+  const id = windowIdOf(original.win);
+  assert.notEqual(windowIdOf(tab(original.stored).win), id);
+  original.fire('pagehide');
+  assert.equal(windowIdOf(original.win), id);
+  // Left and shown again without a load (the back/forward cache): a duplicate still gets its own.
+  original.fire('pagehide');
+  original.fire('pageshow');
+  assert.notEqual(windowIdOf(tab(original.stored).win), id);
 });

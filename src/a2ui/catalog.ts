@@ -156,7 +156,7 @@ function isObject(value: unknown): value is Record<string, Json> {
 
 /**
  * The problems of the optional `view` of a component (filter, sort, limit of the specs it lists), checked with the
- * validator of the customizations: an unknown field or operator is a problem. A component without a view has none.
+ * validator of data views: an unknown field or operator is a problem. A component without a view has none.
  */
 function viewProblems(component: Component): string[] {
   if (component.view === undefined) return [];

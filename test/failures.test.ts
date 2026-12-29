@@ -7,7 +7,6 @@ import { validateComponents } from '../src/a2ui/catalog.ts';
 import { AnthropicApi } from '../src/agents/anthropic-api.ts';
 import type { ApiClient } from '../src/agents/anthropic-api.ts';
 import { ClaudeCli, runPi } from '../src/agents/llm.ts';
-import { validateChanges } from '../src/core/customize.ts';
 import { FIELDS, validateView } from '../src/core/dataview.ts';
 import {
   GENERAL_REASON,
@@ -112,23 +111,8 @@ const REASONS: Array<[string, string]> = [
   ['"gte" works on number and date fields, and title is text', 'Comparing by size works only on numbers and dates.'],
   ['"in" on title needs a list of 1 to 50 text values', 'A filter that matches several values needs a list of suitable values.'],
   ['the value for cost must be a number value', 'A filter compares with a value of the wrong type.'],
-  ['the changes must be a list', 'The changes could not be read.'],
-  ['there are more than 200 changes', 'There are too many changes at once.'],
-  ['change 1: the operation must be one of hide, show, move, set, add, data', 'A change asks for something that is not supported.'],
-  ['change 1: target must be a component id', 'A change does not say which part of the screen it is for.'],
-  ['change 1: parent must be a component id', 'A change does not say which part of the screen it is for.'],
-  ['change 1: the controls "sys_reset" cannot be changed', 'The controls of agent-mut cannot be changed.'],
   ['the file is not valid JSON', 'Its file could not be read.'],
   ['the file holds no screen', 'Its file holds no screen.'],
-  ['change 1: index must be a whole number, 0 or more', 'A change does not say a valid position.'],
-  ['change 1: a component cannot be moved into itself', 'A part cannot be moved into itself.'],
-  ['change 1: props must say what to set', 'A change does not say what to set.'],
-  ['change 1: "action" cannot be set (only text, label and style properties)', 'Only texts, labels and style can be set.'],
-  ['change 1: "text" must be plain text, a number or true/false, not a binding', 'A new value must be plain text, a number, or yes or no.'],
-  ['change 1: the added component "s12_row" must have an id starting with "user_"', 'An added part has a name that is not allowed.'],
-  ['change 1: "steps_rows" shows its data through "children"', 'A change to how a list is shown names the wrong part of that list.'],
-  ['change 1: "s12_row" cannot show a data view (only the lists and trees)', 'That part of the screen cannot be filtered or sorted.'],
-  ['the moves of "s12_row" make a cycle', 'The moves would put parts of the screen inside each other.'],
 ];
 
 /** Every variant of every constructor, for one outcome. */
@@ -138,7 +122,7 @@ function variants(changed: Changed): Failure[] {
     ...reasons.map((reason) => refusedRequest(changed, { reason })),
     refusedRequest(changed, { unknownAction: true }),
     ...[undefined, 'Specs table'].flatMap((name) => reasons.map((reason) => invalidScreen(changed, { name, reason }))),
-    ...(['screen', 'flow column', 'preview', 'run'] as const).flatMap((item) => [missingItem(changed, item), missingItem(changed, item, 'Review')]),
+    ...(['screen', 'flow column', 'run'] as const).flatMap((item) => [missingItem(changed, item), missingItem(changed, item, 'Review')]),
     modelTimeout(changed, 300_000),
     modelTimeout(changed, 30_000),
     modelTimeout(changed),
@@ -297,7 +281,6 @@ test('each validator reason is put in plain words', () => {
     assert.doesNotMatch(sentence, RAW);
   }
   assert.deepEqual(translateReason('"s12_row": view: each sort needs a field'), { sentence: 'Each sort needs a value to sort by.' });
-  assert.deepEqual(translateReason('change 2: unknown field "size" (use: title)'), { sentence: 'The list has no value of that name to filter or sort by.' });
 });
 
 test('the reasons that the validators give now are recognised', () => {
@@ -308,7 +291,6 @@ test('the reasons that the validators give now are recognised', () => {
     ...validateView({ group: 1, limit: -1, withNeighbors: 1, sort: [{}], filter: { all: [] } }, FIELDS.spec),
     ...validateView({ filter: { field: 'title', op: 'like' } }, FIELDS.spec),
     ...validateView({ filter: { field: 'title', op: 'gt', value: 1 } }, FIELDS.spec),
-    ...validateChanges([{ op: 'nope' }, { op: 'move', target: 'a', parent: 'a' }, { op: 'set', target: 'sys_x', props: {} }, { op: 'data', target: 'gone' }]),
   ];
   assert.ok(reasons.length > 15);
   for (const reason of reasons) assert.equal(translateReason(reason).raw, undefined, reason);

@@ -1,6 +1,5 @@
 // The panels beside the board as Markdown (chat, trace tree, Health, settings, run report, archive confirmation and
 // Langfuse), from what the running workspace holds of each. The Spec panel and the answer form are in spec.ts.
-// Stored customizations are not applied.
 
 import type { providerChoices } from '../agents/assistant-setting.ts';
 import { TRACE_OUTCOMES } from '../agents/views/data.ts';

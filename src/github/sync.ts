@@ -2,7 +2,7 @@
 //   spec   <-> an issue labelled `spec`; its column is the label `flow:<column id>`
 //   flow   <-> one issue labelled `agent-mut:flow` with the definition in a JSON block
 //   agent  <-> an issue labelled `agent-mut:agent` with the whole agent (see `agent-issue.ts`)
-//   views  <-> one issue labelled `agent-mut:views` with the saved screens and customizations (see `views-issue.ts`)
+// Saved screens are not synced: an issue labelled `agent-mut:views` is never read or written.
 // A local change that has not been shared yet (dirty) wins over the remote copy, except for a spec's title and body:
 // those are compared with what was last seen of each side, and an edit of both is a conflict (see `core/conflict.ts`).
 // An agent's tools, role and interface are shared too, and like the rest only an admin's edit of them is applied.
@@ -16,7 +16,6 @@ import { BUS_LABEL, TASK_LABEL, parseStepComment } from '../bus/marker.ts';
 import { flushOutbox, outboxProblem } from './outbox.ts';
 import { refreshSteps } from './step-cache.ts';
 import { RUN_LABEL, refreshRuns } from './run-issue.ts';
-import { VIEWS_LABEL, syncViews } from './views-issue.ts';
 import { compare, judge, mark, pulledOver, pushedAs, sameAsStamp, seenAs, stamp, textHash } from '../core/conflict.ts';
 import { encodeJson, keepLocal, stripLocalPaths } from '../core/local-paths.ts';
 import { PlainRefusal, Refusal, UnsettledRefusal } from '../core/refusal.ts';
@@ -44,6 +43,8 @@ import type { Limits } from '../core/budget.ts';
 
 export const FLOW_ISSUE_LABEL = 'agent-mut:flow';
 export const AGENT_ISSUE_LABEL = 'agent-mut:agent';
+/** The label of the views issue that earlier versions wrote. It stays as it is on GitHub, and is never a spec. */
+const VIEWS_LABEL = 'agent-mut:views';
 
 export interface SyncReport {
   pulled: number;
@@ -257,7 +258,7 @@ async function editedByAdmin(store: Store, github: GitHub, issue: Issue, kind: '
 }
 
 /** Why the last edit of an issue is not taken, noted once in the activity log; undefined when an admin made it. */
-async function editRefusal(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent' | 'views'): Promise<string | undefined> {
+async function editRefusal(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent'): Promise<string | undefined> {
   let editor: string | undefined;
   let problem: string | undefined;
   try {
@@ -1207,15 +1208,6 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     );
     await syncAgents(store, github, report, recreate);
     if (options.instructions) await copyAgentInstructions(store, github, report, options.instructions);
-    try {
-      const views = await syncViews(store, github, (issue) => editRefusal(store, github, issue, 'views'));
-      report.pulled += views.pulled;
-      report.pushed += views.pushed;
-      report.notes.push(...views.problems);
-    } catch (error) {
-      // Views may have been pulled before the failure.
-      report.notes.push(`The views were not synced: ${syncText(error)}`);
-    }
     await syncSpecs(store, github, report, options.keep ?? (() => false), changes);
     // After the specs: a step of a spec shared just now has its issue.
     const outbox = await flushOutbox(store, github);

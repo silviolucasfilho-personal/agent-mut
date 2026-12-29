@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
-import { REQUEST_LABEL } from '../src/agents/views/custom.ts';
 import { applyUpdate, createRedrawQueue, deepEqual, getPointer, keep } from '../web/redraw.js';
 import type { SurfaceState } from '../web/redraw.js';
 import { settle, workspace } from './helpers.ts';
@@ -88,8 +87,6 @@ test('deepEqual compares JSON values', () => {
 interface Drawn {
   tab: string;
   graph: unknown;
-  customize: Record<string, unknown> | undefined;
-  requestField: boolean;
 }
 
 /** A browser's copy of the app surface, fed with the messages of a real workspace. */
@@ -116,12 +113,9 @@ function browser(space: ReturnType<typeof workspace>) {
     const edges = pointer(graph.edges);
     // As the renderer's DependencyGraph: the same stamp, and a layout only inside `build`.
     const node = keep(app.ui, 'graph|dependencies', JSON.stringify([nodes, edges, graph.action ?? null]), () => ({ layout: ++layouts }));
-    const all = [...app.components.values()];
     drawn.push({
       tab: (app.ui.get('tabs') as string | undefined) ?? 'board',
       graph: node,
-      customize: all.find((component) => component.id === 'sys_dependencies_customize_open'),
-      requestField: all.some((component) => component.label === REQUEST_LABEL),
     });
   };
   const queue = createRedrawQueue<typeof app>({
@@ -266,23 +260,21 @@ test('on Dependencies the graph is laid out again for a change of the graph only
   assert.equal(page.layouts(), 2);
 });
 
-test('Customize on the Dependencies tab sends screens.customize for that screen and the request field appears', async () => {
+test('on the Dependencies tab, what an action changes is drawn after the press is released', async () => {
   const { space } = await graphWorkspace();
   await settle();
   const page = browser(space);
   page.selectTab('dependencies');
-  const control = page.drawn.at(-1)!.customize!;
-  const event = (control.action as { event: { name: string; context: Record<string, unknown> } }).event;
-  assert.equal(event.name, 'screens.customize');
-  assert.deepEqual(event.context, { screen: 'dependencies' });
-  assert.equal(page.drawn.at(-1)!.requestField, false);
+  assert.equal(page.layouts(), 1);
   // The press holds the redraws; the answer arrives; the release lets the one redraw through.
   page.queue.pressStart();
-  await space.runtime.dispatch({ name: event.name, context: event.context, surfaceId: APP_SURFACE, sourceComponentId: String(control.id) });
+  await space.act('spec.create', { title: 'Gamma' });
   await settle();
+  page.runFrame();
+  assert.equal(page.layouts(), 1);
   page.queue.pressEnd();
   page.runTimers();
   page.runFrame();
   assert.equal(page.drawn.at(-1)!.tab, 'dependencies');
-  assert.equal(page.drawn.at(-1)!.requestField, true);
+  assert.equal(page.layouts(), 2);
 });

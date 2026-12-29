@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { test } from 'node:test';
-import { CHAT_STOPPED } from '../src/agents/chat.ts';
+import { CHAT_STOPPED, NO_CUSTOMIZE } from '../src/agents/chat.ts';
 import { LOOP_HELP, NEW_CONVERSATION, formatAnswer, formatFailure, localChat, runChatLoop, sendOnce } from '../src/cli/chat.ts';
 import type { ChatClient } from '../src/cli/chat.ts';
 import { refusedRequest, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
@@ -184,19 +184,21 @@ test('in the loop /help lists the commands, empty lines and unknown / commands a
   assert.deepEqual(store.chatMessages().map((m) => m.text), ['Fails?', failure, 'Works?', 'Recovered.']);
 });
 
-test('a model failure after a refused Customize change prints both failures and the Try again line', async () => {
+test('a request to customize a screen prints that screens can no longer be customized, without a model call', async () => {
   const store = new Store(tempProject());
-  const customized = { kind: 'both', changes: [{ op: 'hide', target: 'nowhere' }], workspace: { areas: ['flow'], request: 'add a column QA' } };
-  const app = createApp({ store, llm: new FakeLlm([customized, { reply: '' }]), github: undefined, lookup: anyProgram });
+  const llm = new FakeLlm();
+  const app = createApp({ store, llm, github: undefined, lookup: anyProgram });
   await app.runtime.dispatch({ name: 'chat.context', context: { tab: 'Screens' } });
+  const out = sink();
   const err = sink();
-  // With an origin, as in a running workspace: the failure is read from the status line.
-  assert.equal(await store.withOrigin('cli', () => sendOnce(localChat(app), 'hide the help and add a column QA here', {}, sink().stream, err.stream)), 1);
-  const stored = store.chatMessages().at(-1)!.text;
-  const [refusal, failure] = stored.split('\n\n');
-  assert.match(refusal!, /^The request was refused\./);
-  assert.equal(failure, unreadableAnswer({ outcome: 'nothing' }).text);
-  assert.equal(err.text(), `${stored}\n[Try again → \`agent-mut act chat.retry\`]\n`);
+  // With an origin, as in a running workspace.
+  assert.equal(await store.withOrigin('cli', () => sendOnce(localChat(app), 'hide the help and add a column QA here', {}, out.stream, err.stream)), 0);
+  assert.ok(out.text().includes(NO_CUSTOMIZE), out.text());
+  assert.equal(err.text(), '');
+  const named = sink();
+  assert.equal(await store.withOrigin('cli', () => sendOnce(localChat(app), 'Customize the board: hide the iteration row', {}, named.stream, err.stream)), 0);
+  assert.ok(named.text().includes(NO_CUSTOMIZE), named.text());
+  assert.equal(llm.requests.length, 0);
 });
 
 test('the loop started fresh prints no earlier message and talks in a new conversation', async () => {

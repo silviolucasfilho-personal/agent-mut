@@ -52,10 +52,7 @@ export function configOf(store: Store, env: NodeJS.ProcessEnv = process.env): Pl
       ]),
     ),
     settings: { assistant: store.assistantSetting(), autoSync: store.autoSync, secrets },
-    views: {
-      screens: new ViewStore(viewsDir(store.dir)).list().map(({ id, name, source, savedAt }) => ({ id, name, source, savedAt })),
-      customizations: new ViewStore(viewsDir(store.dir)).customizations(),
-    },
+    views: { screens: new ViewStore(viewsDir(store.dir)).list().map(({ id, name, source, savedAt }) => ({ id, name, source, savedAt })) },
   };
   return hideSecrets(config, env) as Plain;
 }

@@ -11,7 +11,6 @@ is a cache that can be rebuilt from them, plus the few things that stay on one m
 | Spec | One issue labelled `spec`. Title and text are the issue's; the column is the label `flow:<column id>`; "human needed" is the label `human needed`. | The reason and questions of a mark, the dependencies and the completion time are in a hidden block of the body. A closed issue is in the closing column; one closed as "not planned" is archived. |
 | Flow | The open issue labelled `agent-mut:flow`, as a JSON block: columns, rules, budgets, checks, guardrails and the Project's number. | With several, the lowest number. Only an admin's edit is applied. |
 | Agent | One issue labelled `agent-mut:agent` per agent, with its instructions and settings. | Only an admin's edit is applied. Langfuse never overrides the issue: it gets a copy of the instructions, and the agent runs on its own. |
-| Views | The open issue labelled `agent-mut:views` (the lowest number): saved screens and customizations. | Only an admin's workspace writes it, and only an admin's edit is applied. |
 | Steps | One comment per finished step, on the spec's issue. A step of a spec with no issue goes on its run's issue, or on the spec's issue once it has one. | Records of budget use are comments too. The step of a delegated task with no spec is on the bus issue. |
 | Runs | One issue per run, labelled `agent-mut:run`, closed when the run ends. | No spec, and not on the Project. |
 | Peers | One comment per peer on the bus issue (the open issue labelled `agent-mut:bus`, the lowest number). | Edited as a heartbeat. |
@@ -21,7 +20,8 @@ is a cache that can be rebuilt from them, plus the few things that stay on one m
 | Tasks | Split tasks: sub-issues labelled `agent-mut:task` (without sub-issues, a task list in the spec's text), with the split and the states as comments on the spec's issue. Delegated tasks: comments on the bus issue. | Neither is a spec. |
 | Project fields | The GitHub Project's **Status** (one option per column) and **Human needed**. | The Project mirrors the board. A card moved there moves the spec; Human needed only shows the label and is never read back. |
 
-The bus issue and the run, task and views issues are never specs, even with the label `spec`.
+The bus issue and the run and task issues are never specs, even with the label `spec`. Nor is an issue labelled
+`agent-mut:views`, which earlier versions wrote: it is never read or written now.
 
 ## Markers
 
@@ -48,8 +48,7 @@ open. A damaged block or one of an unknown version is kept as it is, and the loc
 
 An agent issue without this marker has the old format: one JSON block with the name and instructions.
 
-**Flow**: the first ` ```json ` block of the flow issue. **Views**: the line `<!-- agent-mut:views -->`, then one
-` ```json ` block per view, `{"view":"screen/<id>","content":{…}}` or `custom/<tab>`.
+**Flow**: the first ` ```json ` block of the flow issue.
 
 **Step**, a whole comment: the record, then one line for people.
 
@@ -100,7 +99,8 @@ posts nothing twice. `agent-mut doctor` lists what is not shared yet.
 | `meta.json`, the usage carry-over | Choices and counters of this machine, such as the provider of the Ask box. |
 | `bus/` | A cache of comments, what was read, the command-line peer id and ends that failed and are tried again. |
 | Checkouts (`worktrees/`, `sessions/`) | Work on this machine's clone. |
-| Sync state (in the specs and views) | What was last seen of GitHub, changes not yet shared and conflict copies. |
+| Sync state (in the specs) | What was last seen of GitHub, changes not yet shared and conflict copies. |
+| `views/` | Saved screens. They are not synced. |
 
 API keys and tokens come from the environment or `gh`; agent-mut does not post them on purpose.
 
@@ -123,7 +123,7 @@ reason, no step messages and no commands. The same kind of text reaches GitHub b
 
 Also posted:
 
-- specs, the flow (with the declared check commands), agents (with their instructions) and views;
+- specs, the flow (with the declared check commands) and agents (with their instructions);
 - the peer comment, with the harness, the host name and the agent name; claims and leases, with the leased paths;
 - the step records, with the title, agent, harness and, for work by a session, `peer` and `host`;
 - the run issues (host, process number, times, state, totals, specs);
@@ -158,7 +158,7 @@ Outside a code block, GitHub's Markdown does not show `<tmp>`.
 
 What is on this machine keeps the full text. A sync compares local text in its replaced form with what GitHub holds, so
 a difference that is only the replacement posts nothing and overwrites nothing. A pull decides this field by field (a
-title, a body, an agent's description or instructions, each string of the flow or of a view): what somebody edited on
+title, a body, an agent's description or instructions, each string of the flow): what somebody edited on
 GitHub is pulled, with the replaced paths it holds, and the other fields keep their full text. Comments posted before
 are not rewritten; `agent-mut local-paths` lists those that hold a local path of this machine.
 
@@ -172,13 +172,12 @@ are not rewritten; `agent-mut local-paths` lists those that hold a local path of
   10. The inbox asks GitHub at most every 10 seconds and waits at most 60.
 - **500 issues per label.** A sync lists at most 500 issues of a label; for specs that count includes closed ones. At
   most 200 open pull requests are read.
-- **Sizes.** A message or delegated request has at most 8,000 characters; views must fit in one issue body (65,536
-  characters), and a run record that does not is cut.
+- **Sizes.** A message or delegated request has at most 8,000 characters; a run record that does not fit in one issue
+  body (65,536 characters) is cut.
 
 Known limits:
 
 - The names real MCP clients send are not verified, so a session may not match its harness.
 - A machine on an older agent-mut ignores `external`.
-- Two admin machines syncing views at the same moment can drop each other's new view.
 - A running step's usage is invisible to other processes until it ends.
 - A Build step in parallel with a delegated task on the same spec can pass the spec limit by one run.

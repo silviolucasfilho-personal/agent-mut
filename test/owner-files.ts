@@ -12,14 +12,17 @@ const customization = {
   changes: [{ op: 'add', parent: 'board_tab', index: 0, components: [{ id: 'user_teal_heron', component: 'Text', text: CUSTOMIZATION_NAME }] }],
 };
 
-/** Writes the stored customization into `stateDir` (`.agent-mut`), and returns its path. */
-export function writeStoredCustomization(stateDir: string): string {
+/** Writes a stored customization of the screen `screenId` into `stateDir` (`.agent-mut`), and returns its path. */
+export function writeCustomization(stateDir: string, screenId: string, changes: unknown[]): string {
   const dir = join(stateDir, 'views', 'custom');
   mkdirSync(dir, { recursive: true });
-  const path = join(dir, `${customization.screenId}.json`);
-  writeFileSync(path, JSON.stringify(customization, null, 2) + '\n');
+  const path = join(dir, `${screenId}.json`);
+  writeFileSync(path, JSON.stringify({ screenId, changes }, null, 2) + '\n');
   return path;
 }
+
+/** Writes the stored customization into `stateDir` (`.agent-mut`), and returns its path. */
+export const writeStoredCustomization = (stateDir: string): string => writeCustomization(stateDir, customization.screenId, customization.changes);
 
 /** The body of a views issue that holds the customization; the issue has the label `agent-mut:views`. */
 export const VIEWS_ISSUE_BODY = [

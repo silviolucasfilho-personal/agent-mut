@@ -27,14 +27,13 @@ export function listFields(
   data: unknown,
   surfaceId: string,
   activeTab?: (at: string) => number,
-): { fields: Field[]; preview: boolean };
+): { fields: Field[] };
 export function readPage(record: FieldRecord, current: FieldValues): FieldRecord;
 export function merge(
   record: FieldRecord,
   current: FieldValues,
   fields: Array<{ key: string; value: FieldValue; pointer: string; tab?: string }>,
-  options?: { temporary?: boolean },
-): { values: FieldValues; record: FieldRecord };
+):{ values: FieldValues; record: FieldRecord };
 export function forget(record: FieldRecord, keys: string[]): { values: FieldValues; record: FieldRecord };
 export function leaveTab(record: FieldRecord, tab: string): FieldRecord;
 export function submittedPaths(action: unknown, scope: string): string[];

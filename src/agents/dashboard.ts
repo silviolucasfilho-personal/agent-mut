@@ -1,7 +1,6 @@
 // The dashboard agent generates the interface as A2UI: it turns the flow, the specs
 // and the agents into components and a data model, and keeps them up to date.
 
-import { isDeepStrictEqual } from 'node:util';
 import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
@@ -20,21 +19,10 @@ import { appComponents } from './views/app.ts';
 import { NO_FILES, answerState, chatPanelState, clockTime, specState } from './views/state.ts';
 import type { ChatPanelState, TracesState } from './views/state.ts';
 import type { HeldInterface, PanelState } from '../markdown/interface.ts';
-import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customizeScreen } from './views/custom.ts';
-import type { CustomScreen, CustomizeReply, CustomizeSession } from './views/custom.ts';
-import { applyChanges, resolveShows } from '../core/customize.ts';
 import { screenMessage, screenProblems } from '../core/screen-check.ts';
-import { addedDataProblem, cannotDoReasons, describeScreen, evaluate, leftOutOf, nothingChanged, outcomeOf, refusalOf } from './customize-eval.ts';
-import { FailureError, invalidScreen, missingItem, refusedRequest, translateReason } from '../core/failures.ts';
-import type { Failure } from '../core/failures.ts';
+import { FailureError, invalidScreen, refusedRequest, translateReason } from '../core/failures.ts';
 import { Refusal } from '../core/refusal.ts';
-import type { EvalScreen, Outcome, ScreenDescription } from './customize-eval.ts';
-import { BOARD_COLUMN_PREFIX, FIELDS, activeViews, applyView } from '../core/dataview.ts';
-import type { CannotDo, Change } from '../core/customize.ts';
-import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, traceView, screenFields, agentData, archivedData, boardData, commentData, conflictData, damagedData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData, VIEW_LINE_SCREENS, viewLines, viewTraceRows, historyRowFields, rowCount, traceRowFields, treeCount } from './views/data.ts';
-import type { ViewCount } from './views/data.ts';
-import type { DataView } from '../core/dataview.ts';
-import { specHistory } from '../core/specHistory.ts';
+import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, agentData, archivedData, boardData, commentData, conflictData, damagedData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
 import type { ActivityView } from './views/data.ts';
@@ -44,12 +32,11 @@ import type { EditorDeps } from './views/panels.ts';
 import { ACTIVITY_PAGE, agentNames } from '../core/activity.ts';
 import { MAX_LOG } from '../core/store.ts';
 import { insights } from '../core/insights.ts';
-import { DEFAULT_PERIOD, insightsData, insightsRows, periodSince } from './views/insights.ts';
-import type { Insights } from '../core/insights.ts';
+import { DEFAULT_PERIOD, insightsData, periodSince } from './views/insights.ts';
 import { DEFAULT_DONE_MODE } from '../core/doneFilter.ts';
 import type { DoneMode } from '../core/doneFilter.ts';
 import type { Period } from './views/insights.ts';
-import { ViewStore, noSavedScreen, savedAtLabel, screenProblem, sourceLabel, unopenableFailure, unopenableScreen, viewsDir } from '../core/views.ts';
+import { ViewStore, noSavedScreen, savedAtLabel, sourceLabel, unopenableFailure, unopenableScreen, viewsDir } from '../core/views.ts';
 import { SAVE_SCREEN_ACTION } from './actions/screen.ts';
 import type { ScreenEntry, ScreenSource } from '../core/views.ts';
 
@@ -64,32 +51,13 @@ export const ANSWER_SURFACE = 'spec_answers';
 export const PANEL_NOT_OPEN = 'The panel of that spec is not open.';
 export const CHAT_SURFACE = 'chat';
 export const RUN_REPORT_SURFACE = 'run_report';
+/** The titles of the tabs of the app. */
+const TAB_TITLES: readonly string[] = ['Board', 'Flow', 'Agents', 'Activity', 'Steps', 'Archived', 'Dependencies', 'Insights', 'Screens', 'Files'];
 /** What the Traces section and the tree panel show while Langfuse is being read. */
 export const READING_LANGFUSE = 'Reading from Langfuse…';
 export const GENERATED_PREFIX = 'gen_';
 export const AGENT_PREFIX = 'agent_';
 export const agentSurfaceId = (agent: string): string => `${AGENT_PREFIX}${agent.replace(/-/g, '_')}`;
-
-/**
- * The modals that Customize can change, by surface: one customization per kind of modal, for every instance of it
- * (every spec in the editor). The control goes under the content, so that what a modal starts with stays first.
- */
-export const CUSTOM_MODALS: ReadonlyArray<CustomScreen & { surface: string }> = [
-  { surface: EDITOR_SURFACE, id: 'spec-editor', title: 'Spec editor' },
-  { surface: ANSWER_SURFACE, id: 'answers', title: 'Answers' },
-  { surface: CHAT_SURFACE, id: 'chat', title: 'Chat' },
-  { surface: TRACE_TREE_SURFACE, id: 'trace-tree', title: 'Trace tree' },
-  { surface: HEALTH_SURFACE, id: 'health', title: 'Health' },
-  { surface: SETTINGS_SURFACE, id: 'settings', title: 'Settings' },
-  { surface: RUN_REPORT_SURFACE, id: 'run-report', title: 'Run report' },
-  { surface: ARCHIVE_SURFACE, id: 'archive', title: 'Archive confirmation' },
-  { surface: LANGFUSE_SURFACE, id: 'langfuse', title: 'Langfuse' },
-].map((modal) => ({ ...modal, root: 'root', kind: 'modal' as const }));
-
-/** A screen that Customize works on, with the surface that shows it. */
-type OpenScreen = CustomScreen & { surface: string };
-
-const mergeById = (before: Component[], changed: Component[]): Component[] => [...new Map([...before, ...changed].map((component) => [component.id, component])).values()];
 
 // The Save screen bar under a generated screen of the Ask box or the chat. The model's `root` becomes `SCREEN_BODY`
 // inside a new root, so that the bar is part of the surface; these ids are reserved, and a generated screen that uses
@@ -191,22 +159,6 @@ export class Dashboard {
   private readonly shownScreens = new Map<string, ShownScreen>();
   /** The saved screen whose Delete waits for a confirmation in the Screens tab. */
   private screenToDelete: string | undefined;
-  /** The built-in tab whose Reset to default waits for a confirmation. */
-  private resetAsked: string | undefined;
-  /** The tab that is being customized: its request field is open, or its changes are previewed and not stored. */
-  private customizing: CustomizeSession | undefined;
-  /** While an answer is evaluated: the changes that the data of this screen is built with, in place of its own. */
-  private trial: { screen: string; changes: Change[] } | undefined;
-  /** What Customize answered on each screen; kept until its next request, Cancel or leaving it. */
-  private readonly customizeReplies = new Map<string, CustomizeReply>();
-  /** For each screen, the newest request of each window that sent one: an earlier or dropped one is abandoned. */
-  private readonly customizeRequests = new Map<string, Map<string, symbol>>();
-  /** The tab each browser window reported last, by the window's id ('' for a caller without one). */
-  private readonly windowTabs = new Map<string, string>();
-  /** The lists (by component id) that show their full data for now, instead of their view. In memory only: never stored. */
-  private readonly showingAll = new Set<string>();
-  /** The components of the modals and saved screens as they were built, before their customization: Customize rebuilds from these. */
-  private readonly baseOf = new Map<string, Component[]>();
   /** The tab the renderer says is open; the chat sends it with a message. Unknown until the renderer reports it. */
   private viewingTab: string | undefined;
   /** Whether the context chip was removed for the message being written; it is back after that message is sent. */
@@ -226,30 +178,11 @@ export class Dashboard {
     this.state = surfaces.state;
     this.info = info;
     this.views = new ViewStore(viewsDir(store.dir), (message) => store.log('views', message));
-    // Every modal and saved screen goes through its customization when it is shown; the app surface does in `appComponents`.
-    surfaces.decorate = (surfaceId, components, mode) => this.decorate(surfaceId, components, mode);
   }
 
-  private decorate(surfaceId: string, components: Component[], mode: 'create' | 'update' | 'replace'): Component[] | undefined {
-    const screen = this.screenOfSurface(surfaceId);
-    if (!screen) return undefined;
-    const base = mode === 'update' ? mergeById(this.baseOf.get(surfaceId) ?? [], components) : components;
-    this.baseOf.set(surfaceId, base);
-    // The stored components keep their views (`base`); the surface lists the rows of each view (`/views`).
-    return bindViews(customizeScreen(base, this.views, screen, this.resetAsked, this.customizing, this.showingAll, this.customizeReplies));
-  }
-
-  /** The rows of the components with a view in a generated surface: those of the saved screen as customized, or the model's. */
+  /** The rows of the components with a view in a generated surface: those of the saved screen, or the model's. */
   private viewsData(surfaceId: string, components?: Component[]): JsonObject {
-    return viewedRows(this.store, this.apiKeySet, components ?? this.baseOf.get(surfaceId) ?? this.shownScreens.get(surfaceId)?.components ?? []);
-  }
-
-  /** The customizable screen that a surface other than the app shows: a modal, or an open saved screen. */
-  private screenOfSurface(surfaceId: string): CustomScreen | undefined {
-    const modal = CUSTOM_MODALS.find((candidate) => candidate.surface === surfaceId);
-    if (modal) return modal;
-    const shown = this.shownScreens.get(surfaceId);
-    return shown && 'saved' in shown ? { id: `${SAVED_PREFIX}${shown.saved}`, root: 'root', title: this.views.get(shown.saved)?.name ?? 'Saved screen', kind: 'saved' } : undefined;
+    return viewedRows(this.store, this.apiKeySet, components ?? this.shownScreens.get(surfaceId)?.components ?? []);
   }
 
   start(): void {
@@ -269,7 +202,6 @@ export class Dashboard {
       doneFilter: [this.doneMode],
       archived: this.archivedModel(),
       graph: this.graphModel(),
-      viewLines: this.viewLinesModel(),
       counts: this.countModel(),
       flow: this.flowModel(),
       agents: this.agentsModel(),
@@ -289,8 +221,6 @@ export class Dashboard {
       screensForm: { name: '' },
       // Read when the Files tab is opened, not before.
       files: filesData(),
-      // The request field of Customize.
-      customize: { request: '' },
     });
     this.store.on('change', (kind: ChangeKind) => {
       // Many changes in one turn (a sync, for example) become one refresh.
@@ -368,8 +298,6 @@ export class Dashboard {
   private traceReads: TraceReads | undefined;
   /** Every read gets a number, so that an answer for a panel that was closed, reopened or read again since is dropped. */
   private traceReadCount = 0;
-  /** The rows of the open Spec panel's Traces section as Langfuse gave them, before the view of `traces_list`. */
-  private readTraceRows: { id: string; rows: JsonObject[] } | undefined;
   private treeReadCount = 0;
 
   /** Shows the Traces section in the Spec panel of a spec with an issue, from the next time a panel opens. */
@@ -434,7 +362,7 @@ export class Dashboard {
       return undefined;
     }
     const { rows } = read.value;
-    const data = tracesData(tracesState(rows.length), viewTraceRows(rows.map(traceRowData), this.viewChanges('spec-editor')) as JsonObject[], read.value, 'section');
+    const data = tracesData(tracesState(rows.length), rows.map(traceRowData), read.value, 'section');
     this.keepSpecTraces(id, { ...data, showCosts: rows.length > 0 });
     return undefined;
   }
@@ -458,12 +386,7 @@ export class Dashboard {
     const count = ++this.traceReadCount;
     // The rows stay while their costs are read.
     if (cost) this.surfaces.setData(EDITOR_SURFACE, '/traces/state', READING_LANGFUSE);
-    else {
-      this.surfaces.setData(EDITOR_SURFACE, '/traces', { state: READING_LANGFUSE, rows: [] });
-      // The list is empty now: no count of the rows of an earlier read.
-      this.readTraceRows = undefined;
-      this.refreshPanelLines('spec-editor', EDITOR_SURFACE);
-    }
+    else this.surfaces.setData(EDITOR_SURFACE, '/traces', { state: READING_LANGFUSE, rows: [] });
     const read = await this.traceReads.rows(spec.issue, cost);
     // A newer read, or a panel that was closed since: the person moved on.
     if (count !== this.traceReadCount || this.editingSpec !== id) return undefined;
@@ -472,12 +395,8 @@ export class Dashboard {
       return undefined;
     }
     const { rows } = read.value;
-    const shownRows = rows.map(traceRowData);
-    const data = tracesData(tracesState(rows.length), shownRows, read.value, 'section');
-    // The rows as read are kept, so that a new view of the list (a preview, a save, a reset) needs no new read.
-    this.readTraceRows = { id, rows: shownRows };
-    this.surfaces.setData(EDITOR_SURFACE, '/traces', { ...data, rows: viewTraceRows(this.readTraceRows.rows, this.viewChanges('spec-editor')), showCosts: rows.length > 0 ? [{ id }] : [] });
-    this.refreshPanelLines('spec-editor', EDITOR_SURFACE);
+    const data = tracesData(tracesState(rows.length), rows.map(traceRowData), read.value, 'section');
+    this.surfaces.setData(EDITOR_SURFACE, '/traces', { ...data, showCosts: rows.length > 0 ? [{ id }] : [] });
     return undefined;
   }
 
@@ -506,7 +425,7 @@ export class Dashboard {
     this.keepTraceTree(
       traceId,
       read.ok && read.value !== undefined
-        ? { text: '', missing: false, nodes: read.value.nodes, expanded: read.value.expanded, ...traceView(read.value.nodes, this.viewChanges('trace-tree')) }
+        ? { text: '', missing: false, nodes: read.value.nodes, expanded: read.value.expanded }
         : { text: failed!.text, missing: read.ok, nodes: [], expanded: [] },
     );
     if (count !== this.treeReadCount || !this.surfaces.has(TRACE_TREE_SURFACE)) return;
@@ -514,9 +433,7 @@ export class Dashboard {
     const { nodes, expanded } = read.value;
     const root = nodes[0]!;
     this.surfaces.setData(TRACE_TREE_SURFACE, '/tree/text', '');
-    // A `data` change on the tree adds `view`, the nodes it keeps and their parents; `nodes` stay whole for the selection.
-    this.surfaces.setData(TRACE_TREE_SURFACE, '/trace', { nodes, expanded, selected: root.id, detail: root.detail, ...traceView(nodes, this.viewChanges('trace-tree')) });
-    this.refreshPanelLines('trace-tree', TRACE_TREE_SURFACE);
+    this.surfaces.setData(TRACE_TREE_SURFACE, '/trace', { nodes, expanded, selected: root.id, detail: root.detail });
   }
 
   /** Selects a node of the open trace tree (the `Tree`'s action) and shows its detail beside the tree. */
@@ -668,7 +585,7 @@ export class Dashboard {
 
   /**
    * What is held here only: the header's texts, what the tabs are filtered by, and the open panels in the order they
-   * were opened, without their customizations. Generated screens and the screens of agents are not among them.
+   * were opened. Generated screens and the screens of agents are not among them.
    */
   held(): HeldInterface {
     const app = this.state.data(APP_SURFACE) as unknown as {
@@ -712,9 +629,7 @@ export class Dashboard {
       case EDITOR_SURFACE: {
         const spec = this.editing && this.store.getSpec(this.editing.id);
         if (!spec) return undefined;
-        const { traces, conflictNote } = data as { traces: TracesState & { showCosts?: unknown[] }; conflictNote: string };
-        // The rows as read, not as a customization shows them; `showCosts` says that the last read listed rows.
-        const read = traces.showCosts?.length && this.readTraceRows?.id === spec.id ? (this.readTraceRows.rows as unknown as TracesState['rows']) : undefined;
+        const { traces, conflictNote } = data as { traces: TracesState; conflictNote: string };
         return {
           view: 'spec',
           state: specState(this.store, spec, {
@@ -723,7 +638,7 @@ export class Dashboard {
             picker: this.deps.picker,
             selected: this.deps.sel,
             claimed: spec.issue !== undefined && this.claimedHere(spec.issue),
-            traces: this.traceReads && spec.issue !== undefined ? { ...traces, ...(read ? { rows: read } : {}) } : undefined,
+            traces: this.traceReads && spec.issue !== undefined ? traces : undefined,
             conflictNote,
           }),
         };
@@ -771,7 +686,6 @@ export class Dashboard {
     this.activityView = { text, agent, shown: ACTIVITY_PAGE };
     this.surfaces.setData(APP_SURFACE, '/activityFilter', { text, agent: [agent ?? ''] });
     this.surfaces.setData(APP_SURFACE, '/log', this.logModel());
-    this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
   }
 
   /** Shows every matching line the log holds (it keeps the newest 200), under the same filter. */
@@ -802,27 +716,22 @@ export class Dashboard {
     return { spec, agent: [agent], outcome: [outcome], run: [run] };
   }
 
-  /** The Steps rows, with the stored or previewed `data` change on `steps_rows` applied. No model is called. */
   private stepsView(): JsonObject {
-    const view = activeViews(this.viewChanges('steps')).find((change) => change.target === 'steps_rows' && change.prop === 'children')?.view;
-    return stepsData(buildStepsView(this.store.steps(), this.stepsFilter, this.stepsCount, view));
+    return stepsData(buildStepsView(this.store.steps(), this.stepsFilter, this.stepsCount));
   }
 
-  /** The Flow tab, with the view of its columns. */
   private flowModel(): JsonObject {
-    return flowData(this.store, this.viewChanges('flow'));
+    return flowData(this.store);
   }
 
-  /** The Agents tab, with the view of its list. */
   private agentsModel(): Json {
-    return agentData(this.store, this.viewChanges('agents'));
+    return agentData(this.store);
   }
 
   /** Recomputes `/steps`, keeping the count; the pickers are rebuilt only when their options changed. */
   private refreshSteps(): void {
     if (JSON.stringify(stepsOptions(this.store.steps(), this.stepsFilter.run)) !== this.stepsChoices) this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
     this.surfaces.setData(APP_SURFACE, '/steps', this.stepsView());
-    this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
   }
 
   // Files tab
@@ -871,17 +780,13 @@ export class Dashboard {
   setInsightsPeriod(period: Period): void {
     this.insightsPeriod = period;
     this.surfaces.setData(APP_SURFACE, '/insights', this.insightsView());
-    this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
   }
 
   /** The figures of the Insights tab, computed now from every ledger entry; titles come from the specs. */
   private insightsView(): JsonObject {
-    return insightsData(this.insightsResult(), (issue) => this.store.specByIssue(issue)?.title, this.insightsPeriod, this.viewChanges('insights'));
-  }
-
-  private insightsResult(): Insights {
     const now = this.clock();
-    return insights(this.store.steps(), { since: periodSince(this.insightsPeriod, now), now });
+    const result = insights(this.store.steps(), { since: periodSince(this.insightsPeriod, now), now });
+    return insightsData(result, (issue) => this.store.specByIssue(issue)?.title, this.insightsPeriod);
   }
 
   // Spec editor
@@ -905,13 +810,11 @@ export class Dashboard {
     const reads = this.traceReads !== undefined && spec.issue !== undefined;
     const traces = { state: reads ? READING_LANGFUSE : 'Press Refresh to read the steps from Langfuse.', rows: [] };
     // So does the History section: a step that ends replaces `/history` only, never what is typed in `/spec`.
-    const history = historyData(this.store, id, this.traceUrl, this.viewChanges('spec-editor'));
-    this.readTraceRows = undefined;
+    const history = historyData(this.store, id, this.traceUrl);
     // Each spec starts with its saved dependencies and a collapsed picker.
     this.deps = { sel: [...(spec.dependencies ?? [])], picker: DEFAULT_DEP_PICKER };
     this.surfaces.create(EDITOR_SURFACE, this.editorOf(id), { spec: editorData(this.store, spec, this.traceLink), traces, history, conflictNote: '' });
     this.editing = { id, updatedAt: spec.updatedAt, running: this.store.running.has(id) };
-    this.refreshPanelLines('spec-editor', EDITOR_SURFACE);
     this.refreshChatPanel();
     // Opening the panel is one of the two moments the traces are read; the other is Refresh. The read never throws.
     if (reads) void this.readTraces(id).catch(() => {});
@@ -1008,16 +911,9 @@ export class Dashboard {
 
   // The chat's context: the tab the renderer reports and the spec whose editor is open.
 
-  /**
-   * Records the tab that is open now (a title from `CUSTOM_TABS`); the context chip follows. What this window asked
-   * Customize on the tab it had open before is dropped, and its request abandoned: that window left the tab.
-   */
-  setViewingTab(tab: string, windowId = ''): void {
-    if (!CUSTOM_TABS.some((candidate) => candidate.title === tab)) throw new Refusal('That is not a tab.');
-    const before = this.windowTabs.get(windowId);
-    const gone = CUSTOM_TABS.find((candidate) => candidate.title === before && candidate.title !== tab);
-    if (gone && this.leaveCustomize(gone.id, windowId)) this.refreshScreen(gone.id);
-    this.windowTabs.set(windowId, tab);
+  /** Records the tab that is open now (a title from `TAB_TITLES`); the context chip follows. */
+  setViewingTab(tab: string): void {
+    if (!TAB_TITLES.includes(tab)) throw new Refusal('That is not a tab.');
     this.viewingTab = tab;
     // The renderer reports a tab when it is opened: the files are read then.
     if (tab === 'Files') this.showFiles();
@@ -1065,28 +961,6 @@ export class Dashboard {
   /** The chip of a window that has the spec `named` open ('' for none): '' when it was removed or nothing is known. */
   chatContextLabel(named: string, windowId = ''): string {
     return this.contextRemoved.has(windowId) ? '' : (this.chatContext(named)?.label ?? '');
-  }
-
-  /**
-   * The id of the screen "here" means for Customize: the saved screen opened last when one is open, else the tab. Undefined
-   * without a context (no tab known, or the chip removed).
-   */
-  customizeTarget(about: ChatAbout | undefined): string | undefined {
-    if (!about?.tab) return undefined;
-    for (const [surface, shown] of [...this.shownScreens].reverse()) {
-      if ('saved' in shown && this.surfaces.has(surface)) return `${SAVED_PREFIX}${shown.saved}`;
-    }
-    return CUSTOM_TABS.find((candidate) => candidate.title === about.tab)?.id;
-  }
-
-  /** Whether the changes of `screen` are previewed now (Save, Try again and Discard are shown on it). */
-  isCustomizePreview(screen: string): boolean {
-    return this.customizing?.screen === screen && this.customizing.stage === 'preview';
-  }
-
-  /** The title of a screen that Customize can work on, for the chat's reply. */
-  customizeTitle(screen: string): string {
-    return this.customScreen(screen).title;
   }
 
   // The chat's saved screens: the name prompt of an answer's Save screen, and the three suggestions.
@@ -1189,11 +1063,6 @@ export class Dashboard {
       this.refreshChatPanel();
     }
     if (surfaceId === ANSWER_SURFACE) this.answering = undefined;
-    // A Customize request that was open on this surface ends with it, and so does its answer.
-    const closing = this.screenOfSurface(surfaceId);
-    if (closing && this.customizing?.screen === closing.id) this.customizing = undefined;
-    if (closing) this.dropCustomizeAnswer(closing.id);
-    this.baseOf.delete(surfaceId);
     if (surfaceId === LANGFUSE_SURFACE) {
       this.langfuseOpened++;
       // The stream sends it after this turn, when the surface is gone.
@@ -1243,20 +1112,15 @@ export class Dashboard {
     this.checkScreen(components, this.generatedData());
     const surfaceId = `${GENERATED_PREFIX}${Date.now().toString(36)}`;
     const savable = 'source' in from;
-    // A saved screen is bound to its views when its surface decorates it; the others here, before the bar renames
-    // `root`: the rows under `/views` are kept by the model's ids.
-    const shown = savable ? withSaveBar(bindViews(components), surfaceId) : components;
+    // Bound to its views before the bar renames `root`: the rows under `/views` are kept by the model's ids.
+    const bound = bindViews(components);
+    const shown = savable ? withSaveBar(bound, surfaceId) : bound;
     // A screen that uses an id of the bar is a duplicate here, and is rejected.
     const wrapped = savable ? validateComponents(shown, { requireRoot: true }) : [];
     if (wrapped.length > 0) throw new Error(screenMessage(wrapped));
     const existing = this.surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
-    for (const id of existing.slice(0, Math.max(0, existing.length - 2))) {
-      const closing = this.screenOfSurface(id);
-      if (closing) this.dropCustomizeAnswer(closing.id);
-      this.surfaces.delete(id);
-    }
+    for (const id of existing.slice(0, Math.max(0, existing.length - 2))) this.surfaces.delete(id);
     for (const id of this.shownScreens.keys()) if (!this.surfaces.has(id)) this.shownScreens.delete(id);
-    // Recorded first: the surface's customization control depends on whether it is a saved screen.
     this.shownScreens.set(surfaceId, { components, ...from });
     const data = { ...this.generatedData(), views: this.viewsData(surfaceId, components) };
     this.surfaces.create(surfaceId, shown, savable ? { ...data, saveScreen: { name: '', note: '' } } : data);
@@ -1365,11 +1229,6 @@ export class Dashboard {
   /** Keeps the screen whose deletion was asked for. */
   keepScreen(): void {
     this.screenToDelete = undefined;
-    if (this.resetAsked !== undefined) {
-      const asked = this.resetAsked;
-      this.resetAsked = undefined;
-      this.refreshScreen(asked, true);
-    }
     this.refreshScreens();
   }
 
@@ -1384,8 +1243,6 @@ export class Dashboard {
 
   private refreshScreens(): void {
     this.surfaces.setData(APP_SURFACE, '/screens', this.screensData());
-    // The numbers of the line above a viewed list of screens.
-    this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
     // The chat's suggestions and saved-screen buttons follow the saved screens.
     this.refreshChatPanel();
   }
@@ -1394,16 +1251,8 @@ export class Dashboard {
   private screensData(): JsonObject {
     const entries = this.views.list();
     const asked = this.screenToDelete === undefined ? undefined : entries.find((entry) => entry.id === this.screenToDelete);
-    const view = activeViews(this.viewChanges('screens')).find((change) => change.target === 'screens_rows' && change.prop === 'children')?.view;
-    const shown = view
-      ? applyView(
-          entries.map((entry) => ({ ...screenFields(entry), entry })),
-          view,
-          FIELDS.screen,
-        ).items.map((item) => item.entry)
-      : entries;
     return {
-      rows: shown.map((entry) => {
+      rows: entries.map((entry) => {
         const saved = savedAtLabel(entry.savedAt);
         return {
           id: entry.id,
@@ -1435,17 +1284,7 @@ export class Dashboard {
   private flush(): void {
     const kinds = this.pending;
     this.pending = new Set();
-    // A sync changed saved screens or customizations: the tabs are built and filled again through them.
-    const views = kinds.has('views');
-    const structure = views || kinds.has('flow') || kinds.has('agents');
-    if (views) {
-      // An open saved screen that is no longer what is stored is closed: its Save would undo the change.
-      for (const [surfaceId, shown] of [...this.shownScreens]) {
-        // As JSON, so that a property that is undefined is none; the order of the keys is no difference.
-        if ('saved' in shown && !isDeepStrictEqual(this.views.get(shown.saved)?.components, JSON.parse(JSON.stringify(shown.components)))) this.closeSurface(surfaceId);
-      }
-      this.refreshScreens();
-    }
+    const structure = kinds.has('flow') || kinds.has('agents');
     // A line from an agent the Activity tab's picker does not offer yet: its options are part of the components.
     const newLogAgents = kinds.has('log') && agentNames(this.store.activity()).join('\n') !== this.logAgents;
     // An iteration started or ended: the Board tab's iteration row switches its field and button.
@@ -1456,7 +1295,6 @@ export class Dashboard {
     if (structure) {
       this.surfaces.setData(APP_SURFACE, '/flow', this.flowModel());
       this.surfaces.setData(APP_SURFACE, '/agents', this.agentsModel());
-      this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
     }
     if (structure || kinds.has('specs')) {
       this.surfaces.setData(APP_SURFACE, '/board', this.boardModel());
@@ -1473,7 +1311,7 @@ export class Dashboard {
       // The form goes away once the mark is gone (answered, cleared, or the card moved); what is typed is never overwritten.
       if (this.answering && this.surfaces.has(ANSWER_SURFACE) && this.store.getSpec(this.answering)?.humanNeeded === undefined) this.closeSurface(ANSWER_SURFACE);
     }
-    if (views || kinds.has('steps')) {
+    if (kinds.has('steps')) {
       this.refreshHistory();
       this.surfaces.setData(APP_SURFACE, '/insights', this.insightsView());
       this.refreshSteps();
@@ -1484,9 +1322,7 @@ export class Dashboard {
     }
     // The filter is applied again, so a new line shows at once when it matches, and only then.
     // The buttons of the Langfuse prompts that differ follow the agents.
-    if (views || kinds.has('log') || kinds.has('agents')) this.surfaces.setData(APP_SURFACE, '/log', this.logModel());
-    // The numbers of the lines above the viewed lists follow the data they count.
-    if (structure || kinds.has('specs') || kinds.has('log')) this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
+    if (kinds.has('log') || kinds.has('agents')) this.surfaces.setData(APP_SURFACE, '/log', this.logModel());
     if (kinds.has('runs') || kinds.has('specs')) this.surfaces.setData(APP_SURFACE, '/run', runData(this.store));
     if (kinds.has('chat')) {
       this.surfaces.setData(APP_SURFACE, '/chat', this.chatData());
@@ -1543,8 +1379,7 @@ export class Dashboard {
   private refreshHistory(): void {
     const id = this.editingSpec;
     if (id) {
-      this.surfaces.setData(EDITOR_SURFACE, '/history', historyData(this.store, id, this.traceUrl, this.viewChanges('spec-editor')));
-      this.refreshPanelLines('spec-editor', EDITOR_SURFACE);
+      this.surfaces.setData(EDITOR_SURFACE, '/history', historyData(this.store, id, this.traceUrl));
     }
     if (this.answering && this.surfaces.has(ANSWER_SURFACE)) this.surfaces.setData(ANSWER_SURFACE, '/history', historyData(this.store, this.answering, this.traceUrl));
   }
@@ -1574,433 +1409,27 @@ export class Dashboard {
     this.iterationOpen = this.store.iteration !== undefined;
     const choices = stepsOptions(this.store.steps(), this.stepsFilter.run);
     this.stepsChoices = JSON.stringify(choices);
-    // Every tab goes through the customizations stored in `.agent-mut/views/custom/`; no model is called.
-    return customizeApp(appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: choices }), this.views, this.resetAsked, this.customizing, this.showingAll, this.customizeReplies);
+    return appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: choices });
   }
 
-  /** Starts a request of a screen's field: its answer goes. The result says whether the request is still wanted. */
-  startCustomizeRequest(screen: string, windowId = ''): () => boolean {
-    const request = Symbol(screen);
-    const shown = this.customizeReplies.delete(screen);
-    const requests = this.customizeRequests.get(screen) ?? new Map<string, symbol>();
-    this.customizeRequests.set(screen, requests.set(windowId, request));
-    if (shown) this.refreshScreen(screen);
-    return () => this.customizeRequests.get(screen)?.get(windowId) === request;
-  }
-
-  /** Shows `reply` under the field of the screen; false, and nothing shown, when the screen is not open. */
-  answerCustomize(screen: string, reply: CustomizeReply): boolean {
-    if (!this.findScreen(screen)) return false;
-    this.customizeReplies.set(screen, reply);
-    this.refreshScreen(screen);
-    return true;
-  }
-
-  /** Whether the screen, and so its Customize control, is there now. */
-  hasScreen(screen: string): boolean {
-    return this.findScreen(screen) !== undefined;
-  }
-
-  /** The control of the screen is used again: a failure that it showed goes. True when there was one. */
-  private dropCustomizeFailure(screen: string): boolean {
-    return this.customizeReplies.get(screen)?.failed === true && this.customizeReplies.delete(screen);
-  }
-
-  /**
-   * Replaces the answer of the screen that speaks of the hand-off `handOff` with `text`. Dropped when another answer
-   * took its place or it was forgotten. True when the text is shown.
-   */
-  endCustomizeHandOff(screen: string, handOff: symbol, text: string, failed = false): boolean {
-    const reply = this.customizeReplies.get(screen);
-    return reply?.handOff === handOff && this.answerCustomize(screen, { ...reply, text, ...(failed ? { failed } : {}) });
-  }
-
-  /**
-   * One window moves on: its request on the screen is abandoned, and the answer it got (or one that belongs to no
-   * window) is forgotten; a failure stays. True when an answer was forgotten: the caller rebuilds the screen.
-   */
-  leaveCustomize(screen: string, windowId = ''): boolean {
-    this.customizeRequests.get(screen)?.delete(windowId);
-    const reply = this.customizeReplies.get(screen);
-    if (reply?.failed) return false;
-    const owner = reply?.windowId;
-    return (owner === undefined || owner === windowId) && this.customizeReplies.delete(screen);
-  }
-
-  /** The screen closes, for every window: its answer is forgotten and all its requests are abandoned. */
-  dropCustomizeAnswer(screen: string): void {
-    this.customizeReplies.delete(screen);
-    this.customizeRequests.delete(screen);
-  }
-
-  /** The context of a message that Customize hands to the chat: the screen, and the spec of a spec's panel. */
-  customizeAbout(screen: string): ChatAbout {
-    const { id, title } = this.customScreen(screen);
-    const open = id === 'spec-editor' ? this.editingSpec : id === 'answers' ? this.answering : undefined;
-    const spec = open ? this.store.getSpec(open) : undefined;
-    const ref = spec ? { id: spec.id, title: spec.title.slice(0, 80), ...(spec.issue !== undefined ? { issue: spec.issue } : {}) } : undefined;
-    return { tab: title, ...(ref ? { spec: ref } : {}), label: `About: ${title}` };
-  }
-
-  /** Cancel: closes the field or the preview, drops the answer and abandons the request that runs. */
-  cancelCustomize(windowId = ''): void {
-    if (!this.customizing) return;
-    this.leaveCustomize(this.customizing.screen, windowId);
-    // Cancel closes the shared field, so its answer goes whoever asked.
-    this.customizeReplies.delete(this.customizing.screen);
-    this.showSession(undefined);
-  }
-
-  // Customize: the control of a tab, a modal or a saved screen, one model call in the agent, the preview, Save. Only the
-  // surface of the screen is rebuilt, so that what is typed in the fields of other surfaces stays.
-
-  /** Opens the request field of a screen (a tab, a modal that is open, or a saved screen that is open). */
-  openCustomize(screen: string): string {
-    const target = this.customScreen(screen);
-    this.surfaces.setData(target.surface, '/customize/request', '');
-    this.dropCustomizeFailure(target.id);
-    this.showSession({ screen: target.id, stage: 'ask', changes: [], lines: [], notApplied: [], skipped: 0 });
-    return target.title;
-  }
-
-  /**
-   * What the user sees now on a screen (stored customization applied, without a preview): the model is given these
-   * components. A saved screen has no customization: it is what was saved.
-   */
-  customizedScreen(screen: string): Component[] {
-    const target = this.customScreen(screen);
-    const saved = this.customizing;
-    this.customizing = undefined;
-    try {
-      if (target.kind === 'tab') return this.appComponents();
-      return customizeScreen(this.baseOf.get(target.surface) ?? [], this.views, target, this.resetAsked);
-    } finally {
-      this.customizing = saved;
-    }
-  }
-
-  /** The data of the Dependencies graph: the full graph, and the viewed one when a stored or previewed `data` change asks for it. No model is called. */
   private graphModel(): JsonObject {
-    return graphData(this.store, this.viewChanges('dependencies'));
+    return graphData(this.store);
   }
 
-  /** The changes of a tab, stored and, while it is previewed, previewed. Only `data` changes are read from them. */
-  private lineChanges(screen: string): Change[] {
-    if (this.trial?.screen === screen) return this.trial.changes;
-    const preview = this.customizing?.screen === screen && this.customizing.stage === 'preview' ? this.customizing.changes : [];
-    return [...this.views.customization(screen).changes, ...preview];
-  }
-
-  /** The changes of a tab that count now: those of `lineChanges`, without the views of the lists that show all. */
-  private viewChanges(screen: string): Change[] {
-    if (this.trial?.screen === screen) return this.trial.changes;
-    return this.lineChanges(screen).filter((change) => change.op !== 'data' || !this.showingAll.has(change.target));
-  }
-
-  /** The History and Traces rows of the open Spec panel after their views changed; no new read, no model call. */
-  private refreshEditorViews(): void {
-    const id = this.editingSpec;
-    if (!id || !this.surfaces.has(EDITOR_SURFACE)) return;
-    const changes = this.viewChanges('spec-editor');
-    this.surfaces.setData(EDITOR_SURFACE, '/history/rows', (historyData(this.store, id, this.traceUrl, changes) as { rows: Json }).rows);
-    if (this.readTraceRows?.id === id) this.surfaces.setData(EDITOR_SURFACE, '/traces/rows', viewTraceRows(this.readTraceRows.rows, changes));
-    this.refreshPanelLines('spec-editor', EDITOR_SURFACE);
-  }
-
-  /** The viewed trace tree, at `/trace/view`, after its view changed (a preview, a save or a reset); the full nodes are as they were. */
-  private refreshTraceView(): void {
-    const nodes = (this.surfaces.data(TRACE_TREE_SURFACE) as { trace?: { nodes?: TreeNode[] } } | undefined)?.trace?.nodes;
-    if (!nodes || nodes.length === 0) return;
-    this.surfaces.setData(TRACE_TREE_SURFACE, '/trace/view', traceView(nodes, this.viewChanges('trace-tree')).view ?? { nodes });
-    this.refreshPanelLines('trace-tree', TRACE_TREE_SURFACE);
-  }
-
-  /** The line above each viewed list, at `/viewLines`: "Showing N of M: ..." (or all, with Show all). */
-  private viewLinesModel(): JsonObject {
-    const lines: JsonObject = {};
-    // The lines of a panel are in the panel's own data (`refreshPanelLines`).
-    const panels = new Set(CUSTOM_MODALS.map((modal) => modal.id));
-    for (const screen of new Set(Object.values(VIEW_LINE_SCREENS))) if (!panels.has(screen)) Object.assign(lines, this.linesOf(screen));
-    return lines;
-  }
-
-  private linesOf(screen: string): JsonObject {
-    return viewLines(this.store, this.lineChanges(screen), this.showingAll, this.activityView, this.stepsFilter, () => this.views.list(), (target, view) => this.heldCount(target, view));
-  }
-
-  /** The count of a list that is not in the store: the Insights sections and the lists of the panels. */
-  private heldCount(target: string, view: DataView): ViewCount | undefined {
-    if (target === 'insights_sections') return rowCount(insightsRows(this.insightsResult(), (issue) => this.store.specByIssue(issue)?.title), view, 'insightsSection');
-    const id = this.editingSpec;
-    if (target === 'history_rows') return id ? rowCount(specHistory(this.store.steps(), id).rows.map(historyRowFields), view, 'historyRow') : undefined;
-    if (target === 'traces_list') return id && this.readTraceRows?.id === id ? rowCount(this.readTraceRows.rows.map(traceRowFields), view, 'issueTrace') : undefined;
-    if (target === 'trace_nodes') {
-      const nodes = (this.surfaces.data(TRACE_TREE_SURFACE) as { trace?: { nodes?: TreeNode[] } } | undefined)?.trace?.nodes;
-      return nodes && nodes.length > 0 ? treeCount(nodes, view) : undefined;
-    }
-    return undefined;
-  }
-
-  /** Sets `/viewLines` of an open panel that has a view, so that its lines follow what its lists hold. */
-  private refreshPanelLines(screen: string, surface: string): void {
-    if (this.surfaces.has(surface) && activeViews(this.lineChanges(screen)).length > 0) this.surfaces.setData(surface, '/viewLines', this.linesOf(screen));
-  }
-
-  /** A new preview, a save or a reset changes the views of a tab: its lists show their views again. */
-  private forgetShowAll(screen: string): void {
-    for (const [target, of] of Object.entries(VIEW_LINE_SCREENS)) if (of === screen) this.showingAll.delete(target);
-  }
-
-  /** Show all (`all`) or back to the view of the list `target`, for now: nothing is stored. */
-  showAllOf(target: string, all: boolean): void {
-    const screen = VIEW_LINE_SCREENS[target];
-    if (screen === undefined || !Object.hasOwn(VIEW_LINE_SCREENS, target)) throw new FailureError(refusedRequest({ outcome: 'nothing' }, { reason: 'That list has no view to show all of.' }));
-    if (all) this.showingAll.add(target);
-    else this.showingAll.delete(target);
-    this.refreshScreen(screen);
-  }
-
-  /** The Board's cards, with the views of its columns applied. No model is called. */
   private boardModel(mode: DoneMode = this.doneMode): JsonObject {
-    return boardData(this.store, mode, this.clock(), this.viewChanges('board'));
+    return boardData(this.store, mode, this.clock());
   }
 
   private countModel(mode: DoneMode = this.doneMode): JsonObject {
-    return countData(this.store, mode, this.clock(), this.viewChanges('board'));
+    return countData(this.store, mode, this.clock());
   }
 
   private archivedModel(): Json {
-    return archivedData(this.store, this.viewChanges('archived'));
+    return archivedData(this.store);
   }
 
   private logModel(): JsonObject {
-    return logData(this.store, this.activityView, this.viewChanges('activity'));
-  }
-
-  /** Whether the view of a Board column sorts it: its order is then fixed by the view, and a card cannot be reordered in it. */
-  columnSorted(columnId: string): boolean {
-    const change = activeViews(this.viewChanges('board')).find((one) => one.target === `${BOARD_COLUMN_PREFIX}${columnId}` && one.prop === 'children');
-    return (change?.view.sort?.length ?? 0) > 0;
-  }
-
-  /** Sets the Customize request in progress and rebuilds the surface it left and the one it is on, and nothing else. */
-  private showSession(next: CustomizeSession | undefined, replace = false): void {
-    const before = this.customizing;
-    this.customizing = next;
-    for (const id of new Set([before?.screen, next?.screen])) if (id !== undefined) this.refreshScreen(id, replace);
-  }
-
-  /** Rebuilds the surface of a screen; a screen that is no longer open is left alone. */
-  private refreshScreen(screen: string, replace = false): void {
-    const target = this.findScreen(screen);
-    if (!target) return;
-    const draw = (): void => {
-      if (target.kind !== 'tab') this.surfaces.replaceComponents(target.surface, this.baseOf.get(target.surface) ?? []);
-      else if (replace) this.surfaces.replaceComponents(APP_SURFACE, this.appComponents());
-      else this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
-    };
-    // Into a preview the components go first: the renderer must see the banner before the viewed data, or it takes a
-    // frame between the two for a normal render and drops what was typed in the rows that the preview hides.
-    const previewed = this.customizing?.screen === target.id && this.customizing.stage === 'preview';
-    if (previewed) draw();
-    // Otherwise the viewed data is set first, so that the graph never points at data that is not there.
-    if (target.id === 'dependencies') this.surfaces.setData(APP_SURFACE, '/graph', this.graphModel());
-    // The same for the lists that a view changes in place.
-    if (target.id === 'board') {
-      this.surfaces.setData(APP_SURFACE, '/board', this.boardModel());
-      this.surfaces.setData(APP_SURFACE, '/counts', this.countModel());
-    }
-    if (target.id === 'archived') this.surfaces.setData(APP_SURFACE, '/archived', this.archivedModel());
-    if (target.id === 'activity') this.surfaces.setData(APP_SURFACE, '/log', this.logModel());
-    if (target.id === 'steps') this.surfaces.setData(APP_SURFACE, '/steps', this.stepsView());
-    if (target.id === 'agents') this.surfaces.setData(APP_SURFACE, '/agents', this.agentsModel());
-    if (target.id === 'flow') this.surfaces.setData(APP_SURFACE, '/flow', this.flowModel());
-    if (target.id === 'screens') this.surfaces.setData(APP_SURFACE, '/screens', this.screensData());
-    if (target.id === 'trace-tree') this.refreshTraceView();
-    if (target.id === 'insights') this.surfaces.setData(APP_SURFACE, '/insights', this.insightsView());
-    if (target.id === 'spec-editor') this.refreshEditorViews();
-    if (Object.values(VIEW_LINE_SCREENS).includes(target.id)) this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
-    if (!previewed) draw();
-  }
-
-  /** Whether `componentId` is a control that agent-mut added to the saved screen `surfaceId`; the model's components never are (they are checked as saved). */
-  isCustomizeControl(surfaceId: string, componentId: string | undefined): boolean {
-    const shown = this.shownScreens.get(surfaceId);
-    return shown !== undefined && 'saved' in shown && componentId !== undefined && componentId.startsWith(SAVED_CONTROL_PREFIX) && this.surfaces.has(surfaceId);
-  }
-
-  /**
-   * Evaluates the operations of an answer and shows the accepted ones as a preview on the screen, not stored, with what
-   * was not applied (refused operations and `cannotDo` entries). Without a visible change nothing is previewed, and the
-   * result is the answer that says why. `direct` is for operations written by the caller, not by the model.
-   */
-  showCustomizePreview(screen: string, operations: unknown, cannotDo: CannotDo[] = [], options: { direct?: boolean } = {}): { refused: string; failure?: Failure } | (Outcome & { failure?: Failure }) {
-    const target = this.customScreen(screen);
-    const result = evaluate(this.evalScreen(target), operations, options);
-    const where = target.kind === 'saved' ? `The screen "${target.title}"` : `The ${target.title} ${target.kind === 'tab' ? 'tab' : 'panel'}`;
-    const reasons = cannotDoReasons(result.lists, where, cannotDo);
-    if (!result.save) {
-      const failure = refusalOf(result, reasons, target.title);
-      return { refused: nothingChanged(result, reasons), ...(failure ? { failure } : {}) };
-    }
-    // Only these are saved. A hide or set of a list records the list's name, never one the answer gave; a column of the
-    // Board is a part of its own, not a list that may be missing.
-    const changes = result.accepted.map(({ change }): Change => {
-      if (change.op !== 'hide' && change.op !== 'set') return change;
-      const { list: _given, ...rest } = change;
-      const name = change.target.startsWith(BOARD_COLUMN_PREFIX) ? undefined : result.lists.find((list) => list.id === change.target)?.name;
-      return name === undefined ? rest : { ...rest, list: name };
-    });
-    const outcome = outcomeOf(result, reasons);
-    this.forgetShowAll(target.id);
-    this.showSession({ screen: target.id, stage: 'preview', changes, ...outcome, skipped: 0 });
-    const failure = leftOutOf(result, reasons, options.direct === true);
-    return failure ? { ...outcome, failure } : outcome;
-  }
-
-  /** What a screen holds: its changeable parts and its data lists. */
-  screenDescription(screen: string): ScreenDescription {
-    return describeScreen(this.evalScreen(this.customScreen(screen)));
-  }
-
-  /** The screen as the evaluation reads it: built and filled by what draws it, with the changes it is asked about. */
-  private evalScreen(target: OpenScreen): EvalScreen {
-    const stored = target.kind === 'saved' ? undefined : this.views.customization(target.id);
-    return {
-      components:
-        target.kind === 'tab'
-          ? appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: stepsOptions(this.store.steps(), this.stepsFilter.run) })
-          : (this.baseOf.get(target.surface) ?? []),
-      root: target.root,
-      savedScreen: target.kind === 'saved',
-      // A list that shows all is seen without its view.
-      saved: !stored || stored.note ? [] : stored.changes.filter((change) => change.op !== 'data' || !this.showingAll.has(change.target)),
-      data: (changes) => {
-        this.trial = { screen: target.id, changes };
-        try {
-          return this.screenData(target);
-        } finally {
-          this.trial = undefined;
-        }
-      },
-      problem: (components) => (target.kind === 'saved' ? screenProblem(components) : validateComponents(components, { requireRoot: true })[0]),
-    };
-  }
-
-  /** The data of the surface of a screen, with the lists that a view changes built again; nothing is sent. */
-  private screenData(target: OpenScreen): Json {
-    const data = structuredClone((this.surfaces.data(target.surface) ?? {}) as JsonObject);
-    if (target.id === 'dependencies') data.graph = this.graphModel();
-    if (target.id === 'board') {
-      data.board = this.boardModel();
-      data.counts = this.countModel();
-    }
-    if (target.id === 'archived') data.archived = this.archivedModel();
-    if (target.id === 'activity') data.log = this.logModel();
-    if (target.id === 'steps') data.steps = this.stepsView();
-    if (target.id === 'agents') data.agents = this.agentsModel();
-    if (target.id === 'flow') data.flow = this.flowModel();
-    if (target.id === 'screens') data.screens = this.screensData();
-    if (target.id === 'insights') data.insights = this.insightsView();
-    if (target.id === 'trace-tree') {
-      const trace = data.trace as { nodes?: TreeNode[] } | undefined;
-      if (trace?.nodes) data.trace = { ...(trace as JsonObject), ...traceView(trace.nodes, this.viewChanges('trace-tree')) };
-    }
-    const id = this.editingSpec;
-    if (target.id === 'spec-editor' && id) {
-      const changes = this.viewChanges('spec-editor');
-      data.history = historyData(this.store, id, this.traceUrl, changes);
-      if (this.readTraceRows?.id === id) data.traces = { ...(data.traces as JsonObject), rows: viewTraceRows(this.readTraceRows.rows, changes) };
-    }
-    return data;
-  }
-
-  /** Back to the request field of the screen, with the text of the request still in it. */
-  retryCustomize(): void {
-    const session = this.customizing;
-    if (!session) throw new FailureError(missingItem({ outcome: 'nothing' }, 'preview'));
-    this.dropCustomizeFailure(session.screen);
-    this.showSession({ ...session, stage: 'ask', changes: [], lines: [], notApplied: [], skipped: 0 });
-  }
-
-  /** Closes the field or the preview; nothing is stored. */
-  discardCustomize(): void {
-    if (this.customizing) this.showSession(undefined);
-  }
-
-  /**
-   * Stores the previewed changes (checked again): after the changes already stored for a tab or a modal, or over the
-   * stored screen for a saved screen. The screen is shown with them.
-   */
-  saveCustomize(screen: string): string {
-    const target = this.customScreen(screen);
-    const session = this.customizing;
-    if (!session || session.screen !== target.id || session.stage !== 'preview') throw new FailureError(missingItem({ outcome: 'nothing' }, 'preview'));
-    if (session.changes.length === 0) throw new FailureError(refusedRequest({ outcome: 'nothing' }, { reason: 'There are no changes to save.' }));
-    // Bound data can grow after the preview: a free HTML page that is added must be within its limit now.
-    const evaluated = this.evalScreen(target);
-    const all = [...evaluated.saved, ...session.changes];
-    const oversized = addedDataProblem(evaluated, applyChanges(evaluated.components, all, target.root).components, session.changes, all);
-    if (oversized) throw new FailureError(invalidScreen({ outcome: 'nothing' }, { name: target.title, reason: translateReason(oversized).sentence }), oversized);
-    if (target.kind === 'saved') {
-      const next = applyChanges(this.baseOf.get(target.surface) ?? [], session.changes, target.root);
-      const id = target.id.slice(SAVED_PREFIX.length);
-      this.views.update(id, next.components);
-      for (const shown of this.shownScreens.values()) if ('saved' in shown && shown.saved === id) shown.components = next.components;
-      this.baseOf.set(target.surface, next.components);
-    } else {
-      // A `data` change replaces the stored one for the same component and property.
-      const replaced = new Set(activeViews(session.changes).map((change) => `${change.target}\n${change.prop}`));
-      const kept = this.views.customization(target.id).changes.filter((change) => change.op !== 'data' || !replaced.has(`${change.target}\n${change.prop}`));
-      // A `show` takes its hides out of the file; when nothing is left, there is no customization.
-      const changes = resolveShows([...kept, ...session.changes]);
-      if (changes.length > 0) this.views.saveCustomization(target.id, changes);
-      else this.views.deleteCustomization(target.id);
-    }
-    this.surfaces.setData(target.surface, '/customize/request', '');
-    this.forgetShowAll(target.id);
-    this.dropCustomizeFailure(target.id);
-    this.showSession(undefined, true);
-    return target.title;
-  }
-
-  /** Asks, in the Customized mark of a screen, whether to reset its customization. */
-  askResetCustomization(screen: string): string {
-    const target = this.customScreen(screen);
-    if (target.kind === 'saved') throw new FailureError(refusedRequest({ outcome: 'nothing' }, { reason: 'A saved screen has no default to go back to.' }));
-    this.resetAsked = target.id;
-    this.refreshScreen(target.id);
-    return target.title;
-  }
-
-  /** Deletes the customization file of a built-in screen and shows the default screen again; only its surface is rebuilt. */
-  resetCustomization(screen: string): string {
-    const target = this.customScreen(screen);
-    if (target.kind === 'saved') throw new FailureError(refusedRequest({ outcome: 'nothing' }, { reason: 'A saved screen has no default to go back to.' }));
-    this.views.deleteCustomization(target.id);
-    this.forgetShowAll(target.id);
-    this.resetAsked = undefined;
-    this.refreshScreen(target.id, true);
-    return target.title;
-  }
-
-  /** The screen with this id that Customize can work on now: a tab, or a modal or saved screen that is open. */
-  private findScreen(screen: string): OpenScreen | undefined {
-    const tab = CUSTOM_TABS.find((candidate) => candidate.id === screen);
-    if (tab) return { ...tab, surface: APP_SURFACE };
-    const modal = CUSTOM_MODALS.find((candidate) => candidate.id === screen);
-    if (modal) return this.surfaces.has(modal.surface) ? modal : undefined;
-    if (!screen.startsWith(SAVED_PREFIX)) return undefined;
-    for (const [surface, shown] of this.shownScreens) {
-      if ('saved' in shown && `${SAVED_PREFIX}${shown.saved}` === screen && this.surfaces.has(surface)) return { ...this.screenOfSurface(surface)!, surface };
-    }
-    return undefined;
-  }
-
-  private customScreen(screen: string): OpenScreen {
-    const found = this.findScreen(screen);
-    if (!found) throw new FailureError(missingItem({ outcome: 'nothing' }, 'screen'), `no open screen "${screen.slice(0, 40)}" to customize`);
-    return found;
+    return logData(this.store, this.activityView);
   }
 
   /** The values of the answer form: one empty answer per question. */

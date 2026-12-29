@@ -8,7 +8,6 @@ import { test } from 'node:test';
 import type { JsonObject } from '../src/a2ui/protocol.ts';
 import { ACTIONS, actionNames } from '../src/agents/action-registry.ts';
 import { activityLines, parseActivity } from '../src/core/activity.ts';
-import { missingItem } from '../src/core/failures.ts';
 import { Store } from '../src/core/store.ts';
 import { applyChange, dryRun } from '../src/cli/change.ts';
 import { configOf, describeDifferences, diffConfig, diffLines, lookup, plan } from '../src/cli/config.ts';
@@ -182,12 +181,20 @@ test('a dry run that the checks refuse says why and changes nothing', async () =
   assert.deepEqual(snapshot(store.projectDir), before);
 });
 
-test('a dry run of screens.apply with no preview to save reports the failure', async () => {
-  const store = new Store(tempProject());
-  const before = snapshot(store.projectDir);
-  const outcome = await dryRun({ store, github: undefined, llm: new FakeLlm() }, 'screens.apply', { screen: 'board' });
-  assert.deepEqual(outcome, { code: 1, text: `${missingItem({ outcome: 'nothing' }, 'preview').text}\nNothing was changed.` });
-  assert.deepEqual(snapshot(store.projectDir), before);
+// `views.customizations` was never a key of a settings file: it showed the files under `views/custom/`.
+test('with a stored customization, config get leaves it out, and setting another part keeps its file', async () => {
+  const dir = tempProject();
+  const file = join(dir, '.agent-mut', 'views', 'custom', 'board.json');
+  mkdirSync(join(dir, '.agent-mut', 'views', 'custom'), { recursive: true });
+  const stored = JSON.stringify({ screenId: 'board', changes: [{ op: 'hide', target: 'iteration_row' }] });
+  writeFileSync(file, stored);
+  const views = await cli(dir, ['config', 'get', 'views']);
+  assert.equal(views.code, 0, views.stderr);
+  assert.deepEqual(JSON.parse(views.stdout), { screens: [] });
+  const done = await cli(dir, ['config', 'set', 'budgets', '{"spec":{"modelRuns":31}}']);
+  assert.equal(done.code, 0, done.stderr);
+  assert.equal(done.stderr, '');
+  assert.equal(readFileSync(file, 'utf8'), stored);
 });
 
 test('through a running workspace the change is saved by it, browsers are told, and the origin is noted', async () => {
@@ -223,14 +230,6 @@ test('a line of the Activity log from the command line says so, and one from the
 });
 
 /** The acceptance list of the harness spec: each step as the command a harness would send, and where `config get` shows it. */
-const HIDE_AND_FILTER = {
-  screen: 'board',
-  changes: [
-    { op: 'hide', target: 'iteration_row' },
-    { op: 'data', target: 'board_column_backlog', prop: 'children', view: { filter: { field: 'title', op: 'contains', value: 'flag' } } },
-  ],
-};
-
 test('the acceptance list runs from a shell with the workspace stopped and no model key; with --dry-run it changes nothing', async () => {
   const dir = tempProject();
   const get = async (path: string): Promise<unknown> => {
@@ -264,11 +263,6 @@ test('the acceptance list runs from a shell with the workspace stopped and no mo
   await step(['act', 'checks.save', '{"commands":"npx tsc --noEmit","timeoutSeconds":300}']);
   await step(['act', 'rules.save', '{"rules":{"allowedMoves":{"backlog":["spec"]},"requiredConditions":{}}}']);
   await step(['act', 'spec.doneFilter', '{"mode":"7days"}']);
-  // A customization written directly: it hides a component and filters a list. The dry run says what it would add.
-  const planned = await step(['act', 'screens.apply', JSON.stringify(HIDE_AND_FILTER)]);
-  assert.match(planned, /adds views\.customizations\.board/);
-  assert.match(planned, /"op":"hide","target":"iteration_row"/);
-
   // Everything is in `config get`, and no model was called (there is no key, and nothing is in the ledger).
   const qa = ((await get('flow.columns')) as Array<Record<string, unknown>>).find((column) => column.id === 'qa')!;
   assert.deepEqual([qa.title, qa.agent, qa.wip], ['QA', 'qa-checker', 2]);
@@ -278,61 +272,12 @@ test('the acceptance list runs from a shell with the workspace stopped and no mo
   assert.equal(((await get('budgets')) as { spec: { modelRuns: number } }).spec.modelRuns, 31);
   assert.deepEqual(await get('checks'), { install: [], commands: [['npx', 'tsc', '--noEmit']], timeoutSeconds: 300 });
   assert.deepEqual(((await get('rules')) as { allowedMoves: unknown }).allowedMoves, { backlog: ['spec'] });
-  // What the dry run planned is what was saved.
-  assert.deepEqual(await get('views.customizations'), { board: HIDE_AND_FILTER.changes });
   assert.deepEqual(new Store(dir).steps(), []);
-  // `render` shows the default Board, with its iteration row, and leaves the customization's file as it is.
-  const saved = join(dir, '.agent-mut', 'views', 'custom', 'board.json');
-  const kept = readFileSync(saved, 'utf8');
-  const board = (await cli(dir, ['render', '--tab', 'board'])).stdout;
-  assert.doesNotMatch(board, /_Customized_/);
-  assert.match(board, /Start iteration/);
-  assert.equal(readFileSync(saved, 'utf8'), kept);
-
-  // Reset: the dry run says what it removes, and the reset removes it.
-  const reset = await step(['act', 'screens.reset', '{"screen":"board","confirm":true}']);
-  assert.match(reset, /removes views\.customizations\.board/);
-  assert.deepEqual(await get('views.customizations'), {});
   assert.match((await cli(dir, ['render', '--tab', 'board'])).stdout, /Start iteration/);
 
   // Every change is in the Activity log with its origin.
   const log = (await cli(dir, ['activity', '-n', '30'])).stdout;
-  for (const line of [/saved the agent|agent "qa-checker"/, /added the column "QA"/, /changed the budgets/, /changed the checks/, /changed the flow rules/, /customiz/i, /reset the customization/]) {
+  for (const line of [/saved the agent|agent "qa-checker"/, /added the column "QA"/, /changed the budgets/, /changed the checks/, /changed the flow rules/]) {
     assert.match(log, new RegExp(`${line.source}.*from the command line`, line.flags), log);
   }
-});
-
-test('a customization written directly is checked like a model-written one, and a wrong shape names the field', async () => {
-  const dir = tempProject();
-  await cli(dir, ['config', 'get']);
-  const before = snapshot(dir);
-  const apply = (input: unknown, ...flags: string[]) => cli(dir, ['act', 'screens.apply', JSON.stringify(input), ...flags]);
-  // The shape: the registry names the field and what was expected.
-  const asText = await apply({ screen: 'board', changes: 'hide the iteration row' });
-  assert.equal(asText.code, 1);
-  assert.match(asText.stderr, /^The request was refused\. The input of screens\.apply is not accepted: field changes: got "hide the iteration row"; expected a list/);
-  const noOp = await apply({ screen: 'board', changes: [{ target: 'iteration_row' }] });
-  assert.equal(noOp.code, 1);
-  assert.match(noOp.stderr, /field changes\[0\]\.op: missing/);
-  // The checks of a model-written customization, with and without --dry-run.
-  for (const flags of [[], ['--dry-run']]) {
-    const empty = await apply({ screen: 'board', changes: [] }, ...flags);
-    assert.equal(empty.code, 1);
-    assert.match(empty.stdout + empty.stderr, /no change could be worked out/);
-    const nowhere = await apply({ screen: 'board', changes: [{ op: 'hide', target: 'no_such_thing' }] }, ...flags);
-    assert.equal(nowhere.code, 1);
-    assert.match(nowhere.stdout + nowhere.stderr, /A part that the request names is not on this screen/);
-    const badFilter = await apply({ screen: 'board', changes: [{ op: 'data', target: 'board_column_backlog', prop: 'children', view: { filter: [{ field: 'title' }] } }] }, ...flags);
-    assert.equal(badFilter.code, 1);
-    assert.match(badFilter.stdout + badFilter.stderr, /a filter must be an object/);
-  }
-  // No refused attempt wrote a customization.
-  assert.deepEqual((configOf(new Store(dir)).views as { customizations: unknown }).customizations, {});
-  assert.deepEqual([...snapshot(dir).keys()].filter((path) => path.includes('custom')), [...before.keys()].filter((path) => path.includes('custom')));
-
-  // A partly applied list: the message goes to stderr, and the exit code is 0.
-  const partly = await apply({ screen: 'board', changes: [{ op: 'hide', target: 'iteration_row' }, { op: 'hide', target: 'no_such_thing' }] });
-  assert.equal(partly.code, 0, partly.stderr);
-  assert.match(partly.stderr, /Part of the request was not made\. A part that the request names is not on this screen\./);
-  assert.match(partly.stdout, /The Board screen is customized\./);
 });

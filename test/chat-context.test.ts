@@ -6,7 +6,7 @@ import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { validateComponents } from '../src/a2ui/catalog.ts';
-import { CUSTOMIZE_WHICH, isCustomizeRequest } from '../src/agents/chat.ts';
+import { NO_CUSTOMIZE, isCustomizeRequest } from '../src/agents/chat.ts';
 import { APP_SURFACE, CHAT_SURFACE, GENERATED_PREFIX, chatComponents } from '../src/agents/dashboard.ts';
 import { Store } from '../src/core/store.ts';
 import { ViewStore, viewsDir } from '../src/core/views.ts';
@@ -114,114 +114,100 @@ test('an answer that opened a saved screen shows Open "<name>" and says it is a 
   assert.deepEqual(new Store(store.projectDir).chatMessages()[1]!.opened, { id: ids[0], name: 'Specs table' });
 });
 
-test('"hide the help here" starts the Customize preview of the tab in view, with Save, Try again and Discard; nothing is stored', async () => {
-  const dir = tempProject();
-  const llm = new FakeLlm([{ changes: [{ op: 'hide', target: 'screens_intro' }] }]);
-  const { surfaces, act } = space({ dir, llm });
-  await act('chat.context', { tab: 'Screens' });
-  await act('chat.send', { text: 'hide the help here' });
-  assert.equal(llm.requests.length, 1);
-  const ids = appOf(surfaces).map((component) => component.id);
-  for (const id of ['sys_screens_customize_save', 'sys_screens_customize_retry', 'sys_screens_customize_discard']) assert.ok(ids.includes(id), id);
-  const screens = appOf(surfaces).find((component) => component.id === 'screens_tab')!;
-  assert.ok(!(screens.children as string[]).includes('screens_intro'));
-  assert.match(new Store(dir).chatMessages()[1]!.text, /preview on the Screens screen/);
-  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'screens.json')), false);
-  await act('screens.apply', { screen: 'screens' });
-  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'screens.json')), true);
-});
+/** Whether the app surface shows anything of a customization in progress. */
+const customizing = (surfaces: Surfaces): boolean => appOf(surfaces).some((component) => /_customize(_|$)/.test(component.id));
 
-test('a chat message that would customize the Board is refused: no model call, no preview, nothing stored', async () => {
-  for (const text of ['hide the iteration row here', 'Customize this screen']) {
-    const dir = tempProject();
+test('a request to customize, in the chat or the Ask box, is answered that nothing was changed: no model call, no control, nothing stored', async () => {
+  const requests = [
+    'Customize this screen',
+    'hide the iteration row here',
+    'show only specs with dependencies here',
+    'Customize the chat',
+    'Please customize the chat so that it hides the time here',
+    'Customize the Settings panel',
+    'customize the health panel',
+    'Customize Langfuse',
+    'Please customize the run report.',
+    'customise the trace tree dialog',
+    'Customize the Health panel: hide the summary',
+    'customize the run report so that it hides the time here',
+    'Customize spec panel',
+    'Please customise the spec panel so that it hides the history here',
+    'customize the spec editor',
+    'Customize the spec dialog: history first',
+  ];
+  // The Ask box is a message of a browser window from the header.
+  for (const askBox of [false, true]) {
+    const { dir } = savedScreens(['Specs']);
     const llm = new NoModelLlm(() => assert.fail('the model was called'));
-    const { store, surfaces, act } = space({ dir, llm });
-    await act('chat.context', { tab: 'Board' });
-    await act('chat.send', { text });
-    const refusal = 'The request was refused. The Board can no longer be customized. Nothing was changed. Customize is being removed with A2UI (#449).';
-    assert.equal(store.chatMessages()[1]!.text, refusal, text);
-    assert.deepEqual(store.activity().map((line) => line.message).filter((line) => line === refusal), [refusal], text);
-    assert.equal(appOf(surfaces).some((component) => /^sys_board_customize_(save|request)$/.test(component.id)), false, text);
-    assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'board.json')), false, text);
-  }
-});
-
-for (const [asked, title] of [
-  ['Customize the chat', 'Chat'],
-  ['Please customize the chat so that it hides the time here', 'Chat'],
-  ['Customize the Settings panel', 'Settings'],
-  ['customize the health panel', 'Health'],
-  ['Customize Langfuse', 'Langfuse'],
-  ['Please customize the run report.', 'Run report'],
-  ['customise the trace tree dialog', 'Trace tree'],
-  ['Customize the Health panel: hide the summary', 'Health'],
-  ['customize the run report so that it hides the time here', 'Run report'],
-  ['Customize spec panel', 'Spec'],
-  ['Please customise the spec panel so that it hides the history here', 'Spec'],
-  ['customize the spec editor', 'Spec'],
-  ['Customize the spec dialog: history first', 'Spec'],
-] as const) {
-  test(`a chat message that would customize the ${title} panel is refused: no model call, nothing stored`, async () => {
-    const dir = tempProject();
-    const llm = new NoModelLlm(() => assert.fail('the model was called'));
-    const { store, act } = space({ dir, llm });
-    await act('chat.send', { text: asked });
-    const refusal = `The request was refused. The ${title} panel can no longer be customized. Nothing was changed. Customize is being removed with A2UI (#449).`;
-    assert.equal(store.chatMessages()[1]!.text, refusal);
-    assert.deepEqual(store.activity().map((line) => line.message).filter((line) => line === refusal), [refusal]);
+    const { store, surfaces, runtime } = space({ dir, llm });
+    await runtime.dispatch({ name: 'chat.context', context: { tab: 'Screens' } });
+    for (const text of requests) {
+      const context: Record<string, string> = askBox ? { text, from: 'header' } : { text };
+      await runtime.dispatch({ name: 'chat.send', context, host: askBox });
+      await settle();
+      const [asked, answer] = store.chatMessages().slice(-2);
+      assert.equal(asked!.text, text);
+      assert.equal(asked!.textOnly, askBox ? true : undefined, text);
+      assert.equal(answer!.text, 'Screens can no longer be customized. Nothing was changed.', text);
+    }
+    assert.equal(store.chatMessages().length, requests.length * 2);
+    assert.equal(customizing(surfaces), false);
     assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom')), false);
-  });
-}
-
-test('a request that names a panel with more words after it starts no preview of the screen in view', async () => {
-  const { dir } = savedScreens(['Specs']);
-  const llm = new NoModelLlm(() => assert.fail('the model was called'));
-  const { store, act } = space({ dir, llm });
-  await act('chat.context', { tab: 'Screens' });
-  await act('chat.send', { text: 'Customize the Health panel: hide the summary' });
-  assert.match(store.chatMessages()[1]!.text, /The Health panel can no longer be customized/);
-  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom')), false);
-});
-
-test('a request to customize the spec panel from the Screens tab starts no preview', async () => {
-  const { dir } = savedScreens(['Specs']);
-  const llm = new NoModelLlm(() => assert.fail('the model was called'));
-  const { store, surfaces, act } = space({ dir, llm });
-  await act('chat.context', { tab: 'Screens' });
-  await act('chat.send', { text: 'Customize the spec panel: hide the history here' });
-  assert.match(store.chatMessages()[1]!.text, /The Spec panel can no longer be customized/);
-  assert.equal(appOf(surfaces).some((component) => component.id === 'sys_screens_customize_save' || component.id === 'sys_screens_customize_request'), false);
-  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom')), false);
-});
-
-test('a chat message that would customize a tab the web app draws itself is refused the way it is for the Board', async () => {
-  for (const title of ['Dependencies', 'Archived', 'Flow', 'Agents', 'Activity', 'Steps', 'Insights', 'Files']) {
-    const dir = tempProject();
-    const llm = new NoModelLlm(() => assert.fail('the model was called'));
-    const { store, surfaces, act } = space({ dir, llm });
-    const id = title.toLowerCase();
-    await act('chat.context', { tab: title });
-    await act('chat.send', { text: 'Customize this screen' });
-    const refusal = `The request was refused. The ${title} tab can no longer be customized. Nothing was changed. Customize is being removed with A2UI (#449).`;
-    assert.equal(store.chatMessages()[1]!.text, refusal, title);
-    assert.deepEqual(store.activity().map((line) => line.message).filter((line) => line === refusal), [refusal], title);
-    assert.equal(appOf(surfaces).some((component) => component.id === `sys_${id}_customize_save` || component.id === `sys_${id}_customize_request`), false, title);
-    assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', `${id}.json`)), false, title);
   }
 });
 
-test('"show only specs with dependencies here" starts the Customize preview of the tab in view with the request text; nothing is stored', async () => {
-  const { dir } = savedScreens(['Specs']);
-  const view = { filter: { field: 'name', op: 'ne', value: 'Specs' } };
-  const llm = new FakeLlm([{ changes: [{ op: 'data', target: 'screens_rows', prop: 'children', view }] }]);
-  const { surfaces, act } = space({ dir, llm });
-  await act('chat.context', { tab: 'Screens' });
-  await act('chat.send', { text: 'show only specs with dependencies here' });
-  assert.equal(llm.requests.length, 1);
-  assert.match(JSON.stringify(llm.requests[0]), /show only specs with dependencies here/);
-  assert.ok(appOf(surfaces).some((component) => component.id === 'sys_screens_customize_save'));
-  assert.match(new Store(dir).chatMessages()[1]!.text, /preview on the Screens screen/);
-  assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom', 'screens.json')), false);
+test('a request to customize on any tab is answered the same way, also with no tab in view', async () => {
+  for (const tab of [undefined, 'Board', 'Dependencies', 'Archived', 'Flow', 'Agents', 'Activity', 'Steps', 'Insights', 'Files', 'Screens']) {
+    const llm = new NoModelLlm(() => assert.fail('the model was called'));
+    const { store, surfaces, act } = space({ llm });
+    if (tab) await act('chat.context', { tab });
+    await act('chat.send', { text: 'Customize this screen' });
+    assert.equal(store.chatMessages()[1]!.text, NO_CUSTOMIZE, tab);
+    assert.equal(customizing(surfaces), false, tab);
+  }
+});
+
+test('"customize" and a tab name, with or without more text, is refused by chat.send, the Ask box and assistant.prompt without a model call', async () => {
+  const names = ['Board', 'Dependencies', 'Archived', 'Activity', 'Steps', 'Insights', 'Files', 'Flow', 'Agents', 'Screens'];
+  const requests = names.flatMap((name) => [`customize ${name}`, `Please customise the ${name.toLowerCase()} tab`, `Customize the ${name} screen: hide the iteration row`]);
+  requests.push('Customize the board: hide the iteration row');
+  const llm = new NoModelLlm(() => assert.fail('the model was called'));
+  const { store, surfaces, runtime, dashboard } = space({ llm });
+  for (const text of requests) {
+    for (const context of [{ text }, { text, from: 'header' }] as Array<Record<string, string>>) {
+      await runtime.dispatch({ name: 'chat.send', context, host: context.from !== undefined });
+      await settle();
+      assert.equal(store.chatMessages().at(-1)!.text, NO_CUSTOMIZE, text);
+    }
+    dashboard.status('');
+    await runtime.dispatch({ name: 'assistant.prompt', context: { prompt: text } });
+    await settle();
+    assert.equal((surfaces.data(APP_SURFACE) as { status: string }).status, NO_CUSTOMIZE, text);
+  }
+  assert.equal(llm.calls, 0);
+  assert.equal(customizing(surfaces), false);
+});
+
+test('no prompt of the chat or the Ask box names Customize', async () => {
+  const llm = new FakeLlm([{ reply: 'One.' }, { reply: 'Two.' }, { reply: 'Three.', operations: [] }]);
+  const { runtime, act } = space({ llm });
+  await act('chat.send', { text: 'What is blocked?' });
+  await runtime.dispatch({ name: 'chat.send', context: { text: 'And now?', from: 'header' }, host: true });
+  await settle();
+  await act('assistant.prompt', { prompt: 'What is the flow?' });
+  assert.equal(llm.requests.length, 3);
+  for (const { system, prompt, schema } of llm.requests) assert.doesNotMatch([system, prompt, JSON.stringify(schema)].join('\n'), /customi[sz]/i);
+});
+
+test('no tab of the app surface and no open saved screen has a Customize control', async () => {
+  const { dir, ids } = savedScreens(['Specs']);
+  const { surfaces, store, act } = space({ dir });
+  await act('screens.open', { id: ids[0]! });
+  await act('spec.open', { id: store.createSpec({ title: 'Login' }).id });
+  const views = surfacesOf(surfaces.snapshot());
+  assert.ok(views.length >= 3, views.map((view) => view.surfaceId).join());
+  for (const view of views) assert.deepEqual(view.components.filter((component) => /_customize(_|$)/.test(component.id)), [], view.surfaceId);
 });
 
 test('data phrasings that end with "here" are customize requests; questions and plain show requests are not', () => {
@@ -229,14 +215,9 @@ test('data phrasings that end with "here" are customize requests; questions and 
   for (const text of ['show me the specs', 'show the specs here', 'Which specs are shown only here?', 'sort of unclear?', 'show only specs with dependencies']) assert.equal(isCustomizeRequest(text), false, text);
 });
 
-test('a customize request with no screen or tab in view asks which screen, without a model call; ordinary questions are not customize requests', async () => {
-  const llm = new NoModelLlm(() => assert.fail('the model was called'));
-  const { store, act } = space({ llm });
-  await act('chat.send', { text: 'customize this screen' });
-  assert.equal(store.chatMessages()[1]!.text, CUSTOMIZE_WHICH);
-  assert.equal(llm.calls, 0);
+test('ordinary questions are not customize requests', () => {
   for (const text of ['hide the iteration row here', 'Customize this screen', 'remove the Done column from this tab.']) assert.equal(isCustomizeRequest(text), true, text);
-  for (const text of ['What is hidden here?', 'Which specs are blocked here?', 'Please summarise this screen', 'Hide nothing, what is blocked here?', 'move on']) assert.equal(isCustomizeRequest(text), false, text);
+  for (const text of ['What is hidden here?', 'Which specs are blocked here?', 'Please summarise this screen', 'Hide nothing, what is blocked here?', 'move on', 'customize the spec of the login']) assert.equal(isCustomizeRequest(text), false, text);
 });
 
 // The chat knows where the user is

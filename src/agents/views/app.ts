@@ -254,8 +254,6 @@ export function flowTab(ui: Builder, ctx: AppContext): string {
       'caption',
       'flow_help',
     ),
-    // Empty, and so hidden, unless the view sorts the columns.
-    ui.add('Text', { text: bind('/flow/sortNote'), variant: 'caption' }, 'flow_sort_note'),
     ui.add('List', { children: { ...each('/flow/columns', flowRow), order: '/flow/order' } }, 'flow_list'),
     ui.row(
       [
@@ -513,7 +511,7 @@ export function screensTab(ui: Builder): string {
       ui.add(
         'Text',
         {
-          text: 'Screens that the Ask box or the chat made and you saved with Save screen. They open without the model and always show the current specs, columns and settings. They are kept in .agent-mut/views/screens/, and sync shares them through GitHub.',
+          text: 'Screens that the Ask box or the chat made and you saved with Save screen. They open without the model and always show the current specs, columns and settings. They are kept in .agent-mut/views/screens/.',
           variant: 'caption',
         },
         'screens_intro',

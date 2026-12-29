@@ -14,13 +14,13 @@ import { DEFAULT_DONE_MODE } from '../src/core/doneFilter.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_PAGE, buildStepsView, stepsOptions } from '../src/core/stepsView.ts';
 import type { StepsFilter } from '../src/core/stepsView.ts';
 import { Store } from '../src/core/store.ts';
-import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { noopLangfuse } from '../src/langfuse.ts';
 import { boardMarkdown } from '../src/markdown/board.ts';
 import { activityMarkdown, archivedMarkdown, dependenciesMarkdown, filesMarkdown, insightsMarkdown, stepsTabMarkdown, stepsTableMarkdown } from '../src/markdown/tabs.ts';
 import type { WriteOptions } from '../src/markdown/text.ts';
 import { createApp } from '../src/server.ts';
 import { FakeLlm, tempProject } from './helpers.ts';
+import { writeCustomization } from './owner-files.ts';
 import { EXAMPLES, NOW, kept, renderFixture } from './render-fixture.ts';
 
 process.env.TZ = 'UTC';
@@ -136,13 +136,11 @@ test('a workspace with work is written as the converter prints it, under filters
 test('a tab with a stored customization is written as the default view, and the file stays as it is', () => {
   const { dir } = renderFixture();
   app(new Store(dir));
-  const views = new ViewStore(viewsDir(join(dir, '.agent-mut')));
-  views.saveCustomization('board', [{ op: 'hide', target: 'iteration_row' }]);
-  const file = join(dir, '.agent-mut', 'views', 'custom', 'board.json');
+  const file = writeCustomization(join(dir, '.agent-mut'), 'board', [{ op: 'hide', target: 'iteration_row' }]);
   const before = readFileSync(file, 'utf8');
   const store = new Store(dir);
-  // The customization is one that shows: the converter leaves the row out.
-  assert.doesNotMatch(converted(app(store), 'Board'), /\*\*Iteration:\*\*/);
+  // The surface does not apply it either: the row that it hides is there.
+  assert.match(converted(app(store), 'Board'), /\*\*Iteration:\*\*/);
   assert.equal(written(store, NO_FILTERS).Board, stored('Board'));
   assert.equal(readFileSync(file, 'utf8'), before);
 });

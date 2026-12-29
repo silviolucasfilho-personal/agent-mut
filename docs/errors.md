@@ -1,9 +1,9 @@
 # Errors
 
 How agent-mut words a failure, and where it shows and logs it. The messages are built by `src/core/failures.ts`.
-Customize, the chat and the requests that would otherwise fail silently (an unusable answer of a model, an unknown
-action, a missing item, a failure after some changes) follow this standard, and so do saving a screen, saving a preview
-and opening a saved screen, and the refusals of the `spec`, `flow` (with budgets, rules, guardrails and checks),
+The chat and the requests that would otherwise fail silently (an unusable answer of a model, an unknown
+action, a missing item, a failure after some changes) follow this standard, and so do saving a screen and opening a
+saved screen, and the refusals of the `spec`, `flow` (with budgets, rules, guardrails and checks),
 `agents`, `assistant`, `chat` and settings actions, and so do a failed step of a column's agent or of a critic and a
 failed action on an agent's screen. So do a member's refusal for lack of permission, a failure of GitHub in an action or
 in a step of the Ask box, the `iteration` actions, the refusals of `sync` without a repository and of an action that a
@@ -79,18 +79,12 @@ in seconds ("30 seconds", "90 seconds"), rounded to the nearest whole second and
 | Outcome | Sentence |
 | --- | --- |
 | Nothing was changed | Nothing was changed. |
-| The changes were made | The changes were made. |
 | A request failed after some changes, which are named | This change was made: created the spec "Login". ("These changes were made: …; …." for several) |
-| Some changes were made and others left out | Some changes were made and 2 changes were left out. ("1 change was left out" for one) |
 | It is not known | It is not known whether anything changed. |
-| Some changes are previewed and others left out | The other changes are previewed and not saved, and 1 change was left out. |
 | Some changes are proposed and others left out | The other changes are proposed and wait for Apply, and 1 change was left out. |
-| A stored customization is not applied | Nothing was changed, and the screen is shown without its customization. |
-| A stored customization is applied in part | The rest of the customization is shown. |
 
 A request that makes only some changes reads "Part of the request was not made.", then the reasons, the outcome and
-"Ask again for the rest." A stored customization that is applied in part reads "Part of the customization of this screen
-was not applied.", then how many parts are missing or changes could not be applied.
+"Ask again for the rest."
 
 ## The kinds of failure
 
@@ -112,14 +106,13 @@ this action."
 Without a name the first sentence is "The screen could not be built." Without a reason the second is "The screen did
 not pass the checks."
 
-**Missing item** (screen, flow column, preview or agent)
+**Missing item** (screen, flow column or agent)
 
 > The flow column "Review" was not found. It may have been removed or renamed, or it was never there. Nothing was
 > changed. Look at what is there now and try again.
 
-The first sentence is "The screen …", "The flow column …", "The preview …" or "The agent …", with the name in quotes, or
-without one: "The screen was not found.", "That column was not found.", "The preview was not found.", "The agent was not
-found."
+The first sentence is "The screen …", "The flow column …" or "The agent …", with the name in quotes, or without one:
+"The screen was not found.", "That column was not found.", "The agent was not found."
 
 **Model timeout**
 
@@ -163,7 +156,7 @@ For a lost connection the second sentence is "The connection to the app was lost
 
 ## Reasons
 
-The reasons of the validators (of a screen, a view or a list of changes) are put in plain words without ids, for
+The reasons of the validators (of a screen or a view) are put in plain words without ids, for
 example a text component without its text reads "A part of the screen lacks a setting it needs." A reason that is not
 recognised reads "The request did not pass the checks.", and the original goes to the server log.
 
@@ -208,9 +201,6 @@ failure. In each case the page then rebuilds itself from the server (`web/recove
   in the status line, a newer failure replaces it. Progress and success messages never replace it, and the same code
   never overwrites it.
 - Every failure is written to the Activity log with the same text. Raw technical detail goes to the server log only.
-- A failure of a stored customization is logged once per occurrence, not once per opening of the screen: redrawing or
-  opening the screen again adds no line while the message stays the same. After the customization applies cleanly, is
-  saved or is reset, a failure that comes back is logged again. A restart of the app logs it again too.
 - No failure is silent. An empty or malformed model answer is a failure, never "Done."; so is an agent answer without
   `reply`, even if it made changes. A non-2xx answer to an action shows the server's message if it has one, otherwise
   the unexpected-failure message. A stream error says the connection was lost and what to do.
@@ -218,5 +208,5 @@ failure. In each case the page then rebuilds itself from the server (`web/recove
   failures follow the rules above. Wrong arguments and unknown actions are refused requests; usage help may follow.
 - The server log is the stderr of the running workspace. A command that runs without one, and an uncaught exception in
   any command, print the public message only; with `AGENT_MUT_DEBUG=1` the raw detail follows it.
-- A failure that the server holds (the status line, the messages of the chat, the notes of a customization) survives a
-  page reload. Other failures on screen do not.
+- A failure that the server holds (the status line, the messages of the chat) survives a page reload. Other failures on
+  screen do not.

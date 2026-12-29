@@ -1,5 +1,4 @@
-// The Board tab as Markdown, from the state the JSON API's `board` area holds. Stored customizations are not applied.
-
+// The Board tab as Markdown, from the state the JSON API's `board` area holds.
 import type { BoardState, CardState } from '../agents/views/state.ts';
 import { action, badge, button, caption, field, inline, line, list, oneLine, paragraphs, picker, plain, pointer } from './text.ts';
 import type { WriteOptions } from './text.ts';

@@ -19,7 +19,7 @@ import { closeTopmostOnEscape, placeSurface } from './modal.js';
 import { MOVED_PANELS, createPanelHost } from './panels.js';
 import { isFocusShortcut, isTyping, projectStorage } from './chat-input.js';
 import { STATUS, UNEXPECTED, createFailures, keepNotes } from './failures.js';
-import { fieldValue, forget, forgetSent, keptSpec, leaveTab, listFields, merge, readPage, sentValues } from './fields.js';
+import { fieldValue, forgetSent, keptSpec, leaveTab, listFields, merge, readPage, sentValues } from './fields.js';
 import { DATA_TOO_LARGE, SOURCE_TOO_LARGE, buildFrameNode, dataTooLarge, frameRefusal, replaceKeepingFrames, reportedHeight, sourceTooLarge } from './html-frame.js';
 import { EMPTY_TEXT, lookOf } from './look.js';
 import { ANSWER_LIMIT_MS, RETRY_MS, createRecovery, pendingCloses, stateOf, waitForState } from './recover.js';
@@ -563,8 +563,6 @@ function fire(action, component, scope, surface, extra = {}) {
     }
   }
   surface.record = readPage(surface.record, surface.page);
-  // Cancel and Discard of Customize also discard the request that was typed.
-  if (eventSpec.name === 'screens.discard') forgetFields(surface, Object.keys(surface.record).filter((key) => surface.record[key].pointer === '/customize/request'));
   const sent = sentValues(surface.record, action, scope);
   const id = newActionId();
   if (Object.keys(sent).length > 0) submitted.set(id, { surface, sent });
@@ -710,19 +708,12 @@ function writeBinding(component, scope, surface, value, rerender = false) {
   if (rerender) render(surface);
 }
 
-/** Drops what was typed in the fields `keys`: they show the server's value again. */
-function forgetFields(surface, keys) {
-  const { values, record } = forget(surface.record, keys);
-  surface.record = record;
-  Object.assign(surface.page, values);
-}
-
 /** Before a redraw: puts into the data model the value each field on screen is to show, typed text included. */
 function restoreFields(surface) {
   // Which fields of the app are on screen follows from the window's tab.
   if (surface.id === APP_SURFACE) surface.ui.set('main_tabs|', appTab());
-  const { fields, preview } = listFields(surface.components, surface.server, surface.id, (at) => surface.ui.get(at) ?? 0);
-  const { values, record } = merge(surface.record, surface.page, fields, { temporary: preview });
+  const { fields } = listFields(surface.components, surface.server, surface.id, (at) => surface.ui.get(at) ?? 0);
+  const { values, record } = merge(surface.record, surface.page, fields);
   surface.record = record;
   surface.page = values;
   surface.fieldKeys = new Map(fields.map((field) => [field.at, field.key]));

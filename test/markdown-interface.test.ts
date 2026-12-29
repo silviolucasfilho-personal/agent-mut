@@ -12,13 +12,13 @@ import { healthData, langfusePanelData } from '../src/agents/views/data.ts';
 import { healthComponents, langfuseComponents } from '../src/agents/views/panels.ts';
 import { answerState, chatPanelState, fileState, filesState, runReportState, specState } from '../src/agents/views/state.ts';
 import { Store } from '../src/core/store.ts';
-import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { noopLangfuse } from '../src/langfuse.ts';
 import type { TraceReads } from '../src/langfuse-commands.ts';
 import { TABS, interfaceMarkdown, interfaceState } from '../src/markdown/interface.ts';
 import type { HeldInterface, PanelState } from '../src/markdown/interface.ts';
 import { createApp } from '../src/server.ts';
 import { FakeLlm } from './helpers.ts';
+import { writeCustomization } from './owner-files.ts';
 import { NOW, renderFixture } from './render-fixture.ts';
 
 process.env.TZ = 'UTC';
@@ -210,13 +210,13 @@ test('the chat panel is written as the converter prints it', () => {
 
 test('a panel with a stored customization is written as the default view, and the file stays as it is', () => {
   const { dir, running, store, dashboard, info, plain } = workspace((files) => {
-    new ViewStore(viewsDir(files.dir)).saveCustomization('spec-editor', [{ op: 'hide', target: 'spec_body' }]);
+    writeCustomization(files.dir, 'spec-editor', [{ op: 'hide', target: 'spec_body' }]);
   });
   const file = join(dir, '.agent-mut', 'views', 'custom', 'spec-editor.json');
   const before = readFileSync(file, 'utf8');
   dashboard.openSpec(plain);
-  // The customization is one that shows: the converter leaves the field out.
-  assert.doesNotMatch(converted(running, false), /\*\*Spec \(Markdown\):\*\*/);
+  // The surface does not apply it either: the field that it hides is there.
+  assert.match(converted(running, false), /\*\*Spec \(Markdown\):\*\*/);
   const state = interfaceState(store, { info, panels: [{ view: 'spec', state: specState(store, store.getSpec(plain)!) }] }, Date.now());
   assert.match(interfaceMarkdown(state).markdown, /\*\*Spec \(Markdown\):\*\*\n\n> ## Problem/);
   assert.equal(readFileSync(file, 'utf8'), before);

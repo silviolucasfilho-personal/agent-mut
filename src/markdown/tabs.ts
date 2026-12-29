@@ -1,6 +1,5 @@
 // The tabs beside the Board as Markdown (Dependencies, Archived, Flow, Agents, Activity, Steps, Insights and Files with
-// an open file), from the state the JSON API's areas hold. Stored customizations are not applied.
-
+// an open file), from the state the JSON API's areas hold.
 import { documentMarkdown } from '../../web/markdown-view.js';
 import { harnessChoices, toolChoices } from '../agents/harness.ts';
 import { stepsData } from '../agents/views/data.ts';

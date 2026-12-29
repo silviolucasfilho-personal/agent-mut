@@ -58,7 +58,7 @@ shows, and are refused when that is no longer the current one.
 
 | Panel | Entry points |
 |---|---|
-| chat | header button `chat.open`; `/` and Ctrl/Cmd+K; the Ask box once its message is accepted; Customize's *Open the chat* and its hand-off |
+| chat | header button `chat.open`; `/` and Ctrl/Cmd+K; the Ask box once its message is accepted |
 | Settings | header button `settings.open`; the assistant's `openSettings` in an answer to this window |
 | Health | header button `doctor.run` |
 | Langfuse | header button `langfuse.open` |
@@ -68,13 +68,6 @@ shows, and are refused when that is no longer the current one.
 | run report | *Report* on the Board (`run.report`, opened by the `view` of its answer) |
 
 All are also restored from the window's view state after a reload or a restart.
-
-## Customize
-
-The chat refuses a request to customize the chat, Settings, Health, Langfuse, the run report, the trace tree or the spec
-panel ("spec panel", "spec editor" or "spec dialog") by name. The header, the status line and the Ask box never had a
-Customize control. A stored customization of one of these panels (for the spec panel `spec-editor`, `answers` and
-`archive`) is applied neither in the browser nor by `agent-mut render`; its file stays as it is.
 
 ## The host mark
 
@@ -122,10 +115,6 @@ A view that comes after the action was answered goes on the stream on its own, a
 the id of that action. This is `openSettings` in a chat answer (the Ask box included): the message is accepted before
 it is answered. A message that waited in the queue keeps the id of the window that sent it.
 
-The one case that only exists in the chat's own code, which stays on the A2UI path: Customize from the chat
-(`openCustomize`). It opens the field of the saved screen that is open, else of the tab in view; never of a panel of the
-host.
-
 Not request-driven, so no `view`: a panel whose spec was archived or deleted, or whose mark another process cleared.
 The host has to notice these from what it reads.
 
@@ -147,7 +136,7 @@ There is no "iteration panel" in the code: an iteration is started and ended in 
 | `spec.depToggle`, `depFilter`, `depAdd`, `depRemove` (`PANEL_NOT_OPEN`) | **not sent**: picker and selection are the window's, read with `?depFilter`, `showDone`, `depSel` of the `spec` area and saved with `spec.save` `dependencies`. The guard is unchanged |
 | `run.report` | `context.id` |
 | `chat.send` with the mark (the chat context) | `context.spec`, the window's open spec; none when left out or unknown. It stays with a message that waits in the queue and on *Try again* |
-| `chat.send` without the mark (`agent-mut act`, `agent-mut chat`, MCP), Customize's `customizeAbout` | unchanged: the server's selection |
+| `chat.send` without the mark (`agent-mut act`, `agent-mut chat`, MCP) | unchanged: the server's selection |
 | Automatic sync's `editing` | unchanged: the server's selection |
 
 ## What still reads the server's copy of the open spec
@@ -157,7 +146,6 @@ There is no "iteration panel" in the code: an iteration is started and ended in 
 - **Automatic sync** (`editing` in `src/server.ts`): leaves the spec alone while a browser is connected.
 - **Unmarked chat requests** (`Dashboard.chatContext` without a name): `chat.send` of `agent-mut act`, `agent-mut chat`
   and MCP, and the context line of the server's chat panel (which `agent-mut render` writes).
-- **Customize** (`Dashboard.customizeAbout`): the hand-off to the chat from the `spec-editor` or `answers` screen.
 - **Unmarked spec actions:** the dependency picker's `PANEL_NOT_OPEN` guard, the unsaved dependencies of `spec.keepMine`
   and `takeTheirs`, and `spec.traces` and `spec.traceCosts`.
 - **`surface.close` with `context.spec`** and a host `spec.answer`: they close the server's panel only when it shows that
@@ -200,8 +188,8 @@ windows, the server's copy is what the last one that told it something left.
 
 | What | Removed by |
 |---|---|
-| the Screens tab, with the saved screens and its Customize controls | part 5 |
-| open saved screens (`gen_*`), with their Customize controls | part 5 |
+| the Screens tab, with the saved screens | part 5 |
+| open saved screens (`gen_*`) | part 5 |
 | generated screens (`gen_*`) of `assistant.prompt`, `agent-mut chat`, `act chat.send` and MCP, with *Save screen* | part 5 |
 | the screens of user-built agents (`agent_*`, an agent's `interface`) | part 5 |
 | `HtmlFrame` pages inside those screens | part 5 |

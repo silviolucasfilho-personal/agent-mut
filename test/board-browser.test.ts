@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Store } from '../src/core/store.ts';
 import { readRules } from '../src/core/flow.ts';
-import { ViewStore, viewsDir } from '../src/core/views.ts';
+import { writeCustomization } from './owner-files.ts';
 import { CHAT, SELECTED, closeChat, drawnAgain, markApp, open, openChat, select, serve, skip, sleep, withBrowser } from './browser.ts';
 import type { Browser, Tab } from './browser.ts';
 import { tempProject } from './helpers.ts';
@@ -234,7 +234,7 @@ test('the shell element stays the same node when another tab, a panel and the ch
 
 test('a saved Board customization has no effect on the web app and stays as it was', { skip, timeout: 60_000 }, async () => {
   const dir = tempProject();
-  new ViewStore(viewsDir(join(dir, '.agent-mut'))).saveCustomization('board', [{ op: 'hide', target: 'iteration_row' }]);
+  writeCustomization(join(dir, '.agent-mut'), 'board', [{ op: 'hide', target: 'iteration_row' }]);
   const file = join(dir, '.agent-mut', 'views', 'custom', 'board.json');
   const before = readFileSync(file, 'utf8');
   const server = await serve(dir);

@@ -252,48 +252,12 @@ export const ACTIONS: Record<string, ActionDef> = {
   'files.list': define("Reads the list of the project's Markdown files into the Files tab.", {}, {}),
   'files.open': define('Shows one Markdown file of the project in the Files tab.', { path: text('The path of the file, relative to the project directory.') }, { path: 'README.md' }, ['path']),
 
-  // Saved screens and the customizing of a screen.
+  // Saved screens.
   'screens.open': define('Opens a saved screen.', { id: text('The id of the screen, as `agent-mut screens` shows it.') }, { id: 'weekly-review' }, ['id']),
   'screens.save': define('Saves a generated screen under a name.', { surfaceId: text('The id of the generated screen.'), name: text('The name.') }, { surfaceId: 'gen_1', name: 'Weekly review' }, ['surfaceId', 'name']),
   'screens.rename': define('Renames a saved screen.', { id: text('The id of the screen.'), name: text('The new name.') }, { id: 'weekly-review', name: 'Review' }, ['id', 'name']),
   'screens.delete': define('Deletes a saved screen; without `confirm: true` it only asks.', { id: text('The id of the screen.'), confirm: bool('true to delete.') }, { id: 'weekly-review', confirm: true }, ['id']),
-  'screens.keep': define('Cancels a delete or reset that waits for a confirmation.', {}, {}),
-  'screens.customize': define('Opens the Customize field of a built-in screen.', { screen: text('The id of the tab, e.g. board.') }, { screen: 'board' }, ['screen']),
-  'screens.preview': define('Previews a change to a built-in screen from a request in words (a model call).', { screen: text('The id of the tab.'), request: text('What should change.') }, { screen: 'board', request: 'Show the cards smaller' }, ['screen', 'request']),
-  'screens.apply': define(
-    'Saves the previewed customization of a screen; with `changes` it saves that list directly, with the checks of a model-written one and without a model call.',
-    {
-      screen: text('The id of the tab.'),
-      changes: list(
-        {
-          type: 'object',
-          properties: {
-            op: { type: 'string', enum: ['hide', 'show', 'move', 'set', 'add', 'data'], description: 'The kind of change.' },
-            target: str('hide, show, move, set, data: the id of the component.'),
-            prop: str('data: the bound property of the component, e.g. nodes.'),
-            view: { type: 'object', description: 'data: {filter, sort, limit, withNeighbors}.' },
-            parent: str('move, add: the id of the component whose children list receives it.'),
-            index: int('move, add: the position in the children list, from 0.', 0),
-            props: { type: 'object', description: 'set: the properties to change.' },
-            components: list({ type: 'object' }, 'add: the new components.'),
-          },
-          required: ['op'],
-        },
-        'The changes to save, applied in order: hide {target}, show {target} (takes back a saved hide), move {target, parent, index}, set {target, props}, add {parent, index, components}, data {target, prop, view: {filter, sort, limit}}; leave it out to save the preview that is open.',
-      ),
-      cannotDo: list(
-        { type: 'object', properties: { name: str('The part, in words.'), why: { type: 'string', enum: ['notOnScreen', 'cannotChange'] }, list: str('The data list it is about.') }, required: ['name', 'why'] },
-        'Requested parts that get no change: they are named in the answer with their reason, and never saved.',
-      ),
-    },
-    { screen: 'board', changes: [{ op: 'hide', target: 'iteration_row' }] },
-    ['screen'],
-  ),
-  'screens.retry': define('Asks for the preview of the customization again.', {}, {}),
-  'screens.discard': define('Discards the preview of a customization.', {}, {}),
-  'screens.reset': define('Sets a customized built-in screen back to the default; without `confirm: true` it only asks.', { screen: text('The id of the tab.'), confirm: bool('true to reset.') }, { screen: 'board', confirm: true }, ['screen']),
-  'screens.showAll': define('Shows all rows of a viewed list, for now only.', { target: text('The id of the list.') }, { target: 'board_list' }, ['target']),
-  'screens.showView': define('Goes back to the view of a list.', { target: text('The id of the list.') }, { target: 'board_list' }, ['target']),
+  'screens.keep': define('Cancels a delete that waits for a confirmation.', {}, {}),
 
   // The assistant and the chat: they use the model of agent-mut itself.
   'assistant.prompt': define('Asks the assistant to change the workspace from a request in words (a model call).', { prompt: text('The request.') }, { prompt: 'Add a QA column after Build' }, ['prompt']),
