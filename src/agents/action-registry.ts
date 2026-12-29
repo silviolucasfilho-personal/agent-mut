@@ -207,6 +207,7 @@ export const ACTIONS: Record<string, ActionDef> = {
   'agent.draft': define('Asks the model to draft an agent into the form (a model call).', { description: text('What the agent should do.'), name: str('A preferred name.') }, { description: 'Checks the accessibility of a spec.' }, ['description']),
   'agent.edit': define('Loads an agent into the form of the Agents tab.', { name: text('The name of the agent.') }, { name: 'planner' }, ['name']),
   'agent.delete': define('Deletes an agent; the columns that use it lose it.', { name: text('The name of the agent.') }, { name: 'a11y-checker' }, ['name']),
+  'agent.switch': define('Switches an agent off or on; it keeps its instructions and settings while off.', { name: text('The name of the agent.'), active: bool('false to switch it off, true to switch it on.') }, { name: 'a11y-checker', active: false }, ['name', 'active']),
 
   // Runs, sync and iterations.
   'run.start': define(

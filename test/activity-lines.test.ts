@@ -82,6 +82,7 @@ const CASES: Record<string, (w: Workspace) => object | Promise<object>> = {
   'agent.save': () => ({ name: 'a11y-checker', instructions: 'Check.' }),
   'agent.draft': (w) => (answer(w, { name: 'tester', description: 'Tests.', instructions: 'Test.' }), { description: 'Tests a spec.' }),
   'agent.delete': () => ({ name: 'planner' }),
+  'agent.switch': () => ({ name: 'planner', active: false }),
   'run.start': () => ({}),
   'run.stop': async (w) => {
     spec(w);

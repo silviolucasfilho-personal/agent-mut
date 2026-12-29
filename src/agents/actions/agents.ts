@@ -215,5 +215,29 @@ export const agentBuilder: Agent = {
       store.log('agent', `deleted the agent "${name}"`);
       dashboard.status(`Deleted the agent "${name}".`);
     },
+    // The only change of an agent that sets the switch: `saveAgent` keeps each agent's own.
+    switch: async (input, context) => {
+      const { store, dashboard } = context;
+      const name = textOf(input, 'name', 60);
+      const missing = () => failAction(context, 'agent', missingItem({ outcome: 'nothing' }, 'agent', name || undefined));
+      if (!store.getAgent(name)) return missing();
+      if (typeof input.active !== 'boolean') throw new Refusal('Say whether the agent is to be switched on or off.');
+      const on = input.active;
+      const state = on ? 'on' : 'off';
+      await requireAdminStep(context, 'save-agent', AGENTS_RULE);
+      // Read after the check: the agent may have changed while the role was checked.
+      const agent = store.getAgent(name);
+      if (!agent) return missing();
+      if ((agent.active !== false) === on) {
+        dashboard.status(`The agent "${name}" is already switched ${state}.`);
+        return;
+      }
+      const { active: _active, ...rest } = agent;
+      store.saveAgent({ ...rest, ...(on ? {} : { active: false as const }), dirty: true });
+      const note = `switched the agent "${name}" ${state}`;
+      context.changes?.push(note);
+      store.log('agent', note);
+      dashboard.status(`The agent "${name}" is switched ${state}. Sync to share it.`);
+    },
   },
 };

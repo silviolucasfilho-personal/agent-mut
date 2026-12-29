@@ -192,7 +192,7 @@ message names the field and what was expected, with an example value.
 `--dry-run` is accepted by `config set`, `act`, `spec new`, `sync`, `run start|stop`, `iteration start|end` and
 `langfuse push`. It runs the checks and changes nothing: no file, no Activity line, no browser update. For an action that
 changes the configuration (`flow.*`, `budget.save`, `rules.save`, `guardrails.save`, `checks.save`, `agent.save`,
-`agent.delete`, `settings.save`) it tries the change on a copy of `.agent-mut/` and prints what would change in words and as
+`agent.delete`, `agent.switch`, `settings.save`) it tries the change on a copy of `.agent-mut/` and prints what would change in words and as
 a diff of the configuration (`- path: before`, `+ path: after`). Any other action is only checked (its input, and that
 it exists): it starts agents, calls a model or reaches GitHub, which a copy cannot try.
 
@@ -491,6 +491,10 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    original as it was. *New agent* goes back to the empty form. Both a copy and a
    new agent only create: a name that another agent has is refused. (`agent-mut act
    agent.save` still updates the agent of that name.)
+
+   An agent can also be switched off and on again, without losing its
+   instructions or settings: `agent-mut act agent.switch
+   '{"name":"planner","active":false}'` (admins only; `--dry-run` tries it).
 
    **Unsaved text and choices in these two tabs** are kept for each window and
    project, also through a redraw, a change from outside, a reload and a restart of

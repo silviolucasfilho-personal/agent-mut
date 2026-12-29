@@ -54,6 +54,7 @@ export const TRIED_ON_A_COPY = new Set([
   'checks.save',
   'agent.save',
   'agent.delete',
+  'agent.switch',
   'settings.save',
 ]);
 

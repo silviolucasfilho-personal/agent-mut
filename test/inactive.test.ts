@@ -451,6 +451,33 @@ test('a dry run of the switch says what would change, or why not, and writes not
   assert.deepEqual(files(project), before);
 });
 
+// The action that switches one agent off and on.
+
+test('switching an agent off and on again restores its instructions and settings', async () => {
+  const { store, act } = workspace();
+  store.saveAgent({ ...store.getAgent('planner')!, tools: ['read'], harness: 'pi', fallbacks: ['claude'], model: 'm1' });
+  const before = { ...store.getAgent('planner')!, dirty: true };
+  const stored = (): unknown => new Store(store.projectDir).getAgent('planner');
+  const loaded = stored() as object;
+
+  await act('agent.switch', { name: 'planner', active: false });
+  assert.deepEqual(stored(), { ...loaded, active: false, dirty: true });
+  await act('agent.switch', { name: 'planner', active: true });
+  assert.deepEqual(stored(), { ...loaded, dirty: true });
+  assert.deepEqual(store.getAgent('planner'), before);
+});
+
+test('a dry run of the agent switch says what would change and writes nothing', async () => {
+  const project = tempProject();
+  const store = new Store(project);
+  const before = files(project);
+
+  const outcome = await dryRun({ store, github: undefined, llm: new FakeLlm() }, 'agent.switch', { name: 'planner', active: false });
+  assert.equal(outcome.code, 0, outcome.text);
+  assert.match(outcome.text, /adds agents\.planner\.active: false/);
+  assert.deepEqual(files(project), before);
+});
+
 test('only an explicit false switches a column or an agent off', () => {
   for (const active of [true, null, 0, 'false', 'off']) {
     const columns = normalizeFlow({ columns: [{ id: 'backlog', title: 'Backlog', active }] }).columns;

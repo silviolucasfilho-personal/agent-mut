@@ -49,7 +49,7 @@ export function configOf(store: Store, env: NodeJS.ProcessEnv = process.env): Pl
     agents: Object.fromEntries(
       store.agents().map((agent) => [
         agent.name,
-        { description: agent.description, instructions: agent.instructions, tools: agent.tools, ...(agent.role ? { role: agent.role } : {}), ...(agent.external ? { external: true } : {}), ...(harnessSetting(agent) ? { harness: harnessSetting(agent) } : {}), ...(agent.model ? { model: agent.model } : {}) },
+        { description: agent.description, instructions: agent.instructions, tools: agent.tools, ...(agent.role ? { role: agent.role } : {}), ...(agent.external ? { external: true } : {}), ...(harnessSetting(agent) ? { harness: harnessSetting(agent) } : {}), ...(agent.model ? { model: agent.model } : {}), ...(agent.active === false ? { active: false } : {}) },
       ]),
     ),
     settings: { assistant: store.assistantSetting(), autoSync: store.autoSync, secrets },
