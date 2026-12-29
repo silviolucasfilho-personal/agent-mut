@@ -10,7 +10,7 @@ import { Store } from '../src/core/store.ts';
 import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { createApp } from '../src/server.ts';
 import { DATA_TOO_LARGE, FRAME_CSP, MAX_BYTES, SOURCE_TOO_LARGE, buildFrameNode, frameDocument, frameRefusal, replaceKeepingFrames, reportedHeight } from '../web/html-frame.js';
-import { NoModelLlm, anyProgram, tempProject, workspace } from './helpers.ts';
+import { NoModelLlm, anyProgram, tempProject } from './helpers.ts';
 
 // The free HTML page (`HtmlFrame`): its document, checks, text output and redraw. What the browser enforces is in
 // `html-frame-browser.test.ts`.
@@ -101,12 +101,10 @@ test('an oversized source is not stored', () => {
   assert.deepEqual(views.list(), []);
 });
 
-test('a screen whose bound data is over the limit still opens', () => {
-  const { surfaces, dashboard } = workspace({ llm: new NoModelLlm() });
+test('a screen whose bound data is over the limit passes the check', () => {
   const components = page({ data: { '@path': '/settings/model' } });
   // What the renderer shows in place of the frame is in `html-frame-browser.test.ts`.
   assert.equal(screenProblems(components, { settings: { model: 'x'.repeat(MAX_BYTES) } }).length, 0);
-  assert.ok(surfaces.has(dashboard.showGenerated(components)));
 });
 
 test('Markdown shows a frame as one line with its title and size, never its HTML', () => {

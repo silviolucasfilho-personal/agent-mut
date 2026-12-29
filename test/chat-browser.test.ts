@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { NO_PROPOSAL, PROPOSAL_ADDED, PROPOSAL_DISMISSED } from '../src/agents/chat.ts';
-import { CHAT_IDEA, CHAT_SUGGESTIONS, GENERATED_PREFIX } from '../src/agents/dashboard.ts';
+import { CHAT_IDEA, CHAT_SUGGESTIONS } from '../src/agents/dashboard.ts';
 import { Store } from '../src/core/store.ts';
 import { DELETE_QUESTION, SCREEN_ONLY, STOPPED } from '../web/chat-view.js';
 import { CHAT, FIELD, open, serve, skip, withBrowser } from './browser.ts';
@@ -170,8 +170,8 @@ test('an old answer that had a screen shows its text or the standard wording, an
   await withBrowser([server.stop], async (browser) => {
     const tab = await open(browser, server.url);
     const noScreen = async (): Promise<void> => {
-      assert.equal(server.app.surfaces.ids().some((id) => id.startsWith(GENERATED_PREFIX)), false);
-      assert.equal(await tab.run(`!!document.querySelector('[data-surface-type^="${GENERATED_PREFIX}"]')`), false);
+      assert.equal(server.app.surfaces.ids().some((id) => id.startsWith('gen_')), false);
+      assert.equal(await tab.run(`!!document.querySelector('[data-surface-type^="gen_"]')`), false);
       assert.equal(await tab.run(`document.body.textContent.includes('A generated screen')`), false);
       assert.equal(await tab.run(`[...document.querySelectorAll('button')].some((node) => /save (as )?screen|open screen/i.test(node.textContent))`), false);
     };

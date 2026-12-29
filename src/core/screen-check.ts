@@ -41,7 +41,7 @@ export function screenProblems(components: unknown, data?: unknown, { saving = f
     ...validateComponents(components, { requireRoot: true }),
     // The ids that start with `sys_` are agent-mut's own controls.
     ...list.filter((component) => component.id.startsWith(SYSTEM_PREFIX)).map((component) => `"${component.id}" uses an id that is reserved for agent-mut's controls`),
-    // Set by agent-mut itself, after this check, on a list with a view (`bindViews`).
+    // Only agent-mut's own surfaces set it.
     ...list.filter((component) => component.hiddenText !== undefined).map((component) => `"${component.id}" sets \`hiddenText\`, which only agent-mut sets`),
     ...screenActionProblems(components),
     ...(data === undefined ? [] : bindingProblems(list, data, saving)),

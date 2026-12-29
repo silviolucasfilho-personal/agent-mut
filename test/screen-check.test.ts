@@ -1,17 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
-import type { Surfaces } from '../src/a2ui/surfaces.ts';
-import { GENERATED_PREFIX } from '../src/agents/dashboard.ts';
 import { keepCritics } from '../src/core/flow.ts';
 import type { Column } from '../src/core/flow.ts';
 import { SCREEN_SIZE, screenMessage, screenProblems } from '../src/core/screen-check.ts';
 import { absolutePointer, getPointer } from '../web/redraw.js';
-import { FakeLlm, settle, workspace } from './helpers.ts';
+import { FakeLlm, workspace } from './helpers.ts';
 
-// The one check of a generated screen on every path, empty views, and the critics of a proposed flow.
+// The check of a screen's components, and the critics of a proposed flow.
 
-const generatedOf = (surfaces: Surfaces): string[] => surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
 const text = (value: unknown) => [{ id: 'root', component: 'Text', text: value }];
 /** A list of the items at `path`, each a row that shows `binding`. */
 const list = (path: string, binding: string) => [
@@ -77,66 +73,9 @@ test('a path of a row is there when one row has it, and is not checked without r
   assert.ok(!ok(nested('name'), { groups: [{ items: [{}] }] }));
 });
 
-test('a generated screen with a missing binding and a refused action is not shown, and every problem is named', () => {
-  const { surfaces, dashboard } = workspace();
-  assert.throws(() => dashboard.showGenerated(faulty as never), { message: BOTH });
-  assert.deepEqual(generatedOf(surfaces), []);
-});
-
-test('a list of a generated screen says when its view hides every row, and not when there is no spec', async () => {
-  for (const component of ['List', 'Column', 'KanbanColumn']) {
-    const column = component === 'KanbanColumn';
-    const components = [
-      { id: 'root', component, ...(column ? { title: 'Waiting' } : {}), children: { path: '/specs', componentId: 'row' }, view: { filter: { field: 'title', op: 'eq', value: 'none such' } } },
-      { id: 'row', component: 'Text', text: { '@path': 'title' } },
-    ];
-    const { store, surfaces, dashboard } = workspace();
-    dashboard.showGenerated(components as never);
-    const id = generatedOf(surfaces)[0]!;
-    const shown = (): string => renderMarkdown(surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === id)!).markdown;
-    assert.doesNotMatch(shown(), /The view hides/);
-    store.createSpec({ title: 'Login' });
-    await settle();
-    assert.match(shown(), /The view hides all 1 items\./, component);
-    // The column keeps its header.
-    if (column) assert.match(shown(), /### Waiting\n\n_The view hides all 1 items\._/);
-  }
-});
-
-test('a screen may not set hiddenText itself', async () => {
+test('a screen may not set hiddenText itself', () => {
   const components = [{ id: 'root', component: 'Text', text: 'x', hiddenText: 'y' }];
-  const problem = '"root" sets `hiddenText`, which only agent-mut sets';
-  assert.deepEqual(screenProblems(components), [problem]);
-  const { surfaces, dashboard } = workspace();
-  assert.throws(() => dashboard.showGenerated(components as never), /only agent-mut sets/);
-  assert.deepEqual(generatedOf(surfaces), []);
-});
-
-test('a list at the root of a generated screen with a view shows the rows its view keeps', async () => {
-  const components = [
-    { id: 'root', component: 'List', children: { path: '/specs', componentId: 'row' }, view: { filter: { field: 'title', op: 'eq', value: 'Login' } } },
-    { id: 'row', component: 'Text', text: { '@path': 'title' } },
-  ];
-  const { store, surfaces, dashboard } = workspace();
-  store.createSpec({ title: 'Login' });
-  dashboard.showGenerated(components as never);
-  const id = generatedOf(surfaces)[0]!;
-  assert.match(renderMarkdown(surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === id)!).markdown, /- Login/);
-});
-
-test('a generated screen whose inputs are bound to paths without data still opens', () => {
-  const components = [
-    { id: 'root', component: 'Column', children: ['name', 'done', 'pick', 'echo', 'rows'] },
-    { id: 'name', component: 'TextField', label: 'Name', value: { '@path': '/form/name' } },
-    { id: 'done', component: 'CheckBox', label: 'Done', value: { '@path': '/form/done' } },
-    { id: 'pick', component: 'ChoicePicker', options: [{ label: 'A', value: 'a' }], value: { '@path': '/choice' } },
-    { id: 'echo', component: 'Text', text: { '@path': '/form/name' } },
-    { id: 'rows', component: 'List', children: { path: '/columns', componentId: 'note' } },
-    { id: 'note', component: 'TextField', label: 'Note', value: { '@path': 'note' } },
-  ];
-  const { surfaces, dashboard } = workspace();
-  dashboard.showGenerated(components as never);
-  assert.equal(generatedOf(surfaces).length, 1);
+  assert.deepEqual(screenProblems(components), ['"root" sets `hiddenText`, which only agent-mut sets']);
 });
 
 const columns: Column[] = [

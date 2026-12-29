@@ -7,12 +7,12 @@ import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { SurfaceView } from '../src/a2ui/markdown.ts';
 import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
-import { ASSISTANT_SCHEMA, SCREEN_ACTIONS, assistantSystem, screenRefused } from '../src/agents/actions/assistant.ts';
+import { ASSISTANT_SCHEMA, assistantSystem } from '../src/agents/actions/assistant.ts';
 import { CHAT_STOPPED, CHAT_SYSTEM, LAST_CALL, NOTHING_TO_RETRY, NOT_A_CHANGE, NO_CUSTOMIZE, NO_SCREENS, PROPOSAL_BODY, conversationWindow, describeOperation, normalizeProposals, workspaceDigest } from '../src/agents/chat.ts';
 import { modelTimeout, modelUnavailable, refusedRequest, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
 import { readLookup } from '../src/agents/chat-lookups.ts';
 import { appComponents } from '../src/agents/views/app.ts';
-import { APP_SURFACE, CHAT_ANSWERING, CHAT_IDEA, CHAT_SUGGESTIONS, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, SETTINGS_SURFACE, chatComponents } from '../src/agents/dashboard.ts';
+import { APP_SURFACE, CHAT_ANSWERING, CHAT_IDEA, CHAT_SUGGESTIONS, CHAT_SURFACE, EDITOR_SURFACE, SETTINGS_SURFACE, chatComponents } from '../src/agents/dashboard.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
 import { Store } from '../src/core/store.ts';
@@ -1001,8 +1001,8 @@ const table = [
   { id: 'rows', component: 'List', children: { path: '/specs', componentId: 'row' } },
   { id: 'row', component: 'Text', text: { '@path': 'title' } },
 ];
-/** The generated surfaces open now. */
-const generatedOf = (surfaces: Surfaces): string[] => surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
+/** The surfaces of generated screens open now: there are none any more. */
+const generatedOf = (surfaces: Surfaces): string[] => surfaces.ids().filter((id) => id.startsWith('gen_'));
 
 test('an answer that only a screen would meet, or that holds one anyway, is the standard answer: nothing else of it is kept or opened', async () => {
   const proposals = [{ title: 'Export', body: 'Build it.' }];
@@ -1060,59 +1060,6 @@ test('an old message that had a screen shows only its text: no button, nothing o
   assert.deepEqual(validateComponents(viewOf(surfaces, CHAT_SURFACE).components, { requireRoot: true }), []);
   assert.doesNotMatch(written({ store, dashboard }, CHAT_SURFACE, { actions: true }), /Open screen|Save screen|chat\.screen|chat\.saveScreen/);
   assert.deepEqual(generatedOf(surfaces), []);
-});
-
-// The actions of a generated screen, such as a saved one, are limited to a list.
-
-test('the actions a generated screen may send are its buttons, and closing', () => {
-  assert.deepEqual(SCREEN_ACTIONS, ['spec.open', 'sync.run', 'settings.save', 'surface.close']);
-  assert.equal(screenRefused('chat.accept'), 'This screen may not send the action "chat.accept".');
-});
-
-/** A workspace with an open generated screen, a spec and an open proposal. */
-function withScreen() {
-  const app = workspace();
-  const spec = app.store.createSpec({ title: 'Login' });
-  const time = '2026-01-01T00:00:00.000Z';
-  app.store.addChatMessage({ role: 'user', text: 'Ideas?', time });
-  app.store.addChatMessage({ role: 'assistant', text: 'One.', time, proposals: [{ title: 'Export', body: 'Build it.', state: 'open' }] });
-  app.dashboard.showGenerated(table as never);
-  const surfaceId = generatedOf(app.surfaces)[0]!;
-  const press = (name: string, context: Record<string, unknown> = {}) => app.runtime.dispatch({ name, context: context as never, surfaceId });
-  return { ...app, spec, surfaceId, press };
-}
-
-test('a generated screen may not send chat.accept or spec.move: nothing changes, it is logged and the status line says so', async () => {
-  const { store, surfaces, spec, surfaceId, press } = withScreen();
-  const specs = store.specs().length;
-  await press('spec.move', { card: spec.id, column: 'plan' });
-  assert.equal(statusOf(surfaces), refusedStatus('This screen may not send the action "spec.move".'));
-  assert.equal(store.getSpec(spec.id)!.column, store.flow.columns[0]!.id);
-  await press('chat.accept', { message: 1, proposal: 0 });
-  assert.equal(statusOf(surfaces), refusedStatus('This screen may not send the action "chat.accept".'));
-  assert.equal(store.specs().length, specs);
-  assert.equal(store.chatMessages()[1]!.proposals![0]!.state, 'open');
-  const refused = store.activity().filter((line) => line.agent === 'runtime').map((line) => line.message);
-  // One entry each, with the text that is shown; the surface goes to the server log only.
-  assert.deepEqual(
-    refused,
-    ['spec.move', 'chat.accept'].map((name) => refusedRequest({ outcome: 'nothing' }, { reason: screenRefused(name) }).text),
-  );
-  assert.ok(refused.every((line) => !line.includes(surfaceId)));
-  assert.ok(surfaces.has(surfaceId));
-});
-
-test('a generated screen may still open a spec, sync, save the settings and close itself', async () => {
-  const { store, surfaces, spec, surfaceId, press } = withScreen();
-  await press('spec.open', { id: spec.id });
-  assert.ok(surfaces.has(EDITOR_SURFACE));
-  // Without GitHub the sync itself fails, which shows that it ran.
-  await press('sync.run');
-  assert.match(statusOf(surfaces), /No GitHub repository was found/);
-  await press('settings.save', { harness: ['claude'], model: 'opus' });
-  assert.deepEqual(store.assistantSetting(), { harness: 'claude', model: 'opus' });
-  await press('surface.close', { surfaceId });
-  assert.equal(surfaces.has(surfaceId), false);
 });
 
 // The live step line, Stop and Try again

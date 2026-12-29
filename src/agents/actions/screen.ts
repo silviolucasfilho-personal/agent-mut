@@ -1,12 +1,8 @@
-// The rules of a generated screen (one opened by `dashboard.showGenerated` without an owner, as a saved screen is):
-// the actions its buttons may send. They live here, so that the screen check and the check in `Runtime.run` name the
-// same list. A leaf module: `runtime.ts` imports it, and it imports nothing from the agents.
+// The actions that the buttons of a stored screen may send, for the check of a screen (`core/screen-check.ts`). A leaf
+// module: it imports nothing from the agents.
 
-/** The actions a generated screen may send: its buttons', and `surface.close`, which the renderer sends to close it. */
-export const SCREEN_ACTIONS: readonly string[] = ['spec.open', 'sync.run', 'settings.save', 'surface.close'];
-
-/** The status line when a generated screen sends an action that is not in `SCREEN_ACTIONS`. */
-export const screenRefused = (name: string): string => `This screen may not send the action "${name}".`;
+/** The actions a screen may send: its buttons', and `surface.close`, which the renderer sends to close it. */
+const SCREEN_ACTIONS: readonly string[] = ['spec.open', 'sync.run', 'settings.save', 'surface.close'];
 
 /**
  * The actions in `components` that a generated screen may not send, one line each: every `{"event": {"name"}}` in

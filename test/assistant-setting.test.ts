@@ -155,20 +155,6 @@ test("an assistant saveAgent with an empty harness and model, as the API sends i
   assert.deepEqual([agent.instructions, agent.harness, agent.model], ['Write well.', 'pi', 'm1']);
 });
 
-test('a generated screen sees the setting and saves it with settings.save', async () => {
-  const components = [
-    { id: 'root', component: 'Column', children: ['model'] },
-    { id: 'model', component: 'Text', text: { '@path': '/settings/model' } },
-  ];
-  const { surfaces, dashboard, runtime } = workspace({ apiKeySet: true });
-  dashboard.showGenerated(components as never);
-  const id = surfaces.ids().find((s) => s.startsWith('gen_'))!;
-  assert.deepEqual((surfaces.data(id) as { settings: unknown }).settings, { harness: ['anthropic-api'], model: '', apiAvailable: true });
-  await runtime.dispatch({ name: 'settings.save', context: { harness: ['claude'], model: 'opus' }, surfaceId: id });
-  await settle();
-  assert.deepEqual((surfaces.data(id) as { settings: unknown }).settings, { harness: ['claude'], model: 'opus', apiAvailable: true });
-});
-
 test('the header says when the Anthropic API answers the Ask box', async () => {
   const app = createApp({ store: new Store(tempProject()), llm: new ClaudeCli('sonnet'), github: undefined, lookup: anyProgram, apiKeySet: true });
   const info = (): string => (app.surfaces.data(APP_SURFACE) as { info: string }).info;

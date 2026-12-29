@@ -69,10 +69,6 @@ export const ASSISTANT_SCHEMA = {
   required: ['reply', 'operations'],
 };
 
-// The actions a generated screen may send live in a leaf module, so that `Runtime.run` checks the same list without
-// importing this agent.
-export { SCREEN_ACTIONS, screenRefused } from './screen.ts';
-
 export function assistantSystem(): string {
   return [
     'You are the assistant of agent-mut, a local workspace for spec-driven development on a kanban board.',

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { surfacesOf } from '../src/a2ui/markdown.ts';
-import type { Component } from '../src/a2ui/protocol.ts';
 import type { Llm, LlmRequest, WorkResult } from '../src/agents/llm.ts';
 import { APP_SURFACE, ARCHIVE_SURFACE, CHAT_SURFACE, EDITOR_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE, RUN_REPORT_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, ANSWER_SURFACE } from '../src/agents/dashboard.ts';
 import { healthComponents, treeComponents } from '../src/agents/views/panels.ts';
@@ -12,7 +11,7 @@ import { getPointer } from '../web/redraw.js';
 import { windowIdOf } from '../web/window-id.js';
 import { anyProgram, settle, tempProject, workspace } from './helpers.ts';
 
-// The form fields of every server-drawn screen (the tabs, the modals and a generated screen), and what becomes of typed
+// The form fields of every server-drawn screen (the tabs and the modals), and what becomes of typed
 // text and of an action's answer.
 
 const TABS = ['Board', 'Flow', 'Agents', 'Activity', 'Steps', 'Archived', 'Dependencies', 'Insights', 'Files'];
@@ -62,12 +61,6 @@ async function fixture() {
     ],
   });
   store.saveRun({ id: 'r1', status: 'finished', startedAt: '2026-01-01T00:00:00.000Z', limits: { maxSpecs: 1, maxRounds: 1, maxParallelBuilds: 1 }, specs: [], steps: [], use: { agentRuns: 0, seconds: 0 } });
-  const components: Component[] = [
-    { id: 'root', component: 'Column', children: ['note', 'list'] },
-    { id: 'note', component: 'TextField', label: 'Note', value: { '@path': '/settings/model' } },
-    { id: 'list', component: 'List', children: { path: '/specs', componentId: 'row' } },
-    { id: 'row', component: 'Text', text: { '@path': 'title' } },
-  ];
   await settle();
 
   const openers: Record<string, () => unknown> = {
@@ -82,19 +75,9 @@ async function fixture() {
     [ARCHIVE_SURFACE]: () => dashboard.confirmArchive(spec.id),
     [LANGFUSE_SURFACE]: () => dashboard.openLangfuse(true),
   };
-  let generated = '';
   const screens: Screen[] = [
     ...TABS.map((title) => ({ id: title.toLowerCase(), surface: APP_SURFACE, tab: title, open: () => undefined })),
     ...MODALS.map((modal) => ({ ...modal, open: openers[modal.surface]! })),
-    {
-      id: 'generated',
-      get surface() {
-        return generated;
-      },
-      open: () => {
-        generated = dashboard.showGenerated(components);
-      },
-    },
   ];
   const view = (surface: string) => surfacesOf(surfaces.snapshot()).find((one) => one.surfaceId === surface)!;
   return { ...space, screens, view };
@@ -102,12 +85,12 @@ async function fixture() {
 
 test('the field keys are unique and the same between two renders on every screen', async () => {
   const { screens, view, store } = await fixture();
-  assert.equal(screens.length, 19);
+  assert.equal(screens.length, 18);
   const keysOf = (screen: Screen): string[] => {
     const { components, dataModel } = view(screen.surface);
     const tabs = components.find((component) => component.id === 'main_tabs')?.tabs as unknown as Array<{ title: string }> | undefined;
     const active = screen.tab === undefined ? 0 : tabs!.findIndex((tab) => tab.title === screen.tab);
-    return listFields(new Map(components.map((component) => [component.id, component])), dataModel, screen.surface.startsWith('gen_') ? 'saved' : screen.surface, () => active).fields.map((one) => one.key);
+    return listFields(new Map(components.map((component) => [component.id, component])), dataModel, screen.surface, () => active).fields.map((one) => one.key);
   };
   // A field of each screen that has one of its own: a screen that lists none would pass the other checks.
   const expected: Record<string, string[]> = {

@@ -7,7 +7,7 @@ import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { validateComponents } from '../src/a2ui/catalog.ts';
 import { NO_CUSTOMIZE, NO_SCREENS, isCustomizeRequest, isScreenRequest } from '../src/agents/chat.ts';
-import { APP_SURFACE, CHAT_SURFACE, GENERATED_PREFIX, chatComponents } from '../src/agents/dashboard.ts';
+import { APP_SURFACE, CHAT_SURFACE, chatComponents } from '../src/agents/dashboard.ts';
 import { Store } from '../src/core/store.ts';
 import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { formatConversations } from '../src/cli/chat.ts';
@@ -34,7 +34,7 @@ type Panel = {
 };
 const panelOf = (surfaces: Surfaces): Panel => (surfaces.data(CHAT_SURFACE) as { chat: Panel }).chat;
 const viewOf = (surfaces: Surfaces, id: string) => surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === id)!;
-const generatedOf = (surfaces: Surfaces): string[] => surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
+const generatedOf = (surfaces: Surfaces): string[] => surfaces.ids().filter((id) => id.startsWith('gen_'));
 const appOf = (surfaces: Surfaces): Component[] => viewOf(surfaces, APP_SURFACE).components;
 const user = (text: string, time: string) => ({ role: 'user' as const, text, time });
 
@@ -159,12 +159,11 @@ test('no prompt of the chat or the Ask box names Customize', async () => {
   for (const { system, prompt, schema } of llm.requests) assert.doesNotMatch([system, prompt, JSON.stringify(schema)].join('\n'), /customi[sz]/i);
 });
 
-test('no tab of the app surface and no open generated screen has a Customize control', async () => {
-  const { surfaces, store, dashboard, act } = space();
-  dashboard.showGenerated(table);
+test('no tab of the app surface and no open panel has a Customize control', async () => {
+  const { surfaces, store, act } = space();
   await act('spec.open', { id: store.createSpec({ title: 'Login' }).id });
   const views = surfacesOf(surfaces.snapshot());
-  assert.ok(views.length >= 3, views.map((view) => view.surfaceId).join());
+  assert.ok(views.length >= 2, views.map((view) => view.surfaceId).join());
   for (const view of views) assert.deepEqual(view.components.filter((component) => /_customize(_|$)/.test(component.id)), [], view.surfaceId);
 });
 

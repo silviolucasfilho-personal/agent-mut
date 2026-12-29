@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import type { Component } from '../src/a2ui/protocol.ts';
-import { GENERATED_PREFIX } from '../src/agents/dashboard.ts';
 import { Store } from '../src/core/store.ts';
 import { createApp } from '../src/server.ts';
 import { DATA_TOO_LARGE, MAX_BYTES, frameRefusal } from '../web/html-frame.js';
@@ -34,15 +33,24 @@ test('a free HTML page in a browser', { skip, timeout: 120_000 }, async (t) => {
   const url = `http://127.0.0.1:${portOf(app.server)}/`;
   const chrome = await openBrowser(COLLECT);
   const browser = { ...(await chrome.tab()), pages: chrome.pages, close: chrome.close };
-  const { dashboard } = app.runtime.context;
+  /** Puts a panel with these components on the page, as the renderer draws any of the server's. */
+  let panels = 0;
+  const panel = (components: Component[]): string => {
+    const id = `frame_${++panels}`;
+    app.surfaces.create(id, components, { settings: { harness: ['claude'], model: '' } });
+    return id;
+  };
+  const closePanels = (): void => {
+    for (const id of app.surfaces.ids().filter((one) => one.startsWith('frame_'))) app.surfaces.delete(id);
+  };
 
   let shown = 0;
   /** Shows one frame, alone on the screen, and returns its surface. */
   const show = async (source: string, props: Record<string, unknown> = {}): Promise<string> => {
-    for (const id of app.surfaces.ids().filter((one) => one.startsWith(GENERATED_PREFIX))) dashboard.closeSurface(id);
+    closePanels();
     await browser.run('window.messages.length = 0');
     const marker = `<!--frame ${++shown}-->`;
-    const id = dashboard.showGenerated([{ id: 'root', component: 'HtmlFrame', source: `${source}${marker}`, ...props } as Component]);
+    const id = panel([{ id: 'root', component: 'HtmlFrame', source: `${source}${marker}`, ...props } as Component]);
     await browser.wait(`(() => { const all = document.querySelectorAll('.html-frame iframe'); return all.length === 1 && all[0].srcdoc.includes(${JSON.stringify(marker)}); })()`);
     return id;
   };
@@ -162,10 +170,10 @@ test('a free HTML page in a browser', { skip, timeout: 120_000 }, async (t) => {
     });
 
     await t.test('data reaches the script; only a change of it loads the frame again', async () => {
-      for (const old of app.surfaces.ids().filter((one) => one.startsWith(GENERATED_PREFIX))) dashboard.closeSurface(old);
+      closePanels();
       await browser.run('window.messages.length = 0');
       // Beside the frame, a line whose data the frame does not get.
-      const id = dashboard.showGenerated([
+      const id = panel([
         { id: 'root', component: 'Column', children: ['page', 'line'] },
         { id: 'page', component: 'HtmlFrame', source: "<script>parent.postMessage({ loaded: JSON.parse(document.getElementById('agent-mut-data').textContent) }, '*')</script>", data: { '@path': '/settings/model' } },
         { id: 'line', component: 'Text', text: { '@path': '/settings/harness/0' } },

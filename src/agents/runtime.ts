@@ -17,7 +17,6 @@ import { Refusal } from '../core/refusal.ts';
 import type { Store } from '../core/store.ts';
 import type { AutoSync } from '../github/autosync.ts';
 import type { GitHub } from '../github/gh.ts';
-import { SCREEN_ACTIONS, screenRefused } from './actions/screen.ts';
 import type { ChecksOptions } from './checks.ts';
 import type { Dashboard } from './dashboard.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
@@ -225,8 +224,6 @@ export class Runtime {
 
   /**
    * Runs an action. Failures are reported in the interface and the activity log, never thrown.
-   * An action from a generated screen (a saved screen) runs only when it is in `SCREEN_ACTIONS`; any other is
-   * refused, logged and named in the status line.
    * The action shows in the app's `/pendingActions` until it has finished, so the renderer can show the slow ones.
    */
   dispatch(
@@ -268,13 +265,6 @@ export class Runtime {
   ): Promise<boolean> {
     const { store, dashboard } = this.context;
     const request: Context & { changes: string[] } = { ...this.context, ...(action.windowId ? { windowId: action.windowId } : {}), ...(action.host ? { host: true } : {}), ...(answer ? { answer } : {}), show, changes: [] };
-    // A generated screen (a saved screen) may only send the actions its rules name.
-    if (action.surfaceId !== undefined && dashboard.isGeneratedSurface(action.surfaceId) && !SCREEN_ACTIONS.includes(action.name)) {
-      failAction(request, 'runtime', refusedRequest({ outcome: 'nothing' }, { reason: screenRefused(action.name.slice(0, 80)) }), {
-        detail: `refused the action \`${action.name.slice(0, 80)}\` from the generated screen ${action.surfaceId.slice(0, 80)}`,
-      });
-      return false;
-    }
     const entry = this.handlers.get(action.name);
     // The actions whose refusal the web app shows beside the pressed control, in the window that asked.
     const explainedBeside = entry?.agent.name === 'spec' || action.name === 'chat.accept' || action.name === 'chat.dismiss';

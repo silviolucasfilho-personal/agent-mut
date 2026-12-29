@@ -4,7 +4,7 @@ import type { TestContext } from 'node:test';
 import { healthState } from '../src/agents/actions/doctor.ts';
 import { settingsLine } from '../src/agents/actions/settings.ts';
 import { NO_PROPOSAL, NO_SCREENS, PROPOSAL_DISMISSED } from '../src/agents/chat.ts';
-import { ANSWER_SURFACE, ARCHIVE_SURFACE, CHAT_IDEA, GENERATED_PREFIX, PANEL_NOT_OPEN, SETTINGS_SURFACE } from '../src/agents/dashboard.ts';
+import { ANSWER_SURFACE, ARCHIVE_SURFACE, CHAT_IDEA, PANEL_NOT_OPEN, SETTINGS_SURFACE } from '../src/agents/dashboard.ts';
 import { AREAS } from '../src/api/areas.ts';
 import type { ApiContext } from '../src/api/areas.ts';
 import { createRedactor } from '../src/api/redact.ts';
@@ -352,7 +352,7 @@ test('the chat area holds what the chat shows, redacted', () => {
 
 const textAnswer = (more: Record<string, unknown>) => ({ reply: '', lookups: [], proposals: [], screenOnly: false, operations: [], ...more });
 const screen = { title: 'Specs', components: [{ id: 'root', component: 'Text', text: 'A screen' }] };
-const generated = (made: Made): boolean => made.surfaces.ids().some((id) => id.startsWith(GENERATED_PREFIX));
+const generated = (made: Made): boolean => made.surfaces.ids().some((id) => id.startsWith('gen_'));
 
 test('the Ask box of a window is offered no screen, and keeps nothing of an answer that needs one', async () => {
   const llm = new FakeLlm([

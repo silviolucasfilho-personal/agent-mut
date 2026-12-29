@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { ACTIONS, actionNames, inputRefusal, jsonSchemaOf, shapeRefusal, validate } from '../src/agents/action-registry.ts';
-import { SCREEN_ACTIONS } from '../src/agents/actions/screen.ts';
 import { builtinAgents } from '../src/agents/builtin.ts';
 import { refusedRequest } from '../src/core/failures.ts';
 import { TABS } from '../src/markdown/interface.ts';
@@ -27,9 +26,9 @@ function sourceFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? sourceFiles(join(dir, entry.name)) : entry.name.endsWith('.ts') ? [join(dir, entry.name)] : []));
 }
 
-/** The actions that the controls of the web app send: `event('name', …)` in the screens, plus the constants of the generated screens. */
+/** The actions that the controls of the web app send: `event('name', …)` in the screens. */
 function sentByControls(): string[] {
-  const sent = new Set<string>(SCREEN_ACTIONS);
+  const sent = new Set<string>();
   // `event('a.b')`, or `event(cond ? 'a.b' : 'c.d')`; not `recorder.event(name)` of the traces.
   const call = /(?<![.\w])event\(\s*(?:[^'"`()]*\?\s*)?'([a-z]+\.[A-Za-z]+)'(?:\s*:\s*'([a-z]+\.[A-Za-z]+)')?/g;
   for (const file of sourceFiles(src)) {

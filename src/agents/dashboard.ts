@@ -18,10 +18,9 @@ import { appComponents } from './views/app.ts';
 import { NO_FILES, answerState, chatPanelState, clockTime, specState } from './views/state.ts';
 import type { ChatPanelState, TracesState } from './views/state.ts';
 import type { HeldInterface, PanelState } from '../markdown/interface.ts';
-import { screenMessage, screenProblems } from '../core/screen-check.ts';
 import { refusedRequest } from '../core/failures.ts';
 import { Refusal } from '../core/refusal.ts';
-import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, agentData, archivedData, boardData, commentData, conflictData, damagedData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData } from './views/data.ts';
+import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, agentData, archivedData, boardData, commentData, conflictData, damagedData, costCell, countData, dependencyView, depPickerData, editorData, flowData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, stepsData, traceText, tracesData } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
 import type { ActivityView } from './views/data.ts';
@@ -51,7 +50,6 @@ export const RUN_REPORT_SURFACE = 'run_report';
 const TAB_TITLES: readonly string[] = ['Board', 'Flow', 'Agents', 'Activity', 'Steps', 'Archived', 'Dependencies', 'Insights', 'Files'];
 /** What the Traces section and the tree panel show while Langfuse is being read. */
 export const READING_LANGFUSE = 'Reading from Langfuse…';
-export const GENERATED_PREFIX = 'gen_';
 
 /** The line above the rows of the Traces section once Langfuse has answered. */
 const tracesState = (count: number): string =>
@@ -110,8 +108,6 @@ export class Dashboard {
   private insightsPeriod: Period = DEFAULT_PERIOD;
   /** The workspace clock, in ms: the end of the Insights period. Tests set a fixed one. */
   clock: () => number = Date.now;
-  /** The components of the open generated screens, by surface id. */
-  private readonly shownScreens = new Map<string, Component[]>();
   /** The tab the renderer says is open; the chat sends it with a message. Unknown until the renderer reports it. */
   private viewingTab: string | undefined;
   /** Whether the context chip was removed for the message being written; it is back after that message is sent. */
@@ -126,11 +122,6 @@ export class Dashboard {
     this.surfaces = surfaces;
     this.state = surfaces.state;
     this.info = info;
-  }
-
-  /** The rows of the components with a view in a generated surface. */
-  private viewsData(surfaceId: string, components?: Component[]): JsonObject {
-    return viewedRows(this.store, this.apiKeySet, components ?? this.shownScreens.get(surfaceId) ?? []);
   }
 
   start(): void {
@@ -526,10 +517,7 @@ export class Dashboard {
 
   // What `agent-mut render` is told of this process (`src/markdown/interface.ts`)
 
-  /**
-   * What is held here only: the header's texts, what the tabs are filtered by, and the open panels in the order they
-   * were opened. Generated screens are not among them.
-   */
+  /** What is held here only: the header's texts, what the tabs are filtered by, and the open panels in the order they were opened. */
   held(): HeldInterface {
     const app = this.state.data(APP_SURFACE) as unknown as {
       info: string;
@@ -973,10 +961,8 @@ export class Dashboard {
       // The stream sends it after this turn, when the surface is gone.
       this.panelListener(['langfuse']);
     }
-    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId === SETTINGS_SURFACE || surfaceId === TRACE_TREE_SURFACE || surfaceId === CHAT_SURFACE || surfaceId === RUN_REPORT_SURFACE || surfaceId === HEALTH_SURFACE || surfaceId === LANGFUSE_SURFACE || surfaceId.startsWith(GENERATED_PREFIX)) {
-      this.surfaces.delete(surfaceId);
-      this.shownScreens.delete(surfaceId);
-    }
+    // Every surface but the app is a panel.
+    if (surfaceId !== APP_SURFACE) this.surfaces.delete(surfaceId);
   }
 
   /** Asks the user to confirm archiving a spec. Nothing changes until the confirm button is pressed. */
@@ -994,40 +980,6 @@ export class Dashboard {
   openSettings(current: string): void {
     const { harness, model } = effectiveAssistant(this.store, this.apiKeySet);
     this.surfaces.create(SETTINGS_SURFACE, settingsComponents(this.apiKeySet), { settings: { harness: [harness], model: model ?? '', current } });
-  }
-
-  /**
-   * Shows a screen's components in a surface of its own. This is the only way to the renderer for them: they are
-   * validated here, and a failure throws.
-   */
-  showGenerated(components: Component[]): string {
-    this.checkScreen(components, this.generatedData());
-    const surfaceId = `${GENERATED_PREFIX}${Date.now().toString(36)}`;
-    const existing = this.surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
-    for (const id of existing.slice(0, Math.max(0, existing.length - 2))) this.surfaces.delete(id);
-    for (const id of this.shownScreens.keys()) if (!this.surfaces.has(id)) this.shownScreens.delete(id);
-    this.shownScreens.set(surfaceId, components);
-    this.surfaces.create(surfaceId, bindViews(components), { ...this.generatedData(), views: this.viewsData(surfaceId, components) });
-    return surfaceId;
-  }
-
-  /** Throws the one message that names every problem of a generated screen with this data. */
-  private checkScreen(components: Component[], data: unknown): void {
-    const problems = screenProblems(components, data);
-    if (problems.length > 0) throw new Error(screenMessage(problems));
-  }
-
-  /**
-   * Whether a surface is a generated screen: `showGenerated` gives those, and only those, an id that starts with
-   * `gen_`. Its actions are limited to `SCREEN_ACTIONS`.
-   */
-  isGeneratedSurface(surfaceId: string): boolean {
-    return surfaceId.startsWith(GENERATED_PREFIX);
-  }
-
-  /** The data model that generated surfaces can bind to. */
-  generatedData(): JsonObject {
-    return generatedData(this.store, this.apiKeySet);
   }
 
   private flush(): void {
@@ -1050,12 +1002,6 @@ export class Dashboard {
       this.surfaces.setData(APP_SURFACE, '/archived', this.archivedModel());
       this.surfaces.setData(APP_SURFACE, '/graph', this.graphModel());
       this.surfaces.setData(APP_SURFACE, '/counts', this.countModel());
-      const generated = this.generatedData();
-      for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX))) {
-        this.surfaces.setData(id, '/specs', generated.specs!);
-        this.surfaces.setData(id, '/columns', generated.columns!);
-        if (this.shownScreens.has(id)) this.surfaces.setData(id, '/views', this.viewsData(id));
-      }
       this.refreshEditor(structure);
       // The form goes away once the mark is gone (answered, cleared, or the card moved); what is typed is never overwritten.
       if (this.answering && this.surfaces.has(ANSWER_SURFACE) && this.store.getSpec(this.answering)?.humanNeeded === undefined) this.closeSurface(ANSWER_SURFACE);
@@ -1064,10 +1010,6 @@ export class Dashboard {
       this.refreshHistory();
       this.surfaces.setData(APP_SURFACE, '/insights', this.insightsView());
       this.refreshSteps();
-    }
-    // Only a change of the provider setting itself, so that other settings never overwrite what is typed in a generated settings screen.
-    if (kinds.has('assistant')) {
-      for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX))) this.surfaces.setData(id, '/settings', settingsData(this.store, this.apiKeySet));
     }
     // The filter is applied again, so a new line shows at once when it matches, and only then.
     // The buttons of the Langfuse prompts that differ follow the agents.
