@@ -1,10 +1,10 @@
 // The one pipeline that every built-in tab goes through, on the server and in `agent-mut render`: the default
-// components, then the stored customization of each tab (read, checked again, applied), then the Customized mark with
-// Reset. Showing a tab never calls the model. A customization that is not valid is ignored: the default tab is shown
+// components, then the stored customization of each tab (read, checked again, applied), then the Customized mark.
+// Showing a tab never calls the model. A customization that is not valid is ignored: the default tab is shown
 // with a one-line note, and the store logs the refusal once.
 
 import { validateComponents } from '../../a2ui/catalog.ts';
-import { Builder, bind, event } from '../../a2ui/protocol.ts';
+import { Builder, bind } from '../../a2ui/protocol.ts';
 import type { Component, Json } from '../../a2ui/protocol.ts';
 import { applyChanges, screenOf, unmatchedChanges } from '../../core/customize.ts';
 import type { Change } from '../../core/customize.ts';
@@ -32,10 +32,8 @@ export const CUSTOM_TABS: ReadonlyArray<CustomScreen> = ['Board', 'Flow', 'Agent
 
 /** The prefix of the ids of a saved screen's customization: `saved-<file id>`. */
 export const SAVED_PREFIX = 'saved-';
-/** Component ids allow only letters, digits and `_`: the ids of the controls of a screen use its id with `-` as `_`. */
+/** Component ids allow only letters, digits and `_`: the ids of the parts added to a screen use its id with `-` as `_`. */
 const keyOf = (screen: { id: string }): string => screen.id.replace(/-/g, '_');
-/** The ids of the controls of a saved screen start with this; only they may send the Customize actions from a saved screen. */
-export const SAVED_CONTROL_PREFIX = `sys_${keyOf({ id: SAVED_PREFIX })}`;
 
 /**
  * The text of the Customized mark, the one notice of a screen: when customized parts are not on the screen
@@ -43,28 +41,10 @@ export const SAVED_CONTROL_PREFIX = `sys_${keyOf({ id: SAVED_PREFIX })}`;
  */
 export const customizedText = (missing: number, failed = 0, names: string[] = []): string =>
   missing === 0 && failed === 0 ? 'Customized' : `Customized · ${unappliedCustomization(missing, failed, names).text}`;
-export const RESET_ASK = 'Reset this screen to the default? Its customization is deleted.';
 
-/** The note row, or the Customized mark with Reset (and its confirmation, when `confirming`), as components to put first in a tab. */
-function topRow(tab: { id: string }, text: string, mark: boolean, confirming: boolean): Component[] {
-  const ui = new Builder('sys');
-  const id = `sys_${keyOf(tab)}`;
-  if (!mark) return [{ id: `${id}_note`, component: 'Text', text, variant: 'caption', plain: true }];
-  const label = (name: string, words: string): string => ui.add('Text', { text: words }, `${id}_${name}_label`);
-  ui.row(
-    [
-      ui.add('Text', { text: confirming ? RESET_ASK : text, variant: 'caption', plain: true, weight: 1 }, `${id}_mark_text`),
-      ...(confirming
-        ? [
-            ui.add('Button', { child: label('confirm', 'Reset'), action: event('screens.reset', { screen: tab.id, confirm: true }), variant: 'primary' }, `${id}_confirm`),
-            ui.add('Button', { child: label('keep', 'Keep'), action: event('screens.keep'), variant: 'borderless' }, `${id}_keep`),
-          ]
-        : [ui.add('Button', { child: label('reset', 'Reset to default'), action: event('screens.reset', { screen: tab.id }), variant: 'borderless' }, `${id}_reset`)]),
-    ],
-    { align: 'center' },
-    `${id}_mark`,
-  );
-  return ui.components;
+/** The note row, or the Customized mark, as the component to put first in a tab. */
+function topRow(tab: { id: string }, text: string, mark: boolean): Component {
+  return { id: `sys_${keyOf(tab)}_${mark ? 'mark_text' : 'note'}`, component: 'Text', text, variant: 'caption', plain: true };
 }
 
 /** A Customize request in progress on one tab: the field is open (`ask`), or the changes are previewed, not stored. */
@@ -94,75 +74,12 @@ export interface CustomizeReply {
   leftOut?: boolean;
 }
 
-export const OPEN_CHAT_LABEL = 'Open the chat';
-export const REQUEST_LABEL = 'What should change on this screen?';
-export const PREVIEW_BANNER = 'Preview, not saved';
-export const NOT_APPLIED = 'Not applied';
-
-/** The heading of the preview banner, and how many changes found no target, when some did not. Each change has its own line below. */
-export const previewText = (skipped: number): string =>
-  `${PREVIEW_BANNER}${skipped === 0 ? '' : ` · ${skipped} ${skipped === 1 ? 'change' : 'changes'} could not be applied`}`;
-
-/**
- * The request field of a screen that is being customized, or its preview banner with Save, Try again and Discard;
- * nothing for any other screen.
- */
-function customizeRow(tab: { id: string }, session: CustomizeSession | undefined): Component[] {
-  if (session?.screen !== tab.id) return [];
-  const ui = new Builder('sys');
-  const id = `sys_${keyOf(tab)}_customize`;
-  const label = (name: string, words: string): string => ui.add('Text', { text: words }, `${id}_${name}_label`);
-  const button = (name: string, words: string, action: ReturnType<typeof event>, variant: string): string =>
-    ui.add('Button', { child: label(name, words), action, variant }, `${id}_${name}`);
-  if (session.stage === 'ask') {
-    ui.row(
-      [
-        ui.add('TextField', { label: REQUEST_LABEL, placeholder: 'For example: hide the iteration row', value: bind('/customize/request') }, `${id}_request`),
-        button('send', 'Send', event('screens.preview', { screen: tab.id, request: bind('/customize/request') }), 'primary'),
-        button('cancel', 'Cancel', event('screens.discard'), 'borderless'),
-      ],
-      { align: 'center' },
-      id,
-    );
-  } else {
-    // A raised card at the top of the tab: a heading, one line for each change, then the buttons.
-    const actions = ui.row(
-      [
-        button('save', 'Save', event('screens.apply', { screen: tab.id }), 'primary'),
-        button('retry', 'Try again', event('screens.retry'), 'borderless'),
-        button('discard', 'Discard', event('screens.discard'), 'borderless'),
-      ],
-      { align: 'center' },
-      `${id}_actions`,
-    );
-    const lines = session.lines.map((line, position) => ui.add('Text', { text: line, plain: true }, `${id}_line_${position + 1}`));
-    if (session.notApplied.length > 0) {
-      lines.push(ui.add('Text', { text: NOT_APPLIED, variant: 'h5', plain: true }, `${id}_not_applied`));
-      lines.push(...session.notApplied.map((reason, position) => ui.add('Text', { text: reason, plain: true }, `${id}_not_applied_${position + 1}`)));
-    }
-    const body = ui.column([ui.add('Text', { text: previewText(session.skipped), variant: 'h5', plain: true }, `${id}_banner`), ...lines, actions], {}, `${id}_body`);
-    ui.add('Card', { child: body }, id);
-  }
-  return ui.components;
-}
-
-/** `control` (the request field or preview card of a screen, when there is one) with the answer directly under it, as one component, last. */
-function withReply(tab: { id: string }, control: Component[], reply: CustomizeReply): Component[] {
-  const ui = new Builder('sys');
-  const id = `sys_${keyOf(tab)}_customize`;
-  const under = [ui.add('Text', { text: reply.text, plain: true }, `${id}_answer`)];
-  if (reply.chat) under.push(ui.add('Button', { child: ui.add('Text', { text: OPEN_CHAT_LABEL }, `${id}_chat_label`), action: event('chat.open'), variant: 'borderless' }, `${id}_chat`));
-  ui.column([...control.slice(-1).map((component) => component.id), ...under], { align: 'start' }, `${id}_box`);
-  return [...control, ...ui.components];
-}
-
 /**
  * `components` with, above each list that a `data` change views, its line (the text is at `/viewLines/<id>`, see
- * `viewLines`) and a button: Show all, or Back to the view for a list in `showAll`. The Board's columns have no line.
- * A view that hides every item says so (`/viewLines/<id>_empty`): as the `emptyText` of a List or a graph, else as a
- * text before the list.
+ * `viewLines`). The Board's columns have no line. A view that hides every item says so (`/viewLines/<id>_empty`): as
+ * the `emptyText` of a List or a graph, else as a text before the list.
  */
-function withViewLines(components: Component[], changes: Change[], root: string, showAll: ReadonlySet<string>): Component[] {
+function withViewLines(components: Component[], changes: Change[], root: string): Component[] {
   const ui = new Builder('sys');
   const inside = new Set(screenOf(components, root).map((component) => component.id));
   let result = components;
@@ -175,23 +92,7 @@ function withViewLines(components: Component[], changes: Change[], root: string,
     const parent = holds(anchor);
     if (!parent) continue;
     const id = `sys_${keyOf({ id: change.target })}_view`;
-    const all = showAll.has(change.target);
-    ui.row(
-      [
-        ui.add('Text', { text: bind(`/viewLines/${change.target}`), variant: 'caption', plain: true, weight: 1 }, `${id}_text`),
-        ui.add(
-          'Button',
-          {
-            child: ui.add('Text', { text: all ? 'Back to the view' : 'Show all' }, `${id}_label`),
-            action: event(all ? 'screens.showView' : 'screens.showAll', { target: change.target }),
-            variant: 'borderless',
-          },
-          `${id}_button`,
-        ),
-      ],
-      { align: 'center' },
-      id,
-    );
+    ui.row([ui.add('Text', { text: bind(`/viewLines/${change.target}`), variant: 'caption', plain: true, weight: 1 }, `${id}_text`)], { align: 'center' }, id);
     const list = result.find((component) => component.id === change.target)!;
     const ownEmpty = list.component === 'List' || list.component === 'DependencyGraph';
     const empty = bind(`/viewLines/${change.target}_empty`);
@@ -224,21 +125,11 @@ export function bindViews(components: Component[], changes: Change[], root: stri
 }
 
 /**
- * `components` (the default components of one screen) with its stored customization applied, the previewed changes on
- * top of them, and the request field or preview of a session: first in a tab, last in a modal or a saved screen, so that what a modal
- * starts with stays. `confirming` is the screen whose Reset waits for a confirmation; `session` the screen that is being
- * customized. `showAll` holds the lists that show their full data for now (kept in memory, never stored). Nothing here
- * throws: a customization that fails any check leaves the screen as it was.
+ * `components` (the default components of one screen) with its stored customization applied and the previewed changes
+ * on top of them; its mark is first in a tab, last in a modal, so that what a modal starts with stays. `session` is the
+ * screen that is being previewed. Nothing here throws: a customization that fails any check leaves the screen as it was.
  */
-export function customizeScreen(
-  components: Component[],
-  views: ViewStore,
-  screen: CustomScreen,
-  confirming?: string,
-  session?: CustomizeSession,
-  showAll: ReadonlySet<string> = new Set(),
-  replies: ReadonlyMap<string, CustomizeReply> = new Map(),
-): Component[] {
+export function customizeScreen(components: Component[], views: ViewStore, screen: CustomScreen, session?: CustomizeSession): Component[] {
   let result = components;
   const stored: { changes: Change[]; note?: string } = screen.kind === 'saved' ? { changes: [] } : views.customization(screen.id);
   let note = stored.note;
@@ -280,31 +171,19 @@ export function customizeScreen(
   }
   if (shownChanges.length > 0) {
     // A saved screen has no lines: its views are those it was saved with.
-    if (screen.kind !== 'saved') result = withViewLines(result, shownChanges, screen.root, showAll);
-    // A list that shows all keeps its full data: it is not bound to the viewed data.
-    result = bindViews(result, shownChanges.filter((change) => change.op !== 'data' || !showAll.has(change.target)), screen.root);
+    if (screen.kind !== 'saved') result = withViewLines(result, shownChanges, screen.root);
+    result = bindViews(result, shownChanges, screen.root);
   }
   const top = result.find((component) => component.id === screen.root);
   const children = top?.children;
-  if (!top || !Array.isArray(children)) return result;
-  const rows: Component[] = [];
-  const ids: string[] = [];
-  if (note || applied) {
-    const mark = topRow(screen, note ?? customizedText(missing, failed, names), applied, applied && confirming === screen.id);
-    rows.push(...mark);
-    ids.push(mark[mark.length - 1]!.id);
-  }
-  const reply = replies.get(screen.id);
-  const row = customizeRow(screen, reply?.leftOut && session ? { ...session, notApplied: [] } : session);
-  const control = reply ? withReply(screen, row, reply) : row;
-  rows.push(...control);
-  ids.push(...control.slice(-1).map((component) => component.id));
+  if (!top || !Array.isArray(children) || !(note || applied)) return result;
+  const mark = topRow(screen, note ?? customizedText(missing, failed, names), applied);
   const own = children.map(String);
-  const withRows = { ...top, children: screen.kind === 'tab' ? [...ids, ...own] : [...own, ...ids] };
-  return result.map((component) => (component === top ? withRows : component)).concat(rows);
+  const withMark = { ...top, children: screen.kind === 'tab' ? [mark.id, ...own] : [...own, mark.id] };
+  return result.map((component) => (component === top ? withMark : component)).concat(mark);
 }
 
 /** `components` (the default app surface) with the customization of every tab applied. */
-export function customizeApp(components: Component[], views: ViewStore, confirming?: string, session?: CustomizeSession, showAll: ReadonlySet<string> = new Set(), replies?: ReadonlyMap<string, CustomizeReply>): Component[] {
-  return CUSTOM_TABS.reduce((result, tab) => customizeScreen(result, views, tab, confirming, session, showAll, replies), components);
+export function customizeApp(components: Component[], views: ViewStore, session?: CustomizeSession): Component[] {
+  return CUSTOM_TABS.reduce((result, tab) => customizeScreen(result, views, tab, session), components);
 }

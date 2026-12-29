@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
-import type { LlmRequest } from '../src/agents/llm.ts';
 import { agentData, agentFields, flowColumnFields, flowData, flowRuleFields, historyRowFields, screenFields, traceNodeFields, traceRowFields, traceView } from '../src/agents/views/data.ts';
 import { insightsSectionFields } from '../src/agents/views/insights.ts';
 import type { InsightsSection } from '../src/agents/views/insights.ts';
@@ -169,38 +168,6 @@ test('a view on the Steps list stays applied on every data update, with no model
   assert.equal(store.getSpec(spec.id)!.title, 'A');
 });
 
-class RecordingLlm extends NoModelLlm {
-  system = '';
-  override async json(request: LlmRequest): Promise<unknown> {
-    this.calls++;
-    this.system = request.system;
-    return { changes: [], reason: 'nothing to change' };
-  }
-}
-
-test("the Customize request lists the screen's own targets and their fields, and stays small", async () => {
-  const model = new RecordingLlm();
-  const { dashboard, act } = workspace({ dir: tempProject(), llm: model });
-  // Only an admin's Flow tab has the flow rules.
-  dashboard.setAdmin(true);
-  const targets = [
-    ['steps', 'steps_rows', 'step'],
-    ['agents', 'agents_list', 'agent'],
-    ['flow', 'flow_list', 'flowColumn'],
-    ['flow', 'flow_rules_list', 'flowRule'],
-    ['screens', 'screens_rows', 'screen'],
-    ['insights', 'insights_sections', 'insightsSection'],
-  ] as const;
-  for (const [screen, target, kind] of targets) {
-    await act('screens.preview', { screen, request: 'show less' });
-    const line = model.system.split('\n').find((one) => one.includes(`Component "${target}"`));
-    assert.ok(line, target);
-    for (const field of FIELDS[kind]) assert.ok(line.includes(`${field.name} (${field.type}: ${field.meaning})`), `${target}.${field.name}`);
-    for (const [other, id] of targets) if (other !== screen) assert.equal(model.system.includes(`"${id}"`), false, `${screen}: ${id}`);
-    assert.ok(model.system.length < 12000, `the request is ${model.system.length} characters`);
-  }
-});
-
 const screenComponents: Component[] = [
   { id: 'root', component: 'Column', children: ['heading'] },
   { id: 'heading', component: 'Text', text: 'A screen', variant: 'h3' },
@@ -268,7 +235,7 @@ test('a view on the Insights sections is applied by the workspace, keeps the Sho
 const hideAll = (field: string, target: string): DataChange => dataChange({ filter: { field, op: 'eq', value: 'none such' } }, target);
 type Lines = { viewLines: Record<string, string> };
 
-test('a view that hides every Insights section says so, offers Show all, and Show all brings them back', async () => {
+test('a view that hides every Insights section says so', async () => {
   const dir = tempProject();
   const seed = new Store(dir);
   for (const entry of entries) seed.appendStep(entry);
@@ -278,13 +245,9 @@ test('a view that hides every Insights section says so, offers Show all, and Sho
   const app = (): Lines & InsightsData => surfaces.data(APP_SURFACE) as unknown as Lines & InsightsData;
   assert.match(app().viewLines.insights_sections!, /^Showing 0 of 6: /);
   assert.match(app().viewLines.insights_sections_empty!, /hides all 6/);
-  assert.ok(JSON.stringify(surfaces.snapshot()).includes('sys_insights_sections_view_button'));
-  await act('screens.showAll', { target: 'insights_sections' });
-  assert.equal(app().insights.sections.length, 6);
-  assert.equal(app().viewLines.insights_sections_empty, undefined);
 });
 
-test('a view that hides every History row and trace says so in the Spec panel, and Show all brings them back', async () => {
+test('a view that hides every History row and trace says so in the Spec panel', async () => {
   const dir = tempProject();
   const seed = new Store(dir);
   const created = seed.createSpec({ title: 'Login' });
@@ -303,31 +266,20 @@ test('a view that hides every History row and trace says so in the Spec panel, a
   assert.match(panel().viewLines.history_rows_empty!, /hides all 3/);
   assert.match(panel().viewLines.traces_list!, /^Showing 0 of 1: /);
   assert.match(panel().viewLines.traces_list_empty!, /hides all 1/);
-  const components = JSON.stringify(app.surfaces.snapshot());
-  assert.ok(components.includes('sys_history_rows_view_button') && components.includes('sys_traces_list_view_button'));
-
   // What `render`, `status` and the MCP tool write does not apply the view: the trace and every step are there.
   const markdown = written({ store, dashboard: app.runtime.context.dashboard }, EDITOR_SURFACE);
   const [traces, history] = markdown.split('#### Traces')[1]!.split('#### History');
   assert.match(traces!, /move-card/);
   for (const agent of ['a1', 'a2', 'a3']) assert.match(history!, new RegExp(`\\b${agent}\\b`));
-
-  for (const target of ['history_rows', 'traces_list']) await app.runtime.dispatch({ name: 'screens.showAll', context: { target } });
-  assert.equal(panel().history.rows.length, 3);
-  assert.equal(panel().traces.rows.length, 1);
-  assert.equal(panel().viewLines.history_rows_empty, undefined);
-  assert.equal(panel().viewLines.traces_list_empty, undefined);
 });
 
 test('a view on the graph keeps its own empty text unless it hides every spec', async () => {
   for (const [extra, expected] of [[[], 'There are no specs yet.'], [[{ op: 'set' as const, target: 'dependencies_graph', props: { emptyText: 'Nothing to draw.' } }], 'Nothing to draw.']] as const) {
     const dir = tempProject();
     new ViewStore(viewsDir(join(dir, '.agent-mut'))).saveCustomization('dependencies', [...extra, dataChange({ limit: 5 }, 'dependencies_graph', 'nodes')]);
-    const { surfaces, act } = workspace({ dir });
+    const { surfaces } = workspace({ dir });
     await settle();
     const lines = (): Record<string, string> => (surfaces.data(APP_SURFACE) as unknown as Lines).viewLines;
-    assert.equal(lines().dependencies_graph_empty, expected);
-    await act('screens.showAll', { target: 'dependencies_graph' });
     assert.equal(lines().dependencies_graph_empty, expected);
   }
 });

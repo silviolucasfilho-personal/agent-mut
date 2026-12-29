@@ -35,7 +35,6 @@ const columns = (w: Workspace): object[] =>
 const message = (w: Workspace, extra: object = {}): void => w.store.addChatMessage({ role: 'assistant', text: 'x', time: new Date().toISOString(), ...extra });
 const screen = (w: Workspace): string => w.dashboard.views.save({ name: 'Mine', source: 'ask', components: SCREEN as never }).id;
 const answer = (w: Workspace, value: unknown): void => void w.llm.answers.push(value);
-const iterationRow = [{ op: 'hide', target: 'iteration_row' }];
 
 /** A spec whose text changed both here and on its issue. */
 async function conflict(w: Workspace): Promise<object> {
@@ -102,12 +101,6 @@ const CASES: Record<string, (w: Workspace) => object | Promise<object>> = {
   'screens.save': (w) => ({ surfaceId: w.dashboard.showGenerated(SCREEN as never, undefined, { source: 'ask' }), name: 'Mine' }),
   'screens.rename': (w) => ({ id: screen(w), name: 'Yours' }),
   'screens.delete': (w) => ({ id: screen(w), confirm: true }),
-  'screens.preview': (w) => (answer(w, { changes: iterationRow }), { screen: 'board', request: 'Hide the iteration row' }),
-  'screens.apply': () => ({ screen: 'board', changes: iterationRow }),
-  'screens.reset': async (w) => {
-    await w.act('screens.apply', { screen: 'board', changes: iterationRow });
-    return { screen: 'board', confirm: true };
-  },
   'assistant.prompt': (w) => (answer(w, { reply: 'Nothing to do.', operations: [] }), { prompt: 'Hello' }),
   'chat.send': (w) => (answer(w, { reply: 'Hello.' }), { text: 'Hello' }),
   'chat.retry': async (w) => {
@@ -167,11 +160,6 @@ const LEFT_OUT: Record<string, string> = {
   'files.open': READS,
   'screens.open': SHOWS,
   'screens.keep': SHOWS,
-  'screens.customize': SHOWS,
-  'screens.retry': SHOWS,
-  'screens.discard': SHOWS,
-  'screens.showAll': SHOWS,
-  'screens.showView': SHOWS,
   'chat.open': SHOWS,
   'chat.stop': 'stops an answer, which is kept in memory only',
   'chat.history': SHOWS,

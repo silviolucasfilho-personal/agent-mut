@@ -19,7 +19,7 @@ import { appComponents } from './views/app.ts';
 import { NO_FILES, answerState, chatPanelState, clockTime, specState } from './views/state.ts';
 import type { ChatPanelState, TracesState } from './views/state.ts';
 import type { HeldInterface, PanelState } from '../markdown/interface.ts';
-import { CUSTOM_TABS, SAVED_CONTROL_PREFIX, SAVED_PREFIX, customizeApp, customizeScreen } from './views/custom.ts';
+import { CUSTOM_TABS, SAVED_PREFIX, customizeApp, customizeScreen } from './views/custom.ts';
 import type { CustomScreen, CustomizeReply, CustomizeSession } from './views/custom.ts';
 import { applyChanges, resolveShows } from '../core/customize.ts';
 import { screenMessage, screenProblems } from '../core/screen-check.ts';
@@ -235,7 +235,7 @@ export class Dashboard {
     const base = mode === 'update' ? mergeById(this.baseOf.get(surfaceId) ?? [], components) : components;
     this.baseOf.set(surfaceId, base);
     // The stored components keep their views (`base`); the surface lists the rows of each view (`/views`).
-    return bindViews(customizeScreen(base, this.views, screen, this.resetAsked, this.customizing, this.showingAll, this.customizeReplies));
+    return bindViews(customizeScreen(base, this.views, screen, this.customizing));
   }
 
   /** The rows of the components with a view in a generated surface: those of the saved screen as customized, or the model's. */
@@ -1542,7 +1542,7 @@ export class Dashboard {
     const choices = stepsOptions(this.store.steps(), this.stepsFilter.run);
     this.stepsChoices = JSON.stringify(choices);
     // Every tab goes through the customizations stored in `.agent-mut/views/custom/`; no model is called.
-    return customizeApp(appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: choices }), this.views, this.resetAsked, this.customizing, this.showingAll, this.customizeReplies);
+    return customizeApp(appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: choices }), this.views, this.customizing);
   }
 
   /** Starts a request of a screen's field: its answer goes. The result says whether the request is still wanted. */
@@ -1640,7 +1640,7 @@ export class Dashboard {
     this.customizing = undefined;
     try {
       if (target.kind === 'tab') return this.appComponents();
-      return customizeScreen(this.baseOf.get(target.surface) ?? [], this.views, target, this.resetAsked);
+      return customizeScreen(this.baseOf.get(target.surface) ?? [], this.views, target);
     } finally {
       this.customizing = saved;
     }
@@ -1788,12 +1788,6 @@ export class Dashboard {
     if (target.id === 'spec-editor') this.refreshEditorViews();
     if (Object.values(VIEW_LINE_SCREENS).includes(target.id)) this.surfaces.setData(APP_SURFACE, '/viewLines', this.viewLinesModel());
     if (!previewed) draw();
-  }
-
-  /** Whether `componentId` is a control that agent-mut added to the saved screen `surfaceId`; the model's components never are (they are checked as saved). */
-  isCustomizeControl(surfaceId: string, componentId: string | undefined): boolean {
-    const shown = this.shownScreens.get(surfaceId);
-    return shown !== undefined && 'saved' in shown && componentId !== undefined && componentId.startsWith(SAVED_CONTROL_PREFIX) && this.surfaces.has(surfaceId);
   }
 
   /**

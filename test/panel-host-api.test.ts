@@ -434,19 +434,6 @@ test('a removed "About" chip is that of its window only, also for a message that
   assert.equal(read(made, 'chat', { spec: spec.id, window: 'a' }).about, `About: ${spec.id} One`);
 });
 
-test('the hand-off of Customize opens the chat in the window that asked', async () => {
-  class Parts extends FakeLlm {
-    override async json(request: Parameters<FakeLlm['json']>[0]): Promise<unknown> {
-      this.requests.push(request);
-      if (request.system.startsWith('You change one screen')) return { kind: 'workspace', changes: [], workspace: { areas: ['flow'], request: 'add a new column' } };
-      return textAnswer({ reply: 'Here it is.' });
-    }
-  }
-  const made = workspace({ llm: new Parts() });
-  await made.act('screens.customize', { screen: 'flow' });
-  assert.deepEqual((await run(made, 'screens.preview', { screen: 'flow', request: 'add a new column' })).view, { open: 'chat' });
-});
-
 test('the areas of the panels hold what the panels show', async () => {
   const made = traced();
   const { store, dashboard } = made;

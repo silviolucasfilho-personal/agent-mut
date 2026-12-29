@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
-import { customizedText, previewText } from '../src/agents/views/custom.ts';
+import { customizedText } from '../src/agents/views/custom.ts';
 import type { Change } from '../src/core/customize.ts';
 import { activityFields, specFieldsOf } from '../src/agents/views/data.ts';
 import { applyChanges, describeChange, validateChanges } from '../src/core/customize.ts';
@@ -138,7 +137,7 @@ test('validateChanges refuses unknown fields and operators, a big limit, deep or
   assert.deepEqual(validateChanges([dataChange({ filter: { field: 'color', op: 'eq', value: 'red' } })], true), []);
 });
 
-// The end to end part: a workspace with specs that depend on each other, and a model that answers the Customize request.
+// The end to end part: a workspace with specs that depend on each other, and stored views of its lists.
 const appOf = (surfaces: Surfaces): Component[] => surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === APP_SURFACE)!.components;
 const graphComponent = (surfaces: Surfaces): Component => appOf(surfaces).find((component) => component.id === 'dependencies_graph')!;
 const shownNodes = (surfaces: Surfaces): string[] => {
@@ -146,48 +145,6 @@ const shownNodes = (surfaces: Surfaces): string[] => {
   const graph = (surfaces.data(APP_SURFACE) as { graph: { nodes: Array<{ id: string }>; view?: { nodes: Array<{ id: string }> } } }).graph;
   return (path === '/graph/view/nodes' ? graph.view!.nodes : graph.nodes).map((node) => node.id);
 };
-const customFile = (dir: string): string => join(dir, '.agent-mut', 'views', 'custom', 'dependencies.json');
-
-class ViewLlm extends NoModelLlm {
-  answer: unknown = { changes: [dataChange({ filter: hasDependency })] };
-  override async json(): Promise<unknown> {
-    this.calls++;
-    return this.answer;
-  }
-}
-
-test('"show only issues with dependency": the preview shows the filtered graph, Save stores it, a restart and a new dependency need no model', async () => {
-  const dir = tempProject();
-  const seed = new Store(dir);
-  const [a, b, c] = ['A', 'B', 'C'].map((title) => seed.createSpec({ title }));
-  seed.saveSpec({ ...b!, dependencies: [a!.id] });
-  const model = new ViewLlm();
-  const { store, surfaces, act } = workspace({ dir, llm: model });
-  assert.deepEqual(shownNodes(surfaces), [a!.id, b!.id, c!.id]);
-
-  await act('screens.preview', { screen: 'dependencies', request: 'show only issues with dependency' });
-  assert.equal(model.calls, 1);
-  assert.deepEqual(shownNodes(surfaces), [a!.id, b!.id]);
-  assert.equal(existsSync(customFile(dir)), false);
-  await act('screens.apply', { screen: 'dependencies' });
-  assert.equal(JSON.parse(readFileSync(customFile(dir), 'utf8')).changes[0].op, 'data');
-  assert.deepEqual(shownNodes(surfaces), [a!.id, b!.id]);
-  assert.equal(model.calls, 1);
-
-  // A new dependency on another spec makes it appear on the next update, with no model call.
-  store.saveSpec({ ...store.getSpec(c!.id)!, dependencies: [b!.id] });
-  await settle();
-  assert.deepEqual(shownNodes(surfaces), [a!.id, b!.id, c!.id]);
-  assert.equal(model.calls, 1);
-  // The full graph stays where it is for every other component.
-  assert.equal((surfaces.data(APP_SURFACE) as { graph: { nodes: unknown[] } }).graph.nodes.length, 3);
-
-  // A restart shows the view with no model call.
-  const reopen = new NoModelLlm(() => assert.fail('the model was called'));
-  const again = workspace({ dir, llm: reopen });
-  assert.deepEqual(shownNodes(again.surfaces), [a!.id, b!.id, c!.id]);
-  assert.equal(reopen.calls, 0);
-});
 
 // Part 2: the Board's columns, the Archived list and the Activity list.
 type AppData = { board: Record<string, Array<{ id: string }>>; counts: Record<string, string>; archived: Array<{ id: string }>; log: { rows: Array<{ line: string }> }; status: string };
@@ -313,19 +270,10 @@ test('hide, set and add work inside the template of a list', () => {
   assert.equal(result.components.find((component) => component.id === 'name')!.variant, 'caption');
 });
 
-test('a refused data change previews nothing, and a stored view with a gone field is skipped with the mark saying so', async () => {
+test('a stored view with a gone field is skipped with the mark saying so', async () => {
   const dir = tempProject();
   const seed = new Store(dir);
   const [a, b] = ['A', 'B'].map((title) => seed.createSpec({ title }));
-  const model = new ViewLlm();
-  model.answer = { changes: [dataChange({ filter: { field: 'color', op: 'eq', value: 'red' } })] };
-  const { surfaces, act } = workspace({ dir, llm: model });
-  await act('screens.preview', { screen: 'dependencies', request: 'only red' });
-  assert.equal(appOf(surfaces).find((component) => component.id === 'sys_dependencies_customize_banner'), undefined);
-  assert.equal(graphComponent(surfaces).nodes && (graphComponent(surfaces).nodes as { '@path': string })['@path'], '/graph/nodes');
-  model.answer = { changes: [dataChange({}, 'board_column_plan', 'cards')] };
-  await act('screens.preview', { screen: 'dependencies', request: 'cards' });
-  assert.equal(appOf(surfaces).find((component) => component.id === 'sys_dependencies_customize_banner'), undefined);
 
   // A file written by an older version, with a field that no longer exists.
   new ViewStore(viewsDir(join(dir, '.agent-mut'))).saveCustomization('dependencies', [dataChange({ filter: { field: 'color', op: 'eq', value: 'red' } })]);
@@ -335,9 +283,7 @@ test('a refused data change previews nothing, and a stored view with a gone fiel
   assert.equal(mark?.text, customizedText(0, 1));
 });
 
-// Part 3: the line in words, Show all and the preview banner.
-const linesOf = (surfaces: Surfaces): Record<string, string> => (surfaces.data(APP_SURFACE) as unknown as { viewLines: Record<string, string> }).viewLines;
-const textOfComponent = (surfaces: Surfaces, id: string): unknown => appOf(surfaces).find((component) => component.id === id)?.text;
+// Part 3: the view in words.
 const DEPENDS = 'dependency count is more than 0 or dependent count is more than 0';
 
 test('describeView says the filter, the sort in order with direction, the limit and the neighbors', () => {
@@ -351,51 +297,8 @@ test('describeView says the filter, the sort in order with direction, the limit 
   assert.equal(describeView({}), 'no filter');
 });
 
-test('the preview banner lists each change in words, data changes included', () => {
+test('each change is described in words, data changes included', () => {
   const changes: Change[] = [{ op: 'hide', target: 'dependencies_help' }, dataChange({ filter: hasDependency }), { op: 'set', target: 'x', props: { text: 'Hi' } }];
-  // One line for each change (the banner's card shows them under its heading); a data change in the words of its list's line.
+  // A data change in the words of its list's line.
   assert.deepEqual(changes.map((change) => describeChange(change)), ['Hidden: dependencies help', `Shown differently: dependencies graph: ${DEPENDS}`, 'Set: x, text to "Hi"']);
-  assert.equal(previewText(0), 'Preview, not saved');
-  assert.equal(previewText(1), 'Preview, not saved · 1 change could not be applied');
-});
-
-test('the line shows N of M and the view in words; Show all shows the full data, stores nothing, and Back to the view restores it', async () => {
-  const dir = tempProject();
-  const seed = new Store(dir);
-  const [a, b, c] = ['A', 'B', 'C'].map((title) => seed.createSpec({ title }));
-  seed.saveSpec({ ...b!, dependencies: [a!.id] });
-  const model = new ViewLlm();
-  const { surfaces, act } = workspace({ dir, llm: model });
-  // No view: no line.
-  assert.equal(textOfComponent(surfaces, 'sys_dependencies_graph_view_text'), undefined);
-
-  await act('screens.preview', { screen: 'dependencies', request: 'only with dependency' });
-  assert.deepEqual(linesOf(surfaces), { dependencies_graph: `Showing 2 of 3: ${DEPENDS}` });
-  assert.deepEqual(textOfComponent(surfaces, 'sys_dependencies_graph_view_text'), { '@path': '/viewLines/dependencies_graph' });
-  assert.equal(textOfComponent(surfaces, 'sys_dependencies_customize_banner'), 'Preview, not saved');
-  assert.equal(textOfComponent(surfaces, 'sys_dependencies_customize_line_1'), `Shown differently: the dependency graph: ${DEPENDS}`);
-  await act('screens.apply', { screen: 'dependencies' });
-  const stored = readFileSync(customFile(dir), 'utf8');
-  assert.deepEqual(shownNodes(surfaces), [a!.id, b!.id]);
-
-  await act('screens.showAll', { target: 'dependencies_graph' });
-  assert.deepEqual(shownNodes(surfaces), [a!.id, b!.id, c!.id]);
-  assert.equal(linesOf(surfaces).dependencies_graph, `Showing all 3 (not applied: ${DEPENDS})`);
-  assert.equal(textOfComponent(surfaces, 'sys_dependencies_graph_view_label'), 'Back to the view');
-  assert.equal(readFileSync(customFile(dir), 'utf8'), stored);
-  assert.equal(model.calls, 1);
-
-  await act('screens.showView', { target: 'dependencies_graph' });
-  assert.deepEqual(shownNodes(surfaces), [a!.id, b!.id]);
-  assert.equal(linesOf(surfaces).dependencies_graph, `Showing 2 of 3: ${DEPENDS}`);
-  assert.equal(textOfComponent(surfaces, 'sys_dependencies_graph_view_label'), 'Show all');
-
-  // A reload (a new dashboard) shows the view again, not all.
-  await act('screens.showAll', { target: 'dependencies_graph' });
-  const again = workspace({ dir, llm: noModel() });
-  assert.deepEqual(shownNodes(again.surfaces), [a!.id, b!.id]);
-  assert.equal(textOfComponent(again.surfaces, 'sys_dependencies_graph_view_label'), 'Show all');
-  // A list with no view is refused: the status says so, as for every refused action.
-  await act('screens.showAll', { target: 'nowhere' });
-  assert.match((surfaces.data(APP_SURFACE) as { status: string }).status, /no view to show all of/);
 });

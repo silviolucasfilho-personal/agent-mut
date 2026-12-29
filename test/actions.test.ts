@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { ACTIONS, actionNames, inputRefusal, jsonSchemaOf, shapeRefusal, validate } from '../src/agents/action-registry.ts';
 import { SAVE_SCREEN_ACTION, SCREEN_ACTIONS } from '../src/agents/actions/screen.ts';
 import { builtinAgents } from '../src/agents/builtin.ts';
+import { refusedRequest } from '../src/core/failures.ts';
 import { tempProject, workspace } from './helpers.ts';
 
 const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
@@ -139,6 +140,30 @@ test('actions refuses an unknown name with exit 1 and the close names', async ()
   assert.match(unknown.stderr, /^The request was refused\. The app does not know this action\. /);
   assert.match(unknown.stderr, /You asked for "spec\.mvoe"\./);
   assert.match(unknown.stderr, /Close names: .*spec\.move/);
+});
+
+test('every removed Customize action is refused as unknown, is not listed, and the config key is refused', async () => {
+  const removed = ['screens.customize', 'screens.preview', 'screens.apply', 'screens.retry', 'screens.discard', 'screens.reset', 'screens.showAll', 'screens.showView'];
+  const dir = tempProject();
+  const listed = await cli(dir, ['actions']);
+  assert.equal(listed.code, 0, listed.stderr);
+  const w = workspace();
+  const unknown = refusedRequest({ outcome: 'nothing' }, { unknownAction: true }).text;
+  for (const name of removed) {
+    assert.ok(!actionNames().includes(name), name);
+    assert.ok(!listed.stdout.includes(`${name} `), name);
+    await w.act(name, { screen: 'board' });
+    assert.equal((w.surfaces.data('app') as { status: string }).status, `⚠ ${unknown}`, name);
+    const sent = await cli(dir, ['act', name, '{}']);
+    assert.equal(sent.code, 1, name);
+    assert.ok(sent.stderr.startsWith(unknown), `${name}: ${sent.stderr}`);
+  }
+  const get = await cli(dir, ['config', 'get', 'views.customizations']);
+  assert.equal(get.code, 1);
+  assert.match(get.stderr, /There is no "customizations" in views\. It has: screens\./);
+  const set = await cli(dir, ['config', 'set', 'views.customizations', '{}']);
+  assert.equal(set.code, 1);
+  assert.match(set.stderr, /config set cannot change "views\.customizations"/);
 });
 
 test('the server refuses an input of the wrong shape with the same message, before the handler runs', async () => {

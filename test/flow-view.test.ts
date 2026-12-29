@@ -162,21 +162,14 @@ test('↑ is off on the first shown column, ↓ on the last, and both under a so
   assert.ok(markdown.indexOf('**Column:** H') < markdown.indexOf('**Column:** A'), 'drawn in the order of the view');
 });
 
-test('a view that hides every column says so, offers Show all, and saving removes nothing', async () => {
+test('a view that hides every column says so, and saving removes nothing', async () => {
   const space = await flowSpace(EIGHT, [dataChange(titled('none'), 'flow_list'), dataChange(titled('none'), 'flow_rules_list')]);
   assert.match(linesOf(space.surfaces).flow_list_empty!, /hides all 8/);
   assert.match(linesOf(space.surfaces).flow_rules_list_empty!, /hides all 8/);
   assert.deepEqual(component(space.surfaces, 'flow_list')!.emptyText, { '@path': '/viewLines/flow_list_empty' });
-  assert.ok(component(space.surfaces, 'sys_flow_list_view_button'));
-  assert.ok(component(space.surfaces, 'sys_flow_rules_list_view_button'));
   await press(space, 'flow_save_button');
   assert.deepEqual(space.store.flow.columns, space.before);
   assert.deepEqual(space.places(), space.placedBefore);
-
-  await space.act('screens.showAll', { target: 'flow_list' });
-  await settle();
-  assert.equal(flowOf(space.surfaces).shown.length, 8);
-  assert.equal(linesOf(space.surfaces).flow_list_empty, undefined);
 });
 
 test('Save rules keeps the rules that a view of the rules list hides', async () => {
@@ -191,7 +184,7 @@ test('Save rules keeps the rules that a view of the rules list hides', async () 
   }
 });
 
-test('a filtered list of saved screens shows the line and Show all, and says when it hides every screen', async () => {
+test('a filtered list of saved screens shows the line, and says when it hides every screen', async () => {
   const dir = tempProject();
   const views = new ViewStore(viewsDir(join(dir, '.agent-mut')));
   views.save({ name: 'Report', source: 'ask', components: [{ id: 'root', component: 'Text', text: 'A screen' }] });
@@ -200,6 +193,5 @@ test('a filtered list of saved screens shows the line and Show all, and says whe
   await settle();
   assert.match(linesOf(surfaces).screens_rows!, /^Showing 0 of 1: /);
   assert.match(linesOf(surfaces).screens_rows_empty!, /hides all 1/);
-  assert.ok(component(surfaces, 'sys_screens_rows_view_button'));
   assert.ok(component(surfaces, 'sys_screens_rows_view_empty'));
 });

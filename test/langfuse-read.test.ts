@@ -568,7 +568,7 @@ test('a view on the trace tree is applied when the tree opens: the kept observat
   assert.equal(panel.trace.nodes[0]!.children[0]!.children.length, 3);
 });
 
-test('a view that hides the whole trace tree says so, and Show all brings it back', async () => {
+test('a view that hides the whole trace tree says so', async () => {
   const reader = new FakeLangfuseReader();
   const { store, spec, app, act } = await tracesPanel(reader);
   buildTrace(reader, 'b1', '2026-01-01T10:00:00.000Z');
@@ -582,10 +582,5 @@ test('a view that hides the whole trace tree says so, and Show all brings it bac
   const panel = (): Panel => app.surfaces.data(TRACE_TREE_SURFACE) as Panel;
   assert.match(panel().viewLines.trace_nodes!, /^Showing 0 of \d+: /);
   assert.match(panel().viewLines.trace_nodes_empty!, /hides all \d+ items/);
-  assert.ok(JSON.stringify(app.surfaces.snapshot()).includes('sys_trace_nodes_view_button'));
-
-  await act('screens.showAll', { target: 'trace_nodes' });
-  assert.match(panel().viewLines.trace_nodes!, /^Showing all \d+ /);
-  assert.equal(panel().viewLines.trace_nodes_empty, undefined);
-  assert.ok(panel().trace.view.nodes.length > 0);
+  assert.deepEqual(panel().trace.view.nodes, []);
 });

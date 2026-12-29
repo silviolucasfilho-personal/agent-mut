@@ -207,10 +207,10 @@ test('the Screens tab says when its view hides every saved screen, and not when 
   const { surfaces, dashboard, act } = workspace();
   dashboard.views.saveCustomization('screens', [{ op: 'data', target: 'screens_rows', prop: 'children', view: { filter: { field: 'name', op: 'eq', value: 'none such' } } }]);
   const line = (): string | undefined => (surfaces.data(APP_SURFACE) as { viewLines?: Record<string, string> }).viewLines?.screens_rows_empty;
-  await act('screens.showView', { target: 'screens_rows' });
   assert.equal(line(), undefined);
-  dashboard.views.save({ name: 'One', source: 'ask', components: text('x') as never });
-  await act('screens.showView', { target: 'screens_rows' });
+  const surfaceId = dashboard.showGenerated(text('x') as never, undefined, { source: 'ask' });
+  await act('screens.save', { surfaceId, name: 'One' });
+  await settle();
   assert.equal(line(), 'The view hides all 1 items. Show all lists them.');
 });
 
