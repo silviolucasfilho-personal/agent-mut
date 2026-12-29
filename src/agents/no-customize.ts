@@ -1,5 +1,5 @@
-// The refusals of a request to customize a screen or to make one, which the chat and `assistant.prompt` give without a
-// model call. A leaf module: `chat.ts` imports the assistant, so the assistant cannot import it from there.
+// The refusals of a request to customize a screen, to make one or to open a saved one, which the chat and
+// `assistant.prompt` give without a model call. A leaf module: `chat.ts` imports the assistant, so the assistant cannot import it from there.
 
 /** What the chat and the Ask box answer to a request to customize a screen or a panel. */
 export const NO_CUSTOMIZE = 'Screens can no longer be customized. Nothing was changed.';
@@ -10,7 +10,7 @@ export const NO_SCREENS = 'Screens can no longer be made. Nothing was changed.';
 /** What every entry point answers to a request to open a saved screen. */
 export const NO_SAVED_SCREENS = 'Saved screens can no longer be opened. Their files are kept on disk. Nothing was changed.';
 
-const BARE_CUSTOMIZE= /^(please\s+)?customi[sz]e\s+(this|the current)\s+(screen|tab)\s*[.!]?$/i;
+const BARE_CUSTOMIZE =/^(please\s+)?customi[sz]e\s+(this|the current)\s+(screen|tab)\s*[.!]?$/i;
 const CUSTOMIZE_VERB = /^(please\s+)?(hide|remove|move|rename)\b[^?\n]*\b(here|this\s+(screen|tab))\s*[.!]?$/i;
 
 // A data request: show, display, list or keep with a word that narrows or orders ("only", "just", "sorted", "newest",

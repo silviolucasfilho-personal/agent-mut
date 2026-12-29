@@ -957,7 +957,7 @@ An agent has no tools unless you grant them in the *Agents* tab.
   every machine at the next sync, so an admin can grant a tool to your copy. An
   agent saved by the assistant has no tools.
 - `agent.save` refuses an `interface`. An agent whose definition holds one from an
-  earlier version keeps it, unchanged, and works and answers in text.
+  earlier version keeps it, unchanged and unchecked, and works and answers in text.
 
 ### Agents that read traces
 

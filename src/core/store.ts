@@ -208,10 +208,10 @@ export interface AgentDef {
   /** The model, passed to the harness as it is. Undefined means the harness's own default. */
   model?: string;
   /**
-   * The screen of an earlier version: A2UI components. None is shown or made any more; what a definition holds is kept
-   * and shared as it is, so that no agent is edited.
+   * The screen of an earlier version. None is shown or made any more, and it is not read or checked: what a definition
+   * holds is kept and shared as it is, so that no agent is edited.
    */
-  interface?: Component[];
+  interface?: unknown[];
   /** The hash of the instructions last copied to Langfuse; shared in the agent's issue, not a setting of the agent. */
   langfuseHash?: string;
   /** `langfuseHash` as this machine last saw it in the issue: tells a newer local hash from a newer one of the issue. */
@@ -739,8 +739,8 @@ export class Store extends EventEmitter {
       harness: usable(meta.harness) ? meta.harness : undefined,
       ...(Array.isArray(meta.fallbacks) && meta.fallbacks.some(usable) ? { fallbacks: meta.fallbacks.filter(usable) } : {}),
       model: typeof meta.model === 'string' && meta.model.trim() ? meta.model.trim() : undefined,
-      // Not trusted: it is validated again before it is ever shown.
-      interface: Array.isArray(meta.interface) ? (meta.interface as Component[]) : undefined,
+      // Not trusted: nothing reads or shows it.
+      interface: Array.isArray(meta.interface) ? (meta.interface as unknown[]) : undefined,
       ...(typeof meta.langfuseHash === 'string' ? { langfuseHash: meta.langfuseHash } : {}),
       ...(typeof meta.langfuseShared === 'string' ? { langfuseShared: meta.langfuseShared } : {}),
       ...(meta.langfusePrompt ? { langfusePrompt: meta.langfusePrompt as AgentDef['langfusePrompt'] } : {}),

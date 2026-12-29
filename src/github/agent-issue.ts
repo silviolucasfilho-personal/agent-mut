@@ -2,8 +2,6 @@
 // block with the structured settings. An agent is identified by its name, which the block carries as `id`.
 // An issue without the marker has the old format: one JSON block with name, description, instructions, harness, model.
 
-import { validateComponents } from '../a2ui/catalog.ts';
-import type { Component } from '../a2ui/protocol.ts';
 import { encodeJson } from '../core/local-paths.ts';
 import { DEFAULT_HARNESS, harnessById, harnessSetting } from '../agents/harness.ts';
 import { AGENT_NAME, TOOLS, normalizeTools } from '../core/store.ts';
@@ -27,7 +25,7 @@ export interface SharedAgent {
   tools: Tool[];
   role?: 'critic';
   external?: true;
-  interface?: Component[];
+  interface?: unknown[];
   /** The hash of the instructions last copied to Langfuse. */
   langfuseHash?: string;
 }
@@ -97,13 +95,6 @@ function readSettings(raw: Record<string, unknown>): Omit<SharedAgent, 'name' | 
   if (external === true && role === 'critic') throw new Refused('a critic cannot be external');
   if (external === true && granted.includes('review')) throw new Refused('an agent that only gives a verdict cannot be external');
 
-  let components: Component[] | undefined;
-  if (!unsaid(screen) && !(Array.isArray(screen) && screen.length === 0)) {
-    const problems = validateComponents(screen, { requireRoot: true });
-    if (problems.length > 0) throw new Refused(`the interface is not valid: ${problems.slice(0, 3).join('; ')}`);
-    components = screen as Component[];
-  }
-
   return {
     id: id as string | undefined,
     harness: first,
@@ -112,7 +103,8 @@ function readSettings(raw: Record<string, unknown>): Omit<SharedAgent, 'name' | 
     tools: granted,
     role: role === 'critic' ? 'critic' : undefined,
     ...(external === true ? { external: true as const } : {}),
-    interface: components,
+    // Nothing reads it, so it is not checked: a list is carried as it is, and any other value says nothing.
+    interface: Array.isArray(screen) && screen.length > 0 ? screen : undefined,
     // Not a setting: a value that is no hash says nothing.
     ...(typeof langfuse === 'string' && /^[0-9a-f]{16}$/.test(langfuse) ? { langfuseHash: langfuse } : {}),
   };
