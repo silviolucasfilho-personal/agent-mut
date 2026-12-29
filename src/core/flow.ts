@@ -393,6 +393,34 @@ export function keepCritics(proposed: unknown[], current: readonly Column[]): un
   });
 }
 
+/**
+ * Whether the column is active in effect: the first column and a closing column always are, whatever is stored (sync or a
+ * hand edit can leave them switched off). Every read of `Column.active` goes through here.
+ */
+export function isActiveColumn(flow: Flow, column: Column): boolean {
+  return column.active !== false || column.closes === true || column.id === flow.columns[0]?.id;
+}
+
+/** The columns that are active in effect, in the order of the flow. */
+export function activeColumns(flow: Flow): Column[] {
+  return flow.columns.filter((column) => isActiveColumn(flow, column));
+}
+
+/**
+ * The nearest active column after `columnId`, which may itself be inactive; undefined when there is none, or when the
+ * flow has no column with that id.
+ */
+export function nextActiveColumn(flow: Flow, columnId: string): Column | undefined {
+  const index = flow.columns.findIndex((column) => column.id === columnId);
+  return index < 0 ? undefined : flow.columns.slice(index + 1).find((column) => isActiveColumn(flow, column));
+}
+
+/** The nearest active column before `columnId`, under the same terms as `nextActiveColumn`. */
+export function previousActiveColumn(flow: Flow, columnId: string): Column | undefined {
+  const index = flow.columns.findIndex((column) => column.id === columnId);
+  return index < 0 ? undefined : flow.columns.slice(0, index).findLast((column) => isActiveColumn(flow, column));
+}
+
 /** The column a spec belongs to when its own column no longer exists. */
 export function fallbackColumn(flow: Flow): string {
   return flow.columns[0]!.id;

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { defaultFlow, normalizeFlow } from '../src/core/flow.ts';
+import { activeColumns, defaultFlow, isActiveColumn, nextActiveColumn, normalizeFlow, previousActiveColumn } from '../src/core/flow.ts';
+import type { Flow } from '../src/core/flow.ts';
 import { encodeDoc, Store } from '../src/core/store.ts';
 import { tempProject } from './helpers.ts';
 
@@ -57,6 +58,49 @@ test('a column and an agent that are switched off load as inactive, with no file
   const again = new Store(project);
   assert.equal(again.flow.columns[1]!.active, false);
   assert.equal(again.getAgent('spec-writer')!.active, false);
+});
+
+/** The default flow with the columns of `off` switched off. */
+function flowWithOff(...off: string[]): Flow {
+  const flow = defaultFlow();
+  for (const column of flow.columns) if (off.includes(column.id)) column.active = false;
+  return flow;
+}
+
+test('the active columns leave out the ones that are switched off', () => {
+  const ids = (flow: Flow): string[] => activeColumns(flow).map((column) => column.id);
+  assert.deepEqual(ids(defaultFlow()), ['backlog', 'spec', 'plan', 'build', 'review', 'done']);
+  const flow = flowWithOff('spec', 'plan', 'review');
+  assert.deepEqual(ids(flow), ['backlog', 'build', 'done']);
+  assert.deepEqual(flow.columns.map((column) => isActiveColumn(flow, column)), [true, false, false, true, false, true]);
+});
+
+test('the next and the previous active column skip several inactive columns in a row', () => {
+  const flow = flowWithOff('spec', 'plan', 'build');
+  assert.equal(nextActiveColumn(flow, 'backlog')?.id, 'review');
+  assert.equal(previousActiveColumn(flow, 'review')?.id, 'backlog');
+  // From inside the inactive stretch, as for a card that arrived there through sync.
+  assert.equal(nextActiveColumn(flow, 'plan')?.id, 'review');
+  assert.equal(previousActiveColumn(flow, 'plan')?.id, 'backlog');
+  assert.equal(nextActiveColumn(flow, 'done'), undefined);
+  assert.equal(previousActiveColumn(flow, 'backlog'), undefined);
+  assert.equal(nextActiveColumn(flow, 'gone'), undefined);
+  assert.equal(previousActiveColumn(flow, 'gone'), undefined);
+});
+
+test('a first and a closing column that are stored as inactive are active, and the file stays as it is', () => {
+  const project = oldWorkspace();
+  writeFileSync(join(project, '.agent-mut', 'flow.json'), JSON.stringify(flowWithOff('backlog', 'review', 'done')));
+  const before = files(project);
+  const store = new Store(project);
+  store.readChanges();
+  const flow = store.flow;
+  assert.deepEqual(activeColumns(flow).map((column) => column.id), ['backlog', 'spec', 'plan', 'build', 'done']);
+  assert.equal(nextActiveColumn(flow, 'build')?.id, 'done');
+  assert.equal(previousActiveColumn(flow, 'spec')?.id, 'backlog');
+  // The stored value is kept: only a change by the owner repairs it.
+  assert.deepEqual([flow.columns[0]!.active, flow.columns.at(-1)!.active], [false, false]);
+  assert.deepEqual(files(project), before);
 });
 
 test('only an explicit false switches a column or an agent off', () => {
