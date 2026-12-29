@@ -33,7 +33,7 @@ import { activityState, agentChoices, applyLabel, boardState, fileState, filesSt
 import { ACTIVITY_PAGE } from '../core/activity.ts';
 import { DEFAULT_DONE_MODE, DONE_MODES } from '../core/doneFilter.ts';
 import { FileProblem, FILE_MISSING } from '../core/files.ts';
-import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets } from '../core/flow.ts';
+import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets, isActiveColumn } from '../core/flow.ts';
 import { STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
 import type { ChangeKind, RunRecord, Spec, Store } from '../core/store.ts';
 import { effectiveGuardrails } from '../guardrails/check.ts';
@@ -92,7 +92,8 @@ const titled = <T extends { title: string }>(items: T[]) => items.map((item) => 
  * The Board. Where each field comes from, and so which change the stream tells of by naming this area (`stored` and
  * `memory` of its entry in `AREAS`):
  * - `done`: the request. `doneModes`: fixed.
- * - `columns` (ids, titles, agents, limits, `closes`): the flow.
+ * - `columns` (ids, titles, agents, limits, `closes`, `off`): the flow.
+ * - `switchedOff`: the flow and the agents.
  * - `count`, `total`, `cards`, `archived`: the specs; "agent working" and `progress` also the running agents and their
  *   progress; "waiting for a worker" also the agents; "human needed" and `claim` are kept in the specs.
  * - `iteration`: the settings. `run`: the runs, those of other workspaces included.
@@ -157,14 +158,22 @@ function spec(context: ApiContext, query: URLSearchParams) {
   };
 }
 
+const agentOff = (store: Store, name: string): { off?: true } => (store.getAgent(name)?.active === false ? { off: true } : {});
+
 /** The Flow tab. `columns`, `rules` and `checks` are also what its drafts are typed against (see drafted.ts). */
 function flow(context: ApiContext) {
   const { store } = context;
   return {
     name: store.flow.name,
-    columns: columnFields(store).map((column) => ({ ...column, titleHidden: hidden(column.title) })),
+    // `off` marks a column or an agent that is switched off, and is only there then. It is not part of what a draft is
+    // typed against (drafted.ts): no save of this tab writes a switch.
+    columns: columnFields(store).map((column, index) => ({
+      ...column,
+      titleHidden: hidden(column.title),
+      ...(isActiveColumn(store.flow, store.flow.columns[index]!) ? {} : { off: true as const }),
+    })),
     // The choices of a column's agent and critics.
-    agents: agentChoices(store),
+    agents: agentChoices(store).map((choice) => ({ ...choice, ...agentOff(store, choice.name) })),
     defaultCriticRounds: DEFAULT_CRITIC_ROUNDS,
     rules: titled(flowData(store).rules as Array<{ id: string; title: string; restrict: boolean; targets: string[]; criteria: boolean }>),
     checks: checks(context),
@@ -208,6 +217,7 @@ function agents({ store, apiKeySet, admin, dashboard }: ApiContext) {
       const fields = agentFields(agent);
       return {
         name: agent.name,
+        ...agentOff(store, agent.name),
         description: fields.description,
         instructions: fields.instructions,
         tools: fields.tools,

@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { AddressInfo } from 'node:net';
 import { boardState } from '../src/agents/views/state.ts';
+import { AREAS } from '../src/api/areas.ts';
+import type { ApiContext } from '../src/api/areas.ts';
 import { DEFAULT_DONE_MODE } from '../src/core/doneFilter.ts';
 import { boardMarkdown } from '../src/markdown/board.ts';
 import { createApp } from '../src/server.ts';
@@ -742,6 +744,24 @@ test('status and render leave out an empty inactive column, mark one with cards 
   await settle();
   assert.equal(await run(['status']), status);
   assert.equal(await run(['render', '--tab', 'board']), rendered);
+});
+
+test('the board, flow and agents areas flag what is switched off, and nothing when nothing is', () => {
+  const store = new Store(tempProject());
+  const context = { store, apiKeySet: false, admin: () => true, roles: () => '' } as unknown as ApiContext;
+  type Flagged = Array<{ id?: string; name?: string; off?: true }>;
+  const read = (name: string): any => AREAS.find((area) => area.name === name)!.read(context, new URLSearchParams());
+  const flagged = (rows: Flagged): unknown[] => rows.filter((row) => 'off' in row).map((row) => row.id ?? row.name);
+  const all = (): unknown[] => {
+    const flow = read('flow');
+    return [flagged(read('board').columns), flagged(flow.columns), flagged(flow.agents), flagged(read('agents').agents), read('board').switchedOff];
+  };
+  assert.deepEqual(all(), [[], [], [], [], undefined]);
+
+  // The first column is only stored as off, so it counts as active.
+  switchColumnsOff(store, ['backlog', 'plan']);
+  store.saveAgent({ ...store.getAgent('planner')!, active: false, dirty: true });
+  assert.deepEqual(all(), [['plan'], ['plan'], ['planner'], ['planner'], { columns: ['Plan'], agents: ['planner'] }]);
 });
 
 // An agent that is switched off is never started, whoever asks for the work.

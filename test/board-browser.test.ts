@@ -128,6 +128,54 @@ test('a drag moves a card, a refused one says why, and a change from the command
   });
 });
 
+test('a switched-off column is left out while empty, and stays marked while it holds a card', { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  const spec = store.createSpec({ title: 'Stranded', column: 'plan' });
+  const server = await serve(dir);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await openBoard(browser, server.url);
+    await tab.wait(inColumn('plan', spec.id));
+    const inside = server.app.runtime.context.store;
+    /** Stored as a sync or `rebuild` may leave it: no action switches off a column that holds cards. */
+    const setOff = (...off: string[]): void =>
+      inside.setFlow({ ...inside.flow, columns: inside.flow.columns.map(({ active: _active, ...one }) => (off.includes(one.id) ? { ...one, active: false as const } : one)) }, { dirty: true });
+    const section = (id: string): string => `${column(id)}?.closest('.kanban-column')`;
+    const mark = (id: string): string => `${section(id)}?.querySelector('.kanban-off-mark')`;
+    /** Whether the column takes a card that is dragged over it: it then cancels the event. */
+    const takes = (id: string): Promise<unknown> =>
+      tab.run(`(() => {
+        const data = new DataTransfer();
+        const fire = (node, type) => node.dispatchEvent(new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }));
+        fire(${card(spec.id)}, 'dragstart');
+        const taken = !fire(${section(id)}, 'dragover');
+        ${section(id)}.classList.remove('kanban-over');
+        fire(${card(spec.id)}, 'dragend');
+        return taken;
+      })()`);
+
+    // An empty one goes without a reload, and comes back when it is switched on.
+    await tab.run('window.marker = 1');
+    setOff('spec');
+    await tab.wait(`!${column('spec')}`);
+    setOff();
+    await tab.wait(column('spec'));
+
+    setOff('plan', 'spec');
+    await tab.wait(`${mark('plan')}?.textContent === 'switched off' && !${column('spec')}`);
+    assert.equal(await tab.run(`!!${inColumn('plan', spec.id)}`), true);
+    assert.match(await tab.run(`${section('plan')}.getAttribute('aria-label')`), /· switched off$/);
+    assert.equal(await tab.run(`!!${mark('backlog')}`), false);
+    assert.equal(await takes('plan'), false);
+    assert.equal(await takes('backlog'), true);
+
+    await drag(tab, spec.id, 'backlog');
+    await tab.wait(`${inColumn('backlog', spec.id)} && !${column('plan')}`);
+    assert.equal(await tab.run('window.marker'), 1);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
 test('Space opens a card, the pull request link does not, and Enter in the New spec field adds the spec', { skip, timeout: 60_000 }, async () => {
   const dir = tempProject();
   const store = new Store(dir);

@@ -509,7 +509,9 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
 
    `agent-mut status` and `agent-mut render` leave out a switched-off column
    that is empty, mark one that still holds cards, and name the columns and
-   agents that are switched off.
+   agents that are switched off. The *Board* tab does the same with the columns:
+   one that still holds cards is marked "switched off", you can drag its cards
+   out but none into it, and it disappears once it is empty.
 
    **Unsaved text and choices in these two tabs** are kept for each window and
    project, also through a redraw, a change from outside, a reload and a restart of
