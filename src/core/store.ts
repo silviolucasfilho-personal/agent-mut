@@ -249,7 +249,7 @@ export interface ChatMessage {
   read?: string[];
   /** Of an answer: the specs it proposed; absent when it proposed none. */
   proposals?: ChatProposal[];
-  /** Of an answer: the screen it rendered, which *Open screen* shows again; absent when it has none. */
+  /** Of an answer stored by an earlier version: the screen it rendered. Only its text is shown now. */
   screen?: ChatScreen;
   /** Of an answer: the saved screen it opened instead of making one; absent otherwise. */
   opened?: { id: string; name: string };
@@ -257,8 +257,6 @@ export interface ChatMessage {
   about?: ChatAbout;
   /** Of a user message that an earlier version handed to the chat: Try again sends it to the model, whatever it says. */
   handed?: true;
-  /** Of a user message: the web app's Ask box sent it, so its answer holds no screen, also on Try again. */
-  textOnly?: true;
   /** Of an answer: it is only a failure message, so Try again does not take it for the answer to the request. */
   failed?: true;
 }
@@ -277,7 +275,7 @@ export interface ChatSummary {
   time: string;
 }
 
-/** A screen the chat rendered: its button's title and its A2UI components, checked against the catalog before it was kept. */
+/** A screen that an earlier version of the chat rendered: its button's title and its A2UI components. */
 export interface ChatScreen {
   title: string;
   components: Component[];
@@ -360,7 +358,6 @@ const chatMessageOf = (m: ChatMessage): ChatMessage => {
     ...(opened ? { opened } : {}),
     ...(about ? { about } : {}),
     ...(m.handed === true ? { handed: true as const } : {}),
-    ...(m.textOnly === true ? { textOnly: true as const } : {}),
     ...(m.failed === true ? { failed: true as const } : {}),
   };
 };

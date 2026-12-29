@@ -97,8 +97,8 @@ test('the paths of an action are its bindings in their scope, and the form that 
 // The actions that write no form field they are not sent.
 const RESETS_NOTHING = `
   activity.filter activity.more agent.delete assistant.prompt budget.save
-  chat.accept chat.context chat.delete chat.dismiss chat.fill chat.history chat.new chat.open chat.removeContext
-  chat.reopen chat.retry chat.screen chat.send chat.stop
+  chat.accept chat.context chat.delete chat.dismiss chat.fill chat.history chat.keep chat.new chat.open
+  chat.removeContext chat.reopen chat.retry chat.saveScreen chat.screen chat.send chat.stop
   checks.save doctor.run files.list files.open flow.add flow.down flow.remove flow.save flow.up guardrails.save
   insights.period iteration.end iteration.start langfuse.open langfuse.push langfuse.traces rules.save
   run.report run.start run.status run.stop

@@ -372,7 +372,7 @@ test('the Ask box of a window is offered no screen, and keeps nothing of an answ
   assert.equal(request.system.includes('Rules for the screen:'), false);
 });
 
-test('Try again of the Ask box still makes no screen; the same message from elsewhere still can', async () => {
+test('Try again of the Ask box makes no screen, and neither does the same message from elsewhere', async () => {
   const llm = new FakeLlm();
   const made = workspace({ llm });
   // No answer is queued, so the first call fails.
@@ -385,7 +385,8 @@ test('Try again of the Ask box still makes no screen; the same message from else
   // As the command line sends it: without the host mark.
   llm.answers.push(textAnswer({ reply: 'Here.', screen }));
   await run(made, 'chat.send', { text: 'A view of my specs.', from: 'header' });
-  assert.equal(generated(made), true);
+  assert.equal(made.store.chatMessages().at(-1)!.text, NO_SCREENS);
+  assert.equal(generated(made), false);
 });
 
 test('Apply and Dismiss that name a conversation which is no longer the current one change nothing', async () => {

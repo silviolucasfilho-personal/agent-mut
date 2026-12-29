@@ -38,29 +38,18 @@ function message(one: ChatMessageState, options: WriteOptions): string {
     plainLines(one.plain),
     caption(plain(one.about)),
     one.markdown.trim(),
-    inline(
-      ...one.screen.map((screen) => button(options, plain(screen.label), 'chat.screen', { message: screen.message })),
-      ...one.save.map((save) => button(options, 'Save screen', 'chat.saveScreen', { message: save.message })),
-    ),
     ...one.opened.flatMap((opened) => [button(options, plain(opened.label), 'screens.open', { id: opened.id }), caption(plain(opened.note))]),
     caption(plain(one.read)),
     ...one.proposals.map((each) => proposal(each, options)),
   );
 }
 
-/** `input` is what the field of the server's panel holds, `saveName` the name typed for a screen. */
-export function chatMarkdown(state: ChatPanelState & { input: string; saveName: string }, options: WriteOptions = {}): string {
+/** `input` is what the field of the server's panel holds. */
+export function chatMarkdown(state: ChatPanelState & { input: string }, options: WriteOptions = {}): string {
   const history = state.history.rows.map((row) =>
     paragraphs(
       inline(button(options, plain(row.label), 'chat.reopen', { id: row.id }), ...row.delete.map((one) => button(options, 'Delete', 'chat.delete', { id: one.id }))),
       inline(...row.confirm.map((one) => inline(caption(plain(one.text)), button(options, 'Delete', 'chat.delete', { id: one.id, confirm: true }), button(options, 'Cancel', 'chat.keep')))),
-    ),
-  );
-  const saveAs = state.saveAs.map((one) =>
-    inline(
-      field('Save screen as', state.saveName, 'A name for this screen, at most 60 characters'),
-      button(options, 'Save', 'chat.saveScreen', { message: one.message, name: state.saveName }),
-      button(options, 'Cancel', 'chat.keep'),
     ),
   );
   return paragraphs(
@@ -78,7 +67,6 @@ export function chatMarkdown(state: ChatPanelState & { input: string; saveName: 
       ...state.ideas.map((one) => button(options, line(one.text), 'chat.fill', { text: one.fill })),
       ...state.screens.map((one) => button(options, plain(one.label), 'screens.open', { id: one.id })),
     ),
-    inline(...saveAs),
     inline(...state.context.map((one) => inline(caption(plain(one.label)), button(options, 'Remove', 'chat.removeContext')))),
     quoted('Message', state.input),
     inline(button(options, 'Send', 'chat.send', { text: state.input }), button(options, 'New conversation', 'chat.new'), button(options, 'History', 'chat.history')),

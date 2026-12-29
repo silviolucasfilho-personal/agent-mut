@@ -26,19 +26,16 @@ const table: Component[] = [
   { id: 'root', component: 'Column', children: ['heading'] },
   { id: 'heading', component: 'Text', text: 'In Review', variant: 'h3' },
 ];
-const chatShowing = { reply: 'The table lists the specs.', lookups: [], proposals: [], screen: { title: 'Specs', components: table } };
 
 type Panel = {
-  messages: Array<{ plain: string; markdown: string; about: string; save: Array<{ message: number }>; opened: Array<{ id: string; label: string; note: string }> }>;
+  messages: Array<{ plain: string; markdown: string; about: string; opened: Array<{ id: string; label: string; note: string }> }>;
   context: Array<{ label: string }>;
-  saveAs: Array<{ message: number }>;
   screens: Array<{ id: string; label: string }>;
   history: { rows: Array<{ id: string; label: string; delete: unknown[]; confirm: Array<{ id: string; text: string }> }>; empty: string };
 };
 const panelOf = (surfaces: Surfaces): Panel => (surfaces.data(CHAT_SURFACE) as { chat: Panel }).chat;
 const viewOf = (surfaces: Surfaces, id: string) => surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === id)!;
 const generatedOf = (surfaces: Surfaces): string[] => surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
-const screensOf = (surfaces: Surfaces) => (surfaces.data(APP_SURFACE) as { screens: { rows: Array<{ name: string }> } }).screens;
 const appOf = (surfaces: Surfaces): Component[] => viewOf(surfaces, APP_SURFACE).components;
 const user = (text: string, time: string) => ({ role: 'user' as const, text, time });
 
@@ -54,30 +51,14 @@ test('the components of the chat panel still pass the catalog', () => {
 
 // Screens in the conversation
 
-test('an answer with a screen has Open screen and Save screen; Save asks for a name, saves without opening a second screen and adds it to the Screens tab', async () => {
-  const { store, surfaces, dashboard, act } = space({ llm: new FakeLlm([chatShowing]) });
+test('an old answer that had a screen shows only its text: no Open screen, no Save screen, nothing opened', async () => {
+  const { store, surfaces, dashboard, act } = space();
+  store.addChatMessage({ role: 'assistant', text: 'The table lists the specs.', time: new Date().toISOString(), screen: { title: 'Specs', components: table } });
   await act('chat.open');
-  await act('chat.send', { text: 'Show the specs' });
-  assert.equal(generatedOf(surfaces).length, 1);
-  assert.deepEqual(panelOf(surfaces).messages[1]!.save, [{ message: 1 }]);
-  assert.deepEqual(panelOf(surfaces).messages[0]!.save, []);
   const markdown = written({ store, dashboard }, CHAT_SURFACE, { actions: true });
-  assert.ok(markdown.includes('Open screen: Specs'), markdown);
-  assert.ok(markdown.includes('Save screen'), markdown);
-
-  // Pressing Save screen asks for a name; nothing is saved yet.
-  await act('chat.saveScreen', { message: 1 });
-  assert.deepEqual(panelOf(surfaces).saveAs, [{ message: 1 }]);
-  assert.deepEqual(screensOf(surfaces).rows, []);
-  // A refused name keeps the prompt.
-  await act('chat.saveScreen', { message: 1, name: '' });
-  assert.deepEqual(panelOf(surfaces).saveAs, [{ message: 1 }]);
-  await act('chat.saveScreen', { message: 1, name: 'Specs table' });
-  assert.deepEqual(screensOf(surfaces).rows.map((row) => row.name), ['Specs table']);
-  assert.deepEqual(panelOf(surfaces).saveAs, []);
-  // The screen was not opened to be saved.
-  assert.equal(generatedOf(surfaces).length, 1);
-  assert.deepEqual(panelOf(surfaces).screens.map((screen) => screen.label), ['Specs table']);
+  assert.ok(markdown.includes('The table lists the specs.'), markdown);
+  assert.doesNotMatch(markdown, /Open screen|Save screen|chat\.screen|chat\.saveScreen/);
+  assert.deepEqual(generatedOf(surfaces), []);
 });
 
 test('a saved-screen suggestion opens the screen with zero model calls; at most three, the most recently used first; none when nothing is saved', async () => {
@@ -103,12 +84,11 @@ test('a saved-screen suggestion opens the screen with zero model calls; at most 
 
 test('an answer that opened a saved screen shows Open "<name>" and says it is a saved screen, also after a restart', async () => {
   const { dir, ids } = savedScreens(['Specs table']);
-  const llm = new FakeLlm([{ reply: 'Here it is.', lookups: [], proposals: [], screen: { title: '', components: [] }, openScreen: 'Specs table' }]);
+  const llm = new FakeLlm([{ reply: 'Here it is.', lookups: [], proposals: [], screenOnly: false, openScreen: 'Specs table' }]);
   const { surfaces, store, dashboard, act } = space({ dir, llm });
   await act('chat.open');
   await act('chat.send', { text: 'show the specs table' });
   assert.deepEqual(panelOf(surfaces).messages[1]!.opened, [{ id: ids[0], label: 'Open "Specs table"', note: 'This is a saved screen.' }]);
-  assert.deepEqual(panelOf(surfaces).messages[1]!.save, []);
   const markdown = written({ store, dashboard }, CHAT_SURFACE, { actions: true });
   assert.ok(markdown.includes('Open "Specs table"') && markdown.includes('This is a saved screen.'), markdown);
   assert.deepEqual(new Store(store.projectDir).chatMessages()[1]!.opened, { id: ids[0], name: 'Specs table' });
@@ -148,7 +128,6 @@ test('a request to customize, in the chat or the Ask box, is answered that nothi
       await settle();
       const [asked, answer] = store.chatMessages().slice(-2);
       assert.equal(asked!.text, text);
-      assert.equal(asked!.textOnly, askBox ? true : undefined, text);
       assert.equal(answer!.text, 'Screens can no longer be customized. Nothing was changed.', text);
     }
     assert.equal(store.chatMessages().length, requests.length * 2);
@@ -363,7 +342,7 @@ test('a conversation stored before this change (no about, opened or screen field
   await act('chat.open');
   await act('chat.reopen', { id: '20250101-000000' });
   const [question, answer] = panelOf(surfaces).messages;
-  assert.deepEqual([question!.about, question!.save, answer!.opened], ['', [], []]);
+  assert.deepEqual([question!.about, answer!.opened], ['', []]);
   await act('chat.send', { text: 'more' });
   assert.equal(store.chatMessages().length, 4);
   await settle();

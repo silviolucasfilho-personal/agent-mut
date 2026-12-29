@@ -21,8 +21,6 @@ export const FILLS = {
   'agent.save': ['/agentDraft'],
   'steps.clear': ['/stepsFilter'],
   'steps.focus': ['/stepsFilter'],
-  'chat.saveScreen': ['/saveName'],
-  'chat.keep': ['/saveName'],
 };
 /** Fields that an action reads and does not submit: the Spec panel's edits stay typed. */
 const KEEPS = { 'spec.keepMine': ['/spec/title', '/spec/body'] };

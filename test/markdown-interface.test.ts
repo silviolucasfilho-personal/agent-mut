@@ -175,7 +175,7 @@ test('the chat panel is written as the converter prints it', () => {
   const now = new Date(NOW).toISOString();
   const empty = workspace();
   empty.dashboard.openChat();
-  const open = (store: Store, held: Parameters<typeof chatPanelState>[1] = {}): PanelState => ({ view: 'chat', state: { ...chatPanelState(store, held), input: '', saveName: '' } });
+  const open = (store: Store, held: Parameters<typeof chatPanelState>[1] = {}): PanelState => ({ view: 'chat', state: { ...chatPanelState(store, held), input: '' } });
   const screens = empty.dashboard.screenSuggestions();
   assert.match(assertSame(empty.running, empty.store, { info: empty.info, panels: [open(empty.store, { screens })] }), /_Nothing here\._[\s\S]*I have an idea…/);
 
@@ -203,7 +203,7 @@ test('the chat panel is written as the converter prints it', () => {
     rows: [{ id: chat.id, label: `15/01/2026 12:00:00 · What *is* blocked? And why (current)`, delete: [], confirm: [{ id: chat.id, text: 'Delete this conversation? This cannot be undone.' }] }],
     empty: '',
   };
-  const state = { ...chatPanelState(store, { context: 'About: Board', screens: dashboard.screenSuggestions(), history }), input: 'I have an idea: ', saveName: '' };
+  const state = { ...chatPanelState(store, { context: 'About: Board', screens: dashboard.screenSuggestions(), history }), input: 'I have an idea: ' };
   const markdown = assertSame(running, store, { info, panels: [{ view: 'chat', state }] });
   for (const part of [/Add to Backlog → `chat\.accept/, new RegExp(`Added as ${plain}`), /_Dismissed_/, /_Read: spec \\#1, run run-1_/, /> I have an idea:/, /_About: Board_ · \[Remove/]) assert.match(markdown, part);
 });

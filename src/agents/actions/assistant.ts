@@ -69,9 +69,9 @@ export const ASSISTANT_SCHEMA = {
   required: ['reply', 'operations'],
 };
 
-// The rules of a generated screen and the actions its buttons may send live in a leaf module, so that `Runtime.run`
-// checks the same list without importing this agent; the Ask box and the chat get the rules from here.
-export { SCREEN_ACTIONS, screenRefused, screenRules } from './screen.ts';
+// The actions a generated screen may send live in a leaf module, so that `Runtime.run` checks the same list without
+// importing this agent.
+export { SCREEN_ACTIONS, screenRefused } from './screen.ts';
 
 export function assistantSystem(): string {
   return [

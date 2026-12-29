@@ -1,20 +1,9 @@
-// The rules of a generated screen (one opened by `dashboard.showGenerated` without an owner: the chat's
-// `screen` and a saved screen): what the model is told, and the actions its buttons may send. Both live
-// here, so that the prompt and the check in `Runtime.run` name the same list. A leaf module: `runtime.ts` imports
-// it, and it imports nothing from the agents.
-
-import { catalogInstructions } from '../../a2ui/catalog.ts';
-import { FIELDS, MAX_LIMIT, OPERATORS } from '../../core/dataview.ts';
-
-/** The buttons a generated screen may have, as the model is told about them. */
-const SCREEN_BUTTONS: ReadonlyArray<{ name: string; context: string; does: string }> = [
-  { name: 'spec.open', context: '{"id":{"@path":"id"}}', does: 'opens a spec' },
-  { name: 'sync.run', context: '{}', does: 'syncs with GitHub' },
-  { name: 'settings.save', context: '{"harness":{"@path":"/settings/harness"},"model":{"@path":"/settings/model"}}', does: 'saves the provider and model' },
-];
+// The rules of a generated screen (one opened by `dashboard.showGenerated` without an owner, as a saved screen is):
+// the actions its buttons may send. They live here, so that the screen check and the check in `Runtime.run` name the
+// same list. A leaf module: `runtime.ts` imports it, and it imports nothing from the agents.
 
 /** The actions a generated screen may send: its buttons', and `surface.close`, which the renderer sends to close it. */
-export const SCREEN_ACTIONS: readonly string[] = [...SCREEN_BUTTONS.map((button) => button.name), 'surface.close'];
+export const SCREEN_ACTIONS: readonly string[] = ['spec.open', 'sync.run', 'settings.save', 'surface.close'];
 
 /**
  * The action of the Save screen button that agent-mut puts under a generated screen of the Ask box or the chat. It is
@@ -51,17 +40,4 @@ export function screenActionProblems(components: unknown): string[] {
     walk(component, id, 0);
   }
   return problems;
-}
-
-/**
- * The rules of a generated screen: the catalog, the data model of a generated panel and the actions its buttons may
- * send. The chat (for its `screen`) gives these to the model.
- */
-export function screenRules(): string {
-  return [
-    catalogInstructions(),
-    'The data model of the panel is {"specs":[{"id","title","body","column","columnTitle","issue","shared"}],"columns":[{"id","title","agent","count"}],"settings":{"harness":["claude" or "anthropic-api"],"model","apiAvailable"}} and stays up to date; bind to it instead of copying values, e.g. a List with children {"path":"/specs","componentId":"spec_row"}. `settings.harness` is a one-item list, so a ChoicePicker binds to it directly; `apiAvailable` is false when the Anthropic API has no key.',
-    `A List, Row or Column whose children are {"path":"/specs","componentId"} may carry "view": {"filter","sort","limit"}, each optional, so that it lists only some of the specs, for example the specs in Done. filter is a condition {"field","op","value"} or {"all":[…]}, {"any":[…]}, {"not":condition}; op is one of ${OPERATORS.join(', ')} (exists and empty take no value; in takes a list). sort is [{"field","direction":"asc"|"desc"}]. limit is a whole number up to ${MAX_LIMIT}, applied after filter and sort. The fields of a spec for a view are: ${FIELDS.spec.map((field) => `${field.name} (${field.type}: ${field.meaning})`).join('; ')}. A view only changes what is listed; the rows still bind to the fields of the data model above. Do not filter in any other way.`,
-    `Buttons may send these actions: ${SCREEN_BUTTONS.map((button) => `{"event":{"name":"${button.name}","context":${button.context}}} ${button.does}`).join('; ')}.`,
-  ].join('\n');
 }

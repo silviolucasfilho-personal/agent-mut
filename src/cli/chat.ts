@@ -31,9 +31,7 @@ export interface ChatAnswer {
   read: string[];
   /** `change` is set on a proposal that changes the workspace (flow, spec, agent): it has a state, and Apply runs it. */
   proposals: Array<{ title: string; body: string; change?: { state: string; result?: string } }>;
-  /** The title of the screen it rendered; absent when it has none. The command line never opens it. */
-  screen?: string;
-  /** The name of the saved screen it opened instead of making one; absent otherwise. */
+  /** The name of the saved screen it opened; absent otherwise. */
   opened?: string;
 }
 
@@ -107,7 +105,6 @@ function clientOf(transport: ChatTransport): ChatClient {
           body,
           ...(operation ? { change: { state, ...(result ? { result } : {}) } } : {}),
         })),
-        ...(answer.screen ? { screen: answer.screen.title } : {}),
         ...(answer.opened ? { opened: answer.opened.name } : {}),
       };
     },
@@ -173,13 +170,12 @@ export function formatConversations(list: ChatSummary[]): string {
 }
 
 /**
- * An answer as Markdown: the reply, "Read: …" when something was looked up, "Screen: <title>" when it rendered a
- * screen, then each proposal with the command that adds it.
+ * An answer as Markdown: the reply, "Read: …" when something was looked up, "Saved screen: <name>" when it opened
+ * one, then each proposal with the command that adds it.
  */
 export function formatAnswer(answer: ChatAnswer): string {
   const parts = [answer.reply];
   if (answer.read.length > 0) parts.push(`Read: ${answer.read.join(', ')}`);
-  if (answer.screen !== undefined) parts.push(`Screen: ${answer.screen}`);
   if (answer.opened !== undefined) parts.push(`Saved screen: ${answer.opened}`);
   answer.proposals.forEach((proposal, index) => {
     const context = JSON.stringify({ message: answer.message, proposal: index });
@@ -224,7 +220,7 @@ export async function runChatLoop(
       await client.newConversation();
       output.write(`${NEW_CONVERSATION}\n\n`);
     } else {
-      for (const message of await client.history(HISTORY)) output.write(`${message.role}: ${message.text}${message.screen ? `\nScreen: ${message.screen.title}` : ''}\n\n`);
+      for (const message of await client.history(HISTORY)) output.write(`${message.role}: ${message.text}\n\n`);
     }
   } catch (error) {
     errorOutput.write(`${reasonOf(error)}\n`);

@@ -158,10 +158,16 @@ test('a refused Apply is explained beside the second proposal, in the window tha
   });
 });
 
-test('an answer with a screen shows its text or the standard wording, and no generated screen or Save as screen', { skip, timeout: 90_000 }, async () => {
+test('an old answer that had a screen shows its text or the standard wording, and no generated screen or Save as screen', { skip, timeout: 90_000 }, async () => {
   const dir = tempProject();
-  const screen = { title: 'Specs', components: [{ id: 'root', component: 'Text', text: 'A generated screen' }] };
-  const server = await serve(dir, 0, new FakeLlm([answer('Here is the table.', { screen }), answer('', { screen })]));
+  const screen = { title: 'Specs', components: [{ id: 'root' as const, component: 'Text' as const, text: 'A generated screen' }] };
+  // As an earlier version stored its answers.
+  const seed = new Store(dir);
+  for (const [asked, said] of [['Show the specs.', 'Here is the table.'], ['Only the screen.', '']] as const) {
+    seed.addChatMessage({ role: 'user', text: asked, time: new Date().toISOString() });
+    seed.addChatMessage({ role: 'assistant', text: said, time: new Date().toISOString(), screen });
+  }
+  const server = await serve(dir, 0, new FakeLlm([]));
   await withBrowser([server.stop], async (browser) => {
     const tab = await open(browser, server.url);
     const noScreen = async (): Promise<void> => {
@@ -171,11 +177,7 @@ test('an answer with a screen shows its text or the standard wording, and no gen
       assert.equal(await tab.run(`[...document.querySelectorAll('button')].some((node) => /save (as )?screen|open screen/i.test(node.textContent))`), false);
     };
     await openTheChat(tab);
-    await say(tab, 'Show the specs.');
-    await tab.wait(has('Here is the table.'), 10_000);
-    await noScreen();
-    await say(tab, 'Only the screen.');
-    await tab.wait(has(SCREEN_ONLY), 10_000);
+    await tab.wait(`${has('Here is the table.')} && ${has(SCREEN_ONLY)}`, 10_000);
     await noScreen();
 
     // The same of an earlier conversation.

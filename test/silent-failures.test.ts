@@ -212,13 +212,12 @@ test('act without a running workspace does not share after a failure of an actio
   const shareNow = async (): Promise<undefined> => {
     shared++;
   };
-  // No web app listens on port 1. The screen of the answer cannot be built.
-  store.addChatMessage({ role: 'assistant', text: 'x', time: new Date().toISOString(), screen: { title: 'Bad', components: [{ id: 'root', component: 'Nope' }] } });
-  const ctx = { values: {}, positionals: ['act', 'chat.screen', '{"message":0}'], port: 1, store, github: undefined, langfuse: noopLangfuse, newLlm: () => new FakeLlm(), shareNow } as unknown as CommandContext;
+  // No web app listens on port 1. The model's answer holds no operations, so the action answers with its message.
+  const ctx = { values: {}, positionals: ['act', 'assistant.prompt', '{"prompt":"go"}'], port: 1, store, github: undefined, langfuse: noopLangfuse, newLlm: () => new FakeLlm([{ reply: 'x' }]), shareNow } as unknown as CommandContext;
 
   assert.equal(await actCommand(ctx), 1);
   assert.equal(shared, 0);
-  assert.ok(printed.some((line) => line.includes(store.chatMessages().at(-1)!.text)), printed.join(''));
+  assert.ok(printed.some((line) => line.includes(unreadable())), printed.join(''));
 });
 
 const columnsOf = (space: Space): object[] =>

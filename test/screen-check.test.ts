@@ -88,7 +88,7 @@ test('a generated screen with a missing binding and a refused action is not show
   assert.deepEqual(generatedOf(surfaces), []);
 });
 
-test('the chat, Save screen and reopening take 60,000 characters and refuse 60,001', async () => {
+test('reopening a saved screen takes 60,000 characters and refuses 60,001', async () => {
   for (const [size, problem] of [[60_000, ''], [60_001, 'too large']] as const) {
     const components = sized(size);
     const dir = tempProject();
@@ -96,20 +96,8 @@ test('the chat, Save screen and reopening take 60,000 characters and refuse 60,0
     mkdirSync(folder, { recursive: true });
     const file = JSON.stringify({ name: 'By hand', source: 'ask', savedAt: '2026-01-01T00:00:00.000Z', components }, null, 4);
     writeFileSync(join(folder, 'by-hand.json'), file);
-    const llm = new FakeLlm([
-      { reply: 'Here.', lookups: [], proposals: [], screen: { title: 'Big', components } },
-    ]);
-    const { store, surfaces, runtime, act } = workspace({ dir, llm });
-
-    await act('chat.send', { text: 'What is there?' });
-    const inChat = problem ? invalidScreen({ outcome: 'nothing' }, { name: 'Big', reason: 'The screen is too large.' }).text : '';
-    assert.equal(store.chatMessages()[1]!.text, ['Here.', inChat].filter(Boolean).join('\n\n'));
-    store.addChatMessage({ role: 'assistant', text: 'x', time: new Date().toISOString(), screen: { title: 'Big', components: components as never } });
-    let applied: boolean | undefined;
-    await runtime.dispatch({ name: 'chat.saveScreen', context: { message: store.chatMessages().length - 1, name: 'Big' } }, (result) => (applied = result));
-    assert.equal(applied, problem === '');
+    const { surfaces, act } = workspace({ dir });
     const tooLarge = { reason: 'The screen is too large.' };
-    if (problem) assert.equal(statusOf(surfaces), `⚠ ${invalidScreen({ outcome: 'nothing' }, tooLarge).text}`);
 
     await act('screens.open', { id: 'by-hand' });
     if (problem) assert.equal(statusOf(surfaces), `⚠ ${invalidScreen({ outcome: 'nothing' }, { name: 'By hand', ...tooLarge }).text}`);

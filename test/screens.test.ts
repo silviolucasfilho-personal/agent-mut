@@ -38,8 +38,6 @@ const columnsScreen: Component[] = [
   { id: 'root', component: 'List', children: { path: '/columns', componentId: 'column' } },
   { id: 'column', component: 'Text', text: { '@path': 'title' } },
 ];
-/** A chat answer that shows `table`. */
-const chatShowing = { reply: 'The table lists the specs.', lookups: [], proposals: [], screen: { title: 'Specs', components: table } };
 
 type ScreensData = { rows: Array<{ id: string; name: string; detail: string; note: string; open: Array<{ id: string }> }>; empty: string; confirm: Array<{ id: string; text: string }> };
 /** The message of a refused name. */
@@ -163,11 +161,10 @@ test('a hand-edited file with a disallowed action, broken JSON or a rejected com
   assert.equal(llm.calls, 0);
 });
 
-test('Save screen under a chat screen stores it; after a restart the Screens tab lists it and Open shows the current specs, with no model call', async () => {
-  const { store, surfaces, runtime, act } = workspace({ llm: new FakeLlm([chatShowing]) });
+test('Save screen under a generated screen stores it; after a restart the Screens tab lists it and Open shows the current specs, with no model call', async () => {
+  const { store, surfaces, dashboard, runtime } = workspace();
   const login = store.createSpec({ title: 'Login' });
-  await act('chat.send', { text: 'Show me a table of the specs' });
-  const surfaceId = generatedOf(surfaces)[0]!;
+  const surfaceId = dashboard.showGenerated(table);
   // Under the model's components: a name field and the Save screen button, which names its screen.
   const shown = componentsOf(surfaces, surfaceId);
   assert.deepEqual(generatedComponents(shown), table);
@@ -181,7 +178,7 @@ test('Save screen under a chat screen stores it; after a restart the Screens tab
   const files = readdirSync(folderOf(store));
   assert.equal(files.length, 1);
   const stored = JSON.parse(readFileSync(join(folderOf(store), files[0]!), 'utf8')) as { name: string; source: string; components: unknown };
-  assert.deepEqual([stored.name, stored.source, stored.components], ['Specs table', 'chat', table]);
+  assert.deepEqual([stored.name, stored.source, stored.components], ['Specs table', 'ask', table]);
   assert.deepEqual(screensOf(surfaces).rows.map((row) => row.name), ['Specs table']);
 
   // A restart, with a model that may not be called.
@@ -189,7 +186,7 @@ test('Save screen under a chat screen stores it; after a restart the Screens tab
   const again = workspace({ dir: store.projectDir, llm: model });
   const [row] = screensOf(again.surfaces).rows;
   assert.equal(row!.name, 'Specs table');
-  assert.match(row!.detail, /^Saved \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC · from the chat$/);
+  assert.match(row!.detail, /^Saved \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC · from the Ask box$/);
   assert.equal(row!.note, '');
   assert.deepEqual(row!.open, [{ id: row!.id }]);
   const markdown = renderMarkdown(surfacesOf(again.surfaces.snapshot()).find((view) => view.surfaceId === APP_SURFACE)!, { tab: 'Screens', actions: true });
@@ -255,11 +252,9 @@ const logView = { filter: { field: 'title', op: 'contains', value: 'Log' }, sort
 const titlesOf = (surfaces: Surfaces, id: string): string[] => (surfaces.data(id) as { views: { rows: Array<{ title: string }> } }).views.rows.map((row) => row.title);
 
 test('a generated screen with a view lists only the matching rows, in the order of the view, and follows the specs', async () => {
-  const llm = new FakeLlm([{ reply: 'Here.', lookups: [], proposals: [], screen: { title: 'Logs', components: viewed(logView) } }]);
-  const { store, surfaces, act } = workspace({ llm });
+  const { store, surfaces, dashboard } = workspace();
   for (const title of ['Login', 'Signup', 'Logout']) store.createSpec({ title });
-  await act('chat.send', { text: 'Show the log specs as a list' });
-  const surfaceId = generatedOf(surfaces)[0]!;
+  const surfaceId = dashboard.showGenerated(viewed(logView));
   assert.deepEqual(titlesOf(surfaces, surfaceId), ['Logout', 'Login']);
   const rows = componentsOf(surfaces, surfaceId).find((component) => component.id === 'rows')!;
   assert.deepEqual(rows.children, { path: '/views/rows', componentId: 'row' });
@@ -309,9 +304,8 @@ test('a saved screen that is open has no Save screen button: screens.save from i
 });
 
 test('Save screen refuses an empty, a 61-character and a duplicate name with a one-line message, and stores nothing', async () => {
-  const { store, surfaces, runtime, act } = workspace({ llm: new FakeLlm([chatShowing]) });
-  await act('chat.send', { text: 'Show the specs' });
-  const surfaceId = generatedOf(surfaces)[0]!;
+  const { store, surfaces, dashboard, runtime } = workspace();
+  const surfaceId = dashboard.showGenerated(table);
   await save(runtime, surfaceId, 'Specs table');
   for (const [name, reason] of [['', SCREEN_NAME_EMPTY], ['x'.repeat(61), SCREEN_NAME_LONG], ['specs table', screenNameTaken('Specs table')]] as const) {
     await save(runtime, surfaceId, name);
@@ -324,7 +318,7 @@ test('Save screen refuses an empty, a 61-character and a duplicate name with a o
 });
 
 test('a missing screen reads the same from lookup by id, lookup by name and the save bar, with one Activity entry each', async () => {
-  const { store, surfaces, dashboard, runtime, act } = workspace({ llm: new FakeLlm([chatShowing]) });
+  const { store, surfaces, dashboard, runtime, act } = workspace();
   const unnamed = missingItem({ outcome: 'nothing' }, 'screen').text;
   const entries = (text: string): number => store.activity().filter((entry) => entry.message === text).length;
 
@@ -336,8 +330,7 @@ test('a missing screen reads the same from lookup by id, lookup by name and the 
   assert.throws(() => dashboard.openScreenNamed('Nope'), { message: missingItem({ outcome: 'nothing' }, 'screen', 'Nope').text });
 
   // The save bar of a screen that was closed meanwhile.
-  await act('chat.send', { text: 'Show the specs' });
-  const surfaceId = generatedOf(surfaces)[0]!;
+  const surfaceId = dashboard.showGenerated(table);
   await act('surface.close', { surfaceId });
   const answers: Array<[boolean, string | undefined]> = [];
   await runtime.dispatch({ name: 'screens.save', context: { surfaceId, name: 'Late' } }, (applied, failure) => answers.push([applied, failure]));
@@ -348,8 +341,7 @@ test('a missing screen reads the same from lookup by id, lookup by name and the 
 
 test('asked to show the specs table while "Specs table" exists, the chat opens the saved screen, names it, and generates nothing', async () => {
   const { dir } = projectWith({ name: 'Specs table', components: table });
-  const other = [{ id: 'root', component: 'Text', text: 'A new screen' }];
-  const llm = new FakeLlm([{ reply: 'Here are the specs.', lookups: [], proposals: [], screen: { title: 'New', components: other }, openScreen: 'specs TABLE' }]);
+  const llm = new FakeLlm([{ reply: 'Here are the specs.', lookups: [], proposals: [], screenOnly: false, openScreen: 'specs TABLE' }]);
   const { store, surfaces, act } = workspace({ dir, llm });
   await act('chat.send', { text: 'show the specs table' });
   assert.equal(llm.requests.length, 1);
@@ -365,14 +357,11 @@ test('asked to show the specs table while "Specs table" exists, the chat opens t
 });
 
 test('without saved screens the chat prompt has no saved-screens block; an unknown name opens nothing saved and says so', async () => {
-  const llm = new FakeLlm([{ ...chatShowing, openScreen: 'Nope' }]);
+  const llm = new FakeLlm([{ reply: 'The table lists the specs.', lookups: [], proposals: [], screenOnly: false, openScreen: 'Nope' }]);
   const { store, surfaces, act } = workspace({ llm });
   await act('chat.send', { text: 'show the specs table' });
   assert.doesNotMatch(llm.requests[0]!.prompt, /<saved-screens>/);
-  // The screen it made is shown instead, with its Save screen bar.
-  const opened = generatedOf(surfaces);
-  assert.equal(opened.length, 1);
-  assert.deepEqual(generatedComponents(componentsOf(surfaces, opened[0]!)), table);
+  assert.deepEqual(generatedOf(surfaces), []);
   assert.equal(store.chatMessages()[1]!.text, `The table lists the specs.\n\n${missingItem({ outcome: 'nothing' }, 'screen', 'Nope').text}`);
 });
 
@@ -460,10 +449,9 @@ test('Rename and Delete in the Screens tab work and survive a restart; Delete as
 });
 
 test('saving, renaming, opening and deleting a screen leave what is typed in other surfaces in place', async () => {
-  const { store, surfaces, runtime, act } = workspace({ llm: new FakeLlm([chatShowing]) });
+  const { store, surfaces, dashboard, runtime, act } = workspace();
   const spec = store.createSpec({ title: 'Login' });
-  await act('chat.send', { text: 'Show the specs' });
-  const surfaceId = generatedOf(surfaces)[0]!;
+  const surfaceId = dashboard.showGenerated(table);
   await act('spec.open', { id: spec.id });
   await act('chat.open');
   await settle();

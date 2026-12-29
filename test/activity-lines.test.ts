@@ -117,7 +117,6 @@ const CASES: Record<string, (w: Workspace) => object | Promise<object>> = {
     return { id };
   },
   'chat.delete': (w) => (message(w), { id: w.store.currentChat!, confirm: true }),
-  'chat.saveScreen': (w) => (message(w, { screen: { title: 'Mine', components: SCREEN } }), { message: 0, name: 'Mine' }),
   'chat.accept': (w) => (message(w, { proposals: [{ title: 'Add T', body: '', state: 'open', operation: { op: 'createSpec', title: 'T' } }] }), { message: 0, proposal: 0 }),
   'chat.dismiss': (w) => (message(w, { proposals: [{ title: 'T', body: 'B', state: 'open' }] }), { message: 0, proposal: 0 }),
 };
@@ -167,7 +166,8 @@ const LEFT_OUT: Record<string, string> = {
   'chat.removeContext': SHOWS,
   'chat.context': SHOWS,
   'chat.fill': SHOWS,
-  'chat.screen': SHOWS,
+  'chat.saveScreen': 'changes nothing: screens can no longer be made',
+  'chat.screen': 'changes nothing: screens can no longer be made',
 };
 
 test('every action of the registry is run below or left out with a reason', () => {

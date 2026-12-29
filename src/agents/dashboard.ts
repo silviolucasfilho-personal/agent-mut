@@ -167,8 +167,6 @@ export class Dashboard {
   /** The chat's History list: whether it is open, and the conversation whose Delete waits for a confirmation. */
   private historyOpen = false;
   private historyToDelete: string | undefined;
-  /** The message whose screen waits for a name in the chat panel. */
-  private savingScreen: number | undefined;
   /** When each saved screen was last opened or saved, as a counter: the chat suggests the latest three. In memory only. */
   private readonly screenUses = new Map<string, number>();
 
@@ -648,8 +646,8 @@ export class Dashboard {
         return spec ? { view: 'answers', state: answerState(this.store, spec, this.traceUrl) } : undefined;
       }
       case CHAT_SURFACE: {
-        const { chat, input, saveName } = data as { chat: ChatPanelState; input: string; saveName: string };
-        return { view: 'chat', state: { ...chat, input, saveName } };
+        const { chat, input } = data as { chat: ChatPanelState; input: string };
+        return { view: 'chat', state: { ...chat, input } };
       }
       case TRACE_TREE_SURFACE: {
         const { tree, trace } = data as { tree: { trace: string; text: string }; trace: Omit<Extract<PanelState, { view: 'traceTree' }>['state'], 'trace' | 'text'> };
@@ -902,7 +900,7 @@ export class Dashboard {
   /** Opens the chat panel beside the board; when it is open already, it stays the one panel and only its messages are refreshed. */
   openChat(): void {
     if (this.surfaces.has(CHAT_SURFACE)) return this.surfaces.setData(CHAT_SURFACE, '/chat', this.chatPanelData());
-    this.surfaces.create(CHAT_SURFACE, chatComponents(), { chat: this.chatPanelData(), input: '', saveName: '' });
+    this.surfaces.create(CHAT_SURFACE, chatComponents(), { chat: this.chatPanelData(), input: '' });
   }
 
   private refreshChatPanel(): void {
@@ -963,25 +961,7 @@ export class Dashboard {
     return this.contextRemoved.has(windowId) ? '' : (this.chatContext(named)?.label ?? '');
   }
 
-  // The chat's saved screens: the name prompt of an answer's Save screen, and the three suggestions.
-
-  /** Asks for the name of the screen of message `message`, in the chat panel. */
-  askChatScreenName(message: number): void {
-    this.savingScreen = message;
-    if (this.surfaces.has(CHAT_SURFACE)) this.surfaces.setData(CHAT_SURFACE, '/saveName', '');
-    this.refreshChatPanel();
-  }
-
-  /** Saves the components of an answer's screen under `name`, without opening it; a refused name keeps the prompt. */
-  saveChatScreen(components: Component[], name: unknown): ScreenEntry {
-    this.checkScreenToSave(components, this.generatedData());
-    const saved = this.views.save({ name, source: 'chat', components });
-    this.savingScreen = undefined;
-    if (this.surfaces.has(CHAT_SURFACE)) this.surfaces.setData(CHAT_SURFACE, '/saveName', '');
-    this.markUsed(saved.id);
-    this.refreshScreens();
-    return saved;
-  }
+  // The chat's saved screens: the three suggestions.
 
   private useCount = 0;
 
@@ -1017,7 +997,6 @@ export class Dashboard {
   /** Ends a History request: the list closes after a conversation is opened, and a pending Delete is dropped. */
   endChatHistory(close = false): void {
     this.historyToDelete = undefined;
-    this.savingScreen = undefined;
     if (close) this.historyOpen = false;
     this.refreshChatPanel();
   }
@@ -1395,7 +1374,6 @@ export class Dashboard {
   private chatPanelData(): JsonObject {
     return chatPanelState(this.store, {
       context: this.contextRemoved.has('') ? undefined : this.chatContext()?.label,
-      saveAs: this.savingScreen,
       screens: this.screenSuggestions(),
       history: this.historyData(),
     });

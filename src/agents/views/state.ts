@@ -183,18 +183,15 @@ export type ChatHistoryState = {
 export interface HeldChat {
   /** The label of what the next message is about. */
   context?: string | undefined;
-  /** The message whose screen waits for a name. */
-  saveAs?: number | undefined;
   screens?: Array<{ id: string; label: string }> | undefined;
   history?: ChatHistoryState | undefined;
 }
 
 /**
  * The conversation as the chat panel shows it: who wrote each message and when, its text as `plain` (the user's)
- * or `markdown` (the answer) with the other one empty, `read` ("Read: spec #92, …" or empty), `screen` (the
- * *Open screen* button of an answer with a screen, or empty), the proposals of an answer, the answering line, and
- * the suggestions while it is empty. A message and a proposal are named by their index in the stored conversation,
- * as `chat.accept`, `chat.dismiss` and `chat.screen` look them up.
+ * or `markdown` (the answer) with the other one empty, `read` ("Read: spec #92, …" or empty), the proposals of an
+ * answer, the answering line, and the suggestions while it is empty. A message and a proposal are named by their
+ * index in the stored conversation, as `chat.accept` and `chat.dismiss` look them up.
  */
 export function chatPanelState(store: Store, held: HeldChat = {}) {
   const messages = store.chatMessages();
@@ -217,17 +214,12 @@ export function chatPanelState(store: Store, held: HeldChat = {}) {
         agentLink: p.state === 'applied' && p.link?.kind === 'agent' && p.link.id ? [{ label: `Open the agent ${p.link.id}`, name: p.link.id }] : [],
         state: p.state === 'dismissed' ? 'Dismissed' : p.state === 'applied' ? (p.result ?? 'Applied') : '',
       }));
-      const screen = m.screen ? [{ message: index, label: `Open screen: ${m.screen.title}` }] : [];
-      // Under an answer with a generated screen: Save screen, which asks for a name here without opening the screen.
-      const save = m.screen ? [{ message: index }] : [];
       // Under an answer that opened a saved screen: Open "<name>" and a line that says it is a saved screen.
       const opened = m.opened ? [{ id: m.opened.id, label: `Open "${m.opened.name}"`, note: 'This is a saved screen.' }] : [];
-      return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text, about: m.about?.label ?? '', read, screen, save, opened, proposals };
+      return { author: user ? 'You' : 'agent-mut', time: clockTime(m.time), plain: user ? m.text : '', markdown: user ? '' : m.text, about: m.about?.label ?? '', read, opened, proposals };
     }),
     // The chip of what the next message is about; empty when it was removed or nothing is known.
     context: held.context ? [{ label: held.context }] : [],
-    // The name prompt of the Save screen that was pressed.
-    saveAs: held.saveAs !== undefined ? [{ message: held.saveAs }] : [],
     // The saved screens as one-click buttons under the conversation; none when no screen is saved.
     screens: held.screens ?? [],
     history: held.history ?? { rows: [], empty: '' },

@@ -33,7 +33,7 @@ export type FilesState = { path: string; content?: string; error?: string } | { 
 export type PanelState =
   | { view: 'spec'; state: Omit<SpecState, 'history'> & { history?: SpecState['history'] | undefined } }
   | { view: 'answers'; state: AnswerState }
-  | { view: 'chat'; state: ChatPanelState & { input: string; saveName: string } }
+  | { view: 'chat'; state: ChatPanelState & { input: string } }
   | { view: 'traceTree'; state: TraceTreeState }
   | { view: 'health'; state: Parameters<typeof healthMarkdown>[0] }
   | { view: 'settings'; state: { harness: string; model: string; current: string } }

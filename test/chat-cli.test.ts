@@ -73,15 +73,15 @@ test('formatAnswer prints the state of a change proposal, and the Apply command 
   assert.ok(!formatAnswer({ message: 1, reply: 'Ok.', read: [], proposals: [change('dismissed')] }).includes('chat.accept'));
 });
 
-test('an answer with a screen prints "Screen: <title>" after the Read line; the client gives the title and the loop history shows it', async () => {
-  assert.equal(formatAnswer({ message: 1, reply: 'The table lists them.', read: ['flow'], proposals: [], screen: 'Specs in Review' }), 'The table lists them.\n\nRead: flow\n\nScreen: Specs in Review');
+test('an answer that only a screen would meet prints the standard answer; an old message that had a screen shows only its text', async () => {
   const components = [{ id: 'root', component: 'Text', text: 'Hi' }];
-  const { client } = local([{ reply: 'Here it is.', lookups: [], proposals: [], screen: { title: 'Hello', components } }, { reply: 'Plain.' }]);
-  assert.deepEqual(await client.send('Show it'), { message: 1, reply: 'Here it is.', read: [], proposals: [], screen: 'Hello' });
-  assert.deepEqual(await client.send('And?'), { message: 3, reply: 'Plain.', read: [], proposals: [] });
+  const { store, client } = local([{ reply: 'Here it is.', lookups: [], proposals: [], screenOnly: true }]);
+  assert.deepEqual(await client.send('Show it'), { message: 1, reply: 'Screens can no longer be made. Nothing was changed.', read: [], proposals: [] });
+  store.addChatMessage({ role: 'assistant', text: 'An old answer.', time: new Date().toISOString(), screen: { title: 'Hello', components: components as never } });
   const out = sink();
   assert.equal(await runChatLoop(client, lines(), out.stream, sink().stream), 0);
-  assert.ok(out.text().includes('assistant: Here it is.\nScreen: Hello\n\n'), out.text());
+  assert.ok(out.text().includes('assistant: An old answer.\n\n'), out.text());
+  assert.doesNotMatch(out.text(), /Screen: Hello/);
 });
 
 test('the in-process client answers with the index chat.accept takes, lists the newest messages and starts a new conversation', async () => {
