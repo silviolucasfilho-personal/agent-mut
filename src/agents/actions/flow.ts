@@ -4,7 +4,7 @@
 import type { JsonObject } from '../../core/json.ts';
 import { checkBase, checkFields, columnFields, ruleFields } from '../../api/drafted.ts';
 import { missingItem } from '../../core/failures.ts';
-import { effectiveBudgets, emptyRules, keepActive, normalizeFlow,readBudgets, readChecks, readRules } from '../../core/flow.ts';
+import { checkSwitchOff, effectiveBudgets, emptyRules, keepActive, normalizeFlow,readBudgets, readChecks, readRules } from '../../core/flow.ts';
 import type { Column, FlowRules } from '../../core/flow.ts';
 import { Refusal } from '../../core/refusal.ts';
 import { effectiveGuardrails, readGuardrails } from '../../guardrails/check.ts';
@@ -74,6 +74,7 @@ export function applyFlow(context: Context, columns: unknown[], note: string): v
     if (column.agent && !store.getAgent(column.agent)) throw new Refusal(`There is no agent named "${column.agent}".`, { missing: { item: 'agent', name: column.agent } });
   }
   checkCritics(context, columns, flow.columns);
+  checkSwitchOff(store.flow, flow, store.specs());
   store.setFlow(flow, { dirty: true });
   context.changes?.push(note);
   store.log('flow', note);

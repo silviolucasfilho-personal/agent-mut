@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { activeColumns, defaultFlow, isActiveColumn, nextActiveColumn, normalizeFlow, previousActiveColumn } from '../src/core/flow.ts';
+import { activeColumns, checkSwitchOff, defaultFlow,isActiveColumn, nextActiveColumn, normalizeFlow, previousActiveColumn } from '../src/core/flow.ts';
 import type { Flow } from '../src/core/flow.ts';
 import { encodeDoc, Store } from '../src/core/store.ts';
 import { parseAgentIssue } from '../src/github/agent-issue.ts';
@@ -262,6 +262,141 @@ test('rebuild restores the switches', async () => {
   writeFileSync(join(store.dir, 'meta.json'), JSON.stringify({ repo: github.repo }));
   await syncAll(new Store(store.projectDir), github, { restore: true });
   assert.deepEqual(switchedOff(store.projectDir), PLAN_OFF);
+});
+
+// The switch-off rules: every change of the columns by a person is checked, a sync and a rebuild are not.
+
+test('a change may not newly switch off a first, a closing or a used column', () => {
+  const check = (before: Flow, after: Flow, cards: string[] = []) => () => checkSwitchOff(before, after, cards.map((column) => ({ column })));
+  const all = defaultFlow();
+  assert.throws(check(all, flowWithOff('backlog')), /^Error: "Backlog" is the first column, so it cannot be switched off\.$/);
+  assert.throws(check(all, flowWithOff('done')), /^Error: "Done" is the closing column, so it cannot be switched off\.$/);
+  assert.throws(check(all, flowWithOff('plan'), ['plan', 'plan', 'spec']), /^Error: "Plan" holds 2 cards, so it cannot be switched off\. Move them to another column first\.$/);
+  assert.doesNotThrow(check(all, flowWithOff('plan'), ['spec']));
+  // What is so already, as after a sync, is not refused again, and switching on is always possible.
+  const broken = flowWithOff('backlog', 'plan', 'done');
+  assert.doesNotThrow(check(broken, broken, ['backlog', 'plan', 'done']));
+  assert.doesNotThrow(check(broken, all, ['plan']));
+});
+
+const PLAN_AND_DONE_OFF = ['plan', 'done'];
+
+/** Changes of the columns that are refused, with Plan and Done switched off and a card in Done. */
+const REFUSED: Array<{ order?: string[]; open?: string; message: RegExp }> = [
+  { order: ['plan', 'backlog', 'spec', 'build', 'review', 'done'], message: /"Plan" is switched off, so it cannot be the first column\. Switch "Plan" on first\./ },
+  { order: ['backlog', 'spec', 'build', 'review', 'done', 'plan'], message: /"Plan" is switched off, so it cannot be the last column\. Switch "Plan" on first\./ },
+  // Without "closes the issue" Done is switched off in effect, with its card in it.
+  { open: 'done', message: /"Done" holds 1 card, so it cannot be switched off\. Move it to another column first\./ },
+];
+
+/** The rows as `change` of `REFUSED` proposes them. */
+function changed<T extends { id: string }>(rows: T[], { order, open }: (typeof REFUSED)[number]): T[] {
+  const ordered = order ? order.map((id) => rows.find((row) => row.id === id)!) : rows;
+  return ordered.map((row) => (row.id === open ? { ...row, closes: false } : row));
+}
+
+function switchColumnsOff(store: Store, ids: string[]): void {
+  store.setFlow({ ...store.flow, columns: store.flow.columns.map((column) => (ids.includes(column.id) ? { ...column, active: false as const } : column)) }, { dirty: true });
+}
+
+/** A workspace with the columns of `REFUSED`, its status line, and a check that the flow is still as it was. */
+function refusingWorkspace(llm?: FakeLlm) {
+  const made = workspace({ llm });
+  switchColumnsOff(made.store, PLAN_AND_DONE_OFF);
+  made.store.createSpec({ title: 'Shipped', column: 'done' });
+  const file = (): string => readFileSync(join(made.store.dir, 'flow.json'), 'utf8');
+  const before = file();
+  return {
+    ...made,
+    status: (): string => (made.state.data('app') as { status: string }).status,
+    unchanged: () => assert.equal(file(), before),
+  };
+}
+
+test("the Flow tab's Save flow and flow.save refuse what would switch a column off", async () => {
+  for (const change of REFUSED) {
+    for (const fromTab of [true, false]) {
+      const { store, act, status, unchanged } = refusingWorkspace();
+      await act('flow.save', { columns: changed(tabRows(store), change), fromTab });
+      assert.match(status(), change.message);
+      unchanged();
+    }
+  }
+});
+
+test('a reorder and a removal refuse to leave an inactive column first', async () => {
+  const { store, act, status } = refusingWorkspace();
+  const first = /"Plan" is switched off, so it cannot be the first column/;
+  await act('flow.up', { columns: tabRows(store), id: 'plan' });
+  await act('flow.remove', { columns: tabRows(store), id: 'spec' });
+  const ids = store.flow.columns.map((column) => column.id);
+  assert.deepEqual(ids, ['backlog', 'plan', 'build', 'review', 'done']);
+
+  await act('flow.up', { columns: tabRows(store), id: 'plan' });
+  assert.match(status(), first);
+  await act('flow.remove', { columns: tabRows(store), id: 'backlog' });
+  assert.match(status(), first);
+  assert.deepEqual(store.flow.columns.map((column) => column.id), ids);
+});
+
+test("the Ask box's column operation refuses what would switch a column off", async () => {
+  for (const change of REFUSED) {
+    const columns = changed(defaultFlow().columns, change);
+    const llm = new FakeLlm([{ reply: 'I will.', lookups: [], proposals: [], operations: [{ op: 'setFlow', columns }] }]);
+    const { act, status, unchanged } = refusingWorkspace(llm);
+    await act('chat.send', { text: 'change the columns' });
+    await act('chat.accept', { message: 1, proposal: 0 });
+    assert.match(status(), change.message);
+    unchanged();
+  }
+});
+
+test('config set refuses what would switch a column off', async () => {
+  const project = tempProject();
+  const store = new Store(project);
+  switchColumnsOff(store, PLAN_AND_DONE_OFF);
+  store.createSpec({ title: 'Shipped', column: 'done' });
+  const file = (): string => readFileSync(join(store.dir, 'flow.json'), 'utf8');
+  const before = file();
+  const rows = JSON.parse((await cli(project, ['config', 'get', 'flow.columns'])).stdout) as Array<{ id: string }>;
+  for (const change of REFUSED) {
+    await assert.rejects(cli(project, ['config', 'set', 'flow.columns', JSON.stringify(changed(rows, change))]), change.message);
+    assert.equal(file(), before);
+  }
+});
+
+test('an unrelated save passes on a flow that has inactive columns first, closing and with cards', async () => {
+  const { store, act } = workspace();
+  switchColumnsOff(store, ['backlog', 'plan', 'done']);
+  const cards = ['backlog', 'plan', 'done'].map((column) => store.createSpec({ title: column, column }).id);
+  await act('flow.save', { columns: tabRows(store).map((row) => (row.id === 'spec' ? { ...row, title: 'Draft' } : row)), fromTab: true });
+  assert.equal(store.flow.columns[1]!.title, 'Draft');
+  assert.deepEqual(switchedOff(store.projectDir).columns, ['backlog', 'plan', 'done']);
+  assert.deepEqual(cards.map((id) => store.getSpec(id)!.column), ['backlog', 'plan', 'done']);
+});
+
+test('sync and rebuild accept an inactive first or closing column, and an inactive column with cards', async () => {
+  const github = new FakeGitHub();
+  const here = new Store(tempProject());
+  const there = new Store(tempProject());
+  await syncAll(here, github);
+  await syncAll(there, github);
+  const card = there.createSpec({ title: 'Half planned', column: 'plan' });
+  await syncAll(there, github);
+
+  const off = ['backlog', 'plan', 'done'];
+  switchColumnsOff(here, off);
+  await syncAll(here, github);
+  await syncAll(there, github);
+  assert.deepEqual(switchedOff(there.projectDir).columns, off);
+  assert.equal(there.getSpec(card.id)!.column, 'plan');
+
+  rmSync(there.dir, { recursive: true });
+  mkdirSync(there.dir);
+  writeFileSync(join(there.dir, 'meta.json'), JSON.stringify({ repo: github.repo }));
+  await syncAll(new Store(there.projectDir), github, { restore: true });
+  assert.deepEqual(switchedOff(there.projectDir).columns, off);
+  assert.deepEqual(new Store(there.projectDir).specs().map((spec) => spec.column), ['plan']);
 });
 
 test('only an explicit false switches a column or an agent off', () => {

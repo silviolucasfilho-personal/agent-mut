@@ -441,6 +441,44 @@ export function previousActiveColumn(flow: Flow, columnId: string): Column | und
   return index < 0 ? undefined : flow.columns.slice(0, index).findLast((column) => isActiveColumn(flow, column));
 }
 
+/**
+ * Refuses a change of the flow from `before` to `after` that would newly leave a switched-off column as the first or a
+ * closing one, move an already switched-off column to the end, or newly switch off a column that holds `cards`. What
+ * `before` already has is not refused, so a flow that sync or a hand edit left so can still be saved. Every change of the
+ * columns by a person asks here; sync and `rebuild` do not.
+ */
+export function checkSwitchOff(before: Flow, after: Flow, cards: readonly { column: string }[]): void {
+  const previous = new Map(before.columns.map((column) => [column.id, column]));
+  after.columns.forEach((column, index) => {
+    const old = previous.get(column.id);
+    if (column.active === false) {
+      const wasOff = old?.active === false;
+      // The end of the flow takes no column that is off already; a switch itself only protects the first and closing ones.
+      const place =
+        index === 0 && !(wasOff && before.columns[0] === old)
+          ? 'first'
+          : column.closes && !(wasOff && old?.closes)
+            ? 'closing'
+            : wasOff && index === after.columns.length - 1 && before.columns.at(-1) !== old
+              ? 'last'
+              : undefined;
+      if (place) {
+        throw new Refusal(
+          wasOff
+            ? `"${column.title}" is switched off, so it cannot be the ${place} column. Switch "${column.title}" on first.`
+            : `"${column.title}" is the ${place} column, so it cannot be switched off.`,
+        );
+      }
+    }
+    if (old && isActiveColumn(before, old) && !isActiveColumn(after, column)) {
+      const held = cards.filter((card) => card.column === column.id).length;
+      if (held > 0) {
+        throw new Refusal(`"${column.title}" holds ${held} ${held === 1 ? 'card' : 'cards'}, so it cannot be switched off. Move ${held === 1 ? 'it' : 'them'} to another column first.`);
+      }
+    }
+  });
+}
+
 /** The column a spec belongs to when its own column no longer exists. */
 export function fallbackColumn(flow: Flow): string {
   return flow.columns[0]!.id;
