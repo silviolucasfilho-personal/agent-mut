@@ -130,8 +130,8 @@ and it is written to the Activity log once the server answers again (see [docs/e
 
 The browser is only one way to see the workspace. `agent-mut render` writes it as
 Markdown from the workspace's state, for a terminal or for the conversation of a
-coding agent (the Screens tab, saved and generated screens and agent screens are
-converted from their A2UI components):
+coding agent (the Screens tab and saved and generated screens are converted from
+their A2UI components):
 
 ```sh
 agent-mut render                  # everything: header, status, the tabs, open panels
@@ -1103,13 +1103,9 @@ An agent has no tools unless you grant them in the *Agents* tab.
 - Tools are shared with the agent: an admin's edit of them on GitHub applies on
   every machine at the next sync, so an admin can grant a tool to your copy. An
   agent saved by the assistant has no tools.
-- An agent may declare an `interface`: A2UI components, saved and shared with the
-  agent. Saving the agent builds its screen. The components
-  go through the same catalog validator as the assistant's panels; a screen that
-  fails is not shown, the failure is written to the activity log, and the agent
-  is still saved. An action on that screen is delivered to the agent that
-  declared it, and to no other. An agent's screen can close its own panel
-  (`surface.close`), and no other.
+- An agent has no screen of its own: `agent.save` refuses an `interface`. An agent
+  whose definition holds one from an earlier version keeps it, unchanged, and
+  works and answers in text.
 
 ### Agents that read traces
 
@@ -1965,7 +1961,7 @@ src/agents/steps/rewrite.ts        the rewrite step of a column agent with no to
 src/agents/steps/build.ts          the build step of a column agent with `edit`: commit, checks, publish
 src/agents/steps/review.ts         the review step of a column agent with `review`: merge the base, review, merge, label
 src/agents/steps/column.ts         the column step: picks the kind of work, counts it against the budgets, records the outcome
-src/agents/assistant-setting.ts    the provider of the Ask box, agent drafts and agent screens
+src/agents/assistant-setting.ts    the provider of the Ask box and agent drafts
 src/agents/dashboard.ts            generates the interface from the flow, specs and agents
 src/agents/views/app.ts            the components of the main `app` surface: header, status, Ask box and the tabs
 src/agents/views/data.ts           the data models of the board, the tabs, the spec editor and the generated screens
@@ -2004,7 +2000,7 @@ src/core/insights.ts               the figures of the Insights tab and `agent-mu
 src/agents/views/insights.ts       the Insights tab: period picker, sections, chart, and the same rows as text
 src/core/progress.ts               what a working agent is doing now: the progress of a running spec and its line
 src/a2ui/                          protocol types, the catalog and its validator, surface state
-src/a2ui/markdown.ts               A2UI components as Markdown: the Screens tab, saved, generated and agent screens
+src/a2ui/markdown.ts               A2UI components as Markdown: the Screens tab, saved and generated screens
 src/markdown/                      the Markdown of `agent-mut render`, `status` and the MCP render tool, from state
 src/agents/views/state.ts          the state of the views, for the JSON API and `src/markdown/`
 src/cli/written.ts                 joins what `agent-mut render` and the MCP render tool print, surface by surface

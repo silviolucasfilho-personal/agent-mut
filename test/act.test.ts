@@ -9,12 +9,11 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type { Json } from '../src/a2ui/protocol.ts';
-import { APP_SURFACE, agentSurfaceId } from '../src/agents/dashboard.ts';
+import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { bus, project } from '../src/cli/commands.ts';
 import type { CommandContext } from '../src/cli/commands.ts';
 import { postAction } from '../src/cli/live.ts';
-import { modelTimeout, noPermission, refusedRequest, unexpectedFailure } from '../src/core/failures.ts';
+import { noPermission, refusedRequest, unexpectedFailure } from '../src/core/failures.ts';
 import { PlainRefusal } from '../src/core/refusal.ts';
 import { Store } from '../src/core/store.ts';
 import { ghError } from '../src/github/gh.ts';
@@ -131,32 +130,6 @@ test('act through a running workspace reports a refusal made with context.answer
   assert.equal(result.code, 1);
   assert.equal(result.stdout, '');
   assert.equal(result.stderr, line(refusedRequest({ outcome: 'nothing' }, { reason: LANGFUSE_OFF }).text));
-});
-
-test('a model timeout reads from act as elsewhere, without a signal name or milliseconds', async (t) => {
-  t.mock.method(process.stderr, 'write', () => true);
-  const dir = tempProject();
-  const store = new Store(dir);
-  class TimingOut extends FakeLlm {
-    override async json(): Promise<never> {
-      throw new Error('claude was stopped (SIGTERM) after 300000 ms');
-    }
-  }
-  const app = createApp({ store, llm: new TimingOut(), github: undefined, lookup: anyProgram });
-  const components: Json = [
-    { id: 'root', component: 'Column', children: ['go'] },
-    { id: 'label', component: 'Text', text: 'Go' },
-    { id: 'go', component: 'Button', child: 'label', action: { event: { name: 'helper.go', context: {} } } },
-  ];
-  await app.runtime.dispatch({ name: 'agent.save', context: { name: 'helper', description: 'Helps.', instructions: 'Help.', interface: components } });
-  const port = await listen(t, app.server);
-
-  const result = await cli(dir, port, ['act', 'helper.go', '--surface', agentSurfaceId('helper')]);
-  const { text } = modelTimeout({ outcome: 'nothing' }, 300_000);
-  assert.equal(result.code, 1);
-  assert.equal(result.stderr, line(text));
-  assert.doesNotMatch(result.stderr, /SIGTERM|300000/);
-  assert.equal(store.activity().filter((entry) => entry.message === text).length, 1);
 });
 
 test('an uncaught exception prints the unexpected failure, and the raw detail only with AGENT_MUT_DEBUG=1', async () => {

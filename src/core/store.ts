@@ -207,7 +207,10 @@ export interface AgentDef {
   fallbacks?: string[];
   /** The model, passed to the harness as it is. Undefined means the harness's own default. */
   model?: string;
-  /** The agent's own screen: A2UI components, kept only when they passed the catalog validator. */
+  /**
+   * The screen of an earlier version: A2UI components. None is shown or made any more; what a definition holds is kept
+   * and shared as it is, so that no agent is edited.
+   */
   interface?: Component[];
   /** The hash of the instructions last copied to Langfuse; shared in the agent's issue, not a setting of the agent. */
   langfuseHash?: string;
@@ -369,7 +372,7 @@ function readChat(raw: unknown): ChatMessage[] {
     .map(chatMessageOf);
 }
 
-/** The providers of the calls that are not a column agent's step: the Ask box, agent drafts and agent screens. */
+/** The providers of the calls that are not a column agent's step: the Ask box and agent drafts. */
 export type AssistantHarness = 'claude' | 'anthropic-api';
 
 /** The choice of this machine for those calls. Unset fields mean the default: the API with a key, else the CLI, and the provider's model. */
@@ -410,7 +413,7 @@ interface Meta {
   nextSpec: number;
   /** Whether a running workspace syncs on its own. A choice of this machine; not shared. */
   autoSync: boolean;
-  /** The provider of the Ask box, agent drafts and agent screens. A choice of this machine; not shared. */
+  /** The provider of the Ask box and agent drafts. A choice of this machine; not shared. */
   assistant: AssistantSetting;
   /** The open iteration, if any. Kept on this machine so that a later process can end it. */
   iteration?: OpenIteration;

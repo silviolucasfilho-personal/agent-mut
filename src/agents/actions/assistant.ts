@@ -85,7 +85,7 @@ export function assistantSystem(): string {
     '- {"op":"updateSpec","id","title","body","column"} changes a spec; give only what changes. Changing `column` moves the card.',
     '- {"op":"saveAgent","name","description","instructions"} creates or replaces an agent that receives a spec and returns the rewritten spec. You cannot give an agent tools; only the user can, in the Agents tab, and an agent you save has none.',
     '- {"op":"openScreen","name"} opens the screen the user saved under that name (`savedScreens` in the workspace state lists them), with the current data. Use it when a saved screen fits the request.',
-    '- {"op":"openSettings"} opens the settings panel, where the user picks the provider (Claude Code CLI or Anthropic API) and the model of this box, of agent drafts and of the screens of user-built agents. Use it when the request is about settings, the provider or the model.',
+    '- {"op":"openSettings"} opens the settings panel, where the user picks the provider (Claude Code CLI or Anthropic API) and the model of this box and of agent drafts. Use it when the request is about settings, the provider or the model.',
     '- {"op":"setAssistant","harness","model"} saves that choice at once: `harness` is "claude" or "anthropic-api", `model` is a model name without spaces, or "" for the provider\'s default. Use it when the user says which provider or model to use.',
     '',
     `You cannot make screens, dashboards or pages. When nothing but a new one would meet the request, give no operations and make the reply exactly: ${NO_SCREENS}`,

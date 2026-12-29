@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
-import { APP_SURFACE, SETTINGS_SURFACE, agentSurfaceId } from '../src/agents/dashboard.ts';
+import { APP_SURFACE, SETTINGS_SURFACE } from '../src/agents/dashboard.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
 import { refusedRequest } from '../src/core/failures.ts';
@@ -15,40 +15,29 @@ import { FakeLlm, RecordingLangfuse, anyProgram, settle, tempProject, workspace 
 const statusOf = (surfaces: Surfaces): string => (surfaces.data(APP_SURFACE) as { status: string }).status;
 const panelOf = (surfaces: Surfaces) => surfaces.snapshot().flatMap((m) => ('createSurface' in m && m.createSurface.surfaceId === SETTINGS_SURFACE ? [m.createSurface] : []))[0];
 
-const screen = [
-  { id: 'root', component: 'Column', children: ['go'] },
-  { id: 'label', component: 'Text', text: 'Go' },
-  { id: 'go', component: 'Button', child: 'label', action: { event: { name: 'helper.go', context: {} } } },
-];
-
-/** One request through each call site, in order: the Ask box, an agent draft, an action on a user-built agent's screen. */
-async function threeRequests(apiKeySet: boolean, saved?: { harness: 'claude' | 'anthropic-api'; model?: string }): Promise<LlmRequest[]> {
-  const llm = new FakeLlm([{ reply: 'ok', operations: [] }, { name: 'tester', description: 'd', instructions: 'i' }, { reply: 'done' }]);
-  const { store, runtime, act } = workspace({ llm, apiKeySet });
+/** One request through each call site, in order: the Ask box, an agent draft. */
+async function bothRequests(apiKeySet: boolean, saved?: { harness: 'claude' | 'anthropic-api'; model?: string }): Promise<LlmRequest[]> {
+  const llm = new FakeLlm([{ reply: 'ok', operations: [] }, { name: 'tester', description: 'd', instructions: 'i' }]);
+  const { store, act } = workspace({ llm, apiKeySet });
   if (saved) store.setAssistant(saved);
-  // The agent's own harness and model are for its column steps, not for its screen.
-  await act('agent.save', { name: 'helper', description: 'Helps.', instructions: 'Help.', harness: ['pi'], model: 'm1', tools: [], interface: screen });
   await act('assistant.prompt', { prompt: 'hello' });
   await act('agent.draft', { description: 'tests' });
-  await runtime.dispatch({ name: 'helper.go', context: {}, surfaceId: agentSurfaceId('helper') });
-  assert.equal(llm.requests.length, 3);
+  assert.equal(llm.requests.length, 2);
   return llm.requests;
 }
 
-test('the three call sites use the API with a key and no choice, the CLI without a key, and a saved choice as it is', async () => {
+test('both call sites use the API with a key and no choice, the CLI without a key, and a saved choice as it is', async () => {
   for (const [apiKeySet, harness] of [[true, 'anthropic-api'], [false, 'claude']] as const) {
-    const requests = await threeRequests(apiKeySet);
-    assert.deepEqual(requests.map((r) => r.harness), [harness, harness, harness]);
+    const requests = await bothRequests(apiKeySet);
+    assert.deepEqual(requests.map((r) => r.harness), [harness, harness]);
     assert.ok(requests.every((r) => !('model' in r)), "no model: the provider's default applies");
   }
-  const saved = await threeRequests(true, { harness: 'claude', model: 'opus' });
-  assert.deepEqual(saved.map((r) => [r.harness, r.model]), [['claude', 'opus'], ['claude', 'opus'], ['claude', 'opus']]);
-  const api = await threeRequests(false, { harness: 'anthropic-api', model: 'claude-x' });
-  assert.deepEqual(api.map((r) => [r.harness, r.model]), [['anthropic-api', 'claude-x'], ['anthropic-api', 'claude-x'], ['anthropic-api', 'claude-x']]);
-  // The rest of the agent's action request is as before; `onMeta` collects the usage for the step ledger.
-  assert.deepEqual(Object.keys(saved[2]!).sort(), ['harness', 'model', 'onMeta', 'prompt', 'schema', 'system']);
-  assert.equal(saved[2]!.system, 'Help.');
-  assert.deepEqual(saved[2]!.schema, { type: 'object', properties: { reply: { type: 'string' } }, required: ['reply'] });
+  const saved = await bothRequests(true, { harness: 'claude', model: 'opus' });
+  assert.deepEqual(saved.map((r) => [r.harness, r.model]), [['claude', 'opus'], ['claude', 'opus']]);
+  const api = await bothRequests(false, { harness: 'anthropic-api', model: 'claude-x' });
+  assert.deepEqual(api.map((r) => [r.harness, r.model]), [['anthropic-api', 'claude-x'], ['anthropic-api', 'claude-x']]);
+  // `onMeta` collects the usage for the step ledger.
+  assert.deepEqual(Object.keys(saved[1]!).sort(), ['harness', 'model', 'onMeta', 'prompt', 'schema', 'system']);
 });
 
 test("a column agent's request is unchanged by the setting", async () => {

@@ -196,7 +196,9 @@ export const ACTIONS: Record<string, ActionDef> = {
       role: str('"critic" for a critic, which only reads; anything else for none.'),
       critic: bool('The form\'s toggle for the critic role.'),
       external: bool('agent-mut never starts the agent: a harness session takes its steps (agent_mut_take), and any harness may be named. Not for a critic or a reviewer.'),
-      interface: { type: 'array', description: 'A screen of the agent, as A2UI components.' },
+      // Removed: the handler refuses it. It is still listed here because the committed skill file lists it, and a test
+      // compares that file with this registry.
+      interface: { type: 'array', description: 'Refused: screens can no longer be made.' },
       createOnly: { ...bool('Set by the Agents tab\'s New agent form: a name that is taken is refused instead of updating that agent.'), internal: true },
       base,
     },

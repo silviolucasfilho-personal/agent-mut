@@ -100,7 +100,7 @@ export interface UsageEntry {
   reset?: true;
 }
 
-/** One model call outside a step: the Ask box, the chat, an agent draft, an action on an agent's screen. */
+/** One model call outside a step: the Ask box, the chat, an agent draft. */
 export interface CallEntry {
   kind: 'call';
   time: string;

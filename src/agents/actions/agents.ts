@@ -1,20 +1,19 @@
 // The built-in agent that builds agents: it drafts, saves, edits and deletes the agents of the columns.
 // Agents are shared, so only an admin changes them; a member may change only the tools, which others apply only once an admin edits the agent's issue.
 
-import type { Component } from '../../a2ui/protocol.ts';
 import { agentFields, checkBase } from '../../api/drafted.ts';
 import { FailureError, agentNameTaken, missingItem } from '../../core/failures.ts';
 import { cutText } from '../../core/local-paths.ts';
 import { Refusal } from '../../core/refusal.ts';
 import { AGENT_NAME, normalizeTools } from '../../core/store.ts';
 import type { Tool } from '../../core/store.ts';
+import { ACTIONS, refusalMessage, validate } from '../action-registry.ts';
 import { assistantRequest } from '../assistant-setting.ts';
-import { agentSurfaceId } from '../dashboard.ts';
 import { checkPrompt, copyInstructions, instructionsHash, notePrompt } from '../instructions.ts';
 import { requireAdminStep } from '../step-trace.ts';
 import { DEFAULT_HARNESS, checkAgentSave, harnessChoice, harnessList, readHarness } from '../harness.ts';
 import type { HarnessChoice } from '../harness.ts';
-import { errorMessage, failAction, langfuseOf, textOf, tracedGeneration } from '../runtime.ts';
+import { failAction, langfuseOf, textOf, tracedGeneration } from '../runtime.ts';
 import type { Agent, Context } from '../runtime.ts';
 import { isRecord } from '../steps/shared.ts';
 
@@ -95,41 +94,29 @@ export function saveAgent(context: Context, input: unknown, tools: Tool[] = []):
     const used = columnsOfCritic(context, agent.name);
     if (used.length > 0) throw new Refusal(`"${agent.name}" is a critic of ${used.join(', ')}. Disconnect it in the Flow tab before it stops being a critic.`);
   }
-  // An input without an interface keeps the one the agent has.
-  const declared = isRecord(input) && 'interface' in input ? input.interface : existing?.interface;
-  const screen = buildInterface(context, agent.name, declared);
   // What is known of the copy in Langfuse stays with the agent.
   const copy = {
     ...(existing?.langfuseHash ? { langfuseHash: existing.langfuseHash } : {}),
     ...(existing?.langfuseShared ? { langfuseShared: existing.langfuseShared } : {}),
     ...(existing?.langfusePrompt ? { langfusePrompt: existing.langfusePrompt } : {}),
   };
-  context.store.saveAgent({ ...agent, ...copy, tools, ...(role ? { role } : {}), ...(external ? { external } : {}), harness, ...(fallbacks ? { fallbacks } : {}), model, interface: screen, issue: existing?.issue, dirty: true });
+  // No screen is shown for an agent. An `interface` that its definition holds is kept as it is, never edited.
+  context.store.saveAgent({ ...agent, ...copy, tools, ...(role ? { role } : {}), ...(external ? { external } : {}), harness, ...(fallbacks ? { fallbacks } : {}), model, interface: existing?.interface, issue: existing?.issue, dirty: true });
   context.changes?.push(`saved the agent "${agent.name}"`);
   const granted = tools.length > 0 ? ` with the tools ${tools.join(', ')}` : '';
-  context.store.log('agent', `${existing ? 'updated' : 'built'} the agent "${agent.name}"${granted}${screen ? ' and its screen' : ''}`);
+  context.store.log('agent', `${existing ? 'updated' : 'built'} the agent "${agent.name}"${granted}`);
   return agent.name;
 }
 
 /**
- * Builds the screen an agent declared, through the same validated entry point as the
- * assistant's panels. An invalid screen never fails the build: it is dropped, the
- * failure is logged, and the agent is built without a screen.
+ * Refuses the removed `interface` field (an agent's screen) as any field the action does not have. `agent.save` accepts
+ * fields it does not name, so the shape check would let this one through.
  */
-function buildInterface(context: Context, name: string, declared: unknown): Component[] | undefined {
-  const { store, dashboard } = context;
-  if (declared === undefined || declared === null) {
-    dashboard.closeSurface(agentSurfaceId(name));
-    return undefined;
-  }
-  try {
-    dashboard.showGenerated(declared as Component[], name);
-    return declared as Component[];
-  } catch (error) {
-    dashboard.closeSurface(agentSurfaceId(name));
-    store.log(name, `its interface was not shown: ${errorMessage(error)}`);
-    return undefined;
-  }
+function refuseInterface(input: unknown): void {
+  if (!isRecord(input) || !('interface' in input)) return;
+  const { interface: _listed, ...properties } = ACTIONS['agent.save']!.input.properties!;
+  const fields = { type: 'object' as const, properties, additionalProperties: false };
+  throw new Error(refusalMessage('agent.save', validate(fields, { interface: input.interface }, '', false)));
 }
 
 /** What the refusal says an admin is needed for: "Only an admin can change agents." */
@@ -161,18 +148,18 @@ export const agentBuilder: Agent = {
       dashboard.status('The draft is in the form. Review it, then save the agent.');
     },
     save: async (input, context) => {
+      refuseInterface(input);
       // A save that changes only the tools needs no admin: other machines apply a member's edit of the issue to nothing.
       const wanted = agentFromInput(input);
       // The web app says what its form was typed against (see api/drafted.ts): another process may have written since.
       if (input.base !== undefined || input.createOnly === true) context.store.readChanges();
       const existing = context.store.getAgent(wanted.name);
-      const sameInterface = !('interface' in input) || JSON.stringify(input.interface) === JSON.stringify(existing?.interface);
       // The harness and the model are shared too.
       const sameHarness = input.harness === undefined || input.harness === null || JSON.stringify(readHarness(input.harness)) === JSON.stringify(harnessList(existing ?? {}));
       const sameModel = typeof input.model !== 'string' || (input.model.trim() || undefined) === existing?.model;
       const sameRole = roleOf(input, existing?.role) === existing?.role;
       const sameExternal = externalOf(input, existing?.external) === existing?.external;
-      const toolsOnly = existing !== undefined && sameRole && sameExternal && existing.description === wanted.description && existing.instructions === wanted.instructions && sameInterface && sameHarness && sameModel;
+      const toolsOnly = existing !== undefined && sameRole && sameExternal && existing.description === wanted.description && existing.instructions === wanted.instructions && sameHarness && sameModel;
       if (!toolsOnly) await requireAdminStep(context, 'save-agent', AGENTS_RULE);
       // Nothing is awaited between these checks and the write.
       if (input.createOnly === true) {
@@ -225,7 +212,6 @@ export const agentBuilder: Agent = {
       }
       store.deleteAgent(name);
       context.changes?.push(`deleted the agent "${name}"`);
-      dashboard.closeSurface(agentSurfaceId(name));
       store.log('agent', `deleted the agent "${name}"`);
       dashboard.status(`Deleted the agent "${name}".`);
     },

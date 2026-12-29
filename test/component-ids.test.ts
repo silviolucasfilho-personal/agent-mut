@@ -111,12 +111,3 @@ test('a saved screen that uses an id reserved for the controls (sys_saved_…) i
   assert.match(entry.note ?? '', /reserved/);
   assert.equal(lines.length, 1);
 });
-
-test('a view on the screen of a user-built agent is rejected with a reason', () => {
-  const { dashboard } = workspace();
-  const components = [
-    { id: 'root', component: 'List', children: { path: '/specs', componentId: 'row' }, view: { limit: 1 } },
-    { id: 'row', component: 'Text', text: { '@path': 'title' } },
-  ] as unknown as Component[];
-  assert.throws(() => dashboard.showGenerated(components, 'helper'), /a view works on the screens of the Ask box, the chat and the saved screens/);
-});

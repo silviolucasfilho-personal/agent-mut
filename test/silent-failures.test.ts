@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { createSpec } from '../src/agents/actions/spec.ts';
-import { APP_SURFACE, agentSurfaceId } from '../src/agents/dashboard.ts';
+import { APP_SURFACE } from '../src/agents/dashboard.ts';
 import { Runtime } from '../src/agents/runtime.ts';
 import type { Agent } from '../src/agents/runtime.ts';
 import { act as actCommand } from '../src/cli/commands.ts';
@@ -92,24 +92,6 @@ test('assistant.prompt without a reply after changes names them and is answered 
   assertFailure(space, await send(space.runtime, 'assistant.prompt', { prompt: 'Add it' }), unreadable('This change was made: created the spec "Export".'), true);
   assertFailure(space, await send(space.runtime, 'assistant.prompt', { prompt: 'Add them' }), unreadable('These changes were made: created the spec "Import"; created the spec "Print".'), true);
   assert.equal(space.store.specs().length, 3);
-});
-
-test('an agent answer without a reply is the empty-answer failure', async (t) => {
-  serverLog(t);
-  const space = workspace({ llm: new FakeLlm([{ reply: ' ' }]) });
-  await space.act('agent.save', { name: 'alpha', description: 'A.', instructions: 'Act.', interface: [{ id: 'root', component: 'Text', text: 'Hi' }] });
-  assertFailure(space, await send(space.runtime, 'alpha.go', {}, agentSurfaceId('alpha')), unreadable());
-});
-
-test('an action of the surface of an agent that is gone, or one that fails on the way, is shown', async (t) => {
-  serverLog(t);
-  const space = workspace();
-  space.surfaces.create(agentSurfaceId('ghost'), [{ id: 'root', component: 'Text', text: 'Hi' }] as never, {}, 'ghost');
-  assertFailure(space, await send(space.runtime, 'ghost.go', {}, agentSurfaceId('ghost')), missing('The agent "ghost"'));
-  space.runtime.onAgentAction(() => {
-    throw new Error('SIGTERM');
-  });
-  assertFailure(space, await send(space.runtime, 'ghost.go', {}, agentSurfaceId('ghost')), unexpected('Nothing was changed.'));
 });
 
 test('an unknown action is a refused request', async (t) => {

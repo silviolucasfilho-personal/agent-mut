@@ -119,7 +119,7 @@ it is answered. A message that waited in the queue keeps the id of the window th
 Not request-driven, so no `view`: a panel whose spec was archived or deleted, or whose mark another process cleared.
 The host has to notice these from what it reads.
 
-Not panels of this list: the Screens tab, saved and generated screens, and the screens of user-built agents. The chat
+Not panels of this list: the Screens tab, and saved and generated screens. The chat
 opens by `view` `chat` or on the press.
 There is no "iteration panel" in the code: an iteration is started and ended in the Board's row.
 
@@ -167,7 +167,7 @@ with `?wait=1` holds the action's `result { applied, failure? }`. They request n
 
 `src/markdown/` writes the header, the tabs and the panels from the workspace's state, with the functions of
 `src/agents/views/state.ts` that the areas of the JSON API use. `Dashboard.held` hands it what only the running process
-knows. The Screens tab, saved and generated screens and agent screens are still converted from the server's components
+knows. The Screens tab and saved and generated screens are still converted from the server's components
 (`src/a2ui/markdown.ts`, joined in `src/cli/written.ts`).
 
 The panels are the server's copy, not the state of a browser window:
@@ -192,7 +192,6 @@ windows, the server's copy is what the last one that told it something left.
 | the Screens tab, with the saved screens | part 5 |
 | open saved screens (`gen_*`) | part 5 |
 | generated screens (`gen_*`) of `assistant.prompt`, `agent-mut chat`, `act chat.send` and MCP, with *Save screen* | part 5 |
-| the screens of user-built agents (`agent_*`, an agent's `interface`) | part 5 |
 | `HtmlFrame` pages inside those screens | part 5 |
 
 From the A2UI stream the browser also still takes, besides those surfaces: the results of the actions whose fields are

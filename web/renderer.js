@@ -475,9 +475,6 @@ let actionCount = 0;
 /** An id that is unique across the tabs of the browser, which share the stream. */
 const newActionId = () => `${windowId}:${Date.now()}:${++actionCount}`;
 
-/** Whether an agent's screen names a panel other than its own: nothing is closed, the action only goes to the agent. */
-const namesAnotherPanel = (surface, target) => surface.id.startsWith('agent_') && target !== surface.id;
-
 /**
  * Posts an action; a post that takes 300 ms or more shows as a pill until it has returned or failed. An action that
  * gets no answer or is refused starts the recovery, but for a close that is sent again (`again`).
@@ -500,7 +497,7 @@ async function sendAction(surface, sourceComponentId, name, context, id = newAct
     writeReports(failures.answer(id, answer));
     drawFailures();
     if (answer.reached && answer.status >= 200 && answer.status < 300) {
-      if (name === 'surface.close' && !namesAnotherPanel(surface, context.surfaceId)) closes.remove(context.surfaceId, SPEC_SURFACES.has(context.surfaceId) ? context.spec : undefined);
+      if (name === 'surface.close') closes.remove(context.surfaceId, SPEC_SURFACES.has(context.surfaceId) ? context.spec : undefined);
       return;
     }
     // Not taken, so no result follows: a tab's draft does not wait for one, and can be saved again.
@@ -546,21 +543,17 @@ function fire(action, component, scope, surface, extra = {}) {
     const given = resolve(eventSpec.context ?? {}, scope, surface) ?? {};
     const surfaceId = given.surfaceId ?? surface.id;
     const context = { ...given, ...extra, surfaceId };
-    if (namesAnotherPanel(surface, surfaceId)) return sendAction(surface, component.id, eventSpec.name, context);
     return closeSurface(surfaceId, { surface, componentId: component.id, context });
   }
-  // The panels of the panel host open in this window, and it asks the app for what they read. An agent's own screen
-  // only sends its action to the agent.
-  if (!surface.id.startsWith('agent_')) {
-    const opener = keyOf(component, scope);
-    if (eventSpec.name === 'chat.open') return panels.open('chat', { opener });
-    if (eventSpec.name === 'settings.open') return panels.open('settings', { opener });
-    if (eventSpec.name === 'doctor.run') return panels.open('health', { opener });
-    if (eventSpec.name === 'langfuse.open') return panels.open('langfuse', { opener });
-    if (eventSpec.name === 'spec.tree') {
-      const { trace } = { ...resolve(eventSpec.context ?? {}, scope, surface), ...extra };
-      if (trace) return panels.open('trace_tree', { id: String(trace), opener });
-    }
+  // The panels of the panel host open in this window, and it asks the app for what they read.
+  const opener = keyOf(component, scope);
+  if (eventSpec.name === 'chat.open') return panels.open('chat', { opener });
+  if (eventSpec.name === 'settings.open') return panels.open('settings', { opener });
+  if (eventSpec.name === 'doctor.run') return panels.open('health', { opener });
+  if (eventSpec.name === 'langfuse.open') return panels.open('langfuse', { opener });
+  if (eventSpec.name === 'spec.tree') {
+    const { trace } = { ...resolve(eventSpec.context ?? {}, scope, surface), ...extra };
+    if (trace) return panels.open('trace_tree', { id: String(trace), opener });
   }
   surface.record = readPage(surface.record, surface.page);
   const sent = sentValues(surface.record, action, scope);

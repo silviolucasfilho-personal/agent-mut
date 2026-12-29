@@ -404,7 +404,7 @@ export function createApp(options: {
         // `?wait=1` is for a caller that needs the status line once the action has run (`agent-mut act`, the other
         // commands and the MCP server). With an id, the answer also holds `result`, what `actionResult` says on the stream.
         if (url.searchParams.get('wait') === '1') {
-          if (!runtime.has(action.name) && (surfaceId === undefined || surfaces.ownerOf(surfaceId) === undefined)) {
+          if (!runtime.has(action.name)) {
             return send(response, 404, JSON.stringify({ error: `unknown action: ${action.name.slice(0, 80)}` }));
           }
           // `?origin=cli` or `?origin=mcp:<harness>`: the command line or a harness sent it; the lines it writes to the

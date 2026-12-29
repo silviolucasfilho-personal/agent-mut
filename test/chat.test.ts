@@ -12,7 +12,7 @@ import { CHAT_STOPPED, CHAT_SYSTEM, LAST_CALL, NOTHING_TO_RETRY, NOT_A_CHANGE, N
 import { invalidScreen, modelTimeout, modelUnavailable, refusedRequest, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
 import { readLookup } from '../src/agents/chat-lookups.ts';
 import { appComponents } from '../src/agents/views/app.ts';
-import { APP_SURFACE, CHAT_ANSWERING, CHAT_IDEA, CHAT_SUGGESTIONS, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, SETTINGS_SURFACE, agentSurfaceId, chatComponents } from '../src/agents/dashboard.ts';
+import { APP_SURFACE, CHAT_ANSWERING, CHAT_IDEA, CHAT_SUGGESTIONS, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, SETTINGS_SURFACE, chatComponents } from '../src/agents/dashboard.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
 import { Store } from '../src/core/store.ts';
@@ -1293,16 +1293,3 @@ test('a provider error through chat.send ends the answer as failed with its mess
   assert.deepEqual(panelOf(surfaces).chat.retry, [{ label: 'Try again' }]);
 });
 
-test("the actions of a user-built agent's screen are not limited: they still go to that agent", async () => {
-  const llm = new FakeLlm([{ reply: 'done' }]);
-  const { surfaces, runtime, act } = workspace({ llm });
-  const screen = [
-    { id: 'root', component: 'Column', children: ['go'] },
-    { id: 'label', component: 'Text', text: 'Go' },
-    { id: 'go', component: 'Button', child: 'label', action: { event: { name: 'helper.go', context: {} } } },
-  ];
-  await act('agent.save', { name: 'helper', description: 'Helps.', instructions: 'Help.', tools: [], interface: screen });
-  await runtime.dispatch({ name: 'spec.move', context: {}, surfaceId: agentSurfaceId('helper') });
-  assert.equal(llm.requests.length, 1);
-  assert.doesNotMatch(statusOf(surfaces), /may not send/);
-});

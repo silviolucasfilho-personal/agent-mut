@@ -1,6 +1,5 @@
-// The provider of every model call that is not a column agent's step: the Ask box, an agent draft
-// and the actions of a user-built agent's screen. One choice of this machine, kept in
-// `.agent-mut/meta.json`; column agents keep their own harness.
+// The provider of every model call that is not a column agent's step: the Ask box and an agent draft.
+// One choice of this machine, kept in `.agent-mut/meta.json`; column agents keep their own harness.
 
 import { Refusal } from '../core/refusal.ts';
 import type { AssistantHarness, Store } from '../core/store.ts';

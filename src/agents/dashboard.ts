@@ -1,7 +1,6 @@
 // The dashboard agent generates the interface as A2UI: it turns the flow, the specs
 // and the agents into components and a data model, and keeps them up to date.
 
-import { validateComponents } from '../a2ui/catalog.ts';
 import type { Component, Json, JsonObject } from '../a2ui/protocol.ts';
 import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { ChangeKind, ChatAbout, Spec, Store } from '../core/store.ts';
@@ -55,8 +54,6 @@ const TAB_TITLES: readonly string[] = ['Board', 'Flow', 'Agents', 'Activity', 'S
 /** What the Traces section and the tree panel show while Langfuse is being read. */
 export const READING_LANGFUSE = 'Reading from Langfuse…';
 export const GENERATED_PREFIX = 'gen_';
-export const AGENT_PREFIX = 'agent_';
-export const agentSurfaceId = (agent: string): string => `${AGENT_PREFIX}${agent.replace(/-/g, '_')}`;
 
 /** What the Screens tab says when no screen is saved. */
 export const NO_SAVED_SCREENS = 'No screen is saved yet. Press Save screen under a screen that the Ask box or the chat made.';
@@ -1018,7 +1015,7 @@ export class Dashboard {
       // The stream sends it after this turn, when the surface is gone.
       this.panelListener(['langfuse']);
     }
-    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId === SETTINGS_SURFACE || surfaceId === TRACE_TREE_SURFACE || surfaceId === CHAT_SURFACE || surfaceId === RUN_REPORT_SURFACE || surfaceId === HEALTH_SURFACE || surfaceId === LANGFUSE_SURFACE || surfaceId.startsWith(GENERATED_PREFIX) || surfaceId.startsWith(AGENT_PREFIX)) {
+    if (surfaceId === EDITOR_SURFACE || surfaceId === ANSWER_SURFACE || surfaceId === ARCHIVE_SURFACE || surfaceId === SETTINGS_SURFACE || surfaceId === TRACE_TREE_SURFACE || surfaceId === CHAT_SURFACE || surfaceId === RUN_REPORT_SURFACE || surfaceId === HEALTH_SURFACE || surfaceId === LANGFUSE_SURFACE || surfaceId.startsWith(GENERATED_PREFIX)) {
       this.surfaces.delete(surfaceId);
       this.shownScreens.delete(surfaceId);
     }
@@ -1032,7 +1029,7 @@ export class Dashboard {
   }
 
   /**
-   * The settings panel: the provider of the Ask box, agent drafts and agent screens, built here from
+   * The settings panel: the provider of the Ask box and agent drafts, built here from
    * catalog components like the Agents tab's harness picker, so it does not depend on a model.
    * `current` is the one line that says what applies now.
    */
@@ -1042,22 +1039,10 @@ export class Dashboard {
   }
 
   /**
-   * Shows generated components in a surface of their own. This is the only way to the
-   * renderer for generated components: they are validated here, and a failure throws.
-   * Without `owner` the surface shows the saved screen with the id `saved`, as it was saved;
-   * with one it is the interface of that user-built agent, and its actions are delivered to
-   * that agent only.
+   * Shows the saved screen with the id `saved`, as it was saved, in a surface of its own. This is the only way to the
+   * renderer for its components: they are validated here, and a failure throws.
    */
-  showGenerated(components: Component[], owner?: string, saved = ''): string {
-    if (owner !== undefined) {
-      const problems = validateComponents(components, { requireRoot: true });
-      if (problems.length > 0) throw new Error(`the generated interface was rejected: ${problems.slice(0, 3).join('; ')}`);
-      if (components.some((component) => component.view !== undefined)) throw new Error('the generated interface was rejected: a view works on the screens of the Ask box, the chat and the saved screens');
-      if (components.some((component) => component.hiddenText !== undefined)) throw new Error('the generated interface was rejected: only agent-mut sets `hiddenText`');
-      const surfaceId = agentSurfaceId(owner);
-      this.surfaces.create(surfaceId, components, this.generatedData(), owner);
-      return surfaceId;
-    }
+  showGenerated(components: Component[], saved = ''): string {
     this.checkScreen(components, this.generatedData());
     const surfaceId = `${GENERATED_PREFIX}${Date.now().toString(36)}`;
     const existing = this.surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
@@ -1102,7 +1087,7 @@ export class Dashboard {
   private openEntry(entry: ScreenEntry): ScreenEntry & { surfaceId: string } {
     const refusal = this.openRefusal(entry);
     if (refusal !== undefined || !entry.components) throw unopenableScreen(entry.name, refusal ?? '');
-    const surfaceId = this.showGenerated(entry.components, undefined, entry.id);
+    const surfaceId = this.showGenerated(entry.components, entry.id);
     this.markUsed(entry.id);
     this.refreshChatPanel();
     return { ...entry, surfaceId };
@@ -1172,9 +1157,8 @@ export class Dashboard {
   }
 
   /**
-   * Whether a surface is a generated screen without an owner (the Ask box's or the chat's): `showGenerated` gives
-   * those, and only those, an id that starts with `gen_`. Its actions are limited to `SCREEN_ACTIONS`. A surface of a
-   * user-built agent (`agent_*`) is not one.
+   * Whether a surface is a generated screen: `showGenerated` gives those, and only those, an id that starts with
+   * `gen_`. Its actions are limited to `SCREEN_ACTIONS`.
    */
   isGeneratedSurface(surfaceId: string): boolean {
     return surfaceId.startsWith(GENERATED_PREFIX);
@@ -1206,7 +1190,7 @@ export class Dashboard {
       this.surfaces.setData(APP_SURFACE, '/graph', this.graphModel());
       this.surfaces.setData(APP_SURFACE, '/counts', this.countModel());
       const generated = this.generatedData();
-      for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) {
+      for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX))) {
         this.surfaces.setData(id, '/specs', generated.specs!);
         this.surfaces.setData(id, '/columns', generated.columns!);
         if (this.shownScreens.has(id)) this.surfaces.setData(id, '/views', this.viewsData(id));
@@ -1222,7 +1206,7 @@ export class Dashboard {
     }
     // Only a change of the provider setting itself, so that other settings never overwrite what is typed in a generated settings screen.
     if (kinds.has('assistant')) {
-      for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX) || s.startsWith(AGENT_PREFIX))) this.surfaces.setData(id, '/settings', settingsData(this.store, this.apiKeySet));
+      for (const id of this.surfaces.ids().filter((s) => s.startsWith(GENERATED_PREFIX))) this.surfaces.setData(id, '/settings', settingsData(this.store, this.apiKeySet));
     }
     // The filter is applied again, so a new line shows at once when it matches, and only then.
     // The buttons of the Langfuse prompts that differ follow the agents.
