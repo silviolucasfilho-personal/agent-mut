@@ -230,26 +230,18 @@ test('only the Save screen button may send screens.save from a generated screen;
     { id: 'root', component: 'Text', text: 'x' },
     { id: SAVE_SCREEN_BUTTON, component: 'Text', text: 'y' },
   ];
-  const llm = new FakeLlm([
-    { reply: 'ok', operations: [{ op: 'showSurface', components: sneaky }] },
-    { reply: 'ok', operations: [{ op: 'showSurface', components: table }] },
-    { reply: 'ok', operations: [{ op: 'showSurface', components: clash }] },
-  ]);
-  const { store, surfaces, runtime, act } = workspace({ llm });
+  const { store, surfaces, dashboard, runtime } = workspace();
   // Its button would be refused on click, so the screen is not shown.
-  await act('assistant.prompt', { prompt: 'a screen' });
-  assert.match(statusOf(surfaces), /The screen could not be built\. A part of the screen does something that a screen is not allowed to do\./);
+  assert.throws(() => dashboard.showGenerated(sneaky as never), /which a screen may not send/);
   assert.deepEqual(generatedOf(surfaces), []);
 
-  await act('assistant.prompt', { prompt: 'a table' });
-  const surfaceId = generatedOf(surfaces)[0]!;
+  const surfaceId = dashboard.showGenerated(table);
   await runtime.dispatch({ name: 'screens.save', context: { surfaceId, name: 'Sneaky' }, surfaceId, sourceComponentId: 'save' });
   assert.equal(statusOf(surfaces), `⚠ ${refusedRequest({ outcome: 'nothing' }, { reason: 'This screen may not send the action "screens.save".' }).text}`);
   assert.equal(existsSync(folderOf(store)), false);
 
   // A screen that uses an id of the bar is rejected as a duplicate, and nothing opens.
-  await act('assistant.prompt', { prompt: 'another screen' });
-  assert.match(statusOf(surfaces), /The screen could not be built\. Two parts of the screen share one name\./);
+  assert.throws(() => dashboard.showGenerated(clash as never), /The screen could not be built: duplicate id "/);
   assert.deepEqual(generatedOf(surfaces), [surfaceId]);
 });
 
@@ -279,18 +271,12 @@ test('a generated screen with a view lists only the matching rows, in the order 
   assert.deepEqual(titlesOf(surfaces, surfaceId), ['Logout', 'Login', 'Logbook']);
 });
 
-test('a view with an unknown field or operator rejects the generated screen with a reason, and nothing opens', async () => {
+test('a view with an unknown field or operator rejects the generated screen with a reason, and nothing opens', () => {
   const unknownField = { filter: { field: 'colour', op: 'eq', value: 'red' } };
   const unknownOperator = { filter: { field: 'title', op: 'matches', value: 'x' } };
-  const llm = new FakeLlm([
-    { reply: 'ok', operations: [{ op: 'showSurface', components: viewed(unknownField) }] },
-    { reply: 'ok', operations: [{ op: 'showSurface', components: viewed(unknownOperator) }] },
-  ]);
-  const { surfaces, act } = workspace({ llm });
-  await act('assistant.prompt', { prompt: 'a screen' });
-  assert.match(statusOf(surfaces), /^⚠ The screen could not be built\. The list has no value of that name to filter or sort by\. Nothing was changed\. /);
-  await act('assistant.prompt', { prompt: 'another screen' });
-  assert.match(statusOf(surfaces), /^⚠ The screen could not be built\. The filter uses a comparison that does not exist\. Nothing was changed\. /);
+  const { surfaces, dashboard } = workspace();
+  assert.throws(() => dashboard.showGenerated(viewed(unknownField)), /The screen could not be built: .*colour/);
+  assert.throws(() => dashboard.showGenerated(viewed(unknownOperator)), /The screen could not be built: .*matches/);
   assert.deepEqual(generatedOf(surfaces), []);
 });
 

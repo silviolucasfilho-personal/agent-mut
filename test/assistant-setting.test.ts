@@ -171,8 +171,8 @@ test('a generated screen sees the setting and saves it with settings.save', asyn
     { id: 'root', component: 'Column', children: ['model'] },
     { id: 'model', component: 'Text', text: { '@path': '/settings/model' } },
   ];
-  const { surfaces, runtime, act } = workspace({ llm: new FakeLlm([{ reply: 'ok', operations: [{ op: 'showSurface', components }] }]), apiKeySet: true });
-  await act('assistant.prompt', { prompt: 'a settings screen with big buttons' });
+  const { surfaces, dashboard, runtime } = workspace({ apiKeySet: true });
+  dashboard.showGenerated(components as never);
   const id = surfaces.ids().find((s) => s.startsWith('gen_'))!;
   assert.deepEqual((surfaces.data(id) as { settings: unknown }).settings, { harness: ['anthropic-api'], model: '', apiAvailable: true });
   await runtime.dispatch({ name: 'settings.save', context: { harness: ['claude'], model: 'opus' }, surfaceId: id });

@@ -7,7 +7,6 @@ import Anthropic from '@anthropic-ai/sdk';
 import { AnthropicApi, MAX_REQUESTS, OPEN_OBJECT_TEXT, STEP_TIMEOUT_MS, apiSchema, describeError, isOpenObject, strictSchema } from '../src/agents/anthropic-api.ts';
 import type { ApiClient } from '../src/agents/anthropic-api.ts';
 import { createFileTools } from '../src/agents/api-tools.ts';
-import { generatedComponents } from '../src/agents/dashboard.ts';
 import { HarnessError } from '../src/agents/harness.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import type { LlmMeta } from '../src/agents/llm.ts';
@@ -191,26 +190,9 @@ test('a free-form object that is not valid JSON, or not an object, fails the cal
   assert.deepEqual(result.answer, { reply: 'ok', components: [{ id: 'root' }], extra: {}, kept: { a: '' } });
 });
 
-test('through the API, the assistant\'s showSurface components reach the screen with their properties', async () => {
-  const components = [
-    { id: 'root', component: 'Card', child: 'hello' },
-    { id: 'hello', component: 'Text', text: 'Hello' },
-  ];
-  const operation = { op: 'showSurface', components: components.map((c) => JSON.stringify(c)), columns: [], id: '', title: '', body: '', column: '', name: '', description: '', instructions: '', harness: '', model: '' };
-  const { client, calls } = fakeClient([message({ content: [{ type: 'text', text: JSON.stringify({ reply: 'Here it is.', operations: [operation] }) }] })]);
-  const llm = new ClaudeCli('sonnet', undefined, new AnthropicApi(client, Anthropic));
-  const { surfaces, act } = workspace({ llm, apiKeySet: true });
-  await act('assistant.prompt', { prompt: 'put the text Hello on the page' });
-  const shown = surfaces.snapshot().flatMap((m) => ('createSurface' in m && m.createSurface.surfaceId.startsWith('gen_') ? [generatedComponents(m.createSurface.components ?? [])] : []));
-  assert.deepEqual(shown, [components]);
-  assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0]!.body.output_config.format.schema.properties.operations.items.properties.components, { type: 'array', items: OPEN_OBJECT_TEXT });
-  assert.equal((surfaces.data('app') as { status: string }).status, 'Here it is.');
-});
-
 /** An assistant workspace on the API through the fake client; `answer` queues one operation with every other field empty, as the API sends it. */
 function assistantOnApi() {
-  const blank = { op: '', columns: [], id: '', title: '', body: '', column: '', name: '', description: '', instructions: '', components: [], harness: '', model: '' };
+  const blank = { op: '', columns: [], id: '', title: '', body: '', column: '', name: '', description: '', instructions: '', harness: '', model: '' };
   const answers: unknown[] = [];
   const { client, calls } = fakeClient(answers);
   const llm = new ClaudeCli('sonnet', undefined, new AnthropicApi(client, Anthropic));

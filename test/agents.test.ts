@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { request as httpRequest } from 'node:http';
 import { test } from 'node:test';
 import type { ServerMessage } from '../src/a2ui/protocol.ts';
-import { generatedComponents } from '../src/agents/dashboard.ts';
+import { NO_SCREENS } from '../src/agents/no-customize.ts';
 import { ClaudeCli } from '../src/agents/llm.ts';
 import { Runtime } from '../src/agents/runtime.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
@@ -102,13 +102,7 @@ test('the agent builder drafts with the model and saves the agent', async () => 
   assert.equal(store.flow.columns[0]!.agent, undefined);
 });
 
-test('the assistant applies operations and shows only valid generated interfaces', async () => {
-  const good = [
-    { id: 'root', component: 'Column', children: ['title', 'rows'] },
-    { id: 'title', component: 'Text', text: 'Specs', variant: 'h3' },
-    { id: 'rows', component: 'List', children: { path: '/specs', componentId: 'row' } },
-    { id: 'row', component: 'Text', text: { '@path': 'title' } },
-  ];
+test('the assistant applies operations', async () => {
   const llm = new FakeLlm([
     {
       reply: 'Done.',
@@ -116,26 +110,30 @@ test('the assistant applies operations and shows only valid generated interfaces
         { op: 'setFlow', columns: [{ title: 'Ideas' }, { id: 'build', title: 'Doing' }, { id: 'done', title: 'Done', closes: true }] },
         { op: 'createSpec', title: 'Search', body: 'Find things.', column: 'build' },
         { op: 'createSpec', title: 'Lost', column: 'nowhere' },
-        { op: 'showSurface', components: [{ id: 'root', component: 'Html', html: '<script>' }] },
-        { op: 'showSurface', components: good },
       ],
     },
   ]);
-  const { store, surfaces, act } = workspace({ llm });
+  const { store, act } = workspace({ llm });
   await act('assistant.prompt', { prompt: 'three columns and a search spec' });
   await settle();
 
   assert.deepEqual(store.flow.columns.map((c) => c.id), ['ideas', 'build', 'done']);
   assert.deepEqual(store.specs().map((s) => [s.title, s.column]), [['Search', 'build']]);
-  const generated = surfaces.snapshot().flatMap((m) => ('createSurface' in m && m.createSurface.surfaceId.startsWith('gen_') ? [m.createSurface] : []));
-  assert.equal(generated.length, 1);
-  // Under the model's components: the Save screen bar.
-  assert.deepEqual(generatedComponents(generated[0]!.components ?? []), good);
-  assert.deepEqual((generated[0]!.dataModel as { specs: Array<{ title: string }> }).specs.map((s) => s.title), ['Search']);
   const log = store.activity().map((e) => e.message).join('\n');
   assert.match(log, /That column was not found\./);
-  assert.match(log, /The screen could not be built\. The screen uses a kind of part that does not exist\./);
-  assert.doesNotMatch(log, /nowhere|Html/);
+  assert.doesNotMatch(log, /nowhere/);
+});
+
+test('an assistant answer that brings a screen all the same gets the standard answer and changes nothing', async () => {
+  const operations = [
+    { op: 'createSpec', title: 'Search', body: 'Find things.' },
+    { op: 'showSurface', components: [{ id: 'root', component: 'Text', text: 'Specs' }] },
+  ];
+  const { store, surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'Done.', operations }]) });
+  await act('assistant.prompt', { prompt: 'what is there to do' });
+  assert.equal((surfaces.data('app') as { status: string }).status, NO_SCREENS);
+  assert.deepEqual(store.specs(), []);
+  assert.deepEqual(surfaces.ids().filter((id) => id.startsWith('gen_')), []);
 });
 
 test('the generating count goes 0 → 1 → 2 → 1 → 0 and also drops when a generation fails', async () => {

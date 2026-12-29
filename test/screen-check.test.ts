@@ -82,18 +82,13 @@ test('a path of a row is there when one row has it, and is not checked without r
   assert.ok(!ok(nested('name'), { groups: [{ items: [{}] }] }));
 });
 
-test('a generated screen with a missing binding and a refused action is not shown, and the first problem is said in plain words', async () => {
-  const { store, surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'ok', operations: [{ op: 'showSurface', components: faulty }] }]) });
-  await act('assistant.prompt', { prompt: 'a screen' });
-  // The Ask box says the first problem as a sentence, without the ids of components; the full list goes to the server log.
-  const shown = 'The screen could not be built. A part of the screen does something that a screen is not allowed to do. Nothing was changed. Try again, or ask for the screen in other words.';
-  assert.equal(statusOf(surfaces), `⚠ ${shown}`);
-  assert.equal(store.activity().filter((entry) => entry.message === shown).length, 1);
-  assert.doesNotMatch(statusOf(surfaces), /"go"|"name"|spec\.move/);
+test('a generated screen with a missing binding and a refused action is not shown, and every problem is named', () => {
+  const { surfaces, dashboard } = workspace();
+  assert.throws(() => dashboard.showGenerated(faulty as never), { message: BOTH });
   assert.deepEqual(generatedOf(surfaces), []);
 });
 
-test('the chat, the Ask box, Save screen and reopening take 60,000 characters and refuse 60,001', async () => {
+test('the chat, Save screen and reopening take 60,000 characters and refuse 60,001', async () => {
   for (const [size, problem] of [[60_000, ''], [60_001, 'too large']] as const) {
     const components = sized(size);
     const dir = tempProject();
@@ -103,18 +98,12 @@ test('the chat, the Ask box, Save screen and reopening take 60,000 characters an
     writeFileSync(join(folder, 'by-hand.json'), file);
     const llm = new FakeLlm([
       { reply: 'Here.', lookups: [], proposals: [], screen: { title: 'Big', components } },
-      { reply: 'ok', operations: [{ op: 'showSurface', components }] },
     ]);
     const { store, surfaces, runtime, act } = workspace({ dir, llm });
-    const message = problem ? invalidScreen({ outcome: 'nothing' }, { reason: 'The screen is too large.' }).text : '';
 
     await act('chat.send', { text: 'What is there?' });
     const inChat = problem ? invalidScreen({ outcome: 'nothing' }, { name: 'Big', reason: 'The screen is too large.' }).text : '';
     assert.equal(store.chatMessages()[1]!.text, ['Here.', inChat].filter(Boolean).join('\n\n'));
-    await act('assistant.prompt', { prompt: 'a screen' });
-    assert.equal(statusOf(surfaces).includes('too large'), problem !== '');
-    if (problem) assert.ok(statusOf(surfaces).includes(message));
-
     store.addChatMessage({ role: 'assistant', text: 'x', time: new Date().toISOString(), screen: { title: 'Big', components: components as never } });
     let applied: boolean | undefined;
     await runtime.dispatch({ name: 'chat.saveScreen', context: { message: store.chatMessages().length - 1, name: 'Big' } }, (result) => (applied = result));
@@ -147,8 +136,8 @@ test('a list of a generated screen says when its view hides every row, and not w
       { id: 'root', component, ...(column ? { title: 'Waiting' } : {}), children: { path: '/specs', componentId: 'row' }, view: { filter: { field: 'title', op: 'eq', value: 'none such' } } },
       { id: 'row', component: 'Text', text: { '@path': 'title' } },
     ];
-    const { store, surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'ok', operations: [{ op: 'showSurface', components }] }]) });
-    await act('assistant.prompt', { prompt: 'a screen' });
+    const { store, surfaces, dashboard } = workspace();
+    dashboard.showGenerated(components as never);
     const id = generatedOf(surfaces)[0]!;
     const shown = (): string => renderMarkdown(surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === id)!).markdown;
     assert.doesNotMatch(shown(), /The view hides/);
@@ -164,10 +153,8 @@ test('a screen may not set hiddenText itself', async () => {
   const components = [{ id: 'root', component: 'Text', text: 'x', hiddenText: 'y' }];
   const problem = '"root" sets `hiddenText`, which only agent-mut sets';
   assert.deepEqual(screenProblems(components), [problem]);
-  const { surfaces, dashboard, act } = workspace({ llm: new FakeLlm([{ reply: 'ok', operations: [{ op: 'showSurface', components }] }]) });
-  await act('assistant.prompt', { prompt: 'a screen' });
-  const shown = invalidScreen({ outcome: 'nothing' }, { reason: 'A part of the screen has a setting that only agent-mut may set.' }).text;
-  assert.ok(statusOf(surfaces).includes(shown), statusOf(surfaces));
+  const { surfaces, dashboard } = workspace();
+  assert.throws(() => dashboard.showGenerated(components as never), /only agent-mut sets/);
   assert.deepEqual(generatedOf(surfaces), []);
   assert.throws(() => dashboard.views.save({ name: 'Hidden', source: 'ask', components: components as never }), /only agent-mut sets/);
 });
@@ -177,9 +164,9 @@ test('a list at the root of a generated screen with a view shows the rows its vi
     { id: 'root', component: 'List', children: { path: '/specs', componentId: 'row' }, view: { filter: { field: 'title', op: 'eq', value: 'Login' } } },
     { id: 'row', component: 'Text', text: { '@path': 'title' } },
   ];
-  const { store, surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'ok', operations: [{ op: 'showSurface', components }] }]) });
+  const { store, surfaces, dashboard } = workspace();
   store.createSpec({ title: 'Login' });
-  await act('assistant.prompt', { prompt: 'a screen' });
+  dashboard.showGenerated(components as never);
   const id = generatedOf(surfaces)[0]!;
   assert.match(renderMarkdown(surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === id)!).markdown, /- Login/);
 });

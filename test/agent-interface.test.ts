@@ -99,10 +99,3 @@ test("an agent's panel is closed also when its owner gives no answer", async () 
   assert.equal(surfaces.has(surfaceId), false);
   assert.deepEqual(results, [true]);
 });
-
-test('the assistant still opens a generated panel through the validator', async () => {
-  const llm = new FakeLlm([{ reply: 'ok', operations: [{ op: 'showSurface', components: [{ id: 'root', component: 'Html', html: 'x' }] }] }]);
-  const { surfaces, act } = workspace({ llm });
-  await act('assistant.prompt', { prompt: 'show' });
-  assert.ok(!surfaces.ids().some((id) => id.startsWith('gen_')));
-});

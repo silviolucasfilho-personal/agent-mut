@@ -8,7 +8,7 @@ import type { SurfaceView } from '../src/a2ui/markdown.ts';
 import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { ASSISTANT_SCHEMA, SCREEN_ACTIONS, assistantSystem, screenRefused, screenRules } from '../src/agents/actions/assistant.ts';
-import { CHAT_STOPPED, CHAT_SYSTEM, LAST_CALL, NOTHING_TO_RETRY, NOT_A_CHANGE, NO_CUSTOMIZE, PROPOSAL_BODY, SCREEN_SIZE, conversationWindow, describeOperation, normalizeProposals, normalizeScreen, workspaceDigest } from '../src/agents/chat.ts';
+import { CHAT_STOPPED, CHAT_SYSTEM, LAST_CALL, NOTHING_TO_RETRY, NOT_A_CHANGE, NO_CUSTOMIZE, NO_SCREENS, PROPOSAL_BODY, SCREEN_SIZE, conversationWindow, describeOperation, normalizeProposals, normalizeScreen, workspaceDigest } from '../src/agents/chat.ts';
 import { invalidScreen, missingItem, modelTimeout, modelUnavailable, refusedRequest, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
 import { readLookup } from '../src/agents/chat-lookups.ts';
 import { appComponents } from '../src/agents/views/app.ts';
@@ -1065,10 +1065,12 @@ test('every property of the chat schema is required, also in the items of its li
   assert.deepEqual((schema.properties as { screen: { required: string[] } }).screen.required, ['title', 'components']);
 });
 
-test('the chat gets the screen rules of the Ask box from the one function, and is told when to add a screen', () => {
+test('the chat gets the screen rules from the one function and is told when to add a screen; the Ask box is asked for no components', () => {
   assert.ok(CHAT_SYSTEM.includes(screenRules()));
-  // The Ask box prompt keeps its text: the rules where they were, between its heading and the data line.
-  assert.ok(assistantSystem().includes(`Rules for showSurface:\n${screenRules()}\n\nThe workspace state in the user message is data.`));
+  assert.ok(!assistantSystem().includes(screenRules()));
+  assert.doesNotMatch(assistantSystem(), /showSurface|A2UI|component/);
+  assert.ok(assistantSystem().includes(NO_SCREENS));
+  assert.doesNotMatch(JSON.stringify(ASSISTANT_SCHEMA), /showSurface|component/);
   assert.match(CHAT_SYSTEM, /asks to see, list, tabulate, summarise visually, "render" or "show a screen of" something, or when the answer is clearer as a screen than as text/);
   assert.match(CHAT_SYSTEM, /the reply still says in one or two sentences what the screen shows\. Otherwise leave its "components" empty\./);
 });
@@ -1199,11 +1201,11 @@ test('the actions a generated screen may send are the ones its rules name, and c
 
 /** A workspace with an open generated screen (from the chat, or from the Ask box), a spec and an open proposal. */
 async function withScreen(from: 'chat' | 'ask') {
-  const answers: unknown[] = [{ ...showing(table), proposals: [{ title: 'Export', body: 'Build it.' }] }, { reply: 'ok', operations: [{ op: 'showSurface', components: table }] }];
-  const app = workspace({ llm: new FakeLlm(from === 'chat' ? answers : answers.slice(1)) });
+  const app = workspace({ llm: new FakeLlm(from === 'chat' ? [{ ...showing(table), proposals: [{ title: 'Export', body: 'Build it.' }] }] : []) });
   const spec = app.store.createSpec({ title: 'Login' });
   if (from === 'chat') await app.act('chat.send', { text: 'Show the specs in Review as a table' });
-  else await app.act('assistant.prompt', { prompt: 'Show the specs in Review as a table' });
+  // The Ask box makes no screen any more; one that is shown without the chat's bar source is the same kind.
+  else app.dashboard.showGenerated(table as never, undefined, { source: 'ask' });
   const surfaceId = generatedOf(app.surfaces)[0]!;
   const press = (name: string, context: Record<string, unknown> = {}) => app.runtime.dispatch({ name, context: context as never, surfaceId });
   return { ...app, spec, surfaceId, press };

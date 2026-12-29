@@ -1,5 +1,5 @@
-// The rules of a generated screen (one opened by `dashboard.showGenerated` without an owner: the Ask box's
-// `showSurface` and the chat's `screen`): what the model is told, and the actions its buttons may send. Both live
+// The rules of a generated screen (one opened by `dashboard.showGenerated` without an owner: the chat's
+// `screen` and a saved screen): what the model is told, and the actions its buttons may send. Both live
 // here, so that the prompt and the check in `Runtime.run` name the same list. A leaf module: `runtime.ts` imports
 // it, and it imports nothing from the agents.
 
@@ -55,7 +55,7 @@ export function screenActionProblems(components: unknown): string[] {
 
 /**
  * The rules of a generated screen: the catalog, the data model of a generated panel and the actions its buttons may
- * send. The Ask box (for `showSurface`) and the chat (for its `screen`) both give these to the model.
+ * send. The chat (for its `screen`) gives these to the model.
  */
 export function screenRules(): string {
   return [

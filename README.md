@@ -648,7 +648,7 @@ agent-mut render --data /chat                           # the conversation: {mes
   screen, but it generates no screen; a request that only a new screen could meet is answered "Screens can no
   longer be made. Nothing was changed.", with nothing else kept of that answer, also on *Try again*. `agent-mut chat` prints such a proposal with its state and the
   `agent-mut act chat.accept` command that applies it. The one action that still applies at once, with no
-  proposal, is `agent-mut act assistant.prompt` (a command-line and API path, which can still generate a screen;
+  proposal, is `agent-mut act assistant.prompt` (a command-line and API path, which generates no screen either;
   the header field does not use it).
   An applied flow change names the Flow tab in text only. Stop, history and saved-screen
   buttons of the same spec are not built yet.
@@ -701,11 +701,11 @@ When you ask it to see, list, tabulate or summarise visually
 something, or when the answer is clearer as a screen than as text, the answer brings A2UI
 components with a title, and the screen opens at once over the board (the panel's answering
 line is its progress; there is no full-screen loader). The reply still says in a sentence or
-two what the screen shows. The model gets the same rules as `assistant.prompt`: the catalog, the data
+two what the screen shows. The model gets these rules: the catalog, the data
 model of a generated panel and the actions its buttons may send (`spec.open`, `sync.run`,
 `settings.save`); the screen goes through the same path, so a screen changes
-nothing by itself: changes come only as proposals with **Apply**. This limit is checked: a generated screen of the chat or
-of `assistant.prompt` may send only these three actions and `surface.close` (closing it), besides `screens.save` from the *Save
+nothing by itself: changes come only as proposals with **Apply**. This limit is checked: a generated screen of the chat
+may send only these three actions and `surface.close` (closing it), besides `screens.save` from the *Save
 screen* button that agent-mut adds under it (see *Saved screens*). Any other action from
 it changes nothing, is logged in the activity log, and the status line says "This screen may not
 send the action "…"." Screens of agents you built are not limited this way: their actions go to
@@ -717,7 +717,7 @@ without a screen it answers "The screen was not found." with why and what to do 
 its title is cut to 80 characters ("Generated screen" when empty). An answer that names lookups
 is read on, and its screen is ignored like its reply.
 
-**One check for every generated screen.** The chat, `assistant.prompt`, *Save screen* and reopening a
+**One check for every generated screen.** The chat, *Save screen* and reopening a
 saved screen check the same things: the catalog (component names, properties, references and `root`), at most 60,000
 characters of components as JSON, no id that starts with `sys_`, only the actions above, and that every binding's path is
 in the data the screen gets (an empty value is fine, and so is a new path that an input of the screen writes; inside a
@@ -725,7 +725,7 @@ list row the path must be in at least one row, and is not checked without rows).
 screen could not be built: too large.". In the chat the reply is kept and followed by the chat's failure message, which gives
 the reason in plain words (see *Chat*).
 
-A screen made by `assistant.prompt` or the chat may also carry a **view** on a List, Row or Column that lists `/specs`: a
+A screen made by the chat may also carry a **view** on a List, Row or Column that lists `/specs`: a
 filter, a sort and a limit over the fields of a spec (`column`, `title`, `issue`, `shared`, `humanNeeded`,
 `agentWorking`, `dependencyCount`, `dependentCount`, `inCycle`, `cost`, `iteration`, `updatedAt`, `archived`). Only the
 matching rows are shown, in the order of the view, and they follow the specs. There is no code or regular expression. A
@@ -767,7 +767,7 @@ agent-mut act chat.delete '{"id":"20261219-101500","confirm":true}'
 
 ## Saved screens
 
-Use the model to design a screen once, then keep it. Under every screen that `assistant.prompt`, `agent-mut chat` or
+Use the model to design a screen once, then keep it. Under every screen that `agent-mut chat` or
 `act chat.send` generates (the chat in the browser generates none) there is
 a field *Save as* and a **Save screen** button: type a name and press it. The name is trimmed, required, at most 60
 characters, and unique with case ignored ("specs table" and "Specs table" are the same name); an empty, too long or
@@ -1955,7 +1955,7 @@ src/agents/actions/sync.ts         the sync agent: sync with GitHub, automatic s
 src/agents/actions/activity.ts     the activity agent: the filter and *Show more* of the Activity tab
 src/agents/actions/insights.ts     the insights agent: the period of the Insights tab
 src/agents/actions/settings.ts     the settings agent (provider and model of the Ask box) and the surface agent
-src/agents/actions/assistant.ts    the assistant agent behind the Ask box: operations and generated panels
+src/agents/actions/assistant.ts    the assistant agent behind the Ask box: operations
 src/agents/actions/screen.ts       the rules of a generated screen and the actions its buttons may send
 src/agents/actions/screens.ts      the screens agent: save a generated screen, open, rename and delete saved screens
 src/core/views.ts                  the saved screens in `.agent-mut/views/screens/`: names, atomic writes, checks on every read
