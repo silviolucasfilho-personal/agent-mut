@@ -187,10 +187,6 @@ Generated from `agent-mut actions`. A field marked * is required.
 | `run.start` | Starts a run: the agents work through the board on their own. | `maxSpecs`: a whole number from 1 to 1000000 or a string; `maxRounds`: a whole number from 1 to 1000000 or a string; `maxParallelBuilds`: a whole number from 1 to 1000000 or a string |
 | `run.status` | Tells where the run is. | none |
 | `run.stop` | Stops the run that is going. | none |
-| `screens.delete` | Deletes a saved screen; without `confirm: true` it only asks. | `id*`: a non-empty string; `confirm`: true or false |
-| `screens.keep` | Cancels a delete that waits for a confirmation. | none |
-| `screens.open` | Opens a saved screen. | `id*`: a non-empty string |
-| `screens.rename` | Renames a saved screen. | `id*`: a non-empty string; `name*`: a non-empty string |
 | `settings.open` | Opens the Settings panel. | none |
 | `settings.save` | Chooses the provider and model of the Ask box and agent drafts on this machine. | `harness*`: one of "claude", "anthropic-api" or a list, each item one of "claude", "anthropic-api"; `model`: a string |
 | `spec.answer` | Records the answers to the questions of a spec that waits for a person and clears its mark. | `id*`: a non-empty string; `answers`: an object |
