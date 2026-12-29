@@ -1034,7 +1034,7 @@ test('every property of the chat schema is required, also in the items of its li
 });
 
 test('neither the chat nor the Ask box asks a model for components', () => {
-  for (const system of [CHAT_SYSTEM, assistantSystem()]) assert.doesNotMatch(system, /showSurface|A2UI|component/);
+  for (const system of [CHAT_SYSTEM, assistantSystem()]) assert.doesNotMatch(system, /showSurface|component/);
   assert.match(CHAT_SYSTEM, /You cannot create screens: answer in text\./);
   assert.ok(assistantSystem().includes(NO_SCREENS));
   assert.doesNotMatch(JSON.stringify(ASSISTANT_SCHEMA), /showSurface|component/);

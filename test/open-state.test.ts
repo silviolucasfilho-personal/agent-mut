@@ -18,7 +18,7 @@ import { Store } from '../src/core/store.ts';
 import { noopLangfuse } from '../src/langfuse.ts';
 import type { TraceReads } from '../src/langfuse-commands.ts';
 import { createTools } from '../src/mcp/tools.ts';
-import { OLD_SNAPSHOT } from '../src/old-client.ts';
+import { OLD_PATHS, OLD_SNAPSHOT } from '../src/old-client.ts';
 import { createApp } from '../src/server.ts';
 import { anyProgram, FakeLlm, tempProject } from './helpers.ts';
 import { renderFixture } from './render-fixture.ts';
@@ -126,7 +126,7 @@ test('an unmarked request for the dependency picker goes by the spec that is ope
   assert.ok((await toggle())?.includes(PANEL_NOT_OPEN));
 });
 
-test('the command line and MCP request no /a2ui/ path', async (t) => {
+test('the command line and MCP request no old path of a running app', async (t) => {
   const { dir, port, running } = await workspace(t);
   const urls: string[] = [];
   running.server.on('request', (request) => urls.push(request.url ?? ''));
@@ -137,7 +137,7 @@ test('the command line and MCP request no /a2ui/ path', async (t) => {
   await tools.call('agent_mut_render', {}, 'cli');
   await tools.call('agent_mut_spec_new', { title: 'Three' }, 'cli');
 
-  assert.deepEqual(urls.filter((url) => url.startsWith('/a2ui/')), []);
+  assert.deepEqual(urls.filter((url) => OLD_PATHS.has(url.split('?')[0]!)), []);
   assert.ok(urls.includes('/api/snapshot?view=1'), urls.join('\n'));
   assert.ok(urls.includes('/api/message?wait=1&origin=cli'), urls.join('\n'));
   // The commands did reach the workspace.

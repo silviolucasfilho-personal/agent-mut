@@ -6,7 +6,7 @@ Langfuse, the trace tree, the run report, the spec panel and the archive confirm
 The spec panel and its confirmation (`web/spec-panel.js`, part 3c2 of #449) read the `spec` area and send their actions
 with the host mark and `context.id`. A spec that is deleted, or archived while shown, closes the panel with the
 not-found message, unless something of it is typed or picked and not saved; one that was archived when the panel opened
-is shown, as the renderer's editor does.
+is shown.
 
 The server still keeps its own copy of the open `spec_editor` and `spec_answers`, which the browser does not read: automatic sync
 and unmarked requests read them (see *What still reads the server's copy of the open spec*). The host keeps them in step
@@ -26,7 +26,7 @@ The header's Ask box sends `chat.send` with `from: "header"` and the host mark. 
 
 ## Opening a second panel
 
-Recorded from the surfaces as the renderer drew them; the host does the same.
+Recorded before the panel host was built; the host does the same.
 
 | Already open | Opened | Result |
 |---|---|---|
@@ -34,8 +34,8 @@ Recorded from the surfaces as the renderer drew them; the host does the same.
 | docked chat (wide window) | another panel | the panel is a modal over the page, the chat stays beside the board |
 | a panel | the same panel again | replaces it, on top |
 
-Only the chat docks; the host's other panels are always modal. Escape closes the topmost modal only. The renderer's
-panels had no Tab trap and no focus return; the host's panels have both.
+Only the chat docks; the host's other panels are always modal. Escape closes the topmost modal only. The host's panels
+have a Tab trap and return the focus.
 
 The host shows the chat (part 3d, `chatPanel` of `web/chat-input.js`) and can dock it. Docked,
 it is in the column beside the board, is no modal, and has *Resize chat* (a separator: drag it, or Left and Right for

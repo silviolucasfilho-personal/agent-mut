@@ -29,7 +29,9 @@ const SHOW_SCREEN = new RegExp(`${ASKING}(show|display|render|draw|give)${A_SCRE
 // request ends at the screen, or says what it shows.
 const MAKE_SCREEN = new RegExp(`${ASKING}(make|create|generate|build|design)${A_SCREEN}${String.raw`(\s+(of|with|showing|listing|that\s+(shows|lists))\b|\s*[.!?]?$)`}`, 'i');
 const AS_SCREEN = new RegExp(`${ASKING}${String.raw`(show|display|render|list|summari[sz]e|visuali[sz]e)\b[^?\n]*\bas\s+a\s+(screen|dashboard)\s*[.!?]?$`}`, 'i');
-const OPEN_SAVED = new RegExp(`${ASKING}${String.raw`(open|reopen|show|load|display)(\s+me)?(\s+(my|the|a|our|that))?\s+saved\s+(screen|dashboard)s?(?![\w-])`}`, 'i');
+// Only "this", "that" or "it" before "as a screen", so that "save the settings as a screen" is none.
+const SAVE_AS_SCREEN = new RegExp(`${ASKING}${String.raw`save\s+(this|that|it)\s+as\s+(a|another)\s+(new\s+)?(screen|dashboard)\s*[.!?]?$`}`, 'i');
+const OPEN_SAVED =new RegExp(`${ASKING}${String.raw`(open|reopen|show|load|display)(\s+me)?(\s+(my|the|a|our|that))?\s+saved\s+(screen|dashboard)s?(?![\w-])`}`, 'i');
 
 /**
  * Whether a message asks to customize a screen or a panel: "customize this screen", "customize the board" or
@@ -39,10 +41,10 @@ const OPEN_SAVED = new RegExp(`${ASKING}${String.raw`(open|reopen|show|load|disp
 export const isCustomizeRequest = (text: string): boolean => [BARE_CUSTOMIZE, CUSTOMIZE_VERB, DATA_REQUEST, NAMED_CUSTOMIZE].some((pattern) => pattern.test(text.trim()));
 
 /**
- * Whether a message asks for a screen: "show me a dashboard", "make a screen of the blocked specs" or "show the specs
- * as a screen". A message that only mentions a screen is none.
+ * Whether a message asks for a screen: "show me a dashboard", "make a screen of the blocked specs", "show the specs
+ * as a screen" or "save this as a screen". A message that only mentions a screen is none.
  */
-export const isScreenRequest = (text: string): boolean => [SHOW_SCREEN, MAKE_SCREEN, AS_SCREEN].some((pattern) => pattern.test(text.trim()));
+export const isScreenRequest = (text: string): boolean => [SHOW_SCREEN, MAKE_SCREEN, AS_SCREEN, SAVE_AS_SCREEN].some((pattern) => pattern.test(text.trim()));
 
 /** Whether a message asks to open a saved screen: "open my saved screen" or "show the saved screens". */
 export const isSavedScreenRequest = (text: string): boolean => OPEN_SAVED.test(text.trim());

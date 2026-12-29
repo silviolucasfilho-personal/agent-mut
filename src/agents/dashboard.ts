@@ -80,7 +80,7 @@ export class Dashboard {
   private deps: EditorDeps = { sel: [], picker: DEFAULT_DEP_PICKER };
   /** The spec whose answer form is open. */
   private answering: string | undefined;
-  /** Generations that are running now; the renderer shows one loader while this is above zero. */
+  /** Generations that are running now; the page shows one loader while this is above zero. */
   private generating = 0;
   /** Whether the user is an admin; unknown counts as a member. */
   private admin = false;
@@ -99,7 +99,7 @@ export class Dashboard {
   private insightsPeriod: Period = DEFAULT_PERIOD;
   /** The workspace clock, in ms: the end of the Insights period. Tests set a fixed one. */
   clock: () => number = Date.now;
-  /** The tab the renderer says is open; the chat sends it with a message. Unknown until the renderer reports it. */
+  /** The tab the page says is open; the chat sends it with a message. Unknown until the page reports it. */
   private viewingTab: string | undefined;
   /** Whether the context chip was removed for the message being written; it is back after that message is sent. */
   /** The windows that removed the chip for the message they are writing; '' is everything but a browser window. */
@@ -471,7 +471,7 @@ export class Dashboard {
     this.panelListener(['header']);
   }
 
-  /** The actions that run now, by id; the renderer shows a pill for each one that runs 300 ms or more. */
+  /** The actions that run now, by id; the page shows a pill for each one that runs 300 ms or more. */
   private readonly actions = new Map<number, { id: number; name: string; startedAt: number }>();
   private actionCount = 0;
 
@@ -829,13 +829,13 @@ export class Dashboard {
     if (this.state.has(CHAT_SURFACE)) this.state.set(CHAT_SURFACE, '/chat', this.chatPanelData());
   }
 
-  // The chat's context: the tab the renderer reports and the spec whose editor is open.
+  // The chat's context: the tab the page reports and the spec whose editor is open.
 
   /** Records the tab that is open now (a title from `TAB_TITLES`); the context chip follows. */
   setViewingTab(tab: string): void {
     if (!TAB_TITLES.includes(tab)) throw new Refusal('That is not a tab.');
     this.viewingTab = tab;
-    // The renderer reports a tab when it is opened: the files are read then.
+    // The page reports a tab when it is opened: the files are read then.
     if (tab === 'Files') this.showFiles();
     this.refreshChatContext();
   }

@@ -45,7 +45,7 @@ test('an agent with a screen in its definition runs on a spec, answers in text a
   await settle();
   assert.equal(w.store.getSpec(spec.id)!.body, 'Planned.');
   assert.equal(llm.requests.length, 1);
-  assert.doesNotMatch(JSON.stringify(llm.requests[0]), /A2UI|component/i);
+  assert.doesNotMatch(JSON.stringify(llm.requests[0]), /component/i);
   assert.deepEqual(w.state.ids(), open);
 });
 

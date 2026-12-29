@@ -678,11 +678,11 @@ agent-mut act chat.dismiss '{"message":3,"proposal":1}'
 ### Requests for a screen
 
 agent-mut answers in text and proposes changes. A request for a screen in so many words ("show me a dashboard", "make a
-screen of the blocked specs") is answered "Screens can no longer be made. Nothing was changed.", and a request to open a
-saved screen ("open my saved screen") "Saved screens can no longer be opened. Their files are kept on disk. Nothing was
-changed.": in the chat, the Ask box, `agent-mut chat`, `act chat.send`, MCP and `assistant.prompt`, without a model call.
-An answer from an earlier version that had a screen shows only its text, and one that had no text says "Screens are being
-removed, so this answer has nothing to show.".
+screen of the blocked specs", "save this as a screen") is answered "Screens can no longer be made. Nothing was
+changed.", and a request to open a saved screen ("open my saved screen") "Saved screens can no longer be opened. Their
+files are kept on disk. Nothing was changed.": in the chat, the Ask box, `agent-mut chat`, `act chat.send`, MCP and
+`assistant.prompt`, without a model call. In the browser, an answer from an earlier version that had a screen shows only
+its text, and one that had no text says "Screens were removed, so this answer has nothing to show.".
 
 Files that an earlier version wrote in `.agent-mut/views/` stay on this machine as they are: agent-mut never opens,
 changes, shares or deletes them, and an issue labelled `agent-mut:views` is neither read nor written.

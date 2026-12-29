@@ -29,8 +29,8 @@ test('an answer with text shows it, also when it had a screen', () => {
   assert.equal(one!.time, new Date(time).toLocaleTimeString('en-GB'));
 });
 
-test('an answer with only a screen says that screens are being removed', () => {
-  assert.equal(SCREEN_ONLY, 'Screens are being removed, so this answer has nothing to show.');
+test('an answer with only a screen says that screens were removed', () => {
+  assert.equal(SCREEN_ONLY, 'Screens were removed, so this answer has nothing to show.');
   const [screen, empty] = chatView(area({ messages: [message({ text: '  \n', hadScreen: true }), message({ index: 1 })] })).messages;
   assert.deepEqual([screen!.plain, screen!.markdown], [SCREEN_ONLY, '']);
   assert.equal(empty!.plain, '');

@@ -188,7 +188,7 @@ export function createApp(options: {
         store,
         github,
         {
-          // Somebody can only be typing in the editor while a renderer is connected.
+          // Somebody can only be typing in the editor while a browser is connected.
           editing: () => (stream.watched ? dashboard.editingSpec : undefined),
           changed: showAutoSync,
           problem: (text) => dashboard.status(`⚠ ${text}`),

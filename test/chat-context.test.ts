@@ -167,7 +167,7 @@ test('a request for a screen, in the chat, the Ask box or assistant.prompt, gets
   const llm = new NoModelLlm(() => assert.fail('the model was called'));
   const { store, surfaces, runtime, dashboard } = space({ llm });
   const spec = store.createSpec({ title: 'Login' });
-  for (const text of ['Show me a dashboard.', 'Make a screen of the blocked specs', 'Can you show the specs as a screen?']) {
+  for (const text of ['Show me a dashboard.', 'Make a screen of the blocked specs', 'Can you show the specs as a screen?', 'save this as a screen']) {
     for (const context of [{ text }, { text, from: 'header' }] as Array<Record<string, string>>) {
       await runtime.dispatch({ name: 'chat.send', context, host: context.from !== undefined });
       await settle();
@@ -216,7 +216,8 @@ test('every example of the Ask box can still be answered, and both places show t
 });
 
 test('a message that only mentions a screen is not a request for one', () => {
-  for (const text of ['show me a dashboard', 'Please draw another panel', 'give me a screen of the run costs', 'Build a dashboard.', 'list the specs as a dashboard']) assert.equal(isScreenRequest(text), true, text);
+  for (const text of ['show me a dashboard', 'Please draw another panel', 'give me a screen of the run costs', 'Build a dashboard.', 'list the specs as a dashboard', 'Save this as a screen.', 'Can you save it as a new dashboard?']) assert.equal(isScreenRequest(text), true, text);
+  for (const text of ['How do I save this as a screen?', 'save this as a draft', 'save the settings as a screen', 'save this as a screen reader note']) assert.equal(isScreenRequest(text), false, text);
   for (const text of ['What is on this screen?', 'show the settings panel', 'Build a login screen', 'create a screen for the password reset', 'Why did a screen test fail?', 'Show the specs in Review as a table', 'I have an idea: a dashboard']) assert.equal(isScreenRequest(text), false, text);
 });
 

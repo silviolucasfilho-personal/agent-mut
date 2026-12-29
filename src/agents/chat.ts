@@ -630,7 +630,7 @@ export const chatAgent: Agent = {
     },
     // The chip of the message being written: removed for that message only.
     removeContext: (_input, { dashboard, windowId }) => dashboard.removeChatContext(windowId),
-    // The renderer says which tab is open; the chat sends it with each message.
+    // The page says which tab is open; the chat sends it with each message.
     context: (input, { dashboard }) => dashboard.setViewingTab(textOf(input, 'tab', 40)),
     // A suggestion that starts a message instead of sending one ("I have an idea…"): it only fills the field.
     fill: (input, { dashboard }) => dashboard.fillChatInput(typeof input.text === 'string' ? input.text.slice(0, MAX_MESSAGE) : ''),

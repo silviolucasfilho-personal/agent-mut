@@ -2,7 +2,7 @@
 // globals so it can be tested. The texts are those of `chatPanelData` of src/agents/dashboard.ts.
 
 /** What an answer says that has a screen and no text. */
-export const SCREEN_ONLY = 'Screens are being removed, so this answer has nothing to show.';
+export const SCREEN_ONLY = 'Screens were removed, so this answer has nothing to show.';
 /** A copy of `CHAT_ANSWERING` of src/agents/dashboard.ts: the chat answers without a run that names its step. */
 export const ANSWERING = 'agent-mut is answering…';
 export const STOPPED = 'Stopped';

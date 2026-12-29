@@ -223,7 +223,7 @@ export class Runtime {
 
   /**
    * Runs an action. Failures are reported in the interface and the activity log, never thrown.
-   * The action shows in the app's `/pendingActions` until it has finished, so the renderer can show the slow ones.
+   * The action shows in the app's `/pendingActions` until it has finished, so the page can show the slow ones.
    */
   dispatch(
     action: Pick<UserAction, 'name' | 'context'> & { surfaceId?: string; sourceComponentId?: string; windowId?: string; host?: boolean },
