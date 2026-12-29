@@ -152,10 +152,11 @@ the server's copy after a restart, a dependency link and a close, which automati
 The server's copy of what is open is plain state (`src/agents/open-state.ts`), and the dashboard writes to it directly;
 the server's surfaces hold only the components and follow what is set or closed there. The command line and MCP read it
 from `GET /api/snapshot` (`open`: each id with its data, in the order opened) and send their actions to
-`POST /api/message`, whose answer with `?wait=1` holds the action's `result { applied, failure? }`. They request no
-`/a2ui/` path; a workspace that has no `/api/snapshot`, or gives no `open` there, is of an earlier version and they say
-to restart it where they need what it holds. The snapshot's `messages` is only for a command of the version before,
-and holds the screen that says to restart. Automatic sync counts a page connected to `/api/stream`.
+`POST /api/message`, whose answer with `?wait=1` holds the action's `result { applied, failure? }`. A workspace that
+has no `/api/snapshot`, or gives no `open` there, is of an earlier version and they say to restart it where they need
+what it holds. An earlier one is known by its `/api/steps` or, without that path, by its old snapshot
+(`OLD_SNAPSHOT`, `src/old-client.ts`), the only request they make of an old path. The snapshot's `messages` is only
+for a command of the version before, and holds the screen that says to restart. Automatic sync counts a page connected to `/api/stream`.
 
 ## What `agent-mut render` shows
 

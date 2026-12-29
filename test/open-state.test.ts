@@ -2,9 +2,11 @@
 
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +18,7 @@ import { Store } from '../src/core/store.ts';
 import { noopLangfuse } from '../src/langfuse.ts';
 import type { TraceReads } from '../src/langfuse-commands.ts';
 import { createTools } from '../src/mcp/tools.ts';
+import { OLD_SNAPSHOT } from '../src/old-client.ts';
 import { createApp } from '../src/server.ts';
 import { anyProgram, FakeLlm, tempProject } from './helpers.ts';
 import { renderFixture } from './render-fixture.ts';
@@ -142,29 +145,75 @@ test('the command line and MCP request no /a2ui/ path', async (t) => {
   for (const title of ['One', 'Two', 'Three']) assert.ok(titles.includes(title), title);
 });
 
-/** As a workspace of an earlier version answers: its step ledger, and no `/api/snapshot` or `/api/message`. */
-const earlier = (project: string): Server =>
+/** The two kinds of earlier version, by the one path that says whose workspace each is. */
+const EARLIER: Array<[string, string, object]> = [
+  ['with a step ledger', '/api/steps', { entries: [] }],
+  ['without /api/steps', OLD_SNAPSHOT, { messages: [] }],
+];
+
+/** As a workspace of an earlier version answers: that one path, and no `/api/snapshot` or `/api/message`. */
+const earlier = (project: string, path: string, body: object): Server =>
   createServer((request, response) => {
-    if (request.url === '/api/steps') return void response.end(JSON.stringify({ project, entries: [] }));
+    if (request.url === path) return void response.end(JSON.stringify({ project, ...body }));
     response.writeHead(request.method === 'GET' ? 404 : 405);
     response.end('Not found');
   });
 
-test('a command newer than the running app is refused with "restart it", and changes no file', async (t) => {
-  const dir = tempProject();
-  const port = await listen(t, earlier(dir));
-  for (const args of [['status'], ['render'], ['act', 'spec.create', '{"title":"Login"}'], ['spec', 'new', 'Login'], ['sync']]) {
-    const result = await cli(dir, port, args);
-    assert.equal(result.code, 1, args.join(' '));
-    assert.equal(result.stdout, '', args.join(' '));
-    assert.ok(result.stderr.includes(OLDER_WORKSPACE), `${args.join(' ')}: ${result.stderr}`);
-  }
-  assert.deepEqual(new Store(dir).specs(), []);
-});
+/** Every folder and file of the project, each file with its content. */
+const contents = (dir: string): string[][] =>
+  readdirSync(dir, { encoding: 'utf8', recursive: true })
+    .sort()
+    .map((path) => [path, statSync(join(dir, path)).isFile() ? readFileSync(join(dir, path), 'utf8') : '']);
 
-test('an earlier workspace of another project on the port is not this one’s', async (t) => {
-  const port = await listen(t, earlier(tempProject()));
-  const result = await cli(tempProject(), port, ['status']);
-  assert.equal(result.code, 0, result.stderr);
-  assert.match(result.stdout, /^Backlog/);
-});
+for (const [kind, path, body] of EARLIER) {
+  test(`a command newer than the running app (${kind}) is refused with "restart it", and changes no file`, async (t) => {
+    const dir = tempProject();
+    // The running app has made the workspace of the project.
+    new Store(dir).createSpec({ title: 'Kept' });
+    const port = await listen(t, earlier(dir, path, body));
+    const before = contents(dir);
+    const commands = [
+      ['status'],
+      ['render'],
+      ['act', 'spec.create', '{"title":"Login"}'],
+      ['spec', 'new', 'Login'],
+      ['config', 'set', 'budgets', '{"spec":{"modelRuns":30}}'],
+      ['run', 'stop'],
+      ['iteration', 'start', 'One'],
+      ['chat', 'Hello'],
+      ['sync'],
+      ['rebuild'],
+    ];
+    for (const args of commands) {
+      const result = await cli(dir, port, args);
+      assert.equal(result.code, 1, args.join(' '));
+      assert.equal(result.stdout, '', args.join(' '));
+      assert.ok(result.stderr.includes(OLDER_WORKSPACE), `${args.join(' ')}: ${result.stderr}`);
+    }
+    const tools = createTools({ projectDir: dir, port, github: undefined, newLlm: () => new FakeLlm(), apiKeySet: false, langfuse: noopLangfuse, reader: undefined, share: async () => undefined });
+    const made = await tools.call('agent_mut_spec_new', { title: 'Login' }, 'cli');
+    assert.ok(made);
+    assert.equal(made.isError, true);
+    assert.ok(made.content[0]!.text.includes(OLDER_WORKSPACE), made.content[0]!.text);
+    assert.deepEqual(contents(dir), before);
+  });
+
+  test(`doctor says that an earlier workspace (${kind}) is running`, async (t) => {
+    const dir = tempProject();
+    const port = await listen(t, earlier(dir, path, body));
+    const result = await cli(dir, port, ['doctor', '--json']);
+    const checks = JSON.parse(result.stdout) as Array<{ name: string; found: string }>;
+    assert.match(checks.find((check) => check.name === 'workspace')!.found, new RegExp(`^running on port ${port};`), result.stderr);
+  });
+
+  test(`an earlier workspace (${kind}) of another project on the port is not this one’s`, async (t) => {
+    const port = await listen(t, earlier(tempProject(), path, body));
+    const dir = tempProject();
+    const result = await cli(dir, port, ['status']);
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /^Backlog/);
+    const doctor = await cli(dir, port, ['doctor', '--json']);
+    const checks = JSON.parse(doctor.stdout) as Array<{ name: string; found: string }>;
+    assert.match(checks.find((check) => check.name === 'workspace')!.found, /^not running on port/);
+  });
+}

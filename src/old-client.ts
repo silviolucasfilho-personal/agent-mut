@@ -6,7 +6,10 @@ import { olderClient } from './core/failures.ts';
 
 export const OLD_CLIENT = olderClient().text;
 
-export const OLD_PATHS: ReadonlySet<string> = new Set(['/a2ui/message', '/a2ui/snapshot', '/a2ui/stream']);
+/** The snapshot path of an earlier version: the command line also asks it of an app that is too old to have `/api/`. */
+export const OLD_SNAPSHOT = '/a2ui/snapshot';
+
+export const OLD_PATHS: ReadonlySet<string> = new Set(['/a2ui/message', OLD_SNAPSHOT, '/a2ui/stream']);
 
 /**
  * The screen that says to restart, as the messages an earlier command reads from a snapshot. `GET /api/snapshot` gives
@@ -36,7 +39,7 @@ export function refuseOldClient(response: ServerResponse, url: URL, projectDir: 
     response.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
     response.end(body);
   };
-  if (url.pathname === '/a2ui/snapshot') return answer(200, 'application/json', JSON.stringify(oldSnapshot(projectDir, url.searchParams.get('view') === '1')));
+  if (url.pathname === OLD_SNAPSHOT) return answer(200, 'application/json', JSON.stringify(oldSnapshot(projectDir, url.searchParams.get('view') === '1')));
   // An earlier `act` opens the stream first and sends nothing when that fails: it is ended at once, not refused, so
   // that the action is posted and its answer shows the text. A page takes the end for a lost stream and recovers.
   if (url.pathname === '/a2ui/stream') return answer(200, 'text/event-stream', `: ${OLD_CLIENT}\n\n`);
