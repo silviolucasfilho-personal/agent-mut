@@ -165,8 +165,6 @@ const LEFT_OUT: Record<string, string> = {
   'chat.removeContext': SHOWS,
   'chat.context': SHOWS,
   'chat.fill': SHOWS,
-  'chat.saveScreen': 'changes nothing: screens can no longer be made',
-  'chat.screen': 'changes nothing: screens can no longer be made',
 };
 
 test('every action of the registry is run below or left out with a reason', () => {

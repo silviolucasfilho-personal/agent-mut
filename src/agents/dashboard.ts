@@ -1077,7 +1077,7 @@ export class Dashboard {
     return this.openEntry(entry);
   }
 
-  /** Opens a saved screen by name (trimmed, case ignored), as the Ask box, the chat and `render --screen` name it. */
+  /** Opens a saved screen by name (trimmed, case ignored), as the Ask box and the chat name it. */
   openScreenNamed(name: string): ScreenEntry & { surfaceId: string } {
     const entry = this.views.find(name);
     if (!entry) throw noSavedScreen(name.trim().slice(0, 80));

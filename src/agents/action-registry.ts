@@ -196,9 +196,6 @@ export const ACTIONS: Record<string, ActionDef> = {
       role: str('"critic" for a critic, which only reads; anything else for none.'),
       critic: bool('The form\'s toggle for the critic role.'),
       external: bool('agent-mut never starts the agent: a harness session takes its steps (agent_mut_take), and any harness may be named. Not for a critic or a reviewer.'),
-      // Removed: the handler refuses it. It is still listed here because the committed skill file lists it, and a test
-      // compares that file with this registry.
-      interface: { type: 'array', description: 'Refused: screens can no longer be made.' },
       createOnly: { ...bool('Set by the Agents tab\'s New agent form: a name that is taken is refused instead of updating that agent.'), internal: true },
       base,
     },
@@ -255,7 +252,7 @@ export const ACTIONS: Record<string, ActionDef> = {
   'files.open': define('Shows one Markdown file of the project in the Files tab.', { path: text('The path of the file, relative to the project directory.') }, { path: 'README.md' }, ['path']),
 
   // Saved screens.
-  'screens.open': define('Opens a saved screen.', { id: text('The id of the screen, as `agent-mut screens` shows it.') }, { id: 'weekly-review' }, ['id']),
+  'screens.open': define('Opens a saved screen.', { id: text('The id of the screen.') }, { id: 'weekly-review' }, ['id']),
   'screens.rename': define('Renames a saved screen.', { id: text('The id of the screen.'), name: text('The new name.') }, { id: 'weekly-review', name: 'Review' }, ['id', 'name']),
   'screens.delete': define('Deletes a saved screen; without `confirm: true` it only asks.', { id: text('The id of the screen.'), confirm: bool('true to delete.') }, { id: 'weekly-review', confirm: true }, ['id']),
   'screens.keep': define('Cancels a delete that waits for a confirmation.', {}, {}),
@@ -270,14 +267,12 @@ export const ACTIONS: Record<string, ActionDef> = {
   'chat.history': define('Opens or closes the list of earlier conversations.', {}, {}),
   'chat.reopen': define('Opens an earlier conversation.', { id: text('The id of the conversation.') }, { id: 'c1' }, ['id']),
   'chat.delete': define('Deletes a conversation; without `confirm: true` it only asks.', { id: text('The id of the conversation.'), confirm: bool('true to delete.') }, { id: 'c1', confirm: true }, ['id']),
-  'chat.keep': define('Cancels a delete or a name prompt that waits in the chat.', {}, {}),
+  'chat.keep': define('Cancels a delete that waits in the chat.', {}, {}),
   'chat.removeContext': define('Removes the chip of what the user has in view, for the message being written.', {}, {}),
   'chat.context': define('Tells the chat which tab is open.', { tab: str('The name of the tab.') }, { tab: 'Board' }),
-  'chat.saveScreen': define('Saves the screen of an answer; without `name` it asks for one.', { message: int('The index of the message.', 0), name: str('The name of the screen.') }, { message: 1, name: 'Review' }, ['message']),
   'chat.fill': define('Puts a text in the chat field without sending it.', { text: str('The text.') }, { text: 'I have an idea: ' }),
   'chat.accept': define('Adds a proposal of the chat to the workspace (a spec, or a change).', { message: int('The index of the message.', 0), proposal: int('The index of the proposal.', 0), conversation: shownChat }, { message: 1, proposal: 0 }, ['message', 'proposal']),
   'chat.dismiss': define('Dismisses a proposal of the chat.', { message: int('The index of the message.', 0), proposal: int('The index of the proposal.', 0), conversation: shownChat }, { message: 1, proposal: 0 }, ['message', 'proposal']),
-  'chat.screen': define('Opens the screen of an answer again.', { message: int('The index of the message.', 0) }, { message: 1 }, ['message']),
 };
 
 /**

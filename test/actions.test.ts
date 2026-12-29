@@ -183,6 +183,30 @@ test('a removed screen action is refused as unknown and is not listed', async ()
   }
 });
 
+test('the removed screen commands, options and chat actions are refused as unknown and are not listed', async () => {
+  const dir = tempProject();
+  const listed = await cli(dir, ['actions']);
+  assert.equal(listed.code, 0, listed.stderr);
+  const w = workspace();
+  const unknown = refusedRequest({ outcome: 'nothing' }, { unknownAction: true }).text;
+  for (const name of ['chat.screen', 'chat.saveScreen']) {
+    assert.ok(!actionNames().includes(name), name);
+    assert.ok(!listed.stdout.includes(`${name} `), name);
+    await w.act(name, { message: 0 });
+    assert.equal((w.surfaces.data('app') as { status: string }).status, `⚠ ${unknown}`, name);
+    const sent = await cli(dir, ['act', name, '{}']);
+    assert.equal(sent.code, 1, name);
+    assert.ok(sent.stderr.startsWith(unknown), `${name}: ${sent.stderr}`);
+  }
+  const command = await cli(dir, ['screens']);
+  assert.equal(command.code, 1);
+  assert.match(command.stderr, /Unknown command: screens\./);
+  const option = await cli(dir, ['render', '--screen', 'Specs table']);
+  assert.equal(option.code, 1);
+  assert.match(option.stderr, /Unknown option --screen\./);
+  assert.equal(option.stdout, '');
+});
+
 test('the server refuses an input of the wrong shape with the same message, before the handler runs', async () => {
   const w = workspace();
   const status = (): string => (w.surfaces.data('app') as { status: string }).status;

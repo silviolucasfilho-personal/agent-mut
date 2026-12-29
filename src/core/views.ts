@@ -61,10 +61,10 @@ export interface ScreenEntry {
 
 const SAFE_ID = /^[a-z0-9-]+$/;
 
-/** How the Screens tab and `agent-mut screens` name a source. */
+/** How the Screens tab names a source. */
 export const sourceLabel = (source: ScreenSource | ''): string => (source === 'ask' ? 'the Ask box' : source === 'chat' ? 'the chat' : 'unknown');
 
-/** A save time as the Screens tab and `agent-mut screens` show it: `2026-01-01 12:00 UTC`; '' when there is none. */
+/** A save time as the Screens tab shows it: `2026-01-01 12:00 UTC`; '' when there is none. */
 export function savedAtLabel(savedAt: string): string {
   const time = Date.parse(savedAt);
   return Number.isNaN(time) ? '' : `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;

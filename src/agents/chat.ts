@@ -728,9 +728,5 @@ export const chatAgent: Agent = {
       if (store.origin) store.log('chat', `dismissed the proposal "${found.title}"`);
       dashboard.status(`Dismissed "${found.title}".`);
     },
-    // The screen of an answer can no longer be opened or saved. Both stay in the registry only until the committed skill
-    // file, which lists every action, is regenerated without them.
-    saveScreen: (_input, { dashboard }) => dashboard.status(NO_SCREENS),
-    screen: (_input, { dashboard }) => dashboard.status(NO_SCREENS),
   },
 };

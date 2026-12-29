@@ -90,7 +90,6 @@ agent-mut local-paths        list the comments on GitHub that hold a local path 
 agent-mut spec new <title>   create a spec (the body is read from stdin when piped)
 agent-mut status             print the board
 agent-mut render             print the interface as Markdown
-agent-mut screens            list the saved screens (see "Saved screens")
 agent-mut act <action> [json]  send an action, as a button of the interface would
 agent-mut mcp serve [--project <dir>]  an MCP server over stdio (see "MCP server")
 agent-mut mcp install|uninstall [--harness <id>] [--global] [--dry-run]  register that server with the harnesses, or remove it
@@ -137,7 +136,6 @@ their A2UI components):
 agent-mut render                  # everything: header, status, the tabs, open panels
 agent-mut render --tab board      # one tab: board, flow, agents, activity, insights, screens or files
 agent-mut render --file docs/protocol.md   # one Markdown file of the project (see "Files")
-agent-mut render --screen "Specs table"   # one saved screen, with the current data (see "Saved screens")
 agent-mut render --spec 6         # one spec, by issue number (or '#6') or by card id (s3), with its history as a table
 agent-mut render --actions        # also what every button, card and column sends
 agent-mut render --data /flow/columns   # a part of the interface's data, as JSON
@@ -710,11 +708,7 @@ screen* button that agent-mut adds under it (see *Saved screens*). Any other act
 it changes nothing, is logged in the activity log, and the status line says "This screen may not
 send the action "…"."
 
-The screen is kept with the answer, also after a restart, and an *Open screen: …* button (with its title)
-under the answer opens it again (`chat.screen` with the message's index). For a message
-without a screen it answers "The screen was not found." with why and what to do next. At most one screen per answer;
-its title is cut to 80 characters ("Generated screen" when empty). An answer that names lookups
-is read on, and its screen is ignored like its reply.
+A screen that an earlier version kept with an answer cannot be opened or saved; the answer shows its text.
 
 **One check for every generated screen.** The chat, *Save screen* and reopening a
 saved screen check the same things: the catalog (component names, properties, references and `root`), at most 60,000
@@ -734,8 +728,7 @@ after a restart without the model. The screen of a user-built agent cannot carry
 A flow change that the chat or the Ask box proposes keeps the critics and critic rounds that it leaves out (or gives as
 null) for each column; `"critics":[]` removes them. A column that the change leaves without an agent loses its critics.
 
-In `agent-mut render --surface chat`, an answer with a generated screen has **Open screen** and **Save screen**
-(`chat.screen`, `chat.saveScreen`; a name is at most 60 characters, as in the Screens tab). In the browser too, an
+In the browser, an
 answer that opened a saved screen shows **Open "<name>"** and the line "This is a saved screen."
 (`screens.open`, no model call). Under the conversation, up to three saved screens (the most recently opened or saved
 first; after a restart the newest saved first) are buttons that open them without sending anything to the model; with no
@@ -756,9 +749,7 @@ reopens it (`chat.reopen`), and it can be continued. *Delete* asks first (*Delet
 has `/history`.
 
 ```sh
-agent-mut chat "Show the specs in Review as a table"   # prints the reply and "Screen: <title>"
-agent-mut act chat.screen '{"message":3}'               # opens the screen of message 3 again
-agent-mut act chat.saveScreen '{"message":3,"name":"Specs table"}'   # saves it (without "name" it only asks for one)
+agent-mut chat "What is in Review?"                     # prints the reply
 agent-mut act chat.history                              # opens or closes the History list
 agent-mut act chat.reopen '{"id":"20261219-101500"}'    # continues an earlier conversation
 agent-mut act chat.delete '{"id":"20261219-101500","confirm":true}'
@@ -802,13 +793,9 @@ screen that is open closes it).
 - **A view that hides everything says so**, on a list of a generated or saved screen: "The view hides all 3 items.".
 
 ```sh
-agent-mut screens                               # name, saved at, source; one line each
-agent-mut render --screen "Specs table"         # the saved screen with the current data (name with case ignored)
 agent-mut act screens.open '{"id":"<id>"}'      # also screens.rename {"id","name"}, screens.delete {"id","confirm":true}
 ```
 
-`render --screen` with a name that is not saved prints "The screen "…" was not found. It may have been removed or
-renamed, or it was never there. Nothing was changed. Look at what is there now and try again." and exits with 1.
 When `assistant.prompt` cannot open a screen, the status line shows that failure instead of the reply, and it names what the
 rest of the request changed.
 

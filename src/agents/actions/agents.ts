@@ -114,8 +114,7 @@ export function saveAgent(context: Context, input: unknown, tools: Tool[] = []):
  */
 function refuseInterface(input: unknown): void {
   if (!isRecord(input) || !('interface' in input)) return;
-  const { interface: _listed, ...properties } = ACTIONS['agent.save']!.input.properties!;
-  const fields = { type: 'object' as const, properties, additionalProperties: false };
+  const fields = { type: 'object' as const, properties: ACTIONS['agent.save']!.input.properties!, additionalProperties: false };
   throw new Error(refusalMessage('agent.save', validate(fields, { interface: input.interface }, '', false)));
 }
 

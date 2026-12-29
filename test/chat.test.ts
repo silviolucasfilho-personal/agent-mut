@@ -1072,21 +1072,6 @@ test('an old message that had a screen shows only its text: no button, nothing o
   assert.deepEqual(generatedOf(surfaces), []);
 });
 
-test('chat.screen and chat.saveScreen of an old message give the standard answer: nothing is opened, saved or added', async () => {
-  const llm = new FakeLlm();
-  const { store, surfaces, dashboard, act } = workspace({ llm });
-  store.addChatMessage({ role: 'assistant', text: 'x', time: '2026-01-01T00:00:00.000Z', screen: { title: 'Specs', components: table as never } });
-  for (const [name, context] of [['chat.screen', { message: 0 }], ['chat.saveScreen', { message: 0, name: 'Mine' }]] as const) {
-    dashboard.status('');
-    await act(name, context);
-    assert.equal(statusOf(surfaces), NO_SCREENS, name);
-  }
-  assert.deepEqual(generatedOf(surfaces), []);
-  assert.deepEqual(dashboard.views.list(), []);
-  assert.equal(store.chatMessages().length, 1);
-  assert.equal(llm.requests.length, 0);
-});
-
 // The actions of a generated screen, such as a saved one, are limited to a list.
 
 test('the actions a generated screen may send are its buttons, and closing', () => {
