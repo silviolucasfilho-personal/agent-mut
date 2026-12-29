@@ -143,8 +143,8 @@ test('boardData filters only the closing column and leaves the store unchanged',
 });
 
 test('the spec.doneFilter action takes a string or a one-item list and rejects an invalid mode', async () => {
-  const { surfaces, act } = workspace();
-  const data = (): { doneFilter: string[]; status: string } => surfaces.data('app') as never;
+  const { state, act } = workspace();
+  const data = (): { doneFilter: string[]; status: string } => state.data('app') as never;
   assert.deepEqual(data().doneFilter, ['default']);
   await act('spec.doneFilter', { mode: 'all' });
   assert.deepEqual(data().doneFilter, ['all']);

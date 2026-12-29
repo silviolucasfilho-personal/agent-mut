@@ -765,7 +765,7 @@ export function workspace(options: { llm?: Llm; github?: GitHub; dir?: string; l
   );
   dashboard.start();
   const act = (name: string, context: Record<string, unknown> = {}) => runtime.dispatch({ name, context: context as never });
-  return { store, surfaces, dashboard, runtime, act };
+  return { store, surfaces, state: surfaces.state, dashboard, runtime, act };
 }
 
 // Taken when this module loads, so that a test that mocks the timers does not change how settle() and until() wait.

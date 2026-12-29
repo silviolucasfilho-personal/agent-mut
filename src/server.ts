@@ -20,6 +20,7 @@ import { builtinAgents, changeSpec } from './agents/builtin.ts';
 import type { Bus } from './bus/bus.ts';
 import { describeAssistant, effectiveAssistant } from './agents/assistant-setting.ts';
 import { Dashboard } from './agents/dashboard.ts';
+import type { OpenState } from './agents/open-state.ts';
 import type { ProgramLookup } from './agents/harness.ts';
 import type { Llm } from './agents/llm.ts';
 import { Runtime, langfuseOf } from './agents/runtime.ts';
@@ -68,6 +69,8 @@ export interface App {
   server: Server;
   runtime: Runtime;
   surfaces: Surfaces;
+  /** What is open, as plain state. */
+  state: OpenState;
   /** The state of the interface as it is now, for the Markdown view (`src/markdown/`). */
   view(): InterfaceState;
 }
@@ -283,7 +286,7 @@ export function createApp(options: {
         const asked = url.searchParams.get('view') === '1';
         // As an area does: what another process wrote is read first.
         if (asked) store.readChanges();
-        return send(response, 200, JSON.stringify({ project: store.projectDir, ...state, open: surfaces.state.all(), messages: restartMessages(), ...(asked ? { view: view() } : {}) }));
+        return send(response, 200, JSON.stringify({ project: store.projectDir, ...state, open: dashboard.state.all(), messages: restartMessages(), ...(asked ? { view: view() } : {}) }));
       }
 
       if (request.method === 'GET' && url.pathname === '/api/state') {
@@ -438,5 +441,5 @@ export function createApp(options: {
     void langfuseOf(runtime.context).flush();
   });
 
-  return { autoSync, server, runtime, surfaces, view };
+  return { autoSync, server, runtime, surfaces, state: dashboard.state, view };
 }

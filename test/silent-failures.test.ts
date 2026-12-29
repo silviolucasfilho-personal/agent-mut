@@ -34,7 +34,7 @@ async function send(runtime: Runtime, name: string, context: Record<string, unkn
   return answers;
 }
 
-const statusOf = (space: Space): unknown => (space.surfaces.data(APP_SURFACE) as { status?: unknown }).status;
+const statusOf = (space: Space): unknown => (space.state.data(APP_SURFACE) as { status?: unknown }).status;
 
 function assertFailure(space: Space, answers: Array<[boolean, string | undefined]>, text: string, applied = false): void {
   assert.deepEqual(answers, [[applied, text]]);
@@ -299,7 +299,7 @@ test('spec.keepMine against an issue that changed again is a refused request, al
 
   const text = refused('The issue of "Mine" changed again. Nothing was written: look at its new text and choose again.');
   assertFailure(space, await send(space.runtime, 'spec.keepMine', { id }), text);
-  assert.equal((space.surfaces.data('spec_editor') as { conflictNote?: string }).conflictNote, text);
+  assert.equal((space.state.data('spec_editor') as { conflictNote?: string }).conflictNote, text);
 });
 
 test('act prints a refusal to stderr once, with the text of its one Activity line, and exits 1', async (t) => {
@@ -340,5 +340,5 @@ test('surface.close of a part that cannot be closed is refused; of a panel that 
   const space = workspace();
   assert.deepEqual(await send(space.runtime, 'surface.close', { surfaceId: 'spec_editor' }), [[true, undefined]]);
   assertFailure(space, await send(space.runtime, 'surface.close', { surfaceId: APP_SURFACE }), refused('This part of the app cannot be closed.'));
-  assert.ok(space.surfaces.has(APP_SURFACE));
+  assert.ok(space.state.has(APP_SURFACE));
 });

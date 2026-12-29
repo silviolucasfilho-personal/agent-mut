@@ -276,8 +276,8 @@ test('saving changed instructions creates a prompt version; push skips agents th
 test('the Agents tab says where the instructions come from', async () => {
   const fake = new RecordingLangfuse();
   fake.prompts.set('agent-mut/spec-writer', { text: 'From Langfuse.', version: 2, type: 'text' });
-  const { store, surfaces, act } = workspace({ llm: new FakeLlm([{ body: 'B', comment: 'c' }]), langfuse: fake });
-  const instructionsOf = (name: string): unknown => ((surfaces.data('app') as { agents: Array<{ name: string; instructions: string }> }).agents.find((a) => a.name === name)?.instructions);
+  const { store, state, act } = workspace({ llm: new FakeLlm([{ body: 'B', comment: 'c' }]), langfuse: fake });
+  const instructionsOf = (name: string): unknown => ((state.data('app') as { agents: Array<{ name: string; instructions: string }> }).agents.find((a) => a.name === name)?.instructions);
   assert.equal(instructionsOf('spec-writer'), 'Instructions: local');
   const spec = store.createSpec({ title: 'Login' });
   await act('spec.move', { card: spec.id, column: 'spec' });
@@ -368,7 +368,7 @@ test('the header shows the content mode when Langfuse is on; the host gave way t
   const fake = new RecordingLangfuse();
   fake.content = 'metadata';
   const app = createApp({ store: new Store(tempProject()), llm: new FakeLlm(), github: undefined, lookup: anyProgram, langfuse: fake });
-  const info = (app.surfaces.data(APP_SURFACE) as { info: string }).info;
+  const info = (app.state.data(APP_SURFACE) as { info: string }).info;
   assert.match(info, / · trace content: metadata$/);
   assert.doesNotMatch(info, /Langfuse: /);
 });

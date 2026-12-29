@@ -14,34 +14,34 @@ async function shared() {
 }
 
 test('archive asks first: cancelling changes nothing', async () => {
-  const { act, store, surfaces, github, id, issue } = await shared();
+  const { act, store, state, github, id, issue } = await shared();
   await act('spec.archive', { id });
-  assert.ok(surfaces.has(ARCHIVE_SURFACE));
+  assert.ok(state.has(ARCHIVE_SURFACE));
   assert.equal(store.getSpec(id)!.archived, undefined);
   await act('surface.close', { surfaceId: ARCHIVE_SURFACE });
-  assert.equal(surfaces.has(ARCHIVE_SURFACE), false);
+  assert.equal(state.has(ARCHIVE_SURFACE), false);
   assert.equal(github.issues.find((i) => i.number === issue)!.state, 'open');
   assert.equal(store.specs().length, 1);
 });
 
 test('a confirmed archive closes the issue as not planned and takes the card off the board', async () => {
-  const { act, store, github, id, issue, surfaces } = await shared();
+  const { act, store, github, id, issue, state } = await shared();
   await act('spec.archive', { id });
   await act('spec.archiveConfirm', { id });
   await settle();
   const remote = github.issues.find((i) => i.number === issue)!;
   assert.equal(remote.state, 'closed');
   assert.equal(remote.stateReason, 'not_planned');
-  assert.equal(surfaces.has(ARCHIVE_SURFACE), false);
+  assert.equal(state.has(ARCHIVE_SURFACE), false);
   assert.deepEqual(store.specs(), []);
   assert.deepEqual(store.archivedSpecs().map((s) => s.id), [id]);
-  const data = surfaces.data('app') as { board: Record<string, unknown[]>; archived: Array<{ id: string }> };
+  const data = state.data('app') as { board: Record<string, unknown[]>; archived: Array<{ id: string }> };
   assert.equal(Object.values(data.board).flat().length, 0);
   assert.deepEqual(data.archived.map((s) => s.id), [id]);
 });
 
 test('restore reopens the issue and puts the card in Backlog', async () => {
-  const { act, store, github, id, issue, surfaces } = await shared();
+  const { act, store, github, id, issue, state } = await shared();
   await act('spec.archiveConfirm', { id });
   await act('spec.restore', { id });
   await settle();
@@ -51,7 +51,7 @@ test('restore reopens the issue and puts the card in Backlog', async () => {
   assert.ok(!remote.labels.includes('flow:build'));
   assert.equal(store.getSpec(id)!.column, 'backlog');
   assert.equal(store.archivedSpecs().length, 0);
-  const data = surfaces.data('app') as { board: Record<string, Array<{ id: string }>>; archived: unknown[] };
+  const data = state.data('app') as { board: Record<string, Array<{ id: string }>>; archived: unknown[] };
   assert.deepEqual(data.board.backlog!.map((c) => c.id), [id]);
   assert.equal(data.archived.length, 0);
 });

@@ -154,7 +154,7 @@ test('every removed Customize action is refused as unknown, is not listed, and t
     assert.ok(!actionNames().includes(name), name);
     assert.ok(!listed.stdout.includes(`${name} `), name);
     await w.act(name, { screen: 'board' });
-    assert.equal((w.surfaces.data('app') as { status: string }).status, `⚠ ${unknown}`, name);
+    assert.equal((w.state.data('app') as { status: string }).status, `⚠ ${unknown}`, name);
     const sent = await cli(dir, ['act', name, '{}']);
     assert.equal(sent.code, 1, name);
     assert.ok(sent.stderr.startsWith(unknown), `${name}: ${sent.stderr}`);
@@ -177,7 +177,7 @@ test('a removed screen action is refused as unknown and is not listed', async ()
     assert.ok(!actionNames().includes(name), name);
     assert.ok(!listed.stdout.includes(`${name} `), name);
     await w.act(name, { surfaceId: 'gen_1', name: 'Mine' });
-    assert.equal((w.surfaces.data('app') as { status: string }).status, `⚠ ${unknown}`, name);
+    assert.equal((w.state.data('app') as { status: string }).status, `⚠ ${unknown}`, name);
     const sent = await cli(dir, ['act', name, '{}']);
     assert.equal(sent.code, 1, name);
     assert.ok(sent.stderr.startsWith(unknown), `${name}: ${sent.stderr}`);
@@ -196,7 +196,7 @@ test('the removed screen commands, options and chat actions are refused as unkno
     assert.ok(!actionNames().includes(name), name);
     assert.ok(!listed.stdout.includes(`${name} `), name);
     await w.act(name, { message: 0 });
-    assert.equal((w.surfaces.data('app') as { status: string }).status, `⚠ ${unknown}`, name);
+    assert.equal((w.state.data('app') as { status: string }).status, `⚠ ${unknown}`, name);
     const sent = await cli(dir, ['act', name, '{}']);
     assert.equal(sent.code, 1, name);
     assert.ok(sent.stderr.startsWith(unknown), `${name}: ${sent.stderr}`);
@@ -213,14 +213,14 @@ test('the removed screen commands, options and chat actions are refused as unkno
   assert.notEqual(tab.code, 0);
   assert.equal(tab.stdout, '');
   await w.act('chat.context', { tab: 'Screens' });
-  assert.match((w.surfaces.data('app') as { status: string }).status, /That is not a tab\./);
+  assert.match((w.state.data('app') as { status: string }).status, /That is not a tab\./);
   const shell = createShell({ el: () => ({}), view: { tab: () => 'Screens' }, hosts: [] });
   assert.equal(shell.active([...TABS]), 0);
 });
 
 test('the server refuses an input of the wrong shape with the same message, before the handler runs', async () => {
   const w = workspace();
-  const status = (): string => (w.surfaces.data('app') as { status: string }).status;
+  const status = (): string => (w.state.data('app') as { status: string }).status;
   // A wrong type: nothing is created, and the status names the field and what was expected.
   await w.act('spec.create', { title: 7 });
   assert.equal(status(), `⚠ ${inputRefusal('spec.create', { title: 7 })}`);
@@ -249,7 +249,7 @@ test('the server checks the shape and leaves the values to the handler, which ke
 
   // The handler's own message for a value, not the registry's.
   const w = workspace();
-  const status = (): string => (w.surfaces.data('app') as { status: string }).status;
+  const status = (): string => (w.state.data('app') as { status: string }).status;
   await w.act('chat.send', { text: '   ' });
   assert.doesNotMatch(status(), /chat\.send was refused|field text/);
   assert.equal(status(), '⚠ The request was refused. Type a message. Nothing was changed. Check what you asked for and try again.');

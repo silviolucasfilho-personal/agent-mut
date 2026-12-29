@@ -200,7 +200,7 @@ function assistantOnApi() {
   const answer = (operation: Record<string, unknown>): void => {
     answers.push(message({ content: [{ type: 'text', text: JSON.stringify({ reply: 'ok', operations: [{ ...blank, ...operation }] }) }] }));
   };
-  const status = (): string => (space.surfaces.data('app') as { status: string }).status;
+  const status = (): string => (space.state.data('app') as { status: string }).status;
   return { ...space, calls, answer, status };
 }
 

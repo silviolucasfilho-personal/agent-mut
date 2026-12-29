@@ -201,7 +201,7 @@ export function createTools(options: ToolOptions): Tools {
     if (!JSON.stringify(args).includes('"@path"')) return args;
     const live = await liveSnapshot(port, projectDir);
     if (live && !live.open) return undefined;
-    const entries = live?.open ?? open().app.surfaces.state.all();
+    const entries = live?.open ?? open().app.state.all();
     const data = entries.find(({ id }) => id === APP_SURFACE)?.data ?? {};
     return resolveRefs(args, data) as JsonObject;
   }
@@ -304,7 +304,7 @@ export function createTools(options: ToolOptions): Tools {
           return result(NO_WORKSPACE, { markdown: NO_WORKSPACE });
         }
         const app = held && busy() ? held.app : createApp({ store: load(), llm: newLlm(), apiKeySet, github, langfuse, reader });
-        shown = { open: app.surfaces.state.all(), view: app.view() };
+        shown = { open: app.state.all(), view: app.view() };
       }
       if (!shown.open || !shown.view) return refused(OLDER_WORKSPACE);
       const surface = input.surface as string | undefined;

@@ -384,7 +384,7 @@ async function tracesPanel(reader: FakeLangfuseReader, connected = true) {
   store.saveSpec({ ...created, issue: 7 });
   const app = createApp({ store, llm: new FakeLlm(), github: undefined, lookup: anyProgram, reader, ...(connected ? { langfuse: new RecordingLangfuse() } : {}) });
   await settle();
-  const traces = () => (app.surfaces.data(EDITOR_SURFACE) as { traces: { state: string; rows: Array<Record<string, string>> } }).traces;
+  const traces = () => (app.state.data(EDITOR_SURFACE) as { traces: { state: string; rows: Array<Record<string, string>> } }).traces;
   const shown = (surfaceId = EDITOR_SURFACE): string => written({ store, dashboard: app.runtime.context.dashboard }, surfaceId);
   const act = (name: string, context: Record<string, unknown>) => app.runtime.dispatch({ name, context: context as never });
   return { store, app, spec: store.getSpec(created.id)!, traces, shown, act, repo: basename(store.projectDir) };
@@ -447,7 +447,7 @@ test('"Show the tree" opens the trace panel: the tree with the root and first le
   await settle();
   await act('spec.tree', { trace: 'b1' });
   type Panel = { tree: { text: string }; trace: { nodes: TreeNode[]; expanded: string[]; selected: string; detail: string } };
-  const panel = (): Panel => app.surfaces.data(TRACE_TREE_SURFACE) as Panel;
+  const panel = (): Panel => app.state.data(TRACE_TREE_SURFACE) as Panel;
   assert.equal(panel().tree.text, '');
   assert.deepEqual(panel().trace.expanded, ['trace:b1', 'b1a', 'lost']);
   assert.deepEqual(
@@ -474,11 +474,11 @@ test('"Show the tree" opens the trace panel: the tree with the root and first le
   assert.match(selected, /cut, 1000 more characters/);
   await act('spec.tree', { trace: 'nope' });
   assert.equal(
-    (app.surfaces.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text,
+    (app.state.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text,
     'The request was refused. There is no trace nope in Langfuse. Nothing was changed. Check what you asked for and try again.',
   );
   await act('surface.close', { surfaceId: TRACE_TREE_SURFACE });
-  assert.equal(app.surfaces.has(TRACE_TREE_SURFACE), false);
+  assert.equal(app.state.has(TRACE_TREE_SURFACE), false);
 });
 
 test('a Langfuse that fails shows one sentence in the Traces section, without the key, and the rest of the panel works', async () => {
@@ -499,20 +499,20 @@ test('a Langfuse that fails shows one sentence in the Traces section, without th
   assert.match(markdown, /\*\*Title:\*\* Login/);
   assert.match(markdown, /Discussion on GitHub/);
   await act('spec.tree', { trace: 't1' });
-  assert.equal((app.surfaces.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text, unreadable);
+  assert.equal((app.state.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text, unreadable);
   // The panel still saves.
   await act('spec.save', { id: spec.id, title: 'Login page', body: 'text', column: [spec.column] });
   assert.equal(store.getSpec(spec.id)!.title, 'Login page');
 });
 
 test('a Langfuse that never answers leaves the panel usable and shows the sentence after the time limit', async () => {
-  const { store, dashboard, surfaces } = workspace();
+  const { store, dashboard, state } = workspace();
   const created = store.createSpec({ title: 'Login' });
   store.saveSpec({ ...created, issue: 7 });
   dashboard.setTraceReads(panelReads(new HangingReader(), () => REPO, 30));
   dashboard.openSpec(created.id);
-  const traces = () => (surfaces.data(EDITOR_SURFACE) as { traces: { state: string } }).traces;
-  assert.ok(surfaces.has(EDITOR_SURFACE));
+  const traces = () => (state.data(EDITOR_SURFACE) as { traces: { state: string } }).traces;
+  assert.ok(state.has(EDITOR_SURFACE));
   assert.equal(traces().state, READING_LANGFUSE);
   await new Promise((resolve) => setTimeout(resolve, 80));
   assert.equal(traces().state, 'Langfuse could not be read. Langfuse is slow to answer (20 seconds). Nothing was changed. Try again.');
@@ -539,13 +539,13 @@ test('no Traces section and no read for a spec without an issue, or while Langfu
 
 test('the activity log keeps the trace id of a step and the Activity tab shows it', async () => {
   const fake = new RecordingLangfuse();
-  const { store, surfaces, runtime } = workspace({ langfuse: fake });
+  const { store, state, runtime } = workspace({ langfuse: fake });
   const spec = store.createSpec({ title: 'Login' });
   const id = await recordStep(runtime.context, spec, 'create-spec', { outcome: 'done', log: { agent: 'spec', message: 'made "Login"' } });
   assert.equal(id, seedTraceId(`${basename(store.projectDir)}:${spec.id}:local:1`));
   assert.equal(store.activity().at(-1)!.traceId, id);
   await settle();
-  const log = (surfaces.data(APP_SURFACE) as { log: { rows: Array<{ line: string }> } }).log.rows;
+  const log = (state.data(APP_SURFACE) as { log: { rows: Array<{ line: string }> } }).log.rows;
   assert.match(log[0]!.line, new RegExp(`\\*\\*spec\\*\\* made "Login" · trace \`${id}\`$`));
 });
 
@@ -559,7 +559,7 @@ test('a stored view of the trace tree hides no observation, also one that would 
     await settle();
     await act('spec.tree', { trace: 'b1' });
     type Panel = { trace: { nodes: TreeNode[]; view?: unknown }; viewLines?: unknown };
-    const panel = app.surfaces.data(TRACE_TREE_SURFACE) as Panel;
+    const panel = app.state.data(TRACE_TREE_SURFACE) as Panel;
     assert.equal(panel.trace.nodes[0]!.children[0]!.children.length, 3, op);
     assert.equal(panel.trace.view, undefined, op);
     assert.equal(panel.viewLines, undefined, op);

@@ -15,7 +15,7 @@ const screen: Component[] = [
 const fields = { name: 'helper', description: 'Helps.', instructions: 'Help.' };
 const stored = { ...fields, tools: [], interface: screen, issue: undefined, dirty: false };
 
-const statusOf = (w: ReturnType<typeof workspace>): string => (w.surfaces.data(APP_SURFACE) as { status: string }).status;
+const statusOf = (w: ReturnType<typeof workspace>): string => (w.state.data(APP_SURFACE) as { status: string }).status;
 
 test('agent.save refuses `interface` as a field it does not have, and saves nothing', async () => {
   const w = workspace();
@@ -28,11 +28,11 @@ test('agent.save refuses `interface` as a field it does not have, and saves noth
 test('a definition with a screen is kept as it is when the agent is saved, and nothing is shown', async () => {
   const w = workspace();
   w.store.saveAgent(stored);
-  const surfaces = w.surfaces.ids();
+  const open = w.state.ids();
   await w.act('agent.save', { ...fields, instructions: 'Help more.' });
   assert.equal(w.store.getAgent('helper')!.instructions, 'Help more.');
   assert.deepEqual(w.store.getAgent('helper')!.interface, screen);
-  assert.deepEqual(w.surfaces.ids(), surfaces);
+  assert.deepEqual(w.state.ids(), open);
 });
 
 test('an agent with a screen in its definition runs on a spec, answers in text and shows no screen', async () => {
@@ -41,13 +41,13 @@ test('an agent with a screen in its definition runs on a spec, answers in text a
   w.store.saveAgent(stored);
   w.store.setFlow({ ...w.store.flow, columns: w.store.flow.columns.map((c) => (c.id === 'plan' ? { ...c, agent: 'helper' } : c)) }, { dirty: true });
   const spec = w.store.createSpec({ title: 'Login', column: 'plan' });
-  const surfaces = w.surfaces.ids();
+  const open = w.state.ids();
   await w.act('spec.run', { id: spec.id });
   await settle();
   assert.equal(w.store.getSpec(spec.id)!.body, 'Planned.');
   assert.equal(llm.requests.length, 1);
   assert.doesNotMatch(JSON.stringify(llm.requests[0]), /A2UI|component/i);
-  assert.deepEqual(w.surfaces.ids(), surfaces);
+  assert.deepEqual(w.state.ids(), open);
 });
 
 test("an action of an agent's former screen is unknown, and asks no model", async (t) => {

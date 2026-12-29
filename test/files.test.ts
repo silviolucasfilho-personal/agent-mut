@@ -82,7 +82,7 @@ type FilesData = { rows: Array<{ path: string }>; empty: string; document: Array
 test('opening the Files tab lists the files; opening one shows it as it is on disk now', async () => {
   const dir = tempProject();
   const w = workspace({ dir });
-  const files = (): FilesData => (w.surfaces.data('app') as { files: FilesData }).files;
+  const files = (): FilesData => (w.state.data('app') as { files: FilesData }).files;
   // A new workspace writes its agents as Markdown files, which the tab lists: without them the project has none.
   rmSync(join(dir, '.agent-mut', 'agents'), { recursive: true });
   await w.act('chat.context', { tab: 'Files' });

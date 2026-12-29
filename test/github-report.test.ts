@@ -105,7 +105,7 @@ test('a choice of a conflict that fails reads the same in the panel and, once, i
     github.editIssue = failWith(printed);
     await space.act('spec.keepMine', { id });
     await settle();
-    assert.equal((space.surfaces.data('spec_editor') as { conflictNote?: string }).conflictNote, standard(printed));
+    assert.equal((space.state.data('spec_editor') as { conflictNote?: string }).conflictNote, standard(printed));
     assertReported(space.store, serverLog, printed, standard(printed), 1);
   }
 });
@@ -119,7 +119,7 @@ test('an archive that could not be shared says so with the standard text', async
     github.ensureLabels = failWith(printed);
     await space.act('spec.archiveConfirm', { id });
     const text = standard(printed, { outcome: 'unknown' });
-    assert.equal((space.surfaces.data('app') as { status: string }).status, `Archived "Login". It was not shared yet. ${text}`);
+    assert.equal((space.state.data('app') as { status: string }).status, `Archived "Login". It was not shared yet. ${text}`);
     assertReported(space.store, serverLog, printed, text, 0);
   }
 });

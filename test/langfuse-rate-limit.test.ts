@@ -182,8 +182,8 @@ function space(reader: FakeLangfuseReader) {
   const created = ws.store.createSpec({ title: 'Login' });
   ws.store.saveSpec({ ...created, issue: 7 });
   type Traces = { state: string; rows: Array<Record<string, string>>; costs?: string; showCosts?: unknown[] };
-  const langfuseTraces = (): Traces => (ws.surfaces.data(LANGFUSE_SURFACE) as { traces: Traces }).traces;
-  const specTraces = (): Traces => (ws.surfaces.data(EDITOR_SURFACE) as { traces: Traces }).traces;
+  const langfuseTraces = (): Traces => (ws.state.data(LANGFUSE_SURFACE) as { traces: Traces }).traces;
+  const specTraces = (): Traces => (ws.state.data(EDITOR_SURFACE) as { traces: Traces }).traces;
   /** Opens the Spec panel and waits for its Traces section. */
   const openSpec = async (): Promise<Traces> => {
     ws.dashboard.openSpec(created.id);
@@ -477,7 +477,7 @@ test('Show costs and "Show cost" fill the column and show the note when some cos
   assert.equal(panel.costs, 'Cost read for 17 of 20 traces. Press Search again for the rest.');
   assert.ok(written(s, LANGFUSE_SURFACE).includes(panel.costs!));
   // "Show cost" is off again when the panel opens.
-  const filters = () => (s.surfaces.data(LANGFUSE_SURFACE) as { filters: { showCost: boolean } }).filters;
+  const filters = () => (s.state.data(LANGFUSE_SURFACE) as { filters: { showCost: boolean } }).filters;
   assert.equal(filters().showCost, true);
   await s.act('langfuse.open');
   assert.equal(filters().showCost, false);
@@ -532,7 +532,7 @@ test('the Langfuse panel, the Traces section, the trace tree, the command line, 
   // The failed search is the one Activity entry, with the text of the row.
   assert.deepEqual(s.store.activity().filter((entry) => entry.message === LIMITED).map((entry) => entry.agent), ['langfuse']);
   await s.act('spec.tree', { trace: 't01' });
-  assert.equal((s.surfaces.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text, LIMITED);
+  assert.equal((s.state.data(TRACE_TREE_SURFACE) as { tree: { text: string } }).tree.text, LIMITED);
 
   assert.deepEqual(await tracesCommand(reader, REPO, { issue: 7 }), { code: 1, text: LIMITED });
   assert.deepEqual(await showCommand(reader, REPO, { trace: 't01' }), { code: 1, text: LIMITED });

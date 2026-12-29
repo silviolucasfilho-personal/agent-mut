@@ -76,7 +76,7 @@ export class Dashboard {
   private readonly store: Store;
   private readonly surfaces: Surfaces;
   /** What is open, as plain state: read and written here. The surfaces hold only the components. */
-  private readonly state: OpenState;
+  readonly state: OpenState;
   private readonly info: string;
   private pending = new Set<ChangeKind>();
   private editing: { id: string; updatedAt: string; running: boolean } | undefined;

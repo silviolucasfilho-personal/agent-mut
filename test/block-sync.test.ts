@@ -196,7 +196,7 @@ test('the panel offers Keep mine for a damaged block, a saved field replaces it,
   await github.editIssue(issue().number, { body: `v1\n\n${DAMAGED}` });
   await syncAll(space.store, github);
   await space.act('spec.open', { id });
-  const editor = space.surfaces.data('spec_editor') as any;
+  const editor = space.state.data('spec_editor') as any;
   assert.deepEqual([editor.spec.body, editor.spec.damaged.length], ['v1', 1]);
 
   await space.act('spec.save', { id, title: 'Login', dependencies: [other.id] });
@@ -360,7 +360,7 @@ async function openPanel() {
   await syncAll(space.store, github);
   assert.deepEqual(spec().theirs?.fields, ['dependencies']);
   await space.act('spec.open', { id });
-  const editor = () => (space.surfaces.data('spec_editor') as any).spec;
+  const editor = () => (space.state.data('spec_editor') as any).spec;
   // The text changes on the issue alone; the open panel keeps the spec, so it is not pulled.
   await github.editIssue(number, { body: joinIssueBody('v2', { dependencies: [9] }, true) });
   await syncAll(space.store, github, { keep: (kept) => kept === id });
@@ -389,7 +389,7 @@ test('"Keep mine" is refused while a dependency picked in the panel is not saved
   const other = t.store.createSpec({ title: 'Other', body: '' });
   await t.act('spec.depAdd', { id: t.id, dep: other.id });
   await t.act('spec.keepMine', { id: t.id, title: 'Login', body: 'v1', loaded: { title: 'Login', body: 'v1' } }).catch(() => undefined);
-  assert.match((t.surfaces.data('spec_editor') as any).conflictNote, /Save or drop the dependency changes first/);
+  assert.match((t.state.data('spec_editor') as any).conflictNote, /Save or drop the dependency changes first/);
   assert.deepEqual([t.spec().theirs?.fields, t.spec().body], [['dependencies'], 'v1']);
   await t.act('spec.depRemove', { id: t.id, dep: other.id });
   await t.act('spec.keepMine', { id: t.id, title: 'Login', body: 'v1', loaded: { title: 'Login', body: 'v1' } });

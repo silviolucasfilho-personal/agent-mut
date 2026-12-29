@@ -110,7 +110,7 @@ test('a request that only a screen could meet shows the standard wording and sto
       await press(tab, 'ask_button');
       await tab.wait(`${said} === ${times}`, 10_000);
     }
-    assert.equal(server.app.surfaces.ids().some((id) => id.startsWith('gen_')), false);
+    assert.equal(server.app.state.ids().some((id) => id.startsWith('gen_')), false);
     assert.equal(new Store(dir).chatMessages().some((message) => message.screen !== undefined), false);
   });
 });

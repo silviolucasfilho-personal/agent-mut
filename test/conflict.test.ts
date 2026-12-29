@@ -122,9 +122,9 @@ async function panel() {
 test('the card and the panel show a title conflict, moves and the agent are refused, and unsaved edits block "Take theirs"', async () => {
   const t = await panel();
   await t.act('spec.open', { id: t.id });
-  const editor = t.surfaces.data('spec_editor') as any;
+  const editor = t.state.data('spec_editor') as any;
   assert.deepEqual([editor.spec.conflict[0].mineTitle, editor.spec.conflict[0].theirsTitle], ['Mine', 'Theirs']);
-  assert.equal((t.surfaces.data('app') as any).board.backlog[0].state, 'conflict');
+  assert.equal((t.state.data('app') as any).board.backlog[0].state, 'conflict');
 
   await t.act('spec.move', { card: t.id, column: 'plan' });
   await t.act('spec.run', { id: t.id });
@@ -132,7 +132,7 @@ test('the card and the panel show a title conflict, moves and the agent are refu
 
   await t.act('spec.takeTheirs', { id: t.id, title: 'typed', body: 'v1', loaded: { title: 'Mine', body: 'v1' } });
   assert.equal(t.store.getSpec(t.id)!.title, 'Mine');
-  assert.match((t.surfaces.data('spec_editor') as any).conflictNote, /Save or discard/);
+  assert.match((t.state.data('spec_editor') as any).conflictNote, /Save or discard/);
 
   await t.act('spec.takeTheirs', { id: t.id });
   assert.equal(t.store.getSpec(t.id)!.title, 'Theirs');
@@ -357,11 +357,11 @@ test('a move of a spec in conflict is refused with the reason, and "Take theirs"
   await t.act('spec.open', { id: t.id });
   await t.act('spec.move', { card: t.id, column: 'plan' }).catch(() => undefined);
   assert.equal(t.store.getSpec(t.id)!.column, 'backlog');
-  assert.match(JSON.stringify(t.surfaces.data('app')), /Resolve the conflict first \(Keep mine or Take theirs\)/);
+  assert.match(JSON.stringify(t.state.data('app')), /Resolve the conflict first \(Keep mine or Take theirs\)/);
 
   await t.act('spec.takeTheirs', { id: t.id, title: 'Mine', body: 'v1', loaded: { title: 'Mine', body: 'v1' }, column: ['plan'] }).catch(() => undefined);
   assert.equal(t.store.getSpec(t.id)!.title, 'Mine');
-  assert.match((t.surfaces.data('spec_editor') as any).conflictNote, /Save or discard/);
+  assert.match((t.state.data('spec_editor') as any).conflictNote, /Save or discard/);
 
   const other = t.store.createSpec({ title: 'Other', body: '' });
   await t.act('spec.depAdd', { id: t.id, dep: other.id });

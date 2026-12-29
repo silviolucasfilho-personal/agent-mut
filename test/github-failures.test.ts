@@ -45,12 +45,12 @@ test('a step of the Ask box that fails carries the public message, with no raw t
     [new Error('EACCES: permission denied'), unexpectedFailure(nothing).text],
   ] as const) {
     const llm = new FakeLlm([{ reply: 'Tried.', operations: [{ op: 'openSettings' }] }]);
-    const { store, dashboard, surfaces, act } = workspace({ llm });
+    const { store, dashboard, state, act } = workspace({ llm });
     dashboard.openSettings = () => {
       throw error;
     };
     await act('assistant.prompt', { prompt: 'open the settings' });
-    assert.equal((surfaces.data('app') as { status: string }).status, `⚠ Tried. (1 step failed: ${expected})`);
+    assert.equal((state.data('app') as { status: string }).status, `⚠ Tried. (1 step failed: ${expected})`);
     assert.equal(store.activity().filter((entry) => entry.message === expected).length, 1);
     assert.ok(store.activity().every((entry) => !entry.message.includes(error.message)));
     assert.ok(serverLog.some((line) => line.includes(error.message)));

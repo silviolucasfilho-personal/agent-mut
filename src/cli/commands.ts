@@ -433,7 +433,7 @@ export async function specNew(ctx: CommandContext): Promise<number> {
 export async function render(ctx: CommandContext): Promise<number> {
   const { values, port, store, github, langfuse, langfuseReader, newLlm } = ctx;
   const local = (): App => createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse });
-  const read = (app: App): LiveWorkspace => ({ open: app.surfaces.state.all(), view: app.view() });
+  const read = (app: App): LiveWorkspace => ({ open: app.state.all(), view: app.view() });
   let shown: LiveWorkspace;
   // The surfaces that are printed (all without it).
   let only: string[] | undefined;
@@ -540,7 +540,7 @@ export async function act(ctx: CommandContext): Promise<number> {
   if (live && !live.open && JSON.stringify(context).includes('"@path"')) return refuse(OLDER_WORKSPACE);
   if (values['dry-run']) {
     // `{"@path": …}` is filled in as for the real action: from the running workspace, or from the files when there is none.
-    const open = live ? live.open : createApp({ store, llm: newLlm(values.model), github }).surfaces.state.all();
+    const open = live ? live.open : createApp({ store, llm: newLlm(values.model), github }).state.all();
     return await dryRunCommand(ctx, name, resolveRefs(context, dataOf(open)) as JsonObject);
   }
   let report: ActionReport;
@@ -578,7 +578,7 @@ export async function act(ctx: CommandContext): Promise<number> {
     const peer = github && busFor(store, github, { id: cliPeerId(store.dir, process.env), harness: 'cli', agent: process.env.AGENT_MUT_AGENT });
     const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined, bus: peer });
     if (!app.runtime.has(name)) return unknownAction();
-    const resolved = resolveRefs(context, dataOf(app.surfaces.state.all()));
+    const resolved = resolveRefs(context, dataOf(app.state.all()));
     const refusal = inputRefusal(name, resolved);
     if (refusal) return refuse(inputReason(refusal));
     // The action's result, as the stream of a workspace would carry it; the first one counts.
