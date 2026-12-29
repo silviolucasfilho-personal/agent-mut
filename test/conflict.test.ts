@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { compare, pushedAs, seenAs } from '../src/core/conflict.ts';
 import { Store } from '../src/core/store.ts';
 import { keepMine, syncAll, takeTheirs } from '../src/github/sync.ts';
-import { applyUpdate } from '../web/redraw.js';
+import { createDrafts } from '../web/drafts.js';
 import { FakeGitHub, FakeLlm, settle, tempProject, workspace } from './helpers.ts';
 
 /** A spec that was shared once. */
@@ -143,16 +143,15 @@ test('the card and the panel show a title conflict, moves and the agent are refu
   assert.deepEqual([t.store.getSpec(t.id)!.title, t.github.issues.find((i) => i.number === t.number)!.title, t.store.getSpec(t.id)!.theirs?.title], ['Typed', 'Theirs', 'Theirs']);
 });
 
-test('the renderer keeps typed text when "Take theirs" reloads the panel', () => {
-  const held = { id: 's1', title: 'A', body: 'typed', loaded: { title: 'A', body: 'v1' }, taken: 0 };
-  const next = { id: 's1', title: 'B', body: 'v2', loaded: { title: 'B', body: 'v2' }, taken: 1 };
-  const apply = (spec: object) => {
-    const surface = { components: new Map(), data: { spec } };
-    applyUpdate(surface, { updateDataModel: { path: '/spec', value: next } });
-    return (surface.data as any).spec;
-  };
-  assert.deepEqual([apply(held).body, apply(held).loaded.body], ['typed', 'v1']);
-  assert.equal(apply({ ...held, body: 'v1' }).body, 'v2');
+test('the spec panel keeps typed text when "Take theirs" changes the stored text', () => {
+  const saved = (title: string, body: string) => ({ base: { title, body }, fields: { title, body } });
+  const drafts = createDrafts({ getItem: () => null, setItem: () => {} });
+  drafts.edit('spec:s1', saved('A', 'v1').base, { title: 'A', body: 'typed' });
+  assert.equal(drafts.read('spec:s1', saved('B', 'v2')), false);
+  assert.deepEqual([drafts.get('spec:s1')!.value.body, drafts.get('spec:s1')!.base.body, drafts.status('spec:s1', saved('B', 'v2'))], ['typed', 'v1', 'changed']);
+  // A draft that says what is stored now is none any more, so the panel shows the stored text.
+  assert.equal(drafts.read('spec:s1', saved('A', 'typed')), true);
+  assert.equal(drafts.get('spec:s1'), undefined);
 });
 
 test('a rewrite that ends after its spec was in conflict is discarded', async () => {

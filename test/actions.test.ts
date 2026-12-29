@@ -12,7 +12,7 @@ import { createShell } from '../web/shell.js';
 import { tempProject, workspace } from './helpers.ts';
 
 const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
-const src = fileURLToPath(new URL('../src', import.meta.url));
+const web = fileURLToPath(new URL('../web', import.meta.url));
 
 function cli(cwd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
@@ -22,19 +22,13 @@ function cli(cwd: string, args: string[]): Promise<{ code: number; stdout: strin
   });
 }
 
-function sourceFiles(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? sourceFiles(join(dir, entry.name)) : entry.name.endsWith('.ts') ? [join(dir, entry.name)] : []));
-}
-
-/** The actions that the controls of the web app send: `event('name', …)` in the screens. */
+/** The actions that the controls of the web app send: the quoted `'<agent>.<verb>'` names in its files. */
 function sentByControls(): string[] {
+  const agents = new Set(builtinAgents.map((agent) => agent.name));
   const sent = new Set<string>();
-  // `event('a.b')`, or `event(cond ? 'a.b' : 'c.d')`; not `recorder.event(name)` of the traces.
-  const call = /(?<![.\w])event\(\s*(?:[^'"`()]*\?\s*)?'([a-z]+\.[A-Za-z]+)'(?:\s*:\s*'([a-z]+\.[A-Za-z]+)')?/g;
-  for (const file of sourceFiles(src)) {
-    for (const match of readFileSync(file, 'utf8').matchAll(call)) {
-      sent.add(match[1]!);
-      if (match[2]) sent.add(match[2]);
+  for (const file of readdirSync(web).filter((name) => name.endsWith('.js'))) {
+    for (const match of readFileSync(join(web, file), 'utf8').matchAll(/'(([a-z]+)\.[A-Za-z]+)'/g)) {
+      if (agents.has(match[2]!)) sent.add(match[1]!);
     }
   }
   return [...sent].sort();

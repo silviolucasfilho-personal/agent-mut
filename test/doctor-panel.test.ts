@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import type { Check, DoctorDeps } from '../src/cli/doctor.ts';
 import { APP_SURFACE, HEALTH_SURFACE } from '../src/agents/dashboard.ts';
 import type { OpenState } from '../src/agents/open-state.ts';
 import { HEALTH_CHECKING, HEALTH_NOT_CHECKED, healthLabel, healthSummary, levelCounts, levelTone } from '../src/agents/views/data.ts';
-import { healthComponents } from '../src/agents/views/panels.ts';
-import { appComponents } from '../src/agents/views/app.ts';
 import { runAndReport } from '../src/server.ts';
 import { agent, fakeDeps, fakeStore } from './doctor-fakes.ts';
 import { tempProject, until, workspace } from './helpers.ts';
@@ -48,11 +47,11 @@ test('the summary line has the three counts, "1 warning" for one, and the local 
   assert.equal(healthLabel(checks), 'Health · 2 failed');
 });
 
-test('the Health button sits next to Settings and sends doctor.run', () => {
-  const { store } = workspace();
-  const components = appComponents({ store, admin: false, apiKeySet: false });
-  const button = components.find((c) => c.id === 'health_button')!;
-  assert.deepEqual(button.action, { event: { name: 'doctor.run', context: {} } });
+const web = (name: string): string => readFileSync(new URL(`../web/${name}`, import.meta.url), 'utf8');
+
+test('the Health button sits next to Settings, and its panel sends doctor.run', () => {
+  assert.match(web('header.js'), /panelButton\('settings_button', [^\n]*\n\s*panelButton\('health_button', health, 'health'\)/);
+  assert.ok(web('panel-views.js').includes("send: () => panel.act('health_check', 'doctor.run', {}),"));
 });
 
 test('pressing Health opens the panel: one row per check in order, the summary, what to do for a failure, "this workspace", the label', async () => {
@@ -113,7 +112,8 @@ test('the text of a check is rendered literally, never as Markdown', async () =>
   const markdown = written({ store, dashboard }, HEALTH_SURFACE);
   assert.ok(markdown.includes('owner/\\*bold\\*\\_x\\_ can be reached'), markdown);
   assert.ok(!markdown.includes('owner/*bold*'));
-  for (const component of healthComponents().filter((c) => c.component === 'Text' && JSON.stringify(c.text).includes('@path'))) assert.equal(component.plain, true, component.id);
+  // Nor in the browser: what a check holds is drawn as plain text.
+  assert.ok(web('panel-views.js').includes("ui.plain(row.name, 'h5')), ui.plain(row.found), ui.plain(row.todo, 'caption'))"));
 });
 
 test('"Checking…" while the checks run; a second request starts no second run; Check again runs them again', async () => {

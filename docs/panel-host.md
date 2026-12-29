@@ -8,7 +8,7 @@ with the host mark and `context.id`. A spec that is deleted, or archived while s
 not-found message, unless something of it is typed or picked and not saved; one that was archived when the panel opened
 is shown, as the renderer's editor does.
 
-The server still builds its `spec_editor` and `spec_answers` surfaces, which the browser does not draw: automatic sync
+The server still keeps its own copy of the open `spec_editor` and `spec_answers`, which the browser does not read: automatic sync
 and unmarked requests read them (see *What still reads the server's copy of the open spec*). The host keeps them in step
 (`tellSpec` of `web/app.js`). `spec.open` and `spec.create` open them
 as before; after a link of a panel and after a restart the panel sends `spec.open` or `spec.edit` itself; closing it
@@ -66,7 +66,7 @@ All are also restored from the window's view state after a reload or a restart.
 ## The host mark
 
 A request of the panel host, and of the Ask box, is an action with `"host": true` beside `name` and `context` in
-`POST /api/message`. The command line, MCP and the A2UI controls never send it. An id in `context` is not the mark. Without it, every action
+`POST /api/message`. The command line and MCP never send it. An id in `context` is not the mark. Without it, every action
 behaves as before.
 
 A refusal of a spec action, `chat.accept` or `chat.dismiss` with the mark and an `id` (nothing applied) goes to the
@@ -149,8 +149,8 @@ There is no "iteration panel" in the code: an iteration is started and ended in 
 `tellSpec` (`web/app.js`) is still there, against the spec of part 3d, which asked to remove it: it opens and closes
 the server's copy after a restart, a dependency link and a close, which automatic sync goes by. The chat no longer needs it.
 
-The server's copy of what is open is plain state (`src/agents/open-state.ts`), and the dashboard writes to it directly;
-the server's surfaces hold only the components and follow what is set or closed there. The command line and MCP read it
+The server's copy of what is open is plain state (`src/agents/open-state.ts`), and the dashboard writes to it directly.
+The command line and MCP read it
 from `GET /api/snapshot` (`open`: each id with its data, in the order opened) and send their actions to
 `POST /api/message`, whose answer with `?wait=1` holds the action's `result { applied, failure? }`. A workspace that
 has no `/api/snapshot`, or gives no `open` there, is of an earlier version and they say to restart it where they need
@@ -177,11 +177,9 @@ The panels are the server's copy, not the state of a browser window:
 A message of the Ask box that is accepted opens the server's chat, so `render` shows the chat from then on. With several
 windows, the server's copy is what the last one that told it something left.
 
-## What A2UI still draws in the browser
+## What the browser requests
 
-Nothing: the browser draws no server component.
-
-The browser requests no `/a2ui/` path. Its actions go to `POST /api/message`. It draws the app once it has read
+The server sends no components: the browser draws everything itself from the JSON API. Its actions go to `POST /api/message`. It draws the app once it has read
 `GET /api/state` and the `app` area, and reads both again to recover. `GET /api/stream` tells that the connection is lost
 or back; it refuses the start id of an app that was restarted, and the page then asks `GET /api/state`. One tab of a
 browser holds the stream and passes its events and changes of the connection to the other tabs, which ask for the start
@@ -196,12 +194,12 @@ id when it is connected again.
 | status line changes | an event `status`, one per write, and `status` of the `header` area |
 | request pills and the "generating" loader | `pendingActions` and `generating` of the `header` area |
 | the Board's change signal | an event that names `board`, or a spec |
-| the app's frame and its tabs | the `app` area, `{ tabs: [{ id, title }] }`; a tab that the browser does not draw is the app surface's component `id` |
+| the app's frame and its tabs | the `app` area, `{ tabs: [{ id, title }] }` |
 | the agent that "Draft with the model" wrote | `draft` of the `agents` area |
 
 The events of actions are kept for a minute and sent again to a new connection, so that an action posted while the
 stream is being opened again is still answered; a page takes each once. The status line is not sent again: a new
-connection reads it. The A2UI stream still carries `actionResult`.
+connection reads it.
 
 ## Areas added
 

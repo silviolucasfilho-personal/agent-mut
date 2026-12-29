@@ -271,15 +271,6 @@ test('the server serves vendored files and refuses paths outside the library dir
   await response.body?.cancel();
 });
 
-test('the example fixture uses Mermaid, and the README shows it', async () => {
-  const text = await fixture();
-  const components = JSON.parse(text);
-  assert.equal(components[1].component, 'Mermaid');
-  assert.match(components[1].source, /^flowchart TD/);
-  const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
-  assert.ok(readme.includes(text.trim()), 'the README example matches the fixture');
-});
-
 test('mermaid is only loaded lazily: the one reference in the web files is a dynamic import', async () => {
   for (const file of ['app.js', 'mermaid.js']) {
     const code = await readFile(new URL(`../web/${file}`, import.meta.url), 'utf8');

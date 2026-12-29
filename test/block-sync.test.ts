@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { conflictData } from '../src/agents/views/data.ts';
 import { HUMAN_LABEL } from '../src/core/flow.ts';
-import { applyUpdate } from '../web/redraw.js';
+import { createDrafts } from '../web/drafts.js';
 import { markOlderSave } from '../src/core/conflict.ts';
 import { Store } from '../src/core/store.ts';
 import type { Spec } from '../src/core/store.ts';
@@ -375,13 +375,13 @@ test('"Keep mine" with the panel open: an untouched editor shows the stored text
   await settle();
   const after = t.editor();
   assert.deepEqual([t.spec().body, after.body, after.loaded.body, after.taken > (before.taken ?? 0)], ['v2', 'v2', 'v2', true]);
-  // As the renderer does: a panel that held typed text keeps it, with what it had loaded; an untouched one shows the new text.
-  const reload = (held: object) => {
-    const surface = { components: new Map(), data: { spec: held } };
-    applyUpdate(surface, { updateDataModel: { path: '/spec', value: after } });
-    return (surface.data as any).spec;
-  };
-  assert.deepEqual([reload({ ...before, body: 'typed' }).body, reload({ ...before, body: 'typed' }).loaded.body, reload(before).body], ['typed', 'v1', 'v2']);
+  // As the spec panel does: what was typed stays a draft over the new text, with what it was typed against.
+  const saved = (spec: { title: string; body: string }) => ({ base: { title: spec.title, body: spec.body }, fields: { title: spec.title, body: spec.body } });
+  const drafts = createDrafts({ getItem: () => null, setItem: () => {} });
+  drafts.edit(`spec:${t.id}`, saved(before).base, { title: before.title, body: 'typed' });
+  assert.equal(drafts.read(`spec:${t.id}`, saved(after)), false);
+  const draft = drafts.get(`spec:${t.id}`)!;
+  assert.deepEqual([draft.value.body, draft.base.body, drafts.status(`spec:${t.id}`, saved(after))], ['typed', 'v1', 'changed']);
 });
 
 test('"Keep mine" is refused while a dependency picked in the panel is not saved', async () => {

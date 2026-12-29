@@ -2,7 +2,6 @@
 // that owns it. Action names are `<agent>.<verb>`.
 
 import { shapeRefusal } from './action-registry.ts';
-import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { PanelView, UserAction } from './panel-view.ts';
 import type { JsonObject } from '../core/json.ts';
 import type { Bus } from '../bus/bus.ts';
@@ -73,7 +72,6 @@ export interface Context {
   /** The unread messages for the column's agent as a part of its prompt; read once, set only inside its step, with a bus. */
   mail?: () => Promise<string>;
   store: Store;
-  surfaces: Surfaces;
   dashboard: Dashboard;
   llm: Llm;
   /** Undefined when the project has no GitHub repository that `gh` can reach. */

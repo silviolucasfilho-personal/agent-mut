@@ -1,5 +1,5 @@
 // The whole interface written from state (src/markdown/interface.ts): against the stored examples, the panels included;
-// and the rule that no file of the writer imports from src/a2ui/.
+// and the rule that no file imports from src/a2ui/.
 
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -176,15 +176,17 @@ test('a panel with a stored customization is written as the default view, and th
   assert.equal(readFileSync(file, 'utf8'), before);
 });
 
-test('no file of the writer, the command line or MCP imports from src/a2ui, types included', () => {
-  for (const [folder, known] of [['markdown', 'interface.ts'], ['cli', 'written.ts'], ['mcp', 'tools.ts']] as const) {
-    const dir = fileURLToPath(new URL(`../src/${folder}/`, import.meta.url));
-    const files = readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.ts'));
-    assert.ok(files.includes(known), folder);
-    for (const name of files) {
-      // Every `from '…'`, `import '…'` and `import('…')`.
-      const imported = [...readFileSync(join(dir, name), 'utf8').matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)['"]([^'"]+)['"]/g)].map((match) => match[1]!);
-      assert.deepEqual(imported.filter((path) => path.includes('a2ui')), [], `${folder}/${name}`);
-    }
+/** What a source imports from a2ui: every `from '…'`, `import '…'` and `import('…')` that names it. */
+const bannedImports = (source: string): string[] =>
+  [...source.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)['"]([^'"]+)['"]/g)].map((match) => match[1]!).filter((path) => path.includes('a2ui'));
+
+test('no file imports from src/a2ui, types included', () => {
+  // The check itself finds such an import; `\u0066` keeps this line from being one.
+  assert.deepEqual(bannedImports(`import type { X } \u0066rom '../a2ui/protocol.ts';`), ['../a2ui/protocol.ts']);
+  for (const [folder, known] of [['src', 'server.ts'], ['bin', 'agent-mut.ts'], ['test', 'helpers.ts'], ['web', 'app.js']] as const) {
+    const dir = fileURLToPath(new URL(`../${folder}/`, import.meta.url));
+    const files = readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.ts') || name.endsWith('.js'));
+    assert.ok(files.includes(known), `${folder}/${known}`);
+    for (const name of files) assert.deepEqual(bannedImports(readFileSync(join(dir, name), 'utf8')), [], `${folder}/${name}`);
   }
 });

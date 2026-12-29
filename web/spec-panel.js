@@ -1,5 +1,4 @@
-// The spec panel and the archive confirmation as panels of the panel host (see panels.js), with the content of
-// `editorComponents`, `answerComponents` and `confirmArchiveComponents` of src/agents/views/panels.ts, read from the
+// The spec panel and the archive confirmation as panels of the panel host (see panels.js), read from the
 // `spec` area. What is typed or picked and not saved is a draft of the window (drafts.js), in one slot each for the
 // title and text, the column, the dependencies and the answers of a spec.
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { ISSUE_NOT_A_NUMBER, searchFilters } from '../src/agents/actions/langfuse.ts';
@@ -7,7 +8,6 @@ import { APP_SURFACE, LANGFUSE_SURFACE, READING_LANGFUSE, TRACE_TREE_SURFACE } f
 import type { OpenState } from '../src/agents/open-state.ts';
 import { promptStatus } from '../src/agents/prompts.ts';
 import { langfuseOf } from '../src/agents/runtime.ts';
-import { appComponents } from '../src/agents/views/app.ts';
 import { refusedRequest } from '../src/core/failures.ts';
 import { LANGFUSE_SEARCH_FIRST, NO_TRACES, promptRows } from '../src/agents/views/data.ts';
 import { LANGFUSE_OFF, panelReads, webCommand } from '../src/langfuse-commands.ts';
@@ -91,8 +91,9 @@ const urlOf = async (reader: FakeLangfuseReader, options: WebOptions): Promise<s
 
 test('the header has a Langfuse button that opens the panel; with Langfuse off the panel holds only LANGFUSE_OFF', async () => {
   const { store, act, state, dashboard } = workspace();
-  const header = appComponents({ store, admin: false, apiKeySet: false });
-  assert.deepEqual(header.find((c) => c.id === 'langfuse_button')!.action, { event: { name: 'langfuse.open', context: {} } });
+  const web = (name: string): string => readFileSync(new URL(`../web/${name}`, import.meta.url), 'utf8');
+  assert.ok(web('header.js').includes("panelButton('langfuse_button', paragraph('body', 'Langfuse'), 'langfuse'),"));
+  assert.ok(web('panel-views.js').includes("panel.act('langfuse_search', 'langfuse.open', {});"));
 
   await act('langfuse.open');
   assert.ok(state.has(LANGFUSE_SURFACE));

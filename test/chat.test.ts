@@ -2,30 +2,32 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { validateComponents } from '../src/a2ui/catalog.ts';
-import { surfacesOf } from '../src/a2ui/markdown.ts';
-import type { SurfaceView } from '../src/a2ui/markdown.ts';
-import type { ServerMessage } from '../src/a2ui/protocol.ts';
-import type { Surfaces } from '../src/a2ui/surfaces.ts';
+import type { OpenChange, OpenState } from '../src/agents/open-state.ts';
 import { ASSISTANT_SCHEMA, assistantSystem } from '../src/agents/actions/assistant.ts';
 import { CHAT_STOPPED, CHAT_SYSTEM, LAST_CALL, NOTHING_TO_RETRY, NOT_A_CHANGE, NO_CUSTOMIZE, NO_SCREENS, PROPOSAL_BODY, conversationWindow, describeOperation, normalizeProposals, workspaceDigest } from '../src/agents/chat.ts';
 import { modelTimeout, modelUnavailable, refusedRequest, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
 import { readLookup } from '../src/agents/chat-lookups.ts';
-import { appComponents } from '../src/agents/views/app.ts';
-import { APP_SURFACE, CHAT_ANSWERING, CHAT_IDEA, CHAT_SUGGESTIONS, CHAT_SURFACE, EDITOR_SURFACE, SETTINGS_SURFACE, chatComponents } from '../src/agents/dashboard.ts';
+import { APP_SURFACE, CHAT_ANSWERING, CHAT_IDEA, CHAT_SUGGESTIONS, CHAT_SURFACE, EDITOR_SURFACE, SETTINGS_SURFACE } from '../src/agents/dashboard.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
 import { Store } from '../src/core/store.ts';
 import type { ChatMessage } from '../src/core/store.ts';
 import { syncAll } from '../src/github/sync.ts';
 import { TRACES_UNREADABLE } from '../src/langfuse-commands.ts';
-import { FakeGitHub, FakeLangfuseReader, FakeLlm, RecordingLangfuse, contentIn, settle, tempProject, tracesNamed, until, workspace } from './helpers.ts';
+import { chatRequest } from '../web/chat-view.js';
+import { FakeGitHub, FakeLangfuseReader, FakeLlm, RecordingLangfuse, contentIn, settle, tempProject, tracesNamed, until, workspace as openWorkspace } from './helpers.ts';
 import { written } from './written.ts';
 
-const statusOf = (surfaces: Surfaces): string => (surfaces.data(APP_SURFACE) as { status: string }).status;
+/** A workspace with what is open (`state`) under the name these tests read it by. */
+const workspace = (options?: Parameters<typeof openWorkspace>[0]) => {
+  const made = openWorkspace(options);
+  return { ...made, surfaces: made.state };
+};
+
+const statusOf = (surfaces: OpenState): string => (surfaces.data(APP_SURFACE) as { status: string }).status;
 /** The status line of a refused request with this reason. */
 const refusedStatus = (reason: string): string => `⚠ ${refusedRequest({ outcome: 'nothing' }, { reason }).text}`;
-const chatOf = (surfaces: Surfaces) => (surfaces.data(APP_SURFACE) as { chat: { messages: Array<{ who: string; text: string; time: string }>; busy: boolean } }).chat;
+const chatOf = (surfaces: OpenState) => (surfaces.data(APP_SURFACE) as { chat: { messages: Array<{ who: string; text: string; time: string }>; busy: boolean } }).chat;
 const message = (role: ChatMessage['role'], text: string): ChatMessage => ({ role, text, time: '2026-01-01T00:00:00.000Z' });
 
 type DigestSpec = { id: string; issue: number | null; title: string; column: string; state: string; humanNeeded?: { reason: string; questions: string[] }; waitsFor: string[] };
@@ -433,30 +435,18 @@ test('under AGENT_MUT_TRACE_CONTENT=metadata the chat traces hold no lookup resu
 
 type PanelProposal = { title: string; body: string; open: Array<{ message: number; proposal: number; add: string }>; added: Array<{ label: string; id: string }>; state: string };
 type PanelMessage = { author: string; time: string; plain: string; markdown: string; read: string; proposals: PanelProposal[] };
-const panelOf = (surfaces: Surfaces) => {
+const panelOf = (surfaces: OpenState) => {
   const data = surfaces.data(CHAT_SURFACE) as
     | { chat: { messages: PanelMessage[]; answering: string; stop: Array<{ label: string }>; notice: string; retry: Array<{ label: string }>; queued: string; suggestions: Array<{ text: string }>; ideas: Array<{ text: string; fill: string }> }; input: string }
     | undefined;
   assert.ok(data, 'the chat panel is open');
   return data;
 };
-const viewOf = (surfaces: Surfaces, id: string): SurfaceView => surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === id)!;
+const web = (name: string): string => readFileSync(new URL(`../web/${name}`, import.meta.url), 'utf8');
 
-test('the components of the chat panel pass the catalog for an empty, a non-empty and an answering conversation', async () => {
-  assert.deepEqual(validateComponents(chatComponents(), { requireRoot: true }), []);
-  const llm = new HeldLlm();
-  const { surfaces, act } = workspace({ llm });
-  await act('chat.open');
-  const sending = act('chat.send', { text: 'What is blocked?' });
-  await settle();
-  // The panel keeps its components in every state: only its data changes.
-  assert.deepEqual(validateComponents(viewOf(surfaces, CHAT_SURFACE).components, { requireRoot: true }), []);
-  llm.release({ reply: 'Nothing.' });
-  await sending;
-  await settle();
-  assert.deepEqual(validateComponents(viewOf(surfaces, CHAT_SURFACE).components, { requireRoot: true }), []);
-  const list = chatComponents().find((component) => component.id === 'chat_messages')!;
-  assert.equal(list.stickToEnd, true);
+test('the list of messages of the chat panel stays at its end', () => {
+  assert.ok(web('chat-input.js').includes("el('div', { class: 'list list-stick', dataset: { key: 'chat_messages|' } }"));
+  assert.ok(web('style.css').includes('.list-stick:not(.list-horizontal) {'));
 });
 
 test('chat.open sent from the app surface (the shortcuts, the reopen after a reload) is accepted and opens the panel', async () => {
@@ -473,7 +463,7 @@ test('a message sent during an answer is shown as queued, keeps the field, and i
   await act('chat.open');
   const first = act('chat.send', { text: 'What is blocked?' });
   await settle();
-  surfaces.setData(CHAT_SURFACE, '/input', 'Hello?');
+  surfaces.set(CHAT_SURFACE, '/input', 'Hello?');
   await act('chat.send', { text: 'Hello?' });
   await settle();
   // Queued: not in the conversation yet, no model call yet, the field it came from is emptied, no refusal.
@@ -504,7 +494,7 @@ test('a queued message is sent also when the first answer fails; text typed afte
   const first = act('chat.send', { text: 'One' });
   await settle();
   await act('chat.send', { text: 'Two' });
-  surfaces.setData(CHAT_SURFACE, '/input', 'still typing');
+  surfaces.set(CHAT_SURFACE, '/input', 'still typing');
   llm.fail(new Error('model down'));
   await first;
   await until(() => llm.requests.length === 2);
@@ -529,9 +519,11 @@ test('at most five messages wait; the sixth is refused', async () => {
 test('the Chat button opens one Chat panel beside the board; a second press keeps it, and surface.close closes it', async () => {
   const { store, surfaces, dashboard, act } = workspace();
   const created: string[] = [];
-  surfaces.on('message', (message: ServerMessage) => {
-    if ('createSurface' in message) created.push(message.createSurface.surfaceId);
-  });
+  const open = surfaces.open.bind(surfaces);
+  surfaces.open = (id, data) => {
+    created.push(id);
+    open(id, data);
+  };
   assert.match(written({ store, dashboard }, APP_SURFACE, { actions: true }),/\[Chat → `chat\.open \{\}`\] · \[Settings → `settings\.open \{\}`\]/);
   await act('chat.open');
   await act('chat.open');
@@ -546,11 +538,11 @@ test('a sent message shows at once with the answering line and an empty field, t
   const llm = new HeldLlm();
   const { store, surfaces, act } = workspace({ llm });
   const generating: number[] = [];
-  surfaces.on('message', (message: ServerMessage) => {
-    if ('updateDataModel' in message && message.updateDataModel.path === '/generating') generating.push(message.updateDataModel.value as number);
+  surfaces.watch((change: OpenChange) => {
+    if (!('closed' in change) && change.path === '/generating') generating.push(change.value as number);
   });
   await act('chat.open');
-  surfaces.setData(CHAT_SURFACE, '/input', 'What is blocked?');
+  surfaces.set(CHAT_SURFACE, '/input', 'What is blocked?');
   const sending = act('chat.send', { text: 'What is blocked?' });
   await settle();
   let panel = panelOf(surfaces);
@@ -577,7 +569,7 @@ test('a sent message shows at once with the answering line and an empty field, t
 test('an empty message keeps the field and adds nothing; a failing call clears the answering line and keeps the message', async () => {
   const { surfaces, act } = workspace({ llm: new FakeLlm() });
   await act('chat.open');
-  surfaces.setData(CHAT_SURFACE, '/input', '   ');
+  surfaces.set(CHAT_SURFACE, '/input', '   ');
   await act('chat.send', { text: '   ' });
   await settle();
   assert.equal(statusOf(surfaces), refusedStatus('Type a message.'));
@@ -586,7 +578,7 @@ test('an empty message keeps the field and adds nothing; a failing call clears t
   assert.equal(panelOf(surfaces).chat.suggestions.length, 5);
 
   // As in the browser: the field holds the message that is sent. It is emptied only while it still holds that text.
-  surfaces.setData(CHAT_SURFACE, '/input', 'What is blocked?');
+  surfaces.set(CHAT_SURFACE, '/input', 'What is blocked?');
   await act('chat.send', { text: 'What is blocked?' });
   await settle();
   assert.equal(statusOf(surfaces), '');
@@ -617,7 +609,7 @@ test('the suggestions show only while the conversation is empty, and New convers
 test('a change of the conversation outside the panel (as from `agent-mut act chat.send`) updates the open panel, and keeps what is typed', async () => {
   const { store, surfaces, act } = workspace();
   await act('chat.open');
-  surfaces.setData(CHAT_SURFACE, '/input', 'half typed');
+  surfaces.set(CHAT_SURFACE, '/input', 'half typed');
   store.setChatBusy(true);
   store.addChatMessage(message('user', 'From the terminal'));
   await settle();
@@ -702,7 +694,6 @@ test('an answer with two proposals keeps them open on the message and shows two 
     ['Export', 'Build **Export**.', [{ message: 1, proposal: 0, add: 'Add to Backlog' }], [], ''],
     ['Import', 'Build **Import**.', [{ message: 1, proposal: 1, add: 'Add to Backlog' }], [], ''],
   ]);
-  assert.deepEqual(validateComponents(viewOf(surfaces, CHAT_SURFACE).components, { requireRoot: true }), []);
 });
 
 test('chat.accept creates one spec in the first column with a create-spec step and a log line, without the editor; the card opens it; a second accept is refused', async () => {
@@ -780,7 +771,7 @@ test('a createSpec proposal applied twice creates exactly one spec', async () =>
 
 test('the header Ask field sends to the chat: the field is emptied and the chat opens', async () => {
   const { surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'Hi.', lookups: [], proposals: [] }]) });
-  surfaces.setData(APP_SURFACE, '/prompt', 'What is blocked?');
+  surfaces.set(APP_SURFACE, '/prompt', 'What is blocked?');
   assert.equal(surfaces.has(CHAT_SURFACE), false);
   await act('chat.send', { text: 'What is blocked?', from: 'header' });
   assert.equal((surfaces.data(APP_SURFACE) as { prompt?: string }).prompt, '');
@@ -789,7 +780,7 @@ test('the header Ask field sends to the chat: the field is emptied and the chat 
 
 test('a message from the chat panel or the command line keeps what is typed in the header field and opens nothing', async () => {
   const { surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'Hi.', lookups: [], proposals: [] }]) });
-  surfaces.setData(APP_SURFACE, '/prompt', 'half a thought');
+  surfaces.set(APP_SURFACE, '/prompt', 'half a thought');
   await act('chat.send', { text: 'What is blocked?' });
   assert.equal((surfaces.data(APP_SURFACE) as { prompt?: string }).prompt, 'half a thought');
   assert.equal(surfaces.has(CHAT_SURFACE), false);
@@ -798,7 +789,7 @@ test('a message from the chat panel or the command line keeps what is typed in t
 test('a message from the header field keeps what is typed in the field of the open chat panel', async () => {
   const { surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'Hi.', lookups: [], proposals: [] }]) });
   await act('chat.open');
-  surfaces.setData(CHAT_SURFACE, '/input', 'a draft');
+  surfaces.set(CHAT_SURFACE, '/input', 'a draft');
   await act('chat.send', { text: 'What is blocked?', from: 'header' });
   assert.equal(panelOf(surfaces).input, 'a draft');
 });
@@ -830,7 +821,7 @@ test('"add a column Test after Build" typed in the header field: chat opens with
   const answer = { reply: 'I will add it.', lookups: [], proposals: [], operations: [{ op: 'setFlow', columns: [...kept, { title: 'Test' }] }] };
   const { store, surfaces, act } = workspace({ llm: new FakeLlm([answer]) });
   const before = store.flow.columns.map((c) => c.title);
-  surfaces.setData(APP_SURFACE, '/prompt', 'add a column Test after Build');
+  surfaces.set(APP_SURFACE, '/prompt', 'add a column Test after Build');
   // The header's Ask button sends the field's text with `chat.send`.
   await act('chat.send', { text: 'add a column Test after Build', from: 'header' });
   assert.ok(surfaces.has(CHAT_SURFACE));
@@ -842,12 +833,11 @@ test('"add a column Test after Build" typed in the header field: chat opens with
   assert.match(store.chatMessages()[1]!.proposals![0]!.result!, /^Added the column Test after /);
 });
 
-test('the Ask button of the header sends the field to the chat: its action is chat.send with the /prompt binding', () => {
-  const { store } = workspace({ llm: new FakeLlm([]) });
-  const components = appComponents({ store, admin: true, apiKeySet: false });
-  const button = components.find((c) => c.id === 'ask_button');
-  assert.ok(button);
-  assert.deepEqual(button.action, { event: { name: 'chat.send', context: { text: { '@path': '/prompt' }, from: 'header' } } });
+test('the Ask button of the header sends what is typed to the chat: chat.send, from the header', () => {
+  const header = web('header.js');
+  assert.ok(header.includes("button('ask_button', paragraph('body', 'Ask'), ask)"));
+  assert.ok(header.includes("const request = chatRequest(sent, openSpec(), 'header');"));
+  assert.deepEqual(chatRequest('Hi', '', 'header'), { name: 'chat.send', context: { text: 'Hi', from: 'header' }, host: true });
 });
 
 test('updateSpec and saveAgent are proposals that change nothing before Apply; the applied cards link to the spec and the agent; openSettings needs no Apply', async () => {
@@ -949,9 +939,7 @@ test('a proposal title with HTML is plain text in the panel and escaped in the M
   await act('chat.open');
   await act('chat.send', { text: 'Ideas?' });
   await settle();
-  const view = viewOf(surfaces, CHAT_SURFACE);
-  const shown = view.components.find((c) => c.component === 'Text' && JSON.stringify(c.text) === JSON.stringify({ '@path': 'title' }))!;
-  assert.equal(shown.plain, true);
+  assert.ok(web('chat-input.js').includes("ui.plain(one.title, 'h4')"));
   assert.equal(panelOf(surfaces).chat.messages[1]!.proposals[0]!.title, title);
   const markdown = written({ store, dashboard }, CHAT_SURFACE);
   assert.ok(markdown.includes('#### \\<img src=x onerror=alert(1)\\>'));
@@ -1002,7 +990,7 @@ const table = [
   { id: 'row', component: 'Text', text: { '@path': 'title' } },
 ];
 /** The surfaces of generated screens open now: there are none any more. */
-const generatedOf = (surfaces: Surfaces): string[] => surfaces.ids().filter((id) => id.startsWith('gen_'));
+const generatedOf = (surfaces: OpenState): string[] =>surfaces.ids().filter((id) => id.startsWith('gen_'));
 
 test('an answer that only a screen would meet, or that holds one anyway, is the standard answer: nothing else of it is kept or opened', async () => {
   const proposals = [{ title: 'Export', body: 'Build it.' }];
@@ -1057,7 +1045,6 @@ test('an old message that had a screen shows only its text: no button, nothing o
   store.addChatMessage({ role: 'assistant', text: 'The specs in Review.', time: '2026-01-01T00:00:00.000Z', screen: { title: 'Specs', components: table as never } });
   await act('chat.open');
   assert.equal(panelOf(surfaces).chat.messages[0]!.markdown, 'The specs in Review.');
-  assert.deepEqual(validateComponents(viewOf(surfaces, CHAT_SURFACE).components, { requireRoot: true }), []);
   assert.doesNotMatch(written({ store, dashboard }, CHAT_SURFACE, { actions: true }), /Open screen|Save screen|chat\.screen|chat\.saveScreen/);
   assert.deepEqual(generatedOf(surfaces), []);
 });

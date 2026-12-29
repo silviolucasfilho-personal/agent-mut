@@ -1,5 +1,5 @@
-// What the panels of the browser show (see panels.js): Settings, Health, Langfuse, the trace tree and the run report, as
-// src/agents/views/panels.ts and src/agents/actions/run.ts have them; the spec panel and the chat have their own modules. Each is made for one open panel and answers what
+// What the panels of the browser show (see panels.js): Settings, Health, Langfuse, the trace tree and the run report;
+// the spec panel and the chat have their own modules. Each is made for one open panel and answers what
 // `createTab` of tab.js takes: the area it reads, how it is drawn, and what an answer of the area asks for.
 
 import { chatPanel } from './chat-input.js';

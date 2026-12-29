@@ -1,5 +1,4 @@
-// The Agents tab: the list, and the form to build an agent or edit one, as `agentsTab` of src/agents/views/app.ts has
-// them. Which form is open is the window's own; what is typed or picked in it is a draft until it is saved (see
+// The Agents tab: the list, and the form to build an agent or edit one. Which form is open is the window's own; what is typed or picked in it is a draft until it is saved (see
 // drafts.js). The New agent form only creates, and so does an editor under another name, which makes a copy: a name
 // that is taken is refused.
 

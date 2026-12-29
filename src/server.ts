@@ -7,8 +7,6 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
-import { catalogDocument } from './a2ui/catalog.ts';
-import { Surfaces } from './a2ui/surfaces.ts';
 import type { PanelView, UserAction } from './agents/panel-view.ts';
 import { AREAS, ApiRefusal, autoSyncLabel } from './api/areas.ts';
 import type { ApiContext } from './api/areas.ts';
@@ -20,7 +18,7 @@ import { builtinAgents, changeSpec } from './agents/builtin.ts';
 import type { Bus } from './bus/bus.ts';
 import { describeAssistant, effectiveAssistant } from './agents/assistant-setting.ts';
 import { Dashboard } from './agents/dashboard.ts';
-import type { OpenState } from './agents/open-state.ts';
+import { OpenState } from './agents/open-state.ts';
 import type { ProgramLookup } from './agents/harness.ts';
 import type { Llm } from './agents/llm.ts';
 import { Runtime, langfuseOf } from './agents/runtime.ts';
@@ -68,7 +66,6 @@ export interface App {
   autoSync: AutoSync | undefined;
   server: Server;
   runtime: Runtime;
-  surfaces: Surfaces;
   /** What is open, as plain state. */
   state: OpenState;
   /** The state of the interface as it is now, for the Markdown view (`src/markdown/`). */
@@ -152,7 +149,6 @@ export function createApp(options: {
   const web = readWeb(options.webDir ?? WEB_DIR);
   // Which start of which project this is: a page learns both before anything else (see web/recover.js).
   const state = { startId: randomUUID(), repo: github?.repo ?? store.projectDir };
-  const surfaces = new Surfaces();
   const langfuse = options.langfuse ?? noopLangfuse;
   // The *Langfuse* button of the header opens the rest; the line keeps the content mode.
   const connected = langfuse.enabled && langfuse.host ? ` · ${describeContentMode(langfuse.content ?? DEFAULT_CONTENT_MODE)}` : '';
@@ -163,7 +159,7 @@ export function createApp(options: {
     const answering = harness === 'anthropic-api' ? `Ask box: ${describeAssistant(llm, harness, model)}` : `model: ${llm.name}`;
     return `${github ? github.repo : 'local only (no GitHub repository)'} · ${answering}${connected}`;
   };
-  const dashboard = new Dashboard(store, surfaces, info());
+  const dashboard = new Dashboard(store, new OpenState(), info());
   dashboard.apiKeySet = apiKeySet;
   const { bus } = options;
   if (bus) dashboard.claimedHere = (issue) => bus.claimedHere(issue);
@@ -207,7 +203,7 @@ export function createApp(options: {
     : undefined;
   const reader = options.reader;
   // The `traces` tools of an agent read through the same reader; without Langfuse they answer one fixed sentence.
-  const runtime = new Runtime({ store, surfaces, dashboard, llm, github, autoSync, bus: options.bus, lookup: options.lookup, langfuse, apiKeySet, reader: langfuse.enabled ? reader : undefined }, builtinAgents);
+  const runtime = new Runtime({ store, dashboard, llm, github, autoSync, bus: options.bus, lookup: options.lookup, langfuse, apiKeySet, reader: langfuse.enabled ? reader : undefined }, builtinAgents);
   dashboard.start();
   // The link needs the project id, one request away: the panel shows it once it is known, and never waits for it.
   if (langfuse.enabled && reader) {
@@ -321,10 +317,6 @@ export function createApp(options: {
         return send(response, 200, JSON.stringify({ project: store.projectDir, entries: store.steps() }));
       }
 
-      if (request.method === 'GET' && url.pathname === '/a2ui/catalog.json') {
-        return send(response, 200, JSON.stringify(catalogDocument(), null, 2));
-      }
-
       // `/api/message` takes the actions of the page, the command line and MCP.
       // `/api/activity`: what the page reported while it could not reach the server, logged with the text it showed.
       if (request.method === 'POST' && (url.pathname === '/api/message' || url.pathname === '/api/activity')) {
@@ -352,7 +344,7 @@ export function createApp(options: {
           return send(response, 202, '{}');
         }
         const action = message?.action;
-        if (!action || typeof action.name !== 'string') return send(response, 400, '{"error":"expected an A2UI action"}');
+        if (!action || typeof action.name !== 'string') return send(response, 400, '{"error":"expected an action"}');
         // A page must name this start of the app, and a browser sends an Origin with every POST. The command line and
         // MCP send neither, and are not pages that could be out of date.
         if (action.startId !== state.startId && (action.startId !== undefined || origin !== undefined)) {
@@ -365,7 +357,7 @@ export function createApp(options: {
         // Which browser window sent it: leaving a tab in one window abandons nothing of another's.
         const windowId = typeof action.windowId === 'string' ? action.windowId.slice(0, 80) : undefined;
         const id = typeof action.id === 'string' ? action.id.slice(0, 120) : undefined;
-        // Set by the panel host of a browser window, never by the command line or an A2UI control.
+        // Set by the panel host of a browser window, never by the command line or MCP.
         const host = action.host === true;
         // `line` is the status line of a refusal that has no failure message: the page needs its text either way.
         // After the next turn, so that the data the action changed (flushed with setImmediate) is on the stream first.
@@ -404,7 +396,7 @@ export function createApp(options: {
           );
           return send(response, 200, JSON.stringify({ ...report, ...(result ? { answered: true, result } : {}) }));
         }
-        // Answer at once; the agents report through the surfaces.
+        // Answer at once; the agents report through the state stream.
         send(response, 202, '{}');
         void runtime.dispatch({ name: action.name, context: context as never, surfaceId, sourceComponentId, windowId, host }, id === undefined ? undefined : answer, id === undefined ? undefined : lateView);
         return;
@@ -441,5 +433,5 @@ export function createApp(options: {
     void langfuseOf(runtime.context).flush();
   });
 
-  return { autoSync, server, runtime, surfaces, state: dashboard.state, view };
+  return { autoSync, server, runtime, state: dashboard.state, view };
 }

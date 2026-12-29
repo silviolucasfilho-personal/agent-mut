@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { surfacesOf } from '../src/a2ui/markdown.ts';
-import type { Component } from '../src/a2ui/protocol.ts';
-import type { Surfaces } from '../src/a2ui/surfaces.ts';
-import { validateComponents } from '../src/a2ui/catalog.ts';
+import type { OpenState } from '../src/agents/open-state.ts';
 import { NO_CUSTOMIZE, NO_SCREENS, isCustomizeRequest, isScreenRequest } from '../src/agents/chat.ts';
 import { isSavedScreenRequest, screenRefusal } from '../src/agents/no-customize.ts';
-import { APP_SURFACE, CHAT_SURFACE, chatComponents } from '../src/agents/dashboard.ts';
+import { APP_SURFACE, CHAT_SURFACE } from '../src/agents/dashboard.ts';
 import { Store } from '../src/core/store.ts';
 import { formatConversations } from '../src/cli/chat.ts';
 import { FakeLlm, NoModelLlm, settle, tempProject, workspace } from './helpers.ts';
@@ -18,12 +15,13 @@ import { written } from './written.ts';
 /** A workspace whose `act` waits for the dashboard to flush, so that the panel's data is up to date after each action. */
 function space(options: Parameters<typeof workspace>[0] = {}) {
   const w = workspace(options);
-  return { ...w, act: async (name: string, context: Record<string, unknown> = {}) => { await w.act(name, context); await settle(); } };
+  // `surfaces` is what is open (`state`), under the name these tests read it by.
+  return { ...w, surfaces: w.state, act: async (name: string, context: Record<string, unknown> = {}) => { await w.act(name, context); await settle(); } };
 }
 
 // Step (d) of the chat: screens in the conversation, the context chip and the History list.
 
-const table: Component[] = [
+const table = [
   { id: 'root', component: 'Column', children: ['heading'] },
   { id: 'heading', component: 'Text', text: 'In Review', variant: 'h3' },
 ];
@@ -33,15 +31,9 @@ type Panel = {
   context: Array<{ label: string }>;
   history: { rows: Array<{ id: string; label: string; delete: unknown[]; confirm: Array<{ id: string; text: string }> }>; empty: string };
 };
-const panelOf = (surfaces: Surfaces): Panel => (surfaces.data(CHAT_SURFACE) as { chat: Panel }).chat;
-const viewOf = (surfaces: Surfaces, id: string) => surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === id)!;
-const generatedOf = (surfaces: Surfaces): string[] => surfaces.ids().filter((id) => id.startsWith('gen_'));
-const appOf = (surfaces: Surfaces): Component[] => viewOf(surfaces, APP_SURFACE).components;
+const panelOf = (surfaces: OpenState): Panel => (surfaces.data(CHAT_SURFACE) as { chat: Panel }).chat;
+const generatedOf = (surfaces: OpenState): string[] => surfaces.ids().filter((id) => id.startsWith('gen_'));
 const user = (text: string, time: string) => ({ role: 'user' as const, text, time });
-
-test('the components of the chat panel still pass the catalog', () => {
-  assert.deepEqual(validateComponents(chatComponents(), { requireRoot: true }), []);
-});
 
 // Screens in the conversation
 
@@ -70,9 +62,6 @@ test('an old answer that opened a saved screen shows only its text, and the chat
   assert.deepEqual(new Store(store.projectDir).chatMessages()[0]!.opened, opened);
 });
 
-/** Whether the app surface shows anything of a customization in progress. */
-const customizing = (surfaces: Surfaces): boolean => appOf(surfaces).some((component) => /_customize(_|$)/.test(component.id));
-
 test('a request to customize, in the chat or the Ask box, is answered that nothing was changed: no model call, no control, nothing stored', async () => {
   const requests = [
     'Customize this screen',
@@ -97,7 +86,7 @@ test('a request to customize, in the chat or the Ask box, is answered that nothi
     const dir = tempProject();
     writeSavedScreen(join(dir, '.agent-mut'));
     const llm = new NoModelLlm(() => assert.fail('the model was called'));
-    const { store, surfaces, runtime } = space({ dir, llm });
+    const { store, runtime } = space({ dir, llm });
     await runtime.dispatch({ name: 'chat.context', context: { tab: 'Files' } });
     for (const text of requests) {
       const context: Record<string, string> = askBox ? { text, from: 'header' } : { text };
@@ -108,7 +97,6 @@ test('a request to customize, in the chat or the Ask box, is answered that nothi
       assert.equal(answer!.text, 'Screens can no longer be customized. Nothing was changed.', text);
     }
     assert.equal(store.chatMessages().length, requests.length * 2);
-    assert.equal(customizing(surfaces), false);
     assert.equal(existsSync(join(dir, '.agent-mut', 'views', 'custom')), false);
   }
 });
@@ -116,11 +104,10 @@ test('a request to customize, in the chat or the Ask box, is answered that nothi
 test('a request to customize on any tab is answered the same way, also with no tab in view', async () => {
   for (const tab of [undefined, 'Board', 'Dependencies', 'Archived', 'Flow', 'Agents', 'Activity', 'Steps', 'Insights', 'Files']) {
     const llm = new NoModelLlm(() => assert.fail('the model was called'));
-    const { store, surfaces, act } = space({ llm });
+    const { store, act } = space({ llm });
     if (tab) await act('chat.context', { tab });
     await act('chat.send', { text: 'Customize this screen' });
     assert.equal(store.chatMessages()[1]!.text, NO_CUSTOMIZE, tab);
-    assert.equal(customizing(surfaces), false, tab);
   }
 });
 
@@ -142,7 +129,6 @@ test('"customize" and a tab name, with or without more text, is refused by chat.
     assert.equal((surfaces.data(APP_SURFACE) as { status: string }).status, NO_CUSTOMIZE, text);
   }
   assert.equal(llm.calls, 0);
-  assert.equal(customizing(surfaces), false);
 });
 
 test('no prompt of the chat or the Ask box names Customize', async () => {
@@ -156,12 +142,13 @@ test('no prompt of the chat or the Ask box names Customize', async () => {
   for (const { system, prompt, schema } of llm.requests) assert.doesNotMatch([system, prompt, JSON.stringify(schema)].join('\n'), /customi[sz]/i);
 });
 
-test('no tab of the app surface and no open panel has a Customize control', async () => {
-  const { surfaces, store, act } = space();
+test('no tab and no open panel has a Customize control', async () => {
+  const { store, dashboard, act } = space();
   await act('spec.open', { id: store.createSpec({ title: 'Login' }).id });
-  const views = surfacesOf(surfaces.snapshot());
-  assert.ok(views.length >= 2, views.map((view) => view.surfaceId).join());
-  for (const view of views) assert.deepEqual(view.components.filter((component) => /_customize(_|$)/.test(component.id)), [], view.surfaceId);
+  assert.doesNotMatch(written({ store, dashboard }, APP_SURFACE, { actions: true }), /customi[sz]e/i);
+  const files = readdirSync(new URL('../web/', import.meta.url)).filter((name) => name.endsWith('.js'));
+  assert.ok(files.includes('spec-panel.js'));
+  for (const name of files) assert.doesNotMatch(readFileSync(new URL(`../web/${name}`, import.meta.url), 'utf8'), /_customize|'Customi[sz]e/, name);
 });
 
 test('data phrasings that end with "here" are customize requests; questions and plain show requests are not', () => {
@@ -217,8 +204,8 @@ test('a request to open a saved screen is answered that its file is kept: no mod
   for (const text of ['Why were saved screens removed?', 'open the spec about saved screens', 'Where are my saved screens kept?']) assert.equal(isSavedScreenRequest(text), false, text);
 });
 
-test('every example of the Ask box can still be answered, and the three places show the same ones', () => {
-  const places = ['web/header.js', 'src/agents/views/app.ts', 'src/markdown/interface.ts'];
+test('every example of the Ask box can still be answered, and both places show the same ones', () => {
+  const places = ['web/header.js', 'src/markdown/interface.ts'];
   const examples = places.map((path) => /'e\.g\. ([^']+)'/.exec(readFileSync(new URL(`../${path}`, import.meta.url), 'utf8'))?.[1]);
   assert.equal(new Set(examples).size, 1, JSON.stringify(examples));
   const quoted = [...examples[0]!.matchAll(/"([^"]+)"/g)].map((match) => match[1]!);

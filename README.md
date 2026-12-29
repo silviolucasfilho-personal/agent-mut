@@ -1809,10 +1809,9 @@ src/agents/steps/build.ts          the build step of a column agent with `edit`:
 src/agents/steps/review.ts         the review step of a column agent with `review`: merge the base, review, merge, label
 src/agents/steps/column.ts         the column step: picks the kind of work, counts it against the budgets, records the outcome
 src/agents/assistant-setting.ts    the provider of the Ask box and agent drafts
-src/agents/dashboard.ts            generates the interface from the flow, specs and agents
-src/agents/views/app.ts            the components of the main `app` surface: header, status, Ask box and the tabs
+src/agents/dashboard.ts            keeps the data of the app and the open panels up to date from the flow, specs and agents
 src/agents/views/data.ts           the data models of the board, the tabs and the spec editor
-src/agents/views/panels.ts         the components of the panels: chat, trace tree, answer form, spec editor, archive and settings
+src/agents/views/panels.ts         the ids of the panels, and what the spec panel keeps of its dependencies
 src/agents/harness.ts              the harnesses, the install check, the save check and the fallback along an agent's list
 src/agents/anthropic-api.ts        the Anthropic API provider: one request, or the tool loop
 src/agents/api-tools.ts            the confined file tools of an agent on an API
@@ -1844,10 +1843,9 @@ src/core/specHistory.ts            the history of a spec from the ledger: rows, 
 src/core/doneFilter.ts             the filter of the Done column: sort by completion time, the modes, the total
 src/core/format.ts                 how the observability views write token counts, durations and cost
 src/core/insights.ts               the figures of the Insights tab and `agent-mut insights`, from the ledger
-src/agents/views/insights.ts       the Insights tab: period picker, sections, chart, and the same rows as text
+src/agents/views/insights.ts       the data of the Insights tab: the period, sections and chart, and the same rows as text
 src/core/progress.ts               what a working agent is doing now: the progress of a running spec and its line
-src/a2ui/                          protocol types, the catalog and its validator, surface state
-src/a2ui/markdown.ts               the surfaces a list of A2UI messages leaves, and their components as Markdown
+src/agents/open-state.ts           the server's copy of what is open: the data of the app and of each open panel
 src/markdown/                      the Markdown of `agent-mut render`, `status` and the MCP render tool, from state
 src/agents/views/state.ts          the state of the views, for the JSON API and `src/markdown/`
 src/cli/written.ts                 joins what `agent-mut render` and the MCP render tool print, surface by surface
@@ -1864,36 +1862,12 @@ The tabs of one browser share one stream (`web/stream.js`): the tab that holds t
 clicks do not wait. When that tab closes or reloads, it closes its stream and another open tab takes over. A browser
 without `BroadcastChannel` or Web Locks opens one stream per tab.
 
-The catalog (`GET /a2ui/catalog.json`) is a subset of the A2UI basic catalog —
-Text, Image, Row, Column, List, Card, Tabs, Divider, Button, TextField, CheckBox,
-ChoicePicker — plus `Badge`, `Mermaid`, `Tree`, `MarkdownDocument`, `KanbanColumn` and `KanbanCard`.
+In the trace tree, clicking a node's arrow opens or closes it and clicking its label selects it; with the keyboard,
+the arrow keys open, close and move, and Enter selects. `agent-mut render` prints it as an indented list with `▸`/`▾`
+and the selected node in bold.
 
-`List` takes an optional `stickToEnd: true`: the browser keeps such a list scrolled to its end when its items
-change, unless the user had scrolled away from the end (more than a few pixels). The server's chat surface sets it (the
-browser's chat is a component of its own, which does the same); `agent-mut render` ignores it.
-
-`ChoicePicker` takes an optional `action`, sent after the choice changes; bind the picker's value in its context to
-send the new choice. The Insights tab's *Period* uses it.
-
-`Tree` draws a collapsible tree. `nodes` is a list of `{ id, label, detail?, children? }` (a literal or a data
-binding), `selected` is the id of the selected node, two-way bound to the data model, and `expanded` lists the ids
-that start open. Clicking a node's arrow opens or closes it and clicking its label selects it; with the keyboard,
-the arrow keys open, close and move, and Enter selects. An optional `action` is sent with the selected id under
-`id`. The component knows nothing of Langfuse; `agent-mut render` prints it as an indented list with `▸`/`▾` and the
-selected node in bold.
-
-`Mermaid` draws a diagram from Mermaid text. `source` is required (a literal or a
-data binding) and `title` is the optional accessible label. The renderer loads the
-`mermaid` library on first use, in strict security mode, and follows the light or
-dark colour scheme of the browser. An invalid source is shown as text with an error
-message. Example:
-
-```json
-[
-  { "id": "root", "component": "Card", "child": "diagram" },
-  { "id": "diagram", "component": "Mermaid", "title": "Login flow", "source": "flowchart TD\n  A[Start] --> B{Valid?}\n  B -->|yes| C[Done]\n  B -->|no| A" }
-]
-```
+Diagrams are drawn with the `mermaid` library, loaded on first use, in strict security mode, following the light or
+dark colour scheme of the browser. An invalid source is shown as text with an error message.
 
 ### Safety
 
@@ -1920,4 +1894,3 @@ without Chrome and inside the sandbox of the checks.
 
 - A shell for the model: agent-mut runs only the declared [checks](#agents-with-tools).
 - Deleting a spec from the interface; it can be archived.
-- A2UI capability negotiation: the bundled renderer and the server share one catalog.

@@ -1,5 +1,4 @@
-// The Flow tab: the columns of the board, the checks and the flow rules, as `flowTab` of src/agents/views/app.ts has
-// them. What is typed or picked is a draft until it is saved (see drafts.js). Add column, Remove, ↑ and ↓ apply at once
+// The Flow tab: the columns of the board, the checks and the flow rules. What is typed or picked is a draft until it is saved (see drafts.js). Add column, Remove, ↑ and ↓ apply at once
 // and save every pending column edit with them.
 
 import { conflictNote, hiddenNote } from './draft-note.js';

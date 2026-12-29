@@ -1,9 +1,7 @@
-// The dashboard agent generates the interface as A2UI: it turns the flow, the specs
-// and the agents into components and a data model, and keeps them up to date.
+// The dashboard agent keeps the server's copy of what is open: it turns the flow, the specs
+// and the agents into the data of the app and of each open panel, and keeps it up to date.
 
-import type { Component } from '../a2ui/protocol.ts';
 import type { Json, JsonObject } from '../core/json.ts';
-import type { Surfaces } from '../a2ui/surfaces.ts';
 import type { ChangeKind, ChatAbout, Spec, Store } from '../core/store.ts';
 import { FileProblem, listMarkdownFiles, readMarkdownFile } from '../core/files.ts';
 import { iterationStatus } from '../core/iteration.ts';
@@ -15,20 +13,19 @@ import type { IssueTraceRow, QuietRead, TraceReads, TreeNode } from '../langfuse
 import { effectiveAssistant } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
 import type { OpenState } from './open-state.ts';
-import { appComponents } from './views/app.ts';
 import { NO_FILES, answerState, chatPanelState, clockTime, specState } from './views/state.ts';
 import type { ChatPanelState, TracesState } from './views/state.ts';
 import type { HeldInterface, PanelState } from '../markdown/interface.ts';
 import { refusedRequest } from '../core/failures.ts';
 import { Refusal } from '../core/refusal.ts';
 import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, agentData, archivedData, boardData, commentData, conflictData, damagedData, costCell, countData, dependencyView, depPickerData, editorData, flowData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, stepsData, traceText, tracesData } from './views/data.ts';
-import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
+import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView } from '../core/stepsView.ts';
 import type { StepsFilter } from '../core/stepsView.ts';
 import type { ActivityView } from './views/data.ts';
 import type { ChatHistoryState } from './views/state.ts';
-import { ARCHIVE_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, answerComponents, chatComponents, confirmArchiveComponents, editorComponents, langfuseComponents, settingsComponents, treeComponents } from './views/panels.ts';
+import { ARCHIVE_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE } from './views/panels.ts';
 import type { EditorDeps } from './views/panels.ts';
-import { ACTIVITY_PAGE, agentNames } from '../core/activity.ts';
+import { ACTIVITY_PAGE } from '../core/activity.ts';
 import { MAX_LOG } from '../core/store.ts';
 import { insights } from '../core/insights.ts';
 import { DEFAULT_PERIOD, insightsData, periodSince } from './views/insights.ts';
@@ -38,7 +35,7 @@ import type { Period } from './views/insights.ts';
 
 export { tracesChoiceLabel } from './harness.ts';
 export { CHAT_ANSWERING, CHAT_IDEA, CHAT_STOPPED_MARK, CHAT_SUGGESTIONS } from './views/state.ts';
-export { ARCHIVE_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, chatComponents };
+export { ARCHIVE_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE };
 
 export const APP_SURFACE = 'app';
 export const EDITOR_SURFACE = 'spec_editor';
@@ -74,8 +71,7 @@ const filesData = (part: JsonObject = {}): JsonObject => ({ rows: [], empty: '',
 
 export class Dashboard {
   private readonly store: Store;
-  private readonly surfaces: Surfaces;
-  /** What is open, as plain state: read and written here. The surfaces hold only the components. */
+  /** What is open, as plain state: read and written here. */
   readonly state: OpenState;
   private readonly info: string;
   private pending = new Set<ChangeKind>();
@@ -94,15 +90,9 @@ export class Dashboard {
   claimedHere: (issue: number) => boolean = () => false;
   /** The filter of the Activity tab and how many lines it shows; in memory only, for this workspace. */
   private activityView: ActivityView = DEFAULT_ACTIVITY_VIEW;
-  /** The agents the Activity tab's picker offers now; a line from another agent rebuilds the components. */
-  private logAgents = '';
-  /** Whether an iteration was open when the components were built: the iteration row shows the end controls then. */
-  private iterationOpen = false;
   /** The filters of the Steps tab and how many rows it shows; in memory only, for this workspace. */
   private stepsFilter: StepsFilter = DEFAULT_STEPS_FILTER;
   private stepsCount = STEPS_PAGE;
-  /** The options the Steps tab's pickers offer now; a change rebuilds the components. */
-  private stepsChoices = '';
   /** The filter of the Done column; in memory only, so a restart is back to the default. */
   private doneMode: DoneMode = DEFAULT_DONE_MODE;
   /** The period of the Insights tab; in memory only, so a restart is back to "7 days". */
@@ -118,17 +108,15 @@ export class Dashboard {
   private historyOpen = false;
   private historyToDelete: string | undefined;
 
-  constructor(store: Store, surfaces: Surfaces, info: string) {
+  constructor(store: Store, state: OpenState, info: string) {
     this.store = store;
-    this.surfaces = surfaces;
-    this.state = surfaces.state;
+    this.state = state;
     this.info = info;
   }
 
-  /** Opens `id` with what it holds, in place of what it held, and gives it its components. */
-  openSurface(id: string, components: Component[], data: Json): void {
+  /** Opens `id` with what it holds, in place of what it held. */
+  openSurface(id: string, data: Json): void {
     this.state.open(id, data);
-    this.surfaces.register(id, components);
   }
 
   /** Sets the value at the JSON pointer `path` of what `id` holds, which must be open. */
@@ -137,7 +125,7 @@ export class Dashboard {
   }
 
   start(): void {
-    this.openSurface(APP_SURFACE, this.appComponents(), {
+    this.openSurface(APP_SURFACE, {
       status: 'Ready.',
       generating: 0,
       autoSync: 'Automatic sync: off',
@@ -184,11 +172,9 @@ export class Dashboard {
     if (id) this.state.set(EDITOR_SURFACE, '/spec/progress', this.store.running.has(id) ? specProgress(this.store, id) : '');
   }
 
-  /** Shows the flow rules editor to admins only; the server refuses a member anyway. */
+  /** `render` shows the flow rules editor to admins only; the server refuses a member anyway. */
   setAdmin(admin: boolean): void {
-    if (admin === this.admin) return;
     this.admin = admin;
-    this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
   }
 
   status(text: string): void {
@@ -236,7 +222,6 @@ export class Dashboard {
     this.refreshHistory();
     const spec = this.editing && this.state.has(EDITOR_SURFACE) ? this.store.getSpec(this.editing.id) : undefined;
     if (!spec) return;
-    this.surfaces.updateComponents(EDITOR_SURFACE, this.editorOf(spec.id));
     this.state.set(EDITOR_SURFACE, '/spec/traces', traceText(spec, this.traceLink));
   }
 
@@ -347,7 +332,7 @@ export class Dashboard {
   }
 
   /**
-   * Opens a panel with the observation tree of one trace: a `Tree` with the root and the first level open, and the
+   * Opens a panel with the observation tree of one trace: the root and the first level open, and the
    * detail of the selected observation beside it (the root at first). `/tree/text` says what is going on until the
    * tree is there: reading, or the message of no such trace or of a failed read (docs/errors.md).
    */
@@ -359,7 +344,7 @@ export class Dashboard {
       return this.status(text);
     }
     const count = ++this.treeReadCount;
-    this.openSurface(TRACE_TREE_SURFACE, treeComponents(), {
+    this.openSurface(TRACE_TREE_SURFACE, {
       tree: { trace: traceId, text: READING_LANGFUSE },
       trace: { nodes: [], expanded: [], selected: '', detail: '' },
     });
@@ -382,7 +367,7 @@ export class Dashboard {
     this.state.set(TRACE_TREE_SURFACE, '/trace', { nodes, expanded, selected: root.id, detail: root.detail });
   }
 
-  /** Selects a node of the open trace tree (the `Tree`'s action) and shows its detail beside the tree. */
+  /** Selects a node of the open trace tree and shows its detail beside the tree. */
   selectTraceNode(id: string): void {
     const data = this.state.data(TRACE_TREE_SURFACE) as { trace?: { nodes?: TreeNode[] } } | undefined;
     if (!data) throw new Refusal('The trace tree is not open.');
@@ -412,7 +397,7 @@ export class Dashboard {
   openLangfuse(on: boolean): void {
     this.langfuseOn = on;
     this.langfuseOpened++;
-    this.openSurface(LANGFUSE_SURFACE, langfuseComponents(on), langfusePanelData(on, READING_LANGFUSE));
+    this.openSurface(LANGFUSE_SURFACE, langfusePanelData(on, READING_LANGFUSE));
     this.panelListener(['langfuse']);
   }
 
@@ -671,9 +656,8 @@ export class Dashboard {
     return agentData(this.store);
   }
 
-  /** Recomputes `/steps`, keeping the count; the pickers are rebuilt only when their options changed. */
+  /** Recomputes `/steps`, keeping the count. */
   private refreshSteps(): void {
-    if (JSON.stringify(stepsOptions(this.store.steps(), this.stepsFilter.run)) !== this.stepsChoices) this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
     this.state.set(APP_SURFACE, '/steps', this.stepsView());
   }
 
@@ -740,7 +724,7 @@ export class Dashboard {
     if (!spec) throw new Refusal('That spec no longer exists.');
     if (spec.humanNeeded === undefined) return this.openEditor(id);
     this.closeSurface(EDITOR_SURFACE);
-    this.openSurface(ANSWER_SURFACE, answerComponents(this.store, spec), { ...this.answerData(spec), history: historyData(this.store, spec.id, this.traceUrl) });
+    this.openSurface(ANSWER_SURFACE, { ...this.answerData(spec), history: historyData(this.store, spec.id, this.traceUrl) });
     this.answering = spec.id;
   }
 
@@ -756,7 +740,7 @@ export class Dashboard {
     const history = historyData(this.store, id, this.traceUrl);
     // Each spec starts with its saved dependencies and a collapsed picker.
     this.deps = { sel: [...(spec.dependencies ?? [])], picker: DEFAULT_DEP_PICKER };
-    this.openSurface(EDITOR_SURFACE, this.editorOf(id), { spec: editorData(this.store, spec, this.traceLink), traces, history, conflictNote: '' });
+    this.openSurface(EDITOR_SURFACE, { spec: editorData(this.store, spec, this.traceLink), traces, history, conflictNote: '' });
     this.editing = { id, updatedAt: spec.updatedAt, running: this.store.running.has(id) };
     this.refreshChatPanel();
     // Opening the panel is one of the two moments the traces are read; the other is Refresh. The read never throws.
@@ -819,18 +803,11 @@ export class Dashboard {
     this.showDeps('/spec/depSel', this.deps.sel);
   }
 
-  /** Sets `path` to `value`, then the rows of the section, then the components, which depend on what the rows hold. */
+  /** Sets `path` to `value`, then the rows of the section. */
   private showDeps(path: string, value: Json): void {
     const id = this.editing!.id;
     this.state.set(EDITOR_SURFACE, path, value);
     this.state.set(EDITOR_SURFACE, '/spec/deps', dependencyView(this.store, id, this.deps.sel, this.deps.picker));
-    this.surfaces.updateComponents(EDITOR_SURFACE, this.editorOf(id));
-  }
-
-  /** The components of the Spec panel of `id`, with the dependencies as selected now. */
-  private editorOf(id: string): Component[] {
-    const issue = this.store.getSpec(id)?.issue;
-    return editorComponents(this.store, this.traceReads, id, this.deps, issue !== undefined && this.claimedHere(issue));
   }
 
   /** Told when a claim ended; the server sets it for the state stream. */
@@ -839,13 +816,13 @@ export class Dashboard {
   /** Draws the open Spec panel again after a claim ended, which changes nothing in the store. */
   claimChanged(): void {
     this.claimListener();
-    this.refreshEditor(false);
+    this.refreshEditor();
   }
 
   /** Opens the chat panel beside the board; when it is open already, it stays the one panel and only its messages are refreshed. */
   openChat(): void {
     if (this.state.has(CHAT_SURFACE)) return this.state.set(CHAT_SURFACE, '/chat', this.chatPanelData());
-    this.openSurface(CHAT_SURFACE, chatComponents(), { chat: this.chatPanelData(), input: '' });
+    this.openSurface(CHAT_SURFACE, { chat: this.chatPanelData(), input: '' });
   }
 
   private refreshChatPanel(): void {
@@ -970,7 +947,7 @@ export class Dashboard {
     if (surfaceId === ANSWER_SURFACE) this.answering = undefined;
     if (surfaceId === LANGFUSE_SURFACE) {
       this.langfuseOpened++;
-      // The stream sends it after this turn, when the surface is gone.
+      // The stream sends it after this turn, when the panel is gone.
       this.panelListener(['langfuse']);
     }
     // Every surface but the app is a panel.
@@ -981,28 +958,22 @@ export class Dashboard {
   confirmArchive(id: string): void {
     const spec = this.store.getSpec(id);
     if (!spec) throw new Refusal('That spec no longer exists.');
-    this.openSurface(ARCHIVE_SURFACE, confirmArchiveComponents(spec), { spec: { id: spec.id } });
+    this.openSurface(ARCHIVE_SURFACE, { spec: { id: spec.id } });
   }
 
   /**
-   * The settings panel: the provider of the Ask box and agent drafts, built here from
-   * catalog components like the Agents tab's harness picker, so it does not depend on a model.
+   * The settings panel: the provider of the Ask box and agent drafts, so it does not depend on a model.
    * `current` is the one line that says what applies now.
    */
   openSettings(current: string): void {
     const { harness, model } = effectiveAssistant(this.store, this.apiKeySet);
-    this.openSurface(SETTINGS_SURFACE, settingsComponents(this.apiKeySet), { settings: { harness: [harness], model: model ?? '', current } });
+    this.openSurface(SETTINGS_SURFACE, { settings: { harness: [harness], model: model ?? '', current } });
   }
 
   private flush(): void {
     const kinds = this.pending;
     this.pending = new Set();
     const structure = kinds.has('flow') || kinds.has('agents');
-    // A line from an agent the Activity tab's picker does not offer yet: its options are part of the components.
-    const newLogAgents = kinds.has('log') && agentNames(this.store.activity()).join('\n') !== this.logAgents;
-    // An iteration started or ended: the Board tab's iteration row switches its field and button.
-    const iterationSwitched = kinds.has('settings') && (this.store.iteration !== undefined) !== this.iterationOpen;
-    if (structure || newLogAgents || iterationSwitched) this.surfaces.updateComponents(APP_SURFACE, this.appComponents());
     // Only the status line: what is typed in the row's fields stays.
     if (kinds.has('settings')) this.state.set(APP_SURFACE, '/iteration/status', iterationStatus(this.store));
     if (structure) {
@@ -1014,7 +985,7 @@ export class Dashboard {
       this.state.set(APP_SURFACE, '/archived', this.archivedModel());
       this.state.set(APP_SURFACE, '/graph', this.graphModel());
       this.state.set(APP_SURFACE, '/counts', this.countModel());
-      this.refreshEditor(structure);
+      this.refreshEditor();
       // The form goes away once the mark is gone (answered, cleared, or the card moved); what is typed is never overwritten.
       if (this.answering && this.state.has(ANSWER_SURFACE) && this.store.getSpec(this.answering)?.humanNeeded === undefined) this.closeSurface(ANSWER_SURFACE);
     }
@@ -1034,7 +1005,7 @@ export class Dashboard {
     }
   }
 
-  private refreshEditor(structure: boolean): void {
+  private refreshEditor(): void {
     if (!this.editing || !this.state.has(EDITOR_SURFACE)) return;
     const spec = this.store.getSpec(this.editing.id);
     if (!spec || spec.archived) return this.closeSurface(EDITOR_SURFACE);
@@ -1070,8 +1041,6 @@ export class Dashboard {
       const deps = dependencyView(this.store, spec.id, this.deps.sel, this.deps.picker);
       if (JSON.stringify(data?.spec?.deps) !== JSON.stringify(deps)) this.state.set(EDITOR_SURFACE, '/spec/deps', deps);
     }
-    // Also on spec changes: the Dependencies section shows Blocks and "None." from the other specs.
-    this.surfaces.updateComponents(EDITOR_SURFACE, this.editorOf(spec.id));
   }
 
   /**
@@ -1100,17 +1069,6 @@ export class Dashboard {
       context: this.contextRemoved.has('') ? undefined : this.chatContext()?.label,
       history: this.historyData(),
     });
-  }
-
-  // Components
-
-  /** The components of the `app` surface; they are built in `views/app.ts`. */
-  private appComponents(): Component[] {
-    this.logAgents = agentNames(this.store.activity()).join('\n');
-    this.iterationOpen = this.store.iteration !== undefined;
-    const choices = stepsOptions(this.store.steps(), this.stepsFilter.run);
-    this.stepsChoices = JSON.stringify(choices);
-    return appComponents({ store: this.store, admin: this.admin, apiKeySet: this.apiKeySet, stepsOptions: choices });
   }
 
   private graphModel(): JsonObject {
