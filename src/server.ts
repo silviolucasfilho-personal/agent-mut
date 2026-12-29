@@ -377,7 +377,7 @@ export function createApp(options: {
         }
         const context = action.context !== null && typeof action.context === 'object' && !Array.isArray(action.context) ? action.context : {};
         const surfaceId = typeof action.surfaceId === 'string' ? action.surfaceId : undefined;
-        // Which component sent it: the Save screen button of a generated screen is told apart from the model's buttons by it.
+        // Which component sent it.
         const sourceComponentId = typeof action.sourceComponentId === 'string' ? action.sourceComponentId.slice(0, 80) : undefined;
         // Which browser window sent it: leaving a tab in one window abandons nothing of another's.
         const windowId = typeof action.windowId === 'string' ? action.windowId.slice(0, 80) : undefined;

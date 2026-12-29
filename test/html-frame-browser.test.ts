@@ -162,10 +162,17 @@ test('a free HTML page in a browser', { skip, timeout: 120_000 }, async (t) => {
     });
 
     await t.test('data reaches the script; only a change of it loads the frame again', async () => {
-      const id = await show("<script>parent.postMessage({ loaded: JSON.parse(document.getElementById('agent-mut-data').textContent) }, '*')</script>", { data: { '@path': '/settings/model' } });
+      for (const old of app.surfaces.ids().filter((one) => one.startsWith(GENERATED_PREFIX))) dashboard.closeSurface(old);
+      await browser.run('window.messages.length = 0');
+      // Beside the frame, a line whose data the frame does not get.
+      const id = dashboard.showGenerated([
+        { id: 'root', component: 'Column', children: ['page', 'line'] },
+        { id: 'page', component: 'HtmlFrame', source: "<script>parent.postMessage({ loaded: JSON.parse(document.getElementById('agent-mut-data').textContent) }, '*')</script>", data: { '@path': '/settings/model' } },
+        { id: 'line', component: 'Text', text: { '@path': '/settings/harness/0' } },
+      ] as Component[]);
       const loads = "window.messages.filter((one) => one && 'loaded' in one).map((one) => one.loaded)";
       await message('loaded');
-      app.surfaces.setData(id, '/saveScreen/note', 'an unrelated change');
+      app.surfaces.setData(id, '/settings/harness', ['an unrelated change']);
       await browser.wait("document.body.textContent.includes('an unrelated change')");
       await sleep(300);
       assert.equal((await browser.run(loads)).length, 1);

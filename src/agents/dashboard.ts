@@ -20,7 +20,7 @@ import { NO_FILES, answerState, chatPanelState, clockTime, specState } from './v
 import type { ChatPanelState, TracesState } from './views/state.ts';
 import type { HeldInterface, PanelState } from '../markdown/interface.ts';
 import { screenMessage, screenProblems } from '../core/screen-check.ts';
-import { FailureError, invalidScreen, refusedRequest, translateReason } from '../core/failures.ts';
+import { refusedRequest } from '../core/failures.ts';
 import { Refusal } from '../core/refusal.ts';
 import { DEFAULT_ACTIVITY_VIEW, DEFAULT_DEP_PICKER, bindViews, viewedRows, agentData, archivedData, boardData, commentData, conflictData, damagedData, costCell, countData, dependencyView, depPickerData, editorData, flowData, generatedData, graphData, healthLabel, historyData, langfusePanelData, logData, runData, settingsData, stepsData, traceText, tracesData } from './views/data.ts';
 import { DEFAULT_STEPS_FILTER, STEPS_MORE, STEPS_PAGE, buildStepsView, stepsOptions } from '../core/stepsView.ts';
@@ -37,8 +37,7 @@ import { DEFAULT_DONE_MODE } from '../core/doneFilter.ts';
 import type { DoneMode } from '../core/doneFilter.ts';
 import type { Period } from './views/insights.ts';
 import { ViewStore, noSavedScreen, savedAtLabel, sourceLabel, unopenableFailure, unopenableScreen, viewsDir } from '../core/views.ts';
-import { SAVE_SCREEN_ACTION } from './actions/screen.ts';
-import type { ScreenEntry, ScreenSource } from '../core/views.ts';
+import type { ScreenEntry } from '../core/views.ts';
 
 export { tracesChoiceLabel } from './harness.ts';
 export { CHAT_ANSWERING, CHAT_IDEA, CHAT_STOPPED_MARK, CHAT_SUGGESTIONS } from './views/state.ts';
@@ -59,42 +58,14 @@ export const GENERATED_PREFIX = 'gen_';
 export const AGENT_PREFIX = 'agent_';
 export const agentSurfaceId = (agent: string): string => `${AGENT_PREFIX}${agent.replace(/-/g, '_')}`;
 
-// The Save screen bar under a generated screen of the Ask box or the chat. The model's `root` becomes `SCREEN_BODY`
-// inside a new root, so that the bar is part of the surface; these ids are reserved, and a generated screen that uses
-// one is rejected as a duplicate.
-export { SAVE_SCREEN_ACTION };
-export const SCREEN_BODY = 'am_screen_body';
-export const SAVE_SCREEN_BUTTON = 'am_screen_save_button';
-const SAVE_BAR_IDS = new Set(['am_screen_save_bar', 'am_screen_save_name', 'am_screen_save_label', SAVE_SCREEN_BUTTON, 'am_screen_save_note']);
 /** What the Screens tab says when no screen is saved. */
 export const NO_SAVED_SCREENS = 'No screen is saved yet. Press Save screen under a screen that the Ask box or the chat made.';
 
-/** A generated screen with the Save screen bar under it: a name field bound to `/saveScreen/name`, the button and a note line. */
-export function withSaveBar(components: Component[], surfaceId: string): Component[] {
-  return [
-    { id: 'root', component: 'Column', children: [SCREEN_BODY, 'am_screen_save_bar', 'am_screen_save_note'] },
-    ...components.map((component) => (component.id === 'root' ? { ...component, id: SCREEN_BODY } : component)),
-    { id: 'am_screen_save_bar', component: 'Row', children: ['am_screen_save_name', SAVE_SCREEN_BUTTON], align: 'end' },
-    { id: 'am_screen_save_name', component: 'TextField', label: 'Save as', placeholder: 'A name for this screen, at most 60 characters', value: { '@path': '/saveScreen/name' }, weight: 1 },
-    { id: 'am_screen_save_label', component: 'Text', text: 'Save screen' },
-    {
-      id: SAVE_SCREEN_BUTTON,
-      component: 'Button',
-      child: 'am_screen_save_label',
-      action: { event: { name: SAVE_SCREEN_ACTION, context: { surfaceId, name: { '@path': '/saveScreen/name' } } } },
-    },
-    { id: 'am_screen_save_note', component: 'Text', text: { '@path': '/saveScreen/note' }, plain: true, variant: 'caption' },
-  ];
+/** What the dashboard keeps of an open generated screen: its components, and the saved screen they are of ('' for none). */
+interface ShownScreen {
+  components: Component[];
+  saved: string;
 }
-
-/** The components the model made, from those of a generated surface: without the Save screen bar, when it has one. */
-export function generatedComponents(components: Component[]): Component[] {
-  if (!components.some((component) => component.id === SCREEN_BODY)) return components;
-  return components.filter((component) => component.id !== 'root' && !SAVE_BAR_IDS.has(component.id)).map((component) => (component.id === SCREEN_BODY ? { ...component, id: 'root' } : component));
-}
-
-/** What the dashboard keeps of an open generated screen: the model's components, and where they came from. */
-type ShownScreen = { components: Component[] } & ({ source: ScreenSource } | { saved: string });
 
 /** The line above the rows of the Traces section once Langfuse has answered. */
 const tracesState = (count: number): string =>
@@ -155,7 +126,7 @@ export class Dashboard {
   clock: () => number = Date.now;
   /** The saved screens in `.agent-mut/views/`; a file it refuses is written to the activity log once. */
   readonly views: ViewStore;
-  /** The open generated screens without an owner, by surface id: the model's components and where they came from. */
+  /** The open generated screens without an owner, by surface id. */
   private readonly shownScreens = new Map<string, ShownScreen>();
   /** The saved screen whose Delete waits for a confirmation in the Screens tab. */
   private screenToDelete: string | undefined;
@@ -1073,12 +1044,11 @@ export class Dashboard {
   /**
    * Shows generated components in a surface of their own. This is the only way to the
    * renderer for generated components: they are validated here, and a failure throws.
-   * Without `owner` the surface is the assistant's; with one it is the interface of
-   * that user-built agent, and its actions are delivered to that agent only.
-   * `from` says where a screen without an owner came from: the Ask box or the chat (`source`), whose screens get the
-   * Save screen bar, or a saved screen (`saved`, its id), which is shown as it was saved, without the bar.
+   * Without `owner` the surface shows the saved screen with the id `saved`, as it was saved;
+   * with one it is the interface of that user-built agent, and its actions are delivered to
+   * that agent only.
    */
-  showGenerated(components: Component[], owner?: string, from: { source: ScreenSource } | { saved: string } = { source: 'ask' }): string {
+  showGenerated(components: Component[], owner?: string, saved = ''): string {
     if (owner !== undefined) {
       const problems = validateComponents(components, { requireRoot: true });
       if (problems.length > 0) throw new Error(`the generated interface was rejected: ${problems.slice(0, 3).join('; ')}`);
@@ -1090,19 +1060,11 @@ export class Dashboard {
     }
     this.checkScreen(components, this.generatedData());
     const surfaceId = `${GENERATED_PREFIX}${Date.now().toString(36)}`;
-    const savable = 'source' in from;
-    // Bound to its views before the bar renames `root`: the rows under `/views` are kept by the model's ids.
-    const bound = bindViews(components);
-    const shown = savable ? withSaveBar(bound, surfaceId) : bound;
-    // A screen that uses an id of the bar is a duplicate here, and is rejected.
-    const wrapped = savable ? validateComponents(shown, { requireRoot: true }) : [];
-    if (wrapped.length > 0) throw new Error(screenMessage(wrapped));
     const existing = this.surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
     for (const id of existing.slice(0, Math.max(0, existing.length - 2))) this.surfaces.delete(id);
     for (const id of this.shownScreens.keys()) if (!this.surfaces.has(id)) this.shownScreens.delete(id);
-    this.shownScreens.set(surfaceId, { components, ...from });
-    const data = { ...this.generatedData(), views: this.viewsData(surfaceId, components) };
-    this.surfaces.create(surfaceId, shown, savable ? { ...data, saveScreen: { name: '', note: '' } } : data);
+    this.shownScreens.set(surfaceId, { components, saved });
+    this.surfaces.create(surfaceId, bindViews(components), { ...this.generatedData(), views: this.viewsData(surfaceId, components) });
     return surfaceId;
   }
 
@@ -1110,13 +1072,6 @@ export class Dashboard {
   private checkScreen(components: Component[], data: unknown): void {
     const problems = screenProblems(components, data);
     if (problems.length > 0) throw new Error(screenMessage(problems));
-  }
-
-  /** As `checkScreen`, with the message that the save controls show. */
-  private checkScreenToSave(components: Component[], data: unknown): void {
-    const problems = screenProblems(components, data, { saving: true });
-    if (problems.length === 0) return;
-    throw new FailureError(invalidScreen({ outcome: 'nothing' }, { reason: translateReason(problems[0]!).sentence }), problems.join('; '));
   }
 
   /** Why a saved screen cannot be opened now, as a sentence after its name; undefined when it can. */
@@ -1129,36 +1084,6 @@ export class Dashboard {
   // Saved screens: `.agent-mut/views/screens/`, through `views`. Opening one makes no model call and shows no
   // loader; it binds to the same live data model as a generated screen. Each change refreshes `/screens` of the app
   // only, so what is typed anywhere else stays.
-
-  /**
-   * Whether `componentId` is the Save screen button of the generated surface `surfaceId`: only a screen of the Ask
-   * box or the chat has one, and its id is reserved, so a button the model made never is.
-   */
-  isSaveControl(surfaceId: string, componentId: string | undefined): boolean {
-    const shown = this.shownScreens.get(surfaceId);
-    return componentId === SAVE_SCREEN_BUTTON && shown !== undefined && 'source' in shown && this.surfaces.has(surfaceId);
-  }
-
-  /**
-   * Saves the open generated screen `surfaceId` under `name`; the note under the bar says that it was saved. A refusal
-   * is shown once, as every failure of a control, so the note is emptied then.
-   */
-  saveScreen(surfaceId: string, name: unknown): ScreenEntry {
-    const shown = this.shownScreens.get(surfaceId);
-    if (!shown || !('source' in shown) || !this.surfaces.has(surfaceId)) throw noSavedScreen();
-    let saved: ScreenEntry;
-    try {
-      this.checkScreenToSave(shown.components, this.surfaces.data(surfaceId));
-      saved = this.views.save({ name, source: shown.source, components: shown.components });
-    } catch (error) {
-      this.surfaces.setData(surfaceId, '/saveScreen/note', '');
-      throw error;
-    }
-    this.surfaces.setData(surfaceId, '/saveScreen', { name: '', note: `Saved as "${saved.name}". Open it again from the Screens tab.` });
-    this.markUsed(saved.id);
-    this.refreshScreens();
-    return saved;
-  }
 
   /** Opens a saved screen by id, checked again as it is read. Returns the entry and the surface it opened in. */
   openSavedScreen(id: string): ScreenEntry & { surfaceId: string } {
@@ -1177,7 +1102,7 @@ export class Dashboard {
   private openEntry(entry: ScreenEntry): ScreenEntry & { surfaceId: string } {
     const refusal = this.openRefusal(entry);
     if (refusal !== undefined || !entry.components) throw unopenableScreen(entry.name, refusal ?? '');
-    const surfaceId = this.showGenerated(entry.components, undefined, { saved: entry.id });
+    const surfaceId = this.showGenerated(entry.components, undefined, entry.id);
     this.markUsed(entry.id);
     this.refreshChatPanel();
     return { ...entry, surfaceId };
@@ -1215,7 +1140,7 @@ export class Dashboard {
   deleteSavedScreen(id: string): ScreenEntry {
     const entry = this.views.delete(id);
     if (this.screenToDelete === id) this.screenToDelete = undefined;
-    for (const [surfaceId, shown] of [...this.shownScreens]) if ('saved' in shown && shown.saved === id) this.closeSurface(surfaceId);
+    for (const [surfaceId, shown] of [...this.shownScreens]) if (shown.saved === id) this.closeSurface(surfaceId);
     this.refreshScreens();
     return entry;
   }

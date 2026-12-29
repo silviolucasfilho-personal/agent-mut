@@ -9,6 +9,7 @@ import { invalidScreen } from '../src/core/failures.ts';
 import { keepCritics } from '../src/core/flow.ts';
 import type { Column } from '../src/core/flow.ts';
 import { SCREEN_SIZE, screenMessage, screenProblems } from '../src/core/screen-check.ts';
+import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { absolutePointer, getPointer } from '../web/redraw.js';
 import { FakeLlm, settle, tempProject, workspace } from './helpers.ts';
 import { writeCustomization } from './owner-files.ts';
@@ -179,13 +180,11 @@ test('a saved screen whose inputs are bound to paths without data still opens', 
   assert.equal(generatedOf(surfaces).length, 1);
 });
 
-test('a stored view of the Screens list hides no saved screen', async () => {
+test('a stored view of the Screens list hides no saved screen', () => {
   const dir = tempProject();
   writeCustomization(join(dir, '.agent-mut'), 'screens', [{ op: 'data', target: 'screens_rows', prop: 'children', view: { filter: { field: 'name', op: 'eq', value: 'none such' } } }]);
-  const { surfaces, dashboard, act } = workspace({ dir });
-  const surfaceId = dashboard.showGenerated(text('x') as never, undefined, { source: 'ask' });
-  await act('screens.save', { surfaceId, name: 'One' });
-  await settle();
+  new ViewStore(viewsDir(join(dir, '.agent-mut'))).save({ name: 'One', source: 'ask', components: text('x') as never });
+  const { surfaces } = workspace({ dir });
   assert.deepEqual((surfaces.data(APP_SURFACE) as { screens: { rows: Array<{ name: string }> } }).screens.rows.map((row) => row.name), ['One']);
 });
 

@@ -4,7 +4,6 @@ import { test } from 'node:test';
 import { validateComponents } from '../src/a2ui/catalog.ts';
 import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
-import { APP_SURFACE, SAVE_SCREEN_BUTTON } from '../src/agents/dashboard.ts';
 import { invalidScreen, translateReason } from '../src/core/failures.ts';
 import { screenProblems } from '../src/core/screen-check.ts';
 import { Store } from '../src/core/store.ts';
@@ -102,20 +101,11 @@ test('an oversized source is not stored', () => {
   assert.deepEqual(views.list(), []);
 });
 
-test('bound data over the limit is refused by Save and nothing is stored; a saved screen with it still opens', async () => {
-  const { store, surfaces, dashboard, runtime } = workspace({ llm: new NoModelLlm() });
+test('a saved screen whose bound data is over the limit still opens', () => {
+  const { surfaces, dashboard } = workspace({ llm: new NoModelLlm() });
   const components = page({ data: { '@path': '/settings/model' } });
-  const views = new ViewStore(viewsDir(store.dir));
-  const id = dashboard.showGenerated(components);
-  surfaces.setData(id, '/settings/model', 'x'.repeat(MAX_BYTES));
-  let failure: string | undefined;
-  await runtime.dispatch({ name: 'screens.save', context: { surfaceId: id, name: 'Big' }, surfaceId: id, sourceComponentId: SAVE_SCREEN_BUTTON }, (_applied, message) => {
-    failure = message;
-  });
-  assert.equal(failure, frameRefusal(DATA_TOO_LARGE));
-  assert.deepEqual(views.list(), []);
   // What the renderer shows in place of the frame is in `html-frame-browser.test.ts`.
-  views.save({ name: 'Grown', source: 'ask', components });
+  dashboard.views.save({ name: 'Grown', source: 'ask', components });
   assert.equal(screenProblems(components, { settings: { model: 'x'.repeat(MAX_BYTES) } }).length, 0);
   assert.ok(surfaces.has(dashboard.openScreenNamed('Grown').surfaceId));
 });

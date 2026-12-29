@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { test } from 'node:test';
-import { CHAT_STOPPED, NO_CUSTOMIZE } from '../src/agents/chat.ts';
+import { CHAT_STOPPED, NO_CUSTOMIZE, NO_SCREENS } from '../src/agents/chat.ts';
 import { LOOP_HELP, NEW_CONVERSATION, formatAnswer, formatFailure, localChat, runChatLoop, sendOnce } from '../src/cli/chat.ts';
 import type { ChatClient } from '../src/cli/chat.ts';
 import { refusedRequest, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
@@ -199,6 +199,19 @@ test('a request to customize a screen prints that screens can no longer be custo
   assert.equal(await store.withOrigin('cli', () => sendOnce(localChat(app), 'Customize the board: hide the iteration row', {}, named.stream, err.stream)), 0);
   assert.ok(named.text().includes(NO_CUSTOMIZE), named.text());
   assert.equal(llm.requests.length, 0);
+});
+
+test('a request for a screen prints that screens can no longer be made, without a model call or a step', async () => {
+  const store = new Store(tempProject());
+  const llm = new FakeLlm();
+  const app = createApp({ store, llm, github: undefined, lookup: anyProgram });
+  const out = sink();
+  const err = sink();
+  assert.equal(await store.withOrigin('cli', () => sendOnce(localChat(app), 'Show me a dashboard', {}, out.stream, err.stream)), 0);
+  assert.ok(out.text().includes(NO_SCREENS), out.text());
+  assert.equal(err.text(), '');
+  assert.equal(llm.requests.length, 0);
+  assert.deepEqual(store.steps(), []);
 });
 
 test('the loop started fresh prints no earlier message and talks in a new conversation', async () => {

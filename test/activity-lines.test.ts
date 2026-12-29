@@ -98,7 +98,6 @@ const CASES: Record<string, (w: Workspace) => object | Promise<object>> = {
     return {};
   },
   'settings.save': () => ({ harness: 'claude', model: '' }),
-  'screens.save': (w) => ({ surfaceId: w.dashboard.showGenerated(SCREEN as never, undefined, { source: 'ask' }), name: 'Mine' }),
   'screens.rename': (w) => ({ id: screen(w), name: 'Yours' }),
   'screens.delete': (w) => ({ id: screen(w), confirm: true }),
   'assistant.prompt': (w) => (answer(w, { reply: 'Nothing to do.', operations: [] }), { prompt: 'Hello' }),
@@ -158,6 +157,7 @@ const LEFT_OUT: Record<string, string> = {
   'files.list': READS,
   'files.open': READS,
   'screens.open': SHOWS,
+  'screens.save': 'changes nothing: screens can no longer be made',
   'screens.keep': SHOWS,
   'chat.open': SHOWS,
   'chat.stop': 'stops an answer, which is kept in memory only',

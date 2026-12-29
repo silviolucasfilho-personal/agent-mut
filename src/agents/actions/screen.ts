@@ -5,12 +5,6 @@
 /** The actions a generated screen may send: its buttons', and `surface.close`, which the renderer sends to close it. */
 export const SCREEN_ACTIONS: readonly string[] = ['spec.open', 'sync.run', 'settings.save', 'surface.close'];
 
-/**
- * The action of the Save screen button that agent-mut puts under a generated screen of the Ask box or the chat. It is
- * not in `SCREEN_ACTIONS`: `Runtime.run` lets it through only from that button, whose id the model cannot use.
- */
-export const SAVE_SCREEN_ACTION = 'screens.save';
-
 /** The status line when a generated screen sends an action that is not in `SCREEN_ACTIONS`. */
 export const screenRefused = (name: string): string => `This screen may not send the action "${name}".`;
 

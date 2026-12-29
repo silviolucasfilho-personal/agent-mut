@@ -7,15 +7,14 @@ import { test } from 'node:test';
 import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component, ServerMessage } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
-import { APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, NO_SAVED_SCREENS, SAVE_SCREEN_BUTTON, generatedComponents } from '../src/agents/dashboard.ts';
-import type { Runtime } from '../src/agents/runtime.ts';
+import { APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, NO_SAVED_SCREENS } from '../src/agents/dashboard.ts';
+import { NO_SCREENS } from '../src/agents/no-customize.ts';
 import { invalidScreen, missingItem, refusedRequest } from '../src/core/failures.ts';
 import { SCREEN_NAME_EMPTY, SCREEN_NAME_LONG, ViewStore, screenNameTaken, unopenableFailure, viewsDir } from '../src/core/views.ts';
 import type { Store } from '../src/core/store.ts';
 import { FakeLlm, NoModelLlm, settle, tempProject, workspace } from './helpers.ts';
 
-// Saved screens: a generated screen of the Ask box or the chat, saved under a name in `.agent-mut/views/screens/`,
-// and shown again without the model.
+// Saved screens: screens kept under a name in `.agent-mut/views/screens/`, and shown again without the model.
 
 /**
  * The stored components of an open saved screen: without the controls agent-mut adds to it (the Customize row, whose
@@ -46,11 +45,7 @@ const statusOf = (surfaces: Surfaces): string => (surfaces.data(APP_SURFACE) as 
 const screensOf = (surfaces: Surfaces): ScreensData => (surfaces.data(APP_SURFACE) as { screens: ScreensData }).screens;
 const generatedOf = (surfaces: Surfaces): string[] => surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
 const componentsOf = (surfaces: Surfaces, id: string): Component[] => surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === id)!.components;
-const saveNote = (surfaces: Surfaces, id: string): string => (surfaces.data(id) as { saveScreen: { note: string } }).saveScreen.note;
 const folderOf = (store: Store): string => join(viewsDir(store.dir), 'screens');
-/** Presses the Save screen button under the generated screen `surfaceId`, with `name` typed in its field. */
-const save = (runtime: Runtime, surfaceId: string, name: string) =>
-  runtime.dispatch({ name: 'screens.save', context: { surfaceId, name }, surfaceId, sourceComponentId: SAVE_SCREEN_BUTTON });
 /** A project with saved screens in it, written as the store writes them. */
 function projectWith(...screens: Array<{ name: string; components: Component[]; source?: 'ask' | 'chat' }>): { dir: string; ids: string[] } {
   const dir = tempProject();
@@ -161,29 +156,11 @@ test('a hand-edited file with a disallowed action, broken JSON or a rejected com
   assert.equal(llm.calls, 0);
 });
 
-test('Save screen under a generated screen stores it; after a restart the Screens tab lists it and Open shows the current specs, with no model call', async () => {
-  const { store, surfaces, dashboard, runtime } = workspace();
-  const login = store.createSpec({ title: 'Login' });
-  const surfaceId = dashboard.showGenerated(table);
-  // Under the model's components: a name field and the Save screen button, which names its screen.
-  const shown = componentsOf(surfaces, surfaceId);
-  assert.deepEqual(generatedComponents(shown), table);
-  const button = shown.find((component) => component.id === SAVE_SCREEN_BUTTON)!;
-  assert.deepEqual(button.action, { event: { name: 'screens.save', context: { surfaceId, name: { '@path': '/saveScreen/name' } } } });
-  assert.deepEqual((surfaces.data(surfaceId) as { saveScreen: unknown }).saveScreen, { name: '', note: '' });
-
-  await save(runtime, surfaceId, '  Specs table ');
-  assert.equal(statusOf(surfaces), 'Saved the screen "Specs table". It is in the Screens tab.');
-  assert.deepEqual((surfaces.data(surfaceId) as { saveScreen: unknown }).saveScreen, { name: '', note: 'Saved as "Specs table". Open it again from the Screens tab.' });
-  const files = readdirSync(folderOf(store));
-  assert.equal(files.length, 1);
-  const stored = JSON.parse(readFileSync(join(folderOf(store), files[0]!), 'utf8')) as { name: string; source: string; components: unknown };
-  assert.deepEqual([stored.name, stored.source, stored.components], ['Specs table', 'ask', table]);
-  assert.deepEqual(screensOf(surfaces).rows.map((row) => row.name), ['Specs table']);
-
-  // A restart, with a model that may not be called.
+test('the Screens tab lists a saved screen and Open shows the current specs, with no model call', async () => {
+  const { dir } = projectWith({ name: 'Specs table', components: table, source: 'ask' });
   const model = new NoModelLlm();
-  const again = workspace({ dir: store.projectDir, llm: model });
+  const again = workspace({ dir, llm: model });
+  const login = again.store.createSpec({ title: 'Login' });
   const [row] = screensOf(again.surfaces).rows;
   assert.equal(row!.name, 'Specs table');
   assert.match(row!.detail, /^Saved \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC · from the Ask box$/);
@@ -202,7 +179,7 @@ test('Save screen under a generated screen stores it; after a restart the Screen
   await again.act('screens.open', { id: row!.id });
   const opened = generatedOf(again.surfaces);
   assert.equal(opened.length, 1);
-  // As it was saved, without a Save screen bar.
+  // As it was saved.
   assert.deepEqual(withoutControls(componentsOf(again.surfaces, opened[0]!)), table);
   assert.deepEqual((again.surfaces.data(opened[0]!) as { specs: Array<{ title: string }> }).specs.map((spec) => spec.title), ['Login', 'Logout']);
   assert.equal(statusOf(again.surfaces), 'Opened the screen "Specs table".');
@@ -217,29 +194,26 @@ test('Save screen under a generated screen stores it; after a restart the Screen
   assert.equal(model.calls, 0);
 });
 
-test('only the Save screen button may send screens.save from a generated screen; a screen with a disallowed action or a bar id is not shown', async () => {
+test('a screen with a disallowed action is not shown', () => {
   const sneaky = [
     { id: 'root', component: 'Column', children: ['save'] },
     { id: 'save_label', component: 'Text', text: 'Save' },
     { id: 'save', component: 'Button', child: 'save_label', action: { event: { name: 'screens.save', context: { name: 'Sneaky' } } } },
   ];
-  const clash = [
-    { id: 'root', component: 'Text', text: 'x' },
-    { id: SAVE_SCREEN_BUTTON, component: 'Text', text: 'y' },
-  ];
-  const { store, surfaces, dashboard, runtime } = workspace();
+  const { surfaces, dashboard } = workspace();
   // Its button would be refused on click, so the screen is not shown.
   assert.throws(() => dashboard.showGenerated(sneaky as never), /which a screen may not send/);
   assert.deepEqual(generatedOf(surfaces), []);
+});
 
+test('screens.save saves nothing and gives the standard answer; an open screen has no Save screen controls', async () => {
+  const { store, surfaces, dashboard, act } = workspace({ llm: new NoModelLlm() });
   const surfaceId = dashboard.showGenerated(table);
-  await runtime.dispatch({ name: 'screens.save', context: { surfaceId, name: 'Sneaky' }, surfaceId, sourceComponentId: 'save' });
-  assert.equal(statusOf(surfaces), `⚠ ${refusedRequest({ outcome: 'nothing' }, { reason: 'This screen may not send the action "screens.save".' }).text}`);
+  assert.deepEqual(componentsOf(surfaces, surfaceId), table);
+  await act('screens.save', { surfaceId, name: 'Specs table' });
+  assert.equal(statusOf(surfaces), NO_SCREENS);
   assert.equal(existsSync(folderOf(store)), false);
-
-  // A screen that uses an id of the bar is rejected as a duplicate, and nothing opens.
-  assert.throws(() => dashboard.showGenerated(clash as never), /The screen could not be built: duplicate id "/);
-  assert.deepEqual(generatedOf(surfaces), [surfaceId]);
+  assert.deepEqual(screensOf(surfaces).rows, []);
 });
 
 // A view on a component of a generated screen: filter, sort and limit of the specs it lists.
@@ -293,32 +267,18 @@ test('a saved screen keeps its view: after a restart it shows only the matching 
   assert.equal(model.calls, 0);
 });
 
-test('a saved screen that is open has no Save screen button: screens.save from it is refused', async () => {
+test('an open saved screen may not send screens.save', async () => {
   const { dir, ids } = projectWith({ name: 'Specs table', components: table });
   const { surfaces, runtime, act } = workspace({ dir, llm: new NoModelLlm() });
   await act('screens.open', { id: ids[0]! });
   const surfaceId = generatedOf(surfaces)[0]!;
-  await save(runtime, surfaceId, 'Copy');
+  await runtime.dispatch({ name: 'screens.save', context: { surfaceId, name: 'Copy' }, surfaceId });
   assert.equal(statusOf(surfaces), `⚠ ${refusedRequest({ outcome: 'nothing' }, { reason: 'This screen may not send the action "screens.save".' }).text}`);
   assert.deepEqual(screensOf(surfaces).rows.map((row) => row.name), ['Specs table']);
 });
 
-test('Save screen refuses an empty, a 61-character and a duplicate name with a one-line message, and stores nothing', async () => {
-  const { store, surfaces, dashboard, runtime } = workspace();
-  const surfaceId = dashboard.showGenerated(table);
-  await save(runtime, surfaceId, 'Specs table');
-  for (const [name, reason] of [['', SCREEN_NAME_EMPTY], ['x'.repeat(61), SCREEN_NAME_LONG], ['specs table', screenNameTaken('Specs table')]] as const) {
-    await save(runtime, surfaceId, name);
-    assert.equal(statusOf(surfaces), `⚠ ${refusedName(reason)}`, name);
-    // The message is shown next to the button by the page, so the note under the bar does not say it too.
-    assert.equal(saveNote(surfaces, surfaceId), '', name);
-  }
-  assert.equal(readdirSync(folderOf(store)).length, 1);
-  assert.deepEqual(screensOf(surfaces).rows.map((row) => row.name), ['Specs table']);
-});
-
-test('a missing screen reads the same from lookup by id, lookup by name and the save bar, with one Activity entry each', async () => {
-  const { store, surfaces, dashboard, runtime, act } = workspace();
+test('a missing screen reads the same from lookup by id and lookup by name, with one Activity entry', async () => {
+  const { store, surfaces, dashboard, act } = workspace();
   const unnamed = missingItem({ outcome: 'nothing' }, 'screen').text;
   const entries = (text: string): number => store.activity().filter((entry) => entry.message === text).length;
 
@@ -328,15 +288,6 @@ test('a missing screen reads the same from lookup by id, lookup by name and the 
 
   // By name, the same message with the name that was asked for.
   assert.throws(() => dashboard.openScreenNamed('Nope'), { message: missingItem({ outcome: 'nothing' }, 'screen', 'Nope').text });
-
-  // The save bar of a screen that was closed meanwhile.
-  const surfaceId = dashboard.showGenerated(table);
-  await act('surface.close', { surfaceId });
-  const answers: Array<[boolean, string | undefined]> = [];
-  await runtime.dispatch({ name: 'screens.save', context: { surfaceId, name: 'Late' } }, (applied, failure) => answers.push([applied, failure]));
-  assert.deepEqual(answers, [[false, unnamed]]);
-  assert.equal(statusOf(surfaces), `⚠ ${unnamed}`);
-  assert.equal(entries(unnamed), 2);
 });
 
 test('asked to show the specs table while "Specs table" exists, the chat opens the saved screen, names it, and generates nothing', async () => {
@@ -448,17 +399,16 @@ test('Rename and Delete in the Screens tab work and survive a restart; Delete as
   assert.equal(screensOf(again.surfaces).empty, NO_SAVED_SCREENS);
 });
 
-test('saving, renaming, opening and deleting a screen leave what is typed in other surfaces in place', async () => {
-  const { store, surfaces, dashboard, runtime, act } = workspace();
+test('renaming, opening and deleting a screen leave what is typed in other surfaces in place', async () => {
+  const { dir } = projectWith({ name: 'Specs table', components: table });
+  const { store, surfaces, act } = workspace({ dir });
   const spec = store.createSpec({ title: 'Login' });
-  const surfaceId = dashboard.showGenerated(table);
   await act('spec.open', { id: spec.id });
   await act('chat.open');
   await settle();
   // What is typed lives in the browser's copy of each surface; it is lost only when the server replaces it.
   const messages: ServerMessage[] = [];
   surfaces.on('message', (message: ServerMessage) => messages.push(message));
-  await save(runtime, surfaceId, 'Specs table');
   const id = screensOf(surfaces).rows[0]!.id;
   await act('screens.rename', { id, name: 'All specs' });
   await act('screens.open', { id });

@@ -17,7 +17,7 @@ import { Refusal } from '../core/refusal.ts';
 import type { Store } from '../core/store.ts';
 import type { AutoSync } from '../github/autosync.ts';
 import type { GitHub } from '../github/gh.ts';
-import { SAVE_SCREEN_ACTION, SCREEN_ACTIONS, screenRefused } from './actions/screen.ts';
+import { SCREEN_ACTIONS, screenRefused } from './actions/screen.ts';
 import type { ChecksOptions } from './checks.ts';
 import type { Dashboard } from './dashboard.ts';
 import { assistantRequest } from './assistant-setting.ts';
@@ -339,10 +339,8 @@ export class Runtime {
         return false;
       }
     }
-    // A generated screen without an owner (the Ask box's or the chat's) may only send the actions its rules name, and
-    // its Save screen button `screens.save`: agent-mut adds that button under the screen, with an id the model cannot use.
-    const saveButton = action.name === SAVE_SCREEN_ACTION && action.surfaceId !== undefined && dashboard.isSaveControl(action.surfaceId, action.sourceComponentId);
-    if (action.surfaceId !== undefined && dashboard.isGeneratedSurface(action.surfaceId) && !SCREEN_ACTIONS.includes(action.name) && !saveButton) {
+    // A generated screen without an owner (a saved screen) may only send the actions its rules name.
+    if (action.surfaceId !== undefined && dashboard.isGeneratedSurface(action.surfaceId) && !SCREEN_ACTIONS.includes(action.name)) {
       failAction(request, 'runtime', refusedRequest({ outcome: 'nothing' }, { reason: screenRefused(action.name.slice(0, 80)) }), {
         detail: `refused the action \`${action.name.slice(0, 80)}\` from the generated screen ${action.surfaceId.slice(0, 80)}`,
       });
