@@ -374,7 +374,8 @@ export const specAgent: Agent = {
       const spec = context.store.getSpec(specIdOf(context.store, input));
       const column = context.store.flow.columns.find((c) => c.id === spec?.column);
       if (!spec || !column) throw new Refusal('That spec no longer exists.');
-      if (!column.agent) throw new Refusal(`The column "${column.title}" has no agent. Assign one in the Flow tab.`);
+      // A column whose agent is switched off answers as one without an agent.
+      if (!column.agent || context.store.getAgent(column.agent)?.active === false) throw new Refusal(`The column "${column.title}" has no agent. Assign one in the Flow tab.`);
       if (!context.store.getAgent(column.agent)) throw new Refusal(`The agent "${column.agent}" no longer exists.`, { missing: { item: 'agent', name: column.agent } });
       // Why it was marked can hold raw detail of a failed step, so the public message leaves it out.
       if (spec.humanNeeded !== undefined) throw new Refusal(`"${spec.title}" is marked "human needed" (${spec.humanNeeded}). Clear the mark first.`, { reason: `"${spec.title}" is marked "human needed". Clear the mark first.` });

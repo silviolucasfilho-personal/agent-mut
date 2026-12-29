@@ -156,12 +156,13 @@ export async function criticGate(context: Context, specId: string, rounds: numbe
   return context.store.getSpec(specId)?.humanNeeded !== undefined ? { kind: 'human', reason, rounds } : { kind: 'stays', message: reason, rounds };
 }
 
-/** The column to send a rejected change back to: the closest earlier active one whose agent changes files. */
+/** The column to send a rejected change back to: the closest earlier active one whose agent is on and changes files. */
 function buildingColumn(context: Context, reviewIndex: number): Column | undefined {
   const { store } = context;
   for (let i = reviewIndex - 1; i >= 0; i--) {
     const column = store.flow.columns[i]!;
-    if (isActiveColumn(store.flow, column) && column.agent && store.getAgent(column.agent)?.tools.includes('edit')) return column;
+    const agent = column.agent ? store.getAgent(column.agent) : undefined;
+    if (isActiveColumn(store.flow, column) && agent?.active !== false && agent?.tools.includes('edit')) return column;
   }
   return undefined;
 }

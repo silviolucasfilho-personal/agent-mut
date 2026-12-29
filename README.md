@@ -501,6 +501,11 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    An agent can also be switched off and on again, without losing its
    instructions or settings: `agent-mut act agent.switch
    '{"name":"planner","active":false}'` (admins only; `--dry-run` tries it).
+   An agent that is switched off is never started. Its column counts as a column
+   without an agent (a run moves the card on), it is left out as a critic, it
+   resolves no merge conflict, and tasks delegated to it wait. An agent that is
+   already working finishes. When it is owed another round, such as a rework
+   after a critic asked for changes, the card stays where it is.
 
    `agent-mut status` and `agent-mut render` leave out a switched-off column
    that is empty, mark one that still holds cards, and name the columns and

@@ -60,7 +60,7 @@ export async function withClaim(context: Context, specId: string, step: (context
   const spec = store.getSpec(specId);
   const agent = store.flow.columns.find((c) => c.id === spec?.column)?.agent;
   // A step that is refused anyway claims nothing.
-  if (!bus || spec?.issue === undefined || !agent || !store.getAgent(agent) || spec.humanNeeded !== undefined || spec.theirs || store.running.has(specId)) return step(context);
+  if (!bus || spec?.issue === undefined || !agent || !store.getAgent(agent) || store.getAgent(agent)!.active === false || spec.humanNeeded !== undefined || spec.theirs || store.running.has(specId)) return step(context);
   const issue = spec.issue;
   const problem = (message: string): void => {
     store.log(agent, `${message} ("${spec.title}")`);
@@ -178,7 +178,8 @@ async function claimedMove<T>(context: Context, bus: Bus, id: string, issue: num
   const agent = context.store.flow.columns.find((c) => c.id === column)?.agent;
   // A move to a card that waits for a worker does not keep the claim it made: a session is to take the spec.
   const waits = context.store.externalAgent(column) !== undefined;
-  const startsStep = !waits && agent !== undefined && context.store.getAgent(agent) !== undefined && !context.store.running.has(id);
+  const definition = agent === undefined ? undefined : context.store.getAgent(agent);
+  const startsStep = !waits && definition !== undefined && definition.active !== false && !context.store.running.has(id);
   try {
     const result = change();
     bus.setStepClaim(issue, startsStep);

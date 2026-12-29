@@ -11,13 +11,17 @@ import { DEFAULT_DONE_MODE } from '../src/core/doneFilter.ts';
 import { boardMarkdown } from '../src/markdown/board.ts';
 import { createApp } from '../src/server.ts';
 import { moveCard } from '../src/agents/pipeline.ts';
+import { DEFAULT_LIMITS, RunController } from '../src/agents/run.ts';
+import type { Execute } from '../src/agents/run.ts';
+import { runColumnAgentOutcome } from '../src/agents/steps/column.ts';
+import type { RunLimits } from '../src/core/store.ts';
 import { dryRun } from '../src/cli/change.ts';
 import { activeColumns, checkSwitchOff, defaultFlow,isActiveColumn, nextActiveColumn, normalizeFlow, previousActiveColumn } from '../src/core/flow.ts';
 import type { Flow } from '../src/core/flow.ts';
 import { encodeDoc, Store } from '../src/core/store.ts';
 import { parseAgentIssue } from '../src/github/agent-issue.ts';
 import { AGENT_ISSUE_LABEL, connectProject, syncAll } from '../src/github/sync.ts';
-import { anyProgram, FakeGitHub, FakeLlm, settle, tempProject, workspace } from './helpers.ts';
+import { anyProgram, FakeGitHub, FakeLlm, settle, tempProject, until, workspace } from './helpers.ts';
 
 /** A workspace written by hand, as one from before columns and agents could be switched off. */
 function oldWorkspace(column: object = {}, agent: object = {}): string {
@@ -688,6 +692,180 @@ test('status and render leave out an empty inactive column, mark one with cards 
   await settle();
   assert.equal(await run(['status']), status);
   assert.equal(await run(['render', '--tab', 'board']), rendered);
+});
+
+// An agent that is switched off is never started, whoever asks for the work.
+
+function switchAgentOff(store: Store, name: string): void {
+  store.saveAgent({ ...store.getAgent(name)!, active: false });
+}
+
+/**
+ * A workspace whose model records which agent each call is for. `during` runs while that agent works, and the critics
+ * `judge` and `second` answer with `verdict`.
+ */
+function startsWorkspace(during: (agent: string, store: Store) => void = () => {}, verdict: 'pass' | 'changes' = 'pass') {
+  const starts: string[] = [];
+  const llm = new FakeLlm();
+  const made = workspace({ llm });
+  const critics = ['judge', 'second'];
+  for (const name of critics) made.store.saveAgent({ name, description: 'Judges.', instructions: 'Judge.', tools: [], role: 'critic', dirty: true });
+  llm.json = async (request) => {
+    const agent = /^You are "([^"]+)"/.exec(request.system)![1]!;
+    starts.push(agent);
+    during(agent, made.store);
+    if (!critics.includes(agent)) return { body: 'Written.', comment: 'Done.' };
+    return { verdict, findings: verdict === 'changes' ? [{ problem: 'Thin.', where: 'Plan' }] : [], summary: 'Seen.' };
+  };
+  return { ...made, starts };
+}
+
+/** A run with the real column step, or with `execute` in its place, to its end. */
+async function runBoard(made: ReturnType<typeof workspace>, execute?: Execute, limits: Partial<RunLimits> = {}) {
+  const { context } = made.runtime;
+  const controller = new RunController(context, execute ?? ((id, run) => runColumnAgentOutcome(context, id, run)));
+  controller.start(limits);
+  await controller.idle();
+  return controller.current!;
+}
+
+const DONE_STEP = { ok: true, denied: [], commands: [] };
+
+function planCritics(store: Store, critics: string[]): void {
+  store.setFlow({ ...store.flow, columns: store.flow.columns.map((column) => (column.id === 'plan' ? { ...column, critics } : column)) }, { dirty: true });
+}
+
+/** Puts a reviewer on Review and a builder, which changes files, on Build. */
+function reviewingFlow(store: Store): void {
+  store.saveAgent({ name: 'builder', description: 'Builds.', instructions: 'Build.', tools: ['read', 'edit'], dirty: true });
+  store.saveAgent({ name: 'reviewer', description: 'Reviews.', instructions: 'Review.', tools: ['read', 'review'], dirty: true });
+  const agents: Record<string, string> = { build: 'builder', review: 'reviewer' };
+  store.setFlow({ ...store.flow, columns: store.flow.columns.map((column) => (agents[column.id] ? { ...column, agent: agents[column.id] } : column)) }, { dirty: true });
+}
+
+test('a move by hand and spec.run start no switched-off agent', async () => {
+  const { store, state, act, starts } = startsWorkspace();
+  switchAgentOff(store, 'planner');
+  const card = store.createSpec({ title: 'Early', column: 'spec' }).id;
+
+  await act('spec.move', { card, column: 'plan' });
+  await settle();
+  const moved = store.getSpec(card)!;
+  assert.deepEqual([moved.column, moved.humanNeeded, store.running.has(card), store.usage(card).attempts], ['plan', undefined, false, 0]);
+
+  await act('spec.run', { id: card });
+  await settle();
+  assert.match((state.data('app') as { status: string }).status, /The column "Plan" has no agent\./);
+  assert.deepEqual(starts, []);
+
+  // An external agent that is off has no card waiting for it.
+  store.saveAgent({ ...store.getAgent('planner')!, external: true });
+  assert.equal(store.externalAgent('plan'), undefined);
+});
+
+test('a run after a cut-off one takes a card past the columns of switched-off agents and starts none', async () => {
+  const made = startsWorkspace();
+  const { store, starts } = made;
+  const card = store.createSpec({ title: 'Early', column: 'spec' }).id;
+  switchAgentOff(store, 'spec-writer');
+  switchAgentOff(store, 'planner');
+  store.saveRun({ id: 'r0', status: 'running', startedAt: new Date().toISOString(), host: 'another', limits: DEFAULT_LIMITS, specs: [card], current: card, steps: [], use: { agentRuns: 0, seconds: 0, modelRuns: 0 } });
+
+  const run = await runBoard(made);
+  assert.deepEqual(starts, []);
+  assert.deepEqual([store.getSpec(card)!.column, run.status, run.use.agentRuns], ['review', 'finished', 0]);
+  assert.equal(store.getRun('r0')!.status, 'stopped');
+});
+
+test('an agent switched off while its spec waits for its turn is not started, and the card stays', async () => {
+  const made = startsWorkspace();
+  const { store } = made;
+  const first = store.createSpec({ title: 'First', column: 'plan' }).id;
+  const queued = store.createSpec({ title: 'Queued', column: 'spec' }).id;
+  const started: string[] = [];
+  const run = await runBoard(
+    made,
+    async (id, { runId }) => {
+      started.push(id);
+      // The other spec has its agent run counted and waits for this one to end.
+      await until(() => store.getRun(runId!)!.steps.some((step) => step.spec === queued && step.message.includes('works on')));
+      switchAgentOff(store, 'spec-writer');
+      return DONE_STEP;
+    },
+    { maxParallelBuilds: 2 },
+  );
+  assert.deepEqual(started, [first]);
+  assert.deepEqual([store.getSpec(queued)!.column, store.getSpec(queued)!.humanNeeded, run.status, run.use.agentRuns], ['spec', undefined, 'finished', 1]);
+  assert.ok(run.steps.some((step) => step.message === 'stays in Spec: the agent "spec-writer" is switched off'));
+});
+
+test('a review that is to be done again is not started for a switched-off agent, and the card stays', async () => {
+  const made = startsWorkspace();
+  const { store } = made;
+  reviewingFlow(store);
+  const card = store.createSpec({ title: 'Late', column: 'review' }).id;
+  let started = 0;
+  const run = await runBoard(made, async () => {
+    started++;
+    switchAgentOff(store, 'reviewer');
+    // Approved, but GitHub cannot merge it: the review would be done again.
+    return { ...DONE_STEP, verdict: 'approve', stale: true };
+  });
+  assert.equal(started, 1);
+  assert.deepEqual([store.getSpec(card)!.column, store.getSpec(card)!.humanNeeded, run.status], ['review', undefined, 'finished']);
+});
+
+test('a rejected change is not sent to a switched-off builder, and the card stays with the review', async () => {
+  const made = startsWorkspace();
+  const { store } = made;
+  reviewingFlow(store);
+  switchAgentOff(store, 'builder');
+  const card = store.createSpec({ title: 'Late', column: 'review' }).id;
+  const started: string[] = [];
+  await runBoard(made, async (id) => {
+    started.push(store.getSpec(id)!.column);
+    return { ...DONE_STEP, verdict: 'reject', review: 'It does not work.' };
+  });
+  assert.deepEqual(started, ['review']);
+  assert.equal(store.getSpec(card)!.column, 'review');
+  assert.match(store.getSpec(card)!.humanNeeded ?? '', /It does not work\./);
+});
+
+test('a rework round of a switched-off agent does not start: the card stays with the findings of the critic', async () => {
+  const made = startsWorkspace((agent, store) => agent === 'judge' && switchAgentOff(store, 'planner'), 'changes');
+  const { store, act, starts } = made;
+  planCritics(store, ['judge']);
+  const card = store.createSpec({ title: 'Early', column: 'plan' }).id;
+
+  const run = await runBoard(made);
+  assert.deepEqual(starts, ['planner', 'judge']);
+  const spec = store.getSpec(card)!;
+  assert.deepEqual([spec.column, spec.humanNeeded, store.running.has(card), run.status], ['plan', undefined, false, 'finished']);
+  assert.match(spec.pendingComments.join('\n'), /asked for changes in Plan/);
+  await act('spec.move', { card, column: 'spec' });
+  assert.equal(store.getSpec(card)!.column, 'spec');
+});
+
+test('a switched-off critic is left out, also one that is switched off while the round goes on', async () => {
+  for (const off of ['before', 'during']) {
+    const made = startsWorkspace((agent, store) => off === 'during' && agent === 'judge' && switchAgentOff(store, 'second'));
+    const { store, starts } = made;
+    planCritics(store, ['judge', 'second']);
+    if (off === 'before') switchAgentOff(store, 'second');
+    const card = store.createSpec({ title: 'Early', column: 'plan' }).id;
+    await runBoard(made);
+    assert.deepEqual(starts, ['planner', 'judge'], off);
+    assert.equal(store.getSpec(card)!.column, 'review', off);
+  }
+});
+
+test('an agent that is switched off while it works finishes, and its card moves on', async () => {
+  const made = startsWorkspace((agent, store) => switchAgentOff(store, agent));
+  const { store, starts } = made;
+  const card = store.createSpec({ title: 'Early', column: 'plan' }).id;
+  await runBoard(made);
+  assert.deepEqual(starts, ['planner']);
+  assert.deepEqual([store.getSpec(card)!.body.trim(), store.getSpec(card)!.column], ['Written.', 'review']);
 });
 
 test('only an explicit false switches a column or an agent off', () => {

@@ -1275,11 +1275,11 @@ export class Store extends EventEmitter {
     return [...this.agentMap.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  /** The external agent of a column, whose cards wait for a harness session; undefined for every other column. */
+  /** The external agent of a column, whose cards wait for a harness session; undefined for every other column, and for a switched-off agent. */
   externalAgent(columnId: string): AgentDef | undefined {
     const column = this.flow.columns.find((c) => c.id === columnId);
     const agent = column?.agent && !column.closes ? this.getAgent(column.agent) : undefined;
-    return agent?.external ? agent : undefined;
+    return agent?.external && agent.active !== false ? agent : undefined;
   }
 
   getAgent(name: string): AgentDef | undefined {

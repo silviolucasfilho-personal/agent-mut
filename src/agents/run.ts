@@ -75,6 +75,8 @@ export interface AgentOutcome {
   held?: boolean;
   /** Set with `held` when the files of the plan are leased by another session. */
   leased?: boolean;
+  /** The agent is switched off, so it was not started: nothing failed, and the card stays where it is. */
+  off?: boolean;
   /** The output of a failed check, when the worker is to fix it itself: answered like a critic that asks for changes. */
   checkFailed?: string;
   /** Set when a budget stopped the agent: the scope and the limit reached, e.g. "spec: attempts 3/3". */
@@ -461,7 +463,8 @@ export class RunController {
         this.step(runId, `${task.toAgent} works on the delegated task ${task.id}`, specId);
       };
       const sent = await doTask(this.context, task, { signal, runId, starting, budgetReached: () => this.budgetReason });
-      this.step(runId, sent ? `sent the result of the delegated task ${task.id} to ${sent.to}` : `left the delegated task ${task.id}: another worker has it or it is done`, specId);
+      const why = task.toAgent && store.getAgent(task.toAgent)?.active === false ? `the agent "${task.toAgent}" is switched off` : 'another worker has it or it is done';
+      this.step(runId, sent ? `sent the result of the delegated task ${task.id} to ${sent.to}` : `left the delegated task ${task.id}: ${why}`, specId);
     } catch (error) {
       // A stop on purpose keeps its own words (docs/errors.md).
       if (error instanceof BudgetStop) this.step(runId, `the delegated task ${task.id} failed and can be taken again: ${error.message}`, specId);
@@ -481,6 +484,8 @@ export class RunController {
     const flow = store.flow;
     let rounds = 0;
     let feedback: string | undefined;
+    // The column's step is to be done again, such as a review whose pull request could not be merged.
+    let again = false;
     // Where the card was before this run moved it, and where the run expects it to be.
     let origin: string | undefined;
     let expected: string | undefined;
@@ -497,7 +502,11 @@ export class RunController {
       if (store.externalAgent(column.id)) return this.step(runId, `is waiting for a worker in ${column.title}`, specId);
 
       let outcome: AgentOutcome | undefined;
-      if (column.agent && store.getAgent(column.agent)) {
+      // A switched-off agent counts as no agent, so the card goes on. A step that is owed to it is not passed over.
+      const agent = column.agent ? store.getAgent(column.agent) : undefined;
+      const off = `stays in ${column.title}: the agent "${column.agent}" is switched off`;
+      if (agent?.active === false && (again || feedback !== undefined)) return this.step(runId, off, specId);
+      if (column.agent && agent && agent.active !== false) {
         // The run budget is checked before every agent starts; a stop leaves the spec where it is.
         this.enforce(runId);
         if (signal.aborted) return this.rewind(runId, specId, expected, origin);
@@ -508,12 +517,20 @@ export class RunController {
         // Only the Build column (id `build`) runs in parallel, whatever tools its agent has; the other stages take turns.
         const parallelStage = column.id === 'build';
         const release = parallelStage ? undefined : await this.takeTurn();
+        // Switched off while this spec waited for its turn: the agent is not started and not counted.
+        if (store.getAgent(column.agent)?.active === false) {
+          release?.();
+          const latest = store.getRun(runId)!;
+          store.saveRun({ ...latest, use: { ...latest.use, agentRuns: latest.use.agentRuns - 1 } });
+          return this.step(runId, off, specId);
+        }
         try {
           outcome = await this.execute(specId, { signal, fromDefault: true, feedback, runId });
         } finally {
           release?.();
         }
         feedback = undefined;
+        again = false;
         // A run limit reached inside the agent stops the whole run; the other specs are stopped too.
         if (outcome.budget?.scope === 'run') this.stopForBudget(runId, outcome.budget.limit);
         // Before anything else is written: another session holds the spec.
@@ -526,6 +543,8 @@ export class RunController {
           if (outcome.ok) return this.step(runId, `stopped after ${column.agent} finished; the spec stays in ${column.title}`, specId, outcome.commands, true);
           return this.rewind(runId, specId, expected, origin);
         }
+        // Switched off before its step or its rework round could start.
+        if (outcome.off) return this.step(runId, `stays in ${column.title}: ${outcome.reason}`, specId, outcome.commands);
         this.step(runId, `${column.agent} finished in ${Math.round((Date.now() - began) / 1000)}s`, specId, outcome.commands);
       }
 
@@ -542,6 +561,7 @@ export class RunController {
           expected = result.to.id;
           continue;
         case 'again':
+          again = true;
           this.step(runId, result.message, specId, undefined, true);
           continue;
         case 'merged':

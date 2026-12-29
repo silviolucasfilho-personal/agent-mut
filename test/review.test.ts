@@ -468,6 +468,15 @@ test('the merge step starts no model for an external builder: a conflict is aban
   assert.match(t.log(), /no agent in the flow can resolve it\. The merge was abandoned\./);
 });
 
+test('the merge step starts no model for a switched-off builder: a conflict is abandoned', async () => {
+  const t = withMovedBase({ conflict: true });
+  t.store.saveAgent({ ...t.store.getAgent('builder')!, active: false });
+  await t.run();
+  assert.equal(t.builds.length, 0);
+  assert.equal(git(t.dir, 'ls-remote', 'origin', 'feature').split('\t')[0], t.headOid);
+  assert.match(t.log(), /no agent in the flow can resolve it\. The merge was abandoned\./);
+});
+
 test('a clean merge is not pushed when the nearest builder is external and lacks publish', async () => {
   for (const earlier of [false, true]) {
     const t = withMovedBase({ conflict: false });

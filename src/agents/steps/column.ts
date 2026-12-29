@@ -188,6 +188,8 @@ export async function criticRound(context: Context, setup: CriticSetup, rounds: 
     const critic = store.getAgent(name);
     if (!critic) return await unstarted(missingItem(changedBy(context.changes ?? []), 'agent', name));
     const step = await ask(critic);
+    // Switched off while the round was going: it counts as not configured.
+    if (step.off) continue;
     if (!step.ok || !step.critique) return await held(step.reason ?? `the critic "${name}" could not finish`, step);
     // The one place a verdict is reported: the issue comment and the Activity line, once per critic step.
     const turn: CriticRound = { critic: name, title: spec.title, column: column.title, round: rounds + 1, rounds: limit + 1 };
@@ -251,6 +253,8 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
   const column = store.flow.columns.find((c) => c.id === spec?.column);
   const agent = job ? job.critic : column?.agent ? store.getAgent(column.agent) : undefined;
   if (!spec || !column || !agent) return failed('there is no agent for the column of the spec');
+  // Every column agent and critic starts here: the switch is read at the moment of starting.
+  if (agent.active === false) return { ...failed(`the agent "${agent.name}" is switched off`), off: true };
   if (spec.humanNeeded !== undefined) return failed('the spec is marked "human needed"');
   if (spec.theirs && !job) return failed('the spec is in conflict with its issue');
   if (store.running.has(specId)) return failed('an agent is already working on the spec');
