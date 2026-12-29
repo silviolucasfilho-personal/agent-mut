@@ -101,7 +101,7 @@ test('a request to customize, in the chat or the Ask box, is answered that nothi
     const { dir } = savedScreens(['Specs']);
     const llm = new NoModelLlm(() => assert.fail('the model was called'));
     const { store, surfaces, runtime } = space({ dir, llm });
-    await runtime.dispatch({ name: 'chat.context', context: { tab: 'Screens' } });
+    await runtime.dispatch({ name: 'chat.context', context: { tab: 'Files' } });
     for (const text of requests) {
       const context: Record<string, string> = askBox ? { text, from: 'header' } : { text };
       await runtime.dispatch({ name: 'chat.send', context, host: askBox });
@@ -117,7 +117,7 @@ test('a request to customize, in the chat or the Ask box, is answered that nothi
 });
 
 test('a request to customize on any tab is answered the same way, also with no tab in view', async () => {
-  for (const tab of [undefined, 'Board', 'Dependencies', 'Archived', 'Flow', 'Agents', 'Activity', 'Steps', 'Insights', 'Files', 'Screens']) {
+  for (const tab of [undefined, 'Board', 'Dependencies', 'Archived', 'Flow', 'Agents', 'Activity', 'Steps', 'Insights', 'Files']) {
     const llm = new NoModelLlm(() => assert.fail('the model was called'));
     const { store, surfaces, act } = space({ llm });
     if (tab) await act('chat.context', { tab });
@@ -159,10 +159,9 @@ test('no prompt of the chat or the Ask box names Customize', async () => {
   for (const { system, prompt, schema } of llm.requests) assert.doesNotMatch([system, prompt, JSON.stringify(schema)].join('\n'), /customi[sz]/i);
 });
 
-test('no tab of the app surface and no open saved screen has a Customize control', async () => {
-  const { dir, ids } = savedScreens(['Specs']);
-  const { surfaces, store, act } = space({ dir });
-  await act('screens.open', { id: ids[0]! });
+test('no tab of the app surface and no open generated screen has a Customize control', async () => {
+  const { surfaces, store, dashboard, act } = space();
+  dashboard.showGenerated(table);
   await act('spec.open', { id: store.createSpec({ title: 'Login' }).id });
   const views = surfacesOf(surfaces.snapshot());
   assert.ok(views.length >= 3, views.map((view) => view.surfaceId).join());

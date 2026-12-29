@@ -10,7 +10,7 @@ import { Store } from '../src/core/store.ts';
 import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { createApp } from '../src/server.ts';
 import { DATA_TOO_LARGE, FRAME_CSP, MAX_BYTES, SOURCE_TOO_LARGE, buildFrameNode, frameDocument, frameRefusal, replaceKeepingFrames, reportedHeight } from '../web/html-frame.js';
-import { NoModelLlm, anyProgram, settle, tempProject, workspace } from './helpers.ts';
+import { NoModelLlm, anyProgram, tempProject, workspace } from './helpers.ts';
 
 // The free HTML page (`HtmlFrame`): its document, checks, text output and redraw. What the browser enforces is in
 // `html-frame-browser.test.ts`.
@@ -101,25 +101,12 @@ test('an oversized source is not stored', () => {
   assert.deepEqual(views.list(), []);
 });
 
-test('a saved screen whose bound data is over the limit still opens', () => {
+test('a screen whose bound data is over the limit still opens', () => {
   const { surfaces, dashboard } = workspace({ llm: new NoModelLlm() });
   const components = page({ data: { '@path': '/settings/model' } });
   // What the renderer shows in place of the frame is in `html-frame-browser.test.ts`.
-  const { id } = dashboard.views.save({ name: 'Grown', source: 'ask', components });
   assert.equal(screenProblems(components, { settings: { model: 'x'.repeat(MAX_BYTES) } }).length, 0);
-  assert.ok(surfaces.has(dashboard.openSavedScreen(id).surfaceId));
-});
-
-test('a saved screen opens in a new session without the model, with the current data', async () => {
-  const dir = tempProject();
-  const { id } = new ViewStore(viewsDir(join(dir, '.agent-mut'))).save({ name: 'Report', source: 'chat', components: page({ data: { '@path': '/specs' } }) });
-  const llm = new NoModelLlm();
-  const { store, surfaces, dashboard } = workspace({ llm, dir });
-  store.createSpec({ title: 'Login' });
-  const { surfaceId } = dashboard.openSavedScreen(id);
-  await settle();
-  assert.equal((surfaces.data(surfaceId) as { specs: Array<{ title: string }> }).specs[0]!.title, 'Login');
-  assert.equal(llm.calls, 0);
+  assert.ok(surfaces.has(dashboard.showGenerated(components)));
 });
 
 test('Markdown shows a frame as one line with its title and size, never its HTML', () => {

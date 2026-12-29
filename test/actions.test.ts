@@ -8,6 +8,8 @@ import { ACTIONS, actionNames, inputRefusal, jsonSchemaOf, shapeRefusal, validat
 import { SCREEN_ACTIONS } from '../src/agents/actions/screen.ts';
 import { builtinAgents } from '../src/agents/builtin.ts';
 import { refusedRequest } from '../src/core/failures.ts';
+import { TABS } from '../src/markdown/interface.ts';
+import { createShell } from '../web/shell.js';
 import { tempProject, workspace } from './helpers.ts';
 
 const bin = fileURLToPath(new URL('../bin/agent-mut.ts', import.meta.url));
@@ -160,7 +162,7 @@ test('every removed Customize action is refused as unknown, is not listed, and t
   }
   const get = await cli(dir, ['config', 'get', 'views.customizations']);
   assert.equal(get.code, 1);
-  assert.match(get.stderr, /There is no "customizations" in views\. It has: screens\./);
+  assert.match(get.stderr, /There is no "views" in the configuration\. It has: flow, rules, budgets, checks, guardrails, agents, settings\./);
   const set = await cli(dir, ['config', 'set', 'views.customizations', '{}']);
   assert.equal(set.code, 1);
   assert.match(set.stderr, /config set cannot change "views\.customizations"/);
@@ -172,7 +174,7 @@ test('a removed screen action is refused as unknown and is not listed', async ()
   assert.equal(listed.code, 0, listed.stderr);
   const w = workspace();
   const unknown = refusedRequest({ outcome: 'nothing' }, { unknownAction: true }).text;
-  for (const name of ['screens.save']) {
+  for (const name of ['screens.save', 'screens.open', 'screens.rename', 'screens.delete', 'screens.keep']) {
     assert.ok(!actionNames().includes(name), name);
     assert.ok(!listed.stdout.includes(`${name} `), name);
     await w.act(name, { surfaceId: 'gen_1', name: 'Mine' });
@@ -181,6 +183,8 @@ test('a removed screen action is refused as unknown and is not listed', async ()
     assert.equal(sent.code, 1, name);
     assert.ok(sent.stderr.startsWith(unknown), `${name}: ${sent.stderr}`);
   }
+  // The built-in agent that answered them is gone with them.
+  assert.ok(!builtinAgents.some((agent) => agent.name === 'screens'));
 });
 
 test('the removed screen commands, options and chat actions are refused as unknown and are not listed', async () => {
@@ -205,6 +209,14 @@ test('the removed screen commands, options and chat actions are refused as unkno
   assert.equal(option.code, 1);
   assert.match(option.stderr, /Unknown option --screen\./);
   assert.equal(option.stdout, '');
+  // The Screens tab: not rendered, not a tab the chat takes, and a window that still holds it shows the first tab.
+  const tab = await cli(dir, ['render', '--tab', 'screens']);
+  assert.notEqual(tab.code, 0);
+  assert.equal(tab.stdout, '');
+  await w.act('chat.context', { tab: 'Screens' });
+  assert.match((w.surfaces.data('app') as { status: string }).status, /That is not a tab\./);
+  const shell = createShell({ el: () => ({}), view: { tab: () => 'Screens' }, hosts: [] });
+  assert.equal(shell.active([...TABS]), 0);
 });
 
 test('the server refuses an input of the wrong shape with the same message, before the handler runs', async () => {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { surfacesOf } from '../src/a2ui/markdown.ts';
+import type { Component } from '../src/a2ui/protocol.ts';
 import type { Llm, LlmRequest, WorkResult } from '../src/agents/llm.ts';
 import { APP_SURFACE, ARCHIVE_SURFACE, CHAT_SURFACE, EDITOR_SURFACE, HEALTH_SURFACE, LANGFUSE_SURFACE, RUN_REPORT_SURFACE, SETTINGS_SURFACE, TRACE_TREE_SURFACE, ANSWER_SURFACE } from '../src/agents/dashboard.ts';
 import { healthComponents, treeComponents } from '../src/agents/views/panels.ts';
@@ -11,10 +12,10 @@ import { getPointer } from '../web/redraw.js';
 import { windowIdOf } from '../web/window-id.js';
 import { anyProgram, settle, tempProject, workspace } from './helpers.ts';
 
-// The form fields of every server-drawn screen (the tabs, the modals and a saved screen), and what becomes of typed
+// The form fields of every server-drawn screen (the tabs, the modals and a generated screen), and what becomes of typed
 // text and of an action's answer.
 
-const TABS = ['Board', 'Flow', 'Agents', 'Activity', 'Steps', 'Archived', 'Dependencies', 'Insights', 'Screens', 'Files'];
+const TABS = ['Board', 'Flow', 'Agents', 'Activity', 'Steps', 'Archived', 'Dependencies', 'Insights', 'Files'];
 const MODALS = [
   { id: 'spec-editor', surface: EDITOR_SURFACE },
   { id: 'answers', surface: ANSWER_SURFACE },
@@ -61,16 +62,12 @@ async function fixture() {
     ],
   });
   store.saveRun({ id: 'r1', status: 'finished', startedAt: '2026-01-01T00:00:00.000Z', limits: { maxSpecs: 1, maxRounds: 1, maxParallelBuilds: 1 }, specs: [], steps: [], use: { agentRuns: 0, seconds: 0 } });
-  const saved = dashboard.views.save({
-    name: 'Notes',
-    source: 'ask',
-    components: [
-      { id: 'root', component: 'Column', children: ['note', 'list'] },
-      { id: 'note', component: 'TextField', label: 'Note', value: { '@path': '/settings/model' } },
-      { id: 'list', component: 'List', children: { path: '/specs', componentId: 'row' } },
-      { id: 'row', component: 'Text', text: { '@path': 'title' } },
-    ],
-  });
+  const components: Component[] = [
+    { id: 'root', component: 'Column', children: ['note', 'list'] },
+    { id: 'note', component: 'TextField', label: 'Note', value: { '@path': '/settings/model' } },
+    { id: 'list', component: 'List', children: { path: '/specs', componentId: 'row' } },
+    { id: 'row', component: 'Text', text: { '@path': 'title' } },
+  ];
   await settle();
 
   const openers: Record<string, () => unknown> = {
@@ -85,18 +82,17 @@ async function fixture() {
     [ARCHIVE_SURFACE]: () => dashboard.confirmArchive(spec.id),
     [LANGFUSE_SURFACE]: () => dashboard.openLangfuse(true),
   };
-  let savedSurface = '';
+  let generated = '';
   const screens: Screen[] = [
     ...TABS.map((title) => ({ id: title.toLowerCase(), surface: APP_SURFACE, tab: title, open: () => undefined })),
     ...MODALS.map((modal) => ({ ...modal, open: openers[modal.surface]! })),
     {
-      id: `saved-${saved.id}`,
+      id: 'generated',
       get surface() {
-        return savedSurface;
+        return generated;
       },
-      open: async () => {
-        await act('screens.open', { id: saved.id });
-        savedSurface = surfaces.ids().filter((id) => id.startsWith('gen_')).at(-1)!;
+      open: () => {
+        generated = dashboard.showGenerated(components);
       },
     },
   ];
@@ -106,7 +102,7 @@ async function fixture() {
 
 test('the field keys are unique and the same between two renders on every screen', async () => {
   const { screens, view, store } = await fixture();
-  assert.equal(screens.length, 20);
+  assert.equal(screens.length, 19);
   const keysOf = (screen: Screen): string[] => {
     const { components, dataModel } = view(screen.surface);
     const tabs = components.find((component) => component.id === 'main_tabs')?.tabs as unknown as Array<{ title: string }> | undefined;
@@ -121,7 +117,6 @@ test('the field keys are unique and the same between two renders on every screen
     activity: ['activity_filter'],
     steps: ['steps_agent'],
     insights: ['insights_period'],
-    screens: ['screens_name'],
     'spec-editor': ['spec_title'],
     answers: ['answer_q1_pick', 'answer_q2_text'],
     chat: ['chat_input'],

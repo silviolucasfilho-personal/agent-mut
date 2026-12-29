@@ -1,22 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { test } from 'node:test';
 import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
-import { APP_SURFACE, GENERATED_PREFIX } from '../src/agents/dashboard.ts';
-import { invalidScreen } from '../src/core/failures.ts';
+import { GENERATED_PREFIX } from '../src/agents/dashboard.ts';
 import { keepCritics } from '../src/core/flow.ts';
 import type { Column } from '../src/core/flow.ts';
 import { SCREEN_SIZE, screenMessage, screenProblems } from '../src/core/screen-check.ts';
-import { ViewStore, viewsDir } from '../src/core/views.ts';
 import { absolutePointer, getPointer } from '../web/redraw.js';
-import { FakeLlm, settle, tempProject, workspace } from './helpers.ts';
-import { writeCustomization } from './owner-files.ts';
+import { FakeLlm, settle, workspace } from './helpers.ts';
 
 // The one check of a generated screen on every path, empty views, and the critics of a proposed flow.
 
-const statusOf = (surfaces: Surfaces): string => (surfaces.data(APP_SURFACE) as { status: string }).status;
 const generatedOf = (surfaces: Surfaces): string[] => surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
 const text = (value: unknown) => [{ id: 'root', component: 'Text', text: value }];
 /** A list of the items at `path`, each a row that shows `binding`. */
@@ -89,35 +83,6 @@ test('a generated screen with a missing binding and a refused action is not show
   assert.deepEqual(generatedOf(surfaces), []);
 });
 
-test('reopening a saved screen takes 60,000 characters and refuses 60,001', async () => {
-  for (const [size, problem] of [[60_000, ''], [60_001, 'too large']] as const) {
-    const components = sized(size);
-    const dir = tempProject();
-    const folder = join(dir, '.agent-mut', 'views', 'screens');
-    mkdirSync(folder, { recursive: true });
-    const file = JSON.stringify({ name: 'By hand', source: 'ask', savedAt: '2026-01-01T00:00:00.000Z', components }, null, 4);
-    writeFileSync(join(folder, 'by-hand.json'), file);
-    const { surfaces, act } = workspace({ dir });
-    const tooLarge = { reason: 'The screen is too large.' };
-
-    await act('screens.open', { id: 'by-hand' });
-    if (problem) assert.equal(statusOf(surfaces), `⚠ ${invalidScreen({ outcome: 'nothing' }, { name: 'By hand', ...tooLarge }).text}`);
-    else assert.equal(statusOf(surfaces), 'Opened the screen "By hand".');
-    // The saved screen is as it was.
-    assert.equal(readFileSync(join(folder, 'by-hand.json'), 'utf8'), file);
-  }
-});
-
-test('reopening a saved screen whose binding is missing shows the message and keeps the screen', async () => {
-  const { surfaces, dashboard, act } = workspace();
-  const entry = dashboard.views.save({ name: 'Old', source: 'ask', components: text({ '@path': '/nothing' }) as never });
-  await act('screens.open', { id: entry.id });
-  const refused = invalidScreen({ outcome: 'nothing' }, { name: 'Old', reason: 'A part of the screen shows information that the screen does not have.' }).text;
-  assert.equal(statusOf(surfaces), `⚠ ${refused}`);
-  assert.deepEqual(generatedOf(surfaces), []);
-  assert.ok(dashboard.views.get(entry.id));
-});
-
 test('a list of a generated screen says when its view hides every row, and not when there is no spec', async () => {
   for (const component of ['List', 'Column', 'KanbanColumn']) {
     const column = component === 'KanbanColumn';
@@ -145,7 +110,6 @@ test('a screen may not set hiddenText itself', async () => {
   const { surfaces, dashboard } = workspace();
   assert.throws(() => dashboard.showGenerated(components as never), /only agent-mut sets/);
   assert.deepEqual(generatedOf(surfaces), []);
-  assert.throws(() => dashboard.views.save({ name: 'Hidden', source: 'ask', components: components as never }), /only agent-mut sets/);
 });
 
 test('a list at the root of a generated screen with a view shows the rows its view keeps', async () => {
@@ -160,7 +124,7 @@ test('a list at the root of a generated screen with a view shows the rows its vi
   assert.match(renderMarkdown(surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === id)!).markdown, /- Login/);
 });
 
-test('a saved screen whose inputs are bound to paths without data still opens', async () => {
+test('a generated screen whose inputs are bound to paths without data still opens', () => {
   const components = [
     { id: 'root', component: 'Column', children: ['name', 'done', 'pick', 'echo', 'rows'] },
     { id: 'name', component: 'TextField', label: 'Name', value: { '@path': '/form/name' } },
@@ -170,22 +134,9 @@ test('a saved screen whose inputs are bound to paths without data still opens', 
     { id: 'rows', component: 'List', children: { path: '/columns', componentId: 'note' } },
     { id: 'note', component: 'TextField', label: 'Note', value: { '@path': 'note' } },
   ];
-  const dir = tempProject();
-  const folder = join(dir, '.agent-mut', 'views', 'screens');
-  mkdirSync(folder, { recursive: true });
-  writeFileSync(join(folder, 'form.json'), JSON.stringify({ name: 'Form', source: 'ask', savedAt: '2026-01-01T00:00:00.000Z', components }));
-  const { surfaces, act } = workspace({ dir });
-  await act('screens.open', { id: 'form' });
-  assert.equal(statusOf(surfaces), 'Opened the screen "Form".');
+  const { surfaces, dashboard } = workspace();
+  dashboard.showGenerated(components as never);
   assert.equal(generatedOf(surfaces).length, 1);
-});
-
-test('a stored view of the Screens list hides no saved screen', () => {
-  const dir = tempProject();
-  writeCustomization(join(dir, '.agent-mut'), 'screens', [{ op: 'data', target: 'screens_rows', prop: 'children', view: { filter: { field: 'name', op: 'eq', value: 'none such' } } }]);
-  new ViewStore(viewsDir(join(dir, '.agent-mut'))).save({ name: 'One', source: 'ask', components: text('x') as never });
-  const { surfaces } = workspace({ dir });
-  assert.deepEqual((surfaces.data(APP_SURFACE) as { screens: { rows: Array<{ name: string }> } }).screens.rows.map((row) => row.name), ['One']);
 });
 
 const columns: Column[] = [

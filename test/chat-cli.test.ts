@@ -188,7 +188,7 @@ test('a request to customize a screen prints that screens can no longer be custo
   const store = new Store(tempProject());
   const llm = new FakeLlm();
   const app = createApp({ store, llm, github: undefined, lookup: anyProgram });
-  await app.runtime.dispatch({ name: 'chat.context', context: { tab: 'Screens' } });
+  await app.runtime.dispatch({ name: 'chat.context', context: { tab: 'Board' } });
   const out = sink();
   const err = sink();
   // With an origin, as in a running workspace.

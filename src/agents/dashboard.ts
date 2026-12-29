@@ -35,8 +35,6 @@ import { DEFAULT_PERIOD, insightsData, periodSince } from './views/insights.ts';
 import { DEFAULT_DONE_MODE } from '../core/doneFilter.ts';
 import type { DoneMode } from '../core/doneFilter.ts';
 import type { Period } from './views/insights.ts';
-import { ViewStore, noSavedScreen, savedAtLabel, sourceLabel, unopenableFailure, unopenableScreen, viewsDir } from '../core/views.ts';
-import type { ScreenEntry } from '../core/views.ts';
 
 export { tracesChoiceLabel } from './harness.ts';
 export { CHAT_ANSWERING, CHAT_IDEA, CHAT_STOPPED_MARK, CHAT_SUGGESTIONS } from './views/state.ts';
@@ -50,19 +48,10 @@ export const PANEL_NOT_OPEN = 'The panel of that spec is not open.';
 export const CHAT_SURFACE = 'chat';
 export const RUN_REPORT_SURFACE = 'run_report';
 /** The titles of the tabs of the app. */
-const TAB_TITLES: readonly string[] = ['Board', 'Flow', 'Agents', 'Activity', 'Steps', 'Archived', 'Dependencies', 'Insights', 'Screens', 'Files'];
+const TAB_TITLES: readonly string[] = ['Board', 'Flow', 'Agents', 'Activity', 'Steps', 'Archived', 'Dependencies', 'Insights', 'Files'];
 /** What the Traces section and the tree panel show while Langfuse is being read. */
 export const READING_LANGFUSE = 'Reading from Langfuse…';
 export const GENERATED_PREFIX = 'gen_';
-
-/** What the Screens tab says when no screen is saved. */
-export const NO_SAVED_SCREENS = 'No screen is saved yet. Press Save screen under a screen that the Ask box or the chat made.';
-
-/** What the dashboard keeps of an open generated screen: its components, and the saved screen they are of ('' for none). */
-interface ShownScreen {
-  components: Component[];
-  saved: string;
-}
 
 /** The line above the rows of the Traces section once Langfuse has answered. */
 const tracesState = (count: number): string =>
@@ -121,12 +110,8 @@ export class Dashboard {
   private insightsPeriod: Period = DEFAULT_PERIOD;
   /** The workspace clock, in ms: the end of the Insights period. Tests set a fixed one. */
   clock: () => number = Date.now;
-  /** The saved screens in `.agent-mut/views/`; a file it refuses is written to the activity log once. */
-  readonly views: ViewStore;
-  /** The open generated screens without an owner, by surface id. */
-  private readonly shownScreens = new Map<string, ShownScreen>();
-  /** The saved screen whose Delete waits for a confirmation in the Screens tab. */
-  private screenToDelete: string | undefined;
+  /** The components of the open generated screens, by surface id. */
+  private readonly shownScreens = new Map<string, Component[]>();
   /** The tab the renderer says is open; the chat sends it with a message. Unknown until the renderer reports it. */
   private viewingTab: string | undefined;
   /** Whether the context chip was removed for the message being written; it is back after that message is sent. */
@@ -141,17 +126,14 @@ export class Dashboard {
     this.surfaces = surfaces;
     this.state = surfaces.state;
     this.info = info;
-    this.views = new ViewStore(viewsDir(store.dir), (message) => store.log('views', message));
   }
 
-  /** The rows of the components with a view in a generated surface: those of the saved screen, or the model's. */
+  /** The rows of the components with a view in a generated surface. */
   private viewsData(surfaceId: string, components?: Component[]): JsonObject {
-    return viewedRows(this.store, this.apiKeySet, components ?? this.shownScreens.get(surfaceId)?.components ?? []);
+    return viewedRows(this.store, this.apiKeySet, components ?? this.shownScreens.get(surfaceId) ?? []);
   }
 
   start(): void {
-    // Read first: a saved screen that is refused writes its line to the activity log, which the Activity tab then shows.
-    const screens = this.screensData();
     this.surfaces.create(APP_SURFACE, this.appComponents(), {
       status: 'Ready.',
       generating: 0,
@@ -180,9 +162,6 @@ export class Dashboard {
       // No check has run yet: the checks never run on their own.
       healthLabel: healthLabel(undefined),
       pendingActions: [],
-      screens,
-      // Apart from `/screens`, so that refreshing the list never overwrites what is typed.
-      screensForm: { name: '' },
       // Read when the Files tab is opened, not before.
       files: filesData(),
     });
@@ -1018,16 +997,16 @@ export class Dashboard {
   }
 
   /**
-   * Shows the saved screen with the id `saved`, as it was saved, in a surface of its own. This is the only way to the
-   * renderer for its components: they are validated here, and a failure throws.
+   * Shows a screen's components in a surface of its own. This is the only way to the renderer for them: they are
+   * validated here, and a failure throws.
    */
-  showGenerated(components: Component[], saved = ''): string {
+  showGenerated(components: Component[]): string {
     this.checkScreen(components, this.generatedData());
     const surfaceId = `${GENERATED_PREFIX}${Date.now().toString(36)}`;
     const existing = this.surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
     for (const id of existing.slice(0, Math.max(0, existing.length - 2))) this.surfaces.delete(id);
     for (const id of this.shownScreens.keys()) if (!this.surfaces.has(id)) this.shownScreens.delete(id);
-    this.shownScreens.set(surfaceId, { components, saved });
+    this.shownScreens.set(surfaceId, components);
     this.surfaces.create(surfaceId, bindViews(components), { ...this.generatedData(), views: this.viewsData(surfaceId, components) });
     return surfaceId;
   }
@@ -1036,87 +1015,6 @@ export class Dashboard {
   private checkScreen(components: Component[], data: unknown): void {
     const problems = screenProblems(components, data);
     if (problems.length > 0) throw new Error(screenMessage(problems));
-  }
-
-  /** Why a saved screen cannot be opened now, as a sentence after its name; undefined when it can. */
-  private openRefusal(entry: ScreenEntry): string | undefined {
-    if (!entry.components) return entry.note;
-    const problems = screenProblems(entry.components, this.generatedData());
-    return problems.length > 0 ? `cannot be opened: ${problems.join('; ')}.` : undefined;
-  }
-
-  // Saved screens: `.agent-mut/views/screens/`, through `views`. Opening one makes no model call and shows no
-  // loader; it binds to the same live data model as a generated screen. Each change refreshes `/screens` of the app
-  // only, so what is typed anywhere else stays.
-
-  /** Opens a saved screen by id, checked again as it is read. Returns the entry and the surface it opened in. */
-  openSavedScreen(id: string): ScreenEntry & { surfaceId: string } {
-    const entry = this.views.get(id);
-    if (!entry) throw noSavedScreen();
-    return this.openEntry(entry);
-  }
-
-  private openEntry(entry: ScreenEntry): ScreenEntry & { surfaceId: string } {
-    const refusal = this.openRefusal(entry);
-    if (refusal !== undefined || !entry.components) throw unopenableScreen(entry.name, refusal ?? '');
-    const surfaceId = this.showGenerated(entry.components, entry.id);
-    return { ...entry, surfaceId };
-  }
-
-  /** Renames a saved screen with the name rules of Save; the field of the Screens tab is emptied once it worked. */
-  renameSavedScreen(id: string, name: unknown): ScreenEntry {
-    const renamed = this.views.rename(id, name);
-    this.surfaces.setData(APP_SURFACE, '/screensForm/name', '');
-    this.refreshScreens();
-    return renamed;
-  }
-
-  /** Asks in the Screens tab to confirm the deletion of a saved screen; nothing is deleted yet. */
-  askDeleteScreen(id: string): ScreenEntry {
-    const entry = this.views.get(id);
-    if (!entry) throw noSavedScreen();
-    this.screenToDelete = id;
-    this.refreshScreens();
-    return entry;
-  }
-
-  /** Keeps the screen whose deletion was asked for. */
-  keepScreen(): void {
-    this.screenToDelete = undefined;
-    this.refreshScreens();
-  }
-
-  /** Deletes a saved screen and closes every open copy of it. */
-  deleteSavedScreen(id: string): ScreenEntry {
-    const entry = this.views.delete(id);
-    if (this.screenToDelete === id) this.screenToDelete = undefined;
-    for (const [surfaceId, shown] of [...this.shownScreens]) if (shown.saved === id) this.closeSurface(surfaceId);
-    this.refreshScreens();
-    return entry;
-  }
-
-  private refreshScreens(): void {
-    this.surfaces.setData(APP_SURFACE, '/screens', this.screensData());
-  }
-
-  /** The Screens tab: one row per saved screen, the oldest first, a refused one with its note and no Open. */
-  private screensData(): JsonObject {
-    const entries = this.views.list();
-    const asked = this.screenToDelete === undefined ? undefined : entries.find((entry) => entry.id === this.screenToDelete);
-    return {
-      rows: entries.map((entry) => {
-        const saved = savedAtLabel(entry.savedAt);
-        return {
-          id: entry.id,
-          name: entry.name,
-          detail: `${saved ? `Saved ${saved}` : 'Saved'} · from ${sourceLabel(entry.source)}`,
-          note: entry.note ? unopenableFailure(entry.name, entry.note).text : '',
-          open: entry.components ? [{ id: entry.id }] : [],
-        };
-      }),
-      empty: entries.length === 0 ? NO_SAVED_SCREENS : '',
-      confirm: asked ? [{ id: asked.id, text: `Delete the screen "${asked.name}"? This cannot be undone.` }] : [],
-    };
   }
 
   /**

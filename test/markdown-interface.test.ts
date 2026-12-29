@@ -48,12 +48,6 @@ function converted(running: App, actions: boolean, tab?: string): string {
   return shown.map((item) => (item.view.surfaceId === APP_SURFACE || shown.length === 1 ? item.markdown : `---\n\n**Panel \`${item.view.surfaceId}\`**\n\n${item.markdown}`)).join('\n\n');
 }
 
-/** The Screens tab, which the writer does not write itself. */
-function screensSection(running: App, actions: boolean): string {
-  const markdown = converted(running, actions, 'Screens');
-  return markdown.slice(markdown.indexOf('## Screens\n'));
-}
-
 /** What the server's app surface holds of the role and the status line; the role is read after a turn. */
 function appHeld(running: App): HeldInterface {
   const view = surfacesOf(running.surfaces.snapshot()).find((one) => one.surfaceId === APP_SURFACE)!;
@@ -65,7 +59,7 @@ function appHeld(running: App): HeldInterface {
 function assertSame(running: App, store: Store, held: HeldInterface, tab?: string): string {
   let written = '';
   for (const actions of [false, true]) {
-    const state = interfaceState(store, { ...appHeld(running), ...held, screens: screensSection(running, actions) }, Date.now());
+    const state = interfaceState(store, { ...appHeld(running), ...held }, Date.now());
     written = interfaceMarkdown(state, { actions, tab }).markdown;
     assert.equal(written, converted(running, actions, tab), `tab: ${tab}, actions: ${actions}`);
   }

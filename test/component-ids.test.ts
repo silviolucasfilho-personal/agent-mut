@@ -49,7 +49,7 @@ test('the ids of the app surface are the same across builds with different data,
   assert.ok(second.some((component) => component.id === 'board_column_qa'));
   assertStableIds('app', withoutColumns(first), withoutColumns(second));
   // Each tab has its top component.
-  for (const tab of ['board', 'flow', 'agents', 'activity', 'steps', 'archived', 'dependencies', 'insights', 'screens']) assert.ok(first.some((component) => component.id === `${tab}_tab`), tab);
+  for (const tab of ['board', 'flow', 'agents', 'activity', 'steps', 'archived', 'dependencies', 'insights', 'files']) assert.ok(first.some((component) => component.id === `${tab}_tab`), tab);
 });
 
 test('the ids of every modal are the same across builds with different data, unique, and none of a targetable kind is a counter id', async () => {

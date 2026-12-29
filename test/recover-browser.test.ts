@@ -139,14 +139,6 @@ test('a button that closes the app leaves it on the page', { skip, timeout: 60_0
       { id: 'other_label', component: 'Text', text: 'Other' },
       { id: 'other', component: 'Button', child: 'other_label', action: close({ surfaceId: 'health', why: 'done' }) },
     ]);
-    // A button of the app itself that names no surface, in place of the content of the Screens tab, which the server's
-    // components still draw. The server draws the app again now and then (after a refusal, for one), which puts the real
-    // content back: the test's button is put there again until its press was the close.
-    const implied = (): void =>
-      server.app.surfaces.updateComponents('app', [
-        { id: 'implied_label', component: 'Text', text: 'Leave the app' },
-        { id: 'screens_tab', component: 'Button', child: 'implied_label', action: close() },
-      ]);
     const closes = `window.posted.filter((action) => action.name === 'surface.close')`;
     await tab.wait(`document.querySelector('[data-key="away|"]')`);
     await sleep(200);
@@ -156,20 +148,12 @@ test('a button that closes the app leaves it on the page', { skip, timeout: 60_0
 
     await press(tab, 'away');
     await tab.wait(`document.body.textContent.includes('This part of the app cannot be closed.')`);
-    await select(tab, 'Screens');
-    for (let i = 0; i < 10 && Number(await tab.run(`${closes}.length`)) < 2; i++) {
-      implied();
-      await tab.wait(`document.body.textContent.includes('Leave the app')`);
-      await tab.run(`document.querySelector('[data-key="screens_tab|"]')?.click()`);
-      await sleep(300);
-    }
     await press(tab, 'other');
-    await tab.wait(`${closes}.length === 3`);
+    await tab.wait(`${closes}.length === 2`);
     assert.equal(await tab.run(appShown), true);
     assert.equal(await tab.run(stored), 0);
     assert.deepEqual(await tab.run(`${closes}.map((action) => [action.surfaceId, action.sourceComponentId, action.context])`), [
       ['gen_test', 'away', { surfaceId: 'app' }],
-      ['app', 'screens_tab', { surfaceId: 'app' }],
       ['gen_test', 'other', { surfaceId: 'health', why: 'done' }],
     ]);
 

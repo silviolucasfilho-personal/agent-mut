@@ -1,5 +1,5 @@
 // The page's entry point. The app's frame, the header, the browser tabs and the panels are drawn from the JSON API and
-// its stream. The Screens tab and the generated screens are still drawn by the small A2UI v1.0 renderer here, for the
+// its stream. Generated screens are still drawn by the small A2UI v1.0 renderer here, for the
 // agent-mut catalog (see /a2ui/catalog.json), from createSurface / updateComponents / updateDataModel / deleteSurface.
 
 import { createActivity } from './activity.js';
@@ -276,7 +276,7 @@ const appTab = () => shell.active(frameTabs.map((tab) => tab.title));
 /** The app's frame: the header, the status line and the Ask box (see header.js), and the tabs under them. */
 const appFrame = (surface) => el('div', { class: 'column' }, header.node, mainTabs(surface));
 
-/** The tabs of the app: the shell's element, with the tab bar and the browser tabs, and after it the body of any other. */
+/** The tabs of the app: the shell's element, with the tab bar and the browser tabs. */
 function mainTabs(surface) {
   const tabs = frameTabs;
   const key = 'main_tabs|';
@@ -303,10 +303,7 @@ function mainTabs(surface) {
     shownTab = own;
     own?.refresh();
   }
-  const node = el('div', { class: 'tabs' }, shell.slot);
-  // A tab that the browser does not draw is a component of the app surface, named by the tab's id.
-  if (tabs[active] && !own) node.append(el('div', { class: 'tabs-panel', role: 'tabpanel' }, renderComponent(tabs[active].id, '', surface)));
-  return node;
+  return el('div', { class: 'tabs' }, shell.slot);
 }
 
 // --- The chat (a panel of the host, see chat-input.js) -----------------------
@@ -1158,7 +1155,7 @@ function render(surface) {
   // Before the shell's element is moved, which loses its scroll positions.
   if (surface.id === APP_SURFACE) for (const tab of Object.values(browserTabs)) tab.capture();
   restoreFields(surface);
-  // The app's frame is not one of the surface's components: only the tabs that the browser does not draw are.
+  // The app's frame is not one of the surface's components.
   const root = surface.id === APP_SURFACE ? appFrame(surface) : surface.components.has('root') ? renderComponent('root', '', surface) : el('p', { class: 'empty' }, 'Waiting for the agents…');
   replaceKeepingFrames(surface.body, root);
   // Before the focus is put back, which may be on the close control of a failure.

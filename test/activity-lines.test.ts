@@ -28,12 +28,10 @@ function fresh(llm: FakeLlm) {
 }
 type Workspace = ReturnType<typeof fresh>;
 
-const SCREEN = [{ id: 'root', component: 'Text', text: 'Hi' }];
 const spec = (w: Workspace, column?: string): string => w.store.createSpec({ title: 'Login', body: 'v1', column }).id;
 const columns = (w: Workspace): object[] =>
   w.store.flow.columns.map((column) => ({ id: column.id, title: column.title, agentSel: [column.agent ?? 'none'], wip: '', closes: column.closes === true }));
 const message = (w: Workspace, extra: object = {}): void => w.store.addChatMessage({ role: 'assistant', text: 'x', time: new Date().toISOString(), ...extra });
-const screen = (w: Workspace): string => w.dashboard.views.save({ name: 'Mine', source: 'ask', components: SCREEN as never }).id;
 const answer = (w: Workspace, value: unknown): void => void w.llm.answers.push(value);
 
 /** A spec whose text changed both here and on its issue. */
@@ -98,8 +96,6 @@ const CASES: Record<string, (w: Workspace) => object | Promise<object>> = {
     return {};
   },
   'settings.save': () => ({ harness: 'claude', model: '' }),
-  'screens.rename': (w) => ({ id: screen(w), name: 'Yours' }),
-  'screens.delete': (w) => ({ id: screen(w), confirm: true }),
   'assistant.prompt': (w) => (answer(w, { reply: 'Nothing to do.', operations: [] }), { prompt: 'Hello' }),
   'chat.send': (w) => (answer(w, { reply: 'Hello.' }), { text: 'Hello' }),
   'chat.retry': async (w) => {
@@ -156,8 +152,6 @@ const LEFT_OUT: Record<string, string> = {
   'insights.period': SHOWS,
   'files.list': READS,
   'files.open': READS,
-  'screens.open': SHOWS,
-  'screens.keep': SHOWS,
   'chat.open': SHOWS,
   'chat.stop': 'stops an answer, which is kept in memory only',
   'chat.history': SHOWS,

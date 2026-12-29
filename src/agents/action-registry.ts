@@ -251,12 +251,6 @@ export const ACTIONS: Record<string, ActionDef> = {
   'files.list': define("Reads the list of the project's Markdown files into the Files tab.", {}, {}),
   'files.open': define('Shows one Markdown file of the project in the Files tab.', { path: text('The path of the file, relative to the project directory.') }, { path: 'README.md' }, ['path']),
 
-  // Saved screens.
-  'screens.open': define('Opens a saved screen.', { id: text('The id of the screen.') }, { id: 'weekly-review' }, ['id']),
-  'screens.rename': define('Renames a saved screen.', { id: text('The id of the screen.'), name: text('The new name.') }, { id: 'weekly-review', name: 'Review' }, ['id', 'name']),
-  'screens.delete': define('Deletes a saved screen; without `confirm: true` it only asks.', { id: text('The id of the screen.'), confirm: bool('true to delete.') }, { id: 'weekly-review', confirm: true }, ['id']),
-  'screens.keep': define('Cancels a delete that waits for a confirmation.', {}, {}),
-
   // The assistant and the chat: they use the model of agent-mut itself.
   'assistant.prompt': define('Asks the assistant to change the workspace from a request in words (a model call).', { prompt: text('The request.') }, { prompt: 'Add a QA column after Build' }, ['prompt']),
   'chat.open': define('Opens the chat panel.', {}, {}),

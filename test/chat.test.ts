@@ -232,7 +232,7 @@ test('each failure of a model call answers with its message, without the raw err
 test('a Customize request typed in the chat is answered without a model call, which a later reply does not replace', async () => {
   const llm = new FakeLlm([{ reply: 'Later.' }]);
   const { store, surfaces, act } = workspace({ llm });
-  await act('chat.context', { tab: 'Screens' });
+  await act('chat.context', { tab: 'Board' });
   await act('chat.send', { text: 'hide the help here' });
   assert.equal(llm.requests.length, 0);
   assert.equal(statusOf(surfaces), NO_CUSTOMIZE);
@@ -600,7 +600,7 @@ test('an empty message keeps the field and adds nothing; a failing call clears t
 test('the suggestions show only while the conversation is empty, and New conversation brings them back', async () => {
   const { surfaces, act } = workspace({ llm: new FakeLlm([{ reply: 'Nothing.' }]) });
   await act('chat.open');
-  const empty = { messages: [], answering: '', stop: [], notice: '', retry: [], queued: '', suggestions: CHAT_SUGGESTIONS.map((text) => ({ text })), ideas: [CHAT_IDEA], context: [], screens: [], history: { rows: [], empty: '' } };
+  const empty = { messages: [], answering: '', stop: [], notice: '', retry: [], queued: '', suggestions: CHAT_SUGGESTIONS.map((text) => ({ text })), ideas: [CHAT_IDEA], context: [], history: { rows: [], empty: '' } };
   assert.deepEqual(panelOf(surfaces).chat, empty);
   assert.ok(empty.suggestions.some((s) => s.text === 'What did the last run cost?'));
   assert.ok(empty.suggestions.some((s) => s.text === 'Show the specs in Review as a table'));

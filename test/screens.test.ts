@@ -1,28 +1,16 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
-import type { Component, ServerMessage } from '../src/a2ui/protocol.ts';
+import { surfacesOf } from '../src/a2ui/markdown.ts';
+import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
-import { APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, NO_SAVED_SCREENS } from '../src/agents/dashboard.ts';
-import { invalidScreen, missingItem, refusedRequest } from '../src/core/failures.ts';
+import { APP_SURFACE, GENERATED_PREFIX } from '../src/agents/dashboard.ts';
+import { refusedRequest } from '../src/core/failures.ts';
 import { SCREEN_NAME_EMPTY, SCREEN_NAME_LONG, ViewStore, screenNameTaken, viewsDir } from '../src/core/views.ts';
-import type { Store } from '../src/core/store.ts';
-import { FakeLlm, NoModelLlm, settle, tempProject, workspace } from './helpers.ts';
+import { FakeLlm, settle, tempProject, workspace } from './helpers.ts';
 
-// Saved screens: screens kept under a name in `.agent-mut/views/screens/`, and shown again without the model.
-
-/**
- * The stored components of an open saved screen: without the controls agent-mut adds to it (the Customize row, whose
- * ids start with `sys_`), and without the references to them in the children of the others.
- */
-function withoutControls(components: Component[]): Component[] {
-  const added = (id: unknown): boolean => typeof id === 'string' && id.startsWith('sys_');
-  return components
-    .filter((component) => !added(component.id))
-    .map((component) => (Array.isArray(component.children) ? { ...component, children: component.children.filter((child) => !added(child)) } : component));
-}
+// The store of saved screen files in `.agent-mut/views/screens/`, and the screens that are still drawn.
 
 const table: Component[] = [
   { id: 'root', component: 'Column', children: ['heading', 'rows'] },
@@ -30,25 +18,12 @@ const table: Component[] = [
   { id: 'rows', component: 'List', children: { path: '/specs', componentId: 'row' } },
   { id: 'row', component: 'Text', text: { '@path': 'title' } },
 ];
-const columnsScreen: Component[] = [
-  { id: 'root', component: 'List', children: { path: '/columns', componentId: 'column' } },
-  { id: 'column', component: 'Text', text: { '@path': 'title' } },
-];
 
-type ScreensData = { rows: Array<{ id: string; name: string; detail: string; note: string; open: Array<{ id: string }> }>; empty: string; confirm: Array<{ id: string; text: string }> };
 /** The message of a refused name. */
 const refusedName = (reason: string): string => refusedRequest({ outcome: 'nothing' }, { reason }).text;
 const statusOf = (surfaces: Surfaces): string => (surfaces.data(APP_SURFACE) as { status: string }).status;
-const screensOf = (surfaces: Surfaces): ScreensData => (surfaces.data(APP_SURFACE) as { screens: ScreensData }).screens;
 const generatedOf = (surfaces: Surfaces): string[] => surfaces.ids().filter((id) => id.startsWith(GENERATED_PREFIX));
 const componentsOf = (surfaces: Surfaces, id: string): Component[] => surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === id)!.components;
-const folderOf = (store: Store): string => join(viewsDir(store.dir), 'screens');
-/** A project with saved screens in it, written as the store writes them. */
-function projectWith(...screens: Array<{ name: string; components: Component[]; source?: 'ask' | 'chat' }>): { dir: string; ids: string[] } {
-  const dir = tempProject();
-  const views = new ViewStore(viewsDir(join(dir, '.agent-mut')));
-  return { dir, ids: screens.map((screen) => views.save({ name: screen.name, source: screen.source ?? 'chat', components: screen.components }).id) };
-}
 
 test('the store keeps a saved screen as one JSON file that a new store reads back; rename rewrites it and delete removes it', () => {
   const dir = join(tempProject(), '.agent-mut', 'views');
@@ -101,99 +76,11 @@ test('a name is required, at most 60 characters and unique with case ignored, fo
   assert.equal(files().length, 2);
 });
 
-test('a hand-edited file with a disallowed action, broken JSON or a rejected component is refused with a note and logged once; the workspace still starts', async () => {
-  const dir = tempProject();
-  const folder = join(dir, '.agent-mut', 'views', 'screens');
-  mkdirSync(folder, { recursive: true });
-  const mover = [
-    { id: 'root', component: 'Column', children: ['go'] },
-    { id: 'go_label', component: 'Text', text: 'Move' },
-    { id: 'go', component: 'Button', child: 'go_label', action: { event: { name: 'spec.move', context: { card: 's1', column: 'done' } } } },
-  ];
-  writeFileSync(join(folder, 'bad-action.json'), JSON.stringify({ name: 'Mover', source: 'chat', savedAt: '2026-01-01T00:00:00.000Z', components: mover }));
-  writeFileSync(join(folder, 'broken.json'), '{ "name": "Broken", ');
-  writeFileSync(join(folder, 'html.json'), JSON.stringify({ name: 'Html', source: 'ask', savedAt: '2026-01-02T00:00:00.000Z', components: [{ id: 'root', component: 'Html', html: '<script>' }] }));
-  const llm = new NoModelLlm();
-  const { store, surfaces, dashboard, act } = workspace({ dir, llm });
-
-  // The list keeps each one with its note and without Open; the broken file is named by its file.
-  const noteOf = (name: string, reason: string): string => invalidScreen({ outcome: 'nothing' }, { name, reason }).text;
-  const notes = [
-    noteOf('broken', 'Its file could not be read.'),
-    noteOf('Mover', 'A part of the screen does something that a screen is not allowed to do.'),
-    noteOf('Html', 'The screen uses a kind of part that does not exist.'),
-  ];
-  assert.equal(notes[0], 'The screen "broken" could not be built. Its file could not be read. Nothing was changed. Try again, or ask for the screen in other words.');
-  assert.deepEqual(
-    screensOf(surfaces).rows.map((row) => [row.name, row.note, row.open]),
-    [
-      ['broken', notes[0], []],
-      ['Mover', notes[1], []],
-      ['Html', notes[2], []],
-    ],
-  );
-  assert.doesNotMatch(JSON.stringify(screensOf(surfaces).rows.map((row) => row.note)), /JSON|spec\.move|unknown component/);
-  assert.equal(screensOf(surfaces).empty, '');
-  const refusals = (): string[] => store.activity().filter((line) => line.agent === 'views').map((line) => line.message).sort();
-  // One entry each, with the text of the note.
-  assert.deepEqual(refusals(), [...notes].sort());
-  assert.doesNotMatch(JSON.stringify(store.activity()), /JSON|spec\.move|unknown component/);
-
-  await act('screens.open', { id: 'bad-action' });
-  const refused = invalidScreen({ outcome: 'nothing' }, { name: 'Mover', reason: 'A part of the screen does something that a screen is not allowed to do.' }).text;
-  assert.equal(statusOf(surfaces), `⚠ ${refused}`);
-  assert.deepEqual(generatedOf(surfaces), []);
-  // Read again, and not logged again.
-  assert.equal(refusals().length, 3);
-  // Nothing else stopped: the board still works.
-  await act('spec.create', { title: 'Login' });
-  assert.equal(store.specs().length, 1);
-  assert.equal(llm.calls, 0);
-});
-
-test('the Screens tab lists a saved screen and Open shows the current specs, with no model call', async () => {
-  const { dir } = projectWith({ name: 'Specs table', components: table, source: 'ask' });
-  const model = new NoModelLlm();
-  const again = workspace({ dir, llm: model });
-  const login = again.store.createSpec({ title: 'Login' });
-  const [row] = screensOf(again.surfaces).rows;
-  assert.equal(row!.name, 'Specs table');
-  assert.match(row!.detail, /^Saved \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC · from the Ask box$/);
-  assert.equal(row!.note, '');
-  assert.deepEqual(row!.open, [{ id: row!.id }]);
-  const markdown = renderMarkdown(surfacesOf(again.surfaces.snapshot()).find((view) => view.surfaceId === APP_SURFACE)!, { tab: 'Screens', actions: true });
-  assert.ok(markdown.tabFound);
-  assert.match(markdown.markdown, /Specs table/);
-  assert.match(markdown.markdown, /screens\.open \{"id":"[a-z0-9-]+"\}/);
-
-  again.store.createSpec({ title: 'Logout' });
-  const generating: unknown[] = [];
-  again.surfaces.on('message', (message: ServerMessage) => {
-    if ('updateDataModel' in message && message.updateDataModel.path === '/generating') generating.push(message.updateDataModel.value);
-  });
-  await again.act('screens.open', { id: row!.id });
-  const opened = generatedOf(again.surfaces);
-  assert.equal(opened.length, 1);
-  // As it was saved.
-  assert.deepEqual(withoutControls(componentsOf(again.surfaces, opened[0]!)), table);
-  assert.deepEqual((again.surfaces.data(opened[0]!) as { specs: Array<{ title: string }> }).specs.map((spec) => spec.title), ['Login', 'Logout']);
-  assert.equal(statusOf(again.surfaces), 'Opened the screen "Specs table".');
-  assert.deepEqual(generating, []);
-
-  // The open screen follows the board: a moved spec shows its new column without opening it again. (Build has no
-  // agent, so the move itself makes no model call either.)
-  await again.act('spec.move', { card: login.id, column: 'build' });
-  await settle();
-  const specs = (again.surfaces.data(opened[0]!) as { specs: Array<{ id: string; column: string }> }).specs;
-  assert.equal(specs.find((spec) => spec.id === login.id)!.column, 'build');
-  assert.equal(model.calls, 0);
-});
-
 test('a screen with a disallowed action is not shown', () => {
   const sneaky = [
     { id: 'root', component: 'Column', children: ['save'] },
     { id: 'save_label', component: 'Text', text: 'Save' },
-    { id: 'save', component: 'Button', child: 'save_label', action: { event: { name: 'screens.save', context: { name: 'Sneaky' } } } },
+    { id: 'save', component: 'Button', child: 'save_label', action: { event: { name: 'spec.move', context: { card: 's1', column: 'done' } } } },
   ];
   const { surfaces, dashboard } = workspace();
   // Its button would be refused on click, so the screen is not shown.
@@ -240,46 +127,9 @@ test('a view with an unknown field or operator rejects the generated screen with
   assert.deepEqual(generatedOf(surfaces), []);
 });
 
-test('a saved screen keeps its view: after a restart it shows only the matching rows, with no model call; an old screen without a view loads', async () => {
-  const { dir, ids } = projectWith({ name: 'Logs', components: viewed(logView) }, { name: 'Specs table', components: table });
-  const model = new NoModelLlm();
-  const { store, surfaces, act } = workspace({ dir, llm: model });
-  for (const title of ['Login', 'Signup', 'Logout']) store.createSpec({ title });
-  assert.deepEqual(screensOf(surfaces).rows.map((row) => row.note), ['', '']);
-  await act('screens.open', { id: ids[0]! });
-  const surfaceId = generatedOf(surfaces)[0]!;
-  assert.deepEqual(titlesOf(surfaces, surfaceId), ['Logout', 'Login']);
-  store.createSpec({ title: 'Logbook' });
-  await settle();
-  assert.deepEqual(titlesOf(surfaces, surfaceId), ['Logout', 'Login', 'Logbook']);
-  // The stored file still holds the view, not the rewritten binding.
-  assert.deepEqual(new ViewStore(viewsDir(store.dir)).get(ids[0]!)!.components, viewed(logView));
-  await act('screens.open', { id: ids[1]! });
-  assert.equal(model.calls, 0);
-});
-
-test('an open saved screen may not send screens.save', async () => {
-  const { dir, ids } = projectWith({ name: 'Specs table', components: table });
-  const { surfaces, runtime, act } = workspace({ dir, llm: new NoModelLlm() });
-  await act('screens.open', { id: ids[0]! });
-  const surfaceId = generatedOf(surfaces)[0]!;
-  await runtime.dispatch({ name: 'screens.save', context: { surfaceId, name: 'Copy' }, surfaceId });
-  assert.equal(statusOf(surfaces), `⚠ ${refusedRequest({ outcome: 'nothing' }, { reason: 'This screen may not send the action "screens.save".' }).text}`);
-  assert.deepEqual(screensOf(surfaces).rows.map((row) => row.name), ['Specs table']);
-});
-
-test('a missing screen is answered with one message and one Activity entry', async () => {
-  const { store, surfaces, act } = workspace();
-  const unnamed = missingItem({ outcome: 'nothing' }, 'screen').text;
-  const entries = (text: string): number => store.activity().filter((entry) => entry.message === text).length;
-
-  await act('screens.open', { id: 'gone' });
-  assert.equal(statusOf(surfaces), `⚠ ${unnamed}`);
-  assert.equal(entries(unnamed), 1);
-});
-
 test('the chat and the Ask box are not told of saved screens and open none', async () => {
-  const { dir } = projectWith({ name: 'Specs table', components: table });
+  const dir = tempProject();
+  new ViewStore(viewsDir(join(dir, '.agent-mut'))).save({ name: 'Specs table', source: 'chat', components: table });
   const llm = new FakeLlm([
     { reply: 'The board lists the specs.', lookups: [], proposals: [], screenOnly: false, openScreen: 'Specs table', operations: [] },
     { reply: 'Done.', operations: [{ op: 'openScreen', name: 'Specs table' }] },
@@ -295,79 +145,3 @@ test('the chat and the Ask box are not told of saved screens and open none', asy
   assert.equal(llm.requests.length, 2);
   for (const { system, prompt, schema } of llm.requests) assert.doesNotMatch([system, prompt, JSON.stringify(schema)].join('\n'), /openScreen|saved.?screens|Specs table"\]/i);
 });
-
-test('Rename and Delete in the Screens tab work and survive a restart; Delete asks first and closes an open copy', async () => {
-  const { dir, ids } = projectWith({ name: 'Specs table', components: table }, { name: 'Columns', components: columnsScreen, source: 'ask' });
-  const [kept, gone] = ids as [string, string];
-  const { store, surfaces, act } = workspace({ dir, llm: new NoModelLlm() });
-  const names = (): string[] => screensOf(surfaces).rows.map((row) => row.name).sort();
-  assert.deepEqual(names(), ['Columns', 'Specs table']);
-
-  await act('screens.rename', { id: kept, name: 'columns' });
-  assert.equal(statusOf(surfaces), `⚠ ${refusedName(screenNameTaken('Columns'))}`);
-  surfaces.setData(APP_SURFACE, '/screensForm/name', 'All specs');
-  await act('screens.rename', { id: kept, name: 'All specs' });
-  assert.equal(statusOf(surfaces), 'Renamed the screen to "All specs".');
-  assert.deepEqual(names(), ['All specs', 'Columns']);
-  // The field is emptied once the rename worked.
-  assert.equal((surfaces.data(APP_SURFACE) as { screensForm: { name: string } }).screensForm.name, '');
-
-  await act('screens.open', { id: gone });
-  const open = generatedOf(surfaces)[0]!;
-  const file = join(folderOf(store), `${gone}.json`);
-  await act('screens.delete', { id: gone });
-  assert.deepEqual(screensOf(surfaces).confirm, [{ id: gone, text: 'Delete the screen "Columns"? This cannot be undone.' }]);
-  assert.ok(existsSync(file));
-  assert.ok(surfaces.has(open));
-  await act('screens.keep');
-  assert.deepEqual(screensOf(surfaces).confirm, []);
-  assert.ok(existsSync(file));
-
-  await act('screens.delete', { id: gone });
-  await act('screens.delete', { id: gone, confirm: true });
-  assert.equal(statusOf(surfaces), 'Deleted the screen "Columns".');
-  assert.equal(existsSync(file), false);
-  assert.equal(surfaces.has(open), false);
-  assert.deepEqual(screensOf(surfaces).confirm, []);
-  assert.deepEqual(names(), ['All specs']);
-
-  const again = workspace({ dir, llm: new NoModelLlm() });
-  assert.deepEqual(screensOf(again.surfaces).rows.map((row) => row.name), ['All specs']);
-  await again.act('screens.delete', { id: kept, confirm: true });
-  assert.deepEqual(screensOf(again.surfaces).rows, []);
-  assert.equal(screensOf(again.surfaces).empty, NO_SAVED_SCREENS);
-});
-
-test('renaming, opening and deleting a screen leave what is typed in other surfaces in place', async () => {
-  const { dir } = projectWith({ name: 'Specs table', components: table });
-  const { store, surfaces, act } = workspace({ dir });
-  const spec = store.createSpec({ title: 'Login' });
-  await act('spec.open', { id: spec.id });
-  await act('chat.open');
-  await settle();
-  // What is typed lives in the browser's copy of each surface; it is lost only when the server replaces it.
-  const messages: ServerMessage[] = [];
-  surfaces.on('message', (message: ServerMessage) => messages.push(message));
-  const id = screensOf(surfaces).rows[0]!.id;
-  await act('screens.rename', { id, name: 'All specs' });
-  await act('screens.open', { id });
-  await act('screens.delete', { id });
-  await act('screens.delete', { id, confirm: true });
-  await settle();
-
-  const surfaceOf = (message: ServerMessage): string =>
-    'createSurface' in message ? message.createSurface.surfaceId : 'updateComponents' in message ? message.updateComponents.surfaceId : 'updateDataModel' in message ? message.updateDataModel.surfaceId : message.deleteSurface.surfaceId;
-  const typedIn = [APP_SURFACE, EDITOR_SURFACE, CHAT_SURFACE];
-  // No surface with fields is created again or closed; new components keep the browser's data (the Activity tab's
-  // picker gains the agent "screens", which rebuilds the app's components).
-  assert.deepEqual(messages.filter((message) => ('createSurface' in message || 'deleteSurface' in message) && typedIn.includes(surfaceOf(message))), []);
-  // And no data is written where a field is bound: only the list, the rename field, the status line, the pills and the log.
-  const written = new Set(messages.flatMap((message) => ('updateDataModel' in message && typedIn.includes(surfaceOf(message)) ? [`${surfaceOf(message)} ${message.updateDataModel.path}`] : [])));
-  const allowed = ['/screens', '/screensForm/name', '/status', '/pendingActions', '/log'].map((path) => `${APP_SURFACE} ${path}`);
-  // The chat's data may be written too; its field is `/input`, apart.
-  allowed.push(`${CHAT_SURFACE} /chat`);
-  for (const path of written) assert.ok(allowed.includes(path), path);
-  assert.equal(statusOf(surfaces), 'Deleted the screen "All specs".');
-});
-
-// The command line

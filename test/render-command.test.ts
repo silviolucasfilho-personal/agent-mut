@@ -64,14 +64,6 @@ function converted(running: App, actions: boolean): string {
   return rendered.map((item) => (item.surface === APP_SURFACE || rendered.length === 1 ? item.markdown : `---\n\n**Panel \`${item.surface}\`**\n\n${item.markdown}`)).join('\n\n');
 }
 
-/** Without the Customize button that the Screens tab, still drawn by the old code, keeps. */
-const withoutCustomize = (text: string): string =>
-  text
-    .split('\n')
-    .filter((line) => !/^\[Customize( →.*)?\]$/.test(line))
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n');
-
 async function workspace(t: TestContext) {
   const built = renderFixture();
   const store = new Store(built.dir);
@@ -87,7 +79,7 @@ async function assertLive(dir: string, port: number, running: App): Promise<stri
     const result = await run(commands.render, dir, { actions }, port);
     assert.equal(result.code, 0, result.out);
     out = result.out;
-    assert.equal(withoutCustomize(out), withoutCustomize(`${converted(running, actions)}\n\n_live from http://127.0.0.1:${port}_\n`), `actions: ${actions}`);
+    assert.equal(out, `${converted(running, actions)}\n\n_live from http://127.0.0.1:${port}_\n`, `actions: ${actions}`);
   }
   return out;
 }
