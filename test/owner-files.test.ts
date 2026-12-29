@@ -97,9 +97,13 @@ test('the customization files are never opened, stay as they were and cause no e
   const before = contents();
 
   const touched = watch(t);
-  // The watch sees a read, so that an empty list below says something.
-  readFileSync(join(folder, 'board.json'));
-  assert.equal(touched().length, 1);
+  // The watch sees a read, so that an empty list below says something. One read may be seen as more than one call:
+  // `readFileSync` can open the file with `openSync`, which is watched too.
+  const board = join(folder, 'board.json');
+  readFileSync(board);
+  const seen = touched();
+  assert.ok(seen.includes(`readFileSync ${board}`), seen.join('\n'));
+  assert.ok(seen.every((call) => call.endsWith(` ${board}`)), seen.join('\n'));
 
   const github = new FakeGitHub();
   const app = createApp({ store: new Store(dir), llm: new FakeLlm(), github: undefined, langfuse: noopLangfuse });
