@@ -7,8 +7,8 @@ import { createBoardReads } from './board-reads.js';
 import { deepEqual } from './redraw.js';
 
 /**
- * The buttons, fields and chips of a tab. Their keys and places are those of the components of the app surface; a panel
- * (see panels.js) has its own `surface` in its places.
+ * The buttons, fields and chips of a tab. Their places start with `surface`: `app` for a tab; a panel (see panels.js)
+ * has its own.
  */
 function createControls({ el, text }, surface) {
   // The place names the item, so that the failure of a row's action stands next to that row.
@@ -19,7 +19,7 @@ function createControls({ el, text }, surface) {
 
   /**
    * A field. `value` is what it holds, `input(text)` is told of typing; in a one-line field Enter presses the first
-   * button of its row. `variant` is that of a TextField of the app surface: `longText`, `number` or `digits`. `grow` is
+   * button of its row. `variant` is `longText`, `number` or `digits`, or left out for a line of text. `grow` is
    * its share of a row, 0 for none.
    */
   function field(id, { label, placeholder, value, input, variant, item = '', disabled = false, readOnly = false, grow = 1 }) {

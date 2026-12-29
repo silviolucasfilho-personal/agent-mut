@@ -52,7 +52,7 @@ How to read the render:
 
 | The user wants | Command |
 | --- | --- |
-| See the configuration (flow, rules, budgets, checks, agents, settings, views) | `agent-mut config get [path]`; secrets show only whether they are set |
+| See the configuration (flow, rules, budgets, checks, guardrails, agents, settings) | `agent-mut config get [path]`; secrets show only whether they are set |
 | Change one part of the configuration | `agent-mut config set <path> <json>` |
 | Send an action | `agent-mut act <action> '<json>'`; the table at the end lists every action |
 | Try a change without making it | add `--dry-run`: it runs the checks, says what would change in words and as a diff, and changes nothing |

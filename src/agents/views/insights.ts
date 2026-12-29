@@ -82,7 +82,7 @@ export function insightsSections(result: Insights, title: (issue: number) => str
   ];
 }
 
-/** The data of the tab at `/insights`: the period as the picker binds it, and the sections or the empty sentence. */
+/** The data of the tab at `/insights`: the period as a one-item list, and the sections or the empty sentence. */
 export function insightsData(result: Insights, title: (issue: number) => string | undefined, period: Period): JsonObject {
   if (result.empty) return { period: [period], empty: [{ text: INSIGHTS_EMPTY }], sections: [] };
   // A per-agent row and a "what went wrong" row carry the filter their *Show steps* button sets in the Steps tab.

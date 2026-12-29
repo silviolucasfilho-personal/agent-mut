@@ -135,7 +135,7 @@ export class Dashboard {
       draft: { title: '' },
       agentDraft: { name: '', description: '', instructions: '', tools: [], critic: false, harness: [DEFAULT_HARNESS], model: '' },
       board: this.boardModel(),
-      // The Done column's filter, as the picker binds it (a one-item list).
+      // The Done column's filter: its mode, as a one-item list.
       doneFilter: [this.doneMode],
       archived: this.archivedModel(),
       graph: this.graphModel(),
@@ -492,7 +492,7 @@ export class Dashboard {
   }
 
   private showActions(): void {
-    // An action may come before the app surface exists; then there is nothing to show it on.
+    // An action may come before the app's data is in `state`; then there is nothing to show it on.
     if (this.state.has(APP_SURFACE)) this.state.set(APP_SURFACE, '/pendingActions', [...this.actions.values()]);
     this.panelListener(['header']);
   }

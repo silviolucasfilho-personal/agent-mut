@@ -297,7 +297,7 @@ export const specAgent: Agent = {
       const column = textOf(input, 'column', 60);
       await byHand(context, id, column, () => changeSpec(context, id, { column }));
     },
-    // The filter of the Done column: a mode, or a one-item list as the picker binds it. Only the display changes.
+    // The filter of the Done column: a mode, or a one-item list, which the action also accepts. Only the display changes.
     doneFilter: (input, { dashboard }) => {
       const picked = Array.isArray(input.mode) ? input.mode[0] : input.mode;
       const found = DONE_MODES.find((m) => m.value === picked);
