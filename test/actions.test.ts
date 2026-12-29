@@ -166,6 +166,23 @@ test('every removed Customize action is refused as unknown, is not listed, and t
   assert.match(set.stderr, /config set cannot change "views\.customizations"/);
 });
 
+test('a removed screen action is refused as unknown and is not listed', async () => {
+  const dir = tempProject();
+  const listed = await cli(dir, ['actions']);
+  assert.equal(listed.code, 0, listed.stderr);
+  const w = workspace();
+  const unknown = refusedRequest({ outcome: 'nothing' }, { unknownAction: true }).text;
+  for (const name of ['screens.save']) {
+    assert.ok(!actionNames().includes(name), name);
+    assert.ok(!listed.stdout.includes(`${name} `), name);
+    await w.act(name, { surfaceId: 'gen_1', name: 'Mine' });
+    assert.equal((w.surfaces.data('app') as { status: string }).status, `⚠ ${unknown}`, name);
+    const sent = await cli(dir, ['act', name, '{}']);
+    assert.equal(sent.code, 1, name);
+    assert.ok(sent.stderr.startsWith(unknown), `${name}: ${sent.stderr}`);
+  }
+});
+
 test('the server refuses an input of the wrong shape with the same message, before the handler runs', async () => {
   const w = workspace();
   const status = (): string => (w.surfaces.data('app') as { status: string }).status;

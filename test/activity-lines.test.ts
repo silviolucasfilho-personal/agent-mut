@@ -157,7 +157,6 @@ const LEFT_OUT: Record<string, string> = {
   'files.list': READS,
   'files.open': READS,
   'screens.open': SHOWS,
-  'screens.save': 'changes nothing: screens can no longer be made',
   'screens.keep': SHOWS,
   'chat.open': SHOWS,
   'chat.stop': 'stops an answer, which is kept in memory only',

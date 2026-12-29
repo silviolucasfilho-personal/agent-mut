@@ -102,7 +102,7 @@ const RESETS_NOTHING = `
   checks.save doctor.run files.list files.open flow.add flow.down flow.remove flow.save flow.up guardrails.save
   insights.period iteration.end iteration.start langfuse.open langfuse.push langfuse.traces rules.save
   run.report run.start run.status run.stop
-  screens.delete screens.keep screens.open screens.rename screens.save
+  screens.delete screens.keep screens.open screens.rename
   settings.open settings.save
   spec.answer spec.archive spec.archiveConfirm spec.clear spec.create spec.depAdd spec.depFilter spec.depRemove
   spec.depToggle spec.doneFilter spec.edit spec.keepMine spec.move spec.open spec.release spec.restore spec.run

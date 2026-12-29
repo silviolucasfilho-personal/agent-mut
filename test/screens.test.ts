@@ -8,7 +8,6 @@ import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component, ServerMessage } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE, GENERATED_PREFIX, NO_SAVED_SCREENS } from '../src/agents/dashboard.ts';
-import { NO_SCREENS } from '../src/agents/no-customize.ts';
 import { invalidScreen, missingItem, refusedRequest } from '../src/core/failures.ts';
 import { SCREEN_NAME_EMPTY, SCREEN_NAME_LONG, ViewStore, screenNameTaken, unopenableFailure, viewsDir } from '../src/core/views.ts';
 import type { Store } from '../src/core/store.ts';
@@ -206,14 +205,10 @@ test('a screen with a disallowed action is not shown', () => {
   assert.deepEqual(generatedOf(surfaces), []);
 });
 
-test('screens.save saves nothing and gives the standard answer; an open screen has no Save screen controls', async () => {
-  const { store, surfaces, dashboard, act } = workspace({ llm: new NoModelLlm() });
+test('an open screen has no Save screen controls', () => {
+  const { surfaces, dashboard } = workspace();
   const surfaceId = dashboard.showGenerated(table);
   assert.deepEqual(componentsOf(surfaces, surfaceId), table);
-  await act('screens.save', { surfaceId, name: 'Specs table' });
-  assert.equal(statusOf(surfaces), NO_SCREENS);
-  assert.equal(existsSync(folderOf(store)), false);
-  assert.deepEqual(screensOf(surfaces).rows, []);
 });
 
 // A view on a component of a generated screen: filter, sort and limit of the specs it lists.

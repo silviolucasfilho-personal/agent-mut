@@ -1,6 +1,6 @@
 // The agent-mut catalog: the part of the A2UI basic catalog that the bundled renderer
-// implements, plus the kanban components. Agents (and the language model) may only
-// emit components declared here; validateComponents() enforces it.
+// implements, plus the kanban components. Only the components declared here may be
+// used; validateComponents() enforces it.
 
 import { dataTooLarge, sourceTooLarge } from '../../web/html-frame.js';
 import { FIELDS, validateView } from '../core/dataview.ts';
@@ -248,7 +248,7 @@ export function validateComponents(input: unknown, options: { requireRoot?: bool
   return errors;
 }
 
-/** The catalog document served to renderers and described to the language model. */
+/** The catalog document served to renderers. */
 export function catalogDocument(): Json {
   const components: Record<string, Json> = {};
   for (const [name, spec] of Object.entries(COMPONENTS)) {
@@ -266,24 +266,4 @@ export function catalogDocument(): Json {
     description: 'A subset of the A2UI basic catalog plus kanban components.',
     components,
   };
-}
-
-/** Compact catalog description for a language model that has to write components. */
-export function catalogInstructions(): string {
-  const lines = Object.entries(COMPONENTS).map(([name, spec]) => {
-    const props = [...spec.required.map((p) => `${p}*`), ...spec.optional].join(', ');
-    const enums = Object.entries(spec.enums ?? {})
-      .map(([prop, values]) => `${prop}: ${values.join('|')}`)
-      .join('; ');
-    return `- ${name}(${props}) - ${spec.description}${enums ? ` [${enums}]` : ''}`;
-  });
-  return [
-    'A2UI v1.0 components are a flat JSON array. Each item is {"id": "...", "component": "<Name>", ...properties}.',
-    'Ids use letters, digits and underscores only. Exactly one component has the id "root".',
-    'Containers refer to children by id: "children": ["a", "b"] or a template {"path": "/list", "componentId": "item"}; Card, Button and KanbanCard use "child": "<id>".',
-    'A value is a literal, or a data binding {"@path": "/json/pointer"}. Inside a template, a path without a leading slash is relative to the current item.',
-    'Any component may carry "weight": <number> to grow inside a Row or Column.',
-    'Components (* = required):',
-    ...lines,
-  ].join('\n');
 }

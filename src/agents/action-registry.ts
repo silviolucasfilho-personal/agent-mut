@@ -226,7 +226,7 @@ export const ACTIONS: Record<string, ActionDef> = {
 
   // Settings and panels.
   'settings.open': define('Opens the Settings panel.', {}, {}),
-  'settings.save': define('Chooses the provider and model of the Ask box, agent drafts and agent screens on this machine.', { harness: picked({ type: 'string', enum: ['claude', 'anthropic-api'] }, 'The provider.'), model: str('The model; "" for its default; no spaces.', { maxLength: 100 }), base }, { harness: 'claude', model: '' }, ['harness']),
+  'settings.save': define('Chooses the provider and model of the Ask box and agent drafts on this machine.', { harness: picked({ type: 'string', enum: ['claude', 'anthropic-api'] }, 'The provider.'), model: str('The model; "" for its default; no spaces.', { maxLength: 100 }), base }, { harness: 'claude', model: '' }, ['harness']),
   'surface.close': define('Closes a panel.', { surfaceId: text('The id of the surface.'), spec: { ...str('Sent by the panel host: the spec that its panel shows.'), internal: true } }, { surfaceId: 'health' }, ['surfaceId']),
   'doctor.run': define('Runs the checks of the Health panel.', {}, {}),
   'langfuse.open': define('Opens the Langfuse panel.', {}, {}),
@@ -256,7 +256,6 @@ export const ACTIONS: Record<string, ActionDef> = {
 
   // Saved screens.
   'screens.open': define('Opens a saved screen.', { id: text('The id of the screen, as `agent-mut screens` shows it.') }, { id: 'weekly-review' }, ['id']),
-  'screens.save': define('Saves a generated screen under a name.', { surfaceId: text('The id of the generated screen.'), name: text('The name.') }, { surfaceId: 'gen_1', name: 'Weekly review' }, ['surfaceId', 'name']),
   'screens.rename': define('Renames a saved screen.', { id: text('The id of the screen.'), name: text('The new name.') }, { id: 'weekly-review', name: 'Review' }, ['id', 'name']),
   'screens.delete': define('Deletes a saved screen; without `confirm: true` it only asks.', { id: text('The id of the screen.'), confirm: bool('true to delete.') }, { id: 'weekly-review', confirm: true }, ['id']),
   'screens.keep': define('Cancels a delete that waits for a confirmation.', {}, {}),
