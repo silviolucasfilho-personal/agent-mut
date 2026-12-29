@@ -18,8 +18,6 @@ Why: The format is not decided.
 
 [Send answers] · [Open the full spec] · [Clear the mark without answering]
 
-[Customize]
-
 #### History
 
 No step of this spec was recorded yet. Steps are recorded from the first start of a workspace that has the step ledger.

@@ -19,7 +19,7 @@ import { fileMarkdown } from '../src/markdown/tabs.ts';
 import { paragraphs } from '../src/markdown/text.ts';
 import { createApp } from '../src/server.ts';
 import { FakeLlm } from './helpers.ts';
-import { EXAMPLES, NOW, kept, renderFixture } from './render-fixture.ts';
+import { EXAMPLES, NOW, exampleNames, keepExample, renderFixture } from './render-fixture.ts';
 
 process.env.TZ = 'UTC';
 mock.timers.enable({ apis: ['Date'], now: NOW });
@@ -51,13 +51,15 @@ function converted(running: App, id: string, actions: boolean): string {
 /** A stored example without the line that names the source. */
 function stored(name: string): string {
   const text = readFileSync(join(EXAMPLES, `${name}.md`), 'utf8');
-  return kept(name, text.slice(0, text.lastIndexOf('\n\n_')));
+  return text.slice(0, text.lastIndexOf('\n\n_'));
 }
 
 /** Compares the Spec panel with the converter's, with and without actions; returns it with actions. */
 function assertSameSpec(running: App, store: Store, id: string, held: HeldSpec = {}): string {
   for (const actions of [false, true]) {
-    assert.equal(specMarkdown(specState(store, store.getSpec(id)!, held), { actions }), converted(running, EDITOR_SURFACE, actions), `actions: ${actions}`);
+    const written = specMarkdown(specState(store, store.getSpec(id)!, held), { actions });
+    assert.equal(written, converted(running, EDITOR_SURFACE, actions), `actions: ${actions}`);
+    keepExample(written);
   }
   return specMarkdown(specState(store, store.getSpec(id)!, held), { actions: true });
 }
@@ -65,7 +67,9 @@ function assertSameSpec(running: App, store: Store, id: string, held: HeldSpec =
 /** The same for the answer form. */
 function assertSameAnswer(running: App, store: Store, id: string, traceUrl?: (traceId: string) => string): string {
   for (const actions of [false, true]) {
-    assert.equal(answerMarkdown(answerState(store, store.getSpec(id)!, traceUrl), { actions }), converted(running, ANSWER_SURFACE, actions), `actions: ${actions}`);
+    const written = answerMarkdown(answerState(store, store.getSpec(id)!, traceUrl), { actions });
+    assert.equal(written, converted(running, ANSWER_SURFACE, actions), `actions: ${actions}`);
+    keepExample(written);
   }
   return answerMarkdown(answerState(store, store.getSpec(id)!, traceUrl), { actions: true });
 }
@@ -80,6 +84,7 @@ test('a spec, a spec that waits and a file are written as their stored examples'
 });
 
 test('a spec with everything the panel can hold is written as the converter prints it', () => {
+  exampleNames('spec-everything');
   const { store, running, dashboard, plain, waiting } = workspace();
   const now = new Date().toISOString();
   store.createSpec({ title: 'Second *one*', issue: 2 });
@@ -131,6 +136,7 @@ test('a spec with everything the panel can hold is written as the converter prin
 });
 
 test('the Traces section is written as the converter prints it', async () => {
+  exampleNames('spec-traces');
   const { store, running, dashboard, plain } = workspace();
   const row = { traceId: 't1', time: '2026-01-15 12:00', step: 'builder *build*', issue: 1, outcome: 'done', duration: '1 min', url: 'https://langfuse.example/trace/t1' };
   dashboard.setTraceReads({
@@ -149,6 +155,7 @@ test('the Traces section is written as the converter prints it', async () => {
 });
 
 test('the answer form is written as the converter prints it', () => {
+  exampleNames('spec-answer');
   const { store, running, dashboard, waiting } = workspace();
   const now = new Date().toISOString();
   store.appendStep({ kind: 'step', id: 'one', time: now, ended: now, seconds: 5, spec: waiting, title: 'Export', column: 'plan', agent: 'planner', harness: 'claude', attempt: 1, modelCalls: 1, outcome: 'blocked', reason: 'asked_you', traceId: 'abc' });
@@ -186,12 +193,17 @@ test('a file, and one that is not shown, are written as the converter prints the
       .join('\n')
       .replace(/\n{3,}/g, '\n\n');
   };
+  exampleNames('spec-file');
+  const same = (written: string, actions: boolean, path: string): void => {
+    assert.equal(written, files(actions), path);
+    keepExample(written);
+  };
   for (const path of ['docs/full.md', 'empty.md']) {
     assert.equal(dashboard.openFile(path), undefined);
-    for (const actions of [false, true]) assert.equal(fileMarkdown(fileState(store, path), { actions }), files(actions), path);
+    for (const actions of [false, true]) same(fileMarkdown(fileState(store, path), { actions }), actions, path);
   }
   const error = dashboard.openFile('docs/none.md')!;
   assert.ok(error);
   assert.throws(() => fileState(store, 'docs/none.md'), { message: error });
-  for (const actions of [false, true]) assert.equal(fileMarkdown({ path: 'docs/none.md', error }, { actions }), files(actions));
+  for (const actions of [false, true]) same(fileMarkdown({ path: 'docs/none.md', error }, { actions }), actions, 'docs/none.md');
 });

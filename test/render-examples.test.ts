@@ -13,7 +13,7 @@ import { noopLangfuse } from '../src/langfuse.ts';
 import { TABS } from '../src/markdown/interface.ts';
 import { createApp } from '../src/server.ts';
 import { FakeLlm } from './helpers.ts';
-import { EXAMPLES, NOW, kept, renderFixture } from './render-fixture.ts';
+import { EXAMPLES, NOW, renderFixture } from './render-fixture.ts';
 
 process.env.TZ = 'UTC';
 mock.timers.enable({ apis: ['Date'], now: NOW });
@@ -60,6 +60,6 @@ for (const [name, values] of examples) {
       writeFileSync(file, fresh);
     }
     assert.ok(existsSync(file), `test/render-examples/${name}.md is not stored yet. The renderer printed, as JSON:\n${JSON.stringify(fresh)}`);
-    assert.equal(kept(name, fresh), kept(name, readFileSync(file, 'utf8')));
+    assert.equal(fresh, readFileSync(file, 'utf8'));
   });
 }

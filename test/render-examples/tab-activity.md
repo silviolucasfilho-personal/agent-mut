@@ -6,8 +6,6 @@ Ready.
 
 ## Activity
 
-[Customize]
-
 **Agent:** ◉ All ○ planner
 
 **Filter:** _Text in the agent, the message or the trace id_ · [Apply filter]

@@ -19,7 +19,7 @@ import type { TraceReads } from '../src/langfuse-commands.ts';
 import { createTools } from '../src/mcp/tools.ts';
 import { createApp } from '../src/server.ts';
 import { FakeLlm, tempProject } from './helpers.ts';
-import { NOW, renderFixture } from './render-fixture.ts';
+import { NOW, exampleNames, keepExample, renderFixture } from './render-fixture.ts';
 
 process.env.TZ = 'UTC';
 mock.timers.enable({ apis: ['Date'], now: NOW });
@@ -79,12 +79,16 @@ async function assertLive(dir: string, port: number, running: App): Promise<stri
     const result = await run(commands.render, dir, { actions }, port);
     assert.equal(result.code, 0, result.out);
     out = result.out;
-    assert.equal(out, `${converted(running, actions)}\n\n_live from http://127.0.0.1:${port}_\n`, `actions: ${actions}`);
+    const source = `\n\n_live from http://127.0.0.1:${port}_\n`;
+    assert.equal(out, `${converted(running, actions)}${source}`, `actions: ${actions}`);
+    // The port differs from run to run.
+    keepExample(out.slice(0, -source.length));
   }
   return out;
 }
 
 test('render prints what the running workspace holds: the filters of its tabs and its open panels', async (t) => {
+  exampleNames('render-live');
   const { dir, running, port, dashboard, plain, waiting } = await workspace(t);
   const trace = { traceId: 't1', time: '2026-01-15 12:00', step: 'builder', outcome: 'done', duration: '1 min', url: 'https://langfuse.example/t1' };
   const nodes = [{ id: 'n1', label: 'Root', detail: 'Detail', children: [{ id: 'n2', label: 'Child', detail: '', children: [] }] }];

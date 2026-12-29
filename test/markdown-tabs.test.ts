@@ -21,7 +21,7 @@ import type { WriteOptions } from '../src/markdown/text.ts';
 import { createApp } from '../src/server.ts';
 import { FakeLlm, tempProject } from './helpers.ts';
 import { writeCustomization } from './owner-files.ts';
-import { EXAMPLES, NOW, kept, renderFixture } from './render-fixture.ts';
+import { EXAMPLES, NOW, exampleNames, keepExample, renderFixture } from './render-fixture.ts';
 
 process.env.TZ = 'UTC';
 mock.timers.enable({ apis: ['Date'], now: NOW });
@@ -67,7 +67,7 @@ function converted(running: App, tab: string, actions = false): string {
 function stored(tab: string): string {
   const name = `tab-${tab.toLowerCase()}`;
   const text = readFileSync(join(EXAMPLES, `${name}.md`), 'utf8');
-  return kept(name, text.slice(text.indexOf(`## ${tab}\n`), text.lastIndexOf('\n\n_')));
+  return text.slice(text.indexOf(`## ${tab}\n`), text.lastIndexOf('\n\n_'));
 }
 
 const examples = renderFixture();
@@ -91,12 +91,16 @@ function assertSameAsConverter(store: Store, filters: Filters): Record<string, s
   dashboard.setInsightsPeriod(filters.period);
   dashboard.listFiles();
   for (const actions of [false, true]) {
-    for (const [tab, markdown] of Object.entries(written(store, filters, { actions }))) assert.equal(markdown, converted(running, tab, actions), `${tab}, actions: ${actions}`);
+    for (const [tab, markdown] of Object.entries(written(store, filters, { actions }))) {
+      assert.equal(markdown, converted(running, tab, actions), `${tab}, actions: ${actions}`);
+      keepExample(markdown);
+    }
   }
   return written(store, filters, { actions: true });
 }
 
 test('an empty workspace is written as the converter prints it', () => {
+  exampleNames('tabs-empty');
   const dir = tempProject();
   app(new Store(dir));
   const tabs = assertSameAsConverter(new Store(dir), NO_FILTERS);
@@ -105,6 +109,7 @@ test('an empty workspace is written as the converter prints it', () => {
 });
 
 test('a workspace with work is written as the converter prints it, under filters too', () => {
+  exampleNames('tabs-work');
   const { dir, plain } = renderFixture();
   app(new Store(dir));
   const store = new Store(dir);

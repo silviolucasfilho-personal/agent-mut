@@ -19,7 +19,7 @@ import type { HeldInterface, PanelState } from '../src/markdown/interface.ts';
 import { createApp } from '../src/server.ts';
 import { FakeLlm } from './helpers.ts';
 import { writeCustomization } from './owner-files.ts';
-import { NOW, renderFixture } from './render-fixture.ts';
+import { NOW, exampleNames, keepExample, renderFixture } from './render-fixture.ts';
 
 process.env.TZ = 'UTC';
 mock.timers.enable({ apis: ['Date'], now: NOW });
@@ -62,6 +62,7 @@ function assertSame(running: App, store: Store, held: HeldInterface, tab?: strin
     const state = interfaceState(store, { ...appHeld(running), ...held }, Date.now());
     written = interfaceMarkdown(state, { actions, tab }).markdown;
     assert.equal(written, converted(running, actions, tab), `tab: ${tab}, actions: ${actions}`);
+    keepExample(written);
   }
   return written;
 }
@@ -74,6 +75,7 @@ test('the writer has the tabs of the app surface, in its order', () => {
 });
 
 test('a workspace as it opens is written as the converter prints it, whole and one tab at a time', () => {
+  exampleNames('interface-opened');
   const { running, store, info } = workspace();
   const whole = assertSame(running, store, { info });
   assert.match(whole, /## Flow[\s\S]*\(disabled\)[\s\S]*## Agents[\s\S]*Only an admin[\s\S]*## Files/);
@@ -84,6 +86,7 @@ test('a workspace as it opens is written as the converter prints it, whole and o
 });
 
 test('what only the running workspace holds, and what an admin sees, are written as the converter prints them', () => {
+  exampleNames('interface-held');
   const { running, store, dashboard, info } = workspace((files) => {
     files.saveAgent({ name: 'checker', description: 'Checks *it*', instructions: 'Check.', tools: ['read'], role: 'critic', dirty: true });
     const columns = files.flow.columns.map((column) => (column.id === 'plan' ? { ...column, critics: ['checker'], criticRounds: 3 } : column));
@@ -113,6 +116,7 @@ test('what only the running workspace holds, and what an admin sees, are written
 });
 
 test('the open panels are written as the converter prints them, in the order they were opened', async () => {
+  exampleNames('interface-panels');
   const now = new Date(NOW).toISOString();
   const { running, store, dashboard, info, plain } = workspace((files, built) => {
     files.saveRun({ id: 'run-1', status: 'finished', startedAt: now, endedAt: now, limits: { maxSpecs: 1, maxRounds: 1, maxParallelBuilds: 1 }, specs: [built.plain], steps: [], use: { agentRuns: 1, seconds: 2 } });
@@ -159,6 +163,7 @@ test('the open panels are written as the converter prints them, in the order the
 });
 
 test('the answer form is written as the converter prints it, beside the tabs', () => {
+  exampleNames('interface-answers');
   const { running, store, dashboard, info, waiting } = workspace();
   dashboard.openSpec(waiting);
   const markdown = assertSame(running, store, { info, panels: [{ view: 'answers', state: answerState(store, store.getSpec(waiting)!) }] });
@@ -166,6 +171,7 @@ test('the answer form is written as the converter prints it, beside the tabs', (
 });
 
 test('the chat panel is written as the converter prints it', () => {
+  exampleNames('interface-chat');
   const now = new Date(NOW).toISOString();
   const empty = workspace();
   empty.dashboard.openChat();

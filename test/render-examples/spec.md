@@ -34,8 +34,6 @@ _No comments on the issue yet. They are pulled when you sync._
 
 _Nothing here._
 
-[Customize]
-
 #### History
 
 No step of this spec was recorded yet. Steps are recorded from the first start of a workspace that has the step ledger.

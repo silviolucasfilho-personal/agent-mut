@@ -6,8 +6,6 @@ Ready.
 
 ## Files
 
-[Customize]
-
 [Back to the files] · _docs/notes.md_
 
 # Notes
