@@ -1,6 +1,7 @@
 // Which spec an autonomous run works on next. Pure functions over the board, so
 // that the rules can be tested without agents or GitHub.
 
+import { nextActiveColumn } from './flow.ts';
 import type { Flow } from './flow.ts';
 import type { LinkedPullRequest, Spec } from './store.ts';
 
@@ -348,8 +349,8 @@ function blockOf(spec: Spec, selection: Selection): Block | undefined {
   if (claimedByOther(spec, selection)) return { why: 'claimed' };
   const waitsFor = waitingFor(spec, specs, flow);
   if (waitsFor.length > 0) return { why: 'dependency', waitsFor };
-  const next = columns[index + 1];
-  if (next && !next.closes && next.wipLimit && specs.filter((other) => other.column === next.id).length >= next.wipLimit) {
+  const next = nextActiveColumn(flow, spec.column);
+  if (next &&!next.closes && next.wipLimit && specs.filter((other) => other.column === next.id).length >= next.wipLimit) {
     return { why: 'wip', detail: `${next.title} holds its limit of ${next.wipLimit}` };
   }
   return selection.blocks?.get(spec.id);

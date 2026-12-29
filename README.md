@@ -314,6 +314,10 @@ an agent of agent-mut. It needs GitHub, and the specs must be shared.
 - `agent_mut_give_up {"spec": "#12", "claim": "c-…", "reason": "…"}` releases the claim. The reason goes to the
   Activity log of your machine only. Only the server that took the spec can give it up: after a restart of the
   harness, the claim ends with its time limit.
+- **What is switched off** (see "Create the flow" and "Build agents") is not offered: no new take in a switched-off
+  column or for a switched-off agent, and no switched-off critic is asked. Work you took before the switch can still be
+  handed in, and the card moves on to the next active column, or given up. With `--in-session`, a column that is
+  switched off, or whose agent is, counts as a column without an agent.
 - **The same on the command line**, without registering the MCP server: `agent-mut work next`,
   `work take <spec>`, `work hand-in <spec> --claim <id> --summary <text> [--text-file <path>]` and
   `work give-up <spec> --claim <id> --reason <text>`, each with `--json`. They run the same code as the tools, as the

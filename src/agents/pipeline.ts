@@ -3,7 +3,7 @@
 
 import { criticFeedback } from '../core/critic.ts';
 import type { Critique } from '../core/critic.ts';
-import { DEFAULT_CRITIC_ROUNDS, checkMove } from '../core/flow.ts';
+import { DEFAULT_CRITIC_ROUNDS, checkMove, isActiveColumn, nextActiveColumn } from '../core/flow.ts';
 import { cutText } from '../core/local-paths.ts';
 import type { Column, Flow } from '../core/flow.ts';
 import { sanitizeQuestions } from '../core/questions.ts';
@@ -135,7 +135,7 @@ async function follow(context: Context, specId: string, step: FinishedStep): Pro
     return { kind: 'merged', closing, rounds };
   }
 
-  const next = flow.columns[index + 1];
+  const next = nextActiveColumn(flow, column.id);
   if (!next) return { kind: 'stays', rounds };
   if (next.closes) return human(`ready in ${column.title}: a person reviews and merges it`);
   if (next.wipLimit && store.specs().filter((s) => s.column === next.id).length >= next.wipLimit) {
@@ -156,12 +156,12 @@ export async function criticGate(context: Context, specId: string, rounds: numbe
   return context.store.getSpec(specId)?.humanNeeded !== undefined ? { kind: 'human', reason, rounds } : { kind: 'stays', message: reason, rounds };
 }
 
-/** The column to send a rejected change back to: the closest earlier one whose agent changes files. */
+/** The column to send a rejected change back to: the closest earlier active one whose agent changes files. */
 function buildingColumn(context: Context, reviewIndex: number): Column | undefined {
   const { store } = context;
   for (let i = reviewIndex - 1; i >= 0; i--) {
     const column = store.flow.columns[i]!;
-    if (column.agent && store.getAgent(column.agent)?.tools.includes('edit')) return column;
+    if (isActiveColumn(store.flow, column) && column.agent && store.getAgent(column.agent)?.tools.includes('edit')) return column;
   }
   return undefined;
 }

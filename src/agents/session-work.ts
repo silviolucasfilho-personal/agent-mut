@@ -9,7 +9,7 @@ import { NO_BUS } from '../bus/ops.ts';
 import { CRITIC_COMMENT_MARK } from '../core/critic.ts';
 import type { Critique } from '../core/critic.ts';
 import { FailureError, refusedRequest, reportFailure } from '../core/failures.ts';
-import { FLOW_LABEL_PREFIX, HUMAN_LABEL, checkMove, columnLabel } from '../core/flow.ts';
+import { FLOW_LABEL_PREFIX, HUMAN_LABEL, checkMove, columnLabel, isActiveColumn } from '../core/flow.ts';
 import { cutText } from '../core/local-paths.ts';
 import type { Column } from '../core/flow.ts';
 import { Refusal } from '../core/refusal.ts';
@@ -24,6 +24,7 @@ import { moveCard } from './pipeline.ts';
 import { Checkout, branchName } from './repo.ts';
 import { problemMessage } from './problems.ts';
 import type { Context } from './runtime.ts';
+import { activeCritics } from './steps/column.ts';
 import { mergeBaseIntoBranch, reviewNote } from './steps/review.ts';
 
 /** What a session hands in: the whole rewritten spec, commits on the spec's branch, or a review of its pull request. */
@@ -94,6 +95,18 @@ function sessionStep(store: Store, spec: Spec, inSession?: boolean): { column: C
   return { column, agent, handIn: agent.tools.includes('edit') ? 'commits' : 'spec' };
 }
 
+/**
+ * The step that a new take may start: none in a switched-off column, and none of a switched-off agent. A hand-in does not
+ * ask this, so work that was taken before the switch is still accepted.
+ */
+function newStep(store: Store, spec: Spec, inSession?: boolean): ReturnType<typeof sessionStep> {
+  const step = sessionStep(store, spec, inSession);
+  return step && isActiveColumn(store.flow, step.column) && step.agent.active !== false ? step : undefined;
+}
+
+/** Whether the column has an agent that is started: an inactive column or agent counts as no agent. */
+const runsAgent = (store: Store, column: Column): boolean => isActiveColumn(store.flow, column) && column.agent !== undefined && store.getAgent(column.agent)?.active !== false;
+
 export function connected(context: Context): { bus: Bus; github: GitHub } {
   const { bus, github } = context;
   if (!bus || !github) throw new Refusal(NO_BUS);
@@ -102,14 +115,15 @@ export function connected(context: Context): { bus: Bus; github: GitHub } {
 
 /**
  * Where a take in-session moves a card whose column has no agent and does not close: the next column that has an agent.
- * A column that closes the issue is not passed.
+ * A column that closes the issue is not passed. A switched-off column, and a column whose agent is switched off, count
+ * as columns without an agent.
  */
 function startColumn(store: Store, spec: Spec): Column | undefined {
   const { columns } = store.flow;
   const index = columns.findIndex((c) => c.id === spec.column);
   const from = columns[index];
-  if (!from || from.agent || from.closes) return undefined;
-  const target = columns.slice(index + 1).find((c) => c.agent || c.closes);
+  if (!from || from.closes || runsAgent(store, from)) return undefined;
+  const target = columns.slice(index + 1).find((c) => c.closes || runsAgent(store, c));
   return target?.closes ? undefined : target;
 }
 
@@ -141,7 +155,7 @@ export async function nextWork(context: Context, { inSession }: Mode = {}): Prom
   const offers: Offer[] = [];
   for (const spec of free) {
     const target = inSession ? startColumn(store, spec) : undefined;
-    const step = sessionStep(store, target ? { ...spec, column: target.id } : spec, inSession);
+    const step = newStep(store, target ? { ...spec, column: target.id } : spec, inSession);
     if (!step || spec.issue === undefined || (target && (await startRefusal(context, spec, target)))) continue;
     const column = target ? store.flow.columns[position(spec)]!.title : step.column.title;
     const why = target ? `${FREE}; the take moves it to ${target.title}` : FREE;
@@ -242,7 +256,7 @@ export async function takeSpec(context: Context, ref: string, { inSession, share
     throw new Refusal(`#${issue} cannot be taken: ${BLOCKED[blocked.why]}${detail ? ` (${detail})` : ''}.`);
   }
   const target = inSession ? startColumn(store, found) : undefined;
-  const step = sessionStep(store, target ? { ...found, column: target.id } : found, inSession);
+  const step = newStep(store, target ? { ...found, column: target.id } : found, inSession);
   if (!step) throw new Refusal(`#${issue} cannot be taken: its column has no agent that rewrites the spec or commits.`);
   const { column, agent, handIn } = step;
   const refusal = target && (await startRefusal(context, found, target));
@@ -275,7 +289,7 @@ export async function takeSpec(context: Context, ref: string, { inSession, share
     await bus.startStep(issue, column.id, { head: review?.commit ?? checkout.head, specHash: specHash(text) });
     if (review) await bus.renewClaim(issue, claim.id, undefined, { reviewed: review.commit, ...(review.note ? { blocked: cutText(review.note, 500) } : {}) });
     const critics = inSession
-      ? (column.critics ?? []).flatMap((name) => {
+      ? activeCritics(store, column).flatMap((name) => {
           const critic = store.getAgent(name);
           return critic ? [{ name, description: critic.description, instructions: critic.instructions }] : [];
         })
@@ -317,8 +331,11 @@ export interface Handed extends Mode {
   critics?: unknown;
 }
 
-/** The session's verdict for every critic of the column; throws when one is missing or does not fit. */
-function criticVerdicts(column: Column, given: unknown = []): Map<string, Critique> {
+/**
+ * The session's verdict for every critic of the column; throws when one is missing or does not fit. The verdict of a
+ * critic that was switched off since the take is accepted and not counted; none is asked for it.
+ */
+function criticVerdicts(store: Store, column: Column, given: unknown = []): Map<string, Critique> {
   const names = column.critics ?? [];
   const shape = 'The verdicts of the critics are a list of {"critic", "verdict": "pass" or "changes", "text"}';
   if (!Array.isArray(given)) throw new Refusal(`${shape}.`);
@@ -330,7 +347,7 @@ function criticVerdicts(column: Column, given: unknown = []): Map<string, Critiq
     if (verdicts.has(critic)) throw new Refusal(`The critic "${critic}" has two verdicts.`);
     verdicts.set(critic, { verdict, findings: [], summary: text.trim() });
   }
-  const missing = names.filter((name) => !verdicts.has(name));
+  const missing = activeCritics(store, column).filter((name) => !verdicts.has(name));
   if (missing.length > 0) throw new Refusal(`The hand-in lacks the verdict of ${missing.map((name) => `the critic "${name}"`).join(' and ')}.`);
   return verdicts;
 }
@@ -391,7 +408,7 @@ async function checkHandIn(context: Context, ref: string, claim: string, text: s
   const worker: Worker = { harness: record.harness, peer: record.peer, host: record.host };
   const { verdict } = handed;
   if (handIn !== 'review' && verdict !== undefined) throw new Refusal(`#${issue} is not in a column that reviews: hand it in without a verdict.`);
-  const ran = inSession ? { verdicts: criticVerdicts(column, handed.critics) } : {};
+  const ran = inSession ? { verdicts: criticVerdicts(store, column, handed.critics) } : {};
   if (handIn === 'review') {
     if (verdict !== 'approve' && verdict !== 'changes') throw new Refusal(`Hand in the review of #${issue} with a verdict, "approve" or "changes".`);
     if (!text?.trim()) throw new Refusal(`Hand in the text of your review of #${issue}.`);

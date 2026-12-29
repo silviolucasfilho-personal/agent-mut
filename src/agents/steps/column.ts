@@ -16,7 +16,7 @@ import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets } from '../../core/flow.ts';
 import type { Column } from '../../core/flow.ts';
 import { UsageSum, cutReason, roundSeconds } from '../../core/ledger.ts';
 import { cutText } from '../../core/local-paths.ts';
-import type { AgentDef, Spec } from '../../core/store.ts';
+import type { AgentDef, Spec, Store } from '../../core/store.ts';
 import type { Llm, LlmMeta, LlmRequest } from '../llm.ts';
 import type { TraceRecorder } from '../../langfuse.ts';
 import { checkPrompt, notePrompt } from '../instructions.ts';
@@ -165,6 +165,9 @@ export const sessionCritics =
     return { ok: true, critique, denied: [], commands: [] };
   };
 
+/** The critics of a column that run: a switched-off one counts as not configured. A missing one is still named. */
+export const activeCritics = (store: Store, column: Column): string[] => (column.critics ?? []).filter((name) => store.getAgent(name)?.active !== false);
+
 /**
  * One round of the critics of a column, in the listed order; `rounds` is how many rounds asked for changes before. A
  * critic that asks for changes stops the round. After `criticRounds` such rounds a further `changes` holds the card, as
@@ -178,9 +181,10 @@ export async function criticRound(context: Context, setup: CriticSetup, rounds: 
   // A critic that cannot be started holds the card with a failure message.
   const unstarted = async (failure: Failure): Promise<CriticVerdict> => ({ kind: 'held', outcome: await hold(context, spec.id, failure.text, undefined, true) });
   // A sync can make a listed critic external, which saving an agent refuses: no critic of the round is started.
-  const outside = (column.critics ?? []).find((name) => store.getAgent(name)?.external);
+  const critics = activeCritics(store, column);
+  const outside = critics.find((name) => store.getAgent(name)?.external);
   if (outside) return await unstarted(refusedRequest(changedBy(context.changes ?? []), { reason: `The critic "${outside}" is external, and agent-mut starts the critics itself.` }));
-  for (const name of column.critics ?? []) {
+  for (const name of critics) {
     const critic = store.getAgent(name);
     if (!critic) return await unstarted(missingItem(changedBy(context.changes ?? []), 'agent', name));
     const step = await ask(critic);
