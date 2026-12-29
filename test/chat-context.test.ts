@@ -168,6 +168,38 @@ test('a request to customize on any tab is answered the same way, also with no t
   }
 });
 
+test('"customize" and a tab name, with or without more text, is refused by chat.send, the Ask box and assistant.prompt without a model call', async () => {
+  const names = ['Board', 'Dependencies', 'Archived', 'Activity', 'Steps', 'Insights', 'Files', 'Flow', 'Agents', 'Screens'];
+  const requests = names.flatMap((name) => [`customize ${name}`, `Please customise the ${name.toLowerCase()} tab`, `Customize the ${name} screen: hide the iteration row`]);
+  requests.push('Customize the board: hide the iteration row');
+  const llm = new NoModelLlm(() => assert.fail('the model was called'));
+  const { store, surfaces, runtime, dashboard } = space({ llm });
+  for (const text of requests) {
+    for (const context of [{ text }, { text, from: 'header' }] as Array<Record<string, string>>) {
+      await runtime.dispatch({ name: 'chat.send', context, host: context.from !== undefined });
+      await settle();
+      assert.equal(store.chatMessages().at(-1)!.text, NO_CUSTOMIZE, text);
+    }
+    dashboard.status('');
+    await runtime.dispatch({ name: 'assistant.prompt', context: { prompt: text } });
+    await settle();
+    assert.equal((surfaces.data(APP_SURFACE) as { status: string }).status, NO_CUSTOMIZE, text);
+  }
+  assert.equal(llm.calls, 0);
+  assert.equal(customizing(surfaces), false);
+});
+
+test('no prompt of the chat or the Ask box names Customize', async () => {
+  const llm = new FakeLlm([{ reply: 'One.' }, { reply: 'Two.' }, { reply: 'Three.', operations: [] }]);
+  const { runtime, act } = space({ llm });
+  await act('chat.send', { text: 'What is blocked?' });
+  await runtime.dispatch({ name: 'chat.send', context: { text: 'And now?', from: 'header' }, host: true });
+  await settle();
+  await act('assistant.prompt', { prompt: 'What is the flow?' });
+  assert.equal(llm.requests.length, 3);
+  for (const { system, prompt, schema } of llm.requests) assert.doesNotMatch([system, prompt, JSON.stringify(schema)].join('\n'), /customi[sz]/i);
+});
+
 test('no tab of the app surface and no open saved screen has a Customize control', async () => {
   const { dir, ids } = savedScreens(['Specs']);
   const { surfaces, store, act } = space({ dir });

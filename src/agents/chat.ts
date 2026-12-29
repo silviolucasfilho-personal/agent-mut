@@ -23,6 +23,7 @@ import { createSpec } from './actions/spec.ts';
 import { assistantRequest } from './assistant-setting.ts';
 import { MAX_LOOKUPS, lookupsOf, nameOf, readChatLookup, renderLookupsBlock, specState } from './chat-lookups.ts';
 import type { LookupResult } from './chat-lookups.ts';
+import { NO_CUSTOMIZE, isCustomizeRequest } from './no-customize.ts';
 import { describeRun } from './run.ts';
 import { errorMessage, textOf, tracedGeneration } from './runtime.ts';
 import type { Agent, Context } from './runtime.ts';
@@ -73,27 +74,8 @@ export const STEP_ASKING = 'Asking the model';
 export const STEP_SCREEN = 'Building a screen';
 /** The step of a lookup, e.g. "Reading spec #92". */
 export const lookupStep = (kind: string, id: string): string => `Reading ${kind}${id ? ` ${kind === 'spec' && /^\d+$/.test(id) ? '#' : ''}${id}` : ''}`.slice(0, 80);
-/** What the chat and the Ask box answer to a request to customize a screen or a panel. */
-export const NO_CUSTOMIZE = 'Screens can no longer be customized. Nothing was changed.';
 export const NO_CONVERSATION = 'That conversation no longer exists.';
-
-const BARE_CUSTOMIZE = /^(please\s+)?customi[sz]e\s+(this|the current)\s+(screen|tab)\s*[.!]?$/i;
-const CUSTOMIZE_VERB = /^(please\s+)?(hide|remove|move|rename)\b[^?\n]*\b(here|this\s+(screen|tab))\s*[.!]?$/i;
-
-// A data request: show, display, list or keep with a word that narrows or orders ("only", "just", "sorted", "newest",
-// "first 10"), or filter/sort/limit, ending with "here" or "this screen/tab".
-const DATA_REQUEST = /^(please\s+)?((show|display|list|keep)\b[^?\n]*\b(only|just|sorted|newest|oldest|first\s+\d+|top\s+\d+)\b|(filter|sort|limit)\b)[^?\n]*\b(here|this\s+(screen|tab))\s*[.!]?$/i;
-
-// A panel named after "customize", whatever follows the name. "spec" names the panel only with the word for it:
-// "customize the spec of the login" is a request about a spec.
-const PANEL_CUSTOMIZE = /^(please\s+)?customi[sz]e\s+(the\s+)?(chat|settings|health|langfuse|run report|trace tree|spec(?=\s+(?:panel|dialog|editor)(?![\w-])))(?![\w-])/i;
-
-/**
- * Whether a message asks to customize a screen or a panel: "customize this screen" or "customize the chat", a verb
- * (hide, remove, move, rename) or a data request ("show only specs with dependencies here") that ends with "here" or
- * "this screen/tab". A question about the screen never is one.
- */
-export const isCustomizeRequest = (text: string): boolean => [BARE_CUSTOMIZE, CUSTOMIZE_VERB, DATA_REQUEST, PANEL_CUSTOMIZE].some((pattern) => pattern.test(text.trim()));
+export { NO_CUSTOMIZE, isCustomizeRequest };
 
 /**
  * The message for a screen that was dropped or cannot be opened. `problem` is the text of the screen check, which

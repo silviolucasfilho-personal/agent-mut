@@ -741,8 +741,9 @@ answer that opened a saved screen shows **Open "<name>"** and the line "This is 
 first; after a restart the newest saved first) are buttons that open them without sending anything to the model; with no
 saved screen there are none. Screens can no longer be customized: a request to change the screen in view ("hide the
 iteration row here", "customize this screen", or a data request such as "show only specs with dependencies here" or "sort
-the specs by cost here"), or one that starts by naming a panel ("Customize the Settings panel"), is answered "Screens can
-no longer be customized. Nothing was changed.", in the chat and in the Ask box, without a model call.
+the specs by cost here"), or one that starts by naming a tab or a panel ("Customize the board: hide the iteration row",
+"Customize the Settings panel"), is answered "Screens can no longer be customized. Nothing was changed.", in the chat, in
+the Ask box and by `assistant.prompt`, without a model call.
 
 **Context.** Each message is sent with the tab that is open and, when a spec is open, that spec, so "this spec" and
 "here" work. In the browser it is the spec that is open in the window that sends the message, so two windows with two

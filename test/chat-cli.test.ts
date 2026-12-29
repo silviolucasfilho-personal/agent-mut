@@ -195,6 +195,9 @@ test('a request to customize a screen prints that screens can no longer be custo
   assert.equal(await store.withOrigin('cli', () => sendOnce(localChat(app), 'hide the help and add a column QA here', {}, out.stream, err.stream)), 0);
   assert.ok(out.text().includes(NO_CUSTOMIZE), out.text());
   assert.equal(err.text(), '');
+  const named = sink();
+  assert.equal(await store.withOrigin('cli', () => sendOnce(localChat(app), 'Customize the board: hide the iteration row', {}, named.stream, err.stream)), 0);
+  assert.ok(named.text().includes(NO_CUSTOMIZE), named.text());
   assert.equal(llm.requests.length, 0);
 });
 
