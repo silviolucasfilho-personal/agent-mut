@@ -541,6 +541,24 @@ test('the store puts no card into an inactive column, but saves one that is in i
   assert.equal(store.getSpec(arrived.id)!.column, 'spec');
 });
 
+// The routes on which nobody names a column: the card goes to the first one, which is active whatever is stored.
+test('a new card, a restored card and the card of a removed column go to the first column, not to an inactive one', async () => {
+  const { store, act } = workspace();
+  const arrived = store.createSpec({ title: 'Arrived', column: 'plan' }, { arrived: true });
+  const moved = store.createSpec({ title: 'Moved', column: 'spec' });
+  switchColumnsOff(store, ['backlog', 'plan']);
+
+  await act('spec.create', { title: 'New' });
+  assert.equal(store.specs().find((spec) => spec.title === 'New')?.column, 'backlog');
+
+  await act('spec.archiveConfirm', { id: arrived.id });
+  await act('spec.restore', { id: arrived.id });
+  assert.equal(store.getSpec(arrived.id)!.column, 'backlog');
+
+  await act('flow.remove', { columns: tabRows(store), id: 'spec' });
+  assert.equal(store.getSpec(moved.id)!.column, 'backlog');
+});
+
 test('a move on the GitHub Project into an inactive column is undone', async () => {
   const github = new FakeGitHub();
   const store = new Store(tempProject());
