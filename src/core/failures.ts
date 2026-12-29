@@ -18,13 +18,11 @@ export interface Failure {
   text: string;
 }
 
-/** What was changed. A partial failure says how many changes were left out. */
+/** What was changed. A proposal that leaves changes out says how many. */
 export type Changed =
   | { outcome: 'nothing' }
-  | { outcome: 'applied' }
   /** The request failed after these changes, each said in words a person can read; at least one. */
   | { outcome: 'done'; changes: readonly string[] }
-  | { outcome: 'partial'; leftOut: number }
   /** Changes of the workspace that the chat proposes: nothing is changed until Apply. */
   | { outcome: 'proposed'; leftOut: number }
   | { outcome: 'unknown' };
@@ -38,12 +36,8 @@ const changedSentence = (changed: Changed): string => {
   switch (changed.outcome) {
     case 'nothing':
       return 'Nothing was changed.';
-    case 'applied':
-      return 'The changes were made.';
     case 'done':
       return `${changed.changes.length === 1 ? 'This change was made' : 'These changes were made'}: ${changed.changes.join('; ')}.`;
-    case 'partial':
-      return `Some changes were made and ${leftOutWords(changed.leftOut)}.`;
     case 'proposed':
       return `The other changes are proposed and wait for Apply, and ${leftOutWords(changed.leftOut)}.`;
     case 'unknown':

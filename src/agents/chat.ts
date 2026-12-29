@@ -225,9 +225,6 @@ const asksForScreen = (answer: unknown): boolean => {
   return screenOnly === true || (components !== undefined && components !== null && !(Array.isArray(components) && components.length === 0));
 };
 
-/** The operations of an answer that need Apply; `openSettings` runs at once and the others of the Ask box are not offered. */
-const PROPOSED_OPERATIONS = Object.keys(CHAT_OPERATIONS);
-
 const quoted = (text: unknown): string => (typeof text === 'string' ? `"${cut(text.trim(), 80)}"` : '""');
 
 /** `text` for a card, cut to `max` characters; a cut text says how much is not shown, since Apply uses all of it. */
@@ -294,7 +291,7 @@ export function normalizeOperations(raw: unknown, current: ReadonlyArray<{ id: s
   for (const item of raw) {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
     const operation = item as Record<string, unknown>;
-    if (!PROPOSED_OPERATIONS.includes(String(operation.op))) continue;
+    if (!CHAT_OPERATIONS.includes(String(operation.op))) continue;
     const described = describeOperation(operation, current);
     if (described) proposals.push({ ...described, state: 'open', operation });
   }
@@ -310,7 +307,7 @@ function leftOutOperations(raw: unknown, current: ReadonlyArray<{ id: string; ti
   const usable = asked.filter((item) => {
     if (item === null || typeof item !== 'object') return false;
     const operation = item as Record<string, unknown>;
-    return PROPOSED_OPERATIONS.includes(String(operation.op)) && describeOperation(operation, current) !== undefined;
+    return CHAT_OPERATIONS.includes(String(operation.op)) && describeOperation(operation, current) !== undefined;
   }).length;
   const unusable = asked.length - usable;
   const over = Math.max(0, usable - room);
@@ -645,7 +642,7 @@ export const chatAgent: Agent = {
         // A change of the workspace: it runs only here, with the same role checks as the Ask box had.
         const operation = found.operation;
         // Checked again: the stored conversation is a file, and only these operations are ever proposed.
-        if (!PROPOSED_OPERATIONS.includes(String(operation.op))) throw new Refusal(NOT_A_CHANGE);
+        if (!CHAT_OPERATIONS.includes(String(operation.op))) throw new Refusal(NOT_A_CHANGE);
         if (operation.op === 'setFlow') await requireAdminStep(context, 'change-columns', 'change the board columns');
         if (operation.op === 'saveAgent') await requireAdminStep(context, 'save-agent', AGENTS_RULE);
         // The state may have changed while the role was checked.

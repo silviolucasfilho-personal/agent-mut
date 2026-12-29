@@ -60,9 +60,7 @@ test('the message of a failed publish names the stage, what is kept, and the ser
 });
 
 const NOTHING: Changed = { outcome: 'nothing' };
-const OUTCOMES: Changed[] = [NOTHING, { outcome: 'applied' }, { outcome: 'partial', leftOut: 1 }, { outcome: 'partial', leftOut: 3 }, { outcome: 'unknown' }];
-/** Every outcome the four-part test builds its messages with. */
-const ALL_OUTCOMES: Changed[] = [...OUTCOMES, { outcome: 'proposed', leftOut: 2 }];
+const OUTCOMES: Changed[] = [NOTHING, { outcome: 'done', changes: ['Added the column B'] }, { outcome: 'proposed', leftOut: 1 }, { outcome: 'proposed', leftOut: 3 }, { outcome: 'unknown' }];
 
 /** No signal name, milliseconds or internal id. */
 const RAW = /SIG[A-Z]+|\d\s*ms\b|millisecond|\b[cdp]-[0-9a-z]{2,}|\bs\d+\b|\brun-\d|_/;
@@ -96,12 +94,12 @@ test('a message has its four parts apart, and as one text in their order', () =>
   });
 });
 
-test('each outcome has its own sentence, and a partial one says how many changes were left out', () => {
+test('each outcome has its own sentence, and a proposal says how many changes were left out', () => {
   assert.deepEqual(OUTCOMES.map((changed) => noPermission(changed).changed), [
     'Nothing was changed.',
-    'The changes were made.',
-    'Some changes were made and 1 change was left out.',
-    'Some changes were made and 3 changes were left out.',
+    'This change was made: Added the column B.',
+    'The other changes are proposed and wait for Apply, and 1 change was left out.',
+    'The other changes are proposed and wait for Apply, and 3 changes were left out.',
     'It is not known whether anything changed.',
   ]);
   assert.equal(partialRequest({ outcome: 'proposed', leftOut: 1 }, 'Why.').changed, 'The other changes are proposed and wait for Apply, and 1 change was left out.');
@@ -118,7 +116,7 @@ test('a timeout says its limit in minutes or seconds', () => {
 });
 
 test('every message has four full sentences without a signal name, milliseconds or an internal id', () => {
-  for (const message of ALL_OUTCOMES.flatMap(variants)) {
+  for (const message of OUTCOMES.flatMap(variants)) {
     for (const part of [message.what, message.why, message.changed, message.next]) assert.match(part, /^[A-Z].*\.$/, message.text);
     assert.doesNotMatch(message.text, RAW);
     assert.equal(message.text, `${message.what} ${message.why} ${message.changed} ${message.next}`);
