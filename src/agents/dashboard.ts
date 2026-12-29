@@ -313,7 +313,16 @@ export class Dashboard {
 
   status(text: string): void {
     this.surfaces.setData(APP_SURFACE, '/status', text);
+    this.statusListener(text);
     this.panelListener(['header']);
+  }
+
+  /** Told each write of the status line; the server sets it for the state stream. */
+  statusListener: (text: string) => void = () => {};
+
+  /** The form that "Draft with the model", a save or `agent.edit` filled last; null before the app is there. */
+  agentDraft(): Json {
+    return (this.surfaces.data(APP_SURFACE) as { agentDraft?: Json } | undefined)?.agentDraft ?? null;
   }
 
   /** Told which areas of the JSON API changed in memory only; the server sets it for the state stream. */

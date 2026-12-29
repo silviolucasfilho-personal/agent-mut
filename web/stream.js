@@ -18,8 +18,8 @@ export const CHANNEL_NAME = 'agent-mut-stream';
  * and `locks` (`navigator.locks`; either of the last two may be missing), `target` (the window, for `pagehide`,
  * `beforeunload` and `pageshow`), `onMessage(data)` with the text of each message, `onStatus('open' | 'error', own)`
  * (`own`: the stream is this tab's, not passed on by the leader) and `getSnapshot()`, the messages that rebuild the
- * surfaces of this tab. Returns `{ stop }`, which `pagehide` and `beforeunload` call too; a page restored from the
- * back/forward cache starts again.
+ * surfaces of this tab. Returns `{ stop, reopenApi }`; `pagehide` and `beforeunload` call `stop` too, and a page
+ * restored from the back/forward cache starts again. `reopenApi` opens the state stream anew, when this tab holds it.
  *
  * With `api` the state stream of the JSON API (`/api/stream`) is held beside it by the same tab, so that the tabs of a
  * browser still share their connections: `api.url()` is its address now, `api.onEvent(data)` gets the text of each
@@ -137,11 +137,21 @@ export function startStream(deps) {
     current.channel?.close();
   }
 
+  /** Opens the state stream at its address of now, without the wait that follows an error; a follower holds none. */
+  function reopenApi() {
+    const current = session;
+    const old = current?.api;
+    if (!old) return;
+    // The new one first takes the place, so that the old one is not opened again by its error.
+    openApi(current, current.leader);
+    old.close();
+  }
+
   target.addEventListener('pagehide', stop);
   target.addEventListener('beforeunload', stop);
   target.addEventListener('pageshow', (event) => {
     if (event?.persisted === true) start();
   });
   start();
-  return { stop };
+  return { stop, reopenApi };
 }

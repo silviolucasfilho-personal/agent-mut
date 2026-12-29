@@ -27,6 +27,7 @@ import {
 import type { HealthState } from '../agents/views/data.ts';
 import { TRACE_OUTCOMES } from '../agents/views/panels.ts';
 import { LANGFUSE_OFF } from '../langfuse-commands.ts';
+import { TABS } from '../markdown/interface.ts';
 import { DEFAULT_PERIOD, PERIODS } from '../agents/views/insights.ts';
 import { activityState, agentChoices, applyLabel, boardState, fileState, filesState, humanNeededState, insightsState } from '../agents/views/state.ts';
 import { ACTIVITY_PAGE } from '../core/activity.ts';
@@ -189,9 +190,11 @@ function guardrails({ store }: ApiContext) {
   return { protectedPaths: [...protectedPaths], sizeLimits: { maxFiles: sizeLimits.maxFiles, maxLines: sizeLimits.maxLines } };
 }
 
-function agents({ store, apiKeySet, admin }: ApiContext) {
+function agents({ store, apiKeySet, admin, dashboard }: ApiContext) {
   const rows = agentData(store) as Array<Record<string, string>>;
   return {
+    // What "Draft with the model" wrote last, for the form it was pressed in.
+    draft: free(dashboard?.agentDraft() ?? null),
     agents: store.agents().map((agent, index) => {
       const fields = agentFields(agent);
       return {
@@ -370,6 +373,11 @@ function settings(context: ApiContext) {
   };
 }
 
+/** The frame of the app: its tabs in order, each with the id that names what is drawn in it. */
+function app() {
+  return { tabs: TABS.map((title) => ({ id: `${title.toLowerCase()}_tab`, title })) };
+}
+
 /** The header and the status line. */
 function header(context: ApiContext) {
   const { status, generating, pendingActions } = context.dashboard.headerData();
@@ -452,4 +460,5 @@ export const AREAS: readonly Area[] = [
   { name: 'langfuse', stored: [], memory: [], read: langfuse },
   { name: 'issueTraces', stored: ['specs'], memory: ['specs'], read: issueTraces },
   { name: 'traceTree', stored: [], memory: [], read: traceTree },
+  { name: 'app', stored: [], memory: [], read: app },
 ];

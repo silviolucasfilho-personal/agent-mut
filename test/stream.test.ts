@@ -224,6 +224,28 @@ test('stop closes the state stream, also while it waits to be opened again', asy
   assert.equal(page.apiSources().length, 2);
 });
 
+test('reopenApi opens the state stream at once, at its address of then; a follower opens none', async () => {
+  const page = browser();
+  const leader = page.tab({ api: true });
+  await settle();
+  const follower = page.tab({ api: true });
+  await settle();
+  leader.state.startId = 'two';
+  follower.stream.reopenApi();
+  assert.equal(page.apiSources().length, 1);
+  leader.stream.reopenApi();
+  assert.deepEqual(page.apiSources().map((source) => [source.url, source.closed]), [
+    ['/api/stream?startId=one', true],
+    ['/api/stream?startId=two', false],
+  ]);
+
+  // While it waits after an error: the wait then opens no second one.
+  page.apiSources()[1]!.fail();
+  leader.stream.reopenApi();
+  await leader.resume();
+  assert.equal(page.apiSources().length, 3);
+});
+
 test('a new leader opens the state stream and passes its events on', async () => {
   const page = browser();
   const first = page.tab({ api: true });

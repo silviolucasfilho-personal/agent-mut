@@ -1,6 +1,10 @@
-// The state stream: server-sent events that only name what changed, so that an open page reads those areas again. Stored
+// The state stream: server-sent events that name what changed, so that an open page reads those areas again. Stored
 // state is found by polling (whoever wrote it), state in memory is told by the running app (`notify`). A new connection
-// is first told that everything changed, so nothing is ever replayed.
+// is first told that everything changed, so no change is ever replayed.
+//
+// An event may also carry what no read can give (`send`): the result of an action, the panel that a late answer opens,
+// and each write of the status line. Those of actions are kept for a while and sent again to a new connection, since a
+// page may post an action while its stream is being opened again; the page takes each one once.
 
 import { readdirSync, statSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
@@ -10,6 +14,9 @@ import { AREAS } from './areas.ts';
 
 /** How often the stored state is looked at while a page is connected. */
 export const POLL_MS = 1000;
+/** How long, and how many of, the messages of actions are kept for a connection that comes later. */
+export const KEEP_MS = 60_000;
+const KEEP_COUNT = 200;
 
 /**
  * What the scan of the state directory skips: temporary write files, lock files, and the checkouts that agents work in,
@@ -72,6 +79,8 @@ export class StateStream {
   private timer: ReturnType<typeof setInterval> | undefined;
   private waiting: { areas: Set<string>; specs: Set<string>; files: Set<string> } | undefined;
   private closed = false;
+  /** The messages of actions that a new connection gets too, oldest first. */
+  private kept: Array<{ at: number; event: unknown }> = [];
 
   /** `clean` is the redaction that every event goes through. */
   constructor(projectDir: string, clean: (value: unknown) => unknown, pollMs = POLL_MS) {
@@ -97,6 +106,8 @@ export class StateStream {
     response.write('retry: 1000\n\n');
     this.clients.add(response);
     this.write(response, { all: true, areas: AREAS.map((area) => area.name) });
+    const since = Date.now() - KEEP_MS;
+    for (const { at, event } of this.kept) if (at >= since) this.write(response, event);
     response.on('close', () => {
       this.clients.delete(response);
       if (this.clients.size === 0) this.stop();
@@ -113,6 +124,20 @@ export class StateStream {
     for (const area of areas) this.waiting.areas.add(area);
     if (spec) this.waiting.specs.add(spec);
     if (file) this.waiting.files.add(file);
+  }
+
+  /**
+   * Sends `message` to the connected pages at once, as an event that names no area. With `keep`, a page that connects
+   * within `KEEP_MS` gets it too.
+   */
+  send(message: Record<string, unknown>, keep = false): void {
+    if (this.closed) return;
+    const event = { areas: [], ...message };
+    if (keep) {
+      const since = Date.now() - KEEP_MS;
+      this.kept = [...this.kept.filter((one) => one.at >= since), { at: Date.now(), event }].slice(-KEEP_COUNT);
+    }
+    for (const client of this.clients) this.write(client, event);
   }
 
   close(): void {

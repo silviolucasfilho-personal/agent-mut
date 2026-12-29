@@ -91,7 +91,8 @@ Activity.
 An applied action that has an `id` answers with `actionResult { id, applied, view? }`. `view` is
 `{ "open": panel, "id"?, "full"? }` or `{ "close": panel, "id"? }`. Panels: `spec`, `answers` (the spec panel showing
 the answer form), `archive`, `settings`, `health`, `langfuse`, `run_report`, `trace_tree`. Only the window that knows
-the action's id applies it. A close acts only on a panel showing that id. The JSON API's stream carries none of it.
+the action's id applies it. A close acts only on a panel showing that id. The JSON API's stream carries it (see *What
+the browser takes from the JSON API's stream*).
 
 Every server-side open, close or switch of a panel or of the shown spec. `test/panel-host-api.test.ts` tests each row;
 it does not repeat the rows that share their code (`langfuse.push`, a move by `assistant.prompt`):
@@ -117,7 +118,7 @@ it does not repeat the rows that share their code (`langfuse.push`, a move by `a
 `doctor.run` and `langfuse.open` answer when their checks or reads end. The host has to open these two on the press and
 not on the late `view`, or a panel closed meanwhile would come back.
 
-A view that comes after the action was answered goes on the A2UI stream on its own, as `actionView { id, view }` with
+A view that comes after the action was answered goes on the stream on its own, as `actionView { id, view }` with
 the id of that action. This is `openSettings` in a chat answer (the Ask box included): the message is accepted before
 it is answered. A message that waited in the queue keeps the id of the window that sent it.
 
@@ -193,16 +194,31 @@ windows, the server's copy is what the last one that told it something left.
 
 | What | Removed by |
 |---|---|
-| the app surface's frame: its column and `main_tabs`, whose titles the shell's tab bar takes | part 5 (with the renderer) |
 | the Screens tab, with the saved screens and its Customize controls | part 5 |
 | open saved screens (`gen_*`), with their Customize controls | part 5 |
 | generated screens (`gen_*`) of `assistant.prompt`, `agent-mut chat`, `act chat.send` and MCP, with *Save screen* | part 5 |
 | the screens of user-built agents (`agent_*`, an agent's `interface`) | part 5 |
 | `HtmlFrame` pages inside those screens | part 5 |
 
-The browser also takes these from the A2UI stream, without drawing components; removing the stream has to replace them:
-action results and `actionView`, the status line's changes, the request pills (`/pendingActions`), the loader of
-`assistant.prompt` (`/generating`) and the signal that the Board changed.
+From the A2UI stream the browser also still takes, besides those surfaces: the results of the actions whose fields are
+forms of them, the news that the connection is lost or back, and the start id of a restarted app. Removing the stream
+has to replace the last two.
+
+## What the browser takes from the JSON API's stream
+
+| What | How |
+|---|---|
+| the result of an action | an event `actionResult { id, applied, failure?, view? }` |
+| a panel that a late answer opens | an event `actionView { id, view }` |
+| status line changes | an event `status`, one per write, and `status` of the `header` area |
+| request pills and the "generating" loader | `pendingActions` and `generating` of the `header` area |
+| the Board's change signal | an event that names `board`, or a spec |
+| the app's frame and its tabs | the `app` area, `{ tabs: [{ id, title }] }`; a tab that the browser does not draw is the app surface's component `id` |
+| the agent that "Draft with the model" wrote | `draft` of the `agents` area |
+
+The events of actions are kept for a minute and sent again to a new connection, so that an action posted while the
+stream is being opened again is still answered; a page takes each once. The status line is not sent again: a new
+connection reads it. The A2UI stream still carries `actionResult` for `agent-mut act`.
 
 ## Areas added
 

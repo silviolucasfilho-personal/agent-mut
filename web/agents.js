@@ -81,8 +81,8 @@ export function createAgents({ drafts, agentDraft, ...deps }) {
   function draftWithModel(name, saved) {
     const slot = slotOf(name);
     const { name: typed = name, description } = formOf(slot, saved);
-    tab.act('agents_draft', name, 'agent.draft', { name: name || typed, description }, () => {
-      const drafted = agentDraft();
+    tab.act('agents_draft', name, 'agent.draft', { name: name || typed, description }, async () => {
+      const drafted = await agentDraft();
       if (!drafted) return;
       const filled = { description: drafted.description, instructions: drafted.instructions, tools: [], harness: drafted.harness, model: drafted.model };
       const next = slot === NEW_AGENT ? { ...EMPTY, ...filled, name: drafted.name } : { ...formOf(slot, saved), ...filled };

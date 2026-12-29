@@ -12,7 +12,7 @@ import type { ActionResultMessage, ActionViewMessage, PanelView, ServerMessage, 
 import { Surfaces } from './a2ui/surfaces.ts';
 import { AREAS, ApiRefusal, autoSyncLabel } from './api/areas.ts';
 import type { ApiContext } from './api/areas.ts';
-import { createRedactor } from './api/redact.ts';
+import { createRedactor, free } from './api/redact.ts';
 import { StateStream } from './api/stream.ts';
 import { healthState } from './agents/actions/doctor.ts';
 import { settingsLine } from './agents/actions/settings.ts';
@@ -181,6 +181,8 @@ export function createApp(options: {
   dashboard.claimListener = () => stream.notify({ areas: ['spec'] });
   // What only this process holds: the status line and what the panels read.
   dashboard.panelListener = (areas) => stream.notify({ areas });
+  // Each write, also of the text that is there already: a page reports a failure that came again.
+  dashboard.statusListener = (text) => stream.send({ status: free(text) });
   let traceLink: ((spec: Spec) => string | undefined) | undefined;
   let traceLinkOf: ((traceId: string) => string) | undefined;
   let admin = false;
@@ -385,15 +387,19 @@ export function createApp(options: {
         const host = action.host === true;
         // `line` is the status line of a refusal that has no failure message: the page needs its text either way.
         // After the next turn, so that the data the action changed (flushed with setImmediate) is on the stream first.
-        // `view` goes with the answer: only the window that knows the id applies it.
+        // `view` goes with the answer: only the window that knows the id applies it. The state stream carries it for the
+        // web app; the A2UI stream still does for `agent-mut act` and the forms of the screens drawn from it.
         const answer = (applied: boolean, failure?: string, line?: string, view?: PanelView): void =>
           void setImmediate(() => {
             const text = failure ?? line;
-            for (const client of clients) write(client, { version: '1.0', actionResult: { id: id!, applied, ...(text ? { failure: text } : {}), ...(view ? { view } : {}) } });
+            const result = { id: id!, applied, ...(view ? { view } : {}) };
+            stream.send({ actionResult: { ...result, ...(text ? { failure: free(text) } : {}) } }, true);
+            for (const client of clients) write(client, { version: '1.0', actionResult: { ...result, ...(text ? { failure: text } : {}) } });
           });
         // A view of an action that was answered before its work ended.
         const lateView = (view: PanelView): void =>
           void setImmediate(() => {
+            stream.send({ actionView: { id: id!, view } }, true);
             for (const client of clients) write(client, { version: '1.0', actionView: { id: id!, view } });
           });
         // `?wait=1` is for a caller that needs the status line once the action has run (`agent-mut act`, the other

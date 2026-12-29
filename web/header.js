@@ -11,9 +11,10 @@ const ASK = 'ask';
 /**
  * `deps` are those of the tabs (see tab.js), with `drafts`, `act(component, name, context, applied, host)`, which sends
  * an action of one of these controls, `open(panel, opener, options)` of the panel host and `openSpec()`, the id of the
- * spec that is open in this window ('' for none).
+ * spec that is open in this window ('' for none). `shown(area)` is told each read of the area that is drawn: the page
+ * takes the status line's failure, the loader and the request pills from it.
  */
-export function createHeader({ el, text, startId, request, stale, drawn, drafts, act, open, openSpec }) {
+export function createHeader({ el, text, startId, request, stale, drawn, drafts, act, open, openSpec, shown }) {
   const place = (id) => ({ key: `${id}|`, place: `app|${id}|` });
   const paragraph = (variant, value) => text(value, variant);
   const button = (id, label, onclick, variant = 'default') => el('button', { type: 'button', class: `button button-${variant}`, dataset: place(id), onclick }, label);
@@ -94,6 +95,7 @@ export function createHeader({ el, text, startId, request, stale, drawn, drafts,
       put(health, data.health);
       // A failure is drawn apart from the status line (see failures.js), so that no later message overwrites it.
       put(status, data.status.startsWith('⚠') ? '' : data.status);
+      shown(data);
       drawn();
     },
     held: () => false,

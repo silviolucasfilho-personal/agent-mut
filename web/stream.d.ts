@@ -46,4 +46,4 @@ export interface StreamDeps {
   };
 }
 
-export function startStream(deps: StreamDeps): { stop(): void };
+export function startStream(deps: StreamDeps): { stop(): void; reopenApi(): void };

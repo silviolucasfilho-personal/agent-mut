@@ -1,6 +1,6 @@
-// A small A2UI v1.0 renderer for the agent-mut catalog (see /a2ui/catalog.json).
-// It keeps no application logic: everything on screen comes from the agents as
-// createSurface / updateComponents / updateDataModel / deleteSurface messages.
+// The page's entry point. The app's frame, the header, the browser tabs and the panels are drawn from the JSON API and
+// its stream. The Screens tab and the generated screens are still drawn by the small A2UI v1.0 renderer here, for the
+// agent-mut catalog (see /a2ui/catalog.json), from createSurface / updateComponents / updateDataModel / deleteSurface.
 
 import { createActivity } from './activity.js';
 import { createAgents } from './agents.js';
@@ -89,8 +89,10 @@ let panels;
 const openers = new Map();
 /** By the id of a message to the chat, the key of the control that sent it, for a panel that its answer opens. */
 const chatOpeners = new Map();
-/** The data of the app whose change means that the Board changed. */
-const BOARD_SIGNALS = ['/board', '/counts', '/run', '/iteration/status'];
+/** The ids of the actions posted here that have no result yet: a result that comes again is not taken twice. */
+const awaiting = new Set();
+/** The tabs of the app, `{ id, title }` in order, from the `app` area. */
+let frameTabs = [];
 /** The areas of `/api/stream` that the Board reads again for. */
 const BOARD_AREAS = ['board', 'flow', 'agents', 'runs', 'dependencies', 'settings'];
 
@@ -213,12 +215,12 @@ function makeShell() {
       drawFailures();
     },
   });
-  header = createHeader({ ...deps, drafts, act: headerAct, open: (kind, opener, options) => panels.open(kind, { opener, ...options }), openSpec: () => panels.openSpec() });
+  header = createHeader({ ...deps, drafts, act: headerAct, open: (kind, opener, options) => panels.open(kind, { opener, ...options }), openSpec: () => panels.openSpec(), shown: showRunning });
   browserTabs = {
     board,
     flow: createFlow({ ...depsOf('flow'), drafts }),
-    // "Draft with the model" answers in the data of the app.
-    agents: createAgents({ ...depsOf('agents'), drafts, agentDraft: () => surfaces.get(APP_SURFACE)?.data?.agentDraft }),
+    // "Draft with the model" answers in the `agents` area.
+    agents: createAgents({ ...depsOf('agents'), drafts, agentDraft: readAgentDraft }),
     dependencies: createDependencies(depsOf('dependencies')),
     archived: createArchived(depsOf('archived')),
     activity: createActivity(depsOf('activity')),
@@ -244,9 +246,15 @@ function refreshTabs() {
   panels.refresh();
 }
 
-/** An event of the state stream: a browser tab is read again when what it shows may have changed. */
+/**
+ * An event of the state stream: the status line, the result of an action or the panel of a late answer, which no read
+ * gives; else a browser tab is read again when what it shows may have changed.
+ */
 function stateChanged(data) {
-  const { areas = [], specs = [] } = JSON.parse(data);
+  const { areas = [], specs = [], status, actionResult, actionView } = JSON.parse(data);
+  if (typeof status === 'string') return noteStatus(status, true);
+  if (actionResult) return takeResult(actionResult, true);
+  if (actionView) return takeView(actionView);
   if (areas.includes('header')) header.refresh();
   if (specs.length > 0 || areas.some((area) => BOARD_AREAS.includes(area))) board.refresh();
   if (shownTab && shownTab !== board && areas.some((area) => shownTab.areas.includes(area))) shownTab.refresh();
@@ -254,31 +262,31 @@ function stateChanged(data) {
 }
 
 /** The position of the window's tab among the tabs of the app. */
-function appTab(surface) {
-  const tabs = surface.components.get('main_tabs')?.tabs ?? [];
-  return shell.active(tabs.map((tab) => textOf(resolve(tab.title, '', surface))));
-}
+const appTab = () => shell.active(frameTabs.map((tab) => tab.title));
+
+/** The app's frame: the header, the status line and the Ask box (see header.js), and the tabs under them. */
+const appFrame = (surface) => el('div', { class: 'column' }, header.node, mainTabs(surface));
 
 /** The tabs of the app: the shell's element, with the tab bar and the browser tabs, and after it the body of any other. */
-function mainTabs(component, scope, surface, depth) {
-  const tabs = Array.isArray(component.tabs) ? component.tabs : [];
-  const key = keyOf(component, scope);
-  const titles = tabs.map((tab) => textOf(resolve(tab.title, scope, surface)));
-  const active = shell.active(titles);
-  const own = browserTabs[BROWSER_TABS[tabs[active]?.child]];
+function mainTabs(surface) {
+  const tabs = frameTabs;
+  const key = 'main_tabs|';
+  const titles = tabs.map((tab) => tab.title);
+  const active = appTab();
+  const own = browserTabs[BROWSER_TABS[tabs[active]?.id]];
   // The chat is sent the tab that is open: told once per change, so that "here" in a message means this tab.
   if (tabs[active]) reportTab(surface, titles[active]);
   shell.draw(titles, active, own?.host, key, (index) => {
     if (index !== active) {
       // Leaving a tab discards what was typed in it.
-      surface.record = leaveTab(surface.record, tabs[index].child);
+      surface.record = leaveTab(surface.record, tabs[index].id);
       own?.clearInputs();
     }
     for (const tab of Object.values(browserTabs)) tab.capture();
     view.setTab(titles[index]);
     redraws.now(surface);
     // A browser tab keeps its own scroll position.
-    const preventScroll = BROWSER_TABS[tabs[index].child] !== undefined;
+    const preventScroll = BROWSER_TABS[tabs[index].id] !== undefined;
     surface.body.querySelector(`[data-key="${CSS.escape(`${key}|tab${index}`)}"]`)?.focus({ preventScroll });
   });
   // A tab that comes on screen is read: it was not while it was hidden.
@@ -287,7 +295,8 @@ function mainTabs(component, scope, surface, depth) {
     own?.refresh();
   }
   const node = el('div', { class: 'tabs' }, shell.slot);
-  if (tabs[active] && !own) node.append(el('div', { class: 'tabs-panel', role: 'tabpanel' }, renderComponent(tabs[active].child, scope, surface, depth)));
+  // A tab that the browser does not draw is a component of the app surface, named by the tab's id.
+  if (tabs[active] && !own) node.append(el('div', { class: 'tabs-panel', role: 'tabpanel' }, renderComponent(tabs[active].id, '', surface)));
   return node;
 }
 
@@ -357,6 +366,12 @@ async function getJson(url) {
 }
 
 const requestState = async () => stateOf(await getJson('/api/state'));
+
+/** The tabs of the app as the start `startId` of it has them. */
+const readTabs = async (startId) => (await getJson(`/api/areas/app?startId=${encodeURIComponent(startId)}`)).tabs;
+
+/** The draft of an agent that the model wrote last; undefined when it cannot be read. */
+const readAgentDraft = async () => (await readArea(`/api/areas/agents?startId=${encodeURIComponent(identity.startId)}`).catch(() => undefined))?.body?.draft;
 
 /** Posts a message and says what came back, in the shape that failures.js reads. */
 function post(message) {
@@ -442,8 +457,8 @@ function writeReports(reports) {
 const windowId = windowIdOf(window);
 
 /**
- * The actions that sent typed fields and have no result yet, by action id: { surface, sent }. The server answers an
- * action that has an id with an `actionResult` on the stream; without one the typed text stays.
+ * The actions of a surface that sent typed fields and have no result yet, by action id: { surface, sent }. The server
+ * answers an action that has an id with an `actionResult`; without one the typed text stays.
  */
 const submitted = new Map();
 let actionCount = 0;
@@ -470,6 +485,7 @@ async function sendAction(surface, sourceComponentId, name, context, id = newAct
   const key = `post:${++postCount}`;
   requests.startRequest(key, name);
   failures.send(id, place, name);
+  awaiting.add(id);
   try {
     const answer = await post({ action: { name, id, startId, surfaceId: surface.id, sourceComponentId, windowId, timestamp: new Date().toISOString(), context, ...(host ? { host: true } : {}) } });
     writeReports(failures.answer(id, answer));
@@ -551,6 +567,25 @@ function fire(action, component, scope, surface, extra = {}) {
   // A screen's button of an agent: this window's Agents tab opens that agent.
   if (eventSpec.name === 'agent.edit' && typeof context.name === 'string') browserTabs.agents.changed({ open: context.name });
   sendAction(surface, component.id, eventSpec.name, context, id, place);
+}
+
+/**
+ * An `actionResult`, taken once, for an action of this page. It comes from the state stream (`fromState`); that of a
+ * form of a surface is taken from the A2UI stream instead, which has updated the surface's data before it.
+ */
+function takeResult(result, fromState) {
+  if (submitted.has(result.id) === fromState || !awaiting.delete(result.id)) return;
+  failures.result(result);
+  drawFailures();
+  applyResult(result);
+}
+
+/** A panel that a late answer of the chat opens, taken once; only the window that sent the message knows its id. */
+function takeView({ id, view: change }) {
+  if (!chatOpeners.has(id)) return;
+  const opener = chatOpeners.get(id);
+  chatOpeners.delete(id);
+  panels.apply(change, opener);
 }
 
 /** The server's answer to an action: when it was applied, the fields it sent show the server's value again. */
@@ -676,7 +711,7 @@ function forgetFields(surface, keys) {
 /** Before a redraw: puts into the data model the value each field on screen is to show, typed text included. */
 function restoreFields(surface) {
   // Which fields of the app are on screen follows from the window's tab.
-  if (surface.id === APP_SURFACE) surface.ui.set('main_tabs|', appTab(surface));
+  if (surface.id === APP_SURFACE) surface.ui.set('main_tabs|', appTab());
   const { fields, preview } = listFields(surface.components, surface.server, surface.id, (at) => surface.ui.get(at) ?? 0);
   const { values, record } = merge(surface.record, surface.page, fields, { temporary: preview });
   surface.record = record;
@@ -775,12 +810,7 @@ const renderers = {
   },
 
   Row: (component, scope, surface, depth) => flexContainer('row', component, scope, surface, depth),
-  Column(component, scope, surface, depth) {
-    // The app's own column: the header, the status line and the Ask box are the shell's (see header.js). The server
-    // still builds its copy of them, for `agent-mut render`; it is not drawn.
-    if (surface.id === APP_SURFACE && component.id === 'root') return el('div', { class: 'column' }, header.node, renderComponent('main_tabs', scope, surface, depth));
-    return flexContainer('column', component, scope, surface, depth);
-  },
+  Column: (component, scope, surface, depth) => flexContainer('column', component, scope, surface, depth),
 
   List(component, scope, surface, depth) {
     const node = flexContainer(lookOf(component).horizontal ? 'list list-horizontal' : 'list', component, scope, surface, depth);
@@ -804,7 +834,6 @@ const renderers = {
   },
 
   Tabs(component, scope, surface, depth) {
-    if (surface.id === APP_SURFACE && component.id === 'main_tabs') return mainTabs(component, scope, surface, depth);
     const tabs = Array.isArray(component.tabs) ? component.tabs : [];
     const key = keyOf(component, scope);
     const active = Math.min(surface.ui.get(key) ?? 0, Math.max(0, tabs.length - 1));
@@ -1136,7 +1165,8 @@ function render(surface) {
   // Before the shell's element is moved, which loses its scroll positions.
   if (surface.id === APP_SURFACE) for (const tab of Object.values(browserTabs)) tab.capture();
   restoreFields(surface);
-  const root = surface.components.has('root') ? renderComponent('root', '', surface) : el('p', { class: 'empty' }, 'Waiting for the agents…');
+  // The app's frame is not one of the surface's components: only the tabs that the browser does not draw are.
+  const root = surface.id === APP_SURFACE ? appFrame(surface) : surface.components.has('root') ? renderComponent('root', '', surface) : el('p', { class: 'empty' }, 'Waiting for the agents…');
   replaceKeepingFrames(surface.body, root);
   // Before the focus is put back, which may be on the close control of a failure.
   drawFailures();
@@ -1258,34 +1288,19 @@ function handle(message, replayed = false) {
   if (message.createSurface) {
     createSurface(message.createSurface);
     if (message.createSurface.surfaceId === APP_SURFACE) {
-      noteStatus(message.createSurface.dataModel?.status, false);
       panels.restore();
       refreshTabs();
     }
-    return syncLoader();
+    return;
   }
   if (message.deleteSurface) {
     closedHere.delete(message.deleteSurface.surfaceId);
     return deleteSurface(message.deleteSurface.surfaceId);
   }
-  if (message.actionResult) {
-    failures.result(message.actionResult);
-    drawFailures();
-    return applyResult(message.actionResult);
-  }
-  // A panel that an answer of the chat opens; the id names the window that asked.
-  if (message.actionView) {
-    const { id, view: change } = message.actionView;
-    if (id.startsWith(`${windowId}:`)) panels.apply(change, chatOpeners.get(id));
-    return;
-  }
-  if (message.updateDataModel?.surfaceId === APP_SURFACE && message.updateDataModel.path === '/status') {
-    noteStatus(message.updateDataModel.value, true);
-    header.refresh();
-  }
+  // Those of the state stream are taken, but for the forms of surfaces (see takeResult).
+  if (message.actionResult) return takeResult(message.actionResult, false);
+  if (message.actionView) return;
   const update = message.updateComponents ?? message.updateDataModel;
-  // Only a signal: the Board reads its area again.
-  if (update?.surfaceId === APP_SURFACE && (message.updateComponents || BOARD_SIGNALS.includes(update.path))) board.refresh();
   const surface = update && surfaces.get(update.surfaceId);
   if (!surface) {
     // An update of a surface that this page should have: it is out of step with the server.
@@ -1302,7 +1317,6 @@ function handle(message, replayed = false) {
   const changed = applyUpdate(surface, message);
   if (sent) keepServerCopy(surface, sent, changed && sent.path === '/spec' && sent.value !== null && getPointer(surface.data, '/spec') !== message.updateDataModel.value);
   if (changed) redraws.mark(surface);
-  syncLoader();
 }
 
 /** Keeps the server's copy of the data. `kept`: the Spec panel kept a typed title or text over this write. */
@@ -1313,14 +1327,13 @@ function keepServerCopy(surface, update, kept) {
 }
 
 /**
- * One loader, shown while the app's data model counts generations that are still running, and the pills of the
- * actions that the workspace runs now (`/pendingActions`).
+ * What a read of the `header` area says besides the header's texts: a failure in the status line, one loader while
+ * generations are running, and the pills of the actions that the workspace runs now (`pendingActions`).
  */
-function syncLoader() {
-  const data = surfaces.get(APP_SURFACE)?.data;
-  const count = Number(data?.generating);
-  generating.hidden = !(count > 0);
-  requests.syncPendingActions(data?.pendingActions);
+function showRunning(data) {
+  noteStatus(data.status, false);
+  generating.hidden = !(Number(data.generating) > 0);
+  requests.syncPendingActions(data.pendingActions);
 }
 
 /**
@@ -1352,7 +1365,8 @@ function recover(trigger) {
  * Draws the page again from the server's surfaces and takes over its start id, all in one go, so that nothing old can
  * act under the new id. The open tab and the typed text of the app stay; those of the panels only within one start.
  */
-function rebuild({ startId, repo, messages }) {
+function rebuild({ startId, repo, messages, tabs }) {
+  frameTabs = tabs;
   const held = buffered ?? [];
   buffered = undefined;
   const sameStart = startId === identity.startId;
@@ -1372,10 +1386,12 @@ function rebuild({ startId, repo, messages }) {
     .filter((surface) => !HOSTED_SURFACES.has(surface.surfaceId))
     .sort((a, b) => Number(a.surfaceId === APP_SURFACE) - Number(b.surfaceId === APP_SURFACE));
   for (const surface of created) createSurface(surface, carried.get(surface.surfaceId));
-  noteStatus(surfaces.get(APP_SURFACE)?.data?.status, false);
   panels.restore();
-  syncLoader();
-  if (!sameStart) tabResults.clear();
+  if (!sameStart) {
+    tabResults.clear();
+    // The state stream of the new start, at once: what it tells of actions from now on is not waited for.
+    stream?.reopenApi();
+  }
   refreshTabs();
   // What came during the recovery, but not what an earlier start sent.
   let current = true;
@@ -1388,9 +1404,17 @@ function rebuild({ startId, repo, messages }) {
   if (!current) setTimeout(() => recover(), RETRY_MS);
 }
 
-// The state request comes first: before anything of the project is read, drawn or sent.
+/** The stream of this tab (see stream.js), once it has started. */
+let stream;
+
+// The state request comes first: before anything of the project is read, drawn or sent. The app's frame is read with
+// it, and both again when the app was restarted between the two.
 identity = await waitForState({
-  requestState,
+  requestState: async () => {
+    const state = await requestState();
+    frameTabs = await readTabs(state.startId);
+    return state;
+  },
   wait: retryWait,
   unanswered: () => {
     failures.unreachable(STATUS);
@@ -1407,7 +1431,10 @@ makeShell();
 recovery = createRecovery({
   identity: () => identity,
   requestState,
-  requestSnapshot: () => getJson('/a2ui/snapshot'),
+  requestSnapshot: async () => {
+    const snapshot = await getJson('/a2ui/snapshot');
+    return { ...snapshot, tabs: await readTabs(snapshot.startId) };
+  },
   rebuild,
   // A draft is kept as it is typed (see drafts.js): nothing is left to save before a reload.
   keepDraft: () => {},
@@ -1427,7 +1454,7 @@ recovery = createRecovery({
 flushCloses();
 
 // One stream for all the tabs of this browser (see stream.js).
-startStream({
+stream = startStream({
   EventSource,
   BroadcastChannel: typeof BroadcastChannel === 'function' ? BroadcastChannel : undefined,
   locks: typeof navigator !== 'undefined' && navigator.locks ? navigator.locks : undefined,
