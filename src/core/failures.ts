@@ -80,6 +80,16 @@ export function agentNameTaken(): Failure {
   return failure('The request was refused.', 'An agent with this name already exists.', { outcome: 'nothing' }, 'Pick another name, or open that agent to edit it.');
 }
 
+/** What the old `/a2ui/` paths answer: whoever requests them was started before this version of the app. */
+export function olderClient(): Failure {
+  return failure(
+    'The request was refused.',
+    'It comes from an earlier version of agent-mut than the running app.',
+    { outcome: 'nothing' },
+    'Restart the command or the harness session, or reload the page in a browser, then try again.',
+  );
+}
+
 /**
  * The error that carries the public message of a refusal: a missing item, or a refused request with the refusal's
  * sentence as its reason. The plain message goes to the server log when the public one leaves something out.

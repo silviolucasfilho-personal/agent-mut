@@ -48,7 +48,7 @@ async function workspace(t: TestContext, answers: unknown[] = []) {
   /** An action as a window sends it (with the host mark), or as `agent-mut act` does (without). */
   const send = async (name: string, context: Record<string, unknown>, host = true): Promise<{ applied: boolean; failure?: string }> => {
     const action = { id: `a-${name}`, name, context, ...(host ? { host, startId } : {}) };
-    const response = await fetch(`${base}${host ? '/a2ui/message' : '/api/message'}?wait=1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action }) });
+    const response = await fetch(`${base}/api/message?wait=1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action }) });
     assert.equal(response.status, 200, name);
     const { result } = (await response.json()) as { result: { applied: boolean; failure?: string } };
     // What a window sends here is all accepted: a refusal would leave the panels as they were for the wrong reason.

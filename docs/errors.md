@@ -155,6 +155,19 @@ This refusal is not written to the Activity log. An action that gets no answer w
 seconds shows the lost-connection message, and an update of a panel that the page does not have shows the unexpected
 failure. In each case the page then rebuilds itself from the server (`web/recover.js`).
 
+## A client of an earlier version
+
+A command line, an `agent-mut mcp serve` session or a page that was started before the app may still request
+`/a2ui/message`, `/a2ui/snapshot` or `/a2ui/stream`. Each of the three answers any method with this refusal only, and
+acts on nothing (`src/old-client.ts`):
+
+> The request was refused. It comes from an earlier version of agent-mut than the running app. Nothing was changed.
+> Restart the command or the harness session, or reload the page in a browser, then try again.
+
+`message` answers HTTP 410 with the text as `error`. `snapshot` and `stream` answer HTTP 200, because an earlier client
+reads anything else there as "not running" or as a lost connection: the snapshot holds a screen with the text, and the
+stream holds it in a comment and ends at once.
+
 ## Full and partial failures
 
 - A **full failure** means nothing was applied.

@@ -235,7 +235,7 @@ test('the sync agent shares through GitHub and says so', async () => {
   assert.equal(local.store.activity().at(-1)!.message, refusedRequest({ outcome: 'nothing' }, { reason }).text);
 });
 
-test('the server streams A2UI, takes actions and refuses other sites', async (t) => {
+test('the server gives its state, takes actions and refuses other sites', async (t) => {
   const store = new Store(tempProject());
   const app = createApp({ store, llm: new ClaudeCli(), github: undefined, lookup: anyProgram });
   await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
@@ -243,7 +243,7 @@ test('the server streams A2UI, takes actions and refuses other sites', async (t)
   const address = app.server.address();
   const base = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
   const post = (body: unknown, headers: Record<string, string> = {}) =>
-    fetch(`${base}/a2ui/message`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    fetch(`${base}/api/message`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
   const create = { version: '1.0', action: { name: 'spec.create', surfaceId: 'app', sourceComponentId: 'x', timestamp: '', context: { title: 'Login' } } };
 
   // A page on another site, a form post and a rebound host name are all refused.
@@ -251,7 +251,7 @@ test('the server streams A2UI, takes actions and refuses other sites', async (t)
   assert.equal((await post(create, { 'content-type': 'text/plain' })).status, 415);
   // fetch() does not let a caller choose the Host header, so this request is made by hand.
   const rebound = await new Promise<number>((resolve, reject) => {
-    const request = httpRequest(`${base}/a2ui/message`, { method: 'POST', headers: { host: 'evil.example', 'content-type': 'application/json' } }, (response) => {
+    const request = httpRequest(`${base}/api/message`,{ method: 'POST', headers: { host: 'evil.example', 'content-type': 'application/json' } }, (response) => {
       response.resume();
       resolve(response.statusCode ?? 0);
     });
@@ -269,16 +269,11 @@ test('the server streams A2UI, takes actions and refuses other sites', async (t)
   await settle();
   assert.deepEqual(store.specs().map((s) => s.title), ['Login']);
 
-  // A renderer that connects now receives the whole state: the app and the open editor.
-  const stream = await fetch(`${base}/a2ui/stream`);
-  const reader = stream.body!.getReader();
-  let text = '';
-  while ((text.match(/\n\n/g) ?? []).length < 4) text += new TextDecoder().decode((await reader.read()).value);
-  await reader.cancel();
-  const [first, ...messages] = text.split('\n\n').filter((e) => e.startsWith('data: ')).map((e) => JSON.parse(e.slice(6)));
-  assert.equal(first.appState.startId, startId);
-  assert.deepEqual(messages.map((m) => [m.version, m.createSurface.surfaceId]), [['1.0', 'app'], ['1.0', 'spec_editor']]);
-  assert.equal(messages[1].createSurface.dataModel.spec.title, 'Login');
+  // The snapshot holds the whole state: the app and the open editor.
+  const snapshot = (await (await fetch(`${base}/api/snapshot`)).json()) as { startId: string; messages: any[] };
+  assert.equal(snapshot.startId, startId);
+  assert.deepEqual(snapshot.messages.map((m) => [m.version, m.createSurface.surfaceId]), [['1.0', 'app'], ['1.0', 'spec_editor']]);
+  assert.equal(snapshot.messages[1].createSurface.dataModel.spec.title, 'Login');
 
   assert.match(await (await fetch(base)).text(), /app\.js/);
   const catalog = await (await fetch(`${base}/a2ui/catalog.json`)).json();

@@ -488,8 +488,8 @@ test('the answer to an action of the host carries its view over HTTP', async (t:
   assert.ok(address && typeof address === 'object');
   const base = `http://127.0.0.1:${address.port}`;
   const { startId } = (await (await fetch(`${base}/api/state`)).json()) as { startId: string };
-  const reader = (await fetch(`${base}/a2ui/stream`)).body!.getReader();
-  const response = await fetch(`${base}/a2ui/message`, {
+  const reader = (await fetch(`${base}/api/stream?startId=${startId}`)).body!.getReader();
+  const response = await fetch(`${base}/api/message`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ action: { id: 'a1', name: 'spec.open', context: { id }, startId, host: true } }),

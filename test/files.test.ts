@@ -108,13 +108,13 @@ test('requests for a path that is not allowed return no content of it', async (t
   const address = app.server.address();
   const base = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
   for (const path of REFUSED) {
-    const response = await fetch(`${base}/a2ui/message?wait=1`, {
+    const response = await fetch(`${base}/api/message?wait=1`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ version: '1.0', action: { name: 'files.open', surfaceId: 'app', context: { path } } }),
     });
     assert.equal(((await response.json()) as { status: string }).status, `⚠ ${FILE_REFUSED}`, path);
-    assert.doesNotMatch(await (await fetch(`${base}/a2ui/snapshot`)).text(), /SECRET/, path);
+    assert.doesNotMatch(await (await fetch(`${base}/api/snapshot`)).text(), /SECRET/, path);
   }
   assert.equal((await fetch(`${base}/..%2foutside.md`)).status, 404);
 });

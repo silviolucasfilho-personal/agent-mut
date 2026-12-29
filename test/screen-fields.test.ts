@@ -56,10 +56,11 @@ test('an action with an id is answered on the stream with whether it was applied
     abort.abort();
     app.server.close();
   });
-  const reader = (await fetch(`${base}/a2ui/stream`, { signal: abort.signal })).body!.getReader();
+  const { startId } = (await (await fetch(`${base}/api/state`)).json()) as { startId: string };
+  const reader = (await fetch(`${base}/api/stream?startId=${startId}`, { signal: abort.signal })).body!.getReader();
   for (const [id, title] of [['one', ''], ['two', 'Login']]) {
     const action = { id, name: 'spec.create', surfaceId: 'app', context: { title, open: false } };
-    await fetch(`${base}/a2ui/message`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: '1.0', action }) });
+    await fetch(`${base}/api/message`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: '1.0', action }) });
   }
   let text = '';
   while (!/"id":"two","applied":(true|false)/.test(text)) text += new TextDecoder().decode((await reader.read()).value);

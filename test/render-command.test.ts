@@ -124,7 +124,7 @@ test('what a browser window changes of the server’s copy of the open spec, pan
   // As the panel host of a window tells the server (`tellSpec` of web/app.js).
   const tell = async (name: string, context: Record<string, unknown>): Promise<void> => {
     const body = JSON.stringify({ action: { id: 'a1', name, context, startId, host: true } });
-    const response = await fetch(`${base}/a2ui/message?wait=1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    const response = await fetch(`${base}/api/message?wait=1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
     assert.equal(response.status, 200);
     assert.equal(((await response.json()) as { failure?: string }).failure, undefined, name);
     await turn();

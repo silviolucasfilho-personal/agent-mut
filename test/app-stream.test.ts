@@ -54,7 +54,7 @@ async function start(t: TestContext) {
     return events;
   };
   const post = (action: Record<string, unknown>) =>
-    fetch(`${base}/a2ui/message`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: '1.0', action: { startId, surfaceId: 'app', ...action } }) });
+    fetch(`${base}/api/message`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: '1.0', action: { startId, surfaceId: 'app', ...action } }) });
   return { dir, spec: spec.id, app, base, read, listen, post, dashboard: app.runtime.context.dashboard };
 }
 

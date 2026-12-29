@@ -130,7 +130,7 @@ test('the server gives a snapshot and answers a waiting action with the status',
   assert.ok(address && typeof address === 'object');
   const base = `http://127.0.0.1:${address.port}`;
   const post = (name: string, context: object) =>
-    fetch(`${base}/a2ui/message?wait=1`, {
+    fetch(`${base}/api/message?wait=1`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ version: '1.0', action: { name, context } }),
@@ -149,7 +149,7 @@ test('the server gives a snapshot and answers a waiting action with the status',
   assert.match(((await refused.json()) as { status: string }).status, /^⚠ The request was refused\. That spec no longer exists\./);
   assert.equal((await post('nope.run', {})).status, 404);
 
-  const snapshot = (await (await fetch(`${base}/a2ui/snapshot`)).json()) as { project: string; messages: Parameters<typeof surfacesOf>[0] };
+  const snapshot = (await (await fetch(`${base}/api/snapshot`)).json()) as { project: string; messages: Parameters<typeof surfacesOf>[0] };
   assert.equal(snapshot.project, store.projectDir);
   const { markdown } = renderMarkdown(surfacesOf(snapshot.messages).find((s) => s.surfaceId === APP_SURFACE)!, { tab: 'board' });
   assert.match(markdown, /### Build \(1\/3\)\n\n- Login/);
