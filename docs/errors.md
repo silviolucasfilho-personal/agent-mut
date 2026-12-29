@@ -62,8 +62,8 @@ The text of a message is the four sentences joined by spaces.
 ## Plain words
 
 - Every part is a full sentence in plain words.
-- No internal ids (of a spec's card, a run, a claim, a component). A name that a person chose, such as the name of an
-  agent or a column, may appear.
+- No internal ids (of a spec's card, a run or a claim). A name that a person chose, such as the name of an agent or a
+  column, may appear.
 - No raw process details: no signal names, no milliseconds, no error text of a program or a library. "claude was
   stopped (SIGTERM) after 300000 ms" reads "The request took longer than 5 minutes."
 - A kind of failure has one wording, whatever the harness or the path. Only the item, the name, the reason or the
