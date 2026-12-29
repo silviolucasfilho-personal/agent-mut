@@ -736,15 +736,10 @@ In `agent-mut render --surface chat`, an answer with a generated screen has **Op
 answer that opened a saved screen shows **Open "<name>"** and the line "This is a saved screen."
 (`screens.open`, no model call). Under the conversation, up to three saved screens (the most recently opened or saved
 first; after a restart the newest saved first) are buttons that open them without sending anything to the model; with no
-saved screen there are none. A request to change the screen in view ("hide the iteration row here", "customize this
-screen", or a data request such as "show only specs with dependencies here" or "sort the specs by cost here") starts the
-Customize preview of that screen (a saved screen that is open, else the tab) with its **Save**,
-**Try again** and **Discard**; with no tab in view, or the chip removed, the chat asks which screen. "Customize this screen"
-alone opens the request field. With the Board, Dependencies, Archived, Flow, Agents, Activity, Steps, Insights or Files
-in view the chat refuses: that tab can no longer be customized, nothing is changed, and Customize is being removed with A2UI (#449).
-It refuses in the same way a request that starts by naming one of the browser's panels, whatever follows the name, such as
-"Customize the Settings panel" or "Customize the Health panel: hide the summary" (Chat, Settings, Health, Langfuse, Run
-report, Trace tree and the spec panel, which is named as "spec panel", "spec editor" or "spec dialog").
+saved screen there are none. Screens can no longer be customized: a request to change the screen in view ("hide the
+iteration row here", "customize this screen", or a data request such as "show only specs with dependencies here" or "sort
+the specs by cost here"), or one that starts by naming a panel ("Customize the Settings panel"), is answered "Screens can
+no longer be customized. Nothing was changed.", in the chat and in the Ask box, without a model call.
 
 **Context.** Each message is sent with the tab that is open and, when a spec is open, that spec, so "this spec" and
 "here" work. In the browser it is the spec that is open in the window that sends the message, so two windows with two
@@ -953,9 +948,8 @@ when it is loaded.
 
 ### Customize a tab, a panel or a saved screen
 
-In the browser, the Screens tab and every saved screen have a **Customize** button (first in the tab,
-under the content in a saved screen). The other tabs and the chat, spec, Settings, Health, Langfuse, Run report
-and Trace tree panels have none (see above). A customization of a panel is one for all its instances, stored as
+No screen has a **Customize** button any more; `agent-mut act screens.customize` still opens the request field
+(first in a tab, under the content in a saved screen). A customization of a panel is one for all its instances, stored as
 `.agent-mut/views/custom/<panel>.json`. Those of `chat`, `spec-editor`, `answers`, `archive`, `trace-tree`, `health`,
 `settings`, `run-report` and `langfuse` are stored the same way and are shown nowhere. **Customize** opens a field, "What should
 change on this screen?" (for example "hide the iteration row"). Sending it calls the model once, with that screen only:

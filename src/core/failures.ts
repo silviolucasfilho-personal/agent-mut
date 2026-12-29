@@ -99,17 +99,6 @@ export function agentNameTaken(): Failure {
   return failure('The request was refused.', 'An agent with this name already exists.', { outcome: 'nothing' }, 'Pick another name, or open that agent to edit it.');
 }
 
-/** A request typed in the chat to customize a tab that the web app draws without customizations; `title` is the tab's. */
-export function tabNotCustomizable(title: string): Failure {
-  const tab = title === 'Board' ? 'The Board' : `The ${title} tab`;
-  return failure('The request was refused.', `${tab} can no longer be customized.`, { outcome: 'nothing' }, 'Customize is being removed with A2UI (#449).');
-}
-
-/** A request typed in the chat to customize a panel that the web app draws without customizations. */
-export function panelNotCustomizable(title: string): Failure {
-  return failure('The request was refused.', `The ${title} panel can no longer be customized.`, { outcome: 'nothing' }, 'Customize is being removed with A2UI (#449).');
-}
-
 /**
  * The error that carries the public message of a refusal: a missing item, or a refused request with the refusal's
  * sentence as its reason. The plain message goes to the server log when the public one leaves something out.

@@ -8,6 +8,7 @@ import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { HarnessError } from '../src/agents/harness.ts';
 import type { LlmRequest } from '../src/agents/llm.ts';
 import { NOTHING_WORKED_OUT } from '../src/agents/customize-eval.ts';
+import { NO_CUSTOMIZE } from '../src/agents/chat.ts';
 import { APP_SURFACE, CHAT_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { CHAT_OPERATIONS, areaWords } from '../src/core/chatOperations.ts';
 import { parseAnswer, screenOf } from '../src/core/customize.ts';
@@ -448,38 +449,22 @@ test('switching tabs or loading in another window abandons no request and drops 
   assert.equal(answerOn(s.surfaces, 'flow'), undefined);
 });
 
-test('a typed message that Customize finds to be a workspace change is proposed in its answer, with no field left open', async () => {
-  const s = space();
-  s.llm.customize = workspacePart(['flow'], 'remove the Done column from this tab');
-  const before = s.titles();
-  await s.act('chat.context', { tab: 'Screens' });
-  await s.act('chat.send', { text: 'remove the Done column from this tab' });
-  await settle();
-  assert.deepEqual([s.llm.customizeRequests.length, s.llm.chatRequests.length], [1, 1]);
-  const messages = s.store.chatMessages();
-  assert.equal(messages.length, 2);
-  assert.equal(messages[1]!.text, 'Here it is.');
-  assert.equal(messages[1]!.proposals![0]!.state, 'open');
-  const ids = shownOn(s.surfaces, APP_SURFACE, 'screens_tab').map((component) => component.id);
-  assert.ok(ids.includes('sys_screens_customize_open'));
-  assert.equal(ids.includes('sys_screens_customize_request'), false);
-  assert.deepEqual(s.titles(), before);
-});
-
-test('a typed mixed message gives a preview, asks the chat for the workspace part only, and the answer starts with the preview line', async () => {
-  const s = space();
-  s.llm.customize = { ...mixed, changes: [{ op: 'hide', target: 'screens_intro' }] };
-  const before = s.titles();
-  await s.act('chat.context', { tab: 'Screens' });
-  await s.act('chat.send', { text: 'hide the help and add a column QA here' });
-  await settle();
-  assert.deepEqual([s.llm.customizeRequests.length, s.llm.chatRequests.length], [1, 1]);
-  assert.ok(s.llm.chatRequests[0]!.prompt.includes('<message>\nadd a column QA\n</message>'));
-  assert.ok(shownOn(s.surfaces, APP_SURFACE, 'screens_tab').some((component) => component.id === 'sys_screens_customize_save'));
-  const answer = s.store.chatMessages()[1]!;
-  assert.equal(answer.text, 'Here is a preview on the Screens screen. Save, Try again or Discard it there; nothing is saved until you press Save.\n\nHere it is.');
-  assert.equal(answer.proposals![0]!.state, 'open');
-  assert.deepEqual(s.titles(), before);
+test('a typed message that asks for a change of the screen in view is refused: no model call, no field, no proposal', async () => {
+  for (const text of ['remove the Done column from this tab', 'hide the help and add a column QA here']) {
+    const s = space();
+    const before = s.titles();
+    await s.act('chat.context', { tab: 'Screens' });
+    await s.act('chat.send', { text });
+    await settle();
+    assert.deepEqual([s.llm.customizeRequests.length, s.llm.chatRequests.length], [0, 0], text);
+    const messages = s.store.chatMessages();
+    assert.equal(messages.length, 2, text);
+    assert.equal(messages[1]!.text, NO_CUSTOMIZE, text);
+    assert.equal(messages[1]!.proposals, undefined, text);
+    const ids = shownOn(s.surfaces, APP_SURFACE, 'screens_tab').map((component) => component.id);
+    assert.deepEqual(ids.filter((id) => id.startsWith('sys_screens_customize')), [], text);
+    assert.deepEqual(s.titles(), before);
+  }
 });
 
 test('the window id is kept over a reload, and a duplicated tab gets its own', () => {

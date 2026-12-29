@@ -88,7 +88,6 @@ test('deepEqual compares JSON values', () => {
 interface Drawn {
   tab: string;
   graph: unknown;
-  customize: Record<string, unknown> | undefined;
   requestField: boolean;
 }
 
@@ -120,7 +119,6 @@ function browser(space: ReturnType<typeof workspace>) {
     drawn.push({
       tab: (app.ui.get('tabs') as string | undefined) ?? 'board',
       graph: node,
-      customize: all.find((component) => component.id === 'sys_dependencies_customize_open'),
       requestField: all.some((component) => component.label === REQUEST_LABEL),
     });
   };
@@ -266,19 +264,15 @@ test('on Dependencies the graph is laid out again for a change of the graph only
   assert.equal(page.layouts(), 2);
 });
 
-test('Customize on the Dependencies tab sends screens.customize for that screen and the request field appears', async () => {
+test('on the Dependencies tab, what screens.customize adds is drawn after the press is released', async () => {
   const { space } = await graphWorkspace();
   await settle();
   const page = browser(space);
   page.selectTab('dependencies');
-  const control = page.drawn.at(-1)!.customize!;
-  const event = (control.action as { event: { name: string; context: Record<string, unknown> } }).event;
-  assert.equal(event.name, 'screens.customize');
-  assert.deepEqual(event.context, { screen: 'dependencies' });
   assert.equal(page.drawn.at(-1)!.requestField, false);
   // The press holds the redraws; the answer arrives; the release lets the one redraw through.
   page.queue.pressStart();
-  await space.runtime.dispatch({ name: event.name, context: event.context, surfaceId: APP_SURFACE, sourceComponentId: String(control.id) });
+  await space.runtime.dispatch({ name: 'screens.customize', context: { screen: 'dependencies' }, surfaceId: APP_SURFACE });
   await settle();
   page.queue.pressEnd();
   page.runTimers();

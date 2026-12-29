@@ -6,7 +6,7 @@
 
 import type { Component, JsonObject } from '../a2ui/protocol.ts';
 import { CHAT_OPERATIONS } from '../core/chatOperations.ts';
-import { invalidScreen, missingItem,modelFailure, panelNotCustomizable, partialRequest, refusedRequest, reportFailure, tabNotCustomizable, translateReason, unexpectedFailure } from '../core/failures.ts';
+import { invalidScreen, missingItem,modelFailure, partialRequest, refusedRequest, reportFailure, translateReason, unexpectedFailure } from '../core/failures.ts';
 import type { Failure } from '../core/failures.ts';
 import { Refusal } from '../core/refusal.ts';
 import { SCREEN_SIZE, screenMessage, screenProblems } from '../core/screen-check.ts';
@@ -19,13 +19,11 @@ import type { ChatAbout, ChatMessage, ChatProposal, ChatScreen, Spec, Store } fr
 import { noSavedScreen } from '../core/views.ts';
 import { AGENTS_RULE } from './actions/agents.ts';
 import { ASSISTANT_SCHEMA, applyByHand, applyOperation, screenRules } from './actions/assistant.ts';
-import { customize } from './actions/screens.ts';
 import { createSpec } from './actions/spec.ts';
 import { assistantRequest } from './assistant-setting.ts';
 import { MAX_LOOKUPS, lookupsOf, nameOf, readChatLookup, renderLookupsBlock, specState } from './chat-lookups.ts';
 import type { LookupResult } from './chat-lookups.ts';
 import { describeRun } from './run.ts';
-import { BROWSER_PANELS, BROWSER_TABS } from './views/custom.ts';
 import { errorMessage, textOf, tracedGeneration } from './runtime.ts';
 import type { Agent, Context } from './runtime.ts';
 import { requireAdminStep, traceRepo } from './step-trace.ts';
@@ -77,8 +75,8 @@ export const STEP_ASKING = 'Asking the model';
 export const STEP_SCREEN = 'Building a screen';
 /** The step of a lookup, e.g. "Reading spec #92". */
 export const lookupStep = (kind: string, id: string): string => `Reading ${kind}${id ? ` ${kind === 'spec' && /^\d+$/.test(id) ? '#' : ''}${id}` : ''}`.slice(0, 80);
-/** What the chat answers to "customize this screen" when it does not know which screen is meant. */
-export const CUSTOMIZE_WHICH = 'Which screen should I customize? Open it, or tell me its name.';
+/** What the chat and the Ask box answer to a request to customize a screen or a panel. */
+export const NO_CUSTOMIZE = 'Screens can no longer be customized. Nothing was changed.';
 export const NO_CONVERSATION = 'That conversation no longer exists.';
 
 const BARE_CUSTOMIZE = /^(please\s+)?customi[sz]e\s+(this|the current)\s+(screen|tab)\s*[.!]?$/i;
@@ -88,21 +86,16 @@ const CUSTOMIZE_VERB = /^(please\s+)?(hide|remove|move|rename)\b[^?\n]*\b(here|t
 // "first 10"), or filter/sort/limit, ending with "here" or "this screen/tab".
 const DATA_REQUEST = /^(please\s+)?((show|display|list|keep)\b[^?\n]*\b(only|just|sorted|newest|oldest|first\s+\d+|top\s+\d+)\b|(filter|sort|limit)\b)[^?\n]*\b(here|this\s+(screen|tab))\s*[.!]?$/i;
 
-/**
- * Whether a message asks to change the screen in view: "customize this screen", a Customize verb (hide, remove,
- * move, rename) or a data request ("show only specs with dependencies here") that ends with "here" or "this
- * screen/tab". A question never is one.
- */
-export const isCustomizeRequest = (text: string): boolean => BARE_CUSTOMIZE.test(text.trim()) || CUSTOMIZE_VERB.test(text.trim()) || DATA_REQUEST.test(text.trim());
-
-// "spec" names the panel only with the word for it: "customize the spec of the login" is a request about a spec.
+// A panel named after "customize", whatever follows the name. "spec" names the panel only with the word for it:
+// "customize the spec of the login" is a request about a spec.
 const PANEL_CUSTOMIZE = /^(please\s+)?customi[sz]e\s+(the\s+)?(chat|settings|health|langfuse|run report|trace tree|spec(?=\s+(?:panel|dialog|editor)(?![\w-])))(?![\w-])/i;
 
-/** The panel of the web app that a message asks to customize by name, whatever it says after the name, or undefined. */
-const panelToCustomize = (text: string): { title: string } | undefined => {
-  const name = PANEL_CUSTOMIZE.exec(text.trim())?.[3]?.toLowerCase();
-  return BROWSER_PANELS.find((panel) => panel.title.toLowerCase() === name);
-};
+/**
+ * Whether a message asks to customize a screen or a panel: "customize this screen" or "customize the chat", a verb
+ * (hide, remove, move, rename) or a data request ("show only specs with dependencies here") that ends with "here" or
+ * "this screen/tab". A question about the screen never is one.
+ */
+export const isCustomizeRequest = (text: string): boolean => [BARE_CUSTOMIZE, CUSTOMIZE_VERB, DATA_REQUEST, PANEL_CUSTOMIZE].some((pattern) => pattern.test(text.trim()));
 
 /**
  * The message for a screen that was dropped or cannot be opened. `problem` is the text of the screen check, which
@@ -603,8 +596,6 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
   const logFailures = (): void => {
     for (const { failure, detail } of failures.splice(0)) reportFailure(store, 'chat', failure, detail);
   };
-  // How many of `failures` are not of the model's answer (a refused Customize change): a rejected answer keeps them.
-  let carried = 0;
   // Whether the action is answered already: for `chat.send`, "applied" says that the message was accepted.
   let taken = false;
   try {
@@ -647,54 +638,12 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
       taken = true;
     }
     dashboard.status(CHAT_ANSWERING);
-    // What the model is asked, and what the answer starts with; both differ after a mixed Customize request.
-    let asked = text;
-    let lead: string[] = [];
-    // "Customize this screen" is routed to the Customize preview of the screen in view; the chat itself changes
-    // nothing. A message that Customize handed over is answered here, never sent back.
-    const panel = handed ? undefined : panelToCustomize(text);
-    if (!handed && (panel || isCustomizeRequest(text))) {
-      const target = panel ? undefined : dashboard.customizeTarget(about);
-      let answer = CUSTOMIZE_WHICH;
-      let workspace: string | undefined;
-      // The web app's panels and browser tabs have no Customize control, so a preview there could not be saved or discarded.
-      if (panel) {
-        answer = '';
-        failures.push({ failure: panelNotCustomizable(panel.title) });
-      } else if (target && BROWSER_TABS.includes(target)) {
-        answer = '';
-        failures.push({ failure: tabNotCustomizable(dashboard.customizeTitle(target)) });
-      } else if (target) {
-        const title = dashboard.customizeTitle(target);
-        dashboard.openCustomize(target);
-        if (BARE_CUSTOMIZE.test(text.trim())) answer = `Say what should change on the ${title} screen, in the field of its Customize control.`;
-        else {
-          store.setChatStep(`Customizing the ${title} screen`);
-          const result = await untilStopped(customize(context, target, text, 'chat'), signal);
-          const previewed = dashboard.isCustomizePreview(target);
-          const preview = previewed ? `Here is a preview on the ${title} screen. Save, Try again or Discard it there; nothing is saved until you press Save.` : '';
-          if (result.failure) failures.push({ failure: result.failure });
-          carried = failures.length;
-          workspace = result.workspace;
-          if (workspace === undefined) answer = [preview, ...(result.notes ?? [])].filter(Boolean).join(' ');
-          else {
-            asked = workspace;
-            lead = [preview, ...(result.notes ?? [])].filter(Boolean);
-            // With nothing to preview, the field that was just opened has no use.
-            if (!previewed) dashboard.discardCustomize();
-          }
-        }
-      }
-      if (signal.aborted) throw new Error(CHAT_STOPPED);
-      // A change of the workspace is proposed by the answer below.
-      if (workspace === undefined) {
-        const shown = [answer, ...failures.map(({ failure }) => failure.text)].filter(Boolean).join('\n\n');
-        store.addChatMessage({ role: 'assistant', text: shown, time: new Date().toISOString() });
-        // The browser shows a failure in the chat only; the command line reads the whole answer from the status line.
-        dashboard.status(store.origin ? shown : answer);
-        logFailures();
-        return;
-      }
+    // A request to customize a screen or a panel is answered without a model call. A message that Customize handed
+    // over is answered by the model.
+    if (!handed && isCustomizeRequest(text)) {
+      store.addChatMessage({ role: 'assistant', text: NO_CUSTOMIZE, time: new Date().toISOString() });
+      dashboard.status(NO_CUSTOMIZE);
+      return;
     }
     // What was read for this message only: it grows over the calls and is never kept in the conversation.
     const results: LookupResult[] = [];
@@ -713,7 +662,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
     const saved = dashboard.savedScreenNames();
     for (let call = 1; call <= MAX_CALLS; call++) {
       const last = call === MAX_CALLS;
-      const request = { ...chatPrompt(digest, window, asked, results.length > 0 ? renderLookupsBlock(results) : '', last, saved, about, textOnly), schema: textOnly ? CHAT_TEXT_SCHEMA : CHAT_SCHEMA };
+      const request = { ...chatPrompt(digest, window, text,results.length > 0 ? renderLookupsBlock(results) : '', last, saved, about, textOnly), schema: textOnly ? CHAT_TEXT_SCHEMA : CHAT_SCHEMA };
       // Each call is its own trace. No spec is passed anywhere: the call counts against no spec's budget. Under
       // AGENT_MUT_TRACE_CONTENT=metadata the prompt, and so every lookup result, is left out of the trace.
       const metadata: Record<string, string> = looked.length > 0 ? { lookups: JSON.stringify(looked) } : {};
@@ -777,7 +726,7 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
       // The reply names the screen; a line is added when the model did not.
       if (!reply.toLowerCase().includes(savedScreen.name.toLowerCase())) openedLine = `Opened the saved screen "${savedScreen.name}".`;
     }
-    const answered = [...lead, reply, openedLine].filter(Boolean).join('\n\n');
+    const answered = [reply, openedLine].filter(Boolean).join('\n\n');
     const shown = [answered, ...failures.map(({ failure }) => failure.text)].filter(Boolean).join('\n\n');
     const opens = savedScreen && refusal === undefined ? savedScreen : undefined;
     // Proposals are only kept: nothing is created until a person adds one.
@@ -822,9 +771,9 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
         : stage === 'model'
           ? modelFailure({ outcome: 'nothing' }, error)
           : unexpectedFailure({ outcome: 'unknown' });
-    // The failure is the chat's answer. What had failed before it (a refused Customize change) is shown with it.
-    // What was found in an answer that is rejected here is not: nothing of that answer was kept or proposed.
-    if (stage === 'model') failures.length = carried;
+    // The failure is the chat's answer. What was found in an answer that is rejected here is not shown with it:
+    // nothing of that answer was kept or proposed.
+    if (stage === 'model') failures.length = 0;
     failures.push({ failure, detail: error });
     store.addChatMessage({ role: 'assistant', text: failures.map((one) => one.failure.text).join('\n\n'), time: new Date().toISOString(), failed: true });
     // Of a handed message that has no answer yet, Customize writes the Activity line.

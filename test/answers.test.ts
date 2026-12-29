@@ -117,8 +117,7 @@ test('clicking a marked card opens a form with one box per question', async () =
   assert.equal((pickers[1]!.options as unknown[]).length, 3);
 
   const buttons = components.filter((c) => c.component === 'Button').map((c) => (c.action as { event: { name: string } }).event.name);
-  // The last one is the Customize control that every panel has.
-  assert.deepEqual(buttons, ['spec.answer', 'spec.edit', 'spec.clear', 'screens.customize']);
+  assert.deepEqual(buttons, ['spec.answer', 'spec.edit', 'spec.clear']);
   assert.ok(components.some((c) => c.component === 'Text' && String(c.text).includes('Asked by spec-writer on 2026-12-13')));
 });
 

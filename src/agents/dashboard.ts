@@ -1066,28 +1066,6 @@ export class Dashboard {
     return this.contextRemoved.has(windowId) ? '' : (this.chatContext(named)?.label ?? '');
   }
 
-  /**
-   * The id of the screen "here" means for Customize: the saved screen opened last when one is open, else the tab. Undefined
-   * without a context (no tab known, or the chip removed).
-   */
-  customizeTarget(about: ChatAbout | undefined): string | undefined {
-    if (!about?.tab) return undefined;
-    for (const [surface, shown] of [...this.shownScreens].reverse()) {
-      if ('saved' in shown && this.surfaces.has(surface)) return `${SAVED_PREFIX}${shown.saved}`;
-    }
-    return CUSTOM_TABS.find((candidate) => candidate.title === about.tab)?.id;
-  }
-
-  /** Whether the changes of `screen` are previewed now (Save, Try again and Discard are shown on it). */
-  isCustomizePreview(screen: string): boolean {
-    return this.customizing?.screen === screen && this.customizing.stage === 'preview';
-  }
-
-  /** The title of a screen that Customize can work on, for the chat's reply. */
-  customizeTitle(screen: string): string {
-    return this.customScreen(screen).title;
-  }
-
   // The chat's saved screens: the name prompt of an answer's Save screen, and the three suggestions.
 
   /** Asks for the name of the screen of message `message`, in the chat panel. */

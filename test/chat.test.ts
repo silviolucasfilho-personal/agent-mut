@@ -8,7 +8,7 @@ import type { SurfaceView } from '../src/a2ui/markdown.ts';
 import type { ServerMessage } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { ASSISTANT_SCHEMA, SCREEN_ACTIONS, assistantSystem, screenRefused, screenRules } from '../src/agents/actions/assistant.ts';
-import { CHAT_STOPPED, CHAT_SYSTEM, LAST_CALL, NOTHING_TO_RETRY, NOT_A_CHANGE, PROPOSAL_BODY, SCREEN_SIZE, conversationWindow, describeOperation, normalizeProposals, normalizeScreen, workspaceDigest } from '../src/agents/chat.ts';
+import { CHAT_STOPPED, CHAT_SYSTEM, LAST_CALL, NOTHING_TO_RETRY, NOT_A_CHANGE, NO_CUSTOMIZE, PROPOSAL_BODY, SCREEN_SIZE, conversationWindow, describeOperation, normalizeProposals, normalizeScreen, workspaceDigest } from '../src/agents/chat.ts';
 import { invalidScreen, missingItem, modelTimeout, modelUnavailable, refusedRequest, unexpectedFailure, unreadableAnswer } from '../src/core/failures.ts';
 import { readLookup } from '../src/agents/chat-lookups.ts';
 import { appComponents } from '../src/agents/views/app.ts';
@@ -229,30 +229,17 @@ test('each failure of a model call answers with its message, without the raw err
   }
 });
 
-test('a refused Customize request typed in the chat answers with the reason and next step, which a later reply does not replace', async () => {
-  const llm = new FakeLlm([{ changes: [{ op: 'hide', target: 'nowhere' }] }, { reply: 'Later.' }]);
+test('a Customize request typed in the chat is answered without a model call, which a later reply does not replace', async () => {
+  const llm = new FakeLlm([{ reply: 'Later.' }]);
   const { store, surfaces, act } = workspace({ llm });
   await act('chat.context', { tab: 'Screens' });
   await act('chat.send', { text: 'hide the help here' });
-  const refusal = store.chatMessages()[1]!.text;
-  assert.match(refusal, /^The request was refused\. .+ Nothing was changed\. Check what you asked for and try again\.$/);
-  assert.doesNotMatch(refusal, /status line/);
-  assert.equal(statusOf(surfaces), '');
-  assert.deepEqual(logged(store), [refusal]);
+  assert.equal(llm.requests.length, 0);
+  assert.equal(statusOf(surfaces), NO_CUSTOMIZE);
+  assert.deepEqual(logged(store), []);
+  assert.equal(store.chatBusy, false);
   await act('chat.send', { text: 'What is blocked?' });
-  assert.deepEqual(store.chatMessages().map((m) => m.text).slice(1), [refusal, 'What is blocked?', 'Later.']);
-});
-
-test('a Customize request typed in the chat that is applied in part answers with the preview and what was left out', async () => {
-  const llm = new FakeLlm([{ changes: [{ op: 'hide', target: 'screens_intro' }, { op: 'hide', target: 'nowhere' }] }]);
-  const { store, surfaces, act } = workspace({ llm });
-  await act('chat.context', { tab: 'Screens' });
-  await act('chat.send', { text: 'hide the help here' });
-  const [preview, failure] = store.chatMessages()[1]!.text.split('\n\n');
-  assert.match(preview!, /^Here is a preview on the Screens screen\./);
-  assert.match(failure!, /^Part of the request was not made\. .+ The other changes are previewed and not saved, and 1 change was left out\. Ask again for the rest\.$/);
-  assert.equal(statusOf(surfaces), preview);
-  assert.deepEqual(logged(store), [failure]);
+  assert.deepEqual(store.chatMessages().map((m) => m.text).slice(1), [NO_CUSTOMIZE, 'What is blocked?', 'Later.']);
 });
 
 test('an answer with usable and unusable operations proposes the usable ones and says how many were left out', async () => {

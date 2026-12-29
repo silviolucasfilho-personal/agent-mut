@@ -560,7 +560,7 @@ test('Customize on a saved screen previews, Save overwrites it, it has no Reset,
   const surfaceId = space.surfaces.ids().find((id) => id.startsWith('gen_'))!;
   const screen = `saved-${entry.id}`;
   const key = `sys_saved_${entry.id.replace(/-/g, '_')}_customize`;
-  assert.ok(byId(viewOf(space.surfaces, surfaceId), `${key}_open`));
+  assert.equal(byId(viewOf(space.surfaces, surfaceId), `${key}_open`), undefined);
   assert.equal(JSON.stringify(viewOf(space.surfaces, surfaceId)).includes('_reset'), false);
 
   // The control that agent-mut added may send the Customize actions; a button of the model's may not.

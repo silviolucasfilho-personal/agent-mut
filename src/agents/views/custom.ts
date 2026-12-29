@@ -30,26 +30,6 @@ export const CUSTOM_TABS: ReadonlyArray<CustomScreen> = ['Board', 'Flow', 'Agent
   (title) => ({ id: title.toLowerCase(), root: `${title.toLowerCase()}_tab`, title, kind: 'tab' as const }),
 );
 
-/**
- * The tabs that the web app draws as browser components (web/shell.js): they have no Customize button there and no
- * customization applies to them there. The app surface still has both, for `agent-mut render`.
- */
-export const BROWSER_TABS: readonly string[] = ['board', 'dependencies', 'archived', 'flow', 'agents', 'activity', 'steps', 'insights', 'files'];
-
-/**
- * The panels that the web app draws as browser components (web/panels.js), by the id of their customization, each with
- * its title: they have no Customize button there, and the chat refuses a request to customize one.
- */
-export const BROWSER_PANELS: ReadonlyArray<{ id: string; title: string }> = [
-  { id: 'chat', title: 'Chat' },
-  { id: 'settings', title: 'Settings' },
-  { id: 'health', title: 'Health' },
-  { id: 'langfuse', title: 'Langfuse' },
-  { id: 'run-report', title: 'Run report' },
-  { id: 'trace-tree', title: 'Trace tree' },
-  { id: 'spec-editor', title: 'Spec' },
-];
-
 /** The prefix of the ids of a saved screen's customization: `saved-<file id>`. */
 export const SAVED_PREFIX = 'saved-';
 /** Component ids allow only letters, digits and `_`: the ids of the controls of a screen use its id with `-` as `_`. */
@@ -123,17 +103,18 @@ export const NOT_APPLIED = 'Not applied';
 export const previewText = (skipped: number): string =>
   `${PREVIEW_BANNER}${skipped === 0 ? '' : ` · ${skipped} ${skipped === 1 ? 'change' : 'changes'} could not be applied`}`;
 
-/** The Customize control of a tab: the button, the request field, or the preview banner with Save, Try again and Discard. */
+/**
+ * The request field of a screen that is being customized, or its preview banner with Save, Try again and Discard;
+ * nothing for any other screen.
+ */
 function customizeRow(tab: { id: string }, session: CustomizeSession | undefined): Component[] {
+  if (session?.screen !== tab.id) return [];
   const ui = new Builder('sys');
   const id = `sys_${keyOf(tab)}_customize`;
   const label = (name: string, words: string): string => ui.add('Text', { text: words }, `${id}_${name}_label`);
   const button = (name: string, words: string, action: ReturnType<typeof event>, variant: string): string =>
     ui.add('Button', { child: label(name, words), action, variant }, `${id}_${name}`);
-  const mine = session?.screen === tab.id ? session : undefined;
-  if (!mine) {
-    ui.row([button('open', 'Customize', event('screens.customize', { screen: tab.id }), 'borderless')], { align: 'center' }, id);
-  } else if (mine.stage === 'ask') {
+  if (session.stage === 'ask') {
     ui.row(
       [
         ui.add('TextField', { label: REQUEST_LABEL, placeholder: 'For example: hide the iteration row', value: bind('/customize/request') }, `${id}_request`),
@@ -154,24 +135,24 @@ function customizeRow(tab: { id: string }, session: CustomizeSession | undefined
       { align: 'center' },
       `${id}_actions`,
     );
-    const lines = mine.lines.map((line, position) => ui.add('Text', { text: line, plain: true }, `${id}_line_${position + 1}`));
-    if (mine.notApplied.length > 0) {
+    const lines = session.lines.map((line, position) => ui.add('Text', { text: line, plain: true }, `${id}_line_${position + 1}`));
+    if (session.notApplied.length > 0) {
       lines.push(ui.add('Text', { text: NOT_APPLIED, variant: 'h5', plain: true }, `${id}_not_applied`));
-      lines.push(...mine.notApplied.map((reason, position) => ui.add('Text', { text: reason, plain: true }, `${id}_not_applied_${position + 1}`)));
+      lines.push(...session.notApplied.map((reason, position) => ui.add('Text', { text: reason, plain: true }, `${id}_not_applied_${position + 1}`)));
     }
-    const body = ui.column([ui.add('Text', { text: previewText(mine.skipped), variant: 'h5', plain: true }, `${id}_banner`), ...lines, actions], {}, `${id}_body`);
+    const body = ui.column([ui.add('Text', { text: previewText(session.skipped), variant: 'h5', plain: true }, `${id}_banner`), ...lines, actions], {}, `${id}_body`);
     ui.add('Card', { child: body }, id);
   }
   return ui.components;
 }
 
-/** `control` (the Customize row or preview card of a screen) with the answer directly under it, as one component, last. */
+/** `control` (the request field or preview card of a screen, when there is one) with the answer directly under it, as one component, last. */
 function withReply(tab: { id: string }, control: Component[], reply: CustomizeReply): Component[] {
   const ui = new Builder('sys');
   const id = `sys_${keyOf(tab)}_customize`;
   const under = [ui.add('Text', { text: reply.text, plain: true }, `${id}_answer`)];
   if (reply.chat) under.push(ui.add('Button', { child: ui.add('Text', { text: OPEN_CHAT_LABEL }, `${id}_chat_label`), action: event('chat.open'), variant: 'borderless' }, `${id}_chat`));
-  ui.column([control.at(-1)!.id, ...under], { align: 'start' }, `${id}_box`);
+  ui.column([...control.slice(-1).map((component) => component.id), ...under], { align: 'start' }, `${id}_box`);
   return [...control, ...ui.components];
 }
 
@@ -244,7 +225,7 @@ export function bindViews(components: Component[], changes: Change[], root: stri
 
 /**
  * `components` (the default components of one screen) with its stored customization applied, the previewed changes on
- * top of them, and the Customize control: first in a tab, last in a modal or a saved screen, so that what a modal
+ * top of them, and the request field or preview of a session: first in a tab, last in a modal or a saved screen, so that what a modal
  * starts with stays. `confirming` is the screen whose Reset waits for a confirmation; `session` the screen that is being
  * customized. `showAll` holds the lists that show their full data for now (kept in memory, never stored). Nothing here
  * throws: a customization that fails any check leaves the screen as it was.
@@ -317,13 +298,13 @@ export function customizeScreen(
   const row = customizeRow(screen, reply?.leftOut && session ? { ...session, notApplied: [] } : session);
   const control = reply ? withReply(screen, row, reply) : row;
   rows.push(...control);
-  ids.push(control[control.length - 1]!.id);
+  ids.push(...control.slice(-1).map((component) => component.id));
   const own = children.map(String);
   const withRows = { ...top, children: screen.kind === 'tab' ? [...ids, ...own] : [...own, ...ids] };
   return result.map((component) => (component === top ? withRows : component)).concat(rows);
 }
 
-/** `components` (the default app surface) with the customization of every tab applied, and the Customize control in each. */
+/** `components` (the default app surface) with the customization of every tab applied. */
 export function customizeApp(components: Component[], views: ViewStore, confirming?: string, session?: CustomizeSession, showAll: ReadonlySet<string> = new Set(), replies?: ReadonlyMap<string, CustomizeReply>): Component[] {
   return CUSTOM_TABS.reduce((result, tab) => customizeScreen(result, views, tab, confirming, session, showAll, replies), components);
 }
