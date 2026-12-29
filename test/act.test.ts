@@ -44,33 +44,24 @@ async function listen(t: TestContext, server: ReturnType<typeof createServer>): 
   return address.port;
 }
 
-/** A workspace that answers `act` as `play` says: what goes on the stream, and in the answer to the request. */
-async function fake(t: TestContext, dir: string, play: (id: string, stream: ServerResponse, response: ServerResponse) => void): Promise<number> {
-  let stream: ServerResponse | undefined;
+/** A workspace that answers an action as `play` says. */
+async function fake(t: TestContext, dir: string, play: (response: ServerResponse) => void): Promise<number> {
   const server = createServer((request, response) => {
-    if (request.url === '/a2ui/snapshot') return void response.end(JSON.stringify({ project: dir, messages: [] }));
-    if (request.url === '/a2ui/stream') {
-      stream = response;
-      response.writeHead(200, { 'content-type': 'text/event-stream' });
-      return void response.write('retry: 1000\n\n');
-    }
-    let body = '';
-    request.on('data', (chunk) => (body += chunk));
-    request.on('end', () => play((JSON.parse(body) as { action: { id: string } }).action.id, stream!, response));
+    if (request.url === '/api/snapshot') return void response.end(JSON.stringify({ project: dir, messages: [] }));
+    request.resume();
+    request.on('end', () => play(response));
   });
   return await listen(t, server);
 }
 
 const report = (extra: object = {}): string => JSON.stringify({ status: null, running: 0, ...extra });
-const event = (id: string, applied: boolean, failure?: string): string => `data: ${JSON.stringify({ version: '1.0', actionResult: { id, applied, failure } })}\n\n`;
+/** The `result` of an answer: whether the action was applied and, if there is one, the message of its failure. */
+const result = (applied: boolean, failure?: string): object => ({ answered: true, result: { applied, failure } });
 const line = (text: string): string => `${text}\n`;
 
 test('act says that the connection was lost and the outcome is unknown when it drops before the result', async (t) => {
   const dir = tempProject();
-  const port = await fake(t, dir, (_id, stream, response) => {
-    stream.destroy();
-    response.destroy();
-  });
+  const port = await fake(t, dir, (response) => void response.destroy());
   const result = await cli(dir, port, ['act', 'spec.create', '{"title":"Login"}']);
   assert.equal(result.code, 1);
   assert.equal(result.stdout, '');
@@ -79,47 +70,42 @@ test('act says that the connection was lost and the outcome is unknown when it d
 
 test('act prints the unexpected failure when the run ends without a result', async (t) => {
   const dir = tempProject();
-  const port = await fake(t, dir, (_id, _stream, response) => void response.end(report()));
-  const result = await cli(dir, port, ['act', 'spec.create', '{"title":"Login"}']);
-  assert.equal(result.code, 1);
-  assert.equal(result.stdout, '');
-  assert.equal(result.stderr, line(unexpectedFailure({ outcome: 'unknown' }).text));
+  const port = await fake(t, dir, (response) => void response.end(report()));
+  const printed = await cli(dir, port, ['act', 'spec.create', '{"title":"Login"}']);
+  assert.equal(printed.code, 1);
+  assert.equal(printed.stdout, '');
+  assert.equal(printed.stderr, line(unexpectedFailure({ outcome: 'unknown' }).text));
 });
 
 test('act prints the unexpected failure when nothing was applied and no message says why', async (t) => {
   const dir = tempProject();
-  const port = await fake(t, dir, (id, stream, response) => {
-    response.end(report({ answered: true }));
-    stream.write(event(id, false));
-  });
-  const result = await cli(dir, port, ['act', 'spec.create', '{"title":"Login"}']);
-  assert.equal(result.code, 1);
-  assert.equal(result.stdout, '');
-  assert.equal(result.stderr, line(unexpectedFailure({ outcome: 'nothing' }).text));
+  const port = await fake(t, dir, (response) => void response.end(report(result(false))));
+  const printed = await cli(dir, port, ['act', 'spec.create', '{"title":"Login"}']);
+  assert.equal(printed.code, 1);
+  assert.equal(printed.stdout, '');
+  assert.equal(printed.stderr, line(unexpectedFailure({ outcome: 'nothing' }).text));
 });
 
-test('act waits for a result that comes after the answer, and does not report success before it', async (t) => {
+test('act waits for an answer that comes late, and does not report success before it', async (t) => {
   const dir = tempProject();
-  const port = await fake(t, dir, (id, stream, response) => {
-    response.end(report({ answered: true }));
-    setTimeout(() => stream.write(event(id, false, 'Refused late.')), 100);
+  const port = await fake(t, dir, (response) => {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.flushHeaders();
+    setTimeout(() => response.end(report(result(false, 'Refused late.'))), 100);
   });
-  const result = await cli(dir, port, ['act', 'spec.create', '{"title":"Login"}']);
-  assert.equal(result.code, 1);
-  assert.equal(result.stdout, '');
-  assert.equal(result.stderr, 'Refused late.\n');
+  const printed = await cli(dir, port, ['act', 'spec.create', '{"title":"Login"}']);
+  assert.equal(printed.code, 1);
+  assert.equal(printed.stdout, '');
+  assert.equal(printed.stderr, 'Refused late.\n');
 });
 
 test('act writes the message of a partial failure to stderr, the result to stdout, and exits 0', async (t) => {
   const dir = tempProject();
-  const port = await fake(t, dir, (id, stream, response) => {
-    stream.write(event(id, true, 'Part was left out.'));
-    response.end(report({ answered: true, status: 'Added one.' }));
-  });
-  const result = await cli(dir, port, ['act', 'spec.create', '{"title":"Login"}']);
-  assert.equal(result.code, 0, result.stderr);
-  assert.equal(result.stdout, 'Added one.\n');
-  assert.equal(result.stderr, 'Part was left out.\n');
+  const port = await fake(t, dir, (response) => void response.end(report({ ...result(true, 'Part was left out.'), status: 'Added one.' })));
+  const printed = await cli(dir, port, ['act', 'spec.create', '{"title":"Login"}']);
+  assert.equal(printed.code, 0, printed.stderr);
+  assert.equal(printed.stdout, 'Added one.\n');
+  assert.equal(printed.stderr, 'Part was left out.\n');
 });
 
 test('a failed action from the command line makes one Activity entry with the printed text', async (t) => {
@@ -314,7 +300,7 @@ test('project connect by a member reads as no permission, and who to ask goes to
 test('a partial failure exits 0 from the other commands too, with the message on stderr', async (t) => {
   const dir = tempProject();
   const partial = report({ status: 'Added one.', failure: 'Part was left out.', applied: true });
-  const port = await fake(t, dir, (_id, _stream, response) => void response.end(partial));
+  const port = await fake(t, dir, (response) => void response.end(partial));
   const commands: Array<[string[], string]> = [
     [['spec', 'new', 'Login'], 'Added one.\n'],
     [['sync'], 'Added one.\n'],
@@ -330,14 +316,14 @@ test('a partial failure exits 0 from the other commands too, with the message on
 
 test('a failure with nothing applied exits 1 from the other commands', async (t) => {
   const dir = tempProject();
-  const port = await fake(t, dir, (_id, _stream, response) => void response.end(report({ status: '⚠ Refused.', failure: 'Refused.', applied: false })));
+  const port = await fake(t, dir, (response) => void response.end(report({ status: '⚠ Refused.', failure: 'Refused.', applied: false })));
   assert.deepEqual(await cli(dir, port, ['sync']), { code: 1, stdout: '', stderr: 'Refused.\n' });
 });
 
 test('a non-2xx answer shows the message of the server, from act and from postAction', async (t) => {
   t.mock.method(process.stderr, 'write', () => true);
   const dir = tempProject();
-  const port = await fake(t, dir, (_id, _stream, response) => {
+  const port = await fake(t, dir, (response) => {
     response.writeHead(500, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ error: 'The workspace is closing.' }));
   });

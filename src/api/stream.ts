@@ -89,6 +89,11 @@ export class StateStream {
     this.pollMs = pollMs;
   }
 
+  /** Whether a page is connected. */
+  get watched(): boolean {
+    return this.clients.size > 0;
+  }
+
   add(response: ServerResponse): void {
     // A request that arrives while the server is stopping.
     if (this.closed) {

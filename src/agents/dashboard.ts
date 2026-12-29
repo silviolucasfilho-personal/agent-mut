@@ -15,6 +15,7 @@ import { DEFAULT_TRACE_LIMIT, TRACES_UNREADABLE, noSuchTrace, panelReadFailure }
 import type { IssueTraceRow, QuietRead, TraceReads, TreeNode } from '../langfuse-commands.ts';
 import { effectiveAssistant } from './assistant-setting.ts';
 import { DEFAULT_HARNESS } from './harness.ts';
+import type { OpenState } from './open-state.ts';
 import { appComponents } from './views/app.ts';
 import { NO_FILES, answerState, chatPanelState, clockTime, specState } from './views/state.ts';
 import type { ChatPanelState, TracesState } from './views/state.ts';
@@ -150,6 +151,8 @@ const filesData = (part: JsonObject = {}): JsonObject => ({ rows: [], empty: '',
 export class Dashboard {
   private readonly store: Store;
   private readonly surfaces: Surfaces;
+  /** What is open, as plain state: read from here; written through the surfaces, which keep their data in it. */
+  private readonly state: OpenState;
   private readonly info: string;
   private pending = new Set<ChangeKind>();
   private editing: { id: string; updatedAt: string; running: boolean } | undefined;
@@ -220,6 +223,7 @@ export class Dashboard {
   constructor(store: Store, surfaces: Surfaces, info: string) {
     this.store = store;
     this.surfaces = surfaces;
+    this.state = surfaces.state;
     this.info = info;
     this.views = new ViewStore(viewsDir(store.dir), (message) => store.log('views', message));
     // Every modal and saved screen goes through its customization when it is shown; the app surface does in `appComponents`.
@@ -322,7 +326,7 @@ export class Dashboard {
 
   /** The form that "Draft with the model", a save or `agent.edit` filled last; null before the app is there. */
   agentDraft(): Json {
-    return (this.surfaces.data(APP_SURFACE) as { agentDraft?: Json } | undefined)?.agentDraft ?? null;
+    return (this.state.data(APP_SURFACE) as { agentDraft?: Json } | undefined)?.agentDraft ?? null;
   }
 
   /** Told which areas of the JSON API changed in memory only; the server sets it for the state stream. */
@@ -330,13 +334,13 @@ export class Dashboard {
 
   /** What the header of the app holds only in this process: the status line, screen generations and running actions. */
   headerData(): { status: string; generating: number; pendingActions: Array<{ id: number; name: string; startedAt: number }> } {
-    const data = (this.surfaces.data(APP_SURFACE) ?? {}) as { status?: string };
+    const data = (this.state.data(APP_SURFACE) ?? {}) as { status?: string };
     return { status: data.status ?? '', generating: this.generating, pendingActions: [...this.actions.values()] };
   }
 
   /** Empties the status line when it still holds one of `texts`: progress that no longer holds. */
   clearStatus(...texts: string[]): void {
-    const { status } = (this.surfaces.data(APP_SURFACE) ?? {}) as { status?: string };
+    const { status } = (this.state.data(APP_SURFACE) ?? {}) as { status?: string };
     if (status !== undefined && texts.includes(status)) this.status('');
   }
 
@@ -517,7 +521,7 @@ export class Dashboard {
 
   /** Selects a node of the open trace tree (the `Tree`'s action) and shows its detail beside the tree. */
   selectTraceNode(id: string): void {
-    const data = this.surfaces.data(TRACE_TREE_SURFACE) as { trace?: { nodes?: TreeNode[] } } | undefined;
+    const data = this.state.data(TRACE_TREE_SURFACE) as { trace?: { nodes?: TreeNode[] } } | undefined;
     if (!data) throw new Refusal('The trace tree is not open.');
     const find = (nodes: TreeNode[]): TreeNode | undefined => {
       for (const node of nodes) {
@@ -558,7 +562,12 @@ export class Dashboard {
 
   /** What the Langfuse panel holds; undefined while it is not open. */
   langfusePanel(): JsonObject | undefined {
-    return this.surfaces.has(LANGFUSE_SURFACE) ? (this.surfaces.data(LANGFUSE_SURFACE) as JsonObject) : undefined;
+    return this.state.data(LANGFUSE_SURFACE) as JsonObject | undefined;
+  }
+
+  /** Whether the server's copy of the panel `id` is open. */
+  isOpen(id: string): boolean {
+    return this.state.has(id);
   }
 
   /** Starts a read of `kind`: the answer of an earlier one is dropped from now on. Returns the number of the read. */
@@ -642,7 +651,7 @@ export class Dashboard {
 
   /** The spec that is open in the editor. */
   get editingSpec(): string | undefined {
-    return this.editing && this.surfaces.has(EDITOR_SURFACE) ? this.editing.id : undefined;
+    return this.editing && this.state.has(EDITOR_SURFACE) ? this.editing.id : undefined;
   }
 
   setAppData(path: string, value: Json): void {
@@ -652,7 +661,7 @@ export class Dashboard {
 
   /** The spec whose answer form is open. */
   get answeringSpec(): string | undefined {
-    return this.answering && this.surfaces.has(ANSWER_SURFACE) ? this.answering : undefined;
+    return this.answering && this.state.has(ANSWER_SURFACE) ? this.answering : undefined;
   }
 
   // What `agent-mut render` is told of this process (`src/markdown/interface.ts`)
@@ -662,7 +671,7 @@ export class Dashboard {
    * were opened, without their customizations. Generated screens and the screens of agents are not among them.
    */
   held(): HeldInterface {
-    const app = this.surfaces.data(APP_SURFACE) as unknown as {
+    const app = this.state.data(APP_SURFACE) as unknown as {
       info: string;
       autoSync: string;
       healthLabel: string;
@@ -692,13 +701,13 @@ export class Dashboard {
       files: open
         ? { path: open.path, error: files.error, ...(read ? { content: read.content } : {}) }
         : { files: files.rows.map((row) => row.path), empty: files.empty, error: files.error },
-      panels: this.surfaces.ids().flatMap((id) => this.heldPanel(id) ?? []),
+      panels: this.state.ids().flatMap((id) => this.heldPanel(id) ?? []),
     };
   }
 
   /** The panel of a surface with what it holds; undefined for a surface that is not a panel. */
   private heldPanel(surfaceId: string): PanelState | undefined {
-    const data = this.surfaces.data(surfaceId) as unknown;
+    const data = this.state.data(surfaceId) as unknown;
     switch (surfaceId) {
       case EDITOR_SURFACE: {
         const spec = this.editing && this.store.getSpec(this.editing.id);
@@ -1162,8 +1171,8 @@ export class Dashboard {
    * it still holds that text: what was typed after the message was sent is never lost.
    */
   clearChatInput(sent?: string): void {
-    if (!this.surfaces.has(CHAT_SURFACE)) return;
-    const held = (this.surfaces.data(CHAT_SURFACE) as { input?: unknown } | undefined)?.input;
+    if (!this.state.has(CHAT_SURFACE)) return;
+    const held = (this.state.data(CHAT_SURFACE) as { input?: unknown } | undefined)?.input;
     if (sent !== undefined && typeof held === 'string' && held.trim() !== sent) return;
     this.surfaces.setData(CHAT_SURFACE, '/input', '');
   }
