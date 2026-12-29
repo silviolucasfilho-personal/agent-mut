@@ -1,17 +1,16 @@
 // A stored view of the Flow tab is not applied, and a request that names only some columns or rules keeps the others.
-// Requests are built as the browser builds them, from the button's action context and the surface's data.
+// Requests are built as the browser builds them: every column and every rule row, from what the store holds.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { renderMarkdown, resolveRefs, surfacesOf } from '../src/a2ui/markdown.ts';
-import type { Component, Json } from '../src/a2ui/protocol.ts';
-import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { movedColumns } from '../src/agents/actions/flow.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
+import { flowData } from '../src/agents/views/data.ts';
 import type { Column } from '../src/core/flow.ts';
 import { Store } from '../src/core/store.ts';
 import { settle, tempProject, workspace } from './helpers.ts';
 import { writeCustomization } from './owner-files.ts';
+import { written } from './written.ts';
 
 const dataChange = (view: Record<string, unknown>, target: string) => ({ op: 'data', target, prop: 'children', view });
 const titled = (...titles: string[]): Record<string, unknown> => ({ filter: { field: 'title', op: 'in', value: titles } });
@@ -46,32 +45,37 @@ async function flowSpace(columns: Column[], changes: unknown[]) {
   return { ...space, before, places, placedBefore: places() };
 }
 
-const appOf = (surfaces: Surfaces) => surfacesOf(surfaces.snapshot()).find((view) => view.surfaceId === APP_SURFACE)!;
-const component = (surfaces: Surfaces, id: string): Component | undefined => appOf(surfaces).components.find((one) => one.id === id);
-type FlowModel = { columns: Array<{ id: string; upOff: string; downOff: string }>; shown: string[]; order: number[] };
-const flowOf = (surfaces: Surfaces): FlowModel => (appOf(surfaces).dataModel as unknown as { flow: FlowModel }).flow;
-const linesOf = (surfaces: Surfaces): unknown => (appOf(surfaces).dataModel as unknown as { viewLines?: unknown }).viewLines;
+type Space = Awaited<ReturnType<typeof flowSpace>>;
 
-/**
- * Presses a button: its action with the context resolved against the data, in the row of `column` for a row's button.
- * `sent` replaces parts of that context.
- */
-async function press(space: Awaited<ReturnType<typeof flowSpace>>, button: string, column?: string, sent: Record<string, unknown> = {}): Promise<void> {
-  const view = appOf(space.surfaces);
-  const { event } = component(space.surfaces, button)!.action as { event: { name: string; context: Json } };
-  const scope = column === undefined ? '' : `/flow/columns/${flowOf(space.surfaces).columns.findIndex((row) => row.id === column)}`;
-  await space.act(event.name, { ...(resolveRefs(event.context, view.dataModel, scope) as Record<string, unknown>), ...sent });
+const flowTab = (space: Space): string => written(space, APP_SURFACE, { tab: 'Flow', actions: true });
+/** The titles of the columns that the Flow tab draws, in its order. */
+const drawn = (space: Space): string[] => [...flowTab(space).matchAll(/\*\*Column:\*\* (\w+)/g)].map((match) => match[1]!);
+
+/** Every column as the buttons of the Flow tab send it. */
+const columnsSent = (space: Space): unknown[] =>
+  space.store.flow.columns.map((column) => ({
+    id: column.id,
+    title: column.title,
+    agentSel: [column.agent ?? 'none'],
+    wip: String(column.wipLimit ?? ''),
+    closes: column.closes === true,
+    criticSel: [...(column.critics ?? [])],
+    criticRoundsText: String(column.criticRounds ?? ''),
+  }));
+
+/** Presses a button of the columns; `sent` adds to what it sends or replaces parts of it. */
+async function press(space: Space, action: string, sent: Record<string, unknown> = {}): Promise<void> {
+  await space.act(action, { fromTab: true, columns: columnsSent(space), ...sent });
   await settle();
 }
 
 const ids = (columns: Column[]): string[] => columns.map((column) => column.id);
+const titles = (columns: Column[]): string[] => columns.map((column) => column.title);
 
 test('a stored filter hides no column, and Save flow changes no column, setting or place of a spec', async () => {
   const space = await flowSpace(EIGHT, [dataChange(HALF, 'flow_list')]);
-  assert.deepEqual(flowOf(space.surfaces).shown, ids(EIGHT));
-  assert.deepEqual(flowOf(space.surfaces).order, [0, 1, 2, 3, 4, 5, 6, 7]);
-  assert.equal(linesOf(space.surfaces), undefined);
-  await press(space, 'flow_save_button');
+  assert.deepEqual(drawn(space), titles(EIGHT));
+  await press(space, 'flow.save');
   assert.deepEqual(space.store.flow.columns, space.before);
   assert.deepEqual(space.places(), space.placedBefore);
 });
@@ -79,15 +83,15 @@ test('a stored filter hides no column, and Save flow changes no column, setting 
 test('stored filters on the agent of a column hide none', async () => {
   for (const op of ['exists', 'empty'] as const) {
     const space = await flowSpace(EIGHT, [dataChange({ filter: { field: 'agent', op } }, 'flow_list')]);
-    assert.deepEqual(flowOf(space.surfaces).shown, ids(EIGHT), op);
+    assert.deepEqual(drawn(space), titles(EIGHT), op);
   }
 });
 
 test('a stored limit and sort change nothing that is shown, and Save flow keeps the saved order', async () => {
   for (const view of [{ limit: 2 }, { sort: [{ field: 'title', direction: 'desc' as const }], limit: 3 }]) {
     const space = await flowSpace(EIGHT, [dataChange(view, 'flow_list')]);
-    assert.deepEqual(flowOf(space.surfaces).shown, ids(EIGHT));
-    await press(space, 'flow_save_button');
+    assert.deepEqual(drawn(space), titles(EIGHT));
+    await press(space, 'flow.save');
     assert.deepEqual(space.store.flow.columns, space.before);
     assert.deepEqual(space.places(), space.placedBefore);
   }
@@ -96,13 +100,12 @@ test('a stored limit and sort change nothing that is shown, and Save flow keeps 
 test('Add column and Remove with a stored view make only their own change', async () => {
   for (const view of [HALF, { limit: 3 }, { sort: [{ field: 'title', direction: 'desc' as const }] }]) {
     const space = await flowSpace(EIGHT, [dataChange(view, 'flow_list')]);
-    space.surfaces.setData(APP_SURFACE, '/flow/newTitle', 'New');
-    await press(space, 'flow_add_button');
+    await press(space, 'flow.add', { title: 'New' });
     // At the end.
     assert.deepEqual(ids(space.store.flow.columns), [...ids(space.before), 'new']);
     assert.deepEqual(space.store.flow.columns.slice(0, -1), space.before);
 
-    await press(space, 'flow_column_remove', 'b');
+    await press(space, 'flow.remove', { id: 'b' });
     assert.deepEqual(space.store.flow.columns.slice(0, -1), space.before.filter((column) => column.id !== 'b'));
     // The fallback column is the first one.
     assert.deepEqual(space.places(), { ...space.placedBefore, 'In B': 'a' });
@@ -111,19 +114,19 @@ test('Add column and Remove with a stored view make only their own change', asyn
 
 test('↑ and ↓ move a column past the nearest one the request names as shown, else one step', async () => {
   const up = await flowSpace(FOUR, []);
-  await press(up, 'flow_column_up', 'd', { shown: ['a', 'd'] });
+  await press(up, 'flow.up', { id: 'd', shown: ['a', 'd'] });
   assert.deepEqual(ids(up.store.flow.columns), ['d', 'a', 'b', 'c']);
   assert.deepEqual(up.places(), up.placedBefore);
 
   const down = await flowSpace(FOUR, []);
-  await press(down, 'flow_column_down', 'a', { shown: ['a', 'd'] });
+  await press(down, 'flow.down', { id: 'a', shown: ['a', 'd'] });
   assert.deepEqual(ids(down.store.flow.columns), ['b', 'c', 'd', 'a']);
 
   // A stored view names nothing: it is one step.
   const plain = await flowSpace(FOUR, [dataChange(titled('A', 'D'), 'flow_list')]);
-  await press(plain, 'flow_column_up', 'c');
+  await press(plain, 'flow.up', { id: 'c' });
   assert.deepEqual(ids(plain.store.flow.columns), ['a', 'c', 'b', 'd']);
-  await press(plain, 'flow_column_down', 'c');
+  await press(plain, 'flow.down', { id: 'c' });
   assert.deepEqual(ids(plain.store.flow.columns), ['a', 'b', 'c', 'd']);
 });
 
@@ -134,10 +137,10 @@ test('↑ and ↓ are refused, and change nothing, when a flow rule forbids the 
   // The critic of B is no longer marked as one.
   space.store.saveAgent({ name: 'judge', description: 'Criticizes.', instructions: 'Judge it.', tools: ['read'], dirty: true });
   await settle();
-  for (const [button, column] of [['flow_column_up', 'd'], ['flow_column_down', 'a']] as const) {
+  for (const [action, id] of [['flow.up', 'd'], ['flow.down', 'a']] as const) {
     space.dashboard.status('');
-    await press(space, button, column);
-    assert.match((appOf(space.surfaces).dataModel as unknown as { status: string }).status, /is not a critic/);
+    await press(space, action, { id });
+    assert.match(space.dashboard.held().status, /is not a critic/);
     assert.deepEqual(space.store.flow.columns, space.before);
     assert.deepEqual(space.places(), space.placedBefore);
   }
@@ -152,19 +155,20 @@ test('movedColumns has nothing to do without a shown column that way', () => {
 
 test('↑ is off on the first column and ↓ on the last, also with a stored sort, which the tab does not show', async () => {
   const sorted = await flowSpace(EIGHT, [dataChange({ sort: [{ field: 'title', direction: 'desc' }] }, 'flow_list')]);
-  const off = (prop: 'upOff' | 'downOff'): string[] => flowOf(sorted.surfaces).columns.filter((row) => row[prop] === 'off').map((row) => row.id);
-  assert.deepEqual([off('upOff'), off('downOff')], [['a'], ['h']]);
-  const { markdown } = renderMarkdown(appOf(sorted.surfaces), { tab: 'Flow', actions: true });
-  assert.match(markdown, /\[↑ \(disabled\)\]/);
-  assert.ok(markdown.indexOf('**Column:** A') < markdown.indexOf('**Column:** H'), 'drawn in the order of the flow');
+  const markdown = flowTab(sorted);
+  assert.deepEqual(drawn(sorted), titles(EIGHT), 'drawn in the order of the flow');
+  const at = (text: string): number => markdown.indexOf(text);
+  assert.equal(markdown.match(/\[↑ \(disabled\)\]/g)?.length, 1);
+  assert.ok(at('[↑ (disabled)]') > at('**Column:** A') && at('[↑ (disabled)]') < at('**Column:** B'), markdown);
+  assert.equal(markdown.match(/\[↓ \(disabled\)\]/g)?.length, 1);
+  assert.ok(at('[↓ (disabled)]') > at('**Column:** H'), markdown);
 });
 
 test('a stored view that would hide every column and rule hides none, and saving removes nothing', async () => {
   const space = await flowSpace(EIGHT, [dataChange(titled('none'), 'flow_list'), dataChange(titled('none'), 'flow_rules_list')]);
-  assert.deepEqual(flowOf(space.surfaces).shown, ids(EIGHT));
-  assert.equal(linesOf(space.surfaces), undefined);
-  assert.equal(component(space.surfaces, 'sys_flow_list_view_empty'), undefined);
-  await press(space, 'flow_save_button');
+  assert.deepEqual(drawn(space), titles(EIGHT));
+  for (const column of EIGHT) assert.ok(flowTab(space).includes(`**${column.title}**`), `the rules of ${column.title}`);
+  await press(space, 'flow.save');
   assert.deepEqual(space.store.flow.columns, space.before);
   assert.deepEqual(space.places(), space.placedBefore);
 });
@@ -175,8 +179,9 @@ test('Save rules keeps the rules of the columns whose rows it is not sent', asyn
     space.store.setFlow({ ...space.store.flow, rules: { allowedMoves: { a: ['b'] }, requiredConditions: { d: ['all_criteria_checked'] } } }, { dirty: true });
     await settle();
     const rules = structuredClone(space.store.flow.rules);
-    const rows = (appOf(space.surfaces).dataModel as unknown as { flow: { rules: Array<{ id: string }> } }).flow.rules;
-    await press(space, 'flow_rules_save', undefined, { rows: rows.filter((row) => sent.includes(row.id)) });
+    const rows = (flowData(space.store) as unknown as { rules: Array<{ id: string }> }).rules;
+    await space.act('rules.save', { rows: rows.filter((row) => sent.includes(row.id)) });
+    await settle();
     assert.deepEqual(space.store.flow.rules, rules);
   }
 });
