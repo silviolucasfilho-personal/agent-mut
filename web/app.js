@@ -185,7 +185,7 @@ function makeShell() {
         failures.report(place, message);
         drawFailures();
       },
-      withhold: (line) => header.withhold(line),
+      withhold: (line, instead) => header.withhold(line, instead),
     }),
     dependencies: createDependencies(depsOf('dependencies')),
     archived: createArchived(depsOf('archived')),

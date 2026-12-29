@@ -24,6 +24,8 @@ const TOOL_OPTIONS = [
 
 /** The status line of a successful `agent.draft` (src/agents/actions/agents.ts): not true when the draft cannot be read. */
 const DRAFT_IN_FORM = 'The draft is in the form. Review it, then save the agent.';
+/** Stands in the place of it while the draft has a hidden text. */
+const DRAFT_HIDDEN = 'The draft cannot be saved yet: part of its text is hidden. Draft it again so that nothing in it is hidden.';
 
 const savedOf = (agent) => {
   if (!agent) return null;
@@ -33,7 +35,7 @@ const savedOf = (agent) => {
 
 /**
  * `agentDraft()` reads the `agents` area and answers `{ status, body }`; `report(place, text)` shows a failure;
- * `withhold(line)` keeps `line` out of the status line ('' for none).
+ * `withhold(line, instead)` keeps `line` out of the status line ('' for none) and shows `instead` for it.
  */
 export function createAgents({ drafts, agentDraft, report, withhold, ...deps }) {
   const { el, view } = deps;
@@ -44,6 +46,15 @@ export function createAgents({ drafts, agentDraft, report, withhold, ...deps }) 
   const unsavable = new Map();
   /** The name of the agent whose editor is open; '' for the New agent form. */
   const opened = () => view.part('agents').open ?? '';
+
+  /** The slot of the draft of the model that was read last, and whether DRAFT_IN_FORM is not true of it. */
+  let lastDrafted;
+  let unclaimed = false;
+  /** Keeps the status line from asking to save a draft that cannot be saved, or that is not there. */
+  function explain() {
+    if (unsavable.has(slotOf(opened())) || unsavable.has(lastDrafted)) withhold(DRAFT_IN_FORM, DRAFT_HIDDEN);
+    else withhold(unclaimed ? DRAFT_IN_FORM : '');
+  }
 
   /** What the form of `slot` holds: what is saved, or for a new agent nothing, under the draft. */
   const formOf = (slot, saved) => ({ ...(slot === NEW_AGENT ? EMPTY : saved?.fields), ...drafts.get(slot)?.value });
@@ -94,8 +105,14 @@ export function createAgents({ drafts, agentDraft, report, withhold, ...deps }) 
     const slot = slotOf(name);
     const { name: typed = name, description } = formOf(slot, saved);
     tab.act('agents_draft', name, 'agent.draft', { name: name || typed, description }, async () => {
+      /** Nothing of the draft came into the form. */
+      const unclaim = () => {
+        lastDrafted = undefined;
+        unclaimed = true;
+        explain();
+      };
       const unread = (message) => {
-        withhold(DRAFT_IN_FORM);
+        unclaim();
         report(`app|agents_draft|${name}`, message);
       };
       let answer;
@@ -105,29 +122,34 @@ export function createAgents({ drafts, agentDraft, report, withhold, ...deps }) 
         return unread(READ_LOST);
       }
       if (answer.status === 409) {
-        withhold(DRAFT_IN_FORM);
+        unclaim();
         return deps.stale();
       }
       const drafted = answer.status === 200 ? answer.body?.draft : undefined;
       if (!drafted) return unread(READ_FAILED);
-      withhold('');
       const filled = { description: drafted.description, instructions: drafted.instructions, tools: [], harness: drafted.harness, model: drafted.model };
       const next = slot === NEW_AGENT ? { ...EMPTY, ...filled, name: drafted.name } : { ...formOf(slot, saved), ...filled };
       // The name of an agent that is edited is not taken from the draft.
       const hidden = { ...drafted.hidden, ...(slot === NEW_AGENT ? {} : { name: false }) };
-      if (Object.values(hidden).includes(true)) unsavable.set(slot, { form: structuredClone(next), hidden });
+      lastDrafted = slot;
+      // Also once a hidden draft is discarded, nothing of it is left to save.
+      unclaimed = Object.values(hidden).includes(true);
+      if (unclaimed) unsavable.set(slot, { form: structuredClone(next), hidden });
       else {
         unsavable.delete(slot);
         keep(slot, saved, structuredClone(next));
       }
+      explain();
       tab.repaint();
     });
   }
 
-  /** Opens the editor of `name`, or the New agent form for ''; a draft that cannot be saved goes. */
+  /**
+   * Opens the editor of `name`, or the New agent form for ''. A draft that cannot be saved goes with the form that
+   * shows it; one that came for another form, after that was left, stays until it has been shown.
+   */
   function open(name) {
     unsavable.delete(slotOf(opened()));
-    unsavable.delete(slotOf(name));
     tab.changed({ open: name });
   }
 
@@ -191,6 +213,8 @@ export function createAgents({ drafts, agentDraft, report, withhold, ...deps }) 
   }
 
   function editor(data, ui) {
+    // Which form is shown, and which drafts are left, may have changed.
+    explain();
     const name = opened();
     const slot = slotOf(name);
     const agent = data.agents.find((one) => one.name === name);
