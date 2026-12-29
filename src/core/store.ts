@@ -255,7 +255,7 @@ export interface ChatMessage {
   opened?: { id: string; name: string };
   /** Of a user message: where the user was when it was sent; absent when the chip was removed or nothing was known. */
   about?: ChatAbout;
-  /** Of a user message: Customize handed it to the chat, so Try again never sends it back to Customize. */
+  /** Of a user message that an earlier version handed to the chat: Try again sends it to the model, whatever it says. */
   handed?: true;
   /** Of a user message: the web app's Ask box sent it, so its answer holds no screen, also on Try again. */
   textOnly?: true;

@@ -5,10 +5,8 @@ import { surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import type { Surfaces } from '../src/a2ui/surfaces.ts';
 import { APP_SURFACE } from '../src/agents/dashboard.ts';
-import type { Change } from '../src/core/customize.ts';
 import { activityFields, specFieldsOf } from '../src/agents/views/data.ts';
-import { applyChanges, describeChange, validateChanges } from '../src/core/customize.ts';
-import { FIELDS, MAX_CONDITIONS, applyGraphView, applyView, describeView } from '../src/core/dataview.ts';
+import { FIELDS, MAX_CONDITIONS, applyGraphView, applyView, dataTarget, describeView, validateView } from '../src/core/dataview.ts';
 import type { DataChange, DataView, Filter } from '../src/core/dataview.ts';
 import { defaultFlow } from '../src/core/flow.ts';
 import { dependencyGraph } from '../src/core/select.ts';
@@ -112,28 +110,28 @@ test('withNeighbors goes one step only, whatever the order of the edges', () => 
   assert.deepEqual(end.nodes.map((node) => node.id).sort(), ['s3', 's4']);
 });
 
-test('validateChanges refuses unknown fields and operators, a big limit, deep or big filters, and targets that cannot show a view', () => {
-  const refused = (change: unknown): string => validateChanges([change])[0] ?? '';
-  assert.deepEqual(validateChanges([dataChange({ filter: hasDependency, sort: [{ field: 'title', direction: 'asc' }], limit: 10, withNeighbors: true })]), []);
-  assert.match(refused(dataChange({ filter: { field: 'color', op: 'eq', value: 'red' } })), /unknown field "color"/);
-  assert.match(refused(dataChange({ sort: [{ field: 'color', direction: 'asc' }] })), /unknown field "color"/);
-  assert.match(refused(dataChange({ filter: { field: 'title', op: 'matches', value: '.*' } as never })), /unknown operator "matches"/);
-  assert.match(refused(dataChange({ limit: 501 })), /limit must be/);
-  assert.match(refused(dataChange({ limit: 1.5 })), /limit must be/);
-  assert.match(refused(dataChange({ filter: { field: 'title', op: 'gt', value: 'a' } })), /number and date/);
-  assert.match(refused(dataChange({ filter: { field: 'cycle', op: 'contains', value: 'a' } })), /contains/);
-  assert.match(refused(dataChange({ filter: { field: 'dependencyCount', op: 'eq', value: 'two' } })), /number value/);
-  assert.match(refused(dataChange({ filter: { not: { not: { not: { not: { not: { field: 'cycle', op: 'eq', value: true } } } } } } })), /nested deeper/);
+test('validateView refuses unknown fields and operators, a big limit and deep or big filters; only some lists can show a view', () => {
+  const refused = (view: unknown, target = 'dependencies_graph'): string => validateView(view, FIELDS[dataTarget(target)!.kind])[0] ?? '';
+  assert.equal(refused({ filter: hasDependency, sort: [{ field: 'title', direction: 'asc' }], limit: 10, withNeighbors: true }), '');
+  assert.match(refused({ filter: { field: 'color', op: 'eq', value: 'red' } }), /unknown field "color"/);
+  assert.match(refused({ sort: [{ field: 'color', direction: 'asc' }] }), /unknown field "color"/);
+  assert.match(refused({ filter: { field: 'title', op: 'matches', value: '.*' } }), /unknown operator "matches"/);
+  assert.match(refused({ limit: 501 }), /limit must be/);
+  assert.match(refused({ limit: 1.5 }), /limit must be/);
+  assert.match(refused({ filter: { field: 'title', op: 'gt', value: 'a' } }), /number and date/);
+  assert.match(refused({ filter: { field: 'cycle', op: 'contains', value: 'a' } }), /contains/);
+  assert.match(refused({ filter: { field: 'dependencyCount', op: 'eq', value: 'two' } }), /number value/);
+  assert.match(refused({ filter: { not: { not: { not: { not: { not: { field: 'cycle', op: 'eq', value: true } } } } } } }), /nested deeper/);
   const many: Filter = { any: Array.from({ length: MAX_CONDITIONS + 1 }, () => ({ field: 'cycle', op: 'eq' as const, value: true })) };
-  assert.match(refused(dataChange({ filter: many })), /more than/);
-  assert.match(refused(dataChange({}, 'board_column_plan', 'cards')), /shows its data through "children"/);
-  assert.match(refused(dataChange({}, 'flow_tab', 'children')), /cannot show a data view/);
-  assert.deepEqual(validateChanges([dataChange({ sort: [{ field: 'cost', direction: 'desc' }] }, 'board_column_plan', 'children')]), []);
-  assert.match(refused(dataChange({ filter: { field: 'color', op: 'eq', value: 'red' } }, 'archived_list', 'children')), /unknown field "color"/);
-  assert.match(refused(dataChange({ sort: [{ field: 'color', direction: 'asc' }] }, 'activity_list', 'children')), /unknown field "color"/);
-  assert.match(refused(dataChange({}, 'dependencies_graph', 'edges')), /shows its data through "nodes"/);
-  // A stored view whose field is gone is accepted, to be skipped when applied.
-  assert.deepEqual(validateChanges([dataChange({ filter: { field: 'color', op: 'eq', value: 'red' } })], true), []);
+  assert.match(refused({ filter: many }), /more than/);
+  assert.equal(dataTarget('board_column_plan')!.prop, 'children');
+  assert.equal(dataTarget('dependencies_graph')!.prop, 'nodes');
+  assert.equal(dataTarget('flow_tab'), undefined);
+  assert.equal(refused({ sort: [{ field: 'cost', direction: 'desc' }] }, 'board_column_plan'), '');
+  assert.match(refused({ filter: { field: 'color', op: 'eq', value: 'red' } }, 'archived_list'), /unknown field "color"/);
+  assert.match(refused({ sort: [{ field: 'color', direction: 'asc' }] }, 'activity_list'), /unknown field "color"/);
+  // A view whose field is gone is accepted where unknown fields are not checked, to be skipped when applied.
+  assert.deepEqual(validateView({ filter: { field: 'color', op: 'eq', value: 'red' } }, fields, false), []);
 });
 
 // The end to end part: a workspace with specs that depend on each other, and stored views of its lists, which nothing
@@ -246,28 +244,6 @@ test('stored views of the Archived and Activity lists are not applied, and a new
   assert.equal(model.calls, 0);
 });
 
-test('hide, set and add work inside the template of a list', () => {
-  const components: Component[] = [
-    { id: 'root', component: 'Column', children: ['list'] },
-    { id: 'list', component: 'List', children: { path: '/rows', componentId: 'row' } },
-    { id: 'row', component: 'Row', children: ['name', 'extra'] },
-    { id: 'name', component: 'Text', text: { '@path': 'title' } },
-    { id: 'extra', component: 'Text', text: 'extra' },
-  ];
-  const result = applyChanges(
-    components,
-    [
-      { op: 'hide', target: 'extra' },
-      { op: 'set', target: 'name', props: { variant: 'caption' } },
-      { op: 'add', parent: 'row', index: 1, components: [{ id: 'user_note', component: 'Text', text: 'note' }] },
-    ],
-    'root',
-  );
-  assert.equal(result.skipped, 0);
-  assert.deepEqual(result.components.find((component) => component.id === 'row')!.children, ['name', 'user_note']);
-  assert.equal(result.components.find((component) => component.id === 'name')!.variant, 'caption');
-});
-
 test('a stored view with a gone field puts no mark on the screen and writes nothing to the log', async () => {
   const dir = tempProject();
   const seed = new Store(dir);
@@ -293,10 +269,4 @@ test('describeView says the filter, the sort in order with direction, the limit 
     'not in cycle and (column is one of Review, Done or not (issue is empty)), with the specs next to them',
   );
   assert.equal(describeView({}), 'no filter');
-});
-
-test('each change is described in words, data changes included', () => {
-  const changes: Change[] = [{ op: 'hide', target: 'dependencies_help' }, dataChange({ filter: hasDependency }), { op: 'set', target: 'x', props: { text: 'Hi' } }];
-  // A data change in the words of its list's line.
-  assert.deepEqual(changes.map((change) => describeChange(change)), ['Hidden: dependencies help', `Shown differently: dependencies graph: ${DEPENDS}`, 'Set: x, text to "Hi"']);
 });

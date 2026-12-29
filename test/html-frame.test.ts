@@ -5,7 +5,6 @@ import { validateComponents } from '../src/a2ui/catalog.ts';
 import { renderMarkdown, surfacesOf } from '../src/a2ui/markdown.ts';
 import type { Component } from '../src/a2ui/protocol.ts';
 import { APP_SURFACE, SAVE_SCREEN_BUTTON } from '../src/agents/dashboard.ts';
-import { validateChanges } from '../src/core/customize.ts';
 import { invalidScreen, translateReason } from '../src/core/failures.ts';
 import { screenProblems } from '../src/core/screen-check.ts';
 import { Store } from '../src/core/store.ts';
@@ -94,12 +93,6 @@ test('source and data are limited to 200 KB of UTF-8, with the standard wording'
 test('the HTML and data of a frame do not count towards the size of a screen; the rest still does', () => {
   assert.deepEqual(screenProblems(page({ source: 'x'.repeat(100_000), data: 'y'.repeat(100_000) })), []);
   assert.deepEqual(screenProblems(page({ title: 'x'.repeat(60_000) })), ['too large']);
-});
-
-test('Customize adds a frame with the same checks', () => {
-  const add = (source: string) => [{ op: 'add', parent: 'root', index: 0, components: [{ id: 'user_page', component: 'HtmlFrame', source }] }];
-  assert.deepEqual(validateChanges(add('<p>hi</p>')), []);
-  assert.match(validateChanges(add('x'.repeat(MAX_BYTES + 1))).join(), /larger than 200 KB/);
 });
 
 test('an oversized source is not stored', () => {

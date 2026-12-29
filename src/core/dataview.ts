@@ -1,7 +1,7 @@
-// Data views: a `data` change of a customization says which items a list shows and how (filter, sort, limit), without
-// the model and without touching any stored data. Everything here is pure. The fields a view may use are published by
-// kind of item (`FIELDS`); there is no expression language, no code and no regular expression: a closed list of
-// operators over those fields. `validateView` is the gate (preview, save and load), `applyView` does the work.
+// Data views: which items a list shows and how (filter, sort, limit), without the model and without touching any
+// stored data. Everything here is pure. The fields a view may use are published by kind of item (`FIELDS`); there is no
+// expression language, no code and no regular expression: a closed list of operators over those fields. `validateView`
+// is the gate, `applyView` does the work.
 
 export type FieldType = 'text' | 'number' | 'boolean' | 'date';
 export interface FieldDef {
@@ -190,11 +190,6 @@ const BOARD_COLUMN_TARGET: DataTarget = { prop: 'children', kind: 'spec', rebind
 export function dataTarget(id: string): DataTarget | undefined {
   if (id.startsWith(BOARD_COLUMN_PREFIX) && id.length > BOARD_COLUMN_PREFIX.length) return BOARD_COLUMN_TARGET;
   return Object.hasOwn(DATA_TARGETS, id) ? DATA_TARGETS[id] : undefined;
-}
-
-/** The targets as the model is told of them: the fixed ones, and the columns of the Board in one line. */
-export function describedTargets(): Array<[string, DataTarget]> {
-  return [...Object.entries(DATA_TARGETS), [`${BOARD_COLUMN_PREFIX}<column id>`, BOARD_COLUMN_TARGET]];
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -448,15 +443,4 @@ export function activeViews(changes: Array<{ op: string }>): DataChange[] {
   const last = new Map<string, DataChange>();
   for (const change of changes) if (change.op === 'data') last.set(`${(change as DataChange).target}\n${(change as DataChange).prop}`, change as DataChange);
   return [...last.values()];
-}
-
-/** How many parts of the active views name a field that no longer exists, and so are skipped. */
-export function skippedViewParts(changes: Array<{ op: string }>): number {
-  let skipped = 0;
-  for (const change of activeViews(changes)) {
-    const target = dataTarget(change.target);
-    if (!target) continue;
-    skipped += applyView([], change.view, FIELDS[target.kind]).skipped;
-  }
-  return skipped;
 }

@@ -19,7 +19,6 @@ import { appComponents } from './views/app.ts';
 import { NO_FILES, answerState, chatPanelState, clockTime, specState } from './views/state.ts';
 import type { ChatPanelState, TracesState } from './views/state.ts';
 import type { HeldInterface, PanelState } from '../markdown/interface.ts';
-import { CUSTOM_TABS } from './views/custom.ts';
 import { screenMessage, screenProblems } from '../core/screen-check.ts';
 import { FailureError, invalidScreen, refusedRequest, translateReason } from '../core/failures.ts';
 import { Refusal } from '../core/refusal.ts';
@@ -52,6 +51,8 @@ export const ANSWER_SURFACE = 'spec_answers';
 export const PANEL_NOT_OPEN = 'The panel of that spec is not open.';
 export const CHAT_SURFACE = 'chat';
 export const RUN_REPORT_SURFACE = 'run_report';
+/** The titles of the tabs of the app. */
+const TAB_TITLES: readonly string[] = ['Board', 'Flow', 'Agents', 'Activity', 'Steps', 'Archived', 'Dependencies', 'Insights', 'Screens', 'Files'];
 /** What the Traces section and the tree panel show while Langfuse is being read. */
 export const READING_LANGFUSE = 'Reading from Langfuse…';
 export const GENERATED_PREFIX = 'gen_';
@@ -910,9 +911,9 @@ export class Dashboard {
 
   // The chat's context: the tab the renderer reports and the spec whose editor is open.
 
-  /** Records the tab that is open now (a title from `CUSTOM_TABS`); the context chip follows. */
+  /** Records the tab that is open now (a title from `TAB_TITLES`); the context chip follows. */
   setViewingTab(tab: string): void {
-    if (!CUSTOM_TABS.some((candidate) => candidate.title === tab)) throw new Refusal('That is not a tab.');
+    if (!TAB_TITLES.includes(tab)) throw new Refusal('That is not a tab.');
     this.viewingTab = tab;
     // The renderer reports a tab when it is opened: the files are read then.
     if (tab === 'Files') this.showFiles();

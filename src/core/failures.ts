@@ -27,13 +27,8 @@ export type Changed =
   /** The request failed after these changes, each said in words a person can read; at least one. */
   | { outcome: 'done'; changes: readonly string[] }
   | { outcome: 'partial'; leftOut: number }
-  /** A preview that holds some of the changes: nothing is saved yet. */
-  | { outcome: 'previewed'; leftOut: number }
   /** Changes of the workspace that the chat proposes: nothing is changed until Apply. */
   | { outcome: 'proposed'; leftOut: number }
-  /** A stored customization: all of it, or part of it, is not on the screen. */
-  | { outcome: 'not shown' }
-  | { outcome: 'rest shown' }
   | { outcome: 'unknown' };
 
 /** What was changed, for a caller that keeps the list of what it saved. */
@@ -51,14 +46,8 @@ const changedSentence = (changed: Changed): string => {
       return `${changed.changes.length === 1 ? 'This change was made' : 'These changes were made'}: ${changed.changes.join('; ')}.`;
     case 'partial':
       return `Some changes were made and ${leftOutWords(changed.leftOut)}.`;
-    case 'previewed':
-      return `The other changes are previewed and not saved, and ${leftOutWords(changed.leftOut)}.`;
     case 'proposed':
       return `The other changes are proposed and wait for Apply, and ${leftOutWords(changed.leftOut)}.`;
-    case 'not shown':
-      return 'Nothing was changed, and the screen is shown without its customization.';
-    case 'rest shown':
-      return 'The rest of the customization is shown.';
     case 'unknown':
       return 'It is not known whether anything changed.';
   }
@@ -236,45 +225,8 @@ export function partialRequest(changed: Changed, reasons: string): Failure {
   return failure('Part of the request was not made.', reasons, changed, 'Ask again for the rest.');
 }
 
-/**
- * The part of a Customize request that changes the workspace (`areas`, in words) could not be told apart from the rest,
- * so the chat got nothing. `others` are the sentences on the changes that the same request left out besides.
- */
-export function unsentHandOff(changed: Changed, areas: string, others?: string): Failure {
-  const unsent = `Part of the request changes ${areas}, but it could not be told apart from the rest, so nothing was sent to the chat.`;
-  return partialRequest(changed, others === undefined ? unsent : `${others} ${unsent}`);
-}
-
-/** The sentences of Customize's hand-off to the chat that are not failures; a hand-off that fails is a `Failure`. */
-export const HAND_OFF = {
-  /** `sent` is the part that was handed over, when the request also changed the screen. */
-  changes: (areas: string, sent?: string): string => `${sent === undefined ? 'This' : `"${sent}"`} changes ${areas}, not the screen`,
-  asked: 'I asked the chat to propose it: see the chat.',
-  proposal: (message: number): string => `The proposal is in chat message ${message}.`,
-  noProposal: (message: number): string => `The chat answered in message ${message}, which holds no proposal.`,
-  /** After the failure of an answer: `message` is the request's, when it is in the conversation. */
-  unanswered: (message?: number): string => `${message === undefined ? 'The request' : `The request is chat message ${message}`}; there is no proposal.`,
-};
-
 /** An input of the Insights tab that names none of its periods; the reason of a refusal. */
 export const pickPeriod = (periods: readonly string[]): string => `Pick a period: ${periods.join(', ')}.`;
-
-/** A stored customization that cannot be applied at all: `message` says what and why, as on the other paths. */
-export function storedFailure({ what, why }: Failure): Failure {
-  return failure(what, why, { outcome: 'not shown' }, 'Correct or delete the file of the customization, then open the screen again.');
-}
-
-/** The parts of a stored customization that found nothing to change (`missing`) or could not be applied (`failed`). */
-export function unappliedCustomization(missing: number, failed: number, names: string[] = []): Failure {
-  // `names` are those of the missing parts that have one; at most 5 are listed.
-  const listed = names.slice(0, 5);
-  const why = [
-    ...(missing === 0 ? [] : [`${missing} customized ${missing === 1 ? 'part is' : 'parts are'} not on the screen right now.`]),
-    ...(listed.length === 0 ? [] : [`Not found${listed.length < missing ? ', among others' : ''}: ${listed.join(', ')}.`]),
-    ...(failed === 0 ? [] : [`${failed} ${failed === 1 ? 'change' : 'changes'} could not be applied.`]),
-  ].join(' ');
-  return failure('Part of the customization of this screen was not applied.', why, { outcome: 'rest shown' }, 'Open the screen again once it has what is missing, or reset it to the default.');
-}
 
 const asSentence = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1).replace(/\.?$/, '.')}`;
 
@@ -400,8 +352,8 @@ export function classifyModelError(error: unknown): ModelFailureKind {
 /** What an unrecognised validator reason reads. */
 export const GENERAL_REASON = 'The request did not pass the checks.';
 
-// The reasons of `a2ui/catalog.ts`, `core/screen-check.ts`, `agents/actions/screen.ts`, `core/dataview.ts` and
-// `core/customize.ts`. The ids in them are matched and left out of the sentence.
+// The reasons of `a2ui/catalog.ts`, `core/screen-check.ts`, `agents/actions/screen.ts` and `core/dataview.ts`. The
+// ids in them are matched and left out of the sentence.
 const REASONS: Array<[RegExp, string]> = [
   [/^components must be a non-empty array$/, 'The screen has no parts.'],
   [/^every component needs a string /, 'A part of the screen lacks a name or a type.'],
@@ -445,26 +397,12 @@ const REASONS: Array<[RegExp, string]> = [
   [/^"(gt|gte|lt|lte)" works on number and date fields/, 'Comparing by size works only on numbers and dates.'],
   [/^"in" on [\s\S]* needs a list of /, 'A filter that matches several values needs a list of suitable values.'],
   [/^the value for [\s\S]* must be a \S+ value$/, 'A filter compares with a value of the wrong type.'],
-  [/^the changes must be a list$/, 'The changes could not be read.'],
-  [/^there are more than \d+ changes$/, 'There are too many changes at once.'],
-  [/^the operation must be one of /, 'A change asks for something that is not supported.'],
-  [/^(target|parent) must be a component id$/, 'A change does not say which part of the screen it is for.'],
-  [/^the controls "[\s\S]*" cannot be changed$/, 'The controls of agent-mut cannot be changed.'],
-  [/^index must be a whole number/, 'A change does not say a valid position.'],
-  [/^a component cannot be moved into itself$/, 'A part cannot be moved into itself.'],
-  [/^props must say what to set$/, 'A change does not say what to set.'],
-  [/^"[\s\S]*" cannot be set \(/, 'Only texts, labels and style can be set.'],
-  [/^"[\s\S]*" must be plain text, /, 'A new value must be plain text, a number, or yes or no.'],
-  [/^the added component "[\s\S]*" must have an id starting with /, 'An added part has a name that is not allowed.'],
-  [/^"[\s\S]*" shows its data through "/, 'A change to how a list is shown names the wrong part of that list.'],
-  [/^"[\s\S]*" cannot show a data view /, 'That part of the screen cannot be filtered or sorted.'],
-  [/^the moves of "[\s\S]*" make a cycle$/, 'The moves would put parts of the screen inside each other.'],
 ];
 
 /** A validator reason in plain words. An unrecognised one gives the general sentence, and itself as `raw` for the server log. */
 export function translateReason(reason: string): { sentence: string; raw?: string } {
-  // `change 2: ` of the customizations and `"list": view: ` of a component's view only say where the problem is.
-  const problem = reason.replace(/^change \d+: /, '').replace(/^"[\s\S]*?": view: /, '');
+  // `"list": view: ` of a component's view only says where the problem is.
+  const problem = reason.replace(/^"[\s\S]*?": view: /, '');
   const found = REASONS.find(([pattern]) => pattern.test(problem));
   return found ? { sentence: found[1] } : { sentence: GENERAL_REASON, raw: reason };
 }

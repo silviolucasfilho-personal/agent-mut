@@ -8,7 +8,9 @@ import { validateComponents } from '../a2ui/catalog.ts';
 import { resolveRefs } from '../a2ui/markdown.ts';
 import type { Component, Json } from '../a2ui/protocol.ts';
 import { screenActionProblems } from '../agents/actions/screen.ts';
-import { SYSTEM_PREFIX } from './customize.ts';
+
+/** The prefix of the ids that agent-mut reserves for its own controls; no screen may use it. */
+const SYSTEM_PREFIX = 'sys_';
 
 /** The most characters of the components of a generated screen, as JSON without indentation. */
 export const SCREEN_SIZE = 60_000;
@@ -37,7 +39,7 @@ export function screenProblems(components: unknown, data?: unknown, { saving = f
   return [
     ...(JSON.stringify(components.map(sized)).length > SCREEN_SIZE ? ['too large'] : []),
     ...validateComponents(components, { requireRoot: true }),
-    // The ids that start with `sys_` are agent-mut's own controls (Customize, Reset).
+    // The ids that start with `sys_` are agent-mut's own controls.
     ...list.filter((component) => component.id.startsWith(SYSTEM_PREFIX)).map((component) => `"${component.id}" uses an id that is reserved for agent-mut's controls`),
     // Set by agent-mut itself, after this check, on a list with a view (`bindViews`).
     ...list.filter((component) => component.hiddenText !== undefined).map((component) => `"${component.id}" sets \`hiddenText\`, which only agent-mut sets`),
@@ -102,15 +104,6 @@ function boundDataProblem(component: Component, at: Set<string>, data: unknown):
   // A literal value is checked by the catalog.
   if (bound.length === 0 || ![...at].some((scope) => dataTooLarge(resolveRefs(component.data as Json, data as Json, scope)))) return undefined;
   return `"${component.id}": the data of the free HTML page is larger than 200 KB`;
-}
-
-/**
- * The frames among `ids` whose bound data is over its limit, on the screen with the top component `root`: what Customize
- * checks of the parts that it adds.
- */
-export function frameDataProblems(components: Component[], data: unknown, ids: ReadonlySet<string>, root: string): string[] {
-  const byId = new Map(components.map((component) => [component.id, component]));
-  return [...scopesOf(byId, data, root)].flatMap(([id, at]) => (ids.has(id) ? (boundDataProblem(byId.get(id)!, at, data) ?? []) : []));
 }
 
 /**

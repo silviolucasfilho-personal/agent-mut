@@ -63,8 +63,6 @@ export const SCREEN_DEFAULT_TITLE = 'Generated screen';
 export const CHAT_STOPPED = 'Stopped.';
 /** The status line while an answer is prepared. */
 export const CHAT_ANSWERING = 'The chat is answering…';
-/** The `problem` of a handed message whose answer named a proposal that could not be read. */
-export const UNREADABLE_PROPOSAL = 'The proposal of the chat could not be read';
 /** What `chat.send` is sent with by Try again: the request is resent, and the user message is not added again. */
 export const FROM_RETRY = 'retry';
 export const NOTHING_TO_STOP = 'There is no answer to stop.';
@@ -460,12 +458,6 @@ export function normalizeScreen(raw: unknown, data?: unknown): { screen: ChatScr
 
 const screenOf = (answer: unknown, data: unknown) => normalizeScreen(answer !== null && typeof answer === 'object' ? (answer as { screen?: unknown }).screen : undefined, data);
 
-/** Whether an answer named a spec to propose or a change to apply, kept or not. */
-const namesProposal = (answer: unknown): boolean => {
-  const { proposals, operations } = (answer ?? {}) as { proposals?: unknown; operations?: unknown };
-  return (Array.isArray(proposals) && proposals.length > 0) || (Array.isArray(operations) && operations.some((o) => (o as { op?: unknown } | null)?.op !== 'openSettings'));
-};
-
 /**
  * The proposal that `chat.accept` and `chat.dismiss` name by `message` and `proposal` (indices in the current
  * conversation, as the panel counts them), when it is still open; otherwise the refusal. A browser window also sends
@@ -484,24 +476,8 @@ function openProposal(store: Store, input: JsonObject): { message: number; propo
   return { message, proposal, found };
 }
 
-/** A message that Customize hands to the chat, and what became of it. */
-interface HandOff {
-  about: ChatAbout;
-  /** Of the command line: nothing is opened in the interface, and the caller reports a failure itself. */
-  quiet: boolean;
-  /** Set once the chat has taken the message, as the last of the conversation or into its queue. */
-  accepted: boolean;
-  /** The index of the message in the conversation, once it is there. */
-  message?: number;
-  /** Set once it is answered: an error before that is for Customize to report, one after it is the chat's. */
-  replied?: boolean;
-  answered: (reply: ChatReply) => void;
-  failed: (error: Error) => void;
-}
-
 /** What is kept with a message that waits its turn. */
 interface Waiting {
-  handOff?: HandOff;
   show?: Context['show'];
   textOnly?: boolean;
   /** The spec that the sending window named ('' for none); undefined for a message that is about the server's. */
@@ -511,53 +487,10 @@ interface Waiting {
 }
 
 /**
- * The answer to a handed message: its index in the conversation, whether it holds a proposal or a screen, and why
- * what it did propose was refused.
+ * `chat.send`. `queued` is what was kept with a message that waited: the context is then still that of the message
+ * before it, so it is not asked who sent this one.
  */
-export interface ChatReply {
-  message: number;
-  proposal: boolean;
-  screen: boolean;
-  problem?: string;
-  /** The failure messages that the answer shows, already in the Activity log. */
-  failure?: string;
-}
-
-/**
- * Sends `text` to the chat as a typed message, with `about` as its context. Throws when the chat does not take it;
- * otherwise `reply` settles when it is answered (now, or after the messages that wait before it), and `message` is
- * the index of the message once it is in the conversation.
- */
-export async function handToChat(context: Context, text: string, about: ChatAbout, quiet: boolean): Promise<{ reply: Promise<ChatReply>; message: () => number | undefined }> {
-  let answered!: HandOff['answered'];
-  let failed!: HandOff['failed'];
-  const reply = new Promise<ChatReply>((resolve, reject) => {
-    answered = resolve;
-    failed = reject;
-  });
-  // Only the command line waits for it; a failure is reported in the chat either way.
-  reply.catch(() => {});
-  const handOff: HandOff = { about, quiet, accepted: false, answered, failed };
-  // Everything up to the first model call runs at once, so `accepted` is known here.
-  const run = deliver({ text }, context, handOff);
-  if (!handOff.accepted) {
-    await run;
-    throw new Refusal('The chat did not accept the message.');
-  }
-  // A hand-off that fails is reported by Customize, through `reply`: one Activity line, shown at its control.
-  run.catch((error: unknown) => {
-    if (quiet || !handOff.replied) return;
-    context.dashboard.status(`⚠ ${errorMessage(error)}`);
-    context.store.log('chat', `failed: ${errorMessage(error)}`);
-  });
-  return { reply, message: () => handOff.message };
-}
-
-/**
- * `chat.send`; with `handOff` the message is the one Customize hands over. `queued` is what was kept with a message
- * that waited: the context is then still that of the message before it, so it is not asked who sent this one.
- */
-async function deliver(input: JsonObject, context: Context, handOff?: HandOff, queued?: Waiting): Promise<void> {
+async function deliver(input: JsonObject, context: Context, queued?: Waiting): Promise<void> {
   const { store, dashboard, llm } = context;
   // Only the web app's Ask box: its requests are marked as a window's. The command line's are not.
   const fromAskBox = queued ? queued.textOnly === true : context.host === true && input.from === FROM_HEADER;
@@ -572,13 +505,8 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
   // when the answer ends (see the `finally` below).
   if (store.chatBusy) {
     if (store.chatQueue.length >= MAX_QUEUED) throw new Refusal(CHAT_QUEUE_FULL);
-    store.queueChatMessage(text, { handOff, show: context.show, textOnly: fromAskBox, spec: named, windowId } satisfies Waiting);
+    store.queueChatMessage(text, { show: context.show, textOnly: fromAskBox, spec: named, windowId } satisfies Waiting);
     if (store.origin) store.log('chat', 'was sent a message, which waits its turn');
-    // A handed message came from no field of the chat.
-    if (handOff) {
-      handOff.accepted = true;
-      return;
-    }
     if (input.from === FROM_HEADER) dashboard.setAppData('/prompt', '');
     else dashboard.clearChatInput(text);
     dashboard.openChat();
@@ -610,36 +538,29 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
     const window = conversationWindow(resent ? earlier.slice(0, end - 1) : earlier);
     // What the user has in view, unless the chip was removed (then it is back for the next message). Try again
     // sends the context the request already had.
-    const about = handOff ? handOff.about : resent ? last?.about : dashboard.takeChatContext(named, windowId);
-    // Try again of a handed message is still a handed one.
-    const handed = handOff !== undefined || (resent && last?.handed === true);
+    const about = resent ? last?.about : dashboard.takeChatContext(named, windowId);
+    // Try again of a message that an earlier version handed to the chat.
+    const handed = resent && last?.handed === true;
     // Try again of a message of the Ask box is still one.
     const textOnly = fromAskBox || (resent && last?.textOnly === true);
-    if (!resent) store.addChatMessage({ role: 'user', text, time: new Date().toISOString(), ...(about ? { about } : {}), ...(handed ? { handed: true as const } : {}), ...(textOnly ? { textOnly: true as const } : {}) });
-    if (handOff) {
-      handOff.accepted = true;
-      handOff.message = store.chatMessages().length - 1;
-    }
+    if (!resent) store.addChatMessage({ role: 'user', text, time: new Date().toISOString(), ...(about ? { about } : {}), ...(textOnly ? { textOnly: true as const } : {}) });
     // The text is the person's own and stays in the conversation; the line only says that there was one.
     if (store.origin) store.log('chat', 'was sent a message');
     // Accepted: the field the message came from is emptied, and only that one, so what is typed in the other
     // stays. From the header's Ask field the chat also opens to show the answer; a message from the chat panel
     // or the command line opens nothing. The panel's answering line follows the busy state. A message that
     // waited in the queue left its field when it was queued, so nothing is emptied now.
-    if (!handOff) {
-      if (input.from === FROM_QUEUE || input.from === FROM_RETRY) dashboard.openChat();
-      else if (input.from === FROM_HEADER) {
-        dashboard.setAppData('/prompt', '');
-        dashboard.openChat();
-      } else dashboard.clearChatInput(text);
-      // The message is taken: the field it came from is free now, not only when the answer ends. Only the first
-      // answer of an action counts, so what fails after this is the chat's answer and not a refused action.
-      context.answer?.(true);
-      taken = true;
-    }
+    if (input.from === FROM_QUEUE || input.from === FROM_RETRY) dashboard.openChat();
+    else if (input.from === FROM_HEADER) {
+      dashboard.setAppData('/prompt', '');
+      dashboard.openChat();
+    } else dashboard.clearChatInput(text);
+    // The message is taken: the field it came from is free now, not only when the answer ends. Only the first
+    // answer of an action counts, so what fails after this is the chat's answer and not a refused action.
+    context.answer?.(true);
+    taken = true;
     dashboard.status(CHAT_ANSWERING);
-    // A request to customize a screen or a panel is answered without a model call. A message that Customize handed
-    // over is answered by the model.
+    // A request to customize a screen or a panel is answered without a model call.
     if (!handed && isCustomizeRequest(text)) {
       store.addChatMessage({ role: 'assistant', text: NO_CUSTOMIZE, time: new Date().toISOString() });
       dashboard.status(NO_CUSTOMIZE);
@@ -655,8 +576,6 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
     let proposals: ChatProposal[] = [];
     let immediate: Array<Record<string, unknown>> = [];
     let screen: ChatScreen | undefined;
-    // Why what the answer proposed was refused, for a hand-off.
-    let problem: string | undefined;
     // The saved screen the answer asks to open, by name; it is opened instead of a new screen.
     let openName = '';
     const saved = dashboard.savedScreenNames();
@@ -687,11 +606,9 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
         const built = screenOf(answer, dashboard.generatedData());
         if (built && 'screen' in built) screen = built.screen;
         if (built && 'note' in built) {
-          problem = built.note;
           const { title } = (answer as { screen: { title?: unknown } }).screen;
           failures.push({ failure: screenFailure(typeof title === 'string' ? cut(title.trim(), SCREEN_TITLE) : undefined, built.note), detail: built.note });
         }
-        if (!problem && proposals.length === 0 && namesProposal(answer)) problem = UNREADABLE_PROPOSAL;
         const { leftOut, reasons } = leftOutOperations(operationsOf(answer), store.flow.columns, MAX_PROPOSALS - proposalsOf(answer).length);
         if (leftOut > 0) {
           const failure =
@@ -740,28 +657,21 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
       // The message shows Open "<name>" and says it is a saved screen.
       ...(opens ? { opened: { id: opens.id, name: opens.name } } : {}),
     });
-    const failed = failures.map(({ failure }) => failure.text).join(' ');
     logFailures();
-    if (handOff) handOff.replied = true;
-    handOff?.answered({ message: store.chatMessages().length - 1, proposal: proposals.length > 0, screen: screen !== undefined, ...(problem ? { problem } : {}), ...(failed ? { failure: failed } : {}) });
     // The screen opens at once, as the Ask box's does; the panel's answering line was its progress, so no
     // `trackGeneration`. Through `showGenerated` it is checked again and gets the generated panels' data model. Not for
     // a message of a browser window: the browser shows no generated screen.
     stage = 'screen';
     screenName = screen?.title ?? opens?.name;
-    // The command line opens nothing: the screen stays in the message.
-    if (!handOff?.quiet) {
-      if (screen && named === undefined) dashboard.showGenerated(screen.components, undefined, { source: 'chat' });
-      if (opens) dashboard.openSavedScreen(opens.id);
-      stage = 'apply';
-      // Opening the settings changes nothing, so it needs no Apply.
-      for (const operation of immediate) applyOperation(context, operation);
-    }
+    if (screen && named === undefined) dashboard.showGenerated(screen.components, undefined, { source: 'chat' });
+    if (opens) dashboard.openSavedScreen(opens.id);
+    stage = 'apply';
+    // Opening the settings changes nothing, so it needs no Apply.
+    for (const operation of immediate) applyOperation(context, operation);
     dashboard.status(store.origin ? shown : answered);
   } catch (error) {
     // Stop is the user's choice, not a failure: nothing of the answer was kept or applied, and there is no Try again.
     if (signal.aborted) {
-      handOff?.failed(new Error(CHAT_STOPPED));
       dashboard.status(CHAT_STOPPED);
       return;
     }
@@ -776,16 +686,12 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
     if (stage === 'model') failures.length = 0;
     failures.push({ failure, detail: error });
     store.addChatMessage({ role: 'assistant', text: failures.map((one) => one.failure.text).join('\n\n'), time: new Date().toISOString(), failed: true });
-    // Of a handed message that has no answer yet, Customize writes the Activity line.
-    if (!handOff || handOff.replied) logFailures();
+    logFailures();
     store.failChatRun(failure.text);
-    // Of a handed message the context is that of Customize's action, which answers for itself.
-    if (!handOff && !taken) context.answer?.(false, failure.text);
+    if (!taken) context.answer?.(false, failure.text);
     // The command line reads a failure from the status line; in the browser only the progress is taken away.
-    if (store.origin && !handOff) dashboard.status(`⚠ ${failure.text}`);
+    if (store.origin) dashboard.status(`⚠ ${failure.text}`);
     else dashboard.clearStatus(CHAT_ANSWERING);
-    // With the error itself, so that Customize words it by its kind.
-    handOff?.failed(new Error(failure.text, { cause: error }));
   } finally {
     store.endChatRun();
     store.setChatBusy(false);
@@ -793,11 +699,8 @@ async function deliver(input: JsonObject, context: Context, handOff?: HandOff, q
     const next = store.takeQueuedChatMessage();
     if (next !== undefined) {
       const carried = (next.carried ?? {}) as Waiting;
-      const { handOff: waiting, show } = carried;
       // A panel that its answer opens is for the window that sent it, not for that of the answer before.
-      deliver({ text: next.text, from: FROM_QUEUE }, { ...context, show }, waiting, carried).catch((error: unknown) => {
-        // Of a handed message, Customize says it (the command line with the id of its message).
-        if (waiting && (waiting.quiet || !waiting.replied)) return;
+      deliver({ text: next.text, from: FROM_QUEUE }, { ...context, show: carried.show }, carried).catch((error: unknown) => {
         dashboard.status(`⚠ ${errorMessage(error)}`);
         store.log('chat', `failed: ${errorMessage(error)}`);
       });

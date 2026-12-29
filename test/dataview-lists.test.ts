@@ -5,8 +5,7 @@ import { APP_SURFACE, EDITOR_SURFACE } from '../src/agents/dashboard.ts';
 import { agentData, agentFields, flowColumnFields, flowData, flowRuleFields, historyRowFields, screenFields, traceNodeFields, traceRowFields, traceView } from '../src/agents/views/data.ts';
 import { insightsSectionFields } from '../src/agents/views/insights.ts';
 import type { InsightsSection } from '../src/agents/views/insights.ts';
-import { validateChanges } from '../src/core/customize.ts';
-import { FIELDS, applyTreeView, applyView, dataTarget } from '../src/core/dataview.ts';
+import { FIELDS, applyTreeView, applyView, dataTarget, validateView } from '../src/core/dataview.ts';
 import type { DataChange, DataView } from '../src/core/dataview.ts';
 import { defaultFlow } from '../src/core/flow.ts';
 import type { StepEntry } from '../src/core/ledger.ts';
@@ -27,6 +26,8 @@ import { written } from './written.ts';
 
 // Part 2b: the Steps list, the Agents and Flow lists, the Screens list and the trace tree.
 const dataChange = (view: DataView, target: string, prop = 'children'): DataChange => ({ op: 'data', target, prop, view });
+/** Why the list `target` cannot show `view`; empty when it can. */
+const refusedOf = (view: DataView, target: string): string => validateView(view, FIELDS[dataTarget(target)!.kind])[0] ?? '';
 const step = (agent: string, seconds: number, outcome: StepEntry['outcome'], time: string): StepEntry => ({
   kind: 'step',
   time,
@@ -131,17 +132,17 @@ test('traceView gives the viewed nodes for a change on the trace tree, and nothi
 });
 
 test('a view with a field the kind of item does not publish is refused with a reason', () => {
-  const refused = (change: DataChange): string => validateChanges([change])[0] ?? '';
   const unknown: DataView = { filter: { field: 'color', op: 'eq', value: 'red' } };
-  assert.match(refused(dataChange(unknown, 'steps_rows')), /unknown field "color" \(use: time, agent, spec/);
-  assert.match(refused(dataChange({ sort: [{ field: 'color', direction: 'asc' }] }, 'agents_list')), /unknown field "color"/);
-  assert.match(refused(dataChange(unknown, 'flow_list')), /unknown field "color"/);
-  assert.match(refused(dataChange(unknown, 'screens_rows')), /unknown field "color"/);
-  assert.match(refused(dataChange(unknown, 'trace_nodes', 'nodes')), /unknown field "color" \(use: label, detail, depth, childCount\)/);
+  assert.match(refusedOf(unknown, 'steps_rows'), /unknown field "color" \(use: time, agent, spec/);
+  assert.match(refusedOf({ sort: [{ field: 'color', direction: 'asc' }] }, 'agents_list'), /unknown field "color"/);
+  assert.match(refusedOf(unknown, 'flow_list'), /unknown field "color"/);
+  assert.match(refusedOf(unknown, 'screens_rows'), /unknown field "color"/);
+  assert.match(refusedOf(unknown, 'trace_nodes'), /unknown field "color" \(use: label, detail, depth, childCount\)/);
   // A field of another kind is unknown too: a step has no `label`.
-  assert.match(refused(dataChange({ filter: { field: 'label', op: 'eq', value: 'x' } }, 'steps_rows')), /unknown field "label"/);
-  assert.deepEqual(validateChanges([dataChange({ filter: { field: 'outcome', op: 'eq', value: 'done' } }, 'steps_rows'), dataChange({ limit: 3 }, 'trace_nodes', 'nodes')]), []);
-  assert.match(refused(dataChange({}, 'trace_nodes', 'children')), /shows its data through "nodes"/);
+  assert.match(refusedOf({ filter: { field: 'label', op: 'eq', value: 'x' } }, 'steps_rows'), /unknown field "label"/);
+  assert.equal(refusedOf({ filter: { field: 'outcome', op: 'eq', value: 'done' } }, 'steps_rows'), '');
+  assert.equal(refusedOf({ limit: 3 }, 'trace_nodes'), '');
+  assert.equal(dataTarget('trace_nodes')!.prop, 'nodes');
 });
 
 type StepsData = { steps: { rows: Array<{ agent: string }> }; viewLines?: unknown };
@@ -202,18 +203,17 @@ test('every published field of an Insights section, a flow rule, a trace row and
 });
 
 test('a view with a field the new lists do not publish is refused with a reason, and the other lists stay out', () => {
-  const refused = (target: string): string => validateChanges([dataChange({ filter: { field: 'color', op: 'eq', value: 'red' } }, target)])[0] ?? '';
+  const refused = (target: string): string => refusedOf({ filter: { field: 'color', op: 'eq', value: 'red' } }, target);
   assert.match(refused('insights_sections'), /unknown field "color" \(use: title, text, lineCount, linkCount\)/);
   assert.match(refused('flow_rules_list'), /unknown field "color" \(use: id, title, restrict, targetCount, criteria\)/);
   assert.match(refused('traces_list'), /unknown field "color" \(use: time, step, outcome, duration, cost, traceId\)/);
   assert.match(refused('history_rows'), /unknown field "color" \(use: time, agent, column, outcome, duration, reason, traceId\)/);
   // A field of another kind is unknown too: a section has no `outcome`.
-  assert.match(validateChanges([dataChange({ sort: [{ field: 'outcome', direction: 'asc' }] }, 'insights_sections')])[0] ?? '', /unknown field "outcome"/);
-  assert.deepEqual(validateChanges([dataChange({ filter: { field: 'outcome', op: 'eq', value: 'done' }, limit: 3 }, 'traces_list')]), []);
+  assert.match(refusedOf({ sort: [{ field: 'outcome', direction: 'asc' }] }, 'insights_sections'), /unknown field "outcome"/);
+  assert.equal(refusedOf({ filter: { field: 'outcome', op: 'eq', value: 'done' }, limit: 3 }, 'traces_list'), '');
   // Left out on purpose: the health rows, the chat history, the Langfuse panel's lists and the dependency pickers.
   for (const id of ['health_rows', 'chat_history', 'langfuse_traces', 'langfuse_prompts', 'deps_candidates', 'deps_selected']) {
     assert.equal(dataTarget(id), undefined, id);
-    assert.match(validateChanges([dataChange({ limit: 1 }, id)])[0] ?? '', /cannot show a data view/);
   }
 });
 
