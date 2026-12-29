@@ -135,7 +135,7 @@ export class Dashboard {
       draft: { title: '' },
       agentDraft: { name: '', description: '', instructions: '', tools: [], critic: false, harness: [DEFAULT_HARNESS], model: '' },
       board: this.boardModel(),
-      // The Done column's filter, as the picker binds it (a one-item list).
+      // The Done column's filter: its mode, as a one-item list.
       doneFilter: [this.doneMode],
       archived: this.archivedModel(),
       graph: this.graphModel(),

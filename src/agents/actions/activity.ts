@@ -4,7 +4,7 @@
 import { textOf } from '../runtime.ts';
 import type { Agent } from '../runtime.ts';
 
-/** The agent of a filter: a name, or a one-item list as the picker binds it. Empty and "All" mean every agent. */
+/** The agent of a filter: a name, or a one-item list, which the action also accepts. Empty and "All" mean every agent. */
 function agentOf(value: unknown): string | undefined {
   const picked = Array.isArray(value) ? value[0] : value;
   const name = typeof picked === 'string' ? picked.trim() : '';

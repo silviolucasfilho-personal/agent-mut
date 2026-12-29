@@ -1,5 +1,5 @@
-// The shell of the web app: it owns the tab bar and the place where a tab is drawn. Its element is made once and the
-// app.js puts that same element into the app surface where the tabs are, and never draws inside it.
+// The shell of the web app: it owns the tab bar and the place where a tab is drawn. Its element is made once and
+// app.js puts that same element into the app's frame where the tabs are, and never draws inside it.
 // The browser tabs are drawn here, each by its own module into its host.
 
 /** The ids of the app's tabs, and the name of each browser tab. */

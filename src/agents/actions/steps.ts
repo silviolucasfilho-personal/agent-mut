@@ -8,7 +8,7 @@ import type { Agent } from '../runtime.ts';
 /** The status line after an Insights button: the server cannot switch the tab of a window. */
 export const FOCUS_STATUS = 'Filter set: open the Steps tab.';
 
-/** A picker's value: a text, or a one-item list as the picker binds it. Empty and "All" are every value (''). */
+/** A filter's value: a text, or a one-item list, which the action also accepts. Empty and "All" are every value (''). */
 function choiceOf(value: unknown): string {
   const picked = Array.isArray(value) ? value[0] : value;
   const text = typeof picked === 'string' ? picked.trim() : '';

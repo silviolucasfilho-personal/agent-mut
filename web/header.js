@@ -1,5 +1,5 @@
-// The header, the status line and the Ask box. They are made once and app.js puts the same element into the app
-// surface above the tabs, as the shell's (shell.js); a read of the `header` area only changes their texts, so that what
+// The header, the status line and the Ask box. They are made once and app.js puts the same element into the app's
+// frame above the tabs, as the shell's (shell.js); a read of the `header` area only changes their texts, so that what
 // is being typed is never replaced. What is typed in the Ask box and not sent is a draft of the window (drafts.js).
 
 import { createBoardReads } from './board-reads.js';
