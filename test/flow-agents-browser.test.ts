@@ -641,6 +641,76 @@ test('the controls of Flow and Agents have their accessibility names',{ skip, ti
   });
 });
 
+test('Flow and Agents mark what is switched off, also without a reload, and their saves keep the switches', { skip, timeout: 90_000 }, async () => {
+  const dir = tempProject();
+  const first = new Store(dir);
+  first.saveAgent({ name: 'zz-critic', description: '', instructions: 'Criticize.', tools: ['read'], role: 'critic', dirty: true });
+  first.setFlow({ ...first.flow, columns: first.flow.columns.map((column) => (column.id === 'spec' ? { ...column, critics: ['zz-critic'] } : column)) }, { dirty: true });
+
+  /** Switches the agent as another process would. */
+  const switchAgent = (name: string, on: boolean): void => {
+    const other = new Store(dir);
+    const { active: _active, ...agent } = other.getAgent(name)!;
+    other.saveAgent(on ? agent : { ...agent, active: false });
+  };
+  const switchColumn = (id: string, on: boolean): void =>
+    changeColumns(dir, (columns) => columns.map(({ active, ...column }) => (column.id !== id ? { ...column, ...(active === false ? { active } : {}) } : on ? column : { ...column, active: false as const })));
+
+  await inTab(dir, async (tab) => {
+    /** Whether the row of the control `key` has the mark. */
+    const marked = (name: string, key: string): string => `[...${at(name, key)}.closest('.row').querySelectorAll('.badge')].some((node) => node.textContent === 'switched off')`;
+    /** The chip `label` of the group `group` in the row of the column Spec. */
+    const chip = (group: string, label: string): string =>
+      `[...${at('flow', 'flow_column_title|spec')}.closest('.row').querySelector('[role="group"][aria-label="${group}"]').querySelectorAll('button')].find((node) => node.textContent === ${JSON.stringify(label)})`;
+    const pressed = (node: string): string => `${node}?.getAttribute('aria-pressed') === 'true'`;
+    const stored = () => {
+      const now = new Store(dir);
+      return {
+        column: now.flow.columns.find((column) => column.id === 'plan')!.active,
+        agents: ['spec-writer', 'zz-critic'].map((name) => now.getAgent(name)!.active),
+      };
+    };
+    const off = { column: false, agents: [false, false] };
+
+    await show(tab, 'Flow', 'flow_save_button|');
+    assert.equal(await tab.run(marked('flow', 'flow_column_title|plan')), false);
+    await tab.run('window.marker = 1');
+    switchColumn('plan', false);
+    switchAgent('spec-writer', false);
+    switchAgent('zz-critic', false);
+    await tab.wait(
+      `${marked('flow', 'flow_column_title|plan')} && ${pressed(chip('Agent', 'spec-writer (switched off)'))} && ${pressed(chip('Critics (need an agent)', 'zz-critic (switched off)'))}`,
+      10_000,
+    );
+    assert.equal(await tab.run(marked('flow', 'flow_column_title|spec')), false);
+
+    await type(tab, 'flow', 'flow_column_limit|plan', '2');
+    await click(tab, at('flow', 'flow_save_button|'));
+    await until(() => new Store(dir).flow.columns.find((column) => column.id === 'plan')!.wipLimit === 2, { timeoutMs: 10_000 });
+    assert.deepEqual(stored(), off);
+    assert.equal(new Store(dir).flow.columns.find((column) => column.id === 'spec')!.agent, 'spec-writer');
+    assert.deepEqual(new Store(dir).flow.columns.find((column) => column.id === 'spec')!.critics, ['zz-critic']);
+
+    await show(tab, 'Agents', 'agents_edit|spec-writer');
+    await tab.wait(`${marked('agents', 'agents_edit|spec-writer')} && ${marked('agents', 'agents_edit|zz-critic')}`, 10_000);
+    assert.equal(await tab.run(marked('agents', 'agents_edit|planner')), false);
+    await click(tab, at('agents', 'agents_edit|spec-writer'));
+    await tab.wait(valueIs('agents', 'agents_name|', 'spec-writer'));
+    await type(tab, 'agents', 'agents_instructions|', 'Saved while off.');
+    await click(tab, at('agents', 'agents_save|spec-writer'));
+    await until(() => new Store(dir).getAgent('spec-writer')!.instructions === 'Saved while off.', { timeoutMs: 10_000 });
+    assert.deepEqual(stored(), off);
+
+    // The marks go when the switches are on again.
+    switchAgent('spec-writer', true);
+    await tab.wait(`!${marked('agents', 'agents_edit|spec-writer')}`, 10_000);
+    await show(tab, 'Flow', 'flow_save_button|');
+    switchColumn('plan', true);
+    await tab.wait(`!${marked('flow', 'flow_column_title|plan')} && ${pressed(chip('Agent', 'spec-writer'))}`, 10_000);
+    assert.equal(await tab.run('window.marker'), 1);
+  });
+});
+
 for (const width of [800, 1200]) {
   test(`the drafts of Flow and Agents survive a change from outside and a restart (${width} px)`, { skip, timeout: 90_000 }, async () => {
     const dir = tempProject();

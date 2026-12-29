@@ -59,8 +59,10 @@ export function createFlow({ drafts, ...deps }) {
     // Every one of these actions sends every column, names included.
     const hidden = data.columns.some((column) => column.titleHidden);
     const locked = conflict || hidden;
-    const agentOptions = [{ label: 'No agent', value: 'none' }, ...data.agents.map((agent) => ({ label: agent.name, value: agent.name }))];
-    const criticOptions = data.agents.filter((agent) => agent.critic).map((agent) => ({ label: agent.name, value: agent.name }));
+    // A switched-off agent stays a choice and says so; what is picked and saved is its name.
+    const option = (agent) => ({ label: agent.off ? `${agent.name} (switched off)` : agent.name, value: agent.name });
+    const agentOptions = [{ label: 'No agent', value: 'none' }, ...data.agents.map(option)];
+    const criticOptions = data.agents.filter((agent) => agent.critic).map(option);
 
     function edit(id, field, value) {
       const next = structuredClone(edits());
@@ -99,6 +101,8 @@ export function createFlow({ drafts, ...deps }) {
       const line = ui.row(
         'flex-end',
         ui.field('flow_column_title', { label: 'Column', value: form.title, item: id, grow: 2, readOnly: column.titleHidden, input: (value) => edit(id, 'title', value) }),
+        // A switched-off column is listed like any other, and marked.
+        ...(column.off ? [ui.badge('switched off', 'warn')] : []),
         ui.chips('flow_column_agent', 'Agent', agentOptions, form.agent, (value) => pick(id, 'agent', value), { item: id }),
         ui.chips(
           'flow_column_critics',

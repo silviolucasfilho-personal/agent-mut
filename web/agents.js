@@ -185,6 +185,8 @@ export function createAgents({ drafts, agentDraft, report, withhold, ...deps }) 
         ui.row(
           'center',
           about,
+          // `off` is only there for an agent that is switched off.
+          ...(agent.off ? [ui.badge('switched off', 'warn')] : []),
           ui.badge(agent.harnessNames),
           ui.badge(agent.tools.length > 0 ? `tools: ${agent.tools.join(', ')}` : 'no tools', tone),
           ui.badge(agent.state, agent.tone),

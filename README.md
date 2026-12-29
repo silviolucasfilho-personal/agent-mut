@@ -511,7 +511,9 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    that is empty, mark one that still holds cards, and name the columns and
    agents that are switched off. The *Board* tab does the same with the columns:
    one that still holds cards is marked "switched off", you can drag its cards
-   out but none into it, and it disappears once it is empty.
+   out but none into it, and it disappears once it is empty. The *Flow* tab keeps
+   listing a switched-off column, marked "switched off", and marks a switched-off
+   agent among the choices of a column; the *Agents* tab marks it in the list.
 
    **Unsaved text and choices in these two tabs** are kept for each window and
    project, also through a redraw, a change from outside, a reload and a restart of
