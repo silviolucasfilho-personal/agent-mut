@@ -54,6 +54,7 @@ How to read the render:
 | --- | --- |
 | See the configuration (flow, rules, budgets, checks, guardrails, agents, settings) | `agent-mut config get [path]`; secrets show only whether they are set |
 | Change one part of the configuration | `agent-mut config set <path> <json>` |
+| Keep several flows | `agent-mut act flow.use '{"id":"short"}'` picks one (`full`, `short`, `board` or a copy), `flow.copy '{"id":"my-flow"}'` saves a copy of the active one; `agent-mut config get flows` lists them |
 | Send an action | `agent-mut act <action> '<json>'`; the table at the end lists every action |
 | Try a change without making it | add `--dry-run`: it runs the checks, says what would change in words and as a diff, and changes nothing |
 
@@ -170,12 +171,14 @@ Generated from `agent-mut actions`. A field marked * is required.
 | `files.list` | Reads the list of the project's Markdown files into the Files tab. | none |
 | `files.open` | Shows one Markdown file of the project in the Files tab. | `path*`: a non-empty string |
 | `flow.add` | Adds a column at the end of the flow. | `title*`: a non-empty string; `columns*`: a list, each item an object |
+| `flow.copy` | Saves a copy of the active flow under a new name; the active flow stays. | `id*`: a non-empty string |
 | `flow.down` | Moves a column one place down. | `id*`: a non-empty string; `columns*`: a list, each item an object |
 | `flow.remove` | Removes a column from the flow. | `id*`: a non-empty string; `columns*`: a list, each item an object |
 | `flow.save` | Saves the columns of the flow: titles, agents, limits, closing and critics. | `columns*`: a list, each item an object |
 | `flow.setWorker` | Sets who does the work of a column: its agent, or a harness session, for which agent-mut starts no agent. | `id`: a string; `all`: true or false; `worker*`: a non-empty string |
 | `flow.switchColumn` | Switches a column off or on; it keeps its whole configuration while off. | `id*`: a non-empty string; `active*`: true or false |
 | `flow.up` | Moves a column one place up. | `id*`: a non-empty string; `columns*`: a list, each item an object |
+| `flow.use` | Makes a flow the active one: full, short, board or a copy. | `id*`: a non-empty string |
 | `guardrails.save` | Changes the protected paths and the size limits of a change to publish; a part that is left out keeps its value. | `protectedPaths`: a list, each item a string or a string; `sizeLimits`: an object |
 | `insights.period` | Chooses the period of the Insights tab. | `period*`: one of "24h", "7d", "30d", "all" or a list, each item one of "24h", "7d", "30d", "all" |
 | `iteration.end` | Ends the open iteration. | `outcome`: a string |
