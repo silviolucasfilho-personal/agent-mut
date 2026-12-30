@@ -210,9 +210,12 @@ export const closeChat =(tab: Tab): Promise<unknown> => tab.run(`${CHAT}.querySe
 export const markApp = (tab: Tab): Promise<unknown> => tab.run(`document.querySelector('#app .surface').dataset.old = '1'`);
 export const drawnAgain = (tab: Tab): Promise<unknown> => tab.wait(`document.querySelector('#app .surface:not([data-old])')`, 10_000);
 
-/** A browser whose pages wait 500 ms for an answer, closed with the servers that `running` names at the end. */
-export async function withBrowser(running: Array<() => Promise<void>>, body: (browser: Browser) => Promise<void>): Promise<void> {
-  const browser = await openBrowser('window.agentMutLimits = { answerMs: 500, retryMs: 100 };');
+/**
+ * A browser whose pages wait 500 ms for an answer, closed with the servers that `running` names at the end. `init` runs
+ * in every page too.
+ */
+export async function withBrowser(running: Array<() => Promise<void>>, body: (browser: Browser) => Promise<void>, init = ''): Promise<void> {
+  const browser = await openBrowser(`window.agentMutLimits = { answerMs: 500, retryMs: 100 };\n${init}`);
   try {
     await body(browser);
   } finally {
