@@ -8,7 +8,7 @@ import { cutText } from '../../core/local-paths.ts';
 import { Refusal } from '../../core/refusal.ts';
 import type { Text } from '../../core/conflict.ts';
 import { DONE_MODES } from '../../core/doneFilter.ts';
-import { checkMove, isActiveColumn } from '../../core/flow.ts';
+import { checkMove, isActiveColumn, sessionWait } from '../../core/flow.ts';
 import { questionsToAnswer } from '../../core/questions.ts';
 import type { HumanQuestion } from '../../core/questions.ts';
 import { dependencyEntries, dependencyTarget } from '../../core/select.ts';
@@ -380,6 +380,8 @@ export const specAgent: Agent = {
       // Why it was marked can hold raw detail of a failed step, so the public message leaves it out.
       if (spec.humanNeeded !== undefined) throw new Refusal(`"${spec.title}" is marked "human needed" (${spec.humanNeeded}). Clear the mark first.`, { reason: `"${spec.title}" is marked "human needed". Clear the mark first.` });
       if (spec.theirs) throw new Refusal(conflictRefusal(spec));
+      // Not a refusal: the column behaves as it is set up.
+      if (context.store.sessionColumn(column.id)) return context.dashboard.status(`Started no agent: ${sessionWait(column.title)}.`);
       if (context.store.externalAgent(column.id)) throw new Refusal(`"${spec.title}" is waiting for a worker: ${column.agent} is external, so a session takes it with agent_mut_take.`);
       // The step would refuse it too, without saying so.
       if (context.store.running.has(spec.id)) return failAction(context, 'spec', refusedRequest({ outcome: 'nothing' }, { reason: `An agent is already working on "${spec.title}".` }));

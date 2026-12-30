@@ -139,6 +139,40 @@ function mcp(s: Awaited<ReturnType<typeof board>>, { checks, told }: Pick<Parame
   };
 }
 
+/** Sets the column of the board of `s` to be worked by a session. */
+function setSession(dir: string, id: string): void {
+  const store = new Store(dir);
+  store.setFlow({ ...store.flow, columns: store.flow.columns.map((column) => (column.id === id ? { ...column, worker: 'session' as const } : column)) }, { dirty: true });
+}
+
+test('in a session column work next offers the same with and without --in-session, a review too', async () => {
+  const s = await board('review');
+  const next = async (values: Record<string, boolean> = {}) => JSON.parse((await s.run(['next'], { json: true, ...values })).out);
+  // While its agent works the column, a review is offered only in-session.
+  assert.deepEqual((await next()).specs, []);
+
+  setSession(s.dir, 'review');
+  const plain = await next();
+  assert.deepEqual(plain.specs.map((offer: { handIn: string }) => offer.handIn), ['review']);
+  assert.deepEqual(plain, await next({ 'in-session': true }));
+});
+
+test('in a session column work take gives the same with and without --in-session', async () => {
+  const s = await board('spec', ['checker']);
+  setSession(s.dir, 'spec');
+  const take = async (values: Record<string, boolean>) => {
+    const done = await s.run(['take', s.ref], { json: true, ...values });
+    assert.equal(done.code, 0, done.err);
+    const { claim, until: _until, messages: _messages, ...brief } = JSON.parse(done.out);
+    await s.ok(['give-up', s.ref], { claim, reason: 'Again.' });
+    return brief;
+  };
+  const plain = await take({});
+  assert.deepEqual(plain.critics.map((critic: { name: string }) => critic.name), ['checker']);
+  assert.deepEqual(plain, await take({ 'in-session': true }));
+  assert.equal(s.llm.requests.length, 0);
+});
+
 test('the command line alone takes a card from Backlog to Done, without an agent or a model call', async () => {
   const s = await board('backlog');
   const [offer] = (await s.ok(['next'])).specs;

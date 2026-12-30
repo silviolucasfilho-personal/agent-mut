@@ -9,7 +9,7 @@ import type { Bus, Delegation } from '../bus/bus.ts';
 import { BudgetStop, runLimitReached, specLimitReached } from '../core/budget.ts';
 import { FailureError, alsoBecause, changedBy, delegatedStopped, logDetail, modelFailure, modelUnavailable, refusalError, refusedRequest, reportFailure, unexpectedFailure } from '../core/failures.ts';
 import type { Changed, Failure } from '../core/failures.ts';
-import { effectiveBudgets, isActiveColumn, previousActiveColumn, switchedOffRefusal } from '../core/flow.ts';
+import { effectiveBudgets, isActiveColumn, previousActiveColumn, sessionWait, switchedOffRefusal } from '../core/flow.ts';
 import type { Critique } from '../core/critic.ts';
 import type { HumanQuestion } from '../core/questions.ts';
 import { PlainRefusal, Refusal, UnsettledRefusal } from '../core/refusal.ts';
@@ -369,7 +369,14 @@ export class RunController {
         skipped.add(`${id}:worker`);
         this.step(runId, 'is waiting for a worker; left alone', id);
       }
-      const selection: Selection = { flow: store.flow, specs, skip: new Set([...handled, ...store.running, ...inflight.keys(), ...inConflict, ...waiting]), ...(await this.claimsSeen(specs)) };
+      // A card in a session column is left to a session in the same way. It is read from the flow as it is now.
+      const forSession = specs.filter((spec) => store.sessionColumn(spec.column) && !store.flow.columns.find((c) => c.id === spec.column)!.closes);
+      for (const spec of forSession) {
+        if (handled.has(spec.id) || skipped.has(`${spec.id}:session`) || spec.humanNeeded !== undefined || spec.theirs) continue;
+        skipped.add(`${spec.id}:session`);
+        this.step(runId, sessionWait(store.flow.columns.find((c) => c.id === spec.column)!.title), spec.id);
+      }
+      const selection: Selection = { flow: store.flow, specs, skip: new Set([...handled, ...store.running, ...inflight.keys(), ...inConflict, ...waiting, ...forSession.map((spec) => spec.id)]), ...(await this.claimsSeen(specs)) };
       const next = nextSpec(selection);
       this.noteSkips(runId, selection, skipped);
       if (!next) {
@@ -500,6 +507,7 @@ export class RunController {
       if (spec.theirs) return this.step(runId, 'is in conflict with its issue; left alone', specId);
       // The run moved the card here: the claim is released when the work on the spec ends.
       if (store.externalAgent(column.id)) return this.step(runId, `is waiting for a worker in ${column.title}`, specId);
+      if (store.sessionColumn(column.id)) return this.step(runId, sessionWait(column.title), specId);
 
       let outcome: AgentOutcome | undefined;
       // A switched-off column or agent counts as no agent, so the card goes on. A step that is owed to it is not passed over.
@@ -522,12 +530,12 @@ export class RunController {
         const release = parallelStage ? undefined : await this.takeTurn();
         // Switched off while this spec waited for its turn: the agent is not started and not counted.
         const agentSwitched = store.getAgent(column.agent)?.active === false;
-        if (agentSwitched || switchedOffRefusal(store.flow, column.id)) {
+        if (agentSwitched || switchedOffRefusal(store.flow, column.id) || store.sessionColumn(column.id)) {
           release?.();
           const latest = store.getRun(runId)!;
           store.saveRun({ ...latest, use: { ...latest.use, agentRuns: latest.use.agentRuns - 1 } });
           if (agentSwitched) return this.step(runId, agentOff, specId);
-          // The column: the card is looked at again, and goes on as from a column without an agent.
+          // The column: the card is looked at again. It goes on as from a column without an agent, or waits for a session.
           continue;
         }
         try {

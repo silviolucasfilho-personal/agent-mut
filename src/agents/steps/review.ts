@@ -102,10 +102,12 @@ export async function mergeBaseIntoBranch(
     const message = `Merge branch '${base}' into ${pullRequest.head}\n`;
     let how = 'cleanly';
     if (merge.result === 'conflicted') {
-      if (!resolver || !resolve) {
+      // No agent is started for a card in a session column, as the flow is now.
+      const forSession = !resolve || store.sessionColumn(column.id);
+      if (!resolver || forSession) {
         await checkout.abortMerge();
         merging = false;
-        const who = resolve ? 'no agent in the flow can resolve it' : 'agent-mut resolves no conflict for a session';
+        const who = forSession ? 'agent-mut resolves no conflict for a session' : 'no agent in the flow can resolve it';
         const why = `Merging \`${base}\` into the branch conflicted in ${merge.files.join(', ')}, and ${who}. The merge was abandoned.`;
         report(why);
         return { stop: why };

@@ -80,6 +80,7 @@ const columnRow: Schema = {
     criticSel: list(str('The name of a critic agent.'), 'The critics as the Flow tab sends them; wins over `critics`.'),
     criticRounds: { anyOf: [int('How many rounds the critics may ask for.', 0), { type: 'string' }], description: 'The most rounds of critics; 0 or more, default 2. The Flow tab accepts 0 to 5.' },
     criticRoundsText: str("The Flow tab's Critic rounds field; read only with `fromTab`."),
+    worker: str('Who works the column, "agent" or "session"; only `config set` changes it.'),
   },
   required: ['title'],
 };
@@ -145,6 +146,12 @@ export const ACTIONS: Record<string, ActionDef> = {
   'flow.up': define('Moves a column one place up.', { id: column.id, columns, fromTab, shown: shownColumns, base }, { id: 'done', columns: exampleColumns }, ['id', 'columns']),
   'flow.down': define('Moves a column one place down.', { id: column.id, columns, fromTab, shown: shownColumns, base }, { id: 'backlog', columns: exampleColumns }, ['id', 'columns']),
   'flow.switchColumn': define('Switches a column off or on; it keeps its whole configuration while off.', { id: text('The id of the column.'), active: bool('false to switch it off, true to switch it on.') }, { id: 'plan', active: false }, ['id', 'active']),
+  'flow.setWorker': define(
+    'Sets who does the work of a column: its agent, or a harness session, for which agent-mut starts no agent.',
+    { id: str('The id of the column; leave it out with `all`.'), all: bool('true: every active column that has an agent.'), worker: text('"agent" or "session".') },
+    { id: 'plan', worker: 'session' },
+    ['worker'],
+  ),
   'budget.save': define(
     'Changes the budgets of model runs, time and attempts; a figure that is left out keeps its value.',
     {

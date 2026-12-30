@@ -498,6 +498,22 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
 
    A column that is switched off takes no card: a move or a new card that names it
    is refused. A card that a sync or `rebuild` brings into it can be moved out.
+   **A column can be worked by your session instead of its agent.**
+   `agent-mut act flow.setWorker '{"id":"plan","worker":"session"}'` sets one
+   column, `'{"all":true,"worker":"session"}'` every active column that has an
+   agent, and `"worker":"agent"` sets it back (admins only; `--dry-run` tries it).
+   A column that is switched off or has no agent is refused. `config set
+   flow.columns` sets it too: a row with `"worker":"session"` or
+   `"worker":"agent"`; a row without `worker` keeps it, and `config get` shows it
+   only for session columns. In a session column agent-mut starts no agent: a
+   move succeeds, and a run or `spec.run` leaves the card there and says that it
+   waits for a session. `agent-mut work next` and `work take` treat its card as
+   with `--in-session`, also without the flag; hand it in with `--in-session`
+   (see [Work by a session](#work-by-a-session)). No agent resolves a merge
+   conflict for such a card. An agent that is already working finishes, its
+   critics included. The setting is kept while the column or its agent is
+   switched off, is shared by sync, and `status` and `render` name the session
+   columns.
 4. **Build agents.** In the *Agents* tab, describe an agent and let the model
    draft its instructions, or write them yourself. Then assign it to a column.
    Grant it tools if it should work in the repository (see below). *Edit* opens an

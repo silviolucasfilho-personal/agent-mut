@@ -21,6 +21,8 @@ export interface Column {
   criticRounds?: number;
   /** `false` marks a column that is switched off; it keeps its configuration. Absent means active. */
   active?: false;
+  /** `session` marks a column whose work a harness session does: agent-mut starts no agent in it. Absent means its agent. */
+  worker?: 'session';
 }
 
 /** The critic rounds that apply to a column that does not set its own. */
@@ -355,6 +357,8 @@ export function normalizeFlow(input: unknown): Flow {
     if (typeof rounds === 'number' && Number.isInteger(rounds) && rounds >= 0) column.criticRounds = rounds;
     // Only an explicit `false` switches a column off, so a flow without the field stays as it was.
     if (item?.active === false) column.active = false;
+    // Only `session` is stored: any other value means the column's agent.
+    if (item?.worker === 'session') column.worker = 'session';
     return column;
   });
 
@@ -421,6 +425,21 @@ export function keepActive(proposed: unknown[], current: readonly Column[], swit
 }
 
 /**
+ * The columns of a proposed flow, each worked as its column in `current` is, under the same terms as `keepActive`: with
+ * `workers` (`config set`), a `worker` that the proposal holds counts instead.
+ */
+export function keepWorker(proposed: unknown[], current: readonly Column[], workers = false): unknown[] {
+  const ids = new Set(proposed.map((column) => record(column)?.id));
+  return proposed.map((raw) => {
+    const item = record(raw);
+    if (!item) return raw;
+    if (!workers || item.worker === undefined) return { ...item, worker: currentColumn(item, ids, current)?.worker };
+    if (item.worker !== 'agent' && item.worker !== 'session') throw new Refusal(`The "worker" of "${String(item.title).trim()}" must be "agent" or "session".`);
+    return item;
+  });
+}
+
+/**
  * The columns of a proposed flow with the critics and critic rounds of `current` where the proposal leaves them out
  * (absent or null): a column is the one with its `id`, or, without an id, the one with its exact title. `critics: []`
  * removes them. A column proposed without an agent cannot have critics, so those it leaves out are not kept.
@@ -456,6 +475,20 @@ export function switchedOffRefusal(flow: Flow, columnId: string): string | undef
   if (!column || isActiveColumn(flow, column)) return undefined;
   return `"${column.title}" is switched off, so it takes no card. Switch "${column.title}" on first, with the action flow.switchColumn.`;
 }
+
+/**
+ * Whether a session does the work of the column: it is active, has an active agent (`agentOf` finds it) and its worker
+ * is `session`. Every check of the behaviour and both displays ask here.
+ */
+export function isSessionColumn(flow: Flow, columnId: string, agentOf: (name: string) => { active?: false } | undefined): boolean {
+  const column = flow.columns.find((c) => c.id === columnId);
+  if (column?.worker !== 'session' || !column.agent || !isActiveColumn(flow, column)) return false;
+  const agent = agentOf(column.agent);
+  return agent !== undefined && agent.active !== false;
+}
+
+/** What is said where agent-mut leaves a card to a session. */
+export const sessionWait = (title: string): string => `"${title}" waits for a session: \`work next\` or \`work take\` picks the card up`;
 
 /** The columns that are active in effect, in the order of the flow. */
 export function activeColumns(flow: Flow): Column[] {

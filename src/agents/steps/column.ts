@@ -12,7 +12,7 @@ import { Refusal } from '../../core/refusal.ts';
 import { isGitHubError } from '../../github/gh.ts';
 import { CRITIC_SCHEMA, CRITIC_SYSTEM, criticChangesLine, criticComment, criticFeedback, criticLimitLine, criticPassedLine, criticPrompt, describeFindings, outputLabel, parseCritique } from '../../core/critic.ts';
 import type { CriticRound, Critique } from '../../core/critic.ts';
-import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets, isActiveColumn } from '../../core/flow.ts';
+import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets, isActiveColumn, sessionWait } from '../../core/flow.ts';
 import type { Column } from '../../core/flow.ts';
 import { UsageSum, cutReason, roundSeconds } from '../../core/ledger.ts';
 import { cutText } from '../../core/local-paths.ts';
@@ -60,6 +60,12 @@ export async function runColumnAgentOutcome(context: Context, specId: string, ru
   if (spec && external) {
     context.store.log(external.name, `"${spec.title}" is waiting for a worker`);
     return { ...failed(`${external.name} is external: the spec is waiting for a worker`), held: true };
+  }
+  // Nor an agent in a session column: nothing is claimed either, so that a session can take the card.
+  const column = context.store.flow.columns.find((c) => c.id === spec?.column);
+  if (spec && column && context.store.sessionColumn(column.id)) {
+    context.store.log(column.agent!, `"${spec.title}": ${sessionWait(column.title)}`);
+    return { ...failed(sessionWait(column.title)), off: true };
   }
   // Without a bus there is nothing to claim, and the step starts at once.
   const outcome = !context.bus
@@ -257,6 +263,8 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
   if (agent.active === false) return { ...failed(`the agent "${agent.name}" is switched off`), off: true };
   // A switched-off column, where only sync or `rebuild` leaves a card, has no agent to start.
   if (!job && !isActiveColumn(store.flow, column)) return { ...failed(`the column "${column.title}" is switched off`), off: true };
+  // A column set to `session` since the step began: no rework round starts. Critics still judge what its agent made.
+  if (!job && store.sessionColumn(column.id)) return { ...failed(sessionWait(column.title)), off: true };
   if (spec.humanNeeded !== undefined) return failed('the spec is marked "human needed"');
   if (spec.theirs && !job) return failed('the spec is in conflict with its issue');
   if (store.running.has(specId)) return failed('an agent is already working on the spec');

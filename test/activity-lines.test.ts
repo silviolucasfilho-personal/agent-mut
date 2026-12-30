@@ -75,6 +75,7 @@ const CASES: Record<string, (w: Workspace) => object | Promise<object>> = {
   'flow.up': (w) => ({ id: 'plan', columns: columns(w) }),
   'flow.down': (w) => ({ id: 'spec', columns: columns(w) }),
   'flow.switchColumn': () => ({ id: 'plan', active: false }),
+  'flow.setWorker': () => ({ id: 'plan', worker: 'session' }),
   'budget.save': () => ({ spec: { modelRuns: 30 } }),
   'rules.save': () => ({ rules: { allowedMoves: { backlog: ['spec'] } } }),
   'guardrails.save': () => ({ sizeLimits: { maxFiles: 20 } }),

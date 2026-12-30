@@ -154,8 +154,10 @@ export async function nextWork(context: Context, { inSession }: Mode = {}): Prom
   const free = (await boardEligibility(context)).flatMap(({ spec, blocked }) => (blocked ? [] : [spec])).sort((a, b) => position(b) - position(a));
   const offers: Offer[] = [];
   for (const spec of free) {
-    const target = inSession ? startColumn(store, spec) : undefined;
-    const step = newStep(store, target ? { ...spec, column: target.id } : spec, inSession);
+    // A card in a session column is offered as with `inSession`.
+    const own = inSession || store.sessionColumn(spec.column);
+    const target = own ? startColumn(store, spec) : undefined;
+    const step = newStep(store, target ? { ...spec, column: target.id } : spec, own);
     if (!step || spec.issue === undefined || (target && (await startRefusal(context, spec, target)))) continue;
     const column = target ? store.flow.columns[position(spec)]!.title : step.column.title;
     const why = target ? `${FREE}; the take moves it to ${target.title}` : FREE;
@@ -239,7 +241,7 @@ async function reviewTarget(context: Context, spec: Spec, column: Column, agent:
  * The step record, with the hash of the text of this brief, is written only after the claim is won; a claim whose brief
  * cannot be made is ended.
  */
-export async function takeSpec(context: Context, ref: string, { inSession, share }: Mode & { share?: () => Promise<unknown> } = {}): Promise<Brief> {
+export async function takeSpec(context: Context, ref: string, { inSession: asked, share }: Mode & { share?: () => Promise<unknown> } = {}): Promise<Brief> {
   const { bus, github } = connected(context);
   const { store } = context;
   const found = store.specByRef(ref);
@@ -255,6 +257,8 @@ export async function takeSpec(context: Context, ref: string, { inSession, share
     const detail = blocked.detail ?? blocked.waitsFor?.join(', ');
     throw new Refusal(`#${issue} cannot be taken: ${BLOCKED[blocked.why]}${detail ? ` (${detail})` : ''}.`);
   }
+  // A card in a session column is taken as with `inSession`, and so is handed in.
+  const inSession = asked || store.sessionColumn(found.column);
   const target = inSession ? startColumn(store, found) : undefined;
   const step = newStep(store, target ? { ...found, column: target.id } : found, inSession);
   if (!step) throw new Refusal(`#${issue} cannot be taken: its column has no agent that rewrites the spec or commits.`);

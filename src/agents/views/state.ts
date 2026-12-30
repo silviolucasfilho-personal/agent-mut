@@ -46,16 +46,27 @@ export function switchedOffText({ columns, agents }: SwitchedOff): string {
   return `Switched off — ${[named('columns', columns), named('agents', agents)].filter(Boolean).join('; ')}`;
 }
 
+/** The titles of the columns a session works; undefined when there is none. */
+export function sessionColumns(store: Store): string[] | undefined {
+  const titles = store.flow.columns.filter((column) => store.sessionColumn(column.id)).map((column) => column.title);
+  return titles.length > 0 ? titles : undefined;
+}
+
+/** The line of `status` and `render` that names the session columns. */
+export const sessionColumnsText = (titles: string[]): string => `Worked by a session — columns: ${titles.join(', ')}`;
+
 /** The Board, with the closing column(s) filtered by `mode` as of `now`. */
 export function boardState(store: Store, mode: DoneMode, now: number) {
   const cards = boardData(store, mode, now) as Record<string, CardState[]>;
   const counts = countData(store, mode, now) as Record<string, string>;
   const specs = store.specs();
   const off = switchedOff(store);
+  const sessions = sessionColumns(store);
   return {
     done: mode,
     // Only there when something is switched off, as the `off` of a column is.
     ...(off ? { switchedOff: off } : {}),
+    ...(sessions ? { sessionColumns: sessions } : {}),
     // The choices of the filter of the closing column, which is offered when a column closes.
     doneModes: DONE_MODES.map((m) => ({ value: m.value, label: m.label })),
     columns: store.flow.columns.map((column) => ({
