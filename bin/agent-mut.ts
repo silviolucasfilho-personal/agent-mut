@@ -106,8 +106,10 @@ async function main(): Promise<number> {
   const port = Number(values.port);
   // The MCP server creates nothing until a change asks for it: its tools open the workspace themselves.
   const serving = command === 'mcp';
-  const store = new Store(process.cwd(), { readOnly: serving });
-  const github = await connect(store, values.repo, !values['no-github'], !serving);
+  // `run status` writes nothing while a workspace may be running: it opens the files to write only when none is.
+  const reading = serving || (command === 'run' && (positionals[1] ?? 'status') === 'status');
+  const store = new Store(process.cwd(), { readOnly: reading });
+  const github = await connect(store, values.repo, !values['no-github'], !reading);
 
   /** Shares local changes when automatic sync is on; returns what to tell the user. */
   const share = async (target: Store): Promise<string | undefined> => {

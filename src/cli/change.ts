@@ -18,7 +18,7 @@ import type { GitHub } from '../github/gh.ts';
 import { createApp, runAndReport } from '../server.ts';
 import type { ActionReport } from '../server.ts';
 import { configOf, describeDifferences, diffConfig, diffLines } from './config.ts';
-import { liveSnapshot, postAction } from './live.ts';
+import { UNREAD_NEXT, liveSnapshot, postAction, readLiveSnapshot } from './live.ts';
 
 /** What a command prints and returns. */
 export interface Outcome {
@@ -67,7 +67,8 @@ export const TRIED_ON_A_COPY = new Set([
  * changes nothing (the copy goes away, the Activity log and the browsers are not touched).
  *
  * Whether a run is going or an agent works is in memory only, so a switch of the flow asks the running workspace on
- * `port`, and otherwise takes `busy`, what the caller's own workspace is doing.
+ * `port`, and otherwise takes `busy`, what the caller's own workspace is doing. When that workspace is slow to answer or
+ * cannot be read, the answer ends by saying that it could not tell.
  */
 export async function dryRun(options: { store: Store; github: GitHub | undefined; llm: Llm; port?: number; busy?: Busy | undefined }, name: string, input: JsonObject): Promise<Outcome> {
   const { store, port } = options;
@@ -76,8 +77,16 @@ export async function dryRun(options: { store: Store; github: GitHub | undefined
   if (!TRIED_ON_A_COPY.has(name)) {
     return { code: 0, text: `Dry run: ${name} was accepted. Its input is valid. It starts agents, calls a model, reaches GitHub or changes only what is shown, so it was not run. Nothing was changed.` };
   }
-  const live = name === 'flow.use' && port !== undefined ? await liveSnapshot(port, store.projectDir) : undefined;
-  const busy = live?.busy ?? options.busy;
+  const read = name === 'flow.use' && port !== undefined ? await readLiveSnapshot(port, store.projectDir) : undefined;
+  const busy = (read?.kind === 'ok' ? read.live.busy : undefined) ?? options.busy;
+  const outcome = await tryOnCopy(options, name, input, busy);
+  // What the caller's own workspace is doing is known either way.
+  if (busy || (read?.kind !== 'slow' && read?.kind !== 'failed')) return outcome;
+  return { ...outcome, text: `${outcome.text}\nCould not tell whether a run or agent is busy. ${UNREAD_NEXT}` };
+}
+
+async function tryOnCopy(options: { store: Store; github: GitHub | undefined; llm: Llm }, name: string, input: JsonObject, busy: Busy | undefined): Promise<Outcome> {
+  const { store } = options;
   const scratch = mkdtempSync(join(tmpdir(), 'agent-mut-dry-run-'));
   try {
     cpSync(store.dir, join(scratch, '.agent-mut'), { recursive: true });
