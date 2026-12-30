@@ -221,6 +221,36 @@ test('a move by hand into an external column keeps a claim that was held before'
   assert.deepEqual([w.column(), open(w.github)], ['plan', ['p-web']]);
 });
 
+/** Sets the column Spec, which has an agent, to be worked by a session. */
+function sessionSpec(w: Awaited<ReturnType<typeof claiming>>): void {
+  w.store.setFlow({ ...w.store.flow, columns: w.store.flow.columns.map((c) => (c.id === 'spec' ? { ...c, worker: 'session' as const } : c)) }, { dirty: true });
+}
+
+test('a move by hand into a session column releases its claim, starts no model and takes none for the Run action', async () => {
+  const w = await claiming();
+  sessionSpec(w);
+  await w.act('spec.move', { card: w.id, column: 'spec' });
+  await w.idle();
+  await until(() => open(w.github).length === 0);
+  assert.deepEqual([w.column(), assignees(w.github, w.issue)], ['spec', []]);
+  const written = claims(w.github).length;
+  await w.act('spec.run', { id: w.id });
+  assert.match(w.status(), /waits for a session/);
+  assert.equal(claims(w.github).length, written);
+  assert.deepEqual([w.llm.requests.length, w.llm.workRequests.length], [0, 0]);
+  await w.other.claim(w.issue);
+  assert.deepEqual(open(w.github), ['p-other']);
+});
+
+test('a move by hand into a session column keeps a claim that was held before', async () => {
+  const w = await claiming();
+  sessionSpec(w);
+  await w.bus.claim(w.issue);
+  await w.act('spec.move', { card: w.id, column: 'spec' });
+  await w.idle();
+  assert.deepEqual([w.column(), open(w.github)], ['spec', ['p-web']]);
+});
+
 test('a refused or unreachable move leaves the card and no claim', async () => {
   const w = await claiming();
   w.store.setFlow({ ...w.store.flow, rules: { allowedMoves: { backlog: ['spec'] }, requiredConditions: {} } }, { dirty: true });

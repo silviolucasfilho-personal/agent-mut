@@ -498,6 +498,7 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
 
    A column that is switched off takes no card: a move or a new card that names it
    is refused. A card that a sync or `rebuild` brings into it can be moved out.
+
    **A column can be worked by your session instead of its agent.**
    `agent-mut act flow.setWorker '{"id":"plan","worker":"session"}'` sets one
    column, `'{"all":true,"worker":"session"}'` every active column that has an
