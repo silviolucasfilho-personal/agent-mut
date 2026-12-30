@@ -17,6 +17,8 @@ web app can change has a command that needs no model of agent-mut's own.
 Run the commands from the project root. Use `agent-mut` when it is on the PATH, and
 `node bin/agent-mut.ts` inside the agent-mut repository itself.
 
+To choose the flow, the active columns and agents, the workers and the skills at once, there is `agent-mut setup` (`--yes` with options or JSON; see `agent-mut --help`).
+
 ## Rules
 
 1. **Read first.** Run `agent-mut actions` and `agent-mut config get` before you change anything. `agent-mut actions <name> --json` shows the input of one action as a schema with an example.
