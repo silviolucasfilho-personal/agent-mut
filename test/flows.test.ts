@@ -646,6 +646,49 @@ for (const [stop, act] of STOPS) {
   });
 }
 
+test('a switch of another workspace wins once its flow.json was taken after a sync stopped', async () => {
+  const github = new FakeGitHub();
+  const made = workspace({ github });
+  const there = workspace({ github });
+  const { store } = made;
+  await syncAll(store, github);
+  await syncAll(there.store, github);
+  // Each side has a flow that the other lacks, so the push of `made` has to check the editor of the flows issue.
+  await there.act('flow.copy', { id: 'theirs' });
+  await syncAll(there.store, github);
+  await made.act('flow.copy', { id: 'mine' });
+  setColumns(store, (c) => (c.id === 'plan' ? { ...c, title: 'Design' } : c));
+  const ran = during(github, 'lastEditor', FLOWS_ISSUE_LABEL, async () => {
+    throw new Error('HTTP 502');
+  });
+  await syncAll(store, github);
+  assert.equal(ran(), true);
+  assert.equal(store.flowPushed, true);
+
+  await syncAll(there.store, github);
+  await there.act('flow.use', { id: 'board' });
+  await syncAll(there.store, github);
+  await syncAll(store, github);
+
+  assertActive(github, [store, there.store], 'board', ['backlog', 'doing', 'done']);
+  assert.equal(store.flows().flows.full!.columns.find((c) => c.id === 'plan')!.title, 'Design');
+  assert.equal(store.flowPushed, false);
+});
+
+for (const shared of [false, true]) {
+  test(`a synced column edit leaves no pushed mark, ${shared ? 'with' : 'without'} a flows issue`, async () => {
+    const github = new FakeGitHub();
+    const made = workspace({ github });
+    if (shared) await made.act('flow.copy', { id: 'mine' });
+    await syncAll(made.store, github);
+    assert.equal(issueOf(github, FLOWS_ISSUE_LABEL) !== undefined, shared);
+    setColumns(made.store, (c) => (c.id === 'plan' ? { ...c, title: 'Design' } : c));
+    await syncAll(made.store, github);
+    assert.equal(made.store.flowDirty, false);
+    assert.equal(made.store.flowPushed, false);
+  });
+}
+
 test('an editor of the flows issue that cannot be checked stops the push, and the mark stays', async () => {
   const github = new FakeGitHub();
   const made = workspace({ github });

@@ -538,7 +538,8 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    and another workspace shared flows meanwhile. `--dry-run` reports these refusals too. Limits: a second
    workspace that syncs takes the other's active flow without them; a process killed in the middle of a switch can leave
    `flows.json` naming the new flow while `flow.json` holds the old columns; and the two issues are synced one after the
-   other.
+   other. After a single switch to a flow that had no stored entry, edits another workspace made to it before a later
+   push can be lost.
 
 4. **Build agents.** In the *Agents* tab, describe an agent and let the model
    draft its instructions, or write them yourself. Then assign it to a column.
