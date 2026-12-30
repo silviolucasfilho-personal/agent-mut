@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { actionNames } from '../src/agents/action-registry.ts';
@@ -20,12 +21,14 @@ import { rebuild } from '../src/cli/commands.ts';
 import type { CommandContext } from '../src/cli/commands.ts';
 import { configOf } from '../src/cli/config.ts';
 import { DEFAULT_DONE_MODE } from '../src/core/doneFilter.ts';
+import { noPermission } from '../src/core/failures.ts';
 import { defaultFlow } from '../src/core/flow.ts';
 import type { Column } from '../src/core/flow.ts';
+import { createTools } from '../src/mcp/tools.ts';
 import { Store } from '../src/core/store.ts';
 import { extractJsonBlock, FLOW_ISSUE_LABEL, FLOWS_ISSUE_LABEL, jsonBlock, syncAll } from '../src/github/sync.ts';
 import { noopLangfuse } from '../src/langfuse.ts';
-import { FakeGitHub, FakeLlm, tempProject, workspace } from './helpers.ts';
+import { FakeGitHub, FakeLlm, tempProject, until, workspace } from './helpers.ts';
 
 type Made = ReturnType<typeof workspace>;
 
@@ -252,6 +255,216 @@ test('a dry run from the command line reports the run and the working agent of t
   assert.equal(store.activeFlowId(), 'full');
 });
 
+/** The app of a new project, listening as a running workspace does; `spec` is a card in Backlog. */
+async function running(t: TestContext) {
+  const project = tempProject();
+  const store = new Store(project);
+  const spec = store.createSpec({ title: 'Login' });
+  const app = createApp({ store, llm: new FakeLlm(), github: undefined });
+  app.server.listen(0, '127.0.0.1');
+  await once(app.server, 'listening');
+  t.after(() => {
+    app.server.closeAllConnections();
+    app.server.close();
+  });
+  const { port } = app.server.address() as AddressInfo;
+  return { project, store, spec, app, port };
+}
+
+test('status and render of a running workspace name the active flow', async (t) => {
+  const { project, store, app, port } = await running(t);
+  await app.runtime.dispatch({ name: 'flow.use', context: { id: 'board' } as never });
+  assert.equal(store.activeFlowId(), 'board');
+  for (const command of [['status'], ['render', '--tab', 'board']]) {
+    const args = [bin, ...command, '--port', String(port), '--no-github'];
+    const { stdout } = await promisify(execFile)('node', args, { cwd: project, env: { ...process.env, AGENT_MUT_LANGFUSE: 'off' } });
+    assert.match(stdout, /Flow: board/, command[0]);
+  }
+});
+
+/** The MCP tools of a server of their own, and a dry run of `flow.use` through them. */
+function mcp(projectDir: string, port: number, llm: FakeLlm = new FakeLlm()) {
+  const tools = createTools({ projectDir, port, github: undefined, newLlm: () => llm, apiKeySet: false, langfuse: noopLangfuse, reader: undefined, share: async () => undefined });
+  const call = (name: string, args: Record<string, unknown> = {}) => tools.call(`agent_mut_${name}`, args as never, 'mcp:test')!;
+  const tryUse = () => call('act', { action: 'flow.use', args: { id: 'board' }, dry_run: true });
+  return { tools, call, tryUse };
+}
+
+/** A model whose answers wait for `release`, so that a run is still going when the test looks. */
+class HeldLlm extends FakeLlm {
+  release!: () => void;
+  private readonly gate = new Promise<void>((resolve) => (this.release = resolve));
+  override async json(request: Parameters<FakeLlm['json']>[0]): Promise<unknown> {
+    await this.gate;
+    return super.json(request);
+  }
+}
+
+test("a dry run through MCP is refused while the MCP server's own run is going", async () => {
+  const project = tempProject();
+  const llm = new HeldLlm([{ body: 'rewritten', comment: 'done' }]);
+  const { tools, call, tryUse } = mcp(project, 1, llm);
+  await call('spec_new', { title: 'Login', body: 'v1' });
+  assert.equal((await tryUse()).isError, undefined);
+  assert.equal((await call('run_start')).isError, undefined);
+  try {
+    await until(() => new Store(project, { readOnly: true }).specs().some((spec) => spec.column === 'spec'));
+    const refused = await tryUse();
+    assert.equal(refused.isError, true);
+    assert.match(refused.content[0]!.text, /A run is going/);
+  } finally {
+    const stopping = call('run_stop');
+    llm.release();
+    await stopping;
+    await tools.idle();
+  }
+});
+
+test('a dry run through MCP is refused while the running workspace is busy', async (t) => {
+  const { project, store, spec, port } = await running(t);
+  const { tryUse } = mcp(project, port);
+  assert.equal((await tryUse()).isError, undefined);
+  store.setRunning(spec.id, true);
+  const refused = await tryUse();
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0]!.text, /An agent is working/);
+});
+
+/** A workspace on GitHub with one shared card in Backlog, so that a switch reads the claims on it. */
+async function claimable() {
+  const github = new FakeGitHub();
+  const made = workspace({ github });
+  const spec = made.store.createSpec({ title: 'Login' });
+  const { number } = await github.createIssue({ title: 'Login', body: '', labels: ['spec'] });
+  made.store.saveSpec({ ...spec, issue: number });
+  return { github, made };
+}
+
+test('a switch made while the claims are read is not made again over a later edit', async () => {
+  const { github, made } = await claimable();
+  await made.act('flow.copy', { id: 'mine' });
+  const readComments = github.readComments.bind(github);
+  let ran = false;
+  github.readComments = async (query) => {
+    if (!ran) {
+      ran = true;
+      await made.act('flow.use', { id: 'mine' });
+      setColumns(made.store, (c) => (c.id === 'plan' ? { ...c, title: 'Design' } : c));
+    }
+    return readComments(query);
+  };
+  await made.act('flow.use', { id: 'mine' });
+  assert.equal(ran, true);
+  assert.equal(made.store.flow.columns.find((c) => c.id === 'plan')!.title, 'Design');
+});
+
+test('an unknown name is refused without reading the claims', async () => {
+  const { github, made } = await claimable();
+  let reads = 0;
+  const readComments = github.readComments.bind(github);
+  github.readComments = async (query) => {
+    reads++;
+    return readComments(query);
+  };
+  assert.match((await send(made, 'flow.use', { id: 'nope' })).failure, /There is no flow named "nope"/);
+  assert.equal(reads, 0);
+});
+
+test('a member can neither switch nor copy a flow', async () => {
+  for (const [name, id] of [['flow.use', 'board'], ['flow.copy', 'mine']] as const) {
+    const github = new FakeGitHub();
+    github.permissions.set('carol', 'write');
+    github.user = 'carol';
+    const made = workspace({ github });
+    await made.act(name, { id });
+    assert.equal(made.store.activeFlowId(), 'full', name);
+    assert.equal(made.store.sharedFlows(), undefined, name);
+    assert.ok(made.store.activity().some((entry) => entry.message === noPermission({ outcome: 'nothing' }).text), name);
+  }
+});
+
+test('short takes the agent, critics, rounds and limit of a column it shares with the flow before, and closes Done', async () => {
+  const made = workspace();
+  const own = { agent: 'planner', critics: ['checker'], criticRounds: 1, wipLimit: 5 };
+  setColumns(made.store, (c) => (c.id === 'build' ? { ...c, ...own } : c));
+  await made.act('flow.use', { id: 'short' });
+  assert.deepEqual(made.store.flow.columns, [
+    { id: 'backlog', title: 'Backlog' },
+    { id: 'build', title: 'Build', ...own },
+    { id: 'review', title: 'Review' },
+    { id: 'done', title: 'Done', closes: true },
+  ]);
+
+  const plain = workspace();
+  await plain.act('flow.use', { id: 'board' });
+  assert.equal(plain.store.flow.columns.at(-1)!.closes, true);
+  await plain.act('flow.use', { id: 'short' });
+  assert.equal(plain.store.flow.columns.find((c) => c.id === 'build')!.wipLimit, 3);
+});
+
+test('a flows.json edited by hand keeps only valid ids and flows, and its active id cannot be copied to', async () => {
+  const made = workspace();
+  const write = (value: unknown): void => writeFileSync(flowsFile(made.store), JSON.stringify(value));
+  write({ active: 'No Way', flows: { ok: defaultFlow(), 'Bad Id': defaultFlow(), empty: { columns: [] } }, extra: 1 });
+  const { active, flows } = made.store.flows();
+  assert.equal(active, 'full');
+  assert.deepEqual(Object.keys(flows), ['ok']);
+  assert.equal('budgets' in flows.ok!, false);
+
+  write({ active: 'solo', flows: {} });
+  assert.match((await send(made, 'flow.copy', { id: 'solo' })).failure, /There is already a flow named "solo"/);
+});
+
+test('a switch without a flows.json that cannot write flow.json leaves none behind', async () => {
+  const made = workspace();
+  mkdirSync(join(made.store.dir, 'flow.json.tmp'));
+  assert.equal((await send(made, 'flow.use', { id: 'board' })).applied, false);
+  assert.equal(existsSync(flowsFile(made.store)), false);
+  assert.equal(made.store.flowDirty, false);
+});
+
+test('a copy and a switch tell the listeners of the store, the switch once flow.json holds the new flow', async () => {
+  const made = workspace();
+  const heard: string[] = [];
+  made.store.on('change', (what) => void (what === 'flow' && heard.push(made.store.flow.name)));
+  await made.act('flow.copy', { id: 'mine' });
+  assert.deepEqual(heard, ['Spec-driven development']);
+  await made.act('flow.use', { id: 'board' });
+  assert.equal(heard.at(-1), 'Plain board');
+});
+
+test('a copy counts as not yet shared', async () => {
+  const github = new FakeGitHub();
+  const made = workspace({ github });
+  await syncAll(made.store, github);
+  assert.doesNotMatch(made.store.unshared(), /^flows:/m);
+  await made.act('flow.copy', { id: 'mine' });
+  assert.match(made.store.unshared(), /^flows:/m);
+});
+
+test('the active flow that was last shared is kept for the next process', async () => {
+  const github = new FakeGitHub();
+  const made = workspace({ github });
+  await made.act('flow.use', { id: 'board' });
+  await syncAll(made.store, github);
+  assert.equal(new Store(made.store.projectDir).flowsBase, 'board');
+});
+
+test('a flows issue without a readable block is reported and ignored', async () => {
+  const github = new FakeGitHub();
+  const made = workspace({ github });
+  await github.createIssue({ title: 'agent-mut flows', body: 'Nothing here.', labels: [FLOWS_ISSUE_LABEL] });
+  const { notes } = await syncAll(made.store, github);
+  assert.ok(notes.some((note) => /it holds no readable block/.test(note)), notes.join('\n'));
+  assert.equal(made.store.sharedFlows(), undefined);
+});
+
+test('config set of a part it cannot change names flow.active among those it can', async () => {
+  const project = tempProject();
+  new Store(project);
+  await assert.rejects(cli(project, 'config', 'set', 'nope', '1'), /settings\.assistant, flow\.active/);
+});
+
 test('a claim on a card in a closing column does not block a switch', async () => {
   const github = new FakeGitHub();
   const made = workspace({ github });
@@ -453,6 +666,7 @@ test('sync shares a switch and a later copy, and a second workspace gets them', 
   await syncAll(made.store, github);
   assert.ok(github.labels.has('flow:doing'));
   const shared = issueOf(github, FLOWS_ISSUE_LABEL)!;
+  assert.ok(github.labels.has(FLOWS_ISSUE_LABEL));
   assert.equal(shared.title, 'agent-mut flows');
   assert.deepEqual(extractJsonBlock(shared.body), JSON.parse(readFlowsFile(made.store)));
   assert.equal((extractJsonBlock(issueOf(github, FLOW_ISSUE_LABEL)!.body) as { name: string }).name, 'Plain board');
@@ -588,6 +802,8 @@ for (const [wait, label, prepare] of WAITS) {
       const ran = during(github, wait, label, () => made.act(action, { id: action === 'flow.copy' ? 'during' : 'board' }));
       await syncAll(store, github);
       assert.equal(ran(), true);
+      // The issue that was made while the flows changed is recorded at once.
+      if (wait === 'createIssue' && label === FLOW_ISSUE_LABEL) assert.equal(store.flowIssue, issueOf(github, label)!.number);
       await syncAll(store, github);
 
       const shared = extractJsonBlock(issueOf(github, FLOWS_ISSUE_LABEL)!.body) as { active: string; flows: Record<string, { columns: Column[] }> };
