@@ -320,10 +320,12 @@ for (const live of [false, true]) {
       assert.deepEqual(switchedOff(project).agents, []);
     }
 
-    const before = files(project);
+    // A refused request is recorded in the activity log, as every refusal is; no other file changes.
+    const kept = () => files(project).filter((entry) => !entry.startsWith('activity.jsonl '));
+    const before = kept();
     await assert.rejects(set('agents.planner', { ...planner, active: 'no' }), /The "active" of an agent must be true or false\./);
     await assert.rejects(set('agents.nobody', { active: false }), /nobody/);
-    assert.deepEqual(files(project), before);
+    assert.deepEqual(kept(), before);
   });
 }
 
