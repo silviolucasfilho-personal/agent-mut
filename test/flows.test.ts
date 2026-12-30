@@ -22,8 +22,8 @@ import type { CommandContext } from '../src/cli/commands.ts';
 import { configOf } from '../src/cli/config.ts';
 import { DEFAULT_DONE_MODE } from '../src/core/doneFilter.ts';
 import { noPermission } from '../src/core/failures.ts';
-import { defaultFlow } from '../src/core/flow.ts';
-import type { Column } from '../src/core/flow.ts';
+import { DEFAULT_BUDGETS, defaultFlow } from '../src/core/flow.ts';
+import type { Column, Flow } from '../src/core/flow.ts';
 import { createTools } from '../src/mcp/tools.ts';
 import { Store } from '../src/core/store.ts';
 import { extractJsonBlock, FLOW_ISSUE_LABEL, FLOWS_ISSUE_LABEL, jsonBlock, syncAll } from '../src/github/sync.ts';
@@ -925,6 +925,38 @@ test('an editor of the flows issue that cannot be checked stops the push, and th
   github.lastEditor = lastEditor;
   await syncAll(store, github);
   assert.deepEqual(Object.keys(store.flows().flows).sort(), ['mine', 'theirs', 'two']);
+});
+
+test("an admin's budget limit survives a push of the flow issue that a copy interrupted", async () => {
+  const github = new FakeGitHub();
+  const made = workspace({ github });
+  const { store } = made;
+  await syncAll(store, github);
+  const issue = issueOf(github, FLOW_ISSUE_LABEL)!;
+  const budgets = { ...DEFAULT_BUDGETS, spec: { ...DEFAULT_BUDGETS.spec, modelRuns: 33 } };
+  await github.editIssue(issue.number, { body: jsonBlock({ ...(extractJsonBlock(issue.body) as Flow), budgets }) });
+  setColumns(store, (c) => (c.id === 'plan' ? { ...c, title: 'Design' } : c));
+
+  const ran = during(github, 'editIssue', FLOW_ISSUE_LABEL, () => made.act('flow.copy', { id: 'during' }));
+  await syncAll(store, github);
+  assert.equal(ran(), true);
+  await syncAll(store, github);
+
+  assert.equal(store.flow.budgets!.spec.modelRuns, 33);
+  assert.equal((extractJsonBlock(issueOf(github, FLOW_ISSUE_LABEL)!.body) as Flow).budgets!.spec.modelRuns, 33);
+});
+
+test('a flow issue made from a local change keeps the active flow over a flows issue that names another', async () => {
+  const github = new FakeGitHub();
+  const made = workspace({ github });
+  const { store } = made;
+  await github.createIssue({ title: 'agent-mut flows', body: jsonBlock({ active: 'board', flows: { full: defaultFlow() } }), labels: [FLOWS_ISSUE_LABEL] });
+  setColumns(store, (c) => (c.id === 'plan' ? { ...c, title: 'Design' } : c));
+  assert.deepEqual([store.flowDirty, store.flowsDirty, issueOf(github, FLOW_ISSUE_LABEL)], [true, false, undefined]);
+
+  await syncAll(store, github);
+
+  assertActive(github, [store], 'full', defaultFlow().columns.map((c) => c.id));
 });
 
 test('sync of the flow issue keeps the stored flows and the column switches', async () => {
