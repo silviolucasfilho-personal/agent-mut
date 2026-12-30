@@ -292,7 +292,50 @@ test('a copy made in one workspace does not erase the flow that another one stor
 
   await syncAll(there.store, github);
   assert.deepEqual(Object.keys(there.store.flows().flows).sort(), ['full', 'mine']);
+  assertActive(github, [made.store, there.store], 'board', ['backlog', 'doing', 'done']);
+
+  await made.act('flow.use', { id: 'mine' });
+  assert.deepEqual(made.store.flows().flows.full!.columns.map((c) => c.id), defaultFlow().columns.map((c) => c.id));
 });
+
+test('a switch of the syncing workspace wins over the one that another workspace shared', async () => {
+  const github = new FakeGitHub();
+  const made = workspace({ github });
+  const there = workspace({ github });
+  await syncAll(made.store, github);
+  await syncAll(there.store, github);
+
+  await made.act('flow.use', { id: 'short' });
+  await there.act('flow.use', { id: 'board' });
+  await syncAll(there.store, github);
+  await syncAll(made.store, github);
+  await syncAll(there.store, github);
+  assertActive(github, [made.store, there.store], 'short', ['backlog', 'build', 'review', 'done']);
+});
+
+test('a column edit that wins over a switch of another workspace keeps its active flow', async () => {
+  const github = new FakeGitHub();
+  const made = workspace({ github });
+  const there = workspace({ github });
+  await syncAll(made.store, github);
+  await syncAll(there.store, github);
+
+  setColumns(made.store, (c) => (c.id === 'plan' ? { ...c, title: 'Design' } : c));
+  await there.act('flow.use', { id: 'board' });
+  await syncAll(there.store, github);
+  await syncAll(made.store, github);
+  await syncAll(there.store, github);
+  assertActive(github, [made.store, there.store], 'full', defaultFlow().columns.map((c) => c.id));
+});
+
+/** The issue and every workspace name `active`, and `flow.json` holds its columns. */
+function assertActive(github: FakeGitHub, stores: Store[], active: string, columns: string[]): void {
+  assert.equal((extractJsonBlock(github.issues.find((issue) => issue.labels.includes(FLOWS_ISSUE_LABEL))!.body) as { active: string }).active, active);
+  for (const store of stores) {
+    assert.equal(store.activeFlowId(), active);
+    assert.deepEqual(ids(store), columns);
+  }
+}
 
 test('a switch is refused while a session holds a claim on a card', async () => {
   const github = new FakeGitHub();

@@ -411,6 +411,8 @@ interface Meta {
   flowDirty: boolean;
   /** `flows.json` changed locally since the last sync. */
   flowsDirty?: true;
+  /** The active flow id as last synced with the flows issue; a switch made here is told from it. */
+  flowsBase?: string;
   /** Issues of agents that were deleted locally and must be closed on the next sync. */
   closeIssues: number[];
   /** Per agent name: the refused version of its issue and the local content at that time, as sync recorded it. */
@@ -651,6 +653,7 @@ export class Store extends EventEmitter {
       // A new workspace starts with defaults, which must not overwrite what the team already shares.
       flowDirty: savedMeta.flowDirty ?? false,
       flowsDirty: savedMeta.flowsDirty === true ? true : undefined,
+      flowsBase: typeof savedMeta.flowsBase === 'string' ? savedMeta.flowsBase : undefined,
       closeIssues: Array.isArray(savedMeta.closeIssues) ? savedMeta.closeIssues.filter((n) => typeof n === 'number') : [],
       refusedAgents:
         savedMeta.refusedAgents && typeof savedMeta.refusedAgents === 'object' && !Array.isArray(savedMeta.refusedAgents)
@@ -914,6 +917,16 @@ export class Store extends EventEmitter {
 
   setFlowsDirty(dirty: boolean): void {
     this.meta.flowsDirty = dirty ? true : undefined;
+    this.writeMeta();
+  }
+
+  get flowsBase(): string | undefined {
+    return this.meta.flowsBase;
+  }
+
+  setFlowsBase(active: string): void {
+    if (this.meta.flowsBase === active) return;
+    this.meta.flowsBase = active;
     this.writeMeta();
   }
 

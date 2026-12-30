@@ -26,7 +26,7 @@ import type { Mark, Text, Verdict } from '../core/conflict.ts';
 import { MARKED_ON_GITHUB, applyFields, emptyFields, localFields, mergeBlock, sameField, sameFields, withField, writtenBase } from './block-merge.ts';
 import { joinDamagedBody, joinIssueBody, splitIssueBody } from './spec-block.ts';
 import type { Block, BlockFields } from './spec-block.ts';
-import { DEFAULT_BUDGETS, FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow, readFlows } from '../core/flow.ts';
+import { DEFAULT_BUDGETS, DEFAULT_FLOW_ID, FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabel, definitionOf, fallbackColumn, normalizeFlow, readFlows } from '../core/flow.ts';
 import type { Flow, Flows } from '../core/flow.ts';
 import { DEFAULT_HARNESS, TOOL_HARNESSES, harnessById, harnessChoice, harnessList, harnessSetting, toolUnavailable } from '../agents/harness.ts';
 import type { HarnessChoice } from '../agents/harness.ts';
@@ -368,49 +368,69 @@ function flowsIssueBody(flows: Flows): string {
   ].join('\n');
 }
 
-/**
- * Before the local `flows.json` replaces the issue: takes the stored flows that only the issue has, as another workspace
- * stored them. A stored flow is never removed.
- */
-async function takeMissingFlows(store: Store, github: GitHub, remote: Issue): Promise<void> {
-  const theirs = readFlows(extractJsonBlock(remote.body)).flows;
-  const known = store.flows().flows;
-  const missing = Object.entries(theirs).filter(([id]) => !Object.hasOwn(known, id));
-  if (missing.length === 0 || !(await editedByAdmin(store, github, remote))) return;
-  // Read again after that wait, so that a copy made meanwhile stays.
-  const { active, flows } = store.flows();
-  store.writeFlows({ active, flows: { ...Object.fromEntries(missing), ...flows } });
+/** What `syncFlow` did with `flow.json` in this sync. */
+interface FlowSynced {
+  /** It held a local change, which was pushed: its columns are those of the local active flow. */
+  local: boolean;
+  /** Its title, columns or rules were replaced by those on GitHub. */
+  taken: boolean;
 }
 
 /**
- * As `syncFlow`, for `flows.json`: a local change wins, otherwise an admin's change on GitHub is taken. The stored flows
- * that only GitHub has are kept either way.
+ * The local flows and those of the issue as one. The active id is the one whose columns `flow.json` holds. A workspace
+ * that switched since the last sync keeps its stored flows; any other takes those of the issue. No stored flow is removed.
  */
-async function syncFlows(store: Store, github: GitHub, report: SyncReport): Promise<void> {
+function mergeFlows(store: Store, shared: Flows, flow: FlowSynced): Flows {
+  const mine = store.flows();
+  const theirs = keepLocal(mine, shared);
+  const switched = mine.active !== (store.flowsBase ?? DEFAULT_FLOW_ID);
+  const active = flow.local || (switched && !flow.taken) ? mine.active : theirs.active;
+  return { active, flows: { ...theirs.flows, ...mine.flows, ...(switched ? {} : theirs.flows) } };
+}
+
+/**
+ * As `syncFlow`, for `flows.json`: a local change is merged with the issue and pushed, otherwise an admin's change on
+ * GitHub is taken.
+ */
+async function syncFlows(store: Store, github: GitHub, report: SyncReport, flow: FlowSynced): Promise<void> {
   const remote = (await github.listIssues(FLOWS_ISSUE_LABEL, 'open')).sort((a, b) => a.number - b.number)[0];
   const local = store.sharedFlows();
-  if (local && (!remote || store.flowsDirty)) {
-    if (remote) {
-      await takeMissingFlows(store, github, remote);
-      await github.editIssue(remote.number, { body: flowsIssueBody(store.flows()) });
-    } else {
-      await github.ensureLabels([{ name: FLOWS_ISSUE_LABEL, color: '5319e7', description: 'The agent-mut stored flows' }]);
-      await github.createIssue({ title: 'agent-mut flows', body: flowsIssueBody(local), labels: [FLOWS_ISSUE_LABEL] });
-    }
+  if (!remote) {
+    if (!local) return;
+    await github.ensureLabels([{ name: FLOWS_ISSUE_LABEL, color: '5319e7', description: 'The agent-mut stored flows' }]);
+    await github.createIssue({ title: 'agent-mut flows', body: flowsIssueBody(local), labels: [FLOWS_ISSUE_LABEL] });
+    store.setFlowsBase(local.active);
     store.setFlowsDirty(false);
     report.pushed++;
     return;
   }
-  if (!remote) return;
   const raw = extractJsonBlock(remote.body) as { flows?: unknown } | undefined;
-  if (typeof raw?.flows !== 'object') {
+  const shared = typeof raw?.flows === 'object' ? readFlows(raw) : undefined;
+  // A pushed change of `flow.json` alone, while the issue names another active flow, is pushed here too.
+  const pushedOver = flow.local && shared !== undefined && shared.active !== store.activeFlowId();
+  if ((local && store.flowsDirty) || (pushedOver && (await editedByAdmin(store, github, remote)))) {
+    // Merged after the wait, so that a copy made meanwhile stays.
+    if (shared && encodeJson(mergeFlows(store, shared, flow)) !== encodeJson(store.flows()) && (await editedByAdmin(store, github, remote))) {
+      store.writeFlows(mergeFlows(store, shared, flow));
+    }
+    const sent = store.flows();
+    await github.editIssue(remote.number, { body: flowsIssueBody(sent) });
+    store.setFlowsBase(sent.active);
+    store.setFlowsDirty(false);
+    report.pushed++;
+    return;
+  }
+  if (!shared) {
     report.notes.push(`The flows in issue #${remote.number} were ignored: it holds no readable block.`);
     return;
   }
-  const next = readFlows(raw);
-  if (local && encodeJson(next) === encodeJson(local)) return;
+  if (local && encodeJson(shared) === encodeJson(local)) {
+    store.setFlowsBase(local.active);
+    return;
+  }
   if (!(await editedByAdmin(store, github, remote))) return;
-  store.writeFlows(keepLocal(local, next));
+  store.writeFlows(keepLocal(local, shared));
+  store.setFlowsBase(shared.active);
   report.pulled++;
 }
 
@@ -1264,8 +1284,10 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     // Remembered before anything is pulled: after a sync that fails partway the workspace no longer looks new.
     const recreate = store.recreating || (first && (await github.listIssues(FLOW_ISSUE_LABEL, 'open')).length > 0);
     store.setRecreating(recreate);
+    const local = store.flowDirty;
+    const before = encodeJson(definitionOf(store.flow));
     await syncFlow(store, github, report);
-    await syncFlows(store, github, report);
+    await syncFlows(store, github, report, { local, taken: !local && encodeJson(definitionOf(store.flow)) !== before });
     await github.ensureLabels(
       store.flow.columns.map((column) => ({ name: columnLabel(column.id), color: 'c5def5', description: `agent-mut column: ${column.title}` })),
     );
