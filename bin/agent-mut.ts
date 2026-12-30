@@ -20,6 +20,7 @@ import { chat } from '../src/cli/chat.ts';
 import { doctor } from '../src/cli/doctor.ts';
 import { actionsCommand } from '../src/cli/actions.ts';
 import { skillInstall } from '../src/cli/skill.ts';
+import { setupHint } from '../src/cli/setup.ts';
 import { mcpInstall } from '../src/cli/mcp-install.ts';
 import { homedir } from 'node:os';
 import { failError, holdDetail, refuse, showDetail } from '../src/cli/report.ts';
@@ -104,10 +105,14 @@ async function main(): Promise<number> {
   await connectLangfuse();
   await connectAnthropic();
   const port = Number(values.port);
-  // The MCP server creates nothing until a change asks for it: its tools open the workspace themselves.
-  const serving = command === 'mcp';
-  const store = new Store(process.cwd(), { readOnly: serving });
-  const github = await connect(store, values.repo, !values['no-github'], !serving);
+  // Before the workspace is opened, which creates `.agent-mut/`.
+  const hint = command === 'serve' || command === 'status' ? setupHint(process.cwd()) : undefined;
+  if (hint) process.stdout.write(`${hint}\n`);
+  // The MCP server creates nothing until a change asks for it: its tools open the workspace themselves. `setup` writes
+  // nothing unless something changes.
+  const reading = command === 'mcp' || command === 'setup';
+  const store = new Store(process.cwd(), { readOnly: reading });
+  const github = await connect(store, values.repo, !values['no-github'], !reading);
 
   /** Shares local changes when automatic sync is on; returns what to tell the user. */
   const share = async (target: Store): Promise<string | undefined> => {
@@ -158,6 +163,8 @@ async function main(): Promise<number> {
       return await commands.activity(ctx);
     case 'status':
       return await commands.status(ctx);
+    case 'setup':
+      return await commands.setup(ctx);
     case 'steps':
       return await commands.steps(ctx);
     case 'insights':

@@ -15,6 +15,8 @@ Run the commands from the project root, not from a checkout under `.agent-mut/`.
 `agent-mut` when it is on the PATH, and `node bin/agent-mut.ts` inside the agent-mut repository
 itself.
 
+The user chooses the flow and who works each column with `agent-mut setup`.
+
 ## Which card
 
 | The user says | Do |

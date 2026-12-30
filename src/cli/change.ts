@@ -3,7 +3,7 @@
 // (it saves, and open browsers update at once) or through the files when there is none. Both ways run the action that the
 // web app sends, so the checks are the web app's, and both say "from the command line" in the Activity log.
 
-import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Json, JsonObject } from '../core/json.ts';
@@ -80,7 +80,8 @@ export async function dryRun(options: { store: Store; github: GitHub | undefined
   const busy = live?.busy ?? options.busy;
   const scratch = mkdtempSync(join(tmpdir(), 'agent-mut-dry-run-'));
   try {
-    cpSync(store.dir, join(scratch, '.agent-mut'), { recursive: true });
+    // A project without the folder yet (`setup`) is tried on a new workspace.
+    if (existsSync(store.dir)) cpSync(store.dir, join(scratch, '.agent-mut'), { recursive: true });
     const copy = new Store(scratch);
     const before = configOf(copy);
     const app = createApp({ store: copy, llm: options.llm, github: options.github });

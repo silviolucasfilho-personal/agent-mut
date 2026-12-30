@@ -70,6 +70,30 @@ export interface SkillInstallOptions {
   global: boolean;
 }
 
+/**
+ * What `skillInstall` would find, without writing: `missing` (none of its files is there), `identical`, `outdated`
+ * (some are there and not all are as it would write them), or `blocked` (a file cannot be read, or something else is in
+ * its place, so it could not be written).
+ */
+export function skillState(options: SkillInstallOptions): 'missing' | 'identical' | 'outdated' | 'blocked' {
+  const contents = [generateSkill(), generateWorkSkill()] as const;
+  const found: Array<'missing' | 'same' | 'other'> = [];
+  for (const { id, target } of skillTargets()) {
+    if ((options.harness !== undefined && id !== options.harness) || target.format === 'none' || !target.workspacePath) continue;
+    const paths = [join(options.cwd, target.workspacePath), ...(options.global && target.globalPath ? [join(options.home, target.globalPath)] : [])];
+    for (const [path, content] of paths.flatMap((path) => [[path, contents[0]], [workPath(path), contents[1]]] as const)) {
+      try {
+        found.push(readFileSync(path, 'utf8') === content ? 'same' : 'other');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return 'blocked';
+        found.push('missing');
+      }
+    }
+  }
+  if (found.every((one) => one === 'same')) return 'identical';
+  return found.every((one) => one === 'missing') ? 'missing' : 'outdated';
+}
+
 /** Runs the install. Writes only inside \`cwd\`, and inside \`home\` only with \`global\`. */
 export function skillInstall(options: SkillInstallOptions): { code: number; stdout: string; stderr: string } {
   const all = skillTargets();

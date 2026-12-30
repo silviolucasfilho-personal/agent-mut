@@ -4,7 +4,9 @@
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import type { parseArgs } from 'node:util';
+import { runSetup } from './setup.ts';
 import { inputRefusal } from '../agents/action-registry.ts';
 import { runController, runInProgress } from '../agents/builtin.ts';
 import { Bus, cliPeerId, isAgentName, newPeerId, startHeartbeat } from '../bus/bus.ts';
@@ -809,6 +811,51 @@ export async function insightsCommand(ctx: CommandContext): Promise<number> {
   const json = insightsJson(store.steps(), Number(raw), Date.now(), title);
   process.stdout.write(`${values.json ? JSON.stringify(json, null, 2) : insightsText(json, title)}\n`);
   return 0;
+}
+
+/** `agent-mut setup` on the real terminal and stdin (see `setup.ts`). */
+export async function setup(ctx: CommandContext): Promise<number> {
+  // Opened at the first question only, so that `--yes` leaves stdin to the JSON.
+  let lines: ReturnType<typeof createInterface> | undefined;
+  const typed: string[] = [];
+  let closed = false;
+  let wake: () => void = () => {};
+  const ask = async (question: string): Promise<string | undefined> => {
+    if (!lines) {
+      lines = createInterface({ input: process.stdin, output: process.stdout });
+      lines.on('line', (line: string) => {
+        typed.push(line);
+        wake();
+      });
+      lines.on('close', () => {
+        closed = true;
+        wake();
+      });
+      // Ctrl-C ends the questions like the end of input.
+      lines.on('SIGINT', () => lines?.close());
+    }
+    if (!closed) {
+      lines.setPrompt(question);
+      lines.prompt();
+    }
+    while (typed.length === 0 && !closed) {
+      await new Promise<void>((resolve) => {
+        wake = () => resolve();
+      });
+    }
+    return typed.shift();
+  };
+  try {
+    return await runSetup(ctx, {
+      ask,
+      terminal: process.stdin.isTTY === true,
+      stdin: stdinText,
+      out: (text) => void process.stdout.write(text),
+      err: (text) => void process.stderr.write(text),
+    });
+  } finally {
+    lines?.close();
+  }
 }
 
 export async function status(ctx: CommandContext): Promise<number> {
