@@ -158,6 +158,8 @@ window.addEventListener('scroll', () => {
   framed = true;
   shownTab?.keepScroll?.();
 });
+// A scroll is told with the next frame only, which a reload right after it does not wait for.
+window.addEventListener('pagehide', () => shownTab?.capture());
 
 function headerSettled() {
   if (framed) return;

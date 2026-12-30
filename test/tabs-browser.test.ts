@@ -154,7 +154,24 @@ for (const [read, drawnMeanwhile] of [
   });
 }
 
-test('Steps filters by a picker, opens a spec and follows a change from outside', { skip, timeout: 60_000 }, async () => {
+test("the window's scroll position is kept when the page is reloaded before the scroll was told", { skip, timeout: 60_000 }, async () => {
+  const dir = tempProject();
+  const store = new Store(dir);
+  for (let i = 0; i < 80; i++) store.log('builder', `line ${i}`);
+  const server = await serve(dir);
+  await withBrowser([server.stop], async (browser) => {
+    const tab = await open(browser, server.url);
+    await show(tab, 'Activity', 'line 79');
+    await tab.wait(HEADER_DRAWN, 10_000);
+    // The app hears of no scroll, as when the reload comes before the frame that would tell it.
+    await tab.run(`window.addEventListener('scroll', (event) => event.stopImmediatePropagation(), true); window.scrollTo(0, 300); window.marker = 1`);
+    await tab.navigate(server.url);
+    await tab.wait(`window.marker === undefined && ${HEADER_DRAWN} && ${HOST('activity')}?.textContent.includes('line 79') && window.scrollY === 300`, 10_000);
+    assert.deepEqual(tab.errors, []);
+  });
+});
+
+test('Steps filters by a picker, opens a spec and follows a change from outside',{ skip, timeout: 60_000 }, async () => {
   const dir = tempProject();
   const store = new Store(dir);
   const spec = store.createSpec({ title: 'Login' });
