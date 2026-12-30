@@ -144,9 +144,30 @@ async function readArea(url) {
   return { status: response.status, body: response.status === 200 ? await response.json() : await response.json().catch(() => undefined) };
 }
 
+/**
+ * Whether the window's position of a tab may be restored and saved. Until the header's first read is drawn, the header
+ * still grows above the tab, and the browser moves the window with it (scroll anchoring). The person's own scroll ends
+ * the wait too: nothing takes them back afterwards. The app scrolls nothing itself until then.
+ */
+let framed = false;
+// The app restores the positions itself: one of the browser's own would be taken for the person's.
+history.scrollRestoration = 'manual';
+// Added before those of the tabs, which save the position this scroll gave.
+window.addEventListener('scroll', () => {
+  if (framed) return;
+  framed = true;
+  shownTab?.keepScroll?.();
+});
+
+function headerSettled() {
+  if (framed) return;
+  framed = true;
+  shownTab?.restore();
+}
+
 function makeShell() {
   view = createViewState(projectStorage(storageNamed('sessionStorage'), identity.repo));
-  const deps = { el, text: textNode, view, startId: () => identity.startId, request: readArea, stale: () => recover(), drawn: () => drawFailures() };
+  const deps = { el, text: textNode, view, startId: () => identity.startId, request: readArea, stale: () => recover(), drawn: () => drawFailures(), framed: () => framed };
   board = createBoard({
     ...deps,
     act: (...action) => tabAct('board', ...action),
@@ -172,7 +193,7 @@ function makeShell() {
       drawFailures();
     },
   });
-  header = createHeader({ ...deps, drafts, act: headerAct, open: (kind, opener, options) => panels.open(kind, { opener, ...options }), openSpec: () => panels.openSpec(), shown: showRunning });
+  header = createHeader({ ...deps, drafts, act: headerAct, open: (kind, opener, options) => panels.open(kind, { opener, ...options }), openSpec: () => panels.openSpec(), shown: showRunning, settled: headerSettled });
   browserTabs = {
     board,
     flow: createFlow({ ...depsOf('flow'), drafts }),

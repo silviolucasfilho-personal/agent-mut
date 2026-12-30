@@ -120,7 +120,7 @@ function createControls({ el, text }, surface) {
  * With `panel`, it is the content of a panel: the panel scrolls, not the window, so what scrolls inside keeps its
  * position over a redraw and nothing is kept in view-state.js. `surface` names it in the places of its controls.
  */
-export function createTab({ el, text, view, startId, request, stale, act, redraw, drawn }, { name, areas, url, draw, reset, arrived, missing, panel = false, surface = 'app' }) {
+export function createTab({ el, text, view, startId, request, stale, act, redraw, drawn, framed }, { name, areas, url, draw, reset, arrived, missing, panel = false, surface = 'app' }) {
   const host = el('div', { class: `tab-host ${name}-host` });
   const controls = createControls({ el, text }, surface);
   /** What is to be drawn, and what is on screen. */
@@ -162,8 +162,11 @@ export function createTab({ el, text, view, startId, request, stale, act, redraw
     }, 0);
   }
 
-  /** A hidden or detached element gives and takes no useful offsets. */
-  const onScreen = () => !panel && shown !== undefined && host.isConnected && !host.hidden;
+  /**
+   * A hidden or detached element gives and takes no useful offsets. Nor is the window's position restored or saved
+   * before `framed()`: what is above the tab may still grow, and the browser moves the window with it.
+   */
+  const onScreen = () => !panel && framed() && shown !== undefined && host.isConnected && !host.hidden;
   /** What scrolls sideways inside a tab: the dependency graph. */
   const wide = () => host.querySelector('.dep-graph-wrap');
 
@@ -177,6 +180,11 @@ export function createTab({ el, text, view, startId, request, stale, act, redraw
     const node = wide();
     if (node) node.scrollLeft = Number(held?.x) || 0;
     window.scrollTo(window.scrollX, Number(held?.y) || 0);
+  }
+
+  /** The person scrolled while the position waited: where they are now is what is held, also before the content is. */
+  function keepScroll() {
+    if (!panel && !host.hidden) view.setPart(name, { scroll: { x: view.part(name).scroll?.x ?? 0, y: window.scrollY } });
   }
   if (!panel) {
     host.addEventListener('scroll', capture, true);
@@ -225,6 +233,7 @@ export function createTab({ el, text, view, startId, request, stale, act, redraw
     },
     capture,
     restore,
+    keepScroll,
     /** What the window holds of the tab changed: drawn with it at once, and the area is read for it. */
     changed(values) {
       view.setPart(name, values);

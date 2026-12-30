@@ -15,7 +15,9 @@ const HOST = (name: string): string => `document.querySelector('.${name}-host')`
 const textOf = (name: string): string => `${HOST(name)}.textContent`;
 const has = (name: string, text: string): string => `${textOf(name)}.includes(${JSON.stringify(text)})`;
 const button = (name: string, label: string): string => `[...${HOST(name)}.querySelectorAll('button')].find((node) => node.textContent === ${JSON.stringify(label)})`;
-const editorOpen = `document.querySelector('[data-surface-type="spec"]')`;
+/** The header has the texts of its read. */
+const HEADER_DRAWN = `document.querySelector('.app-header')?.textContent.includes('local only')`;
+const editorOpen =`document.querySelector('[data-surface-type="spec"]')`;
 const type = (name: string, key: string, value: string): string =>
   `(() => { const field = ${HOST(name)}.querySelector('[data-key="${key}|"]'); field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event('input')); })()`;
 const enter = (name: string, key: string): string => `${HOST(name)}.querySelector('[data-key="${key}|"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`;
@@ -88,6 +90,8 @@ test("the window's scroll position of a tab survives a tab switch and a reload",
   await withBrowser([server.stop], async (browser) => {
     const tab = await open(browser, server.url);
     await show(tab, 'Activity', 'line 79');
+    // A header that is filled in after the scroll would move the window.
+    await tab.wait(HEADER_DRAWN, 10_000);
     await tab.run('window.scrollTo(0, 300)');
     await tab.wait('window.scrollY === 300');
     await select(tab, 'Board');
@@ -100,6 +104,55 @@ test("the window's scroll position of a tab survives a tab switch and a reload",
     assert.deepEqual(tab.errors, []);
   });
 });
+
+/**
+ * In a page that finds `test.hold` in its sessionStorage, the reads of that path wait until `releaseRead()`, which is
+ * there once one is waiting. They are sent without the page's time limit, which would have run out meanwhile.
+ */
+const HOLD_READS = `(() => {
+  const path = sessionStorage.getItem('test.hold');
+  if (!path) return;
+  const real = window.fetch;
+  let release;
+  const released = new Promise((resolve) => (release = resolve));
+  window.fetch = (url, options) => {
+    if (!String(url).startsWith(path)) return real(url, options);
+    window.releaseRead = release;
+    return released.then(() => real(url, { ...options, signal: undefined }));
+  };
+})();`;
+
+// The tab's own read, and the header's, whose texts make the page above the tab taller.
+for (const [read, drawnMeanwhile] of [
+  ['activity', 'HEADER'],
+  ['header', 'TAB'],
+] as const) {
+  test(`the window's scroll position is restored when the ${read} read is slow after a reload`, { skip, timeout: 60_000 }, async () => {
+    const dir = tempProject();
+    const store = new Store(dir);
+    for (let i = 0; i < 80; i++) store.log('builder', `line ${i}`);
+    const server = await serve(dir);
+    await withBrowser(
+      [server.stop],
+      async (browser) => {
+        const tab = await open(browser, server.url);
+        await show(tab, 'Activity', 'line 79');
+        await tab.wait(HEADER_DRAWN, 10_000);
+        await tab.run('window.scrollTo(0, 300)');
+        await tab.wait('window.scrollY === 300');
+        await tab.run(`sessionStorage.setItem('test.hold', '/api/areas/${read}'); window.marker = 1`);
+        await tab.navigate(server.url);
+        const tabDrawn = `${HOST('activity')}?.textContent.includes('line 79')`;
+        await tab.wait(`window.marker === undefined && window.releaseRead && ${drawnMeanwhile === 'HEADER' ? HEADER_DRAWN : tabDrawn}`, 10_000);
+        assert.equal(await tab.run('window.scrollY'), 0);
+        await tab.run('window.releaseRead()');
+        await tab.wait(`${HEADER_DRAWN} && ${tabDrawn} && window.scrollY === 300`, 10_000);
+        assert.deepEqual(tab.errors, []);
+      },
+      HOLD_READS,
+    );
+  });
+}
 
 test('Steps filters by a picker, opens a spec and follows a change from outside', { skip, timeout: 60_000 }, async () => {
   const dir = tempProject();

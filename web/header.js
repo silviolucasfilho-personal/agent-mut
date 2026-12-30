@@ -12,9 +12,10 @@ const ASK = 'ask';
  * `deps` are those of the tabs (see tab.js), with `drafts`, `act(component, name, context, applied, host)`, which sends
  * an action of one of these controls, `open(panel, opener, options)` of the panel host and `openSpec()`, the id of the
  * spec that is open in this window ('' for none). `shown(area)` is told each read of the area that is drawn: the page
- * takes the status line's failure, the loader and the request pills from it.
+ * takes the status line's failure, the loader and the request pills from it. `settled()` is told each time a read has
+ * given the header its texts, or the message that it failed: from the first time on it has its height.
  */
-export function createHeader({ el, text, startId, request, stale, drawn, drafts, act, open, openSpec, shown }) {
+export function createHeader({ el, text, startId, request, stale, drawn, drafts, act, open, openSpec, shown, settled }) {
   const place = (id) => ({ key: `${id}|`, place: `app|${id}|` });
   const paragraph = (variant, value) => text(value, variant);
   const button = (id, label, onclick, variant = 'default') => el('button', { type: 'button', class: `button button-${variant}`, dataset: place(id), onclick }, label);
@@ -104,12 +105,14 @@ export function createHeader({ el, text, startId, request, stale, drawn, drafts,
       showLine();
       shown(data);
       drawn();
+      settled();
     },
     held: () => false,
     stale,
     failed: (message) => {
       problem.textContent = message;
       problem.hidden = false;
+      settled();
     },
   });
 
