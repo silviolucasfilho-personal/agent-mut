@@ -147,14 +147,21 @@ async function readArea(url) {
 /**
  * Whether the window's position of a tab may be restored and saved. Until the header's first read is drawn, the header
  * still grows above the tab, and the browser moves the window with it (scroll anchoring). The person's own scroll ends
- * the wait too: nothing takes them back afterwards. The app scrolls nothing itself until then.
+ * the wait too: nothing takes them back afterwards. The app scrolls nothing itself until then. A tab whose first read is
+ * still out takes the person's scroll as its position (`keepScroll`), so that its first draw leaves them there.
  */
 let framed = false;
+/** Where the window was at the last scroll that was told, or where a tab's restore put it. */
+let lastY = window.scrollY;
 // The app restores the positions itself: one of the browser's own would be taken for the person's.
 history.scrollRestoration = 'manual';
 // Added before those of the tabs, which save the position this scroll gave.
 window.addEventListener('scroll', () => {
-  if (framed) return;
+  const y = window.scrollY;
+  // A page that got shorter moves the window up to its new end: the browser's scroll, not the person's.
+  const clamped = y < lastY && y >= document.documentElement.scrollHeight - document.documentElement.clientHeight - 1;
+  lastY = y;
+  if (clamped) return;
   framed = true;
   shownTab?.keepScroll?.();
 });
@@ -169,7 +176,7 @@ function headerSettled() {
 
 function makeShell() {
   view = createViewState(projectStorage(storageNamed('sessionStorage'), identity.repo));
-  const deps = { el, text: textNode, view, startId: () => identity.startId, request: readArea, stale: () => recover(), drawn: () => drawFailures(), framed: () => framed };
+  const deps = { el, text: textNode, view, startId: () => identity.startId, request: readArea, stale: () => recover(), drawn: () => drawFailures(), framed: () => framed, scrolled: () => (lastY = window.scrollY) };
   board = createBoard({
     ...deps,
     act: (...action) => tabAct('board', ...action),

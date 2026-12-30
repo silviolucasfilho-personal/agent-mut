@@ -120,7 +120,7 @@ function createControls({ el, text }, surface) {
  * With `panel`, it is the content of a panel: the panel scrolls, not the window, so what scrolls inside keeps its
  * position over a redraw and nothing is kept in view-state.js. `surface` names it in the places of its controls.
  */
-export function createTab({ el, text, view, startId, request, stale, act, redraw, drawn, framed }, { name, areas, url, draw, reset, arrived, missing, panel = false, surface = 'app' }) {
+export function createTab({ el, text, view, startId, request, stale, act, redraw, drawn, framed, scrolled }, { name, areas, url, draw, reset, arrived, missing, panel = false, surface = 'app' }) {
   const host = el('div', { class: `tab-host ${name}-host` });
   const controls = createControls({ el, text }, surface);
   /** What is to be drawn, and what is on screen. */
@@ -180,11 +180,12 @@ export function createTab({ el, text, view, startId, request, stale, act, redraw
     const node = wide();
     if (node) node.scrollLeft = Number(held?.x) || 0;
     window.scrollTo(window.scrollX, Number(held?.y) || 0);
+    scrolled();
   }
 
-  /** The person scrolled while the position waited: where they are now is what is held, also before the content is. */
+  /** The person scrolled before the tab's first draw: where they are now is what is held, and the draw leaves them there. */
   function keepScroll() {
-    if (!panel && !host.hidden) view.setPart(name, { scroll: { x: view.part(name).scroll?.x ?? 0, y: window.scrollY } });
+    if (!panel && shown === undefined && !host.hidden) view.setPart(name, { scroll: { x: view.part(name).scroll?.x ?? 0, y: window.scrollY } });
   }
   if (!panel) {
     host.addEventListener('scroll', capture, true);

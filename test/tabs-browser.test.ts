@@ -17,7 +17,7 @@ const has = (name: string, text: string): string => `${textOf(name)}.includes(${
 const button = (name: string, label: string): string => `[...${HOST(name)}.querySelectorAll('button')].find((node) => node.textContent === ${JSON.stringify(label)})`;
 /** The header has the texts of its read. */
 const HEADER_DRAWN = `document.querySelector('.app-header')?.textContent.includes('local only')`;
-const editorOpen =`document.querySelector('[data-surface-type="spec"]')`;
+const editorOpen = `document.querySelector('[data-surface-type="spec"]')`;
 const type = (name: string, key: string, value: string): string =>
   `(() => { const field = ${HOST(name)}.querySelector('[data-key="${key}|"]'); field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event('input')); })()`;
 const enter = (name: string, key: string): string => `${HOST(name)}.querySelector('[data-key="${key}|"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`;
@@ -154,6 +154,73 @@ for (const [read, drawnMeanwhile] of [
   });
 }
 
+/**
+ * Opens Activity scrolled to 300, reloads with the reads of the area `read` held, checks what `body` does meanwhile.
+ */
+async function withHeldRead(read: 'activity' | 'header', body: (tab: Tab) => Promise<void>): Promise<void> {
+  const dir = tempProject();
+  const store = new Store(dir);
+  for (let i = 0; i < 80; i++) store.log('builder', `line ${i}`);
+  const server = await serve(dir);
+  await withBrowser(
+    [server.stop],
+    async (browser) => {
+      const tab = await open(browser, server.url);
+      await show(tab, 'Activity', 'line 79');
+      await tab.wait(HEADER_DRAWN, 10_000);
+      await tab.run('window.scrollTo(0, 300)');
+      await tab.wait('window.scrollY === 300');
+      await tab.run(`sessionStorage.setItem('test.hold', '/api/areas/${read}'); window.marker = 1`);
+      await tab.navigate(server.url);
+      await tab.wait(`window.marker === undefined && window.releaseRead && ${read === 'header' ? ACTIVITY_DRAWN : HEADER_DRAWN}`, 10_000);
+      await body(tab);
+      assert.deepEqual(tab.errors, []);
+    },
+    HOLD_READS,
+  );
+}
+
+const ACTIVITY_DRAWN = `${HOST('activity')}?.textContent.includes('line 79')`;
+/** The app has taken `y` as a position of a tab. */
+const held = (y: number): string => `Object.values(sessionStorage).some((value) => value.includes('"y":${y}'))`;
+/** Makes the page tall enough to be scrolled, whatever the tab on screen has drawn. */
+const MAKE_TALL = `document.body.append(Object.assign(document.createElement('div'), { style: 'height: 3000px' }))`;
+
+test("a person's scroll while the header read is slow is not undone when it answers", { skip, timeout: 60_000 }, async () => {
+  await withHeldRead('header', async (tab) => {
+    await tab.run('window.scrollTo(0, 500)');
+    await tab.wait(held(500), 10_000);
+    // The header grows above the tab, and the browser moves the window with it: what is on screen stays.
+    const top = `${HOST('activity')}.getBoundingClientRect().top`;
+    const before = await tab.run(top);
+    await tab.run('window.releaseRead()');
+    await tab.wait(`${HEADER_DRAWN} && Math.abs(${top} - ${before}) < 2`, 10_000);
+  });
+});
+
+test("a person's scroll while the tab's read is slow is not undone when it answers", { skip, timeout: 60_000 }, async () => {
+  await withHeldRead('activity', async (tab) => {
+    await tab.run(`${MAKE_TALL}; window.scrollTo(0, 50)`);
+    await tab.wait(held(50), 10_000);
+    await tab.run('window.releaseRead()');
+    await tab.wait(ACTIVITY_DRAWN, 10_000);
+    assert.equal(await tab.run('window.scrollY'), 50);
+  });
+});
+
+test("a tab switch while the tab's read is slow leaves the other tab where it is, and the position saved", { skip, timeout: 60_000 }, async () => {
+  await withHeldRead('activity', async (tab) => {
+    await tab.run(MAKE_TALL);
+    await select(tab, 'Board');
+    await tab.run('window.releaseRead()');
+    // Drawn also while it is hidden.
+    await tab.wait(ACTIVITY_DRAWN, 10_000);
+    assert.equal(await tab.run('window.scrollY'), 0);
+    await select(tab, 'Activity');
+    await tab.wait('window.scrollY === 300', 10_000);
+  });
+});
+
 test("the window's scroll position is kept when the page is reloaded before the scroll was told", { skip, timeout: 60_000 }, async () => {
   const dir = tempProject();
   const store = new Store(dir);
@@ -171,7 +238,7 @@ test("the window's scroll position is kept when the page is reloaded before the 
   });
 });
 
-test('Steps filters by a picker, opens a spec and follows a change from outside',{ skip, timeout: 60_000 }, async () => {
+test('Steps filters by a picker, opens a spec and follows a change from outside', { skip, timeout: 60_000 }, async () => {
   const dir = tempProject();
   const store = new Store(dir);
   const spec = store.createSpec({ title: 'Login' });
