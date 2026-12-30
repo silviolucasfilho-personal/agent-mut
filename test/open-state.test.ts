@@ -179,6 +179,7 @@ for (const [kind, path, body] of EARLIER) {
       ['spec', 'new', 'Login'],
       ['config', 'set', 'budgets', '{"spec":{"modelRuns":30}}'],
       ['run', 'stop'],
+      ['run', 'status'],
       ['iteration', 'start', 'One'],
       ['chat', 'Hello'],
       ['sync'],

@@ -40,8 +40,36 @@ export interface LiveWorkspace {
   busy?: Busy | undefined;
 }
 
+/** How a read of the workspace on the port ended. `slow` and `failed`: something listens there and was not read. */
+export type WorkspaceRead = { kind: 'ok'; live: LiveWorkspace } | { kind: 'not-running' | 'slow' | 'failed' };
+
+/** What to do after a read that was slow or failed. */
+export const UNREAD_NEXT = 'Run the command again; if this keeps happening, restart the workspace.';
+
+/** What a command says in place of "the workspace is not running" when it shows the files after such a read. */
+export const UNREAD_WORKSPACE = {
+  slow: `read from .agent-mut: the running workspace did not answer within 5 seconds. ${UNREAD_NEXT}`,
+  failed: `read from .agent-mut: reading the running workspace failed. ${UNREAD_NEXT}`,
+};
+
 /** Whether `project`, as a running workspace names it, is this project: another one's may be listening on the port. */
-const sameProject = (project: unknown, projectDir: string): boolean => typeof project === 'string' && realpathSync(project) === realpathSync(projectDir);
+const sameProject = (project: unknown, projectDir: string): boolean => {
+  if (typeof project !== 'string') return false;
+  try {
+    return realpathSync(project) === realpathSync(projectDir);
+  } catch {
+    // A folder that is not there is not this project.
+    return false;
+  }
+};
+
+/** Whether `fetch` failed because no workspace can be there: the connection was refused, or `fetch` never uses the port. */
+function nothingListens(error: unknown): boolean {
+  type Cause = { code?: string; message?: string; errors?: Cause[] } | undefined;
+  const cause = (error as { cause?: Cause }).cause;
+  // `errors`: one for each address that was tried.
+  return cause?.message === 'bad port' || (cause?.errors ?? [cause]).every((each) => each?.code === 'ECONNREFUSED');
+}
 
 /** Whether what listens on `port` is a version of this project's workspace from before it had a step ledger. */
 async function oldestWorkspace(port: number, projectDir: string): Promise<boolean> {
@@ -51,31 +79,66 @@ async function oldestWorkspace(port: number, projectDir: string): Promise<boolea
   return sameProject(body.project, projectDir) && Array.isArray(body.messages);
 }
 
-async function readSnapshot(port: number, projectDir: string, query: string, timeout: number): Promise<LiveWorkspace | undefined> {
+/** Whether what listens on `port` is an earlier version of another project's workspace: it has no `/api/snapshot`. */
+async function anotherEarlierWorkspace(port: number, projectDir: string): Promise<boolean> {
+  for (const path of ['/api/steps', OLD_SNAPSHOT]) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(1500) });
+      if (!response.ok) continue;
+      const { project } = (await response.json()) as { project?: unknown };
+      if (typeof project === 'string' && !sameProject(project, projectDir)) return true;
+    } catch {
+      // This path does not say whose it is.
+    }
+  }
+  return false;
+}
+
+async function readSnapshot(port: number, projectDir: string, query: string, timeout: number): Promise<WorkspaceRead> {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { kind: 'not-running' };
+  const signal = AbortSignal.timeout(timeout);
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/api/snapshot${query}`, { signal: AbortSignal.timeout(timeout) });
+    const response = await fetch(`http://127.0.0.1:${port}/api/snapshot${query}`, { signal });
     // An earlier version has no such path: its step ledger, or else its old snapshot, still says whose workspace it is.
-    if (response.status === 404 && ((await liveSteps(port, projectDir)) || (await oldestWorkspace(port, projectDir)))) throw new OlderWorkspace();
-    if (!response.ok) return undefined;
+    if (response.status === 404) {
+      if ((await liveSteps(port, projectDir)) || (await oldestWorkspace(port, projectDir))) throw new OlderWorkspace();
+      if (await anotherEarlierWorkspace(port, projectDir)) return { kind: 'not-running' };
+    }
+    if (!response.ok) return { kind: 'failed' };
     const body = (await response.json()) as { project?: unknown; open?: unknown; messages?: unknown; view?: InterfaceState; busy?: Busy };
-    if (!sameProject(body.project, projectDir)) return undefined;
-    if (Array.isArray(body.open)) return { open: body.open as OpenEntry[], view: body.view, busy: body.busy };
+    if (typeof body.project !== 'string') return { kind: 'failed' };
+    if (!sameProject(body.project, projectDir)) return { kind: 'not-running' };
+    if (Array.isArray(body.open)) return { kind: 'ok', live: { open: body.open as OpenEntry[], view: body.view, busy: body.busy } };
     // An earlier version gives `messages` only: it is running, and what it holds cannot be read.
-    return Array.isArray(body.messages) ? {} : undefined;
+    return Array.isArray(body.messages) ? { kind: 'ok', live: {} } : { kind: 'failed' };
   } catch (error) {
     if (error instanceof OlderWorkspace) throw error;
-    return undefined;
+    // Also when the time ran out while the body was read.
+    if (signal.aborted) return { kind: 'slow' };
+    return { kind: nothingListens(error) ? 'not-running' : 'failed' };
   }
 }
 
-/** What the workspace running for this project on `port` has open, if there is one. */
-export async function liveSnapshot(port: number, projectDir: string): Promise<LiveWorkspace | undefined> {
+/** Reads what the workspace running for this project on `port` has open, and says how that ended. */
+export async function readLiveSnapshot(port: number, projectDir: string): Promise<WorkspaceRead> {
   return await readSnapshot(port, projectDir, '', 1500);
 }
 
-/** As `liveSnapshot`, with the state of the interface, which takes longer to build on a large board. */
-export async function liveWorkspace(port: number, projectDir: string): Promise<LiveWorkspace | undefined> {
+/** As `readLiveSnapshot`, with the state of the interface, which takes longer to build on a large board. */
+export async function readLiveWorkspace(port: number, projectDir: string): Promise<WorkspaceRead> {
   return await readSnapshot(port, projectDir, '?view=1', 5000);
+}
+
+/** What the workspace running for this project on `port` has open, if there is one that can be read. */
+export async function liveSnapshot(port: number, projectDir: string): Promise<LiveWorkspace | undefined> {
+  const read = await readLiveSnapshot(port, projectDir);
+  return read.kind === 'ok' ? read.live : undefined;
+}
+
+/** As `liveSnapshot`, with the state of the interface. */
+export async function liveWorkspace(port: number, projectDir: string): Promise<LiveWorkspace | undefined> {
+  const read = await readLiveWorkspace(port, projectDir);
+  return read.kind === 'ok' ? read.live : undefined;
 }
 
 /** The step ledger of the workspace running for this project on `port`, if there is one. */
