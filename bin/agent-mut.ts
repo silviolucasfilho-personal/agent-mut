@@ -107,7 +107,8 @@ async function main(): Promise<number> {
   const port = Number(values.port);
   // Before the workspace is opened, which creates `.agent-mut/`.
   const hint = command === 'serve' || command === 'status' ? setupHint(process.cwd()) : undefined;
-  if (hint) process.stdout.write(`${hint}\n`);
+  // `serve` says it first, as it keeps running; `status` says it last, after the board.
+  if (hint && command === 'serve') process.stdout.write(`${hint}\n`);
   // The MCP server creates nothing until a change asks for it: its tools open the workspace themselves. `setup` writes
   // nothing unless something changes.
   const reading = command === 'mcp' || command === 'setup';
@@ -161,8 +162,11 @@ async function main(): Promise<number> {
       return await commands.iteration(ctx);
     case 'activity':
       return await commands.activity(ctx);
-    case 'status':
-      return await commands.status(ctx);
+    case 'status': {
+      const code = await commands.status(ctx);
+      if (hint && code === 0) process.stdout.write(`${hint}\n`);
+      return code;
+    }
     case 'setup':
       return await commands.setup(ctx);
     case 'steps':

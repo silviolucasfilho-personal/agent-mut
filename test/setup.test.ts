@@ -298,14 +298,21 @@ test('--skills installs once', async () => {
 
 const env = { ...process.env, AGENT_MUT_LANGFUSE: 'off' };
 
-test('status names setup in a project without a workspace only', async () => {
+const status = (dir: string): Promise<string> =>
+  new Promise((resolve, reject) => {
+    execFile('node', [bin, 'status', '--port', '1', '--no-github'], { cwd: dir, env }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+  });
+
+test('status of a new project names setup in its last line, after the board', async () => {
+  const printed = await status(tempProject());
+  assert.match(printed, /^Backlog/);
+  assert.match(printed.trimEnd().split('\n').at(-1)!, /^This project is new to agent-mut: run `agent-mut setup`/);
+});
+
+test('status of an existing workspace does not name setup', async () => {
   const dir = tempProject();
-  const status = (): Promise<string> =>
-    new Promise((resolve, reject) => {
-      execFile('node', [bin, 'status', '--port', '1', '--no-github'], { cwd: dir, env }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
-    });
-  assert.match(await status(), /agent-mut setup/);
-  assert.doesNotMatch(await status(), /agent-mut setup/);
+  new Store(dir).createSpec({ title: 'Kept' });
+  assert.doesNotMatch(await status(dir), /agent-mut setup/);
 });
 
 test('the first serve names setup', async (t) => {
