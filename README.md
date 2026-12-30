@@ -113,6 +113,11 @@ there is one for the project on `--port`, so they share one live state: a spec m
 with `spec new` appears in the open board at once. When no workspace runs, they work
 on the files in `.agent-mut/`, and a workspace started later shows the result.
 
+When the port does not answer in time, or the read of it fails, `render`, `status` and `run status` show what the files
+hold and say so: "read from .agent-mut: the running workspace did not answer within 5 seconds. …" or "read from
+.agent-mut: reading the running workspace failed. …", each with what to do next. `run status` then prints the recorded
+run and writes nothing, and a `--dry-run` of `flow.use` says that it could not tell whether a run or agent is busy.
+
 In the browser, the Board tab has an iteration row under the run row: the line that `agent-mut iteration status`
 prints, then a field *Iteration* and a *Start iteration* button when none is open (`iteration.start {"title"}`), or a
 field *Outcome* and an *End iteration* button when one is (`iteration.end {"outcome"}`; the outcome may be empty).
