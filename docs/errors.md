@@ -201,6 +201,7 @@ is named without a local path and cut to 40 characters, and the text on stdin is
 | Wrong `--worker` | --worker takes <column>=<agent\|session>, not "x". |
 | On and off | "x" is named both to switch on and to switch off. |
 | Both skill options | --skills and --no-skills cannot be used together. |
+| `--global` without a yes to the skills | The home directory is written only with a yes to the skills: pass --global together with --skills. |
 | Unreadable JSON | The JSON on stdin could not be read. |
 | JSON that is no object | The JSON on stdin must be an object. |
 | Unknown JSON key | The JSON has an unknown key "x". |

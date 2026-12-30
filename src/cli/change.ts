@@ -5,7 +5,7 @@
 
 import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import type { Json, JsonObject } from '../core/json.ts';
 import { inputRefusal } from '../agents/action-registry.ts';
 import type { Llm } from '../agents/llm.ts';
@@ -85,12 +85,16 @@ export async function dryRun(options: { store: Store; github: GitHub | undefined
   return { ...outcome, text: `${outcome.text}\nCould not tell whether a run or agent is busy. ${UNREAD_NEXT}` };
 }
 
+/** The folders of `.agent-mut/` that hold git checkouts. */
+const CHECKOUTS = ['worktrees', 'sessions'];
+
 async function tryOnCopy(options: { store: Store; github: GitHub | undefined; llm: Llm }, name: string, input: JsonObject, busy: Busy | undefined): Promise<Outcome> {
   const { store } = options;
   const scratch = mkdtempSync(join(tmpdir(), 'agent-mut-dry-run-'));
   try {
-    // A project without the folder yet (`setup`) is tried on a new workspace.
-    if (existsSync(store.dir)) cpSync(store.dir, join(scratch, '.agent-mut'), { recursive: true });
+    // A project without the folder yet (`setup`) is tried on a new workspace. The checkouts of runs and sessions are
+    // left out: they can be large, and no action that is tried here reads them.
+    if (existsSync(store.dir)) cpSync(store.dir, join(scratch, '.agent-mut'), { recursive: true, filter: (from) => !CHECKOUTS.includes(relative(store.dir, from)) });
     const copy = new Store(scratch);
     const before = configOf(copy);
     const app = createApp({ store: copy, llm: options.llm, github: options.github });

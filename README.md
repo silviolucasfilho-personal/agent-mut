@@ -55,7 +55,7 @@ echo '{"flow": "short", "workers": {"build": "session"}}' | agent-mut setup --ye
 
 The options are `--flow <id>`, `--columns-on <ids>`, `--columns-off <ids>`, `--agents-on <names>`,
 `--agents-off <names>`, `--worker <column>=<agent|session>` (repeatable; `all=<worker>` sets every column), `--skills` /
-`--no-skills` and `--global` (with `--skills`, also in the home directory). Lists are comma-separated. The JSON:
+`--no-skills` and `--global` (with `--skills`, also in the home directory; refused without it). Lists are comma-separated. The JSON:
 
 ```json
 {"flow": "short", "columns": {"<id>": true}, "agents": {"<name>": false}, "workers": {"<column>": "session"}, "skills": true, "global": false}

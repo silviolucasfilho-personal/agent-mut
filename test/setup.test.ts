@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -8,9 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { parseArgs } from 'node:util';
+import { applyChange } from '../src/cli/change.ts';
 import { OPTIONS } from '../src/cli/help.ts';
 import { answersFromJson, answersFromOptions, inScratch, mergeAnswers, runSetup } from '../src/cli/setup.ts';
 import type { SetupIo } from '../src/cli/setup.ts';
+import { skillInstall } from '../src/cli/skill.ts';
 import { Store } from '../src/core/store.ts';
 import type { GitHub } from '../src/github/gh.ts';
 import { createApp } from '../src/server.ts';
@@ -49,6 +51,8 @@ interface Given {
   port?: number;
   github?: GitHub;
   send?: SetupIo['send'];
+  /** The home directory; a new temporary one by default, never the real one. */
+  home?: string;
 }
 
 async function setup(dir: string, given: Given = {}): Promise<Run> {
@@ -68,7 +72,7 @@ async function setup(dir: string, given: Given = {}): Promise<Run> {
       },
       out: (text) => void (run.out += text),
       err: (text) => void (run.err += text),
-      home: tempProject(),
+      home: given.home ?? tempProject(),
       ...(given.send ? { send: given.send } : {}),
     },
   );
@@ -294,6 +298,90 @@ test('--skills installs once', async () => {
   assert.equal((await setup(dir, { args: ['--yes', '--skills'] })).out, 'Nothing changes.\n');
   writeFileSync(join(dir, '.claude', 'skills', 'agent-mut', 'SKILL.md'), 'old');
   assert.match((await setup(dir, { args: ['--yes'] })).out, /skills: install in this project/);
+});
+
+const globalRefusal = refused('The home directory is written only with a yes to the skills: pass --global together with --skills.');
+
+test('--global without a yes to the skills creates no file in the home directory', async () => {
+  const dir = project();
+  const home = tempProject();
+  skillInstall({ cwd: dir, home, global: false });
+  for (const given of [{ args: ['--yes', '--global'] }, { args: ['--yes'], terminal: false, stdin: '{"global": true}' }] as Given[]) {
+    const run = await setup(dir, { ...given, home });
+    assert.equal(run.code, 1);
+    assert.ok(run.err.includes(globalRefusal), run.err);
+    assert.equal(existsSync(join(home, '.claude')), false);
+  }
+});
+
+test('--global without a yes to the skills creates no file in the project', async () => {
+  const dir = project();
+  const home = tempProject();
+  skillInstall({ cwd: tempProject(), home, global: true });
+  writeFileSync(join(home, '.claude', 'skills', 'agent-mut', 'SKILL.md'), 'old');
+  const run = await setup(dir, { args: ['--yes', '--global'], home });
+  assert.equal(run.code, 1);
+  assert.ok(run.err.includes(globalRefusal), run.err);
+  // The default is decided from the project's files only.
+  assert.equal((await setup(dir, { args: ['--yes'], home })).out, 'Nothing changes.\n');
+  assert.equal(existsSync(join(dir, '.claude')), false);
+  assert.equal(readFileSync(join(home, '.claude', 'skills', 'agent-mut', 'SKILL.md'), 'utf8'), 'old');
+});
+
+test('a successful run with every kind of step applies them in order', async () => {
+  const dir = project();
+  const skill = join(dir, '.claude', 'skills', 'agent-mut', 'SKILL.md');
+  const sent: string[] = [];
+  const run = await setup(dir, {
+    args: ['--yes', '--flow', 'short', '--columns-off', 'review', '--agents-off', 'planner', '--worker', 'build=session', '--skills'],
+    send: async (name, input) => {
+      assert.equal(existsSync(skill), false, 'the skills come last');
+      sent.push(name);
+      return await applyChange({ store: new Store(dir), github: undefined, llm: new FakeLlm(), port: 1 }, name, input);
+    },
+  });
+  assert.equal(run.code, 0, run.err);
+  assert.deepEqual(sent, ['flow.use', 'flow.switchColumn', 'agent.switch', 'flow.setWorker']);
+  assert.ok(existsSync(skill));
+  assert.equal(new Store(dir).activeFlowId(), 'short');
+  assert.equal(column(dir, 'review')?.active, false);
+  assert.equal(column(dir, 'build')?.worker, 'session');
+  assert.equal(new Store(dir).getAgent('planner')?.active, false);
+});
+
+test('dependent steps succeed against a started app', async (t) => {
+  const dir = project();
+  const { store, port } = await start(t, dir);
+  assert.equal((await setup(dir, { args: ['--yes', '--columns-off', 'plan'], port })).code, 0);
+  assert.equal(store.flow.columns.find((c) => c.id === 'plan')?.active, false);
+  const run = await setup(dir, { args: ['--yes', '--columns-on', 'plan', '--worker', 'plan=session'], port });
+  assert.equal(run.code, 0, run.err);
+  const plan = store.flow.columns.find((c) => c.id === 'plan');
+  assert.notEqual(plan?.active, false);
+  assert.equal(plan?.worker, 'session');
+});
+
+test('a refused run says once that nothing was changed', async () => {
+  const dir = project();
+  for (const columns of ['backlog', 'backlog,done']) {
+    const run = await setup(dir, { args: ['--yes', '--columns-off', columns] });
+    assert.equal(run.code, 1);
+    assert.equal(run.err.match(/Nothing was changed\./g)?.length, 1, run.err);
+  }
+});
+
+test('the dry run does not copy the checkouts', async (t) => {
+  const dir = project();
+  // A file that cannot be read fails a copy that takes it.
+  const locked = ['worktrees', 'sessions'].map((folder) => {
+    mkdirSync(join(dir, '.agent-mut', folder, 'x'), { recursive: true });
+    const path = join(dir, '.agent-mut', folder, 'x', 'locked');
+    writeFileSync(path, 'kept', { mode: 0o000 });
+    return path;
+  });
+  t.after(() => locked.forEach((path) => chmodSync(path, 0o600)));
+  const run = await setup(dir, { args: ['--yes', '--agents-off', 'planner'] });
+  assert.equal(run.code, 0, run.err);
 });
 
 const env = { ...process.env, AGENT_MUT_LANGFUSE: 'off' };

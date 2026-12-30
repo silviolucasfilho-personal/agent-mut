@@ -406,7 +406,8 @@ async function tryAll(ctx: SetupContext, steps: Step[], home: string): Promise<{
   for (const [index, step] of actions.entries()) {
     if (!independent(step, actions.slice(0, index))) continue;
     const outcome = await dryRun({ store, github, llm, port }, step.name, step.input);
-    if (outcome.code !== 0) refusals.add(outcome.text.replace(/\nNothing was changed\.$/, ''));
+    // Without the line that `dryRun` adds, so that the same refusal of the copy is not said a second time.
+    if (outcome.code !== 0) refusals.add(outcome.text.replace(/\nNothing was changed\.(?=\n|$)/, ''));
   }
   for (const step of steps) {
     if (step.name === 'skills' && skillState({ cwd: store.projectDir, home, global: step.input.global === true }) === 'blocked') {
@@ -473,6 +474,8 @@ export async function runSetup(ctx: SetupContext, io: SetupIo): Promise<number> 
   try {
     // With `--yes` on a terminal stdin is never read.
     const given = yes ? mergeAnswers(answersFromJson(io.terminal ? '' : await io.stdin()), answersFromOptions(values)) : undefined;
+    // The home directory is written only with an explicit yes to the skills.
+    if (given?.global && given.skills !== true) throw refusal('The home directory is written only with a yes to the skills: pass --global together with --skills.');
     const live = await liveSnapshot(port, store.projectDir);
     if (live && !live.open) throw new OlderWorkspace();
     const current = readCurrent(store);
@@ -502,9 +505,12 @@ export async function runSetup(ctx: SetupContext, io: SetupIo): Promise<number> 
     }
     const { refusals, unchecked } = await tryAll(ctx, steps, home);
     if (refusals.length > 0) {
-      err(`${refusals.join('\n')}\n`);
+      // "Nothing was changed." is said once: by the first refusal that has it, or else at the end.
+      const said = 'Nothing was changed.';
+      const first = refusals.findIndex((text) => text.includes(said));
+      err(`${refusals.map((text, index) => (index === first ? text : text.replaceAll(` ${said}`, ''))).join('\n')}\n`);
       if (unchecked.length > 0) err(`Not checked, because the flow cannot be switched:\n${unchecked.map((line) => `  ${line}`).join('\n')}\n`);
-      err('Nothing was changed.\n');
+      if (first < 0) err(`${said}\n`);
       return 1;
     }
     return await apply(ctx, io, steps, home);
