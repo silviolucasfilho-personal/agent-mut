@@ -186,6 +186,27 @@ for 30 seconds: an earlier `act` takes a stream that ends before the answer of `
 | Stranded cards | Switching to "short" would strand cards: "Login" (#12) in "Plan". Move them first to one of: Backlog, Build, Review, Done. |
 | Not written | The flow could not be written. Check that the files in .agent-mut/ can be written. |
 
+## Refusals of setup
+
+`agent-mut setup` refuses with these reasons; nothing is changed. An unknown column or agent is a missing item. A value
+is named without a local path and cut to 40 characters, and the text on stdin is never repeated.
+
+| Case | Reason |
+| --- | --- |
+| No terminal, no `--yes` | Setup asks its questions on a terminal. Without one, pass --yes with the answers. |
+| Answer options without `--yes` | The options that answer a question are read only with --yes. |
+| Unknown flow | There is no flow named "x". |
+| Unknown worker | "x" is not a worker: use "agent" or "session". |
+| Not yes or no | "x" is not an answer: type y or n. |
+| Wrong `--worker` | --worker takes <column>=<agent\|session>, not "x". |
+| On and off | "x" is named both to switch on and to switch off. |
+| Both skill options | --skills and --no-skills cannot be used together. |
+| Unreadable JSON | The JSON on stdin could not be read. |
+| JSON that is no object | The JSON on stdin must be an object. |
+| Unknown JSON key | The JSON has an unknown key "x". |
+| Wrong JSON value | The JSON key "x" must be …. |
+| Skills in the way | The skills cannot be written: a skill file cannot be read, or something else is in its place. |
+
 ## Full and partial failures
 
 - A **full failure** means nothing was applied.

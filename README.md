@@ -35,6 +35,35 @@ node /path/to/agent-mut/bin/agent-mut.ts
 
 Open <http://127.0.0.1:4747>.
 
+### Setup
+
+`agent-mut setup` asks which flow to use, which columns and agents are active, who works each column (`agent` or
+`session`) and whether to install the skills. It offers the current values, so Enter keeps them; it then lists what will
+change and asks once before it does (the default is no). Every change is tried first: when one would be refused, all
+refusals are printed and nothing changes. When a change fails while being made, it stops and says what was applied and
+what was not. The changes go through the running workspace when there is one. In a project without `.agent-mut/`,
+`agent-mut` and `agent-mut status` name the command.
+
+With `--yes` it asks nothing. The answers come from options or from JSON on stdin; an option overrides the same entry of
+the JSON, and what is left out keeps its value. Without a terminal, `--yes` is required, and stdin is read to its end, so
+close it or pass no input.
+
+```sh
+agent-mut setup --yes --flow short --columns-off review --agents-off planner --worker all=session --skills
+echo '{"flow": "short", "workers": {"build": "session"}}' | agent-mut setup --yes
+```
+
+The options are `--flow <id>`, `--columns-on <ids>`, `--columns-off <ids>`, `--agents-on <names>`,
+`--agents-off <names>`, `--worker <column>=<agent|session>` (repeatable; `all=<worker>` sets every column), `--skills` /
+`--no-skills` and `--global` (with `--skills`, also in the home directory). Lists are comma-separated. The JSON:
+
+```json
+{"flow": "short", "columns": {"<id>": true}, "agents": {"<name>": false}, "workers": {"<column>": "session"}, "skills": true, "global": false}
+```
+
+`workers` also accepts `"agent"` or `"session"` for every column. Without an answer the skills are installed only when
+they are installed already and out of date.
+
 A page that stays open while the app is restarted gets back in step by itself: it keeps the open tab and the chat with
 its draft, and reloads itself only when that fails, once. When another project now runs on the port, the page reloads
 and shows that project. An action that a restarted app gets from an old page is refused, with nothing changed. A panel
@@ -87,6 +116,7 @@ agent-mut rebuild [--push-history]  recreate .agent-mut/ from GitHub (see "Rebui
 agent-mut project connect [number]  show the board on a GitHub Project (see "The GitHub Project")
 agent-mut local-paths        list the comments on GitHub that hold a local path of this machine (see "Local paths")
 agent-mut spec new <title>   create a spec (the body is read from stdin when piped)
+agent-mut setup [--yes ...]  choose the flow, active columns and agents, workers and skills (see "Setup")
 agent-mut status             print the board
 agent-mut render             print the interface as Markdown
 agent-mut act <action> [json]  send an action, as a button of the interface would

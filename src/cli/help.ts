@@ -13,6 +13,17 @@ Usage:
   agent-mut project connect [number]  Show the board on a GitHub Project: link that one, or create one
   agent-mut local-paths          List the comments and reviews on GitHub that hold a local path of this machine; changes nothing
   agent-mut spec new <title>     Create a spec in the first column (reads the body from stdin when piped)
+  agent-mut setup [--yes]        Choose the flow, the active columns and agents, who works each column, and the skills.
+                                 On a terminal it asks, with the current values as defaults, lists the changes and asks
+                                 once before it makes them. With --yes it asks nothing: the answers come from the options
+                                 --flow <id>, --columns-on <ids>, --columns-off <ids>, --agents-on <names>,
+                                 --agents-off <names>, --worker <column>=<agent|session> (repeatable; all=<worker> sets
+                                 every column), --skills | --no-skills, --global (with --skills), or from JSON on stdin:
+                                 {"flow": "short", "columns": {"<id>": true}, "agents": {"<name>": false},
+                                  "workers": {"<column>": "session"}, "skills": true, "global": false}
+                                 ("workers" may also be "agent" or "session" for every column). An option overrides
+                                 the JSON; what is left out keeps its value. Without a terminal, close stdin or pass no
+                                 input: --yes reads it to its end
   agent-mut status               Print the board
   agent-mut render               Print the interface as Markdown (from the running workspace when there is one)
   agent-mut act <action> [json]  Send an action, as a button of the interface would (context from the argument or stdin).
@@ -77,7 +88,8 @@ Options:
   --data <pointer>   render: print the data at this JSON Pointer instead, as JSON
   --new              chat: start a new conversation first
   --harness <id>     skill install, mcp install|uninstall: only this harness (ids as in the agent settings)
-  --global           skill install: also write the file in the home directory; mcp install|uninstall: the user file
+  --global           skill install, setup: also write the file in the home directory; mcp install|uninstall: the user file
+  --yes, --flow, --columns-on, --columns-off, --agents-on, --agents-off, --worker, --skills, --no-skills  setup: see above
   --project <dir>    mcp serve: the project to serve (default: the current directory)
   --in-session       work next|take|hand-in: this session does all the work of the card, reviews and critics included,
                      and agent-mut calls no model
@@ -152,5 +164,14 @@ export const OPTIONS = {
   'text-file': { type: 'string' },
   verdict: { type: 'string' },
   'critics-file': { type: 'string' },
+  yes: { type: 'boolean' },
+  flow: { type: 'string' },
+  'columns-on': { type: 'string' },
+  'columns-off': { type: 'string' },
+  'agents-on': { type: 'string' },
+  'agents-off': { type: 'string' },
+  worker: { type: 'string', multiple: true },
+  skills: { type: 'boolean' },
+  'no-skills': { type: 'boolean' },
   help: { type: 'boolean', short: 'h', default: false },
 } as const;
