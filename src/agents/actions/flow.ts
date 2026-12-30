@@ -38,7 +38,7 @@ function columnsFromUi(input: JsonObject): Array<Record<string, unknown>> {
     const critics = Array.isArray(item.criticSel) ? item.criticSel : item.critics;
     // The Flow tab's buttons send `fromTab`, and their rounds are what its field holds; others send `criticRounds`.
     const criticRounds = input.fromTab === true ? roundsFromTab(item, agent) : item.criticRounds;
-    return { id: item.id, title: item.title, agent: typeof agent === 'string' ? agent : undefined, wipLimit: item.wip, closes: item.closes, critics, criticRounds };
+    return { id: item.id, title: item.title, agent: typeof agent === 'string' ? agent : undefined, wipLimit: item.wip, closes: item.closes, critics, criticRounds, active: item.active };
   });
 }
 
@@ -66,10 +66,10 @@ function checkCritics(context: Context, raw: unknown[], columns: Column[]): void
   }
 }
 
-export function applyFlow(context: Context, columns: unknown[], note: string): void {
+export function applyFlow(context: Context, columns: unknown[], note: string, switches = false): void {
   const { store, dashboard } = context;
-  // The Flow tab, the command line and the assistant send columns without the switch, so each keeps its own.
-  const flow = normalizeFlow({ name: store.flow.name, columns: keepActive(columns, store.flow.columns), budgets: store.flow.budgets, rules: store.flow.rules, guardrails: store.flow.guardrails, checks: store.flow.checks, project: store.flow.project });
+  // Each column keeps its own switch, whatever the Flow tab or the assistant send. Only `config set` passes `switches`.
+  const flow = normalizeFlow({ name: store.flow.name, columns: keepActive(columns, store.flow.columns, switches),budgets: store.flow.budgets, rules: store.flow.rules, guardrails: store.flow.guardrails, checks: store.flow.checks, project: store.flow.project });
   for (const column of flow.columns) {
     if (column.agent && !store.getAgent(column.agent)) throw new Refusal(`There is no agent named "${column.agent}".`, { missing: { item: 'agent', name: column.agent } });
   }
@@ -118,8 +118,8 @@ function reorder(input: JsonObject, context: Context, step: -1 | 1): void {
 }
 
 /**
- * Switches one column off or on. Its `active` field is all that changes, so the column keeps its configuration. This is
- * the only change of the columns that sets the switch: `applyFlow` keeps each column's own.
+ * Switches one column off or on. Its `active` field is all that changes, so the column keeps its configuration. The only
+ * other change of the columns that sets the switch is `config set flow.columns` (`switches` of `flow.save`).
  */
 function switchColumn(input: JsonObject, context: Context): void {
   const { store, dashboard } = context;
@@ -160,7 +160,7 @@ export const flowAgent: Agent = {
   actions: {
     save: adminOnly((input, context) => {
       checkColumns(input, context);
-      applyFlow(context, columnsFromUi(input), 'saved the flow');
+      applyFlow(context, columnsFromUi(input), 'saved the flow', input.switches === true);
     }),
     add: adminOnly((input, context) => {
       const title = textOf(input, 'title', 80);

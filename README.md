@@ -488,6 +488,14 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    critics, limit or rules: `agent-mut act flow.switchColumn
    '{"id":"plan","active":false}'` (admins only; `--dry-run` tries it). The first
    column, the closing column and a column that holds cards cannot be switched off.
+   `config set flow.columns` switches too, with the same refusals: a row with
+   `"active": false` switches its column off, `"active": true` switches it on, and
+   a row without `active` keeps it as it is. For example, to switch Plan off:
+
+   ```sh
+   agent-mut config set flow.columns "$(agent-mut config get flow.columns | jq 'map(if .id == "plan" then .active = false else . end)')"
+   ```
+
    A column that is switched off takes no card: a move or a new card that names it
    is refused. A card that a sync or `rebuild` brings into it can be moved out.
 4. **Build agents.** In the *Agents* tab, describe an agent and let the model
@@ -500,10 +508,12 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
 
    An agent can also be switched off and on again, without losing its
    instructions or settings: `agent-mut act agent.switch
-   '{"name":"planner","active":false}'` (admins only; `--dry-run` tries it).
+   '{"name":"planner","active":false}'` (admins only; `--dry-run` tries it), or
+   `agent-mut config set agents.planner '{"active":false}'`; `true` switches it on.
    An agent that is switched off is never started. Its column counts as a column
    without an agent (a run moves the card on), it is left out as a critic, it
-   resolves no merge conflict, and tasks delegated to it wait. An agent that is
+   resolves no merge conflict (nor does the agent of a switched-off column), and
+   tasks delegated to it wait. An agent that is
    already working finishes. When it is owed another round, such as a rework
    after a critic asked for changes, the card stays where it is.
 

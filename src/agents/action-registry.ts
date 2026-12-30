@@ -91,6 +91,8 @@ const shownColumns: Schema = { ...list(str('A column id.'), 'The columns the Flo
 /** Sent by the web app's forms: what was on screen when the typing began. A save of another is refused. */
 const base: Schema = { description: 'What the form was typed against; leave it out from the command line.', internal: true };
 const shownChat: Schema = { ...str('Sent by a browser window: the conversation it shows; refused when that is no longer the current one.'), internal: true };
+/** Sent by `config set`, whose value holds the switches as `config get` shows them. */
+const switches: Schema = { ...bool('Set by config set: an `active` that is sent switches off or on; any other save keeps the switch.'), internal: true };
 const exampleColumns = [
   { id: 'backlog', title: 'Backlog', agentSel: ['none'], wip: '', closes: false },
   { id: 'done', title: 'Done', agentSel: ['none'], wip: '', closes: true },
@@ -137,7 +139,7 @@ export const ACTIONS: Record<string, ActionDef> = {
   'spec.depRemove': define('Removes a dependency from the picker of a spec; spec.save keeps it.', { id: specId, dep: text('The spec to remove: #12, 12 or s3.') }, { id: 's1', dep: 's2' }, ['id', 'dep']),
 
   // The flow: columns, budgets, rules, guardrails and checks. Only an admin changes them.
-  'flow.save': define('Saves the columns of the flow: titles, agents, limits, closing and critics.', { columns, fromTab, base }, { columns: exampleColumns }, ['columns']),
+  'flow.save': define('Saves the columns of the flow: titles, agents, limits, closing and critics.', { columns, fromTab, switches, base }, { columns: exampleColumns }, ['columns']),
   'flow.add': define('Adds a column at the end of the flow.', { title: text('The title of the new column.'), columns, fromTab, base }, { title: 'QA', columns: exampleColumns }, ['title', 'columns']),
   'flow.remove': define('Removes a column from the flow.', { id: column.id, columns, fromTab, base }, { id: 'done', columns: exampleColumns }, ['id', 'columns']),
   'flow.up': define('Moves a column one place up.', { id: column.id, columns, fromTab, shown: shownColumns, base }, { id: 'done', columns: exampleColumns }, ['id', 'columns']),
@@ -198,6 +200,7 @@ export const ACTIONS: Record<string, ActionDef> = {
       critic: bool('The form\'s toggle for the critic role.'),
       external: bool('agent-mut never starts the agent: a harness session takes its steps (agent_mut_take), and any harness may be named. Not for a critic or a reviewer.'),
       createOnly: { ...bool('Set by the Agents tab\'s New agent form: a name that is taken is refused instead of updating that agent.'), internal: true },
+      switches,
       base,
     },
     { name: 'a11y-checker', description: 'Checks the accessibility of a spec.', instructions: 'Read the spec and list the accessibility risks.', role: 'critic' },

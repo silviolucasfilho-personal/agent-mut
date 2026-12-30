@@ -4,7 +4,7 @@
 
 import { changedBy } from '../../core/failures.ts';
 import type { Changed } from '../../core/failures.ts';
-import { checkMove } from '../../core/flow.ts';
+import { checkMove, isActiveColumn } from '../../core/flow.ts';
 import type { Column } from '../../core/flow.ts';
 import { checkGuardrails, effectiveGuardrails } from '../../guardrails/check.ts';
 import type { AgentDef, Spec } from '../../core/store.ts';
@@ -90,14 +90,14 @@ export async function mergeBaseIntoBranch(
     merging = true;
     // The nearest building agent, external or not, decides whether the merge may be pushed.
     let builder: AgentDef | undefined;
-    // agent-mut starts this one to resolve a conflict, so an external or a switched-off agent will not do. It is looked
-    // for here, at the moment of starting.
+    // agent-mut starts this one to resolve a conflict, so an external or a switched-off agent will not do, nor the agent of
+    // a switched-off column. It is looked for here, at the moment of starting.
     let resolver: AgentDef | undefined;
     for (let i = index - 1; i >= 0 && !resolver; i--) {
       const candidate = store.flow.columns[i]!.agent ? store.getAgent(store.flow.columns[i]!.agent!) : undefined;
       if (!candidate?.tools.includes('edit')) continue;
       builder ??= candidate;
-      if (!candidate.external && candidate.active !== false) resolver = candidate;
+      if (!candidate.external && candidate.active !== false && isActiveColumn(store.flow, store.flow.columns[i]!)) resolver = candidate;
     }
     const message = `Merge branch '${base}' into ${pullRequest.head}\n`;
     let how = 'cleanly';

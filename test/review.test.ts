@@ -477,6 +477,15 @@ test('the merge step starts no model for a switched-off builder: a conflict is a
   assert.match(t.log(), /no agent in the flow can resolve it\. The merge was abandoned\./);
 });
 
+test("the merge step does not start the builder of a switched-off column: a conflict is abandoned", async () => {
+  const t = withMovedBase({ conflict: true });
+  t.store.setFlow({ ...t.store.flow, columns: t.store.flow.columns.map((c) => (c.id === 'build' ? { ...c, active: false as const } : c)) }, { dirty: true });
+  await t.run();
+  assert.equal(t.builds.length, 0);
+  assert.equal(git(t.dir, 'ls-remote', 'origin', 'feature').split('\t')[0], t.headOid);
+  assert.match(t.log(), /no agent in the flow can resolve it\. The merge was abandoned\./);
+});
+
 test('a clean merge is not pushed when the nearest builder is external and lacks publish', async () => {
   for (const earlier of [false, true]) {
     const t = withMovedBase({ conflict: false });

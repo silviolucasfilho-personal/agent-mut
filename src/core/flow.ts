@@ -406,13 +406,17 @@ function currentColumn(item: Record<string, unknown>, ids: ReadonlySet<unknown>,
 
 /**
  * The columns of a proposed flow, each switched off or on as its column in `current` is, whatever the proposal says: a
- * change of the flow never switches a column, and a new column is active.
+ * change of the flow does not switch a column, and a new column is active. With `switches` (`config set`), an `active`
+ * that the proposal holds counts instead.
  */
-export function keepActive(proposed: unknown[], current: readonly Column[]): unknown[] {
+export function keepActive(proposed: unknown[], current: readonly Column[], switches = false): unknown[] {
   const ids = new Set(proposed.map((column) => record(column)?.id));
   return proposed.map((raw) => {
     const item = record(raw);
-    return item ? { ...item, active: currentColumn(item, ids, current)?.active } : raw;
+    if (!item) return raw;
+    if (!switches || item.active === undefined) return { ...item, active: currentColumn(item, ids, current)?.active };
+    if (typeof item.active !== 'boolean') throw new Refusal(`The "active" of "${String(item.title).trim()}" must be true or false.`);
+    return item;
   });
 }
 

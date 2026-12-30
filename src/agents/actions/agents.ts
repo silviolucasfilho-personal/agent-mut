@@ -69,8 +69,15 @@ function columnsOfCritic(context: Context, name: string): string[] {
   return context.store.flow.columns.filter((c) => c.critics?.includes(name)).map((c) => `"${c.title}"`);
 }
 
+/** The switch that `config set` sends with a save (`switches`); undefined for any other save, which keeps the switch. */
+function switchOf(input: Record<string, unknown>): boolean | undefined {
+  if (input.switches !== true || input.active === undefined) return undefined;
+  if (typeof input.active !== 'boolean') throw new Refusal('The "active" of an agent must be true or false.');
+  return input.active;
+}
+
 /** Saves an agent. Only the user grants tools: anything else that saves an agent leaves it with none. */
-export function saveAgent(context: Context, input: unknown, tools: Tool[] = []): string {
+export function saveAgent(context: Context, input: unknown, tools: Tool[] = [], active?: boolean): string {
   const agent = agentFromInput(input);
   const existing = context.store.getAgent(agent.name);
   // An input without a harness or model keeps the ones the agent has. Claude Code is stored as no harness.
@@ -94,9 +101,9 @@ export function saveAgent(context: Context, input: unknown, tools: Tool[] = []):
     const used = columnsOfCritic(context, agent.name);
     if (used.length > 0) throw new Refusal(`"${agent.name}" is a critic of ${used.join(', ')}. Disconnect it in the Flow tab before it stops being a critic.`);
   }
-  // What is known of the copy in Langfuse stays with the agent, and so does its switch: a save never changes it.
+  // What is known of the copy in Langfuse stays with the agent, and so does its switch unless `active` says otherwise.
   const copy = {
-    ...(existing?.active === false ? { active: false as const } : {}),
+    ...((active ?? existing?.active) === false ? { active: false as const } : {}),
     ...(existing?.langfuseHash ? { langfuseHash: existing.langfuseHash } : {}),
     ...(existing?.langfuseShared ? { langfuseShared: existing.langfuseShared } : {}),
     ...(existing?.langfusePrompt ? { langfusePrompt: existing.langfusePrompt } : {}),
@@ -159,7 +166,9 @@ export const agentBuilder: Agent = {
       const sameModel = typeof input.model !== 'string' || (input.model.trim() || undefined) === existing?.model;
       const sameRole = roleOf(input, existing?.role) === existing?.role;
       const sameExternal = externalOf(input, existing?.external) === existing?.external;
-      const toolsOnly = existing !== undefined && sameRole && sameExternal && existing.description === wanted.description && existing.instructions === wanted.instructions && sameHarness && sameModel;
+      const active = switchOf(input);
+      const sameSwitch = active === undefined || active === (existing?.active !== false);
+      const toolsOnly = existing !== undefined && sameSwitch && sameRole && sameExternal &&existing.description === wanted.description && existing.instructions === wanted.instructions && sameHarness && sameModel;
       if (!toolsOnly) await requireAdminStep(context, 'save-agent', AGENTS_RULE);
       // Nothing is awaited between these checks and the write.
       if (input.createOnly === true) {
@@ -171,7 +180,7 @@ export const agentBuilder: Agent = {
         const agent = context.store.getAgent(wanted.name);
         return agent ? agentFields(agent) : undefined;
       });
-      const name = saveAgent(context, input, normalizeTools(input.tools));
+      const name = saveAgent(context, input, normalizeTools(input.tools), active);
       // Changed instructions are also copied to Langfuse; a failed copy is made by a later sync.
       if (existing?.instructions !== wanted.instructions) {
         const langfuse = langfuseOf(context);
@@ -215,7 +224,7 @@ export const agentBuilder: Agent = {
       store.log('agent', `deleted the agent "${name}"`);
       dashboard.status(`Deleted the agent "${name}".`);
     },
-    // The only change of an agent that sets the switch: `saveAgent` keeps each agent's own.
+    // The only other change of an agent that sets the switch is `config set agents.<name>` (`switches` of `agent.save`).
     switch: async (input, context) => {
       const { store, dashboard } = context;
       const name = textOf(input, 'name', 60);

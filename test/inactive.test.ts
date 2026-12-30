@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { AddressInfo } from 'node:net';
@@ -186,6 +187,10 @@ test("the Agents tab's save keeps an agent switched off", async () => {
   await act('agent.save', { name: 'planner', description: 'Plans.', instructions: 'Plan it well.', tools: [], critic: false, external: false, harness: ['claude'], model: '' });
   assert.equal(store.getAgent('planner')!.instructions, 'Plan it well.');
   assert.deepEqual(switchedOff(store.projectDir), PLAN_OFF);
+  // A switch that is sent without `config set` counts for nothing.
+  await act('agent.save', { name: 'planner', description: 'Plans.', instructions: 'Plan.', tools: [], active: true });
+  assert.equal(store.getAgent('planner')!.instructions, 'Plan.');
+  assert.deepEqual(switchedOff(store.projectDir), PLAN_OFF);
 });
 
 test('rules.save keeps the switches', async () => {
@@ -233,6 +238,94 @@ test('config set keeps the switches', async () => {
   assert.equal(store.getAgent('planner')!.instructions, 'Plan it well.');
   assert.deepEqual(switchedOff(project), PLAN_OFF);
 });
+
+/**
+ * A project with `config set` and a check of the stored switches, through the files or, with `live`, through a running
+ * workspace.
+ */
+async function configWorkspace(t: TestContext, live: boolean) {
+  const project = tempProject();
+  const store = new Store(project);
+  let port = 1;
+  if (live) {
+    const app = createApp({ store, llm: new FakeLlm(), github: undefined, lookup: anyProgram });
+    await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+    t.after(() => app.server.close());
+    port = (app.server.address() as AddressInfo).port;
+  }
+  const run = async (args: string[]): Promise<string> =>
+    (await promisify(execFile)('node', [bin, ...args, '--port', String(port), '--no-github'], { cwd: project, env: { ...process.env, AGENT_MUT_LANGFUSE: 'off' } })).stdout;
+  return {
+    project,
+    store,
+    get: async (path: string): Promise<any> => JSON.parse(await run(['config', 'get', path])),
+    set: (path: string, value: unknown, ...options: string[]) => run(['config', 'set', path, JSON.stringify(value), ...options]),
+  };
+}
+
+for (const live of [false, true]) {
+  const way = live ? 'through the running workspace' : 'through the files';
+
+  test(`config set switches a column off and on, ${way}, and a dry run shows it`, async (t) => {
+    const { project, get, set } = await configWorkspace(t, live);
+    const rows = (await get('flow.columns')) as Array<{ id: string }>;
+    const plan = (active: boolean) => rows.map((row) => (row.id === 'plan' ? { ...row, active } : row));
+
+    const before = files(project);
+    assert.match(await set('flow.columns', plan(false), '--dry-run'), /adds flow\.columns\[2\]\.active: false/);
+    assert.deepEqual(files(project), before);
+    await set('flow.columns', plan(false));
+    assert.deepEqual(switchedOff(project).columns, ['plan']);
+
+    assert.match(await set('flow.columns', plan(true), '--dry-run'), /removes flow\.columns\[2\]\.active/);
+    assert.deepEqual(switchedOff(project).columns, ['plan']);
+    await set('flow.columns', plan(true));
+    assert.deepEqual(switchedOff(project).columns, []);
+  });
+
+  test(`config set refuses to switch off a first, a closing and a used column, ${way}`, async (t) => {
+    const { project, store, get, set } = await configWorkspace(t, live);
+    store.createSpec({ title: 'Half planned', column: 'plan' });
+    await settle();
+    const rows = (await get('flow.columns')) as Array<{ id: string }>;
+    const file = (): string => readFileSync(join(project, '.agent-mut', 'flow.json'), 'utf8');
+    const before = file();
+    const REFUSALS: Array<[string, unknown, RegExp]> = [
+      ['backlog', false, /"Backlog" is the first column, so it cannot be switched off\./],
+      ['done', false, /"Done" is the closing column, so it cannot be switched off\./],
+      ['plan', false, /"Plan" holds 1 card, so it cannot be switched off\. Move it to another column first\./],
+      ['spec', 'no', /The "active" of "Spec" must be true or false\./],
+    ];
+    for (const [id, active, message] of REFUSALS) {
+      const value = rows.map((row) => (row.id === id ? { ...row, active } : row));
+      for (const options of [[], ['--dry-run']]) await assert.rejects(set('flow.columns', value, ...options), message);
+      assert.equal(file(), before);
+    }
+  });
+
+  test(`config set switches an agent off and on, ${way}, and a dry run shows it`, async (t) => {
+    const { project, get, set } = await configWorkspace(t, live);
+    const planner = (await get('agents.planner')) as object;
+    // The whole definition as `config get` shows it, and the switch alone.
+    for (const value of [(active: boolean) => ({ ...planner, active }), (active: boolean) => ({ active })]) {
+      const before = files(project);
+      assert.match(await set('agents.planner', value(false), '--dry-run'), /adds agents\.planner\.active: false/);
+      assert.deepEqual(files(project), before);
+      await set('agents.planner', value(false));
+      assert.deepEqual(switchedOff(project).agents, ['planner']);
+
+      assert.match(await set('agents.planner', value(true), '--dry-run'), /removes agents\.planner\.active/);
+      assert.deepEqual(switchedOff(project).agents, ['planner']);
+      await set('agents.planner', value(true));
+      assert.deepEqual(switchedOff(project).agents, []);
+    }
+
+    const before = files(project);
+    await assert.rejects(set('agents.planner', { ...planner, active: 'no' }), /The "active" of an agent must be true or false\./);
+    await assert.rejects(set('agents.nobody', { active: false }), /nobody/);
+    assert.deepEqual(files(project), before);
+  });
+}
 
 test('sync shares the switches, off and on again', async () => {
   const github = new FakeGitHub();
