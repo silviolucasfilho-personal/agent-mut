@@ -4,7 +4,7 @@
 
 import { changedBy } from '../../core/failures.ts';
 import type { Changed } from '../../core/failures.ts';
-import { checkMove } from '../../core/flow.ts';
+import { checkMove, isActiveColumn } from '../../core/flow.ts';
 import type { Column } from '../../core/flow.ts';
 import { checkGuardrails, effectiveGuardrails } from '../../guardrails/check.ts';
 import type { AgentDef, Spec } from '../../core/store.ts';
@@ -78,16 +78,6 @@ export async function mergeBaseIntoBranch(
 ): Promise<{ stop?: string }> {
   const { store, llm } = context;
   const index = store.flow.columns.findIndex((c) => c.id === column.id);
-  // The nearest building agent, external or not, decides whether the merge may be pushed.
-  let builder: AgentDef | undefined;
-  // agent-mut starts this one to resolve a conflict, so an external agent will not do.
-  let resolver: AgentDef | undefined;
-  for (let i = index - 1; i >= 0 && !resolver; i--) {
-    const candidate = store.flow.columns[i]!.agent ? store.getAgent(store.flow.columns[i]!.agent!) : undefined;
-    if (!candidate?.tools.includes('edit')) continue;
-    builder ??= candidate;
-    if (!candidate.external) resolver = candidate;
-  }
   const start = await Checkout.fetchBranch(store.projectDir, pullRequest.head);
   const checkout = await Checkout.open(store.projectDir, spec.id, pullRequest.head, start);
   const base = pullRequest.base;
@@ -98,6 +88,17 @@ export async function mergeBaseIntoBranch(
     const merge = await checkout.mergeBase(base);
     if (merge.result === 'up-to-date') return {};
     merging = true;
+    // The nearest building agent, external or not, decides whether the merge may be pushed.
+    let builder: AgentDef | undefined;
+    // agent-mut starts this one to resolve a conflict, so an external or a switched-off agent will not do, nor the agent of
+    // a switched-off column. It is looked for here, at the moment of starting.
+    let resolver: AgentDef | undefined;
+    for (let i = index - 1; i >= 0 && !resolver; i--) {
+      const candidate = store.flow.columns[i]!.agent ? store.getAgent(store.flow.columns[i]!.agent!) : undefined;
+      if (!candidate?.tools.includes('edit')) continue;
+      builder ??= candidate;
+      if (!candidate.external && candidate.active !== false && isActiveColumn(store.flow, store.flow.columns[i]!)) resolver = candidate;
+    }
     const message = `Merge branch '${base}' into ${pullRequest.head}\n`;
     let how = 'cleanly';
     if (merge.result === 'conflicted') {

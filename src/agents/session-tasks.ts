@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { MAX_BODY } from '../bus/bus.ts';
 import type { ClaimRecord, Delegation } from '../bus/bus.ts';
-import { reportFailure } from '../core/failures.ts';
+import { FailureError, refusedRequest, reportFailure } from '../core/failures.ts';
 import type { Failure } from '../core/failures.ts';
 import { roundSeconds } from '../core/ledger.ts';
 import type { StepEntry } from '../core/ledger.ts';
@@ -44,6 +44,8 @@ export async function delegate(context: Context, input: { request: string; spec?
     const known = context.store.getAgent(agent);
     if (!known) throw new Error(`There is no agent "${agent}".`);
     if (known.external) throw new Error(`The agent "${agent}" is external, so no run starts it: delegate to a harness instead.`);
+    // Asked for by name, so it is refused: a task that was asked for before the switch only waits.
+    if (known.active === false) throw new FailureError(refusedRequest({ outcome: 'nothing' }, { reason: `The agent "${agent}" is switched off. Switch it on first, with the action agent.switch.` }));
   }
   const { tasks } = await bus.delegations();
   // A session can take only a task addressed to a harness: the claim on a task for an agent is a run's, which may be a

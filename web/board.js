@@ -169,20 +169,21 @@ export function createBoard({ el, text, view, startId, request, stale, act, redr
     return node;
   }
 
+  /** `item.off` marks a switched-off column that still holds cards: it is marked, and nothing is dropped on it. */
   function column(item) {
     const title = item.agent ? `${item.title} · ${item.agent}` : item.title;
     const body = el('div', { class: 'kanban-cards', dataset: { key: `board_column_${item.id}|`, column: item.id } });
     body.append(...item.cards.map(card));
-    if (item.cards.length === 0) body.append(el('p', { class: 'empty' }, 'Drop a spec here'));
+    if (item.cards.length === 0 && !item.off) body.append(el('p', { class: 'empty' }, 'Drop a spec here'));
     const node = weighted(
       el(
         'section',
-        { class: 'kanban-column', 'aria-label': title, dataset: { place: `app|board_column_${item.id}|` } },
-        el('header', { class: 'kanban-header' }, el('h3', {}, title), el('span', { class: 'badge' }, item.count)),
+        { class: `kanban-column${item.off ? ' kanban-off' : ''}`, 'aria-label': item.off ? `${title} · switched off` : title, dataset: { place: `app|board_column_${item.id}|` } },
+        el('header', { class: 'kanban-header' }, el('h3', {}, title), ...(item.off ? [el('span', { class: 'badge kanban-off-mark' }, 'switched off')] : []), el('span', { class: 'badge' }, item.count)),
         body,
       ),
     );
-    const accepts = (event) => event.dataTransfer?.types.includes(DRAG_TYPE);
+    const accepts = (event) => !item.off && event.dataTransfer?.types.includes(DRAG_TYPE);
     node.addEventListener('dragover', (event) => {
       if (!accepts(event)) return;
       event.preventDefault();
@@ -262,7 +263,8 @@ export function createBoard({ el, text, view, startId, request, stale, act, redr
       field('board_new_title', 'title', 'New spec', 'What should be built?'),
       button('board_add_spec', 'Add spec', () => submit('board_add_spec', 'spec.create', 'title', 'title')),
     );
-    const board = aligned('row board-row', 'stretch', ...data.columns.map(column));
+    // A switched-off column is left out once it is empty, as in the Markdown view.
+    const board = aligned('row board-row', 'stretch', ...data.columns.filter((one) => !one.off || one.total > 0).map(column));
     return el('div', { class: 'column' }, runRow, iteration, newSpec, ...(data.columns.some((one) => one.closes) ? [doneFilter()] : []), board);
   }
 

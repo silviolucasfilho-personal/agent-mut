@@ -12,11 +12,11 @@ import { Refusal } from '../../core/refusal.ts';
 import { isGitHubError } from '../../github/gh.ts';
 import { CRITIC_SCHEMA, CRITIC_SYSTEM, criticChangesLine, criticComment, criticFeedback, criticLimitLine, criticPassedLine, criticPrompt, describeFindings, outputLabel, parseCritique } from '../../core/critic.ts';
 import type { CriticRound, Critique } from '../../core/critic.ts';
-import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets } from '../../core/flow.ts';
+import { DEFAULT_CRITIC_ROUNDS, effectiveBudgets, isActiveColumn } from '../../core/flow.ts';
 import type { Column } from '../../core/flow.ts';
 import { UsageSum, cutReason, roundSeconds } from '../../core/ledger.ts';
 import { cutText } from '../../core/local-paths.ts';
-import type { AgentDef, Spec } from '../../core/store.ts';
+import type { AgentDef, Spec, Store } from '../../core/store.ts';
 import type { Llm, LlmMeta, LlmRequest } from '../llm.ts';
 import type { TraceRecorder } from '../../langfuse.ts';
 import { checkPrompt, notePrompt } from '../instructions.ts';
@@ -165,6 +165,9 @@ export const sessionCritics =
     return { ok: true, critique, denied: [], commands: [] };
   };
 
+/** The critics of a column that run: a switched-off one counts as not configured. A missing one is still named. */
+export const activeCritics = (store: Store, column: Column): string[] => (column.critics ?? []).filter((name) => store.getAgent(name)?.active !== false);
+
 /**
  * One round of the critics of a column, in the listed order; `rounds` is how many rounds asked for changes before. A
  * critic that asks for changes stops the round. After `criticRounds` such rounds a further `changes` holds the card, as
@@ -178,12 +181,15 @@ export async function criticRound(context: Context, setup: CriticSetup, rounds: 
   // A critic that cannot be started holds the card with a failure message.
   const unstarted = async (failure: Failure): Promise<CriticVerdict> => ({ kind: 'held', outcome: await hold(context, spec.id, failure.text, undefined, true) });
   // A sync can make a listed critic external, which saving an agent refuses: no critic of the round is started.
-  const outside = (column.critics ?? []).find((name) => store.getAgent(name)?.external);
+  const critics = activeCritics(store, column);
+  const outside = critics.find((name) => store.getAgent(name)?.external);
   if (outside) return await unstarted(refusedRequest(changedBy(context.changes ?? []), { reason: `The critic "${outside}" is external, and agent-mut starts the critics itself.` }));
-  for (const name of column.critics ?? []) {
+  for (const name of critics) {
     const critic = store.getAgent(name);
     if (!critic) return await unstarted(missingItem(changedBy(context.changes ?? []), 'agent', name));
     const step = await ask(critic);
+    // Switched off while the round was going: it counts as not configured.
+    if (step.off) continue;
     if (!step.ok || !step.critique) return await held(step.reason ?? `the critic "${name}" could not finish`, step);
     // The one place a verdict is reported: the issue comment and the Activity line, once per critic step.
     const turn: CriticRound = { critic: name, title: spec.title, column: column.title, round: rounds + 1, rounds: limit + 1 };
@@ -247,6 +253,10 @@ async function runAgentStep(context: Context, specId: string, run: AgentRun = {}
   const column = store.flow.columns.find((c) => c.id === spec?.column);
   const agent = job ? job.critic : column?.agent ? store.getAgent(column.agent) : undefined;
   if (!spec || !column || !agent) return failed('there is no agent for the column of the spec');
+  // Every column agent and critic starts here: the switch is read at the moment of starting.
+  if (agent.active === false) return { ...failed(`the agent "${agent.name}" is switched off`), off: true };
+  // A switched-off column, where only sync or `rebuild` leaves a card, has no agent to start.
+  if (!job && !isActiveColumn(store.flow, column)) return { ...failed(`the column "${column.title}" is switched off`), off: true };
   if (spec.humanNeeded !== undefined) return failed('the spec is marked "human needed"');
   if (spec.theirs && !job) return failed('the spec is in conflict with its issue');
   if (store.running.has(specId)) return failed('an agent is already working on the spec');

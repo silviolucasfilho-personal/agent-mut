@@ -6,6 +6,7 @@ import { ACTIVITY_PAGE, agentNames, filterActivity, formatCount, originSuffix } 
 import { DONE_MODES } from '../../core/doneFilter.ts';
 import type { DoneMode } from '../../core/doneFilter.ts';
 import { listMarkdownFiles, readMarkdownFile } from '../../core/files.ts';
+import { isActiveColumn } from '../../core/flow.ts';
 import { agentData, flowData } from './data.ts';
 import { reportText, runChoice, runReportData } from '../run-report.ts';
 import type { ChatProposal, RunRecord } from '../../core/store.ts';
@@ -29,13 +30,32 @@ export function archivedState(store: Store): ArchivedState[] {
   return (archivedData(store) as ArchivedState[]).map((spec) => ({ id: spec.id, title: spec.title, ref: spec.ref, state: spec.state, tone: spec.tone }));
 }
 
+/** What is switched off: the columns by title and the agents by name. */
+export type SwitchedOff = { columns: string[]; agents: string[] };
+
+/** Undefined when nothing is switched off. A first or closing column that is only stored as off counts as active. */
+export function switchedOff(store: Store): SwitchedOff | undefined {
+  const columns = store.flow.columns.filter((column) => !isActiveColumn(store.flow, column)).map((column) => column.title);
+  const agents = store.agents().filter((agent) => agent.active === false).map((agent) => agent.name);
+  return columns.length > 0 || agents.length > 0 ? { columns, agents } : undefined;
+}
+
+/** The line of `status` and `render` that names what is switched off. */
+export function switchedOffText({ columns, agents }: SwitchedOff): string {
+  const named = (what: string, names: string[]): string => (names.length > 0 ? `${what}: ${names.join(', ')}` : '');
+  return `Switched off — ${[named('columns', columns), named('agents', agents)].filter(Boolean).join('; ')}`;
+}
+
 /** The Board, with the closing column(s) filtered by `mode` as of `now`. */
 export function boardState(store: Store, mode: DoneMode, now: number) {
   const cards = boardData(store, mode, now) as Record<string, CardState[]>;
   const counts = countData(store, mode, now) as Record<string, string>;
   const specs = store.specs();
+  const off = switchedOff(store);
   return {
     done: mode,
+    // Only there when something is switched off, as the `off` of a column is.
+    ...(off ? { switchedOff: off } : {}),
     // The choices of the filter of the closing column, which is offered when a column closes.
     doneModes: DONE_MODES.map((m) => ({ value: m.value, label: m.label })),
     columns: store.flow.columns.map((column) => ({
@@ -44,6 +64,7 @@ export function boardState(store: Store, mode: DoneMode, now: number) {
       agent: column.agent ?? '',
       wipLimit: column.wipLimit ?? null,
       closes: column.closes === true,
+      ...(isActiveColumn(store.flow, column) ? {} : { off: true as const }),
       count: counts[column.id] ?? '',
       total: specs.filter((spec) => spec.column === column.id).length,
       cards: cards[column.id]!.map((card) => ({

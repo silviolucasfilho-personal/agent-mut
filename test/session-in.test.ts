@@ -375,6 +375,46 @@ test('the MCP hand-in takes the verdicts of the critics', async () => {
   assert.equal(s.llm.requests.length, 0);
 });
 
+/** Switches the agent `name` off in the workspace of `s`. */
+function switchAgentOff(s: Awaited<ReturnType<typeof board>>, name: string): void {
+  const store = new Store(s.dir);
+  store.saveAgent({ ...store.getAgent(name)!, active: false, dirty: true });
+}
+
+test('a critic switched off since the take is not asked for, its verdict does not count, and a new brief leaves it out', async () => {
+  for (const given of [undefined, JSON.stringify([{ critic: 'checker', verdict: 'changes', text: 'Name the risks.' }])]) {
+    const s = await board('plan', ['checker']);
+    const brief = await s.ok(['take', s.ref]);
+    switchAgentOff(s, 'checker');
+    const handed = await s.ok(['hand-in', s.ref], { claim: brief.claim, summary: 'Planned.', 'text-file': s.file('The plan.'), ...(given ? { 'critics-file': s.file(given) } : {}) });
+    assert.equal(handed.result, 'moved', handed.message);
+    assert.equal(s.spec().column, 'build');
+  }
+  const s = await board('plan', ['checker']);
+  switchAgentOff(s, 'checker');
+  assert.ok(!('critics' in (await s.ok(['take', s.ref]))));
+});
+
+test('the MCP tools do not offer the work of a switched-off agent', async () => {
+  const s = await board('review');
+  assert.equal((await mcp(s)('next_work', { inSession: true })).specs.length, 1);
+  switchAgentOff(s, 'reviewer');
+  // A server of its own, which loads the switch from the files.
+  assert.deepEqual((await mcp(s)('next_work', { inSession: true })).specs, []);
+});
+
+test('a review with `changes` passes a switched-off column on the way back', async () => {
+  const s = await board('build');
+  await built(s);
+  const store = new Store(s.dir);
+  // Plan gets an agent that commits, and Build, the nearer one, is switched off.
+  store.setFlow({ ...store.flow, columns: store.flow.columns.map((c) => (c.id === 'plan' ? { ...c, agent: 'builder' } : c.id === 'build' ? { ...c, active: false as const } : c)) }, { dirty: true });
+  const review = await s.ok(['take', s.ref]);
+  const handed = await s.ok(['hand-in', s.ref], { claim: review.claim, summary: 'Reviewed.', verdict: 'changes', 'text-file': s.file('No test.') });
+  assert.equal(handed.result, 'moved', handed.message);
+  assert.equal(s.spec().column, 'plan');
+});
+
 test('a review handed in over MCP gives the same result as on the command line', async () => {
   for (const verdict of ['approve', 'changes']) {
     const results = [];

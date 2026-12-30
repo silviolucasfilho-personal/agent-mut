@@ -148,6 +148,7 @@ Generated from `agent-mut actions`. A field marked * is required.
 | `agent.draft` | Asks the model to draft an agent into the form (a model call). | `description*`: a non-empty string; `name`: a string |
 | `agent.edit` | Loads an agent into the form of the Agents tab. | `name*`: a non-empty string |
 | `agent.save` | Saves an agent (creates or updates it); a field that is left out keeps its value. | `name*`: a non-empty string; `description`: a string; `instructions*`: a non-empty string; `tools`: a list, each item one of "read", "edit", "run", "publish", "review", "merge", "traces"; `harness`: a string or a list, each item a string; `model`: a string; `role`: a string; `critic`: true or false; `external`: true or false |
+| `agent.switch` | Switches an agent off or on; it keeps its instructions and settings while off. | `name*`: a non-empty string; `active*`: true or false |
 | `assistant.prompt` | Asks the assistant to change the workspace from a request in words (a model call). | `prompt*`: a non-empty string |
 | `budget.save` | Changes the budgets of model runs, time and attempts; a figure that is left out keeps its value. | `spec`: an object; `run`: an object |
 | `chat.accept` | Adds a proposal of the chat to the workspace (a spec, or a change). | `message*`: a whole number, 0 or more; `proposal*`: a whole number, 0 or more |
@@ -172,6 +173,7 @@ Generated from `agent-mut actions`. A field marked * is required.
 | `flow.down` | Moves a column one place down. | `id*`: a non-empty string; `columns*`: a list, each item an object |
 | `flow.remove` | Removes a column from the flow. | `id*`: a non-empty string; `columns*`: a list, each item an object |
 | `flow.save` | Saves the columns of the flow: titles, agents, limits, closing and critics. | `columns*`: a list, each item an object |
+| `flow.switchColumn` | Switches a column off or on; it keeps its whole configuration while off. | `id*`: a non-empty string; `active*`: true or false |
 | `flow.up` | Moves a column one place up. | `id*`: a non-empty string; `columns*`: a list, each item an object |
 | `guardrails.save` | Changes the protected paths and the size limits of a change to publish; a part that is left out keeps its value. | `protectedPaths`: a list, each item a string or a string; `sizeLimits`: an object |
 | `insights.period` | Chooses the period of the Insights tab. | `period*`: one of "24h", "7d", "30d", "all" or a list, each item one of "24h", "7d", "30d", "all" |

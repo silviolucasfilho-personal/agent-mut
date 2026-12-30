@@ -5,6 +5,7 @@ import { HeldError, LEASE_MINUTES, LeaseError, LeaseLostError, startHeartbeat } 
 import type { Bus, Lease } from '../bus/bus.ts';
 import { planFiles } from '../bus/paths.ts';
 import { reportFailure } from '../core/failures.ts';
+import { switchedOffRefusal } from '../core/flow.ts';
 import { Refusal } from '../core/refusal.ts';
 import { problemMessage } from './problems.ts';
 import type { AgentOutcome } from './run.ts';
@@ -59,7 +60,7 @@ export async function withClaim(context: Context, specId: string, step: (context
   const spec = store.getSpec(specId);
   const agent = store.flow.columns.find((c) => c.id === spec?.column)?.agent;
   // A step that is refused anyway claims nothing.
-  if (!bus || spec?.issue === undefined || !agent || !store.getAgent(agent) || spec.humanNeeded !== undefined || spec.theirs || store.running.has(specId)) return step(context);
+  if (!bus || spec?.issue === undefined || !agent || !store.getAgent(agent) || store.getAgent(agent)!.active === false || spec.humanNeeded !== undefined || spec.theirs || store.running.has(specId)) return step(context);
   const issue = spec.issue;
   const problem = (message: string): void => {
     store.log(agent, `${message} ("${spec.title}")`);
@@ -157,7 +158,8 @@ export async function withClaim(context: Context, specId: string, step: (context
 export function byHand<T>(context: Context, id: string, column: string | undefined, change: () => T): T | Promise<T> {
   const { store, bus } = context;
   const spec = store.getSpec(id);
-  if (!bus || spec?.issue === undefined || column === spec.column || !store.flow.columns.some((c) => c.id === column)) return change();
+  // A move into an inactive column is refused by `change` itself, so nothing is claimed for it.
+  if (!bus || spec?.issue === undefined || column === spec.column || !store.flow.columns.some((c) => c.id === column) || switchedOffRefusal(store.flow, column!)) return change();
   return claimedMove(context, bus, id, spec.issue, column!, change);
 }
 
@@ -176,7 +178,8 @@ async function claimedMove<T>(context: Context, bus: Bus, id: string, issue: num
   const agent = context.store.flow.columns.find((c) => c.id === column)?.agent;
   // A move to a card that waits for a worker does not keep the claim it made: a session is to take the spec.
   const waits = context.store.externalAgent(column) !== undefined;
-  const startsStep = !waits && agent !== undefined && context.store.getAgent(agent) !== undefined && !context.store.running.has(id);
+  const definition = agent === undefined ? undefined : context.store.getAgent(agent);
+  const startsStep = !waits && definition !== undefined && definition.active !== false && !context.store.running.has(id);
   try {
     const result = change();
     bus.setStepClaim(issue, startsStep);

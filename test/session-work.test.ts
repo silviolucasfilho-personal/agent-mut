@@ -590,6 +590,84 @@ for (const [how, end] of [
   });
 }
 
+/** Switches a column off with its cards in it, as only a sync can leave it. */
+const columnOff = (store: Store, id: string): void =>
+  store.setFlow({ ...store.flow, columns: store.flow.columns.map((column) => (column.id === id ? { ...column, active: false as const } : column)) }, { dirty: true });
+const agentOff = (store: Store, name: string): void => store.saveAgent({ ...store.getAgent(name)!, active: false, dirty: true });
+
+test('next_work and take leave out a switched-off agent and a switched-off column', async () => {
+  const s = await board([
+    { title: 'Planning', column: 'plan' },
+    { title: 'Building', column: 'build' },
+  ]);
+  const one = s.session('p-one');
+  const titles = async (): Promise<string[]> => (await nextWork(one)).map((offer) => offer.title);
+  assert.deepEqual(await titles(), ['Building', 'Planning']);
+  const before = s.written();
+  agentOff(s.store, 'writer');
+  assert.deepEqual(await titles(), ['Building']);
+  await assert.rejects(takeSpec(one, `#${s.issues[0]}`), /no agent that rewrites the spec or commits/);
+  columnOff(s.store, 'build');
+  assert.deepEqual(await titles(), []);
+  await assert.rejects(takeSpec(one, `#${s.issues[1]}`), /no agent that rewrites the spec or commits/);
+  assert.equal(s.written(), before);
+});
+
+for (const [what, off] of [
+  ['a switched-off agent', (store: Store) => agentOff(store, 'writer')],
+  ['a switched-off column', (store: Store) => columnOff(store, 'plan')],
+] as const) {
+  test(`a take in-session passes ${what}, from before it and from its column`, async () => {
+    const s = await board([
+      { title: 'Idea', column: 'backlog' },
+      { title: 'Planning', column: 'plan' },
+    ]);
+    off(s.store);
+    const one = s.session('p-one');
+    const offers = await nextWork(one, { inSession: true });
+    assert.deepEqual(offers.map((o) => [o.title, o.agent]).sort(), [['Idea', 'builder'], ['Planning', 'builder']]);
+    assert.ok(offers.every((offer) => offer.why.endsWith('the take moves it to Build')));
+    for (const [index, issue] of s.issues.entries()) {
+      assert.equal((await takeSpec(s.session(`p-take-${index}`), `#${issue}`, { inSession: true })).column, 'Build');
+      assert.equal(s.store.getSpec(s.ids[index]!)!.column, 'build');
+    }
+  });
+}
+
+test('the WIP limit of the next active column holds a spec back', async () => {
+  const s = await board([
+    { title: 'Planning', column: 'plan' },
+    { title: 'Reviewing', column: 'review' },
+  ]);
+  s.store.setFlow({ ...s.store.flow, columns: s.store.flow.columns.map((column) => (column.id === 'review' ? { ...column, wipLimit: 1 } : column)) }, { dirty: true });
+  columnOff(s.store, 'build');
+  const one = s.session('p-one');
+  assert.deepEqual(await nextWork(one), []);
+  await assert.rejects(takeSpec(one, `#${s.issues[0]}`), /next column is full \(Review holds its limit of 1\)/);
+});
+
+for (const [what, off, to] of [
+  ['its agent', (store: Store) => agentOff(store, 'writer'), 'build'],
+  ['its column', (store: Store) => columnOff(store, 'plan'), 'build'],
+  ['the next column', (store: Store) => columnOff(store, 'build'), 'review'],
+] as const) {
+  test(`work taken before ${what} was switched off is handed in and moves to the next active column`, async () => {
+    const s = await taken('plan');
+    off(s.store);
+    const judge = pipelineJudge(s.one, s.claim, { summary: 'Did it.' }, () => syncAll(s.store, s.github));
+    assert.equal((await s.hand(judge, 'New.')).kind, 'moved');
+    assert.equal(s.store.getSpec(s.ids[0]!)!.column, to);
+  });
+}
+
+test('work of an agent that was switched off can be given up, and is then not offered again', async () => {
+  const s = await taken('plan');
+  agentOff(s.store, 'writer');
+  await giveUp(s.one, `#${s.issue}`, s.claim, 'later');
+  assert.deepEqual(await nextWork(s.one), []);
+  await assert.rejects(takeSpec(s.one, `#${s.issue}`), /no agent that rewrites the spec or commits/);
+});
+
 const PASS = { verdict: 'pass', findings: [], summary: 'Fine.' };
 const CHANGES = { verdict: 'changes', findings: [{ problem: 'No test.', where: 'app' }], summary: 'Add a test.' };
 

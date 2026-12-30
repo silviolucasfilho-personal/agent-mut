@@ -135,6 +135,31 @@ test('a run leaves a task for a missing or external agent, and one that another 
   assert.deepEqual((await s.tasks()).map((t) => t.done), [false, false, false]);
 });
 
+test('a run starts no switched-off agent for a task, also one switched off after the claim', async () => {
+  const s = await setup();
+  await delegate(s.asker, { request: 'Do.', agent: 'helper', spec: `#${s.issue}` });
+  s.store.saveAgent({ ...s.helper, active: false });
+  await s.run();
+  assert.equal(s.llm.workRequests.length, 0);
+
+  s.store.saveAgent(s.helper);
+  // The linked spec is read between the claim and the start.
+  const read = s.github.getIssue.bind(s.github);
+  let claimed = false;
+  s.github.getIssue = async (number) => {
+    if (number === s.issue && (await s.tasks())[0]!.holder) {
+      claimed = true;
+      s.store.saveAgent({ ...s.helper, active: false });
+    }
+    return read(number);
+  };
+  const run = await s.run();
+  assert.equal(claimed, true);
+  assert.equal(s.llm.workRequests.length, 0);
+  assert.deepEqual((await s.tasks()).map((t) => [t.done, t.holder]), [[false, undefined]]);
+  assert.deepEqual([run.use.agentRuns, s.steps().length], [0, 0]);
+});
+
 test('the budget of the linked spec and of the run keep a task from starting', async () => {
   const s = await setup();
   s.store.setFlow({ ...s.store.flow, budgets: readBudgets({ spec: { modelRuns: 1 }, run: { modelRuns: 1 } }) }, { dirty: true });

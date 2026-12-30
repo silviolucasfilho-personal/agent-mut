@@ -19,6 +19,8 @@ export interface Column {
   critics?: string[];
   /** How many times the critics may send the work back in this column; absent means the default (2). */
   criticRounds?: number;
+  /** `false` marks a column that is switched off; it keeps its configuration. Absent means active. */
+  active?: false;
 }
 
 /** The critic rounds that apply to a column that does not set its own. */
@@ -163,7 +165,7 @@ export function readRules(input: unknown, columns: Column[], lenient = false): F
   return rules;
 }
 
-export type MoveCheck = { allowed: true } | { allowed: false; rule: 'allowed_moves' | Condition; message: string };
+export type MoveCheck = { allowed: true } | { allowed: false; rule: 'inactive_column' | 'allowed_moves' | Condition; message: string };
 
 /** The acceptance criteria of a spec body: the checklist items under its "Acceptance criteria" heading. */
 export function acceptanceCriteria(body: string): { checked: number; total: number } {
@@ -186,19 +188,44 @@ export function acceptanceCriteria(body: string): { checked: number; total: numb
 }
 
 /**
- * Checks a move against the rules of this flow: allowed moves first, then required conditions.
- * Unknown column ids are ignored. A refusal names the broken rule.
+ * Where the allowed moves of a column lead, with switched-off columns skipped: a target that is off stands for the
+ * nearest active column further in the direction of the move. A card in a switched-off column, which only sync or
+ * `rebuild` puts there, may also go to the nearest active column on either side, so no rule holds it there.
+ */
+function allowedTargets(flow: Flow, fromColumn: string, allowed: readonly string[]): string[] {
+  const position = (id: string): number => flow.columns.findIndex((column) => column.id === id);
+  const from = position(fromColumn);
+  const targets = allowed.flatMap((id): Column[] => {
+    const column = flow.columns[position(id)];
+    if (!column) return [];
+    if (isActiveColumn(flow, column)) return [column];
+    const beyond = position(id) > from ? nextActiveColumn(flow, id) : previousActiveColumn(flow, id);
+    return beyond ? [beyond] : [];
+  });
+  const source = flow.columns[from];
+  if (source && !isActiveColumn(flow, source)) targets.push(...[previousActiveColumn(flow, fromColumn), nextActiveColumn(flow, fromColumn)].flatMap((column) => column ?? []));
+  return [...new Set(targets.map((column) => column.id))];
+}
+
+/**
+ * Checks a move against this flow: an inactive column takes no card, then its rules: allowed moves first, then required
+ * conditions. Unknown column ids are ignored. A refusal names the broken rule.
  */
 export function checkMove(flow: Flow, spec: { body: string }, fromColumn: string, toColumn: string): MoveCheck {
+  if (fromColumn === toColumn) return { allowed: true };
+  const off = switchedOffRefusal(flow, toColumn);
+  if (off) return { allowed: false, rule: 'inactive_column', message: off };
   const rules = flow.rules;
-  if (!rules || fromColumn === toColumn) return { allowed: true };
+  if (!rules) return { allowed: true };
   const title = (id: string): string => flow.columns.find((c) => c.id === id)?.title ?? id;
   const known = (id: string): boolean => flow.columns.some((c) => c.id === id);
   const allowed = rules.allowedMoves[fromColumn];
-  if (allowed && known(fromColumn) && !allowed.includes(toColumn)) {
-    const targets = allowed.filter(known).map(title);
-    const only = targets.length === 0 ? 'cannot move anywhere' : `can only move to ${targets.join(' or ')}`;
-    return { allowed: false, rule: 'allowed_moves', message: `${title(fromColumn)} ${only}, not to ${title(toColumn)}.` };
+  if (allowed && known(fromColumn)) {
+    const targets = allowedTargets(flow, fromColumn, allowed);
+    if (!targets.includes(toColumn)) {
+      const only = targets.length === 0 ? 'cannot move anywhere' : `can only move to ${targets.map(title).join(' or ')}`;
+      return { allowed: false, rule: 'allowed_moves', message: `${title(fromColumn)} ${only}, not to ${title(toColumn)}.` };
+    }
   }
   if (known(toColumn) && rules.requiredConditions[toColumn]?.includes('all_criteria_checked')) {
     const { checked, total } = acceptanceCriteria(spec.body);
@@ -326,6 +353,8 @@ export function normalizeFlow(input: unknown): Flow {
     }
     const rounds = item?.criticRounds;
     if (typeof rounds === 'number' && Number.isInteger(rounds) && rounds >= 0) column.criticRounds = rounds;
+    // Only an explicit `false` switches a column off, so a flow without the field stays as it was.
+    if (item?.active === false) column.active = false;
     return column;
   });
 
@@ -366,6 +395,32 @@ export function normalizeFlow(input: unknown): Flow {
 }
 
 /**
+ * The column of `current` that a proposed one stands for: the one with its `id`, or, without an id, the one with its
+ * exact title whose id no proposed column (`ids`) has.
+ */
+function currentColumn(item: Record<string, unknown>, ids: ReadonlySet<unknown>, current: readonly Column[]): Column | undefined {
+  return item.id
+    ? current.find((column) => column.id === item.id)
+    : current.find((column) => !ids.has(column.id) && column.title === String(item.title).trim());
+}
+
+/**
+ * The columns of a proposed flow, each switched off or on as its column in `current` is, whatever the proposal says: a
+ * change of the flow does not switch a column, and a new column is active. With `switches` (`config set`), an `active`
+ * that the proposal holds counts instead.
+ */
+export function keepActive(proposed: unknown[], current: readonly Column[], switches = false): unknown[] {
+  const ids = new Set(proposed.map((column) => record(column)?.id));
+  return proposed.map((raw) => {
+    const item = record(raw);
+    if (!item) return raw;
+    if (!switches || item.active === undefined) return { ...item, active: currentColumn(item, ids, current)?.active };
+    if (typeof item.active !== 'boolean') throw new Refusal(`The "active" of "${String(item.title).trim()}" must be true or false.`);
+    return item;
+  });
+}
+
+/**
  * The columns of a proposed flow with the critics and critic rounds of `current` where the proposal leaves them out
  * (absent or null): a column is the one with its `id`, or, without an id, the one with its exact title. `critics: []`
  * removes them. A column proposed without an agent cannot have critics, so those it leaves out are not kept.
@@ -375,9 +430,7 @@ export function keepCritics(proposed: unknown[], current: readonly Column[]): un
   return proposed.map((raw) => {
     const item = record(raw);
     if (!item) return raw;
-    const source = item.id
-      ? current.find((column) => column.id === item.id)
-      : current.find((column) => !ids.has(column.id) && column.title === String(item.title).trim());
+    const source = currentColumn(item, ids, current);
     const merged = { ...item };
     const hasAgent = typeof item.agent === 'string' && item.agent.trim() !== '' && item.agent !== 'none';
     for (const key of ['critics', 'criticRounds'] as const) {
@@ -386,6 +439,79 @@ export function keepCritics(proposed: unknown[], current: readonly Column[]): un
       else merged[key] = source[key];
     }
     return merged;
+  });
+}
+
+/**
+ * Whether the column is active in effect: the first column and a closing column always are, whatever is stored (sync or a
+ * hand edit can leave them switched off). Every read of `Column.active` goes through here.
+ */
+export function isActiveColumn(flow: Flow, column: Column): boolean {
+  return column.active !== false || column.closes === true || column.id === flow.columns[0]?.id;
+}
+
+/** Why the column takes no card; undefined when it takes one, and for an id that no column has. */
+export function switchedOffRefusal(flow: Flow, columnId: string): string | undefined {
+  const column = flow.columns.find((c) => c.id === columnId);
+  if (!column || isActiveColumn(flow, column)) return undefined;
+  return `"${column.title}" is switched off, so it takes no card. Switch "${column.title}" on first, with the action flow.switchColumn.`;
+}
+
+/** The columns that are active in effect, in the order of the flow. */
+export function activeColumns(flow: Flow): Column[] {
+  return flow.columns.filter((column) => isActiveColumn(flow, column));
+}
+
+/**
+ * The nearest active column after `columnId`, which may itself be inactive; undefined when there is none, or when the
+ * flow has no column with that id.
+ */
+export function nextActiveColumn(flow: Flow, columnId: string): Column | undefined {
+  const index = flow.columns.findIndex((column) => column.id === columnId);
+  return index < 0 ? undefined : flow.columns.slice(index + 1).find((column) => isActiveColumn(flow, column));
+}
+
+/** The nearest active column before `columnId`, under the same terms as `nextActiveColumn`. */
+export function previousActiveColumn(flow: Flow, columnId: string): Column | undefined {
+  const index = flow.columns.findIndex((column) => column.id === columnId);
+  return index < 0 ? undefined : flow.columns.slice(0, index).findLast((column) => isActiveColumn(flow, column));
+}
+
+/**
+ * Refuses a change of the flow from `before` to `after` that would newly leave a switched-off column as the first or a
+ * closing one, move an already switched-off column to the end, or newly switch off a column that holds `cards`. What
+ * `before` already has is not refused, so a flow that sync or a hand edit left so can still be saved. Every change of the
+ * columns by a person asks here; sync and `rebuild` do not.
+ */
+export function checkSwitchOff(before: Flow, after: Flow, cards: readonly { column: string }[]): void {
+  const previous = new Map(before.columns.map((column) => [column.id, column]));
+  after.columns.forEach((column, index) => {
+    const old = previous.get(column.id);
+    if (column.active === false) {
+      const wasOff = old?.active === false;
+      // The end of the flow takes no column that is off already; a switch itself only protects the first and closing ones.
+      const place =
+        index === 0 && !(wasOff && before.columns[0] === old)
+          ? 'first'
+          : column.closes && !(wasOff && old?.closes)
+            ? 'closing'
+            : wasOff && index === after.columns.length - 1 && before.columns.at(-1) !== old
+              ? 'last'
+              : undefined;
+      if (place) {
+        throw new Refusal(
+          wasOff
+            ? `"${column.title}" is switched off, so it cannot be the ${place} column. Switch "${column.title}" on first, with the action flow.switchColumn.`
+            : `"${column.title}" is the ${place} column, so it cannot be switched off.`,
+        );
+      }
+    }
+    if (old && isActiveColumn(before, old) && !isActiveColumn(after, column)) {
+      const held = cards.filter((card) => card.column === column.id).length;
+      if (held > 0) {
+        throw new Refusal(`"${column.title}" holds ${held} ${held === 1 ? 'card' : 'cards'}, so it cannot be switched off. Move ${held === 1 ? 'it' : 'them'} to another column first.`);
+      }
+    }
   });
 }
 

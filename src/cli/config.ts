@@ -38,6 +38,8 @@ export function configOf(store: Store, env: NodeJS.ProcessEnv = process.env): Pl
         closes: column.closes === true,
         ...(column.critics ? { critics: column.critics } : {}),
         ...(column.criticRounds !== undefined ? { criticRounds: column.criticRounds } : {}),
+        // Shown only when off, so that a dry run of the switch has a difference to say.
+        ...(column.active === false ? { active: false } : {}),
       })),
     },
     rules: flow.rules ?? emptyRules(),
@@ -47,7 +49,7 @@ export function configOf(store: Store, env: NodeJS.ProcessEnv = process.env): Pl
     agents: Object.fromEntries(
       store.agents().map((agent) => [
         agent.name,
-        { description: agent.description, instructions: agent.instructions, tools: agent.tools, ...(agent.role ? { role: agent.role } : {}), ...(agent.external ? { external: true } : {}), ...(harnessSetting(agent) ? { harness: harnessSetting(agent) } : {}), ...(agent.model ? { model: agent.model } : {}) },
+        { description: agent.description, instructions: agent.instructions, tools: agent.tools, ...(agent.role ? { role: agent.role } : {}), ...(agent.external ? { external: true } : {}), ...(harnessSetting(agent) ? { harness: harnessSetting(agent) } : {}), ...(agent.model ? { model: agent.model } : {}), ...(agent.active === false ? { active: false } : {}) },
       ]),
     ),
     settings: { assistant: store.assistantSetting(), autoSync: store.autoSync, secrets },
@@ -113,14 +115,16 @@ export function plan(path: string, value: unknown): { plan: Plan } | { refusal: 
   if (key === 'flow.columns') {
     // `config get` shows the agent as `agent`; the flow action reads `agentSel`.
     const rows = Array.isArray(value) ? value.map((row) => (isObject(row) && typeof row.agent === 'string' && row.agentSel === undefined ? { ...row, agentSel: [row.agent] } : row)) : value;
-    found = { name: 'flow.save', input: { columns: rows }, example: ACTIONS['flow.save']!.example.columns };
+    found = { name: 'flow.save', input: { columns: rows, switches: true }, example: ACTIONS['flow.save']!.example.columns };
   } else if (key === 'rules') found = { name: 'rules.save', input: { rules: value }, example: ACTIONS['rules.save']!.example.rules };
   else if (key === 'budgets' || key === 'checks' || key === 'guardrails') {
     const name = key === 'budgets' ? 'budget.save' : `${key}.save`;
     found = { name, input: isObject(value) ? value : { [key]: value }, example: ACTIONS[name]!.example };
   } else if (first === 'agents' && second !== undefined && rest.length === 0) {
     const { name: _name, ...example } = ACTIONS['agent.save']!.example;
-    found = { name: 'agent.save', input: isObject(value) ? { ...value, name: second } : { agent: value }, example };
+    // A value that holds only the switch needs no instructions: it is the switch action.
+    if (isObject(value) && Object.keys(value).join() === 'active') found = { name: 'agent.switch', input: { ...value, name: second }, example: { active: false } };
+    else found = { name: 'agent.save', input: isObject(value) ? { ...value, name: second, switches: true } : { agent: value }, example };
   } else if (key === 'settings.assistant') found = { name: 'settings.save', input: isObject(value) ? value : { settings: value }, example: ACTIONS['settings.save']!.example };
   if (!found) {
     return { refusal: `config set cannot change "${path}". It changes: ${SETTABLE}.` };

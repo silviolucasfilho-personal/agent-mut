@@ -74,6 +74,7 @@ const CASES: Record<string, (w: Workspace) => object | Promise<object>> = {
   'flow.remove': (w) => ({ id: 'plan', columns: columns(w) }),
   'flow.up': (w) => ({ id: 'plan', columns: columns(w) }),
   'flow.down': (w) => ({ id: 'spec', columns: columns(w) }),
+  'flow.switchColumn': () => ({ id: 'plan', active: false }),
   'budget.save': () => ({ spec: { modelRuns: 30 } }),
   'rules.save': () => ({ rules: { allowedMoves: { backlog: ['spec'] } } }),
   'guardrails.save': () => ({ sizeLimits: { maxFiles: 20 } }),
@@ -81,6 +82,7 @@ const CASES: Record<string, (w: Workspace) => object | Promise<object>> = {
   'agent.save': () => ({ name: 'a11y-checker', instructions: 'Check.' }),
   'agent.draft': (w) => (answer(w, { name: 'tester', description: 'Tests.', instructions: 'Test.' }), { description: 'Tests a spec.' }),
   'agent.delete': () => ({ name: 'planner' }),
+  'agent.switch': () => ({ name: 'planner', active: false }),
   'run.start': () => ({}),
   'run.stop': async (w) => {
     spec(w);

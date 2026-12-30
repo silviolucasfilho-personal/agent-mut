@@ -206,7 +206,7 @@ test('a failed step, a failed check and a critic comment reach GitHub without lo
   };
   const outcome = await runColumnAgentOutcome(runtime.context, failing);
   const column = store.flow.columns.find((c) => c.id === 'plan')!;
-  await followStep(runtime.context, failing, { flow: store.flow, column, outcome, rounds: 0, maxRounds: 3, actor: 'writer', critics: {} });
+  await followStep(runtime.context, failing, { column, outcome, rounds: 0, maxRounds: 3, actor: 'writer', critics: {} });
   // A check that fails on the builder's change until the attempts run out.
   llm.worker = (request) => {
     writeFileSync(join(request.cwd, 'new.txt'), 'new\n');

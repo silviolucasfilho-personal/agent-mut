@@ -33,10 +33,10 @@ const TASK_SCHEMA = {
   required: ['result', 'summary'],
 };
 
-/** The agent that a run starts for a task: the one it names, when this workspace has it and it is not external. */
+/** The agent that a run starts for a task: the one it names, when this workspace has it, not external and not switched off. */
 function taskAgent(store: Store, task: Delegation): AgentDef | undefined {
   const agent = task.toAgent === undefined ? undefined : store.getAgent(task.toAgent);
-  return agent?.external ? undefined : agent;
+  return agent?.external || agent?.active === false ? undefined : agent;
 }
 
 /** The tasks a run may do: for an agent it starts, not done and held by nobody. Only reads. */
@@ -140,6 +140,11 @@ export async function doTask(context: Context, found: Delegation, run: TaskRun):
       return undefined;
     }
     const linked = task.spec === undefined ? undefined : await github.getIssue(task.spec);
+    // Switched off since the claim: the task is given back and nothing is started or recorded.
+    if (!taskAgent(store, task)) {
+      await release('lost');
+      return undefined;
+    }
     try {
       chain.ready();
     } catch (error) {

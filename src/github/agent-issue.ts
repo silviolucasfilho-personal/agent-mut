@@ -9,7 +9,7 @@ import type { AgentDef, Tool } from '../core/store.ts';
 
 export const AGENT_MARKER = '<!-- agent-mut:settings -->';
 
-/** What an issue says about an agent. Tools, role and interface left out mean none; harness and model, nothing. */
+/** What an issue says about an agent. Tools, role and interface left out mean none; harness and model, nothing; the switch, active. */
 export interface SharedAgent {
   /** The name in the first line. */
   name: string;
@@ -25,6 +25,8 @@ export interface SharedAgent {
   tools: Tool[];
   role?: 'critic';
   external?: true;
+  /** `false` for an agent that is switched off. */
+  active?: false;
   interface?: unknown[];
   /** The hash of the instructions last copied to Langfuse. */
   langfuseHash?: string;
@@ -45,6 +47,8 @@ export function renderAgentIssue(agent: AgentDef): string {
     ...(tools.length > 0 ? { tools } : {}),
     ...(agent.role ? { role: agent.role } : {}),
     ...(agent.external ? { external: true } : {}),
+    // Written only when off, so the issue of every other agent stays as it was.
+    ...(agent.active === false ? { active: false } : {}),
     ...(agent.interface && agent.interface.length > 0 ? { interface: agent.interface } : {}),
     ...(agent.langfuseHash ? { langfuse: agent.langfuseHash } : {}),
   };
@@ -71,8 +75,9 @@ class Refused extends Error {}
 const unsaid = (value: unknown): boolean => value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
 
 function readSettings(raw: Record<string, unknown>): Omit<SharedAgent, 'name' | 'description' | 'instructions'> {
-  const { id, harness, model, tools, role, external, interface: screen, langfuse } = raw;
+  const { id, harness, model, tools, role, external, active, interface: screen, langfuse } = raw;
   if (!unsaid(external) && typeof external !== 'boolean') throw new Refused(`external ${JSON.stringify(external)} is not true or false`);
+  if (!unsaid(active) && typeof active !== 'boolean') throw new Refused(`active ${JSON.stringify(active)} is not true or false`);
   if (id !== undefined && (typeof id !== 'string' || !AGENT_NAME.test(id))) throw new Refused(`the id ${JSON.stringify(id)} is not an agent name`);
   // An id or a non-empty list of ids, each of them known and offered.
   const entries: unknown[] = unsaid(harness) ? [] : Array.isArray(harness) && harness.length > 0 ? harness : [harness];
@@ -103,6 +108,7 @@ function readSettings(raw: Record<string, unknown>): Omit<SharedAgent, 'name' | 
     tools: granted,
     role: role === 'critic' ? 'critic' : undefined,
     ...(external === true ? { external: true as const } : {}),
+    ...(active === false ? { active: false as const } : {}),
     // Nothing reads it, so it is not checked: a list is carried as it is, and any other value says nothing.
     interface: Array.isArray(screen) && screen.length > 0 ? screen : undefined,
     // Not a setting: a value that is no hash says nothing.

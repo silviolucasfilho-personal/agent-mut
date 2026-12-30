@@ -10,7 +10,8 @@ import { OLD_SNAPSHOT } from '../old-client.ts';
 import type { ActionReport } from '../server.ts';
 import type { OpenEntry } from '../agents/open-state.ts';
 import type { Json } from '../core/json.ts';
-import type { BoardState } from '../agents/views/state.ts';
+import { switchedOffText } from '../agents/views/state.ts';
+import type { BoardState, SwitchedOff } from '../agents/views/state.ts';
 import type { InterfaceState } from '../markdown/interface.ts';
 import type { LedgerEntry } from '../core/ledger.ts';
 import type { Origin } from '../core/store.ts';
@@ -161,18 +162,23 @@ export async function postAction(port: number, surfaceId: string, name: string, 
 interface BoardLine {
   column: string;
   agent?: string;
+  /** The column is switched off. */
+  off?: boolean;
   /** `progress`: what the agent of a working spec is doing now, as its board card shows it; only the running workspace knows it. */
   specs: Array<{ ref: string; title: string; dirty: boolean; working?: boolean; waiting?: string; progress?: string }>;
 }
 
-export function printBoard(lines: BoardLine[]): void {
+export function printBoard(lines: BoardLine[], switchedOff?: SwitchedOff): void {
   for (const line of lines) {
-    process.stdout.write(`${line.column}${line.agent ? ` (${line.agent})` : ''}: ${line.specs.length}\n`);
+    // A switched-off column is left out once it is empty.
+    if (line.off && line.specs.length === 0) continue;
+    process.stdout.write(`${line.column}${line.agent ? ` (${line.agent})` : ''}${line.off ? ' [switched off]' : ''}: ${line.specs.length}\n`);
     for (const spec of line.specs) {
       process.stdout.write(`  ${spec.ref}  ${spec.title}${spec.working ? '  [agent working]' : spec.waiting ? `  [${spec.waiting}]` : spec.dirty ? '  [not shared]' : ''}\n`);
       if (spec.working && spec.progress) process.stdout.write(`      ${spec.progress}\n`);
     }
   }
+  if (switchedOff) process.stdout.write(`${switchedOffText(switchedOff)}\n`);
 }
 
 /** One line per spec an agent works on, with what it is doing now: `  #12  builder · call-model · request 7 · 3 min`. */
@@ -185,6 +191,7 @@ export function liveBoard(board: BoardState): BoardLine[] {
   return board.columns.map((column) => ({
     column: column.title,
     agent: column.agent || undefined,
+    ...(column.off ? { off: true } : {}),
     specs: column.cards.map(({ ref, title, state, progress }) => ({
       ref,
       title,

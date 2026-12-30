@@ -12,7 +12,7 @@ import type { Mark, Seen } from './conflict.ts';
 import { BLOCK_FIELDS } from '../github/block-merge.ts';
 import type { BlockBase } from '../github/block-merge.ts';
 import { readBlockFields } from '../github/spec-block.ts';
-import { defaultFlow, fallbackColumn, normalizeFlow } from './flow.ts';
+import { defaultFlow, fallbackColumn, normalizeFlow, switchedOffRefusal } from './flow.ts';
 import { Refusal } from './refusal.ts';
 import type { Flow } from './flow.ts';
 import { parseActivity } from './activity.ts';
@@ -200,6 +200,8 @@ export interface AgentDef {
    * neither a critic nor a reviewer. Absent for every other agent.
    */
   external?: true;
+  /** `false` marks an agent that is switched off; it keeps its instructions and settings. Absent means active. */
+  active?: false;
   /** The coding harness the agent runs on: an id of `agents/harness.ts`. Undefined means Claude Code. */
   harness?: string;
   /** The harnesses tried after `harness`, in order, when it is not available. Absent for an agent with one harness. */
@@ -735,6 +737,8 @@ export class Store extends EventEmitter {
       tools: normalizeTools(meta.tools),
       ...(meta.role === 'critic' ? { role: 'critic' as const } : {}),
       ...(external ? { external: true as const } : {}),
+      // Only an explicit `false` switches an agent off.
+      ...(meta.active === false ? { active: false as const } : {}),
       harness: usable(meta.harness) ? meta.harness : undefined,
       ...(Array.isArray(meta.fallbacks) && meta.fallbacks.some(usable) ? { fallbacks: meta.fallbacks.filter(usable) } : {}),
       model: typeof meta.model === 'string' && meta.model.trim() ? meta.model.trim() : undefined,
@@ -962,12 +966,24 @@ export class Store extends EventEmitter {
     return issue === undefined ? this.getSpec(text) : this.specByIssue(Number(issue));
   }
 
-  createSpec(input: { title: string; body?: string; column?: string; issue?: number }): Spec {
+  /**
+   * Refuses to put a card into an inactive column. Every write of a card's column comes through `createSpec` or
+   * `saveSpec`; only what `arrived` through a sync or a rebuild is taken as it is.
+   */
+  private takesCard(columnId: string): void {
+    const refusal = switchedOffRefusal(this.flowValue, columnId);
+    if (refusal) throw new Refusal(refusal);
+  }
+
+  createSpec(input: { title: string; body?: string; column?: string; issue?: number }, { arrived = false } = {}): Spec {
+    const column = input.column ?? fallbackColumn(this.flowValue);
+    // Before the number is taken: a refusal writes nothing.
+    if (!arrived) this.takesCard(column);
     const spec: Spec = {
       id: `s${this.meta.nextSpec++}`,
       title: input.title,
       body: input.body ?? '',
-      column: input.column ?? fallbackColumn(this.flowValue),
+      column,
       issue: input.issue,
       dirty: true,
       updatedAt: new Date().toISOString(),
@@ -978,11 +994,13 @@ export class Store extends EventEmitter {
     return spec;
   }
 
-  saveSpec(spec: Spec): void {
+  saveSpec(spec: Spec, { arrived = false } = {}): void {
     if (!SAFE_ID.test(spec.id)) throw new Error(`Invalid spec id: ${spec.id}`);
     // The time a spec enters a closing column is recorded here, where every move passes; leaving the column clears it.
     const before = this.specMap.get(spec.id);
     if (before && before.column !== spec.column) {
+      // Only the column a card goes to counts: a card can always be saved where it is, and moved out.
+      if (!arrived) this.takesCard(spec.column);
       const closes = this.flowValue.columns.find((c) => c.id === spec.column)?.closes === true;
       spec = { ...spec, completedAt: closes ? new Date().toISOString() : undefined };
     }
@@ -1257,11 +1275,12 @@ export class Store extends EventEmitter {
     return [...this.agentMap.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  /** The external agent of a column, whose cards wait for a harness session; undefined for every other column. */
+  /** The external agent of a column, whose cards wait for a harness session; undefined for every other column, and for a switched-off column or agent. */
   externalAgent(columnId: string): AgentDef | undefined {
+    if (switchedOffRefusal(this.flow, columnId)) return undefined;
     const column = this.flow.columns.find((c) => c.id === columnId);
     const agent = column?.agent && !column.closes ? this.getAgent(column.agent) : undefined;
-    return agent?.external ? agent : undefined;
+    return agent?.external && agent.active !== false ? agent : undefined;
   }
 
   getAgent(name: string): AgentDef | undefined {

@@ -191,7 +191,7 @@ test('the pipeline clears the step record when the card moves or waits for a per
   const [one, two] = store.specs();
   const column = store.flow.columns.find((c) => c.id === 'plan')!;
   const follow = (id: string, ok: boolean, discarded = false) =>
-    followStep(context, id, { flow: store.flow, column, outcome: { ok, discarded, denied: [], commands: [] }, rounds: 0, maxRounds: 3, actor: 'writer' });
+    followStep(context, id, { column, outcome: { ok, discarded, denied: [], commands: [] }, rounds: 0, maxRounds: 3, actor: 'writer' });
   for (const spec of [one!, two!]) await bus.startStep(spec.issue!, 'plan', { specHash: 'x' });
 
   assert.equal((await follow(one!.id, true, true)).kind, 'stays');

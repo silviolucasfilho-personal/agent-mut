@@ -221,8 +221,9 @@ function sharedHarness(store: Store, report: SyncReport, name: string, shared: u
 /** What a pull compares of an agent. Settings it does not have count as none, however they are written. */
 function agentValues(agent: AgentDef): unknown[] {
   const screen = agent.interface && agent.interface.length > 0 ? agent.interface : undefined;
-  // `external` only when set: the text of every other agent stays as versions that were refused before have it stored.
-  return [agent.description, agent.instructions, agent.issue, harnessSetting(agent), agent.model, normalizeTools(agent.tools), agent.role, screen, ...(agent.external ? [true] : [])];
+  // `external` and the switch only when set: the text of every other agent stays as versions that were refused before
+  // have it stored.
+  return [agent.description, agent.instructions, agent.issue, harnessSetting(agent), agent.model, normalizeTools(agent.tools), agent.role, screen, ...(agent.external ? [true] : []), ...(agent.active === false ? ['off'] : [])];
 }
 
 const comparableAgent = (agent: AgentDef): string => encodeJson(agentValues(agent));
@@ -467,6 +468,8 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
         dropped = `The agent "${name}" now runs on ${harnessById(refusing(gone[0]!)!)!.name}, which cannot have ${gone.map((tool) => `"${tool}"`).join(', ')}, so it was dropped.`;
       }
       const role = shared ? shared.role : local?.role;
+      // A block without the switch means active; the old format says nothing about it, so the local one stays.
+      const switchedOff = (shared ? shared.active : local?.active) === false;
       next = {
         name,
         description: keepLocal(local?.description, shared ? shared.description : typeof definition.description === 'string' ? definition.description : ''),
@@ -474,6 +477,7 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
         tools,
         ...(role ? { role } : {}),
         ...(external ? { external } : {}),
+        ...(switchedOff ? { active: false as const } : {}),
         harness,
         ...(fallbacks ? { fallbacks } : {}),
         model,
@@ -514,7 +518,7 @@ async function syncAgents(store: Store, github: GitHub, report: SyncReport, recr
     // An old-format issue that names a harness agent-mut refuses is not rewritten over that value.
     const named = definition.harness;
     const rejectedHarness = parsed.kind === 'old' && [named].flat().some((id) => typeof id === 'string' && id !== DEFAULT_HARNESS && (!harnessById(id) || harnessById(id)!.unavailable !== undefined));
-    if (parsed.kind === 'old' && !rejectedHarness && (kept.tools.length > 0 || kept.role !== undefined || kept.external || (kept.interface?.length ?? 0) > 0)) migrate.add(kept.name);
+    if (parsed.kind === 'old' && !rejectedHarness && (kept.tools.length > 0 || kept.role !== undefined || kept.external || kept.active === false || (kept.interface?.length ?? 0) > 0)) migrate.add(kept.name);
   }
 
   if (recreate && listed.length > 0) store.dropSeedAgents((name) => remoteByName.has(name) || refused.has(name));
@@ -807,7 +811,8 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
 
     if (!local) {
       if (remote.state === 'closed' && !hasClosingColumn && !archived) continue;
-      const created = store.createSpec({ title, body, column, issue: remote.number });
+      // The column is the one the issue has, also when it is switched off here: the card stays visible and can be moved out.
+      const created = store.createSpec({ title, body, column, issue: remote.number }, { arrived: true });
       const humanNeeded = remote.labels.includes(HUMAN_LABEL) ? MARKED_ON_GITHUB : undefined;
       const saved: Spec = { ...created, url: remote.url, dirty: relabel, remoteUpdatedAt: remote.updatedAt, humanNeeded, archived, assignees: remote.assignees.length > 0 ? remote.assignees : undefined, seen: seenAs({ title, body }), seenRest: restOf(column, archived === true, humanNeeded !== undefined) };
       store.saveSpec(saved);
@@ -846,7 +851,7 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
         const changed =
           current.title !== next.title || current.body !== next.body || current.column !== next.column || current.humanNeeded !== next.humanNeeded || current.archived !== next.archived;
         if (changed) next.updatedAt = new Date().toISOString();
-        store.saveSpec(next);
+        store.saveSpec(next, { arrived: true });
         changes.note(local.id, changedFields(specState(current, flow), specState(next, flow)));
         if (changed) report.pulled++;
         pulled = changed;

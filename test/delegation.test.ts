@@ -49,6 +49,23 @@ test('delegate takes exactly one address, refuses an external agent and posts on
   await assert.rejects(takeTask(s.session('p-one'), task), /for the agent helper/);
 });
 
+test('a task for a switched-off agent is refused and nothing is written', async () => {
+  const s = await setup();
+  s.store.saveAgent({ ...s.store.getAgent('helper')!, active: false });
+  const before = s.written();
+
+  await assert.rejects(delegate(s.asker, { request: 'List the risks.', agent: 'helper', spec: `#${s.issue}` }), {
+    message: 'The request was refused. The agent "helper" is switched off. Switch it on first, with the action agent.switch. Nothing was changed. Check what you asked for and try again.',
+  });
+  assert.equal(s.written(), before);
+  assert.deepEqual((await s.session('p-other').bus.delegations()).tasks, []);
+
+  const { active: _active, ...helper } = s.store.getAgent('helper')!;
+  s.store.saveAgent(helper);
+  await delegate(s.asker, { request: 'List the risks.', agent: 'helper' });
+  assert.equal((await s.session('p-other').bus.delegations()).tasks.length, 1);
+});
+
 test('one session holds a task: a second claim is refused, after give_up or expiry it is free again', async () => {
   const s = await setup();
   const { task } = await delegate(s.asker, { request: 'List the risks.', harness: 'codex', spec: `#${s.issue}` });

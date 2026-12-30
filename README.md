@@ -192,7 +192,7 @@ message names the field and what was expected, with an example value.
 `--dry-run` is accepted by `config set`, `act`, `spec new`, `sync`, `run start|stop`, `iteration start|end` and
 `langfuse push`. It runs the checks and changes nothing: no file, no Activity line, no browser update. For an action that
 changes the configuration (`flow.*`, `budget.save`, `rules.save`, `guardrails.save`, `checks.save`, `agent.save`,
-`agent.delete`, `settings.save`) it tries the change on a copy of `.agent-mut/` and prints what would change in words and as
+`agent.delete`, `agent.switch`, `settings.save`) it tries the change on a copy of `.agent-mut/` and prints what would change in words and as
 a diff of the configuration (`- path: before`, `+ path: after`). Any other action is only checked (its input, and that
 it exists): it starts agents, calls a model or reaches GitHub, which a copy cannot try.
 
@@ -314,6 +314,10 @@ an agent of agent-mut. It needs GitHub, and the specs must be shared.
 - `agent_mut_give_up {"spec": "#12", "claim": "c-…", "reason": "…"}` releases the claim. The reason goes to the
   Activity log of your machine only. Only the server that took the spec can give it up: after a restart of the
   harness, the claim ends with its time limit.
+- **What is switched off** (see "Create the flow" and "Build agents") is not offered: no new take in a switched-off
+  column or for a switched-off agent, and no switched-off critic is asked. Work you took before the switch can still be
+  handed in, and the card moves on to the next active column, or given up. With `--in-session`, a column that is
+  switched off, or whose agent is, counts as a column without an agent.
 - **The same on the command line**, without registering the MCP server: `agent-mut work next`,
   `work take <spec>`, `work hand-in <spec> --claim <id> --summary <text> [--text-file <path>]` and
   `work give-up <spec> --claim <id> --reason <text>`, each with `--json`. They run the same code as the tools, as the
@@ -350,7 +354,7 @@ an agent of agent-mut. It needs GitHub, and the specs must be shared.
 ### Delegated tasks
 
 `agent_mut_delegate {"request": "…", "harness": "codex"}` asks for a piece of work that returns text, optionally about a
-spec (`"spec": "#12"`). Name exactly one of `harness` or `agent`; an external agent is refused.
+spec (`"spec": "#12"`). Name exactly one of `harness` or `agent`; an external or switched-off agent is refused.
 
 A task for an agent is done by a run (`agent-mut run start`) of a workspace that has the agent:
 
@@ -479,6 +483,21 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    What you type or pick is saved by *Save flow* (the columns), *Save checks* or
    *Save rules*. *Add column*, *Remove*, ↑ and ↓ apply at once and save the other
    column edits with them.
+
+   A column can also be switched off and on again, without losing its agent,
+   critics, limit or rules: `agent-mut act flow.switchColumn
+   '{"id":"plan","active":false}'` (admins only; `--dry-run` tries it). The first
+   column, the closing column and a column that holds cards cannot be switched off.
+   `config set flow.columns` switches too, with the same refusals: a row with
+   `"active": false` switches its column off, `"active": true` switches it on, and
+   a row without `active` keeps it as it is. For example, to switch Plan off:
+
+   ```sh
+   agent-mut config set flow.columns "$(agent-mut config get flow.columns | jq 'map(if .id == "plan" then .active = false else . end)')"
+   ```
+
+   A column that is switched off takes no card: a move or a new card that names it
+   is refused. A card that a sync or `rebuild` brings into it can be moved out.
 4. **Build agents.** In the *Agents* tab, describe an agent and let the model
    draft its instructions, or write them yourself. Then assign it to a column.
    Grant it tools if it should work in the repository (see below). *Edit* opens an
@@ -486,6 +505,25 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    original as it was. *New agent* goes back to the empty form. Both a copy and a
    new agent only create: a name that another agent has is refused. (`agent-mut act
    agent.save` still updates the agent of that name.)
+
+   An agent can also be switched off and on again, without losing its
+   instructions or settings: `agent-mut act agent.switch
+   '{"name":"planner","active":false}'` (admins only; `--dry-run` tries it), or
+   `agent-mut config set agents.planner '{"active":false}'`; `true` switches it on.
+   An agent that is switched off is never started. Its column counts as a column
+   without an agent (a run moves the card on), it is left out as a critic, it
+   resolves no merge conflict (nor does the agent of a switched-off column), and
+   tasks delegated to it wait. An agent that is
+   already working finishes. When it is owed another round, such as a rework
+   after a critic asked for changes, the card stays where it is.
+
+   `agent-mut status` and `agent-mut render` leave out a switched-off column
+   that is empty, mark one that still holds cards, and name the columns and
+   agents that are switched off. The *Board* tab does the same with the columns:
+   one that still holds cards is marked "switched off", you can drag its cards
+   out but none into it, and it disappears once it is empty. The *Flow* tab keeps
+   listing a switched-off column, marked "switched off", and marks a switched-off
+   agent among the choices of a column; the *Agents* tab marks it in the list.
 
    **Unsaved text and choices in these two tabs** are kept for each window and
    project, also through a redraw, a change from outside, a reload and a restart of
@@ -1166,7 +1204,9 @@ in it, and are shared by sync. With no rules, a card moves to any column.
 
 - **Allowed moves** per source column: `Review` may only go to `Build` or `Done`.
   A column with no entry is unrestricted; an entry with an empty list allows no
-  move.
+  move. A target that is switched off stands for the next active column, or the
+  previous one for a move back. A card in a switched-off column may always go to
+  the nearest active column on either side.
 - **Required condition** per target column: `all_criteria_checked` (every item
   under the spec's "Acceptance criteria" heading is checked), e.g. for `Done`.
 - A move that breaks a rule is refused on the server, the card stays where it

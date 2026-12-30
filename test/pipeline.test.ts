@@ -17,7 +17,7 @@ function planned(...verdicts: Array<'pass' | 'changes'>) {
   store.setFlow({ ...store.flow, columns: store.flow.columns.map((c) => (c.id === 'plan' ? { ...c, agent: 'writer', critics: ['judge'], criticRounds: 1 } : c)) }, { dirty: true });
   const { id } = store.createSpec({ title: 'One', body: 'Text.', column: 'plan' });
   const follow = (outcome: AgentOutcome, rounds = 0) =>
-    followStep(runtime.context, id, { flow: store.flow, column: store.flow.columns.find((c) => c.id === 'plan')!, outcome, rounds, maxRounds: 3, actor: 'writer', critics: {} });
+    followStep(runtime.context, id, { column: store.flow.columns.find((c) => c.id === 'plan')!, outcome, rounds, maxRounds: 3, actor: 'writer', critics: {} });
   return { store, llm, follow, spec: () => store.getSpec(id)! };
 }
 
