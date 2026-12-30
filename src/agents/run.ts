@@ -123,10 +123,13 @@ export function limitFrom(value: unknown, fallback: number, max: number): number
 const activeElsewhere = (store: Store): string[] =>
   store.remoteRuns().map((run) => `a run is active on ${run.host}, started ${run.startedAt.slice(0, 19).replace('T', ' ')} UTC (#${run.issue})`);
 
-/** The run as text for the status line and the command line; `steps` is how many of the last steps to show. */
-export function describeRun(run: RunRecord | undefined, store: Store, steps = 0): string {
+/**
+ * The run as text for the status line and the command line; `steps` is how many of the last steps to show, `none` what
+ * to say without a run.
+ */
+export function describeRun(run: RunRecord | undefined, store: Store, steps = 0, none = 'No run yet. Start one to let the agents work through the board.'): string {
   const others = activeElsewhere(store);
-  if (!run) return ['No run yet. Start one to let the agents work through the board.', ...others].join(' · ');
+  if (!run) return [none, ...others].join(' · ');
   const title = (id: string | undefined): string => (id ? `"${store.getSpec(id)?.title ?? id}"` : '');
   const state =
     run.status === 'running'

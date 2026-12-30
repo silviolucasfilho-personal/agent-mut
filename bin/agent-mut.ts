@@ -110,8 +110,9 @@ async function main(): Promise<number> {
   // `serve` says it first, as it keeps running; `status` says it last, after the board.
   if (hint && command === 'serve') process.stdout.write(`${hint}\n`);
   // The MCP server creates nothing until a change asks for it: its tools open the workspace themselves. `setup` writes
-  // nothing unless something changes.
-  const reading = command === 'mcp' || command === 'setup';
+  // nothing unless something changes. `run status` writes nothing while a workspace may be running: it opens the files
+  // to write only when none is.
+  const reading = command === 'mcp' || command === 'setup' || (command === 'run' && (positionals[1] ?? 'status') === 'status');
   const store = new Store(process.cwd(), { readOnly: reading });
   const github = await connect(store, values.repo, !values['no-github'], !reading);
 

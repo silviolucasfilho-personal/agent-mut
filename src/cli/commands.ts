@@ -26,7 +26,7 @@ import { insightsJson } from '../core/insights.ts';
 import { insightsText } from '../agents/views/insights.ts';
 import { namedFlow, sessionColumns, switchedOff } from '../agents/views/state.ts';
 import { isActiveColumn } from '../core/flow.ts';
-import type { Store } from '../core/store.ts';
+import { Store } from '../core/store.ts';
 import { stripLocalPaths, useProjectPaths } from '../core/local-paths.ts';
 import { GitHubRateLimitError } from '../github/gh.ts';
 import type { GitHub } from '../github/gh.ts';
@@ -50,7 +50,7 @@ import { showCommand, tracesCommand, webCommand } from '../langfuse-commands.ts'
 import type { CommandResult } from '../langfuse-commands.ts';
 import type { OPTIONS } from './help.ts';
 import { anthropicApi } from './connect.ts';
-import { OLDER_WORKSPACE, liveBoard, liveSnapshot, liveSteps, liveWorkspace, postAction, printBoard, sendAction, stdinText, workingLines } from './live.ts';
+import { OLDER_WORKSPACE, UNREAD_WORKSPACE, liveBoard, liveSnapshot, liveSteps, postAction, printBoard, readLiveSnapshot, readLiveWorkspace, sendAction, stdinText, workingLines } from './live.ts';
 import type { LiveWorkspace } from './live.ts';
 import { writtenSurfaces } from './written.ts';
 import { closeNames } from './actions.ts';
@@ -477,9 +477,14 @@ export async function render(ctx: CommandContext): Promise<number> {
     process.stdout.write(`${stepsTableMarkdown(view)}\n\n_read from .agent-mut, with no filters_\n`);
     return 0;
   } else {
-    const live = await liveWorkspace(port, store.projectDir);
-    shown = live ?? read(local());
-    source = live ? `live from http://127.0.0.1:${port}` : 'read from .agent-mut (the workspace is not running)';
+    const found = await readLiveWorkspace(port, store.projectDir);
+    shown = found.kind === 'ok' ? found.live : read(local());
+    source = found.kind === 'ok' ? `live from http://127.0.0.1:${port}` : found.kind === 'not-running' ? 'read from .agent-mut (the workspace is not running)' : UNREAD_WORKSPACE[found.kind];
+    // A workspace that was not read is told of, also under a panel that is made here.
+    const unread = found.kind === 'slow' || found.kind === 'failed';
+    const madeHere = (text: string): void => {
+      if (!unread) source = text;
+    };
     only = values.surface === undefined ? undefined : [values.surface];
     // Before anything is looked up in it: a workspace of an earlier version gives nothing to print.
     if (!shown.open || !shown.view) return refuse(OLDER_WORKSPACE);
@@ -489,21 +494,21 @@ export async function render(ctx: CommandContext): Promise<number> {
       const app = local();
       app.runtime.context.dashboard.openChat();
       shown = read(app);
-      source = 'the current conversation, read from .agent-mut';
+      madeHere('the current conversation, read from .agent-mut');
     }
     // The Health panel when it is not open: its empty state, with *Check again*. Nothing is checked and no panel opens in a browser.
     if (!has() && values.surface === HEALTH_SURFACE) {
       const app = local();
       showHealth(app.runtime.context, true);
       shown = read(app);
-      source = 'the Health panel is not open; `agent-mut act doctor.run` runs the checks';
+      madeHere('the Health panel is not open; `agent-mut act doctor.run` runs the checks');
     }
     // The Langfuse panel when it is not open: as it opens, with the prompt status and the links read; no trace is read.
     if (!has() && values.surface === LANGFUSE_SURFACE) {
       const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined });
       await openLangfusePanel(app.runtime.context);
       shown = read(app);
-      source = 'the Langfuse panel is not open; `agent-mut act langfuse.traces \'{"issue":"N"}\'` searches the traces';
+      madeHere('the Langfuse panel is not open; `agent-mut act langfuse.traces \'{"issue":"N"}\'` searches the traces');
     }
     if (!has()) return refuse(`There is no surface "${values.surface}".`);
   }
@@ -632,7 +637,13 @@ export async function run(ctx: CommandContext): Promise<number> {
   if (refusal) return refuse(inputReason(refusal));
   if (values['dry-run'] && verb !== 'status') return await dryRunCommand(ctx, `run.${verb}`, context);
   // Only `status` prints from the view, which takes longer to build: `start` and `stop` do not read it.
-  const live = verb === 'status' ? await liveWorkspace(port, store.projectDir) : await liveSnapshot(port, store.projectDir);
+  const found = verb === 'status' ? await readLiveWorkspace(port, store.projectDir) : await readLiveSnapshot(port, store.projectDir);
+  if (verb === 'status' && (found.kind === 'slow' || found.kind === 'failed')) {
+    // The workspace may hold a run: only what the files record is told, and nothing is written.
+    process.stdout.write(`${describeRun(store.runs().at(-1), store, 8, 'No run is recorded in .agent-mut.')}\n${UNREAD_WORKSPACE[found.kind]}\n`);
+    return 0;
+  }
+  const live = found.kind === 'ok' ? found.live : undefined;
   if (live) {
     // The running workspace owns the run: start, stop and status are its actions.
     const { report, error } = await postAction(port, APP_SURFACE, `run.${verb}`, context);
@@ -645,10 +656,13 @@ export async function run(ctx: CommandContext): Promise<number> {
     if (verb === 'status' && live.view) for (const line of workingLines(liveBoard(live.view.board))) process.stdout.write(`${line}\n`);
     return code;
   }
+  // `status` came with a store that writes nothing; with no workspace running it works on the files as the others do.
+  const owned = verb === 'status' ? new Store(store.projectDir) : store;
+  if (github && verb === 'status' && github.repo !== owned.repo) owned.setRepo(github.repo);
   // A run is a peer of its own.
-  const peer = verb === 'start' && github ? busFor(store, github, { id: newPeerId(), harness: 'run', agent: process.env.AGENT_MUT_AGENT }) : undefined;
-  const app = createApp({ store, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined, bus: peer });
-  const report = await store.withOrigin('cli', () => runAndReport(app.runtime, { name: `run.${verb}`, context }));
+  const peer = verb === 'start' && github ? busFor(owned, github, { id: newPeerId(), harness: 'run', agent: process.env.AGENT_MUT_AGENT }) : undefined;
+  const app = createApp({ store: owned, llm: newLlm(values.model), apiKeySet: anthropicApi !== undefined, github, langfuse, reader: langfuse.enabled ? langfuseReader : undefined, bus: peer });
+  const report = await owned.withOrigin('cli', () => runAndReport(app.runtime, { name: `run.${verb}`, context }));
   if (printStatus(report) !== 0) return 1;
   if (verb === 'start') {
     // Nobody else owns the run: this process works until it ends, and Ctrl-C stops it cleanly.
@@ -860,8 +874,9 @@ export async function setup(ctx: CommandContext): Promise<number> {
 
 export async function status(ctx: CommandContext): Promise<number> {
   const { port, store } = ctx;
-  const live = await liveWorkspace(port, store.projectDir);
-  if (live) {
+  const found = await readLiveWorkspace(port, store.projectDir);
+  if (found.kind === 'ok') {
+    const { live } = found;
     if (!live.view) return refuse(OLDER_WORKSPACE);
     printBoard(liveBoard(live.view.board), live.view.board.switchedOff, live.view.board.sessionColumns, live.view.board.flow);
     return 0;
@@ -885,5 +900,6 @@ export async function status(ctx: CommandContext): Promise<number> {
     sessionColumns(store),
     namedFlow(store),
   );
+  if (found.kind !== 'not-running') process.stdout.write(`${UNREAD_WORKSPACE[found.kind]}\n`);
   return 0;
 }
