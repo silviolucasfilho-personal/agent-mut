@@ -9,6 +9,7 @@ import { FailureError, logDetail, refusedRequest, unexpectedFailure } from '../c
 import { OLD_SNAPSHOT } from '../old-client.ts';
 import type { ActionReport } from '../server.ts';
 import type { OpenEntry } from '../agents/open-state.ts';
+import type { Busy } from '../agents/runtime.ts';
 import type { Json } from '../core/json.ts';
 import { sessionColumnsText, switchedOffText } from '../agents/views/state.ts';
 import type { BoardState, SwitchedOff } from '../agents/views/state.ts';
@@ -35,6 +36,8 @@ export interface LiveWorkspace {
   open?: OpenEntry[] | undefined;
   /** Missing from a workspace of an earlier version. */
   view?: InterfaceState | undefined;
+  /** Set while a run is going or an agent works. */
+  busy?: Busy | undefined;
 }
 
 /** Whether `project`, as a running workspace names it, is this project: another one's may be listening on the port. */
@@ -54,9 +57,9 @@ async function readSnapshot(port: number, projectDir: string, query: string, tim
     // An earlier version has no such path: its step ledger, or else its old snapshot, still says whose workspace it is.
     if (response.status === 404 && ((await liveSteps(port, projectDir)) || (await oldestWorkspace(port, projectDir)))) throw new OlderWorkspace();
     if (!response.ok) return undefined;
-    const body = (await response.json()) as { project?: unknown; open?: unknown; messages?: unknown; view?: InterfaceState };
+    const body = (await response.json()) as { project?: unknown; open?: unknown; messages?: unknown; view?: InterfaceState; busy?: Busy };
     if (!sameProject(body.project, projectDir)) return undefined;
-    if (Array.isArray(body.open)) return { open: body.open as OpenEntry[], view: body.view };
+    if (Array.isArray(body.open)) return { open: body.open as OpenEntry[], view: body.view, busy: body.busy };
     // An earlier version gives `messages` only: it is running, and what it holds cannot be read.
     return Array.isArray(body.messages) ? {} : undefined;
   } catch (error) {
@@ -168,7 +171,8 @@ interface BoardLine {
   specs: Array<{ ref: string; title: string; dirty: boolean; working?: boolean; waiting?: string; progress?: string }>;
 }
 
-export function printBoard(lines: BoardLine[], switchedOff?: SwitchedOff, sessions?: string[]): void {
+export function printBoard(lines: BoardLine[], switchedOff?: SwitchedOff, sessions?: string[], flow?: string): void {
+  if (flow) process.stdout.write(`Flow: ${flow}\n`);
   for (const line of lines) {
     // A switched-off column is left out once it is empty.
     if (line.off && line.specs.length === 0) continue;

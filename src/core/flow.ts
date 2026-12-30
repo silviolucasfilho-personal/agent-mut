@@ -294,6 +294,66 @@ export function defaultFlow(): Flow {
   };
 }
 
+/** The id of the flow that is active until another is picked. A flow's id is apart from its title `name`. */
+export const DEFAULT_FLOW_ID = 'full';
+/** The ids of the flows agent-mut ships; a copy cannot take one. */
+export const SHIPPED_FLOW_IDS: readonly string[] = [DEFAULT_FLOW_ID, 'short', 'board'];
+export const FLOW_ID = /^[a-z0-9-]{1,32}$/;
+
+/** What belongs to one flow. Budgets, guardrails, checks and the project belong to the workspace. */
+export type FlowDefinition = Pick<Flow, 'name' | 'columns' | 'rules'>;
+
+/** `.agent-mut/flows.json`: the active id, and the flows as they were when they were last left or copied. */
+export interface Flows {
+  active: string;
+  flows: Record<string, FlowDefinition>;
+}
+
+export const definitionOf = ({ name, columns, rules }: FlowDefinition): FlowDefinition => ({ name, columns, ...(rules ? { rules } : {}) });
+
+/** The flows from untrusted input: only `active` and the normalized definitions are kept. */
+export function readFlows(input: unknown): Flows {
+  const source = record(input);
+  const flows: Flows['flows'] = {};
+  for (const [id, entry] of Object.entries(record(source?.flows) ?? {})) {
+    if (!FLOW_ID.test(id)) continue;
+    try {
+      flows[id] = definitionOf(normalizeFlow(entry));
+    } catch {
+      // An entry that is no flow is left out.
+    }
+  }
+  const active = typeof source?.active === 'string' && FLOW_ID.test(source.active) ? source.active : DEFAULT_FLOW_ID;
+  return { active, flows };
+}
+
+/**
+ * A shipped flow as it is first made for a workspace. A column of `short` that `current` has too takes its agent,
+ * critics, critic rounds, limit and worker from there; `board` never has agents. `full` is never made this way: it is
+ * always the active flow or a stored one.
+ */
+export function shippedFlow(id: 'short' | 'board', current: Flow): FlowDefinition {
+  if (id === 'board') {
+    return { name: 'Plain board', columns: [{ id: 'backlog', title: 'Backlog' }, { id: 'doing', title: 'Doing' }, { id: 'done', title: 'Done', closes: true }] };
+  }
+  const columns: Column[] = [
+    { id: 'backlog', title: 'Backlog' },
+    { id: 'build', title: 'Build', wipLimit: 3 },
+    { id: 'review', title: 'Review' },
+    { id: 'done', title: 'Done', closes: true },
+  ];
+  return {
+    name: 'Short flow',
+    columns: columns.map((column) => {
+      const own = current.columns.find((c) => c.id === column.id);
+      if (!own) return column;
+      const { agent, critics, criticRounds, wipLimit, worker } = own;
+      const { id: columnId, title, closes } = column;
+      return { id: columnId, title, ...(closes ? { closes } : {}), agent, critics, criticRounds, wipLimit, worker };
+    }),
+  };
+}
+
 /** A column id derived from a title: lowercase letters, digits and underscores. */
 export function slug(title: string, taken: Set<string>): string {
   let base = title

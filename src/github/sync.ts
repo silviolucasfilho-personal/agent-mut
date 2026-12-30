@@ -1,6 +1,7 @@
 // Sharing through GitHub issues.
 //   spec   <-> an issue labelled `spec`; its column is the label `flow:<column id>`
 //   flow   <-> one issue labelled `agent-mut:flow` with the definition in a JSON block
+//   flows  <-> one issue labelled `agent-mut:flows` with `flows.json` in a JSON block, once that file exists
 //   agent  <-> an issue labelled `agent-mut:agent` with the whole agent (see `agent-issue.ts`)
 // Saved screens are not synced: an issue labelled `agent-mut:views` is never read or written.
 // A local change that has not been shared yet (dirty) wins over the remote copy, except for a spec's title and body:
@@ -25,8 +26,8 @@ import type { Mark, Text, Verdict } from '../core/conflict.ts';
 import { MARKED_ON_GITHUB, applyFields, emptyFields, localFields, mergeBlock, sameField, sameFields, withField, writtenBase } from './block-merge.ts';
 import { joinDamagedBody, joinIssueBody, splitIssueBody } from './spec-block.ts';
 import type { Block, BlockFields } from './spec-block.ts';
-import { DEFAULT_BUDGETS, FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
-import type { Flow } from '../core/flow.ts';
+import { DEFAULT_BUDGETS, DEFAULT_FLOW_ID, FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabel, definitionOf, fallbackColumn, normalizeFlow, readFlows } from '../core/flow.ts';
+import type { Flow, Flows } from '../core/flow.ts';
 import { DEFAULT_HARNESS, TOOL_HARNESSES, harnessById, harnessChoice, harnessList, harnessSetting, toolUnavailable } from '../agents/harness.ts';
 import type { HarnessChoice } from '../agents/harness.ts';
 import { AGENT_NAME, normalizeTools } from '../core/store.ts';
@@ -42,6 +43,7 @@ import { budgetsInput, limitsOf, mergeLimits } from '../core/budget.ts';
 import type { Limits } from '../core/budget.ts';
 
 export const FLOW_ISSUE_LABEL = 'agent-mut:flow';
+export const FLOWS_ISSUE_LABEL = 'agent-mut:flows';
 export const AGENT_ISSUE_LABEL = 'agent-mut:agent';
 /** The label of the views issue that earlier versions wrote. It stays as it is on GitHub, and is never a spec. */
 const VIEWS_LABEL = 'agent-mut:views';
@@ -253,13 +255,16 @@ export function columnOfIssue(issue: Issue, flow: Flow): string {
 /** The edits of the flow issue that were already noted, so that each one is noted once. */
 const noted = new WeakMap<Store, Set<string>>();
 
-/** Whether an admin made the last edit of the flow issue. A refused edit gets one note in the activity log. */
-async function editedByAdmin(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent' = 'flow'): Promise<boolean> {
-  return (await editRefusal(store, github, issue, kind)) === undefined;
+/**
+ * Whether an admin made the last edit of the flow issue. A refused edit gets one note in the activity log. `failed` is
+ * called when the editor could not be checked.
+ */
+async function editedByAdmin(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent' = 'flow', failed?: () => void): Promise<boolean> {
+  return (await editRefusal(store, github, issue, kind, failed)) === undefined;
 }
 
 /** Why the last edit of an issue is not taken, noted once in the activity log; undefined when an admin made it. */
-async function editRefusal(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent'): Promise<string | undefined> {
+async function editRefusal(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent', failed?: () => void): Promise<string | undefined> {
   let editor: string | undefined;
   let problem: string | undefined;
   try {
@@ -267,6 +272,7 @@ async function editRefusal(store: Store, github: GitHub, issue: Issue, kind: 'fl
     if (editor !== undefined && roleOfPermission(await github.permissionOf(editor)) === 'admin') return undefined;
   } catch (error) {
     problem = syncText(error);
+    failed?.();
   }
   // A public message is whole sentences, so it follows as its own.
   const why = problem ? `its editor could not be checked. ${problem}` : `${editor ?? 'its editor'} is not an admin`;
@@ -283,14 +289,29 @@ async function editRefusal(store: Store, github: GitHub, issue: Issue, kind: 'fl
 /** The limits in effect: every limit, with the default where `limits` names none. */
 const inEffect = (limits: Limits): Limits => ({ ...limitsOf(DEFAULT_BUDGETS), ...limits });
 
-async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promise<void> {
+/**
+ * Shares `flow.json` through the flow issue. An action is not queued behind a sync, so either flow file can change
+ * during any wait: then nothing is written over it, the dirty marks stay for the next sync, and undefined is returned.
+ */
+async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promise<FlowSynced | undefined> {
   const remote = (await github.listIssues(FLOW_ISSUE_LABEL, 'open')).sort((a, b) => a.number - b.number)[0];
+  let read = store.flowFiles();
+  const changed = (): boolean => store.flowFiles() !== read;
+  const local = store.flowDirty;
+  const before = encodeJson(definitionOf(store.flow));
+  const synced = (): FlowSynced => ({ local: store.flowPushed, taken: !local && encodeJson(definitionOf(store.flow)) !== before });
   if (!remote) {
-    const created = await github.createIssue({ title: 'agent-mut flow', body: flowIssueBody(store.flow), labels: [FLOW_ISSUE_LABEL] });
-    store.setFlow(store.flow, { dirty: false, issue: created.number });
-    store.setBudgetBase(inEffect(limitsOf(store.flow.budgets)));
+    const sent = store.flow;
+    const created = await github.createIssue({ title: 'agent-mut flow', body: flowIssueBody(sent), labels: [FLOW_ISSUE_LABEL] });
+    store.setBudgetBase(inEffect(limitsOf(sent.budgets)));
     report.pushed++;
-    return;
+    if (changed()) {
+      store.setFlowIssue(created.number);
+      return;
+    }
+    if (local) store.setFlowPushed(true);
+    store.setFlow(sent, { dirty: false, issue: created.number });
+    return synced();
   }
   const raw = extractJsonBlock(remote.body) as { budgets?: unknown } | undefined;
   // The budget limits are merged one by one; the rest of the flow is taken whole from one side.
@@ -322,13 +343,22 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
   if (store.flowDirty) {
     // A change of the limits on GitHub counts only when an admin made it.
     if (base !== undefined && JSON.stringify(theirs) !== JSON.stringify(base) && !(await editedByAdmin(store, github, remote))) theirs = base;
+    if (changed()) return;
     const flow = normalizeFlow({ ...store.flow, budgets: budgetsInput(merge()) });
     say();
     await github.editIssue(remote.number, { body: flowIssueBody(flow) });
-    store.setFlow(flow, { dirty: false, issue: remote.number });
-    store.setBudgetBase(inEffect(limitsOf(flow.budgets)));
     report.pushed++;
-    return;
+    const sent = inEffect(limitsOf(flow.budgets));
+    if (changed()) {
+      // The base moves only when nothing was merged in from GitHub, which `flow.json` would not hold yet.
+      if (JSON.stringify(sent) === JSON.stringify(mine)) store.setBudgetBase(sent);
+      return;
+    }
+    // Kept before the dirty mark goes: the flows issue may be reconciled only by a later sync.
+    store.setFlowPushed(true);
+    store.setFlow(flow, { dirty: false, issue: remote.number });
+    store.setBudgetBase(sent);
+    return synced();
   }
   const taken: string[] = [];
   try {
@@ -338,15 +368,22 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
     const defaults = raw?.budgets === undefined && JSON.stringify(merged) === JSON.stringify(inEffect({}));
     const next = defaults ? remoteFlow : normalizeFlow({ ...remoteFlow, budgets: budgetsInput(merged) });
     if (encodeJson(next) !== encodeJson(store.flow)) {
-      if (!(await editedByAdmin(store, github, remote))) return;
+      const admin = await editedByAdmin(store, github, remote);
+      if (changed()) return;
+      if (!admin) return synced();
       store.setFlow(keepLocal(store.flow, next), { dirty: false, issue: remote.number });
+      // `flow.json` no longer holds what was pushed from here, so the local active flow no longer wins.
+      if (encodeJson(definitionOf(store.flow)) !== before) store.setFlowPushed(false);
+      read = store.flowFiles();
       report.pulled++;
       taken.push('took the flow from GitHub');
     }
     say();
     // The first push of limits that only this workspace has; an edit of anybody but an admin would be refused.
     if (neverStored && own) {
-      if ((await roleOfLogin(github, await github.currentLogin())) !== 'admin') return;
+      const role = await roleOfLogin(github, await github.currentLogin());
+      if (changed()) return;
+      if (role !== 'admin') return synced();
       await github.editIssue(remote.number, { body: flowIssueBody(next) });
       report.pushed++;
     }
@@ -355,6 +392,109 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
   } catch (error) {
     report.notes.push(`The flow in issue #${remote.number} was ignored: ${syncText(error, taken)}`);
   }
+  return changed() ? undefined : synced();
+}
+
+function flowsIssueBody(flows: Flows): string {
+  return [
+    'This issue shares the **agent-mut flows**: which flow is active, and the stored ones.',
+    'It is written by agent-mut.',
+    '',
+    jsonBlock(flows),
+  ].join('\n');
+}
+
+/** What `syncFlow` did with `flow.json` in this sync. */
+interface FlowSynced {
+  /**
+   * It held a local change, which was pushed in this sync or in an earlier one that did not get through the flows
+   * issue: its columns are those of the local active flow.
+   */
+  local: boolean;
+  /** Its title, columns or rules were replaced by those on GitHub. */
+  taken: boolean;
+}
+
+/**
+ * The local flows and those of the issue as one. The active id is the one whose columns `flow.json` holds. A workspace
+ * that switched since the last sync keeps its stored flows; any other takes those of the issue. No stored flow is removed.
+ */
+function mergeFlows(store: Store, shared: Flows, flow: FlowSynced): Flows {
+  const mine = store.flows();
+  const theirs = keepLocal(mine, shared);
+  const switched = mine.active !== (store.flowsBase ?? DEFAULT_FLOW_ID);
+  const active = flow.local || (switched && !flow.taken) ? mine.active : theirs.active;
+  return { active, flows: { ...theirs.flows, ...mine.flows, ...(switched ? {} : theirs.flows) } };
+}
+
+/**
+ * As `syncFlow`, for `flows.json`: a local change is merged with the issue and pushed, otherwise an admin's change on
+ * GitHub is taken. A change of either flow file during a wait is left to the next sync.
+ */
+async function syncFlows(store: Store, github: GitHub, report: SyncReport, flow: FlowSynced): Promise<void> {
+  let read = store.flowFiles();
+  const changed = (): boolean => store.flowFiles() !== read;
+  const remote = (await github.listIssues(FLOWS_ISSUE_LABEL, 'open')).sort((a, b) => a.number - b.number)[0];
+  if (changed()) return;
+  const local = store.sharedFlows();
+  /** The issue holds, or was read with, the active flow `active`. */
+  const reconciled = (active: string): void => {
+    store.setFlowsBase(active);
+    if (active === store.activeFlowId()) store.setFlowPushed(false);
+  };
+  if (!remote) {
+    // No flows are shared here or there: nothing to reconcile.
+    if (!local) return store.setFlowPushed(false);
+    await github.ensureLabels([{ name: FLOWS_ISSUE_LABEL, color: '5319e7', description: 'The agent-mut stored flows' }]);
+    if (changed()) return;
+    await github.createIssue({ title: 'agent-mut flows', body: flowsIssueBody(local), labels: [FLOWS_ISSUE_LABEL] });
+    // What the issue holds now, whatever happened meanwhile.
+    reconciled(local.active);
+    if (!changed()) store.setFlowsDirty(false);
+    report.pushed++;
+    return;
+  }
+  const raw = extractJsonBlock(remote.body) as { flows?: unknown } | undefined;
+  const shared = typeof raw?.flows === 'object' ? readFlows(raw) : undefined;
+  // A pushed change of `flow.json` alone, while the issue names another active flow, is pushed here too.
+  const pushedOver = flow.local && shared !== undefined && shared.active !== store.activeFlowId();
+  // An editor that could not be checked: nothing is pushed, or entries that only the issue has would be dropped.
+  let unchecked = false;
+  const admin = (): Promise<boolean> => editedByAdmin(store, github, remote, 'flow', () => (unchecked = true));
+  let push = Boolean(local && store.flowsDirty);
+  if (!push && pushedOver) {
+    push = await admin();
+    if (changed() || unchecked) return;
+  }
+  if (push) {
+    if (shared && encodeJson(mergeFlows(store, shared, flow)) !== encodeJson(store.flows())) {
+      const theirs = await admin();
+      if (changed() || unchecked) return;
+      if (theirs) {
+        store.writeFlows(mergeFlows(store, shared, flow));
+        read = store.flowFiles();
+      }
+    }
+    const sent = store.flows();
+    await github.editIssue(remote.number, { body: flowsIssueBody(sent) });
+    reconciled(sent.active);
+    if (!changed()) store.setFlowsDirty(false);
+    report.pushed++;
+    return;
+  }
+  if (!shared) {
+    report.notes.push(`The flows in issue #${remote.number} were ignored: it holds no readable block.`);
+    return;
+  }
+  if (shared.active === store.activeFlowId()) store.setFlowPushed(false);
+  if (local && encodeJson(shared) === encodeJson(local)) {
+    store.setFlowsBase(local.active);
+    return;
+  }
+  if (!(await editedByAdmin(store, github, remote)) || changed()) return;
+  store.writeFlows(keepLocal(local, shared));
+  store.setFlowsBase(shared.active);
+  report.pulled++;
 }
 
 /** `recreate`: the first sync of a workspace with a GitHub that agent-mut already shares through, or a retry of it. */
@@ -797,8 +937,8 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
   const remotes = new Map<number, Issue>();
 
   for (const remote of await github.listIssues(SPEC_LABEL, 'all')) {
-    // The bus issue, a task of a spec, a run and the views are never specs, also when somebody gives them the label.
-    if ([BUS_LABEL, TASK_LABEL, RUN_LABEL, VIEWS_LABEL].some((label) => remote.labels.includes(label))) continue;
+    // The bus issue, a task of a spec, a run, the flows and the views are never specs, also when somebody gives them the label.
+    if ([BUS_LABEL, TASK_LABEL, RUN_LABEL, VIEWS_LABEL, FLOWS_ISSUE_LABEL].some((label) => remote.labels.includes(label))) continue;
     remotes.set(remote.number, remote);
     const local = store.specByIssue(remote.number);
     const column = columnOfIssue(remote, flow);
@@ -1207,7 +1347,9 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     // Remembered before anything is pulled: after a sync that fails partway the workspace no longer looks new.
     const recreate = store.recreating || (first && (await github.listIssues(FLOW_ISSUE_LABEL, 'open')).length > 0);
     store.setRecreating(recreate);
-    await syncFlow(store, github, report);
+    const flow = await syncFlow(store, github, report);
+    // A flow changed while it was synced: both issues wait for the next sync.
+    if (flow) await syncFlows(store, github, report, flow);
     await github.ensureLabels(
       store.flow.columns.map((column) => ({ name: columnLabel(column.id), color: 'c5def5', description: `agent-mut column: ${column.title}` })),
     );

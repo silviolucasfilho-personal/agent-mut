@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import type { Json, JsonObject } from '../core/json.ts';
 import { inputRefusal } from '../agents/action-registry.ts';
 import type { Llm } from '../agents/llm.ts';
+import type { Busy } from '../agents/runtime.ts';
 import { APP_SURFACE } from '../agents/dashboard.ts';
 import { refusedRequest } from '../core/failures.ts';
 import { inputReason } from './report.ts';
@@ -49,6 +50,8 @@ export const TRIED_ON_A_COPY = new Set([
   'flow.down',
   'flow.switchColumn',
   'flow.setWorker',
+  'flow.use',
+  'flow.copy',
   'budget.save',
   'rules.save',
   'guardrails.save',
@@ -62,20 +65,26 @@ export const TRIED_ON_A_COPY = new Set([
 /**
  * `--dry-run`: runs every check of the action and says what would change, in words and as a diff of the configuration;
  * changes nothing (the copy goes away, the Activity log and the browsers are not touched).
+ *
+ * Whether a run is going or an agent works is in memory only, so a switch of the flow asks the running workspace on
+ * `port`, and otherwise takes `busy`, what the caller's own workspace is doing.
  */
-export async function dryRun(options: { store: Store; github: GitHub | undefined; llm: Llm }, name: string, input: JsonObject): Promise<Outcome> {
-  const { store } = options;
+export async function dryRun(options: { store: Store; github: GitHub | undefined; llm: Llm; port?: number; busy?: Busy | undefined }, name: string, input: JsonObject): Promise<Outcome> {
+  const { store, port } = options;
   const refusal = inputRefusal(name, input);
   if (refusal) return { code: 1, text: refusedRequest({ outcome: 'nothing' }, { reason: inputReason(refusal) }).text };
   if (!TRIED_ON_A_COPY.has(name)) {
     return { code: 0, text: `Dry run: ${name} was accepted. Its input is valid. It starts agents, calls a model, reaches GitHub or changes only what is shown, so it was not run. Nothing was changed.` };
   }
+  const live = name === 'flow.use' && port !== undefined ? await liveSnapshot(port, store.projectDir) : undefined;
+  const busy = live?.busy ?? options.busy;
   const scratch = mkdtempSync(join(tmpdir(), 'agent-mut-dry-run-'));
   try {
     cpSync(store.dir, join(scratch, '.agent-mut'), { recursive: true });
     const copy = new Store(scratch);
     const before = configOf(copy);
     const app = createApp({ store: copy, llm: options.llm, github: options.github });
+    app.runtime.context.busyElsewhere = busy;
     const report = await runAndReport(app.runtime, { name, context: input as never });
     if (report.status?.startsWith('⚠')) return { code: 1, text: `${report.status.replace(/^⚠\s*/, '')}\nNothing was changed.` };
     // A failure that is shown elsewhere (next to a button) leaves no status line.

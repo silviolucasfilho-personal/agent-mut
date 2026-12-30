@@ -185,7 +185,7 @@ agent-mut act flow.remove '{"id":"done","columns":[…]}' --dry-run
 
 `config get` never prints a secret: under `settings.secrets` it says only whether each key or token is set, and a field
 named like a secret is shown as `{"set": true}`. `config set` changes `flow.columns`, `rules`, `budgets`, `checks`,
-`guardrails`, `agents.<name>` or `settings.assistant` by sending the action that the web app sends for that part (`flow.save`,
+`guardrails`, `agents.<name>`, `settings.assistant` or `flow.active` (see [Several flows](#several-flows)) by sending the action that the web app sends for that part (`flow.save`,
 `budget.save`, …), so the checks are the web app's; a wrong value is refused with exit 1, nothing is changed, and the
 message names the field and what was expected, with an example value.
 
@@ -515,6 +515,32 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    critics included. The setting is kept while the column or its agent is
    switched off, is shared by sync, and `status` and `render` name the session
    columns.
+   <a id="several-flows"></a>**Several flows.** A workspace can keep several flows, and one of them is active. It starts with one, `full`.
+   `agent-mut act flow.use '{"id":"short"}'` makes another one active: the stored one of that name, with your changes,
+   or else the shipped `short` (Backlog, Build, Review, Done; Build and Review keep the agents, critics, limit and worker
+   they have in the active flow) or `board` (Backlog, Doing, Done; no agents). `agent-mut act flow.copy
+   '{"id":"my-flow"}'` saves a copy of the active flow and leaves it active; the name has 1 to 32 lowercase letters,
+   digits or hyphens and is not `full`, `short`, `board` or one that is taken. Both are for admins and take `--dry-run`.
+   `agent-mut config set flow.active '"short"'` switches too, `config get flow.active` names the active flow and
+   `config get flows` lists them all. Columns, their switches, workers and rules belong to a flow; budgets, checks,
+   guardrails, agents and settings belong to the workspace. Every edit changes the active flow. `status`, `render` and
+   the Board data name it when it is not `full`.
+
+   A switch is refused while a run is going, an agent works or a session holds a claim on a card, and when a card that
+   is not archived sits in a column that the other flow lacks or has switched off; the refusal lists the cards. No card
+   is moved. The active flow stays in `.agent-mut/flow.json`, the others are in `.agent-mut/flows.json`, and both are
+   shared by sync (the issues `agent-mut:flow` and `agent-mut:flows`) and restored by `rebuild`. When a workspace
+   shares a change of its flows, the merge with the issue removes no stored flow. But an admin's edit of the
+   `agent-mut:flows` issue that is pulled while nothing changed locally replaces the file, and can remove stored flows.
+   A workspace whose active flow is still the one it last synced takes the other's stored version of a flow that both
+   hold, and its active flow unless it has an unshared change to `flow.json` (columns or rules, but also budgets, checks
+   or guardrails), which makes the local active flow win; one that has switched keeps its own. So changes to a stored flow are lost when you switch away from it and back without a sync in between,
+   and another workspace shared flows meanwhile. `--dry-run` reports these refusals too. Limits: a second
+   workspace that syncs takes the other's active flow without them; a process killed in the middle of a switch can leave
+   `flows.json` naming the new flow while `flow.json` holds the old columns; and the two issues are synced one after the
+   other. After a single switch to a flow that had no stored entry, edits another workspace made to it before a later
+   push can be lost.
+
 4. **Build agents.** In the *Agents* tab, describe an agent and let the model
    draft its instructions, or write them yourself. Then assign it to a column.
    Grant it tools if it should work in the repository (see below). *Edit* opens an

@@ -27,7 +27,15 @@ import type { StepPhase } from '../trace-step.ts';
 import type { LangfuseReader } from '../langfuse-read.ts';
 import type { Llm, LlmMeta, LlmRequest } from './llm.ts';
 
+/** What the process that does the work holds in memory only: whether a run is going, and whether an agent works. */
+export interface Busy {
+  run: boolean;
+  agent: boolean;
+}
+
 export interface Context {
+  /** Set for a dry run on a copy of the files: what the workspace it stands for is doing. A switch of the flow reads it. */
+  busyElsewhere?: Busy;
   /** The browser window that sent the action being run, by the id it made for itself; absent for other callers. */
   windowId?: string;
   /**

@@ -107,7 +107,7 @@ test('config get prints the configuration, a part, and refuses an unknown path',
   assert.deepEqual(JSON.parse(part.stdout), { modelRuns: 20, minutes: 60, attempts: 3 });
   const unknown = await cli(dir, ['config', 'get', 'nothing.here']);
   assert.equal(unknown.code, 1);
-  assert.match(unknown.stderr, /There is no "nothing" in the configuration\. It has: flow, rules/);
+  assert.match(unknown.stderr, /There is no "nothing" in the configuration\. It has: flow, flows, rules/);
 });
 
 test('config set changes a part with the workspace stopped and notes "from the command line"', async () => {

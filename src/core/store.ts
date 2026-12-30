@@ -12,9 +12,9 @@ import type { Mark, Seen } from './conflict.ts';
 import { BLOCK_FIELDS } from '../github/block-merge.ts';
 import type { BlockBase } from '../github/block-merge.ts';
 import { readBlockFields } from '../github/spec-block.ts';
-import { defaultFlow, fallbackColumn, isSessionColumn, normalizeFlow, switchedOffRefusal } from './flow.ts';
+import { defaultFlow, definitionOf, fallbackColumn, isSessionColumn, normalizeFlow, readFlows, switchedOffRefusal } from './flow.ts';
 import { Refusal } from './refusal.ts';
-import type { Flow } from './flow.ts';
+import type { Flow, Flows } from './flow.ts';
 import { parseActivity } from './activity.ts';
 import { LEDGER_FILE, REMOTE_FILE, appendLedgerLine, mergeSteps, readLedgerFile, recordIds } from './ledger.ts';
 import type { LedgerEntry, Recorded, RemoteSteps, UsageEntry } from './ledger.ts';
@@ -156,6 +156,8 @@ export interface RemoteRuns {
 }
 
 const REMOTE_RUNS_FILE = 'runs-remote.json';
+/** The flows beside the active one, which stays in `flow.json`. */
+const FLOWS_FILE = 'flows.json';
 
 /** What the agents of one spec have used so far; it is compared with the spec budget. */
 export interface SpecUsage {
@@ -407,6 +409,12 @@ interface Meta {
   repo?: string;
   flowIssue?: number;
   flowDirty: boolean;
+  /** `flows.json` changed locally since the last sync. */
+  flowsDirty?: true;
+  /** The active flow id as last synced with the flows issue; a switch made here is told from it. */
+  flowsBase?: string;
+  /** A local `flow.json` was pushed, and the flows issue is not yet reconciled with the local active flow. */
+  flowPushed?: true;
   /** Issues of agents that were deleted locally and must be closed on the next sync. */
   closeIssues: number[];
   /** Per agent name: the refused version of its issue and the local content at that time, as sync recorded it. */
@@ -646,6 +654,9 @@ export class Store extends EventEmitter {
       flowIssue: typeof savedMeta.flowIssue === 'number' ? savedMeta.flowIssue : undefined,
       // A new workspace starts with defaults, which must not overwrite what the team already shares.
       flowDirty: savedMeta.flowDirty ?? false,
+      flowsDirty: savedMeta.flowsDirty === true ? true : undefined,
+      flowsBase: typeof savedMeta.flowsBase === 'string' ? savedMeta.flowsBase : undefined,
+      flowPushed: savedMeta.flowPushed === true ? true : undefined,
       closeIssues: Array.isArray(savedMeta.closeIssues) ? savedMeta.closeIssues.filter((n) => typeof n === 'number') : [],
       refusedAgents:
         savedMeta.refusedAgents && typeof savedMeta.refusedAgents === 'object' && !Array.isArray(savedMeta.refusedAgents)
@@ -870,8 +881,12 @@ export class Store extends EventEmitter {
     return this.meta.flowDirty;
   }
 
-  /** Replaces the flow. Specs whose column disappeared move to the first column. */
+  /**
+   * Replaces the flow. Specs whose column disappeared move to the first column. An archived spec moves only when this
+   * change removed its column: one that a switch left in a column of another flow stays there.
+   */
   setFlow(flow: Flow, options: { dirty: boolean; issue?: number }): void {
+    const before = new Set(this.flowValue.columns.map((c) => c.id));
     this.flowValue = normalizeFlow(flow);
     this.meta.flowDirty = options.dirty;
     if (options.issue !== undefined) this.meta.flowIssue = options.issue;
@@ -879,8 +894,101 @@ export class Store extends EventEmitter {
     this.writeMeta();
     const columns = new Set(this.flowValue.columns.map((c) => c.id));
     for (const spec of this.allSpecs()) {
-      if (!columns.has(spec.column)) this.saveSpec({ ...spec, column: fallbackColumn(this.flowValue), dirty: true });
+      if (!columns.has(spec.column) && (!spec.archived || before.has(spec.column))) this.saveSpec({ ...spec, column: fallbackColumn(this.flowValue), dirty: true });
     }
+    this.emit('change', 'flow');
+  }
+
+  // The stored flows: read from the file each time, so that what another process wrote counts.
+
+  flows(): Flows {
+    return readFlows(readJson(join(this.dir, FLOWS_FILE)));
+  }
+
+  /** The flows as they are shared; undefined while there is no `flows.json`. */
+  sharedFlows(): Flows | undefined {
+    return existsSync(join(this.dir, FLOWS_FILE)) ? this.flows() : undefined;
+  }
+
+  activeFlowId(): string {
+    return this.flows().active;
+  }
+
+  /** `flow.json` and `flows.json` as they are on disk, to tell whether either changed during a wait of a sync. */
+  flowFiles(): string {
+    const read = (file: string): string | null => (existsSync(join(this.dir, file)) ? readFileSync(join(this.dir, file), 'utf8') : null);
+    return JSON.stringify([read('flow.json'), read(FLOWS_FILE)]);
+  }
+
+  /** Records the flow issue without writing `flow.json`. */
+  setFlowIssue(number: number): void {
+    this.meta.flowIssue = number;
+    this.writeMeta();
+  }
+
+  get flowsDirty(): boolean {
+    return this.meta.flowsDirty === true;
+  }
+
+  setFlowsDirty(dirty: boolean): void {
+    this.meta.flowsDirty = dirty ? true : undefined;
+    this.writeMeta();
+  }
+
+  get flowsBase(): string | undefined {
+    return this.meta.flowsBase;
+  }
+
+  setFlowsBase(active: string): void {
+    if (this.meta.flowsBase === active) return;
+    this.meta.flowsBase = active;
+    this.writeMeta();
+  }
+
+  get flowPushed(): boolean {
+    return this.meta.flowPushed === true;
+  }
+
+  setFlowPushed(pushed: boolean): void {
+    if (this.flowPushed === pushed) return;
+    this.meta.flowPushed = pushed ? true : undefined;
+    this.writeMeta();
+  }
+
+  writeFlows(flows: Flows): void {
+    writeAtomic(join(this.dir, FLOWS_FILE), JSON.stringify(readFlows(flows), null, 2) + '\n');
+    this.emit('change', 'flow');
+  }
+
+  /** Stores the active flow under the new id `id`; the active flow stays as it is. */
+  copyFlow(id: string): void {
+    const { active, flows } = this.flows();
+    this.writeFlows({ active, flows: { ...flows, [id]: definitionOf(this.flowValue) } });
+    this.setFlowsDirty(true);
+  }
+
+  /**
+   * Makes `next` the active flow, under the id `id`, and stores the one that is left. It happens whole or not at all:
+   * `flows.json` is written first, and put back when `flow.json` cannot be written. No card is moved. There is no await
+   * between the two writes.
+   */
+  switchFlow(id: string, next: Flow): void {
+    const path = join(this.dir, FLOWS_FILE);
+    const previous = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+    const { active, flows } = this.flows();
+    const left = this.flowValue;
+    this.writeFlows({ active: id, flows: { ...flows, [active]: definitionOf(left) } });
+    this.flowValue = normalizeFlow(next);
+    try {
+      this.writeFlow();
+    } catch (error) {
+      this.flowValue = left;
+      if (previous === undefined) rmSync(path, { force: true });
+      else writeAtomic(path, previous);
+      throw error;
+    }
+    this.meta.flowDirty = true;
+    this.setFlowsDirty(true);
     this.emit('change', 'flow');
   }
 
@@ -1582,6 +1690,7 @@ export class Store extends EventEmitter {
   unshared(): string {
     const parts: string[] = [];
     if (this.meta.flowDirty) parts.push(`flow:${JSON.stringify(this.flowValue)}`);
+    if (this.meta.flowsDirty) parts.push(`flows:${JSON.stringify(this.flows())}`);
     if (this.meta.closeIssues.length > 0) parts.push(`close:${this.meta.closeIssues.join(',')}`);
     for (const agent of this.agents()) {
       if (agent.dirty || agent.issue === undefined) parts.push(`agent:${JSON.stringify([agent.name, agent.description, agent.instructions, harnessSetting(agent), agent.model, agent.tools, agent.role, agent.interface])}`);

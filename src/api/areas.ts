@@ -93,7 +93,7 @@ const titled = <T extends { title: string }>(items: T[]) => items.map((item) => 
  * `memory` of its entry in `AREAS`):
  * - `done`: the request. `doneModes`: fixed.
  * - `columns` (ids, titles, agents, limits, `closes`, `off`): the flow.
- * - `switchedOff`, `sessionColumns`: the flow and the agents.
+ * - `flow` (the active flow's id, when not `full`), `switchedOff`, `sessionColumns`: the flow and the agents.
  * - `count`, `total`, `cards`, `archived`: the specs; "agent working" and `progress` also the running agents and their
  *   progress; "waiting for a worker" also the agents; "human needed" and `claim` are kept in the specs.
  * - `iteration`: the settings. `run`: the runs, those of other workspaces included.
@@ -453,7 +453,7 @@ function traceTree({ dashboard }: ApiContext, query: URLSearchParams) {
 }
 
 export const AREAS: readonly Area[] = [
-  { name: 'board', stored: ['specs', 'flow.json', 'agents', 'meta.json', 'runs', 'runs-remote.json', ...USAGE], memory: ['specs', 'flow', 'agents', 'settings', 'runs', 'steps', 'progress'], read: board },
+  { name: 'board', stored: ['specs', 'flow.json', 'flows.json', 'agents', 'meta.json', 'runs', 'runs-remote.json', ...USAGE], memory: ['specs', 'flow', 'agents', 'settings', 'runs', 'steps', 'progress'], read: board },
   { name: 'spec', stored: ['specs', 'comments', 'flow.json', 'agents', 'meta.json', 'bus', ...USAGE], memory: ['specs', 'flow', 'agents', 'steps', 'progress'], read: spec },
   { name: 'flow', stored: ['flow.json', 'agents', 'meta.json'], memory: ['flow', 'agents'], read: flow },
   { name: 'budgets', stored: ['flow.json'], memory: ['flow'], read: budgets },

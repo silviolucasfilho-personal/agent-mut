@@ -152,6 +152,8 @@ export const ACTIONS: Record<string, ActionDef> = {
     { id: 'plan', worker: 'session' },
     ['worker'],
   ),
+  'flow.use': define('Makes a flow the active one: full, short, board or a copy.', { id: text('The name of the flow.') }, { id: 'short' }, ['id']),
+  'flow.copy': define('Saves a copy of the active flow under a new name; the active flow stays.', { id: text('The new name: 1 to 32 lowercase letters, digits and hyphens.') }, { id: 'my-flow' }, ['id']),
   'budget.save': define(
     'Changes the budgets of model runs, time and attempts; a figure that is left out keeps its value.',
     {

@@ -34,7 +34,7 @@ Usage:
   agent-mut config get [path]    Print the configuration as JSON: flow, rules, budgets, checks, guardrails, agents, settings.
                                  A secret is never printed, only whether it is set; with a path (budgets.spec) only that part
   agent-mut config set <path> <json>  Change one part (flow.columns, rules, budgets, checks, guardrails, agents.<name>,
-                                 settings.assistant) through the checks of the web app; a wrong value is refused and says what was expected
+                                 settings.assistant, flow.active) through the checks of the web app; a wrong value is refused and says what was expected
   agent-mut skill install [--harness <id>] [--global]  Write the agent-mut skill (with the table of actions generated from
                                  "agent-mut actions") and the agent-mut-work skill for each harness that has a skill or rules mechanism;
                                  --global also writes the home-directory files

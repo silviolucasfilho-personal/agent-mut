@@ -22,7 +22,7 @@ import { historyTableMarkdown } from '../markdown/spec.ts';
 import { stepsTableMarkdown } from '../markdown/tabs.ts';
 import { insightsJson } from '../core/insights.ts';
 import { insightsText } from '../agents/views/insights.ts';
-import { sessionColumns, switchedOff } from '../agents/views/state.ts';
+import { namedFlow, sessionColumns, switchedOff } from '../agents/views/state.ts';
 import { isActiveColumn } from '../core/flow.ts';
 import type { Store } from '../core/store.ts';
 import { stripLocalPaths, useProjectPaths } from '../core/local-paths.ts';
@@ -278,7 +278,7 @@ export async function work(
 
 /** `--dry-run` of a command that is an action: the checks, what would change, and no change. */
 async function dryRunCommand(ctx: CommandContext, name: string, input: JsonObject): Promise<number> {
-  const outcome = await dryRun({ store: ctx.store, github: ctx.github, llm: ctx.newLlm(ctx.values.model) }, name, input);
+  const outcome = await dryRun({ store: ctx.store, github: ctx.github, llm: ctx.newLlm(ctx.values.model), port: ctx.port }, name, input);
   (outcome.code === 0 ? process.stdout : process.stderr).write(`${outcome.text}\n`);
   if (outcome.code !== 0) showDetail();
   return outcome.code;
@@ -816,7 +816,7 @@ export async function status(ctx: CommandContext): Promise<number> {
   const live = await liveWorkspace(port, store.projectDir);
   if (live) {
     if (!live.view) return refuse(OLDER_WORKSPACE);
-    printBoard(liveBoard(live.view.board), live.view.board.switchedOff, live.view.board.sessionColumns);
+    printBoard(liveBoard(live.view.board), live.view.board.switchedOff, live.view.board.sessionColumns, live.view.board.flow);
     return 0;
   }
   printBoard(
@@ -836,6 +836,7 @@ export async function status(ctx: CommandContext): Promise<number> {
     })),
     switchedOff(store),
     sessionColumns(store),
+    namedFlow(store),
   );
   return 0;
 }
