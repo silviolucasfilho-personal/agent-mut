@@ -255,13 +255,16 @@ export function columnOfIssue(issue: Issue, flow: Flow): string {
 /** The edits of the flow issue that were already noted, so that each one is noted once. */
 const noted = new WeakMap<Store, Set<string>>();
 
-/** Whether an admin made the last edit of the flow issue. A refused edit gets one note in the activity log. */
-async function editedByAdmin(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent' = 'flow'): Promise<boolean> {
-  return (await editRefusal(store, github, issue, kind)) === undefined;
+/**
+ * Whether an admin made the last edit of the flow issue. A refused edit gets one note in the activity log. `failed` is
+ * called when the editor could not be checked.
+ */
+async function editedByAdmin(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent' = 'flow', failed?: () => void): Promise<boolean> {
+  return (await editRefusal(store, github, issue, kind, failed)) === undefined;
 }
 
 /** Why the last edit of an issue is not taken, noted once in the activity log; undefined when an admin made it. */
-async function editRefusal(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent'): Promise<string | undefined> {
+async function editRefusal(store: Store, github: GitHub, issue: Issue, kind: 'flow' | 'agent', failed?: () => void): Promise<string | undefined> {
   let editor: string | undefined;
   let problem: string | undefined;
   try {
@@ -269,6 +272,7 @@ async function editRefusal(store: Store, github: GitHub, issue: Issue, kind: 'fl
     if (editor !== undefined && roleOfPermission(await github.permissionOf(editor)) === 'admin') return undefined;
   } catch (error) {
     problem = syncText(error);
+    failed?.();
   }
   // A public message is whole sentences, so it follows as its own.
   const why = problem ? `its editor could not be checked. ${problem}` : `${editor ?? 'its editor'} is not an admin`;
@@ -285,14 +289,28 @@ async function editRefusal(store: Store, github: GitHub, issue: Issue, kind: 'fl
 /** The limits in effect: every limit, with the default where `limits` names none. */
 const inEffect = (limits: Limits): Limits => ({ ...limitsOf(DEFAULT_BUDGETS), ...limits });
 
-async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promise<void> {
+/**
+ * Shares `flow.json` through the flow issue. An action is not queued behind a sync, so either flow file can change
+ * during any wait: then nothing is written over it, the dirty marks stay for the next sync, and undefined is returned.
+ */
+async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promise<FlowSynced | undefined> {
   const remote = (await github.listIssues(FLOW_ISSUE_LABEL, 'open')).sort((a, b) => a.number - b.number)[0];
+  let read = store.flowFiles();
+  const changed = (): boolean => store.flowFiles() !== read;
+  const local = store.flowDirty;
+  const before = encodeJson(definitionOf(store.flow));
+  const synced = (): FlowSynced => ({ local, taken: !local && encodeJson(definitionOf(store.flow)) !== before });
   if (!remote) {
-    const created = await github.createIssue({ title: 'agent-mut flow', body: flowIssueBody(store.flow), labels: [FLOW_ISSUE_LABEL] });
-    store.setFlow(store.flow, { dirty: false, issue: created.number });
-    store.setBudgetBase(inEffect(limitsOf(store.flow.budgets)));
+    const sent = store.flow;
+    const created = await github.createIssue({ title: 'agent-mut flow', body: flowIssueBody(sent), labels: [FLOW_ISSUE_LABEL] });
+    store.setBudgetBase(inEffect(limitsOf(sent.budgets)));
     report.pushed++;
-    return;
+    if (changed()) {
+      store.setFlowIssue(created.number);
+      return;
+    }
+    store.setFlow(sent, { dirty: false, issue: created.number });
+    return synced();
   }
   const raw = extractJsonBlock(remote.body) as { budgets?: unknown } | undefined;
   // The budget limits are merged one by one; the rest of the flow is taken whole from one side.
@@ -324,13 +342,20 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
   if (store.flowDirty) {
     // A change of the limits on GitHub counts only when an admin made it.
     if (base !== undefined && JSON.stringify(theirs) !== JSON.stringify(base) && !(await editedByAdmin(store, github, remote))) theirs = base;
+    if (changed()) return;
     const flow = normalizeFlow({ ...store.flow, budgets: budgetsInput(merge()) });
     say();
     await github.editIssue(remote.number, { body: flowIssueBody(flow) });
-    store.setFlow(flow, { dirty: false, issue: remote.number });
-    store.setBudgetBase(inEffect(limitsOf(flow.budgets)));
     report.pushed++;
-    return;
+    const sent = inEffect(limitsOf(flow.budgets));
+    if (changed()) {
+      // The base moves only when nothing was merged in from GitHub, which `flow.json` would not hold yet.
+      if (JSON.stringify(sent) === JSON.stringify(mine)) store.setBudgetBase(sent);
+      return;
+    }
+    store.setFlow(flow, { dirty: false, issue: remote.number });
+    store.setBudgetBase(sent);
+    return synced();
   }
   const taken: string[] = [];
   try {
@@ -340,15 +365,20 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
     const defaults = raw?.budgets === undefined && JSON.stringify(merged) === JSON.stringify(inEffect({}));
     const next = defaults ? remoteFlow : normalizeFlow({ ...remoteFlow, budgets: budgetsInput(merged) });
     if (encodeJson(next) !== encodeJson(store.flow)) {
-      if (!(await editedByAdmin(store, github, remote))) return;
+      const admin = await editedByAdmin(store, github, remote);
+      if (changed()) return;
+      if (!admin) return synced();
       store.setFlow(keepLocal(store.flow, next), { dirty: false, issue: remote.number });
+      read = store.flowFiles();
       report.pulled++;
       taken.push('took the flow from GitHub');
     }
     say();
     // The first push of limits that only this workspace has; an edit of anybody but an admin would be refused.
     if (neverStored && own) {
-      if ((await roleOfLogin(github, await github.currentLogin())) !== 'admin') return;
+      const role = await roleOfLogin(github, await github.currentLogin());
+      if (changed()) return;
+      if (role !== 'admin') return synced();
       await github.editIssue(remote.number, { body: flowIssueBody(next) });
       report.pushed++;
     }
@@ -357,6 +387,7 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
   } catch (error) {
     report.notes.push(`The flow in issue #${remote.number} was ignored: ${syncText(error, taken)}`);
   }
+  return changed() ? undefined : synced();
 }
 
 function flowsIssueBody(flows: Flows): string {
@@ -390,17 +421,22 @@ function mergeFlows(store: Store, shared: Flows, flow: FlowSynced): Flows {
 
 /**
  * As `syncFlow`, for `flows.json`: a local change is merged with the issue and pushed, otherwise an admin's change on
- * GitHub is taken.
+ * GitHub is taken. A change of either flow file during a wait is left to the next sync.
  */
 async function syncFlows(store: Store, github: GitHub, report: SyncReport, flow: FlowSynced): Promise<void> {
+  let read = store.flowFiles();
+  const changed = (): boolean => store.flowFiles() !== read;
   const remote = (await github.listIssues(FLOWS_ISSUE_LABEL, 'open')).sort((a, b) => a.number - b.number)[0];
+  if (changed()) return;
   const local = store.sharedFlows();
   if (!remote) {
     if (!local) return;
     await github.ensureLabels([{ name: FLOWS_ISSUE_LABEL, color: '5319e7', description: 'The agent-mut stored flows' }]);
+    if (changed()) return;
     await github.createIssue({ title: 'agent-mut flows', body: flowsIssueBody(local), labels: [FLOWS_ISSUE_LABEL] });
+    // What the issue holds now, whatever happened meanwhile.
     store.setFlowsBase(local.active);
-    store.setFlowsDirty(false);
+    if (!changed()) store.setFlowsDirty(false);
     report.pushed++;
     return;
   }
@@ -408,15 +444,27 @@ async function syncFlows(store: Store, github: GitHub, report: SyncReport, flow:
   const shared = typeof raw?.flows === 'object' ? readFlows(raw) : undefined;
   // A pushed change of `flow.json` alone, while the issue names another active flow, is pushed here too.
   const pushedOver = flow.local && shared !== undefined && shared.active !== store.activeFlowId();
-  if ((local && store.flowsDirty) || (pushedOver && (await editedByAdmin(store, github, remote)))) {
-    // Merged after the wait, so that a copy made meanwhile stays.
-    if (shared && encodeJson(mergeFlows(store, shared, flow)) !== encodeJson(store.flows()) && (await editedByAdmin(store, github, remote))) {
-      store.writeFlows(mergeFlows(store, shared, flow));
+  // An editor that could not be checked: nothing is pushed, or entries that only the issue has would be dropped.
+  let unchecked = false;
+  const admin = (): Promise<boolean> => editedByAdmin(store, github, remote, 'flow', () => (unchecked = true));
+  let push = Boolean(local && store.flowsDirty);
+  if (!push && pushedOver) {
+    push = await admin();
+    if (changed() || unchecked) return;
+  }
+  if (push) {
+    if (shared && encodeJson(mergeFlows(store, shared, flow)) !== encodeJson(store.flows())) {
+      const theirs = await admin();
+      if (changed() || unchecked) return;
+      if (theirs) {
+        store.writeFlows(mergeFlows(store, shared, flow));
+        read = store.flowFiles();
+      }
     }
     const sent = store.flows();
     await github.editIssue(remote.number, { body: flowsIssueBody(sent) });
     store.setFlowsBase(sent.active);
-    store.setFlowsDirty(false);
+    if (!changed()) store.setFlowsDirty(false);
     report.pushed++;
     return;
   }
@@ -428,7 +476,7 @@ async function syncFlows(store: Store, github: GitHub, report: SyncReport, flow:
     store.setFlowsBase(local.active);
     return;
   }
-  if (!(await editedByAdmin(store, github, remote))) return;
+  if (!(await editedByAdmin(store, github, remote)) || changed()) return;
   store.writeFlows(keepLocal(local, shared));
   store.setFlowsBase(shared.active);
   report.pulled++;
@@ -1284,10 +1332,9 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     // Remembered before anything is pulled: after a sync that fails partway the workspace no longer looks new.
     const recreate = store.recreating || (first && (await github.listIssues(FLOW_ISSUE_LABEL, 'open')).length > 0);
     store.setRecreating(recreate);
-    const local = store.flowDirty;
-    const before = encodeJson(definitionOf(store.flow));
-    await syncFlow(store, github, report);
-    await syncFlows(store, github, report, { local, taken: !local && encodeJson(definitionOf(store.flow)) !== before });
+    const flow = await syncFlow(store, github, report);
+    // A flow changed while it was synced: both issues wait for the next sync.
+    if (flow) await syncFlows(store, github, report, flow);
     await github.ensureLabels(
       store.flow.columns.map((column) => ({ name: columnLabel(column.id), color: 'c5def5', description: `agent-mut column: ${column.title}` })),
     );

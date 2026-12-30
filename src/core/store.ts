@@ -911,6 +911,18 @@ export class Store extends EventEmitter {
     return this.flows().active;
   }
 
+  /** `flow.json` and `flows.json` as they are on disk, to tell whether either changed during a wait of a sync. */
+  flowFiles(): string {
+    const read = (file: string): string | null => (existsSync(join(this.dir, file)) ? readFileSync(join(this.dir, file), 'utf8') : null);
+    return JSON.stringify([read('flow.json'), read(FLOWS_FILE)]);
+  }
+
+  /** Records the flow issue without writing `flow.json`. */
+  setFlowIssue(number: number): void {
+    this.meta.flowIssue = number;
+    this.writeMeta();
+  }
+
   get flowsDirty(): boolean {
     return this.meta.flowsDirty === true;
   }

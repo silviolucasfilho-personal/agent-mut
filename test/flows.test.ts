@@ -510,6 +510,125 @@ test("the flows issue: a local change wins, then only an admin's edit of the low
   assert.deepEqual(Object.keys(store.flows().flows), ['theirs']);
 });
 
+type Wait = 'createIssue' | 'editIssue' | 'lastEditor';
+
+/** Runs `act` inside the next `wait` of the sync on the issue with `label`, and says whether it ran. */
+function during(github: FakeGitHub, wait: Wait, label: string, act: () => Promise<unknown>): () => boolean {
+  let ran = false;
+  const fake = github as unknown as Record<Wait, (...args: unknown[]) => Promise<unknown>>;
+  const original = fake[wait].bind(github);
+  fake[wait] = async (...args) => {
+    const found = wait === 'createIssue' ? (args[0] as { labels: string[] }).labels.includes(label) : issueOf(github, label)?.number === args[0];
+    if (!ran && found) {
+      ran = true;
+      await act();
+    }
+    return original(...args);
+  };
+  return () => ran;
+}
+
+/** What makes a sync reach each wait. */
+const WAITS: Array<[Wait, string, (made: Made, github: FakeGitHub) => Promise<unknown>]> = [
+  ['createIssue', FLOW_ISSUE_LABEL, async () => {}],
+  [
+    'createIssue',
+    FLOWS_ISSUE_LABEL,
+    async (made, github) => {
+      await syncAll(made.store, github);
+      await made.act('flow.copy', { id: 'first' });
+    },
+  ],
+  [
+    'editIssue',
+    FLOW_ISSUE_LABEL,
+    async (made, github) => {
+      await syncAll(made.store, github);
+      setColumns(made.store, (c) => (c.id === 'spec' ? { ...c, title: 'Describe' } : c));
+    },
+  ],
+  [
+    'editIssue',
+    FLOWS_ISSUE_LABEL,
+    async (made, github) => {
+      await made.act('flow.copy', { id: 'first' });
+      await syncAll(made.store, github);
+      await made.act('flow.copy', { id: 'second' });
+    },
+  ],
+  [
+    'lastEditor',
+    FLOW_ISSUE_LABEL,
+    async (made, github) => {
+      await syncAll(made.store, github);
+      const issue = issueOf(github, FLOW_ISSUE_LABEL)!;
+      await github.editIssue(issue.number, { body: issue.body.replace('"Build"', '"Make"') });
+    },
+  ],
+  [
+    'lastEditor',
+    FLOWS_ISSUE_LABEL,
+    async (made, github) => {
+      await made.act('flow.copy', { id: 'first' });
+      await syncAll(made.store, github);
+      const { flows } = made.store.flows();
+      const body = jsonBlock({ active: 'full', flows: { ...flows, theirs: defaultFlow() } });
+      await github.editIssue(issueOf(github, FLOWS_ISSUE_LABEL)!.number, { body });
+    },
+  ],
+];
+
+for (const [wait, label, prepare] of WAITS) {
+  for (const action of ['flow.copy', 'flow.use']) {
+    test(`${action} during ${wait} of ${label} is not lost`, async () => {
+      const github = new FakeGitHub();
+      const made = workspace({ github });
+      const { store } = made;
+      await prepare(made, github);
+      const ran = during(github, wait, label, () => made.act(action, { id: action === 'flow.copy' ? 'during' : 'board' }));
+      await syncAll(store, github);
+      assert.equal(ran(), true);
+      await syncAll(store, github);
+
+      const shared = extractJsonBlock(issueOf(github, FLOWS_ISSUE_LABEL)!.body) as { active: string; flows: Record<string, { columns: Column[] }> };
+      const columns = (extractJsonBlock(issueOf(github, FLOW_ISSUE_LABEL)!.body) as { columns: Column[] }).columns;
+      assert.deepEqual(columns.map((c) => c.id), ids(store));
+      if (action === 'flow.copy') {
+        assert.ok('during' in store.flows().flows);
+        assert.ok('during' in shared.flows);
+        assertActive(github, [store], 'full', defaultFlow().columns.map((c) => c.id));
+      } else {
+        assertActive(github, [store], 'board', ['backlog', 'doing', 'done']);
+        const full = defaultFlow().columns.map((c) => c.id);
+        assert.deepEqual(store.flows().flows.full!.columns.map((c) => c.id), full);
+        assert.deepEqual(shared.flows.full!.columns.map((c) => c.id), full);
+      }
+    });
+  }
+}
+
+test('an editor of the flows issue that cannot be checked stops the push, and the mark stays', async () => {
+  const github = new FakeGitHub();
+  const made = workspace({ github });
+  const { store } = made;
+  await made.act('flow.copy', { id: 'mine' });
+  await syncAll(store, github);
+  const issue = issueOf(github, FLOWS_ISSUE_LABEL)!;
+  await github.editIssue(issue.number, { body: jsonBlock({ active: 'full', flows: { theirs: defaultFlow() } }) });
+  await made.act('flow.copy', { id: 'two' });
+  const { body } = issueOf(github, FLOWS_ISSUE_LABEL)!;
+  const lastEditor = github.lastEditor.bind(github);
+  github.lastEditor = async () => {
+    throw new Error('HTTP 502');
+  };
+  await syncAll(store, github);
+  assert.equal(issueOf(github, FLOWS_ISSUE_LABEL)!.body, body);
+  assert.equal(store.flowsDirty, true);
+  github.lastEditor = lastEditor;
+  await syncAll(store, github);
+  assert.deepEqual(Object.keys(store.flows().flows).sort(), ['mine', 'theirs', 'two']);
+});
+
 test('sync of the flow issue keeps the stored flows and the column switches', async () => {
   const github = new FakeGitHub();
   const made = await shortWorkspace({ github });

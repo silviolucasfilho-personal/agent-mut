@@ -529,10 +529,12 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    A switch is refused while a run is going, an agent works or a session holds a claim on a card, and when a card that
    is not archived sits in a column that the other flow lacks or has switched off; the refusal lists the cards. No card
    is moved. The active flow stays in `.agent-mut/flow.json`, the others are in `.agent-mut/flows.json`, and both are
-   shared by sync (the issues `agent-mut:flow` and `agent-mut:flows`) and restored by `rebuild`. A sync removes no
-   stored flow. A workspace whose active flow is still the one it last synced takes the other's stored version of a flow
-   that both hold, and its active flow unless it has column or rule edits of its own to share; one that has switched
-   keeps its own. So changes to a stored flow are lost when you switch away from it and back without a sync in between,
+   shared by sync (the issues `agent-mut:flow` and `agent-mut:flows`) and restored by `rebuild`. When a workspace
+   shares a change of its flows, the merge with the issue removes no stored flow. But an admin's edit of the
+   `agent-mut:flows` issue that is pulled while nothing changed locally replaces the file, and can remove stored flows.
+   A workspace whose active flow is still the one it last synced takes the other's stored version of a flow that both
+   hold, and its active flow unless it has an unshared change to `flow.json` (columns or rules, but also budgets, checks
+   or guardrails), which makes the local active flow win; one that has switched keeps its own. So changes to a stored flow are lost when you switch away from it and back without a sync in between,
    and another workspace shared flows meanwhile. `--dry-run` reports these refusals too. Limits: a second
    workspace that syncs takes the other's active flow without them; a process killed in the middle of a switch can leave
    `flows.json` naming the new flow while `flow.json` holds the old columns; and the two issues are synced one after the
