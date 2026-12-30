@@ -413,6 +413,8 @@ interface Meta {
   flowsDirty?: true;
   /** The active flow id as last synced with the flows issue; a switch made here is told from it. */
   flowsBase?: string;
+  /** A local `flow.json` was pushed, and the flows issue is not yet reconciled with the local active flow. */
+  flowPushed?: true;
   /** Issues of agents that were deleted locally and must be closed on the next sync. */
   closeIssues: number[];
   /** Per agent name: the refused version of its issue and the local content at that time, as sync recorded it. */
@@ -654,6 +656,7 @@ export class Store extends EventEmitter {
       flowDirty: savedMeta.flowDirty ?? false,
       flowsDirty: savedMeta.flowsDirty === true ? true : undefined,
       flowsBase: typeof savedMeta.flowsBase === 'string' ? savedMeta.flowsBase : undefined,
+      flowPushed: savedMeta.flowPushed === true ? true : undefined,
       closeIssues: Array.isArray(savedMeta.closeIssues) ? savedMeta.closeIssues.filter((n) => typeof n === 'number') : [],
       refusedAgents:
         savedMeta.refusedAgents && typeof savedMeta.refusedAgents === 'object' && !Array.isArray(savedMeta.refusedAgents)
@@ -939,6 +942,16 @@ export class Store extends EventEmitter {
   setFlowsBase(active: string): void {
     if (this.meta.flowsBase === active) return;
     this.meta.flowsBase = active;
+    this.writeMeta();
+  }
+
+  get flowPushed(): boolean {
+    return this.meta.flowPushed === true;
+  }
+
+  setFlowPushed(pushed: boolean): void {
+    if (this.flowPushed === pushed) return;
+    this.meta.flowPushed = pushed ? true : undefined;
     this.writeMeta();
   }
 

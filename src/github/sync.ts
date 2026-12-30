@@ -299,7 +299,7 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
   const changed = (): boolean => store.flowFiles() !== read;
   const local = store.flowDirty;
   const before = encodeJson(definitionOf(store.flow));
-  const synced = (): FlowSynced => ({ local, taken: !local && encodeJson(definitionOf(store.flow)) !== before });
+  const synced = (): FlowSynced => ({ local: store.flowPushed, taken: !local && encodeJson(definitionOf(store.flow)) !== before });
   if (!remote) {
     const sent = store.flow;
     const created = await github.createIssue({ title: 'agent-mut flow', body: flowIssueBody(sent), labels: [FLOW_ISSUE_LABEL] });
@@ -309,6 +309,7 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
       store.setFlowIssue(created.number);
       return;
     }
+    if (local) store.setFlowPushed(true);
     store.setFlow(sent, { dirty: false, issue: created.number });
     return synced();
   }
@@ -353,6 +354,8 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
       if (JSON.stringify(sent) === JSON.stringify(mine)) store.setBudgetBase(sent);
       return;
     }
+    // Kept before the dirty mark goes: the flows issue may be reconciled only by a later sync.
+    store.setFlowPushed(true);
     store.setFlow(flow, { dirty: false, issue: remote.number });
     store.setBudgetBase(sent);
     return synced();
@@ -369,6 +372,8 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
       if (changed()) return;
       if (!admin) return synced();
       store.setFlow(keepLocal(store.flow, next), { dirty: false, issue: remote.number });
+      // `flow.json` no longer holds what was pushed from here, so the local active flow no longer wins.
+      if (encodeJson(definitionOf(store.flow)) !== before) store.setFlowPushed(false);
       read = store.flowFiles();
       report.pulled++;
       taken.push('took the flow from GitHub');
@@ -401,7 +406,10 @@ function flowsIssueBody(flows: Flows): string {
 
 /** What `syncFlow` did with `flow.json` in this sync. */
 interface FlowSynced {
-  /** It held a local change, which was pushed: its columns are those of the local active flow. */
+  /**
+   * It held a local change, which was pushed in this sync or in an earlier one that did not get through the flows
+   * issue: its columns are those of the local active flow.
+   */
   local: boolean;
   /** Its title, columns or rules were replaced by those on GitHub. */
   taken: boolean;
@@ -429,13 +437,19 @@ async function syncFlows(store: Store, github: GitHub, report: SyncReport, flow:
   const remote = (await github.listIssues(FLOWS_ISSUE_LABEL, 'open')).sort((a, b) => a.number - b.number)[0];
   if (changed()) return;
   const local = store.sharedFlows();
+  /** The issue holds, or was read with, the active flow `active`. */
+  const reconciled = (active: string): void => {
+    store.setFlowsBase(active);
+    if (active === store.activeFlowId()) store.setFlowPushed(false);
+  };
   if (!remote) {
-    if (!local) return;
+    // No flows are shared here or there: nothing to reconcile.
+    if (!local) return store.setFlowPushed(false);
     await github.ensureLabels([{ name: FLOWS_ISSUE_LABEL, color: '5319e7', description: 'The agent-mut stored flows' }]);
     if (changed()) return;
     await github.createIssue({ title: 'agent-mut flows', body: flowsIssueBody(local), labels: [FLOWS_ISSUE_LABEL] });
     // What the issue holds now, whatever happened meanwhile.
-    store.setFlowsBase(local.active);
+    reconciled(local.active);
     if (!changed()) store.setFlowsDirty(false);
     report.pushed++;
     return;
@@ -463,7 +477,7 @@ async function syncFlows(store: Store, github: GitHub, report: SyncReport, flow:
     }
     const sent = store.flows();
     await github.editIssue(remote.number, { body: flowsIssueBody(sent) });
-    store.setFlowsBase(sent.active);
+    reconciled(sent.active);
     if (!changed()) store.setFlowsDirty(false);
     report.pushed++;
     return;
@@ -472,6 +486,7 @@ async function syncFlows(store: Store, github: GitHub, report: SyncReport, flow:
     report.notes.push(`The flows in issue #${remote.number} were ignored: it holds no readable block.`);
     return;
   }
+  if (shared.active === store.activeFlowId()) store.setFlowPushed(false);
   if (local && encodeJson(shared) === encodeJson(local)) {
     store.setFlowsBase(local.active);
     return;

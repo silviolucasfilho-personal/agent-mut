@@ -607,6 +607,45 @@ for (const [wait, label, prepare] of WAITS) {
   }
 }
 
+/** What stops the sync at the flows issue, after it pushed `flow.json`. */
+const STOPS: Array<[string, (made: Made) => Promise<unknown>]> = [
+  [
+    'its editor cannot be checked',
+    async () => {
+      throw new Error('HTTP 502');
+    },
+  ],
+  ['flow.copy runs meanwhile', (made) => made.act('flow.copy', { id: 'during' })],
+];
+
+for (const [stop, act] of STOPS) {
+  test(`a column edit still wins over a switch of another workspace after a sync stopped: ${stop}`, async () => {
+    const github = new FakeGitHub();
+    const made = workspace({ github });
+    const there = workspace({ github });
+    await syncAll(made.store, github);
+    await syncAll(there.store, github);
+    for (const id of ['board', 'full', 'board']) await there.act('flow.use', { id });
+    await syncAll(there.store, github);
+
+    setColumns(made.store, (c) => (c.id === 'plan' ? { ...c, title: 'Design' } : c));
+    const ran = during(github, 'lastEditor', FLOWS_ISSUE_LABEL, () => act(made));
+    await syncAll(made.store, github);
+    assert.equal(ran(), true);
+    // Another process reads what is left to do from the files.
+    const store = new Store(made.store.projectDir);
+    assert.equal(store.flowPushed, true);
+    await syncAll(store, github);
+
+    assertActive(github, [store], 'full', defaultFlow().columns.map((c) => c.id));
+    assert.equal(store.flow.columns.find((c) => c.id === 'plan')!.title, 'Design');
+    assert.deepEqual(store.flows().flows.board!.columns.map((c) => c.id), ['backlog', 'doing', 'done']);
+    assert.equal(store.flowPushed, false);
+    await syncAll(there.store, github);
+    assertActive(github, [store, there.store], 'full', defaultFlow().columns.map((c) => c.id));
+  });
+}
+
 test('an editor of the flows issue that cannot be checked stops the push, and the mark stays', async () => {
   const github = new FakeGitHub();
   const made = workspace({ github });
