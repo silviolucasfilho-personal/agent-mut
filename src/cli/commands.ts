@@ -22,7 +22,7 @@ import { historyTableMarkdown } from '../markdown/spec.ts';
 import { stepsTableMarkdown } from '../markdown/tabs.ts';
 import { insightsJson } from '../core/insights.ts';
 import { insightsText } from '../agents/views/insights.ts';
-import { switchedOff } from '../agents/views/state.ts';
+import { sessionColumns, switchedOff } from '../agents/views/state.ts';
 import { isActiveColumn } from '../core/flow.ts';
 import type { Store } from '../core/store.ts';
 import { stripLocalPaths, useProjectPaths } from '../core/local-paths.ts';
@@ -816,7 +816,7 @@ export async function status(ctx: CommandContext): Promise<number> {
   const live = await liveWorkspace(port, store.projectDir);
   if (live) {
     if (!live.view) return refuse(OLDER_WORKSPACE);
-    printBoard(liveBoard(live.view.board), live.view.board.switchedOff);
+    printBoard(liveBoard(live.view.board), live.view.board.switchedOff, live.view.board.sessionColumns);
     return 0;
   }
   printBoard(
@@ -835,6 +835,7 @@ export async function status(ctx: CommandContext): Promise<number> {
         })),
     })),
     switchedOff(store),
+    sessionColumns(store),
   );
   return 0;
 }

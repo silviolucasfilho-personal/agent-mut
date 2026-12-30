@@ -173,6 +173,7 @@ Generated from `agent-mut actions`. A field marked * is required.
 | `flow.down` | Moves a column one place down. | `id*`: a non-empty string; `columns*`: a list, each item an object |
 | `flow.remove` | Removes a column from the flow. | `id*`: a non-empty string; `columns*`: a list, each item an object |
 | `flow.save` | Saves the columns of the flow: titles, agents, limits, closing and critics. | `columns*`: a list, each item an object |
+| `flow.setWorker` | Sets who does the work of a column: its agent, or a harness session, for which agent-mut starts no agent. | `id`: a string; `all`: true or false; `worker*`: a non-empty string |
 | `flow.switchColumn` | Switches a column off or on; it keeps its whole configuration while off. | `id*`: a non-empty string; `active*`: true or false |
 | `flow.up` | Moves a column one place up. | `id*`: a non-empty string; `columns*`: a list, each item an object |
 | `guardrails.save` | Changes the protected paths and the size limits of a change to publish; a part that is left out keeps its value. | `protectedPaths`: a list, each item a string or a string; `sizeLimits`: an object |

@@ -1,5 +1,5 @@
 // The Board tab as Markdown, from the state the JSON API's `board` area holds.
-import { switchedOffText } from '../agents/views/state.ts';
+import { sessionColumnsText, switchedOffText } from '../agents/views/state.ts';
 import type { BoardState, CardState } from '../agents/views/state.ts';
 import { action, badge, button, caption, field, inline, line, list, oneLine, paragraphs, picker, plain, pointer } from './text.ts';
 import type { WriteOptions } from './text.ts';
@@ -24,6 +24,7 @@ export function boardMarkdown(state: BoardState, options: WriteOptions = {}): st
     '## Board',
     inline(line(state.run), button(options, 'Start run', 'run.start'), button(options, 'Stop run', 'run.stop'), button(options, 'Report', 'run.report')),
     state.switchedOff ? line(switchedOffText(state.switchedOff)) : '',
+    state.sessionColumns ? line(sessionColumnsText(state.sessionColumns)) : '',
     iteration,
     inline(field('New spec', '', 'What should be built?'), button(options, 'Add spec', 'spec.create', { title: '' })),
     state.columns.some((column) => column.closes) ? `${picker('Done column', state.doneModes, state.done)}${action(options, 'spec.doneFilter', { mode: pointer('/doneFilter') })}` : '',

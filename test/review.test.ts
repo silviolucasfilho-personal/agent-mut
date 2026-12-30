@@ -3,6 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { takeSpec } from '../src/agents/session-work.ts';
+import { Bus } from '../src/bus/bus.ts';
 import { readRules } from '../src/core/flow.ts';
 import { normalizeTools } from '../src/core/store.ts';
 import type { Tool } from '../src/core/store.ts';
@@ -484,6 +486,27 @@ test("the merge step does not start the builder of a switched-off column: a conf
   assert.equal(t.builds.length, 0);
   assert.equal(git(t.dir, 'ls-remote', 'origin', 'feature').split('\t')[0], t.headOid);
   assert.match(t.log(), /no agent in the flow can resolve it\. The merge was abandoned\./);
+});
+
+test('the merge step starts no resolver for a card whose column was set to session: a conflict is abandoned', async () => {
+  const t = withMovedBase({ conflict: true });
+  // The reviewer's step is under way when the column is set: the merge that it starts reads the flow as it is then.
+  const pullRequestsClosing = t.github.pullRequestsClosing.bind(t.github);
+  t.github.pullRequestsClosing = async (issue) => {
+    t.store.setFlow({ ...t.store.flow, columns: t.store.flow.columns.map((c) => (c.id === 'review' ? { ...c, worker: 'session' as const } : c)) }, { dirty: true });
+    return pullRequestsClosing(issue);
+  };
+  await t.run();
+  assert.equal(t.builds.length, 0);
+  assert.equal(git(t.dir, 'ls-remote', 'origin', 'feature').split('\t')[0], t.headOid);
+  assert.match(t.log(), /agent-mut resolves no conflict for a session\. The merge was abandoned\./);
+
+  // The card can still be picked up, with the conflict named in the brief.
+  const bus = new Bus({ github: t.github, dir: tempProject(), id: 'p-one', harness: 'codex', host: 'host', clock: () => t.github.now() });
+  const brief = await takeSpec({ ...t.runtime.context, bus }, '#1');
+  assert.deepEqual([brief.column, brief.handIn], ['Review', 'review']);
+  assert.match(brief.review!.note ?? '', /conflicted in app\.txt/);
+  assert.equal(t.builds.length, 0);
 });
 
 test('a clean merge is not pushed when the nearest builder is external and lacks publish', async () => {

@@ -10,7 +10,7 @@ import { OLD_SNAPSHOT } from '../old-client.ts';
 import type { ActionReport } from '../server.ts';
 import type { OpenEntry } from '../agents/open-state.ts';
 import type { Json } from '../core/json.ts';
-import { switchedOffText } from '../agents/views/state.ts';
+import { sessionColumnsText, switchedOffText } from '../agents/views/state.ts';
 import type { BoardState, SwitchedOff } from '../agents/views/state.ts';
 import type { InterfaceState } from '../markdown/interface.ts';
 import type { LedgerEntry } from '../core/ledger.ts';
@@ -168,7 +168,7 @@ interface BoardLine {
   specs: Array<{ ref: string; title: string; dirty: boolean; working?: boolean; waiting?: string; progress?: string }>;
 }
 
-export function printBoard(lines: BoardLine[], switchedOff?: SwitchedOff): void {
+export function printBoard(lines: BoardLine[], switchedOff?: SwitchedOff, sessions?: string[]): void {
   for (const line of lines) {
     // A switched-off column is left out once it is empty.
     if (line.off && line.specs.length === 0) continue;
@@ -179,6 +179,7 @@ export function printBoard(lines: BoardLine[], switchedOff?: SwitchedOff): void 
     }
   }
   if (switchedOff) process.stdout.write(`${switchedOffText(switchedOff)}\n`);
+  if (sessions) process.stdout.write(`${sessionColumnsText(sessions)}\n`);
 }
 
 /** One line per spec an agent works on, with what it is doing now: `  #12  builder · call-model · request 7 · 3 min`. */

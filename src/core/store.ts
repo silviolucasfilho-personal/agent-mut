@@ -12,7 +12,7 @@ import type { Mark, Seen } from './conflict.ts';
 import { BLOCK_FIELDS } from '../github/block-merge.ts';
 import type { BlockBase } from '../github/block-merge.ts';
 import { readBlockFields } from '../github/spec-block.ts';
-import { defaultFlow, fallbackColumn, normalizeFlow, switchedOffRefusal } from './flow.ts';
+import { defaultFlow, fallbackColumn, isSessionColumn, normalizeFlow, switchedOffRefusal } from './flow.ts';
 import { Refusal } from './refusal.ts';
 import type { Flow } from './flow.ts';
 import { parseActivity } from './activity.ts';
@@ -1281,6 +1281,11 @@ export class Store extends EventEmitter {
     const column = this.flow.columns.find((c) => c.id === columnId);
     const agent = column?.agent && !column.closes ? this.getAgent(column.agent) : undefined;
     return agent?.external && agent.active !== false ? agent : undefined;
+  }
+
+  /** Whether a session does the work of the column, so that agent-mut starts no agent in it (`isSessionColumn`). */
+  sessionColumn(columnId: string): boolean {
+    return isSessionColumn(this.flow, columnId, (name) => this.getAgent(name));
   }
 
   getAgent(name: string): AgentDef | undefined {

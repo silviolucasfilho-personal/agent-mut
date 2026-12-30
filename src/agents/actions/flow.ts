@@ -4,8 +4,8 @@
 import type { JsonObject } from '../../core/json.ts';
 import { checkBase, checkFields, columnFields, ruleFields } from '../../api/drafted.ts';
 import { missingItem } from '../../core/failures.ts';
-import { checkSwitchOff, effectiveBudgets, emptyRules, isActiveColumn, keepActive, normalizeFlow, readBudgets, readChecks, readRules } from '../../core/flow.ts';
-import type { Column, FlowRules } from '../../core/flow.ts';
+import { checkSwitchOff, effectiveBudgets, emptyRules, isActiveColumn, keepActive, keepWorker, normalizeFlow, readBudgets, readChecks, readRules } from '../../core/flow.ts';
+import type { Column, Flow, FlowRules } from '../../core/flow.ts';
 import { Refusal } from '../../core/refusal.ts';
 import { effectiveGuardrails, readGuardrails } from '../../guardrails/check.ts';
 import { requireAdminStep } from '../step-trace.ts';
@@ -38,7 +38,7 @@ function columnsFromUi(input: JsonObject): Array<Record<string, unknown>> {
     const critics = Array.isArray(item.criticSel) ? item.criticSel : item.critics;
     // The Flow tab's buttons send `fromTab`, and their rounds are what its field holds; others send `criticRounds`.
     const criticRounds = input.fromTab === true ? roundsFromTab(item, agent) : item.criticRounds;
-    return { id: item.id, title: item.title, agent: typeof agent === 'string' ? agent : undefined, wipLimit: item.wip, closes: item.closes, critics, criticRounds, active: item.active };
+    return { id: item.id, title: item.title, agent: typeof agent === 'string' ? agent : undefined, wipLimit: item.wip, closes: item.closes, critics, criticRounds, active: item.active, worker: item.worker };
   });
 }
 
@@ -66,15 +66,31 @@ function checkCritics(context: Context, raw: unknown[], columns: Column[]): void
   }
 }
 
+/** Whether the column has an agent that exists; one that is only switched off counts. */
+const hasAgent = (context: Context, column: Column): boolean => column.agent !== undefined && context.store.getAgent(column.agent) !== undefined;
+
+/** Refuses to set the worker of a column that is switched off or has no agent. */
+function checkWorker(context: Context, flow: Flow, column: Column): void {
+  if (!isActiveColumn(flow, column)) throw new Refusal(`"${column.title}" is switched off, so its worker cannot be set. Switch "${column.title}" on first, with the action flow.switchColumn.`);
+  if (!hasAgent(context, column)) throw new Refusal(`"${column.title}" has no agent, so its worker cannot be set. Assign one in the Flow tab.`);
+}
+
 export function applyFlow(context: Context, columns: unknown[], note: string, switches = false): void {
   const { store, dashboard } = context;
-  // Each column keeps its own switch, whatever the Flow tab or the assistant send. Only `config set` passes `switches`.
-  const flow = normalizeFlow({ name: store.flow.name, columns: keepActive(columns, store.flow.columns, switches),budgets: store.flow.budgets, rules: store.flow.rules, guardrails: store.flow.guardrails, checks: store.flow.checks, project: store.flow.project });
+  // Each column keeps its own switch and worker, whatever the Flow tab or the assistant send. Only `config set` passes `switches`.
+  const proposed = keepWorker(keepActive(columns, store.flow.columns, switches), store.flow.columns, switches);
+  const flow = normalizeFlow({ name: store.flow.name, columns: proposed, budgets: store.flow.budgets, rules: store.flow.rules, guardrails: store.flow.guardrails, checks: store.flow.checks, project: store.flow.project });
   for (const column of flow.columns) {
     if (column.agent && !store.getAgent(column.agent)) throw new Refusal(`There is no agent named "${column.agent}".`, { missing: { item: 'agent', name: column.agent } });
   }
   checkCritics(context, columns, flow.columns);
   checkSwitchOff(store.flow, flow, store.specs());
+  // Only a worker that `config set` changes is checked: a stored one may stay on a column that is off.
+  if (switches) {
+    for (const column of flow.columns) {
+      if (store.flow.columns.find((c) => c.id === column.id)?.worker !== column.worker) checkWorker(context, flow, column);
+    }
+  }
   store.setFlow(flow, { dirty: true });
   context.changes?.push(note);
   store.log('flow', note);
@@ -148,6 +164,39 @@ function switchColumn(input: JsonObject, context: Context): void {
   dashboard.status(`"${column.title}" is switched ${state}. Sync to share it.`);
 }
 
+/**
+ * Sets who works one column (`id`) or every active column that has an agent (`all`). Its `worker` field is all that
+ * changes. The only other change that sets it is `config set flow.columns` (`switches` of `flow.save`).
+ */
+function setWorker(input: JsonObject, context: Context): void {
+  const { store, dashboard } = context;
+  const { flow } = store;
+  const { worker } = input;
+  if ((input.id === undefined) === (input.all !== true)) throw new Refusal('Name one column with "id", or every column with "all": true.');
+  const column = flow.columns.find((c) => c.id === input.id);
+  if (input.all !== true && !column) return missingColumn(input, context);
+  if (worker !== 'agent' && worker !== 'session') throw new Refusal('The worker of a column must be "agent" or "session".');
+  if (column) checkWorker(context, flow, column);
+  const targets = column ? [column] : flow.columns.filter((c) => isActiveColumn(flow, c) && hasAgent(context, c));
+  const value = worker === 'session' ? worker : undefined;
+  const changed = new Set(targets.filter((c) => c.worker !== value));
+  if (changed.size === 0) {
+    dashboard.status(column ? `"${column.title}" is already worked by ${worker === 'session' ? 'a session' : 'its agent'}.` : 'No column needed a change. Nothing was changed.');
+    return;
+  }
+  const columns = flow.columns.map((c): Column => {
+    if (!changed.has(c)) return c;
+    const { worker: _worker, ...rest } = c;
+    return value ? { ...rest, worker: value } : rest;
+  });
+  store.setFlow({ ...flow, columns }, { dirty: true });
+  const names = [...changed].map((c) => `"${c.title}"`).join(', ');
+  const note = `set the worker of ${changed.size === 1 ? 'the column' : 'the columns'} ${names} to ${worker}`;
+  context.changes?.push(note);
+  store.log('flow', note);
+  dashboard.status(`${names} ${changed.size === 1 ? 'is' : 'are'} now worked by ${worker === 'session' ? 'a session' : 'agent-mut'}. Sync to share it.`);
+}
+
 /** Refuses the change, and says why, unless the user is an admin. */
 const adminOnly = (handler: Handler): Handler => async (input, context) => {
   await requireAdminStep(context, 'change-columns', 'change the board columns');
@@ -178,6 +227,7 @@ export const flowAgent: Agent = {
     up: adminOnly((input, context) => reorder(input, context, -1)),
     down: adminOnly((input, context) => reorder(input, context, 1)),
     switchColumn: adminOnly(switchColumn),
+    setWorker: adminOnly(setWorker),
   },
 };
 

@@ -177,7 +177,7 @@ async function claimedMove<T>(context: Context, bus: Bus, id: string, issue: num
   // A move that starts a step hands its claim to the step; any other keeps it, also while a step is at work.
   const agent = context.store.flow.columns.find((c) => c.id === column)?.agent;
   // A move to a card that waits for a worker does not keep the claim it made: a session is to take the spec.
-  const waits = context.store.externalAgent(column) !== undefined;
+  const waits = context.store.externalAgent(column) !== undefined || context.store.sessionColumn(column);
   const definition = agent === undefined ? undefined : context.store.getAgent(agent);
   const startsStep = !waits && definition !== undefined && definition.active !== false && !context.store.running.has(id);
   try {
